@@ -43,9 +43,9 @@ pub struct Peer {
 /// How the peers sit in the preamble.
 const PEERS: &str = "- These projects have their own Concierge. Use their @project-name in Yoke agent chat; never file their beads here:\n";
 
-const AGENT_CHAT: &str =
-    "- Reach other agents through Yoke agent chat, never Plow/iMessage. Plow is
-  for conversations with humans. To ask another project's Concierge (local or
+const AGENT_CHAT: &str = "- Reach Yoke project agents through Yoke agent chat, never Plow/iMessage.
+  External agents configured as Plow aliases use the separate logged Plow
+  outbox instructions below, when offered. To ask another project's Concierge (local or
   remote over SSH), write a new, single-use .md file in
   ~/.yoke/outbox/{{project}}/ using a temporary file then rename it to .md.
   Replace YOUR_ROSTER_NAME with your roster name and the JSON text with your
@@ -921,7 +921,7 @@ mod tests {
         assert!(t.contains("~/.yoke/outbox/P/"));
         assert!(t.contains("<!-- yoke:agent-chat -->"));
         assert!(t.contains(r#"{"from":"YOUR_ROSTER_NAME","text":"@AP your request"}"#));
-        assert!(t.contains("Plow is\n  for conversations with humans"));
+        assert!(t.contains("Reach Yoke project agents through Yoke agent chat"));
         assert!(!t.contains("plow chat send"));
         assert!(!t.contains("kitchen ticket sous"));
         let g = render_with("01J", &scope("P"), &Author::guest("g1", ""), "", "hi", 0);
@@ -963,7 +963,10 @@ mod tests {
         let (head, _) = t.split_once("[End of Yoke preamble").unwrap();
         assert!(head.contains("~/.yoke/outbox/P/<unique-name>.md"), "{t}");
         // Preamble lines are indented, and an indented heredoc terminator never ends one.
-        assert!(!head.contains("<<"), "{t}");
+        assert!(!PLOW_AGENTS.contains("<<"));
+        assert!(head.contains("Reach Yoke project agents through Yoke agent chat"));
+        assert!(head.contains("<!-- yoke:plow ALIAS -->"));
+        assert!(head.contains("External agents configured as Plow aliases"));
         assert!(
             head.contains("  PLOW_HOME='/h' '/bin/plow' chat read CHAT --limit 20\n"),
             "{t}"
