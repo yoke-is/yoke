@@ -1,16 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { Assembler, BATCH_MS, CANVAS_TOO_BIG, CHANGE_TOO_BIG, CHECK_MS, FILE_UNREADABLE, CanvasRoom, SharedCanvas as Shared, MAX_BYTES, merge, PART_CHARS, SHARED_MAX, split, TOO_BIG, type El, type Incoming, type Part, type SharedCanvas } from "./canvasSync";
-
-async function sha(text: string): Promise<string> {
-  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
+import { Assembler, BATCH_MS, CANVAS_TOO_BIG, CHANGE_TOO_BIG, CHECK_MS, FILE_UNREADABLE, CanvasRoom, sha256, SharedCanvas as Shared, MAX_BYTES, merge, PART_CHARS, SHARED_MAX, split, TOO_BIG, type El, type Incoming, type Part, type SharedCanvas } from "./canvasSync";
 
 const el = (id: string, version: number, extra: Record<string, unknown> = {}): El => ({ id, version, versionNonce: 1, type: "rectangle", x: 0, y: 0, width: 10, height: 10, ...extra });
 
 /** A host and guests joined by an in-memory relay: the host's parts reach every guest, a guest's reach the host. */
-function room(file: string | null = null, stampOf: (text: string) => Promise<string> = sha) {
+/** A file's stamp in these tests: the text itself, which resolves without waiting on a thread as a real digest does. */
+const same = async (t: string) => t;
+
+function room(file: string | null = null, stampOf: (text: string) => Promise<string> = same) {
   const loads: string[] = [];
   const saves: { bead: string; text: string }[] = [];
   const problems: string[] = [];
@@ -27,6 +25,7 @@ function room(file: string | null = null, stampOf: (text: string) => Promise<str
     true,
     async () => [],
     async () => (file === null ? null : stampOf(file)),
+    same,
   );
   const join = (name: string, hostOnline = true) => {
     const g: CanvasRoom = new CanvasRoom(
@@ -406,13 +405,19 @@ describe("a shared canvas's file edited outside Yoke", () => {
 
   it("takes in a changed file once, even when its bytes and the text read from it hash differently", async () => {
     // As when the bridge decodes bytes that aren't valid UTF-8.
-    const r = room(scene(el("a", 1)), async (t) => "z" + (await sha(t)).slice(1));
+    const r = room(scene(el("a", 1)), async (t) => "bytes:" + t);
     await r.join("m1").open("yoke-1/c1");
     await settle();
     await r.host.open("yoke-1/c1");
     r.writeFile("{ not json");
     for (let i = 0; i < 4; i++) await vi.advanceTimersByTimeAsync(CHECK_MS);
     expect(r.problems).toEqual([FILE_UNREADABLE("yoke-1")]);
+  });
+
+  it("hashes a scene as canvas_stamp hashes its file", async () => {
+    vi.useRealTimers();
+    // canvas.rs's scene_sha test pins the same value.
+    expect(await sha256("drawn")).toBe("8b6df8c11847ada8266bad5b8737f94c208c411a3ebe18e27aad31bfb7eb8767");
   });
 
   it("stops checking once the room closes", async () => {
