@@ -86,6 +86,20 @@ describe("task mentions in the composer", () => {
     expect(app.call).toHaveBeenCalledWith("chat_send", expect.objectContaining({ text: "re: yoke-msd7.1" }));
   });
 
+  it("sends multiple mentions and an existing task reference using separate canonical references", async () => {
+    const { box, type } = await load();
+    const { referTo } = await import("./composer");
+    referTo(p as never, "yoke-other");
+    for (const id of ["msd7", "msd7.1"]) {
+      type(`@${id}`);
+      box.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+    }
+    type("compare these");
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await flush();
+    expect(app.call).toHaveBeenCalledWith("chat_send", expect.objectContaining({ text: "re: yoke-other re: yoke-msd7 re: yoke-msd7.1 compare these" }));
+  });
+
   it("moves through the picker with arrow keys and accepts the selected task with Tab", async () => {
     const { box, type } = await load();
     type("@msd7");
