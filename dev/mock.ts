@@ -138,6 +138,12 @@ if (params.has("epics")) {
 }
 /** Priorities changed from a card's pill, over whatever the beads say. */
 const priorities = new Map<string, number>();
+let mockStop: { stopped: boolean; at?: number; by?: string; running: string[] } = {
+  stopped: params.has("stopped"),
+  at: params.has("stopped") ? Date.now() - 4 * 60_000 : undefined,
+  by: params.has("stopped") ? "key" : undefined,
+  running: ["Agents and their schedules", "Rooms and the guest connection already open", "Voice already listening", "Update downloads", "Terminals"],
+};
 const comments = new Map<string, { author: string; text: string; created_at: string }[]>([
   ["yoke-7k2.7", [{ author: "mock", text: "Unblock: approve using the sample beads from the docs as the board's mock data.", created_at: "2026-12-12T09:20:00Z" }]],
   ["yoke-7k2.5", [{ author: "ops", text: "Unblock: approve asking for microphone access the first time someone presses Talk; I'll ship it right after.", created_at: "2026-12-12T09:10:00Z" }]],
@@ -358,6 +364,14 @@ mockIPC(async (cmd, args) => {
     case "auth_cancel_sign_in":
     case "auth_manage_team":
       return null;
+    // `?stopped`: the window opens stopped, as after a relaunch.
+    case "stop_state":
+      return mockStop;
+    case "stop_all":
+      if (!mockStop.stopped) mockStop = { ...mockStop, stopped: true, at: Date.now(), by: String(a.by) };
+      return mockStop;
+    case "resume_all":
+      return (mockStop = { stopped: false, running: mockStop.running });
     case "app_mode":
       return { mode: params.get("mode") === "fresh" ? "fresh" : "host", room: null };
     // `?invite=1`: Yoke was opened with an invite link, which the window takes once.

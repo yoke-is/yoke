@@ -35,6 +35,7 @@ pub mod said;
 pub mod seal;
 pub mod setup;
 pub mod sparkle;
+pub mod stop;
 pub mod store;
 pub mod team;
 pub mod terminal;
@@ -150,6 +151,10 @@ const HOST_ONLY: &[&str] = &[
 /// What a guest's window, or a first launch that hasn't chosen, may run. Anything not
 /// listed is refused, so a new command is host-only until it is classified here.
 const GUEST_SAFE: &[&str] = &[
+    // The global stop: a guest's Mac stops its own connection too.
+    "stop_state",
+    "stop_all",
+    "resume_all",
     // Signing in, the relay and the room the guest joined.
     "relay_up",
     "auth_person",
@@ -272,6 +277,26 @@ async fn list_projects(b: State<'_, Bridge>, g: GuestState<'_>) -> R<Vec<Project
 struct AppMode {
     mode: guest::Mode,
     room: Option<guest::GuestView>,
+}
+
+/// The global stop's state, for the window's bar.
+#[tauri::command]
+fn stop_state(s: State<'_, Arc<stop::Stop>>) -> stop::StopState {
+    s.state()
+}
+
+/// Stop everything, from the window's key or Stop button.
+#[tauri::command]
+fn stop_all(s: State<'_, Arc<stop::Stop>>, by: String) -> stop::StopState {
+    s.stop(stop::by_from_window(&by))
+}
+
+#[tauri::command]
+fn resume_all(s: State<'_, Arc<stop::Stop>>) -> R<stop::StopState> {
+    s.resume().map_err(|message| UiError {
+        kind: "failed".into(),
+        message,
+    })
 }
 
 /// Whether the room relay answers; the window hides room controls until it does.
@@ -1861,6 +1886,8 @@ pub fn run() {
     ));
     let started = Arc::clone(&rooms);
     let terminals = Arc::new(terminal::Terminals::new(terminal::Shell::login()));
+    let stop = Arc::new(stop::Stop::load(&Store::default_dir()));
+    let gate = Arc::clone(&stop);
     let closing = Arc::clone(&terminals);
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -1873,6 +1900,7 @@ pub fn run() {
         .manage(guest)
         .manage(updater::Staged::default())
         .manage(Arc::clone(&terminals))
+        .manage(Arc::clone(&stop))
         .setup(move |app| {
             use tauri::{Emitter, Manager};
             use tauri_plugin_deep_link::DeepLinkExt;
@@ -1888,6 +1916,8 @@ pub fn run() {
             #[cfg(all(feature = "voice", target_os = "macos"))]
             voice::watch_lock_and_sleep(app.handle().clone());
             let app = app.handle().clone();
+            let told = app.clone();
+            stop.subscribe(move |_| drop(told.emit("stop-changed", "")));
             let a = app.clone();
             joined.start(Arc::new(move || drop(a.emit("guest-changed", ""))));
             // Whatever the mode: a guest who leaves, or a first launch, may host in
@@ -1904,6 +1934,9 @@ pub fn run() {
     let (builder, voice_handler) = (builder.manage(voice::state()), voice::handler());
     let core_handler: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![
+            stop_state,
+            stop_all,
+            resume_all,
             relay_up,
             auth_person,
             auth_available,
@@ -2038,6 +2071,16 @@ pub fn run() {
                 });
                 return true;
             }
+            // While stopped, nothing new starts; reading, settings and Resume still work.
+            if let Some(what) =
+                stop::refused(invoke.message.command()).filter(|_| gate.is_stopped())
+            {
+                invoke.resolver.reject(UiError {
+                    kind: "stopped".into(),
+                    message: format!("Everything is stopped. Resume to {what}."),
+                });
+                return true;
+            }
             #[cfg(feature = "voice")]
             if invoke.message.command().starts_with("voice_") {
                 return voice_handler(invoke);
@@ -2149,6 +2192,18 @@ mod tests {
             assert!(
                 cmds.contains(listed),
                 "{listed} is listed but not a command"
+            );
+        }
+    }
+
+    #[test]
+    fn every_command_the_stop_refuses_is_a_command() {
+        let mut cmds = handled(include_str!("lib.rs"));
+        cmds.extend(handled(include_str!("voice/mod.rs")));
+        for (cmd, _) in crate::stop::REFUSED {
+            assert!(
+                cmds.contains(cmd),
+                "{cmd} is refused while stopped but isn't a command"
             );
         }
     }

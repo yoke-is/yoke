@@ -8,6 +8,7 @@ import { openDialog } from "./dialogs";
 import { icon } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
+import { stopButton } from "../stop";
 import { BotPlus, Brain, MessageSquare, SquareKanban, UserPlus } from "lucide";
 
 /** Shared by every view: the Concierge's mark + project, the Chat | Board | Memory icons, and the
@@ -49,6 +50,7 @@ export function toolbar(): HTMLElement {
     toggle,
     h("span", { class: "meta" }, state.role === "guest" ? `The host's ${conciergeName(p)}${state.joined ? ` · you're ${state.joined.name}, a guest` : ""}` : `${conciergeName(p)} · ${kitchenLabel(p)}`),
     h("span", { class: "spacer" }),
+    stopButton(),
     // Rooms and bots are the host's (D9).
     state.role === "guest"
       ? null
