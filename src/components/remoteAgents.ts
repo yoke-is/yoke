@@ -8,6 +8,7 @@ import { button, h } from "../dom";
 import { isRemote, isRemoteAgent, type Project, type UiError } from "../logic";
 import { cachedForm } from "./forms";
 import { kindIcon } from "./kindIcon";
+import { markColor } from "./agentColor";
 import { renameForm } from "./sidebar";
 import { trashButton } from "./trash";
 
@@ -33,7 +34,7 @@ function remoteRow(r: Project): HTMLElement {
   const renaming = host && state.mode.kind === "rename" && state.mode.id === r.id;
   return h(
     "li",
-    { class: `agent ${sous ? agentTone(sous) : "idle"}` },
+    { class: `agent ${sous ? `${agentTone(sous)} mark-${markColor(r.id, sous).color}` : "idle mark-gray"}` },
     mark,
     renaming ? cachedForm(`rename:${r.id}:remote`, () => renameForm(r, false)) : h("span", { class: "who" }, open, h("span", { class: "badge" }, "remote")),
     h("span", { class: "now" }, `${conciergeName(r)} · ${r.kitchen.host}`),
