@@ -53,6 +53,25 @@ describe("writing about a task from its card", () => {
     expect(m.box().value).toBe("re: yoke-96ij.5 half a thought");
   });
 
+  it("aims the caret once the composer has moved over from another project, replacing an earlier reference", async () => {
+    const q = { ...p, id: "q", name: "Site" };
+    app.state.projects = [p, q] as never;
+    try {
+      const m = await load();
+      document.body.replaceChildren(m.chatView(q as never));
+      m.box().value = "for the site";
+      document.body.replaceChildren();
+      m.referTo(p as never, "yoke-1v8");
+      m.referTo(p as never, "yoke-96ij.5");
+      await vi.waitFor(() => expect(m.box().value).toBe("re: yoke-96ij.5 "));
+      await vi.waitFor(() => expect(document.activeElement).toBe(m.box()));
+      expect(m.box().disabled).toBe(false);
+      expect(m.box().selectionStart).toBe("re: yoke-96ij.5 ".length);
+    } finally {
+      app.state.projects = [p];
+    }
+  });
+
   it("starts the project's draft when the chat hasn't been drawn yet", async () => {
     const m = await load();
     m.referTo(p as never, "yoke-1v8");

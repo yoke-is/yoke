@@ -105,6 +105,7 @@ async function switchTo(b: Built) {
     switching = false;
     b.note.hidden = true;
     b.vc.setDisabled(false);
+    aimBox(b);
   }
 }
 
@@ -155,14 +156,23 @@ export function referTo(p: Project, id: string) {
   const words = `re: ${id} `;
   const live = built && current?.id === p.id ? built : null;
   const before = live ? live.text.value : (drafts.get(p.id) ?? "");
-  const text = before.startsWith(words) ? before : words + before.trimStart();
+  // A reference to another task at the start gives way to this one.
+  const text = words + before.replace(/^re: [a-z0-9]+-[a-z0-9.]+ /i, "").trimStart();
   if (live) setDraft(live, text);
   else drafts.set(p.id, text);
+  aim = { project: p.id, at: words.length };
   setView("chat");
-  const box = built?.text;
-  if (!box?.isConnected) return;
-  box.focus();
-  box.setSelectionRange(words.length, words.length);
+  // The box may still be moving over from another project; the switch aims it when done.
+  if (built) aimBox(built);
+}
+
+/** Where the caret goes once the composer is writing to that project, if somewhere. */
+let aim: { project: string; at: number } | null = null;
+function aimBox(b: Built) {
+  if (!aim || current?.id !== aim.project || switching || !b.text.isConnected) return;
+  b.text.focus();
+  b.text.setSelectionRange(aim.at, aim.at);
+  aim = null;
 }
 
 /** Through the composer's own input path, so it resizes and its controller hears it. */
