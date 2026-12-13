@@ -7,6 +7,7 @@ vi.mock("./liveView", () => ({ openLive, liveCook: () => null, liveView: () => n
 afterEach(async () => {
  app.state.status.clear(); app.state.projects = []; openLive.mockClear();
  const { chat } = await import("../chat"); chat.threads.delete("p");
+ chat.beadClaims.delete("p"); chat.beadColumns.delete("p"); chat.beadNeedsYou.delete("p");
 });
 const project = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 it("renders agent references in sent and reply prose and rechecks the current project's roster on redraw", async () => {
@@ -28,4 +29,28 @@ it("renders agent references in sent and reply prose and rechecks the current pr
  expect(chatView(project).querySelector(".agent-pill")).toBeNull();
  app.state.status.set("p", { kind: "unreachable", message: "Offline" });
  expect(chatView(project).querySelector(".agent-pill")).toBeNull();
+});
+
+it("refreshes pill status colors from the same task and live state as the agents panel", async () => {
+ const { chat } = await import("../chat");
+ const { chatView } = await import("./chatView");
+ const { markColor } = await import("./agentColor");
+ const agent = { name: "cx-g", role: "cook" as const, backend: "codex", state: "busy" as const, active: null };
+ app.state.projects = [project];
+ app.state.status.set("p", { kitchen_id: "k", agents: [agent] });
+ chat.threads.set("p", [{ type: "sent", id: "status", at: 1, text: "cx-g", to: "p", label: "AD" }] as never);
+ const color = () => chatView(project).querySelector(".agent-pill")!.className;
+ expect(markColor("p", agent).color).toBe("green");
+ expect(color()).toContain("mark-green");
+ chat.beadClaims.set("p", new Map([["cx-g", "yoke-work"]]));
+ chat.beadColumns.set("p", new Map([["yoke-work", "blocked"]]));
+ expect(markColor("p", agent).color).toBe("red");
+ expect(color()).toContain("mark-red");
+ chat.beadColumns.set("p", new Map([["yoke-work", "in_progress"]]));
+ chat.beadNeedsYou.set("p", new Set(["yoke-work"]));
+ expect(markColor("p", agent).color).toBe("amber");
+ expect(color()).toContain("mark-amber");
+ chat.beadClaims.delete("p"); chat.beadColumns.delete("p"); chat.beadNeedsYou.delete("p");
+ app.state.status.set("p", { kitchen_id: "k", agents: [{ ...agent, state: "idle" }] });
+ expect(color()).toContain("mark-gray");
 });
