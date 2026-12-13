@@ -16,6 +16,9 @@ import { openIn } from "./msgMenu";
 import { APP_NAME, type DesktopApp } from "../openInApp";
 import { codeBlock } from "./codeSnippet";
 import { startChatForm } from "./startChat";
+import { agentTypeIcon } from "./agentTypeIcon";
+import { Plus } from "lucide";
+import { icon } from "./icons";
 
 type Instructions = { kind: "instructions"; project: string; cook: string; shown: string; reset: boolean };
 type Open = { kind: "invite" | "bots"; project: string; bead?: string } | Instructions | null;
@@ -169,7 +172,7 @@ function addAgentForm(p: Project): HTMLElement {
   };
   const tile = (t: AgentType) => {
     const b = button(
-      [h("span", { class: "glyph", "aria-hidden": "true" }, t.glyph), h("span", { class: "label" }, t.label), h("span", { class: "blurb" }, t.blurb)],
+      [agentTypeIcon(t.key), h("span", { class: "label" }, t.label), h("span", { class: "blurb" }, t.blurb)],
       () => choose(t, b),
       `type-tile ${t.action.kind}`,
     );
@@ -182,12 +185,23 @@ function addAgentForm(p: Project): HTMLElement {
     return h("li", {}, b);
   };
   const kinds = AGENT_TYPES.map(tile);
+  if (p.kitchen.host === "local" && addClaudeAccount) {
+    const mark = agentTypeIcon("claude");
+    mark.append(icon(Plus, 12));
+    mark.classList.add("account-icon");
+    const accountTile = button(
+      [mark, h("span", { class: "label" }, "Add a Claude account"), h("span", { class: "blurb" }, "Sign in to another plan")],
+      addClaudeAccount,
+      "type-tile account",
+    );
+    accountTile.setAttribute("aria-label", "Add a Claude account");
+    kinds.push(h("li", {}, accountTile));
+  }
   return h(
     "div",
     { class: "add-agent" },
     h("p", { class: "help" }, `Choose the kind of agent to add to ${p.name}.`),
     h("ul", { class: "agent-types", "aria-label": "Kinds of agent" }, ...kinds),
-    p.kitchen.host === "local" && addClaudeAccount ? button("Add a Claude account", addClaudeAccount, "btn") : null,
     hireBox,
     advanced,
   );
