@@ -844,22 +844,19 @@ async fn canvas_load(
 }
 
 /// Save a bead's canvas scene as the host (its first canvas unless `canvas`
-/// names another), with `png`, a base64 picture of it, beside it; linking it
-/// from a bead that doesn't name it yet.
+/// names another), linking it from a bead that doesn't name it yet. Its old
+/// picture goes; `canvas_picture` writes the new one.
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
 async fn canvas_save(
     b: State<'_, Bridge>,
     id: String,
     bead: String,
     canvas: Option<String>,
     scene: String,
-    png: Option<String>,
     empty: bool,
     linked: bool,
 ) -> R<canvas::Saved> {
     blocking(&b, move |b| {
-        let png = decode_png(png)?;
         let actor = b.host_author().name;
         Ok(canvas::save_named(
             b,
@@ -867,7 +864,6 @@ async fn canvas_save(
             &bead,
             canvas.as_deref().unwrap_or(canvas::FIRST),
             &scene,
-            png.as_deref(),
             empty,
             linked,
             &actor,
