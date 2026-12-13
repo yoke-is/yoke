@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { beginEmail, resumeUrl, verifyEmail } from '../relay/src/sign-in-client.js';
+import { beginEmail, resumeUrl, verifyEmail, ensureOrganization } from '../relay/src/sign-in-client.js';
 
 describe('hosted email sign-in', () => {
   it('sends a code for an existing account without creating another account', async () => {
@@ -38,4 +38,33 @@ describe('hosted email sign-in', () => {
     for (const url of [good.replace('clerk.example.test', 'evil.test'), good.replace('desktop', 'other'), good.replace('/oauth/authorize', '/other'), good.replace('response_type=code', 'response_type=token')])
       expect(() => resumeUrl(url, 'https://clerk.example.test', 'desktop')).toThrow('invalid_resume');
   });
+});
+
+describe('automatic first project organization', () => {
+  it('creates the first organization and activates it before returning to OAuth', async () => {
+    const createOrganization = vi.fn().mockResolvedValue({ id: 'org_first' });
+    const setActive = vi.fn();
+    const clerk = { user: { getOrganizationMemberships: vi.fn().mockResolvedValue({ data: [] }) }, createOrganization, setActive };
+    expect(await ensureOrganization(clerk)).toBe('org_first');
+    expect(createOrganization).toHaveBeenCalledWith({ name: 'Yoke project' });
+    expect(setActive).toHaveBeenCalledWith({ organization: 'org_first' });
+  });
+  it('reuses an existing membership without creating another organization', async () => {
+    const createOrganization = vi.fn(), setActive = vi.fn();
+    const clerk = { user: { getOrganizationMemberships: vi.fn().mockResolvedValue({ data: [{ organization: { id: 'org_existing' } }] }) }, createOrganization, setActive };
+    expect(await ensureOrganization(clerk)).toBe('org_existing');
+    expect(createOrganization).not.toHaveBeenCalled();
+    expect(setActive).toHaveBeenCalledWith({ organization: 'org_existing' });
+  });
+  it('fails closed instead of returning to OAuth if organization preparation fails', async () => {
+    const clerk = { user: { getOrganizationMemberships: vi.fn().mockRejectedValue(new Error('unavailable')) }, createOrganization: vi.fn(), setActive: vi.fn() };
+    await expect(ensureOrganization(clerk)).rejects.toThrow('unavailable');
+    expect(clerk.createOrganization).not.toHaveBeenCalled(); expect(clerk.setActive).not.toHaveBeenCalled();
+  });
+});
+
+it('lets OAuth consent choose when multiple memberships have no active organization', async () => {
+  const clerk = { user: { getOrganizationMemberships: vi.fn().mockResolvedValue({ data: [{organization:{id:'org_a'}},{organization:{id:'org_b'}}] }) }, createOrganization: vi.fn(), setActive: vi.fn() };
+  expect(await ensureOrganization(clerk)).toBeUndefined();
+  expect(clerk.createOrganization).not.toHaveBeenCalled(); expect(clerk.setActive).not.toHaveBeenCalled();
 });

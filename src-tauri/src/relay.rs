@@ -163,27 +163,6 @@ pub fn create(base: &str, token: &Token, org: &str) -> Result<String, String> {
     Ok(made.room)
 }
 
-/// A new project room owned by this signed-in person, without requiring a Clerk organization.
-pub fn create_project(base: &str, token: &Token) -> Result<(String, String), String> {
-    #[derive(serde::Deserialize)]
-    struct Made {
-        room: String,
-        org: String,
-        scope: String,
-    }
-    let made: Made = agent()
-        .post(&format!("{base}/api/rooms"))
-        .set("Authorization", &bearer(token)?)
-        .send_json(serde_json::json!({ "scope": "project" }))
-        .map_err(identity)?
-        .into_json()
-        .map_err(|e| e.to_string())?;
-    if made.scope != "project" || !made.org.is_empty() {
-        return Err("The sharing service returned a different project scope.".into());
-    }
-    Ok((made.room, made.org))
-}
-
 /// The host-only routes of one room, signed with the host's Clerk access token.
 pub struct Api {
     url: String,
@@ -599,29 +578,6 @@ mod tests {
             "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
             body.len()
         )
-    }
-
-    #[test]
-    fn project_sharing_does_not_require_an_organization_and_rejects_a_different_scope() {
-        for (body, ok) in [
-            (r#"{"room":"abc","org":"","scope":"project"}"#, true),
-            (
-                r#"{"room":"abc","org":"org_1","scope":"organization"}"#,
-                false,
-            ),
-        ] {
-            let (base, request) = reply_once(json_reply("201 Created", body));
-            let token: Token = std::sync::Arc::new(|| Ok("fake-clerk-token".into()));
-            let made = create_project(&base, &token);
-            assert_eq!(made.is_ok(), ok);
-            if ok {
-                assert_eq!(made.unwrap(), ("abc".into(), "".into()));
-            }
-            assert_eq!(
-                request.recv_timeout(Duration::from_secs(5)).unwrap(),
-                "POST /api/rooms HTTP/1.1"
-            );
-        }
     }
 
     #[test]

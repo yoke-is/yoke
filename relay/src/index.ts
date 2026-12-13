@@ -2,7 +2,7 @@ import { authLogo, signInPage, type SignInEnv } from "./sign-in";
 import { CreditAccount, credits, type CreditEnv } from "./credits";
 import { memory, type SparkleEnv } from "./sparkle";
 import { joinResponse } from "./join";
-import { ClerkUnavailable, membership, profile, verifyToken, type ClerkEnv } from "./clerk";
+import { ClerkUnavailable, membership, verifyToken, type ClerkEnv } from "./clerk";
 import { Room, randomHex } from "./room";
 
 export { Room, CreditAccount };
@@ -11,7 +11,7 @@ interface RateLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
-export interface Env extends ClerkEnv, SparkleEnv, CreditEnv, SignInEnv {
+export interface Env extends ClerkEnv, SignInEnv, SparkleEnv, CreditEnv {
   ROOMS: DurableObjectNamespace<Room>;
   ROOMS_RL?: RateLimiter;
   AUTH_TIMEOUT_MS?: string;
@@ -32,29 +32,26 @@ async function createRoom(request: Request, env: Env): Promise<Response> {
   const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
   const token = await verifyToken(bearer, env);
   if (!token) return json({ error: "unauthorized" }, 401);
-  const body = await request.json<{ org?: unknown; kind?: unknown; scope?: unknown }>().catch(() => null);
+  const body = await request.json<{ org?: unknown; kind?: unknown }>().catch(() => null);
+  const org = body?.org;
+  if (typeof org !== "string" || !/^org_\w+$/.test(org)) return json({ error: "bad_org" }, 400);
   const kind = body?.kind ?? "project";
   if (kind !== "project" && kind !== "control") return json({ error: "bad_kind" }, 400);
-  const project = body?.scope === "project";
-  if (body?.scope !== undefined && !project) return json({ error: "bad_scope" }, 400);
-  if (project && (kind !== "project" || body?.org !== undefined)) return json({ error: "bad_scope" }, 400);
-  const org = project ? "" : body?.org;
-  if (typeof org !== "string" || (!project && !/^org_\w+$/.test(org))) return json({ error: "bad_org" }, 400);
-  if (project && env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `rooms:${token.user}` })).success)
+  if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `rooms:${token.user}` })).success)
     return json({ error: "rate_limited" }, 429);
-  // A project creator owns its room. Legacy organization rooms still require current membership.
+  // Any member of the org may create a room in it, and becomes its host.
   let person;
   try {
-    person = project ? await profile(env, token.user) : await membership(env, org, token.user);
+    person = await membership(env, org, token.user);
   } catch (e) {
     if (e instanceof ClerkUnavailable) return json({ error: "identity_unavailable" }, 503);
     throw e;
   }
   if (!person) return json({ error: "not_member" }, 403);
   const room = randomHex(16);
-  const created = await env.ROOMS.get(env.ROOMS.idFromName(room)).init(org, token.user, person, kind, room, project ? "project" : "organization");
+  const created = await env.ROOMS.get(env.ROOMS.idFromName(room)).init(org, token.user, person, kind, room);
   if (!created) return json({ error: "conflict" }, 409);
-  return json({ room, org, kind, scope: project ? "project" : "organization" }, 201);
+  return json({ room, org, kind }, 201);
 }
 
 /** The name of an org the caller belongs to: Clerk's token names it only when two or more orgs were granted. */
