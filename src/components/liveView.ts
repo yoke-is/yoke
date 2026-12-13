@@ -14,7 +14,6 @@ import type { AgentState, Project, UiError } from "../logic";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
 import { withoutStatusLine } from "../previewLogic";
-import { attachCommand } from "../terminalLogic";
 import { runInTerminal } from "./terminalDrawer";
 
 export const PEEK_MS = 2000;
@@ -199,23 +198,24 @@ async function peek() {
 /**
  * Opens the agent's real terminal in the person's own terminal drawer: puts `kitchen attach`
  * for it at the prompt, and the person presses Return. A guest has no drawer, so no button.
- * The command is made at the click, from the project as Yoke knows it then: its kitchen may
- * have been found since the view opened.
+ * The host's core builds the line at the click: kitchen by the path it resolved on the agent's
+ * Mac (a shell run by ssh has no ~/.local/bin on its PATH), every word quoted.
  */
 function popOut(opened: Project, cook: string, who: string, note: HTMLElement): HTMLElement | string {
   if (state.role === "guest") return "";
   return iconButton(SquareTerminal, `Open ${who}'s terminal (pastes kitchen attach in your terminal; you press Return)`, () => {
     const p = state.projects.find((x) => x.id === opened.id) ?? opened;
-    const command = attachCommand(p, cook);
-    if (!command) {
-      note.textContent = p.kitchen.name
-        ? "Couldn't open the terminal: this agent's or Mac's name has characters Yoke won't paste into a shell."
-        : "Couldn't open the terminal: Yoke hasn't found this project's kitchen yet. Try again in a moment.";
-      return;
-    }
-    void runInTerminal(p, command).then((r) => {
+    void (async () => {
+      let command: string;
+      try {
+        command = await call<string>("agent_attach_command", { id: p.id, cook });
+      } catch (e) {
+        note.textContent = `Couldn't open the terminal: ${(e as UiError).message}`;
+        return;
+      }
+      const r = await runInTerminal(p, command);
       note.textContent = r.ok ? "" : `Couldn't open the terminal: ${r.why}`;
-    });
+    })();
   }, "live-close live-popout");
 }
 

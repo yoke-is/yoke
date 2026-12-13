@@ -47,11 +47,15 @@ describe("live view", () => {
     lv.closeLive();
   });
 
-  it("pops out to the agent's own terminal: kitchen attach goes in the person's terminal drawer", async () => {
+  const REMOTE_LINE = "ssh -t -- imac '/Users/me/.local/bin/kitchen attach --kitchen site -- app'";
+
+  it("pops out to the agent's own terminal: the host builds the attach line, which goes in the person's terminal drawer", async () => {
     runInTerminal.mockClear();
+    call.mockImplementation(async (cmd: string) => (cmd === "agent_attach_command" ? REMOTE_LINE : cmd === "agent_peek" ? { state: "busy", lines: ["one"] } : null));
     const { lv, el } = await open();
     el.querySelector<HTMLButtonElement>(".live-popout")!.click();
-    expect(runInTerminal).toHaveBeenCalledWith(p, "kitchen attach --kitchen yoke -- app");
+    await vi.waitFor(() => expect(runInTerminal).toHaveBeenCalledWith(p, REMOTE_LINE));
+    expect(call).toHaveBeenCalledWith("agent_attach_command", { id: "p", cook: "app" });
     runInTerminal.mockResolvedValueOnce({ ok: false, why: "The terminal isn't running. Open it and try again." });
     el.querySelector<HTMLButtonElement>(".live-popout")!.click();
     const note = el.querySelector(".live-pop-note")!;
@@ -65,20 +69,16 @@ describe("live view", () => {
     lv.closeLive();
   });
 
-  it("makes the command when clicked: a kitchen found after the view opened is used, and none yet says so", async () => {
+  it("pastes nothing when the host can't build the line, and says why", async () => {
     runInTerminal.mockClear();
-    const finding = { ...p, kitchen: { host: "local", name: "" } };
-    const projects = (app.state.projects = [finding]);
-    const lv = await import("./liveView");
-    lv.openLive(finding as never, "app");
-    const el = lv.liveOverlay()!;
+    call.mockImplementation(async (cmd: string) => {
+      if (cmd === "agent_attach_command") throw { kind: "failed", message: "Yoke can't find kitchen on imac." };
+      return cmd === "agent_peek" ? { state: "busy", lines: ["one"] } : null;
+    });
+    const { lv, el } = await open();
     el.querySelector<HTMLButtonElement>(".live-popout")!.click();
+    await vi.waitFor(() => expect(el.querySelector(".live-pop-note")!.textContent).toBe("Couldn't open the terminal: Yoke can't find kitchen on imac."));
     expect(runInTerminal).not.toHaveBeenCalled();
-    expect(el.querySelector(".live-pop-note")!.textContent).toBe("Couldn't open the terminal: Yoke hasn't found this project's kitchen yet. Try again in a moment.");
-    projects[0] = p;
-    el.querySelector<HTMLButtonElement>(".live-popout")!.click();
-    expect(runInTerminal).toHaveBeenCalledWith(p, "kitchen attach --kitchen yoke -- app");
-    app.state.projects = [];
     lv.closeLive();
   });
 
