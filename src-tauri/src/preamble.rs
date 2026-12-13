@@ -48,13 +48,21 @@ const PEERS: &str = "- These projects have their own kitchen and sous on this ma
 
 /// How the Plow-chat agents sit in the preamble; `{{plow}}` is the command that runs plow.
 const PLOW_AGENTS: &str =
-    "- These agents answer in Plow chats that this Mac's Plow agent line is in. To
-  hand one a task, write the task to a file, send it, then read the answer:
-  {{plow}} chat send CHAT - < TASK_FILE
+    "- You may hand project work to these Plow-chat agents without an @-mention
+  from the person. Every send must go through Yoke: write a new Markdown file
+  to ~/.yoke/outbox/{{project}}/<unique-name>.md using tmp-then-rename. Its first
+  line must be <!-- yoke:plow ALIAS --> (replace ALIAS with the alias below,
+  without @); put the task text on the following lines. Yoke logs the attempt
+  in this thread before sending once through this Mac's Plow line, then records
+  the outcome.
+  Wait for the outcome in Yoke before claiming delivery. A filename is one send:
+  never reuse it. Delivery can be unknown; read the chat before deciding to retry.
+  Never use plow chat send directly: it bypasses Yoke's log and global stop.
+  To read an answer, use:
   {{plow}} chat read CHAT --limit 20
   The read is JSON, newest first; messages with \"direction\": \"outbound\" are yours.
-  A send is tried once: if it exits 5, read the chat before sending again. Name
-  the agent you asked in your reply.
+  The chat may include other people or their agents. Delivered work cannot be
+  recalled. Name the agent you asked in your reply.
 ";
 
 /// Free text that goes inside a preamble line: one line.
@@ -265,7 +273,10 @@ pub fn render_with_risks(
                 .collect();
             format!(
                 "{}{}\n",
-                fill(PLOW_AGENTS, &[("plow", &inline(&p.command))]),
+                fill(
+                    PLOW_AGENTS,
+                    &[("plow", &inline(&p.command)), ("project", &project.id)]
+                ),
                 lines.join("\n")
             )
         }
@@ -856,10 +867,7 @@ mod tests {
         });
         let t = render_with("01J", &s, &host("Pat"), "", "hi", 0);
         let (head, _) = t.split_once("[End of Yoke preamble").unwrap();
-        assert!(
-            head.contains("  PLOW_HOME='/h' '/bin/plow' chat send CHAT - < TASK_FILE\n"),
-            "{t}"
-        );
+        assert!(head.contains("~/.yoke/outbox/P/<unique-name>.md"), "{t}");
         // Preamble lines are indented, and an indented heredoc terminator never ends one.
         assert!(!head.contains("<<"), "{t}");
         assert!(
