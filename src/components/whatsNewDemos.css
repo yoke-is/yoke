@@ -229,6 +229,9 @@
 .demo-step-controls button:hover:not(:disabled) { background: var(--side); }
 .demo-step-count { white-space: nowrap; color: var(--muted); font-size: 11px; }
 @media (max-width: 580px) {
-  .demo-zoom.demo-tour .demo-stage { height: auto; aspect-ratio: auto; padding-bottom: 158px; }
-  .demo-tour-card, .demo-tour-card.note-above { top: auto; bottom: 8px; }
+  .demo-zoom.demo-tour .demo-stage { height: auto; aspect-ratio: auto; padding-bottom: 8px; }
+  .demo-tour-card, .demo-tour-card.note-above { position: relative; left: auto; top: auto; bottom: auto; margin: 22px 8px 0 auto; max-width: calc(100% - 16px); }
 }
+
+.demo-zoom.demo-tour .demo-stage.room-for-note { height: auto; aspect-ratio: auto; padding-bottom: 8px; }
+.room-for-note .demo-tour-card, .room-for-note .demo-tour-card.note-above { position: relative; left: auto; top: auto; bottom: auto; margin: 22px 8px 0 auto; max-width: calc(100% - 16px); }

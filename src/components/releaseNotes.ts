@@ -90,21 +90,22 @@ function openDemo(scene: HTMLElement, words: HTMLElement, back: HTMLElement) {
   dialog.append(el);
   const tour = steps.length ? demoTour(stage, big, steps, () => void closeDemo()) : null;
   if (tour) el.querySelector(".demo-zoom")?.classList.add("demo-tour");
-  zoom = { el, back, dispose: () => tour?.dispose(), parent, inert, hidden };
-  el.addEventListener("keydown", (event) => {
+  const handleKeys = (event: KeyboardEvent) => {
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
       closeDemo();
     } else if (event.key === "Tab") {
-      const controls = [...el.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+      const controls = [...el.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], [tabindex="0"], input:not(:disabled), textarea:not(:disabled), select:not(:disabled)')];
       const first = controls[0], last = controls[controls.length - 1];
-      if (event.shiftKey ? document.activeElement === first : document.activeElement === last) {
+      if (!controls.includes(document.activeElement as HTMLElement) || (event.shiftKey ? document.activeElement === first : document.activeElement === last)) {
         event.preventDefault();
         (event.shiftKey ? last : first)?.focus();
       }
     }
-  });
+  };
+  document.addEventListener("keydown", handleKeys, true);
+  zoom = { el, back, dispose: () => { tour?.dispose(); document.removeEventListener("keydown", handleKeys, true); }, parent, inert, hidden };
   if (tour) tour.focus(); else close.focus();
 }
 

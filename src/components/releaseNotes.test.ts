@@ -199,8 +199,8 @@ describe("authored feature walkthroughs", () => {
     const first = note.textContent;
     const target = zoom.querySelector<HTMLElement>(".demo-target")!;
     const firstPoint = target.style.cssText;
-    const back = zoom.querySelector<HTMLButtonElement>('[aria-label="Previous step"]')!;
-    const next = zoom.querySelector<HTMLButtonElement>('[aria-label="Next step"]')!;
+    const back = zoom.querySelector<HTMLButtonElement>('[aria-label="Back, previous step"]')!;
+    const next = zoom.querySelector<HTMLButtonElement>('[aria-label="Next, next step"]')!;
     expect(back.disabled).toBe(true); expect(next.disabled).toBe(false);
     expect(zoom.querySelectorAll(".demo-tour-card")).toHaveLength(1);
     expect(notes.hasAttribute("inert")).toBe(true);
@@ -215,7 +215,7 @@ describe("authored feature walkthroughs", () => {
   it("traps Tab in the enlarged view and Escape closes only that view", () => {
     const {scrim,notes,zoom,opener} = tour();
     const close = zoom.querySelector<HTMLButtonElement>('[aria-label="Close"]')!;
-    const next = zoom.querySelector<HTMLButtonElement>('[aria-label="Next step"]')!;
+    const next = zoom.querySelector<HTMLButtonElement>('[aria-label="Next, next step"]')!;
     next.focus();next.dispatchEvent(new KeyboardEvent("keydown",{key:"Tab",bubbles:true,cancelable:true}));
     expect(document.activeElement).toBe(close);
     close.dispatchEvent(new KeyboardEvent("keydown",{key:"Tab",shiftKey:true,bubbles:true,cancelable:true}));
@@ -237,7 +237,38 @@ it("bundles captures from committed source with matching accessible descriptions
   const button = scrim.querySelector<HTMLButtonElement>(".demo-open")!;
   expect(button.getAttribute("aria-label")).toBe("Show how it works: Task and epic pills");
   button.click();
-  expect(scrim.querySelector(".demo-zoom")?.getAttribute("aria-label")).toBe(RELEASE_FEATURES[0].alt);
+  expect(scrim.querySelector(".demo-zoom")?.getAttribute("aria-label")).toBe(RELEASE_FEATURES.find(feature => feature.id === "task-epic-pills")!.alt);
   closeDemo();
   document.body.replaceChildren();
+});
+
+
+afterEach(() => { closeDemo(); document.body.replaceChildren(); });
+
+it("authors bounded targets and notes for every feature", () => {
+  for (const feature of RELEASE_FEATURES) {
+    expect(feature.steps.length).toBeGreaterThan(0);
+    for (const step of feature.steps) {
+      expect(step.text.trim().length).toBeGreaterThan(0);
+      expect(step.target.x).toBeGreaterThanOrEqual(0);expect(step.target.x).toBeLessThanOrEqual(100);
+      expect(step.target.y).toBeGreaterThanOrEqual(0);expect(step.target.y).toBeLessThanOrEqual(100);
+    }
+  }
+});
+
+it("recaptures keyboard focus after an image click and works without ResizeObserver", () => {
+  vi.stubGlobal("ResizeObserver", undefined);
+  try {
+    const scrim = shown("### Agents and chat\n- **Task and epic pills:** task references.");
+    scrim.replaceChildren(...releaseNotes("### Agents and chat\n- **Task and epic pills:** task references.", "0.1.11"));
+    scrim.querySelector<HTMLButtonElement>(".demo-open")!.click();
+    const close = scrim.querySelector<HTMLButtonElement>('.demo-zoom [aria-label="Close"]')!;
+    close.blur();
+    expect(document.activeElement).toBe(document.body);
+    document.body.dispatchEvent(new KeyboardEvent("keydown", {key:"Tab",bubbles:true,cancelable:true}));
+    expect(document.activeElement).toBe(close);
+    close.blur();
+    document.body.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape",bubbles:true,cancelable:true}));
+    expect(scrim.querySelector(".demo-zoom")).toBeNull();
+  } finally {vi.unstubAllGlobals();}
 });

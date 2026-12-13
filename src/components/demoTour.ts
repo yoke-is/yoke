@@ -8,8 +8,8 @@ export function demoTour(stage: HTMLElement, image: HTMLElement, steps: readonly
   const imageRegion = h("div", { class: "demo-image-region" }, image, target);
   const note = h("p", { class: "demo-step-note", "aria-live": "polite", "aria-atomic": "true" });
   const count = h("span", { class: "demo-step-count" });
-  const back = h("button", { type: "button", "aria-label": "Previous step" }, "← Back");
-  const next = h("button", { type: "button", "aria-label": "Next step" }, "Next →");
+  const back = h("button", { type: "button", "aria-label": "Back, previous step" }, "← Back");
+  const next = h("button", { type: "button", "aria-label": "Next, next step" }, "Next →");
   const x = closeX(close);
   const card = h("aside", { class: "demo-tour-card", "aria-label": "Feature walkthrough" }, x, note, h("div", { class: "demo-step-controls" }, back, count, next));
   const line = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -24,6 +24,9 @@ export function demoTour(stage: HTMLElement, image: HTMLElement, steps: readonly
   function point() {
     if (!stage.isConnected) return;
     const host = stage.getBoundingClientRect(), to = target.getBoundingClientRect(), from = card.getBoundingClientRect();
+    const region = imageRegion.getBoundingClientRect();
+    const imageY = to.top + to.height / 2 - region.top;
+    stage.classList.toggle("room-for-note", from.height + 16 > Math.max(imageY, region.height - imageY));
     if (!host.width || !host.height) return;
     const tx = to.left + to.width / 2 - host.left, ty = to.top + to.height / 2 - host.top;
     const x = Math.max(from.left + 12, Math.min(to.left + to.width / 2, from.right - 12)) - host.left;
@@ -48,9 +51,10 @@ export function demoTour(stage: HTMLElement, image: HTMLElement, steps: readonly
   }
   back.addEventListener("click", () => { if (index > 0) { index -= 1; draw(); } });
   next.addEventListener("click", () => { if (index < steps.length - 1) { index += 1; draw(); } });
-  const observer = new ResizeObserver(point);
-  observer.observe(stage);
-  observer.observe(card);
+  const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(point);
+  observer?.observe(stage);
+  observer?.observe(card);
+  window.addEventListener("resize", point);
   draw();
-  return { focus: () => x.focus(), dispose: () => { observer.disconnect(); cancelAnimationFrame(frame); } };
+  return { focus: () => x.focus(), dispose: () => { observer?.disconnect(); window.removeEventListener("resize", point); cancelAnimationFrame(frame); } };
 }
