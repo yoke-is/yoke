@@ -35,10 +35,22 @@ const AGENT_CHAT: &str =
     "- Reach other agents through Yoke agent chat, never Plow/iMessage. Plow is
   for conversations with humans. To ask another project's Concierge (local or
   remote over SSH), write a new, single-use .md file in
-  ~/.yoke/outbox/{{project}}/ using a .md.tmp file then rename it to .md.
-  Its contents are this marker on the first line, then one JSON object:
-  <!-- yoke:agent-chat -->
-  {\"from\":\"YOUR_ROSTER_NAME\",\"text\":\"@AP your request\"}
+  ~/.yoke/outbox/{{project}}/ using a temporary file then rename it to .md.
+  Replace YOUR_ROSTER_NAME with your roster name and the JSON text with your
+  request (keep valid JSON). Run this command:
+```sh
+(
+  set -eu
+  outbox=\"$HOME/.yoke/outbox/{{project}}\"
+  mkdir -p \"$outbox\"
+  request=$(mktemp \"$outbox/agent.tmp.XXXXXXXX\")
+  cat > \"$request\" <<'YOKE_AGENT_JSON'
+<!-- yoke:agent-chat -->
+{\"from\":\"YOUR_ROSTER_NAME\",\"text\":\"@AP your request\"}
+YOKE_AGENT_JSON
+  mv -f \"$request\" \"$request.md\"
+)
+```
   Use your actual roster name (the Concierge's displayed name, or a local
   cook's kitchen name). The text must start with @recipient and a request.
   @AP names a configured project's Concierge; @project-name uses its name
