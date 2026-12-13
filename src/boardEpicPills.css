@@ -1,0 +1,12 @@
+/* Clip at the column edge so long IDs keep their badges on the same row. */
+.board-view .epic-board.titled .status-col {
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 12px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 12px), transparent);
+}
+.board-view .epic-board.titled .bead-pill {
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  max-width: none;
+}
+.board-view .epic-board.titled .bead-pill > * { flex-shrink: 0; }
