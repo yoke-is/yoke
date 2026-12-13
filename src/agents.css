@@ -47,8 +47,8 @@
 /* Auto-retire, on hover: the time left's number in place of the mark, in a gray ring that empties. */
 .agent .mark { position: relative; display: inline-flex; width: 16px; height: 16px; }
 .agent .mark .count { position: absolute; inset: -3px; display: none; align-items: center; justify-content: center; font: 600 8px/1 var(--display, inherit); font-style: normal; color: var(--muted); font-variant-numeric: tabular-nums; }
-.agent:is(:hover, :focus-within) .mark .count { display: flex; }
-.agent:is(:hover, :focus-within) .mark:has(.count) .kind { visibility: hidden; }
+.agent:is(:hover, :focus-within, :has(.agent-menu)) .mark .count { display: flex; }
+.agent:is(:hover, :focus-within, :has(.agent-menu)) .mark:has(.count) .kind { visibility: hidden; }
 .agent .mark .ring { position: absolute; inset: 0; pointer-events: none; }
 .agent .mark .ring svg { display: block; width: 22px; height: 22px; overflow: visible; }
 .agent .mark .ring .arc { fill: none; stroke: #c9c7c0; stroke-width: 1.5; }
