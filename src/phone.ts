@@ -1,5 +1,5 @@
-// Settings > Your phone: pair Yoke on an iPhone with this Mac by QR code, and
-// see and unpair the phones that get its "waiting on you" alerts.
+// Settings > Your phone: pair Yoke on an iPhone with this Mac by QR code, see the
+// phones that get its "waiting on you" alerts, and cut every paired phone off.
 import { button, h } from "./dom";
 import type { Call } from "./settings";
 
@@ -13,6 +13,14 @@ export interface Device {
   name: string;
   env: string;
   created: number;
+}
+
+/** Whether a pairing code has been made since the last unpair, and the phones that get alerts. */
+export interface Phones {
+  paired: boolean;
+  devices: Device[];
+  /** Why the list couldn't be read. */
+  error: string | null;
 }
 
 const message = (e: unknown) => (e as { message?: string })?.message ?? String(e);
@@ -29,6 +37,8 @@ export const SHOW_MS = 3 * 60_000;
 export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
   const el = h("section", { class: "phone" });
   let devices: Device[] = [];
+  let paired = false;
+  let unpairing = false;
   let pairing: Pairing | null = null;
   let shownAt = 0;
   let pairingNow = false;
@@ -42,7 +52,7 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
     watch = null;
   };
   /** What the section shows; a read that leaves it as last drawn redraws nothing. */
-  const shown = () => JSON.stringify([devices, listError, status, !!pairing, pairingNow]);
+  const shown = () => JSON.stringify([devices, paired, listError, status, !!pairing, pairingNow, unpairing]);
   let drawn = "";
   // One read at a time; one asked for meanwhile runs once the current one ends.
   let loading = false;
@@ -55,9 +65,10 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
     loading = true;
     const before = new Set(devices.map((d) => d.id));
     try {
-      const list = await call<Device[] | null>("phone_devices");
-      devices = Array.isArray(list) ? list : [];
-      listError = "";
+      const p = await call<Phones | null>("phone_devices");
+      paired = !!p?.paired;
+      devices = Array.isArray(p?.devices) ? p.devices : [];
+      listError = p?.error ? `Can't list your phones: ${p.error}` : "";
     } catch (e) {
       listError = `Can't list your phones: ${message(e)}`;
     }
@@ -74,10 +85,13 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
     }
   };
   const pair = async () => {
+    if (pairingNow || unpairing) return;
     pairingNow = true;
     draw();
     try {
       pairing = await call<Pairing>("phone_pair");
+      // The room exists now; knowing it here keeps the next read from redrawing the code.
+      paired = true;
       shownAt = now();
       status = "";
       if (watch) clearInterval(watch);
@@ -94,20 +108,26 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
     pairingNow = false;
     draw();
   };
-  const unpair = async (d: Device) => {
+  const unpair = async () => {
+    if (unpairing || pairingNow) return;
+    unpairing = true;
+    // A code on screen carries the key being forgotten.
+    hide();
+    draw();
     try {
-      await call("phone_unpair", { device: d.id });
-      status = `${d.name} won't get alerts from this Mac any more.`;
+      await call("phone_unpair");
+      status = "Every phone is unpaired: none can reach this Mac until you pair one again.";
     } catch (e) {
       status = message(e);
     }
+    unpairing = false;
     draw();
     await load();
   };
 
   function draw() {
     const pairButton = button(pairingNow ? "Making a code…" : "Pair iPhone", () => void pair(), "primary");
-    pairButton.disabled = pairingNow;
+    pairButton.disabled = pairingNow || unpairing;
     const kids: (HTMLElement | null)[] = [
       h("h2", {}, "Your phone"),
       h(
@@ -129,20 +149,33 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
             }),
           )
         : h("div", { class: "row" }, pairButton),
-      devices.length
+      paired || devices.length
         ? h(
-            "ul",
-            { class: "phone-list" },
-            ...devices.map((d) => {
-              const b = button("Unpair", () => void unpair(d));
-              b.setAttribute("aria-label", `Unpair ${d.name}`);
-              return h("li", {}, h("span", {}, d.name), b);
-            }),
+            "div",
+            { class: "phone-paired" },
+            devices.length ? h("p", { class: "help" }, "Getting alerts:") : null,
+            devices.length
+              ? h("ul", { class: "phone-list" }, ...devices.map((d) => h("li", {}, h("span", {}, d.name))))
+              : null,
+            paired
+              ? h(
+                  "p",
+                  { class: "help" },
+                  "Every phone that scanned this Mac's code can see and act on your projects, including one with alerts turned off. Unpairing cuts them all off; pair again to use one.",
+                )
+              : null,
+            paired ? unpairButton() : null,
           )
         : null,
     ];
     el.replaceChildren(...kids.filter((k): k is HTMLElement => k !== null));
     drawn = shown();
+  }
+
+  function unpairButton() {
+    const b = button(unpairing ? "Unpairing…" : "Unpair all phones", () => void unpair());
+    b.disabled = unpairing || pairingNow;
+    return h("div", { class: "row" }, b);
   }
 
   draw();
