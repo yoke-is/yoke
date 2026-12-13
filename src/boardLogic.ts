@@ -280,6 +280,28 @@ export function beadIdsIn(text: string, known: Iterable<string>): string[] {
   return found;
 }
 
+// A chat message id is a ULID: 26 Crockford base-32 characters.
+const MESSAGE_ID = /\b[0-7][0-9A-HJKMNP-TV-Z]{25}\b/g;
+
+/**
+ * The chat messages beads cite, each mapped to the ids of the beads that cite it, in list order.
+ * A Concierge that files an ask records the message's id in the bead's description ("Yoke msg
+ * <id>"), so the chat can tie the ask to its beads even when the reply doesn't name them. Any
+ * message-id-shaped token counts, with or without that prefix ("Yoke msg A and B" cites both);
+ * the map is only ever read by real message ids.
+ */
+export function citedMessages(beads: Bead[]): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  for (const b of beads) {
+    for (const m of new Set((b.description ?? "").match(MESSAGE_ID) ?? [])) {
+      const ids = out.get(m);
+      if (ids) ids.push(b.id);
+      else out.set(m, [b.id]);
+    }
+  }
+  return out;
+}
+
 /** The bead status a drop on each column sets. */
 export const DROP_STATUS: Record<Column, string> = { backlog: "open", blocked: "blocked", in_progress: "in_progress", done: "closed" };
 

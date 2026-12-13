@@ -1,6 +1,6 @@
 import { initBeads, setView, state } from "../app";
 import { openBead } from "../board";
-import { columnTitle, STATUS_COLOR, type Column } from "../boardLogic";
+import { beadIdsIn, columnTitle, STATUS_COLOR, type Column } from "../boardLogic";
 import { askAgain, cancelMessage, chat, inWindow, isCancelling, projectCooks, threadTurns } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { button, h } from "../dom";
@@ -21,11 +21,27 @@ import { promptRail, type Rail, type RailPrompt } from "./promptRail";
 import { copyButton, copyableReply } from "./copyButton";
 import { iconButton } from "./icons";
 import { Trash2 } from "lucide";
+import { msgMenu } from "./msgMenu";
 import { botVia } from "../grok";
 
 // The thread's scroll box and its prompt rail are kept per project: a render re-attaches
 // them, and the browser resets a detached box's scroll, so its position is put back after.
 const scrollers = new Map<string, { el: HTMLElement; rail: Rail; top: number; atBottom: boolean; mine: number }>();
+
+/** A message to bring into view at the next draw of its project's thread (see `showInChat`). */
+let jump: { project: string; key: string; until: number } | null = null;
+/** How long a jump waits for its message to be drawn (the thread may still be loading); then it's dropped. */
+export const JUMP_MS = 3000;
+/** The message shown that way, highlighted until `until` across redraws, which rebuild it. */
+let shown: { project: string; key: string; until: number } | null = null;
+/** How long a message shown from elsewhere stays highlighted. */
+export const SHOWN_MS = 2000;
+
+/** Switch to the chat and bring one message into view, highlighted: `key` is a turn's id, or `turn#n` for its nth reply. */
+export function showInChat(project: string, key: string) {
+  jump = { project, key, until: Date.now() + JUMP_MS };
+  setView("chat");
+}
 
 /** Mockup A's centred column: the thread, then the composer. */
 export function chatView(p: Project): HTMLElement {
@@ -43,8 +59,26 @@ export function chatView(p: Project): HTMLElement {
   s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), guest ? guestFacts() : facts(p), ...turns.map((t) => turn(p, t, known, prompts)), ...pendingTurns(p), sendProblem(p)));
   const rail = s.rail;
   rail.update(prompts);
+  const msg = (key: string) => s.el.querySelector<HTMLElement>(`[data-msg="${CSS.escape(key)}"]`);
+  if (jump && Date.now() >= jump.until) jump = null;
+  const target = jump?.project === p.id ? msg(jump.key) : null;
+  if (target) {
+    shown = { project: p.id, key: jump!.key, until: Date.now() + SHOWN_MS };
+    jump = null;
+    const was = shown;
+    setTimeout(() => {
+      if (shown !== was) return;
+      shown = null;
+      scrollers.get(was.project)?.el.querySelector(`[data-msg="${CSS.escape(was.key)}"]`)?.classList.remove("shown");
+    }, SHOWN_MS);
+  }
+  if (shown?.project === p.id && Date.now() < shown.until) msg(shown.key)?.classList.add("shown");
   queueMicrotask(() => {
-    s.el.scrollTop = s.atBottom || sentNew ? s.el.scrollHeight : s.top;
+    if (target) {
+      target.scrollIntoView({ block: "center" });
+      s.top = s.el.scrollTop;
+      s.atBottom = false;
+    } else s.el.scrollTop = s.atBottom || sentNew ? s.el.scrollHeight : s.top;
     rail.layout();
   });
   const body = h("div", { class: "thread-box" }, s.el, rail.el);
@@ -86,14 +120,15 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
   const author = mine ? "me" : `${authorName(t.author)} (${t.author.role})`;
   const sent = h(
     "div",
-    { class: mine ? "msg me" : "msg them" },
-    mine ? null : h("div", { class: "who" }, h("b", {}, authorName(t.author)), h("span", {}, `${t.author.role}, ${time(t.at)}`), copyButton(() => t.text, "Copy message")),
+    { class: mine ? "msg me" : "msg them", "data-msg": t.id },
+    mine ? null : h("div", { class: "who" }, h("b", {}, authorName(t.author)), h("span", {}, `${t.author.role}, ${time(t.at)}`), copyButton(() => t.text, "Copy message"), msgMenu(() => t.text)),
     t.context ? selectionTagLine(t.context) : null,
     h(
       "div",
       { class: "bubble" },
       ...markdown(t.text, (run) => splitMentions(run, known).map((r) => (r.mention ? h("span", { class: "mention" }, r.text) : r.text))),
       mine ? copyButton(() => t.text, "Copy message") : null,
+      mine ? msgMenu(() => t.text) : null,
     ),
   );
   if (!t.posted) {
@@ -103,7 +138,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
   // Who answers: the bot, else that project's Concierge (the label, if its project is gone).
   const help = isHelpTurn(t);
   const name = help ? HELP : t.bot || t.cook || !target ? t.label : conciergeName(target);
-  for (const r of t.replies) {
+  for (const [n, r] of t.replies.entries()) {
     if (r.note) {
       f.append(h("div", { class: "working note" }, r.text));
       continue;
@@ -112,17 +147,25 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
     const where = `${t.bot && !help ? `${botVia(chat.bots, t.bot)}, ` : elsewhere ? `${target?.name ?? "another project"}, ` : ""}${time(r.at)}`;
     const msg = h(
       "div",
-      { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}` },
-      h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), copyButton(() => copyableReply(r.text), "Copy message")),
+      { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}`, "data-msg": `${t.id}#${n}` },
+      h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), copyButton(() => copyableReply(r.text), "Copy message"), msgMenu(() => copyableReply(r.text))),
       ...paragraphs(p, withoutTicket(stripRoomMarker(r.text))),
     );
     f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: withoutTicket(stripRoomMarker(r.text)) }));
   }
   const ticket = pendingTicket(t);
   if (ticket) f.append(helpCard(p, t, ticket));
+  // Beads that cite this message but that no reply names: shown under the answer, so filed work is tied to its ask.
+  const filed = help ? [] : (chat.filedFor.get(t.to)?.get(t.id) ?? []);
+  const named = new Set(filed.length ? t.replies.flatMap((r) => beadIdsIn(r.text, filed)) : []);
+  const unnamed = filed.filter((id) => !named.has(id));
+  if (t.answered && unnamed.length) {
+    const columns = chat.beadColumns.get(t.to);
+    f.append(h("div", { class: "working note filed" }, "Filed as ", ...unnamed.flatMap((id, i) => [i ? " " : "", beadChip(id, columns?.get(id))])));
+  }
   // Only the viewer's own asks, and only once the project's bead ids have loaded.
   const ids = chat.beadIds.get(t.to);
-  if (!help && mine && ids && notFiled(t, ids)) {
+  if (!help && mine && ids && notFiled(t, ids, filed)) {
     f.append(h("div", { class: "working note not-filed", title: `No reply names a bead for this message, so ${name} may not have filed it.` }, "Not filed yet"));
   }
   if (t.bot) {
