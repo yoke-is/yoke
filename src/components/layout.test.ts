@@ -470,6 +470,24 @@ describe("toolbar", () => {
     expect(call).toHaveBeenCalledWith("account_signin_cancel");
   });
 
+  it("keeps edited Claude fields and an active sign-in when the shortcut is clicked again", async () => {
+    const { d } = await openAddAgent(false);
+    document.body.append(d);
+    withText(d, "ClClaudeWorks in this project")!.click();
+    const name = byLabel(d, "Name") as HTMLInputElement;
+    const folder = byLabel(d, "Working folder") as HTMLInputElement;
+    name.value = "my-agent";
+    folder.value = "/my/project";
+    withText(d, "Add a Claude account")!.click();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("account_signin_start", { provider: "claude" }));
+    expect((byLabel(d, "Name") as HTMLInputElement).value).toBe("my-agent");
+    expect((byLabel(d, "Working folder") as HTMLInputElement).value).toBe("/my/project");
+    withText(d, "Add a Claude account")!.click();
+    await flush();
+    expect(call.mock.calls.filter(([cmd]) => cmd === "account_signin_start")).toHaveLength(1);
+    withText(d.querySelector(".signin")!, "Cancel")!.click();
+  });
+
   it("walks a Claude sign-in from link to saved account, and stops one left behind", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {

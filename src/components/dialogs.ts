@@ -146,13 +146,15 @@ function addAgentForm(p: Project): HTMLElement {
   advanced.addEventListener("toggle", showChats);
   const hireBox = h("div", { class: "hire-box" });
   const tiles: HTMLButtonElement[] = [];
-  let addClaudeAccount = () => {};
-  const choose = (t: AgentType, tile: HTMLButtonElement, signin = false) => {
+  let addClaudeAccount: (() => void) | null = null;
+  let currentHire: ReturnType<typeof hireForm> | null = null;
+  const choose = (t: AgentType, tile: HTMLButtonElement) => {
     // Again on the chosen tile: keep what's typed in its form.
-    if (!signin && t.action.kind === "hire" && tile.getAttribute("aria-pressed") === "true") return;
+    if (t.action.kind === "hire" && tile.getAttribute("aria-pressed") === "true") return;
     for (const x of tiles) x.setAttribute("aria-pressed", String(x === tile));
     if (t.action.kind === "hire") {
-      hireBox.replaceChildren(hireForm(p, t.label, t.action.backend, signin));
+      currentHire = hireForm(p, t.label, t.action.backend);
+      hireBox.replaceChildren(currentHire.el);
       hireBox.querySelector("input")?.focus();
     } else if (t.action.kind === "plow") {
       // A chat started here is added to the list under Advanced: draw that list again.
@@ -171,24 +173,28 @@ function addAgentForm(p: Project): HTMLElement {
       () => choose(t, b),
       `type-tile ${t.action.kind}`,
     );
-    if (t.action.kind === "hire" && t.action.backend === "claude") addClaudeAccount = () => choose(t, b, true);
+    if (t.action.kind === "hire" && t.action.backend === "claude") addClaudeAccount = () => {
+      choose(t, b);
+      currentHire?.startSignin();
+    };
     if (t.action.kind === "soon") b.disabled = true;
     else tiles.push(b);
     return h("li", {}, b);
   };
+  const kinds = AGENT_TYPES.map(tile);
   return h(
     "div",
     { class: "add-agent" },
     h("p", { class: "help" }, `Choose the kind of agent to add to ${p.name}.`),
-    h("ul", { class: "agent-types", "aria-label": "Kinds of agent" }, ...AGENT_TYPES.map(tile)),
-    p.kitchen.host === "local" ? button("Add a Claude account", () => addClaudeAccount(), "btn") : null,
+    h("ul", { class: "agent-types", "aria-label": "Kinds of agent" }, ...kinds),
+    p.kitchen.host === "local" && addClaudeAccount ? button("Add a Claude account", addClaudeAccount, "btn") : null,
     hireBox,
     advanced,
   );
 }
 
 /** Name and folder for a new cook, then `agent_hire`: what it came to shows below. */
-function hireForm(p: Project, label: string, backend: HireBackend, signin = false): HTMLElement {
+function hireForm(p: Project, label: string, backend: HireBackend): { el: HTMLElement; startSignin: () => void } {
   const st = state.status.get(p.id);
   const taken = new Set(st && typeof st === "object" && "agents" in st ? st.agents.map((a) => a.name) : []);
   const name = h("input", { name: "cook", value: nextCookName(backend, taken), "aria-label": "Name", autocomplete: "off", spellcheck: "false" });
@@ -238,7 +244,6 @@ function hireForm(p: Project, label: string, backend: HireBackend, signin = fals
     out,
   );
   if (backend === "codex") form.append(openAppRow("codex", "Or use Codex in its own app:", "Open the Codex app"));
-  if (signin && account) queueMicrotask(account.start);
   let busy = false;
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -266,7 +271,7 @@ function hireForm(p: Project, label: string, backend: HireBackend, signin = fals
       busy = add.disabled = false;
     }
   });
-  return form;
+  return { el: form, startSignin: () => account?.start() };
 }
 
 /** Agents with work on each account, across this Mac's kitchens as last refreshed. */
@@ -452,7 +457,7 @@ function accountPicker(backend: HireBackend): { el: HTMLElement; start: () => vo
   const el = h("div", { class: "account-pick" }, h("label", {}, h("span", {}, "Account"), select), h("div", { class: "row" }, signIn), panel);
   return {
     el,
-    start: begin,
+    start: () => { if (!active) begin(); },
     chosen: () => ({ id: select.value, text: select.selectedOptions[0]?.textContent?.replace(/ · \d+% used$/, "") ?? select.value }),
   };
 }
