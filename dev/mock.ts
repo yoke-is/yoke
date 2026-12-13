@@ -79,6 +79,7 @@ if (params.has("epics")) {
     { id: "yoke-b9z", title: "Board round 3: ranked epics, epic pills and the chat backlinks that jump to a message", status: "open", issue_type: "epic", rank: 2 } as never,
     { id: "yoke-b9z.1", title: "Rank epics", status: "open", issue_type: "task", parent: "yoke-b9z" },
     { id: "yoke-u2p", title: "Auto-update", status: "open", issue_type: "epic", priority: 1 } as never,
+    { id: "yoke-u2p.1", title: "The updater crashes on launch", status: "open", issue_type: "bug", parent: "yoke-u2p", priority: 0 } as never,
     { id: "yoke-q7d", title: "Docs site", status: "open", issue_type: "epic", priority: 3 } as never,
   );
 }
