@@ -7,8 +7,11 @@ import { call, render, setMode } from "../app";
 import type { Bead } from "../boardLogic";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { graphOf, memoryItems, savedItems, type Category, type Filter, type Item, type MemoryState, type SavedMemory } from "../memoryLogic";
+import { chatKey, creditLine, graphOf, memoryItems, savedItems, type Category, type Filter, type Item, type MemoryState, type SavedMemory } from "../memoryLogic";
+import { threadTurns } from "../chat";
+import type { Turn } from "../thread";
 import { icon } from "./icons";
+import { showInChat } from "./chatView";
 
 const KIND: Record<Category, { icon: IconNode; word: string }> = {
   decision: { icon: Gavel, word: "Decision" },
@@ -82,6 +85,7 @@ async function load(p: Project, redraw = true) {
     beads: beads.status === "fulfilled" ? beads.value : [],
     saved: saved.status === "fulfilled" ? saved.value : (saved.reason as UiError),
   });
+  if (saved.status === "fulfilled") forPills.set(p.id, { list: saved.value, read: Date.now() });
   render();
   revealFocus();
 }
@@ -106,6 +110,7 @@ async function save(p: Project, key: string, text: string, priority: number | nu
   try {
     const saved = await call<SavedMemory[]>("memories_list", { id: p.id });
     const got = loaded.get(p.id);
+    forPills.set(p.id, { list: saved, read: Date.now() });
     if (got) {
       got.saved = saved;
       delete got.stale;
@@ -138,12 +143,12 @@ export function memoryView(p: Project): HTMLElement {
     // This draw already shows "Reading the chat…".
     void load(p, false);
   }
+  here = { project: p.id, turns: threadTurns(p.id) };
   const got = loaded.get(p.id) ?? { memory: "loading", beads: [], saved: "loading" };
   const m = got.memory;
   const known = new Set(got.beads.map((b) => b.id));
   const found = m !== "loading" && m.state === "ready" ? memoryItems(m.moments, known, filter) : [];
-  // Saved memories belong to the project, not to whoever said them, so only All shows them.
-  const saved = Array.isArray(got.saved) && filter === "all" ? savedItems(got.saved, known) : [];
+  const saved = Array.isArray(got.saved) ? savedItems(got.saved, known, filter) : [];
   const graphed = [...found, ...saved.filter((it) => it.beads.length)];
   const body = h(
     "div",
@@ -172,8 +177,7 @@ function savedList(p: Project, got: Loaded, items: Item[]): HTMLElement {
   const list = h("ol", { class: "mem-saved", "aria-label": "Saved memories" }, h("li", { class: "mem-day" }, "Saved"));
   if (raw === "loading") list.append(h("li", { class: "mem-empty" }, "Loading…"));
   else if (!Array.isArray(raw)) list.append(h("li", { class: "mem-empty" }, `Can't read saved memories: ${raw.message}`));
-  else if (filter !== "all") list.append(h("li", { class: "mem-empty" }, "Saved memories show under All."));
-  else if (!items.length) list.append(h("li", { class: "mem-empty" }, "None yet."));
+  else if (!items.length) list.append(h("li", { class: "mem-empty" }, filter === "all" ? "None yet." : filter === "people" ? "None from people yet." : "None that agents saved unasked."));
   if (got.stale) list.append(h("li", { class: "mem-empty" }, got.stale));
   for (const why of got.failed?.values() ?? []) list.append(h("li", { class: "mem-empty mem-error" }, why));
   if (focusKey && Array.isArray(raw) && !raw.some((m) => m.key === focusKey)) list.append(h("li", { class: "mem-empty" }, `Nothing is saved as mem:${focusKey} in this project.`));
@@ -182,7 +186,7 @@ function savedList(p: Project, got: Loaded, items: Item[]): HTMLElement {
 }
 
 function savedRow(it: Item): HTMLElement {
-  const row = button(
+  const edit_ = button(
     [h("span", { class: "mem-pri" }, it.priority === null || it.priority === undefined ? "–" : `P${it.priority}`), h("span", { class: "mem-text" }, it.text), h("span", { class: "mem-id" }, `mem:${it.key}`)],
     () => {
       edit(it.key!);
@@ -191,11 +195,10 @@ function savedRow(it: Item): HTMLElement {
       render();
       revealFocus();
     },
-    `mem-row saved${picked === it.id ? " on" : ""}`,
+    "mem-open",
   );
-  row.dataset.id = it.id;
-  row.title = "Edit this memory";
-  return h("li", {}, row);
+  edit_.title = "Edit this memory";
+  return h("li", { class: `mem-row saved${picked === it.id ? " on" : ""}`, "data-id": it.id }, edit_, credit(it, true));
 }
 
 function editor(p: Project, it: Item): HTMLElement {
@@ -209,7 +212,7 @@ function editor(p: Project, it: Item): HTMLElement {
   return h(
     "li",
     { class: "mem-edit on", "data-id": it.id },
-    h("span", { class: "mem-id" }, `mem:${it.key}`),
+    h("div", { class: "mem-edit-head" }, h("span", { class: "mem-id" }, `mem:${it.key}`), credit(it, true)),
     text,
     h(
       "div",
@@ -249,16 +252,60 @@ function pick(id: string) {
   if (picked) document.querySelector(`.mem-lists [data-id="${CSS.escape(picked)}"]`)?.scrollIntoView({ block: "nearest" });
 }
 
-function credit(it: Item): HTMLElement {
-  if (it.origin === "saved") return h("span", { class: "mem-credit" }, h("span", { class: "mem-origin" }, "Saved"));
-  return h("span", { class: "mem-credit" }, it.category === "memory" ? h("span", { class: "mem-origin" }, "Found") : null, icon(it.source === "agent" ? Bot : User, 12), it.by);
+/** Each project's saved memories as last read, for the chat's pills; read again for a key it
+ *  hasn't got, at most every PILL_MS. */
+const forPills = new Map<string, { list: SavedMemory[]; read: number }>();
+const asking = new Set<string>();
+export const PILL_MS = 30_000;
+
+/** Saved memory `key` of `project` for a chat pill: undefined until read (the read redraws). */
+export function savedMemory(project: string, key: string): SavedMemory | undefined {
+  const got = forPills.get(project);
+  const hit = got?.list.find((m) => m.key === key);
+  if (hit || asking.has(project) || (got && Date.now() - got.read < PILL_MS)) return hit;
+  asking.add(project);
+  call<SavedMemory[]>("memories_list", { id: project })
+    .then((list) => {
+      forPills.set(project, { list, read: Date.now() });
+      render();
+    })
+    // No detail is shown when the memories can't be read; the pill still opens the view.
+    .catch(() => forPills.set(project, { list: got?.list ?? [], read: Date.now() }))
+    .finally(() => asking.delete(project));
+  return undefined;
 }
+
+/** "Lena Ortiz, Sat, Dec 13, 1:20 AM" for a saved memory; null when it records nobody. */
+export function savedTrail(m: SavedMemory): string | null {
+  return m.said ? [m.said.by, when(m.said.at)].filter(Boolean).join(", ") : null;
+}
+
+/** The project drawn, and its thread, to link items back to their message. */
+let here: { project: string; turns: Turn[] } = { project: "", turns: [] };
+
+const when = (ms: number) => (ms ? `${day(ms)}, ${time(ms)}` : "");
+
+/** Saved or found and who defined it; in a list (`link`), when it was saved and a way back to its message. */
+function credit(it: Item, link = false): HTMLElement {
+  const origin = it.category === "memory" || it.origin === "saved" ? h("span", { class: "mem-origin" }, it.origin === "saved" ? "Saved" : "Found") : null;
+  const who = h("span", { class: "mem-who" }, icon(it.source === "agent" ? Bot : User, 12), creditLine(it));
+  // Lists show when a memory was saved; a graph card is too narrow, so its title says it.
+  const at = link && it.origin === "saved" && it.at ? h("span", { class: "mem-when" }, when(it.at)) : null;
+  const key = link ? chatKey(here.turns, it.message, it.origin === "found" ? it.messageAt : undefined) : null;
+  const project = here.project;
+  const jump = key ? button("In chat", () => showInChat(project, key), "mem-link") : null;
+  if (jump) jump.title = "Show the message this came from";
+  return h("span", { class: "mem-credit" }, origin, who, at, jump);
+}
+
+/** Who and when, for a title. */
+const trail = (it: Item) => [creditLine(it), when(it.at)].filter(Boolean).join(", ");
 
 function node(it: Item): HTMLElement {
   const k = KIND[it.category];
   const b = button([h("span", { class: "mem-kind" }, icon(k.icon, 12), k.word), h("span", { class: "mem-text" }, it.text), credit(it)], () => pick(it.id), `mem-node ${it.category}${picked === it.id ? " on" : ""}`);
   b.dataset.id = it.id;
-  b.setAttribute("title", it.origin === "saved" ? `Saved memory mem:${it.key}: ${it.text}` : `${k.word} by ${it.by}: ${it.text}`);
+  b.setAttribute("title", `${it.origin === "saved" ? `Saved memory mem:${it.key}` : k.word}: ${it.text} (${trail(it)})`);
   return b;
 }
 
@@ -339,7 +386,7 @@ function timeline(items: Item[]): HTMLElement {
       h("span", { class: "mem-kind", title: k.word }, icon(k.icon, 14)),
       h("span", { class: "mem-text" }, it.text),
       ...it.beads.map((b) => h("span", { class: "mem-id" }, b)),
-      credit(it),
+      credit(it, true),
     );
     list.append(row);
   }
@@ -354,4 +401,6 @@ export function resetMemory() {
   shown = null;
   focusKey = null;
   edit(null);
+  forPills.clear();
+  asking.clear();
 }

@@ -7,7 +7,12 @@ let memory: unknown = { state: "off" };
 let listFails = false;
 let holdSave: Promise<void> | null = null;
 let saveFails = false;
-let saved = [{ key: "crawl-cap", text: "Cap srch-44 at 4x", priority: 1 }, { key: "never-idle", text: "No agent is idle", priority: null }];
+type Said = { by: string; at: number; message: string | null } | null;
+let saved: { key: string; text: string; priority: number | null; said: Said }[] = [
+  { key: "crawl-cap", text: "Cap srch-44 at 4x", priority: 1, said: { by: "Lena Ortiz", at: 1_000, message: "m1" } },
+  { key: "never-idle", text: "No agent is idle", priority: null, said: null },
+];
+const setView = vi.fn();
 const setMode = vi.fn();
 vi.mock("../app", () => ({
   call: vi.fn(async (cmd: string, a?: Record<string, unknown>) => {
@@ -20,7 +25,7 @@ vi.mock("../app", () => ({
     if (cmd === "memory_save") {
       if (holdSave) await holdSave;
       if (saveFails) throw { kind: "failed", message: "bd is locked" };
-      saved = saved.map((m) => (m.key === a?.key ? { key: m.key, text: String(a?.text), priority: (a?.priority as number | null) ?? null } : m));
+      saved = saved.map((m) => (m.key === a?.key ? { ...m, text: String(a?.text), priority: (a?.priority as number | null) ?? null } : m));
       return null;
     }
     if (cmd === "beads_list") return [{ id: "srch-44", title: "Raise the crawl rate", issue_type: "task", parent: null, description: "", status: "open", priority: 2, assignee: null, labels: [], dependencies: [], created_at: null, updated_at: null, closed_at: null }];
@@ -28,12 +33,14 @@ vi.mock("../app", () => ({
   }),
   render: vi.fn(),
   setMode: (m: unknown) => setMode(m),
+  setView: (v: unknown) => setView(v),
+  state: { projects: [], role: "host" },
 }));
 
 const { focusMemory, memoryView, resetMemory } = await import("./memoryView");
 const p: Project = { id: "p1", name: "Search", folder: "/x", kitchen: { host: "local", name: "search" } };
 const flush = () => new Promise((r) => setTimeout(r, 0));
-const moment = (id: string, kind: string, text: string, key: string, at: number) => ({ id, kind, title: null, text, speaker: { key, name: key.split(":")[1] }, at, turn_ids: [] });
+const moment = (id: string, kind: string, text: string, key: string, at: number, human?: string | null, message?: string) => ({ id, kind, title: null, text, speaker: { key, name: key.split(":")[1] }, at, turn_ids: [], human, message });
 
 /** Draw, let the reads land, draw again (as the app's render would). */
 async function drawn(): Promise<HTMLElement> {
@@ -60,20 +67,28 @@ describe("the Memory view", () => {
     expect(setMode).toHaveBeenCalledWith({ kind: "settings" });
   });
 
-  it("graphs and lists decisions, memories and actions, credited, with a filter for people or agents", async () => {
+  it("graphs and lists decisions, memories and actions, each credited to its human, with a filter for people or agents", async () => {
     memory = {
       state: "ready",
       moments: [
-        moment("d", "decision", "Start srch-44 with 500 sites", "person:Marcus Webb", 2_000),
-        moment("a", "request.do", "I'll start srch-44 once approved", "agent:crawler", 3_000),
-        moment("m", "memory", "Infra caps the crawl at 4x", "person:Marcus Webb", 1_000),
-        moment("q", "question.open", "Why?", "person:Dev Okafor", 4_000),
+        moment("d", "decision", "Start srch-44 with 500 sites", "person:Marcus Webb", 2_000, "Marcus Webb", "m2"),
+        moment("a", "request.do", "I'll start srch-44 once approved", "agent:crawler", 3_000, "Marcus Webb", "m2"),
+        moment("m", "memory", "Infra caps the crawl at 4x", "person:Marcus Webb", 1_000, "Marcus Webb", "m1"),
+        moment("n", "memory", "Crawls stall on Fridays", "agent:crawler", 3_500, null, "o1"),
+        moment("q", "question.open", "Why?", "person:Dev Okafor", 4_000, "Dev Okafor", "m3"),
       ],
     };
     const el = await drawn();
     expect(el.querySelectorAll(".mem-hub")).toHaveLength(1);
-    expect([...el.querySelectorAll(".mem-timeline .mem-row .mem-text")].map((t) => t.textContent)).toEqual(["I'll start srch-44 once approved", "Start srch-44 with 500 sites", "Infra caps the crawl at 4x"]);
-    expect(el.querySelector(".mem-timeline .mem-row")!.textContent).toContain("crawler");
+    const rows = () => [...el.querySelectorAll(".mem-timeline .mem-row")].map((r) => [r.querySelector(".mem-text")!.textContent, r.querySelector(".mem-who")!.textContent]);
+    expect(rows()).toEqual([
+      ["Crawls stall on Fridays", "crawler, unasked"],
+      ["I'll start srch-44 once approved", "Marcus Webb via crawler"],
+      ["Start srch-44 with 500 sites", "Marcus Webb"],
+      ["Infra caps the crawl at 4x", "Marcus Webb"],
+    ]);
+    // Saved memories name their human and when too, or say nobody is on record.
+    expect([...el.querySelectorAll(".mem-saved .mem-row .mem-who")].map((w) => w.textContent)).toEqual(["Lena Ortiz", "Not recorded"]);
     // A saved memory that names a task is in the graph too, marked as saved; Sparkle's memory as found.
     const saved = el.querySelector<HTMLElement>('.mem-node[data-id="mem:crawl-cap"]')!;
     expect(saved.textContent).toContain("Saved");
@@ -81,8 +96,14 @@ describe("the Memory view", () => {
 
     [...el.querySelectorAll(".mem-filter button")].find((b) => b.textContent === "Agents")!.dispatchEvent(new Event("click"));
     const agents = memoryView(p);
-    expect([...agents.querySelectorAll(".mem-timeline .mem-row .mem-text")].map((t) => t.textContent)).toEqual(["I'll start srch-44 once approved"]);
+    // An agent's answer to Marcus is his; only what an agent raised unasked is the agents'.
+    expect([...agents.querySelectorAll(".mem-timeline .mem-row .mem-text")].map((t) => t.textContent)).toEqual(["Crawls stall on Fridays"]);
     expect(agents.querySelectorAll(".mem-saved .mem-row")).toHaveLength(0);
+    [...agents.querySelectorAll(".mem-filter button")].find((b) => b.textContent === "People")!.dispatchEvent(new Event("click"));
+    const people = memoryView(p);
+    expect(people.querySelectorAll(".mem-timeline .mem-row")).toHaveLength(3);
+    // A memory with nobody on record is under All only.
+    expect([...people.querySelectorAll(".mem-saved .mem-row")].map((r) => r.getAttribute("data-id"))).toEqual(["mem:crawl-cap"]);
   });
 
   it("credits Sparkle with a link to sparkle.ai, opened outside the app", async () => {
@@ -210,5 +231,39 @@ describe("the Memory view", () => {
       holdSave = null;
       saveFails = false;
     }
+  });
+
+  it("links an item back to the message it came from, when the thread still has it", async () => {
+    const { chat } = await import("../chat");
+    chat.threads.set("p1", [
+      { type: "sent", id: "m1", at: 1_000, text: "Cap the crawl at 4x", to: "p1", label: "AD" },
+      { type: "reply", id: "m1", at: 1_500, file: "m1.md", seq: null, is_final: true, text: "Noted." },
+    ] as never);
+    try {
+      memory = { state: "ready", moments: [moment("r", "memory", "Crawl capped at 4x", "agent:Concierge", 1_500, "Lena Ortiz", "m1"), moment("x", "decision", "Old one", "person:Pat", 900, "Pat", "gone")] };
+      const el = await drawn();
+      const link = (id: string) => el.querySelector<HTMLButtonElement>(`.mem-lists [data-id="${id}"] .mem-link`);
+      // The agent's line is the first reply to m1; a message the thread lost has no link.
+      expect(link("x")).toBeNull();
+      link("r")!.click();
+      expect(setView).toHaveBeenLastCalledWith("chat");
+      // The saved memory goes to its message itself.
+      expect(link("mem:crawl-cap")).not.toBeNull();
+      expect(link("mem:never-idle")).toBeNull();
+    } finally {
+      chat.threads.delete("p1");
+    }
+  });
+
+  it("gives a chat pill's detail who saved the memory for, and when", async () => {
+    const { savedMemory, savedTrail } = await import("./memoryView");
+    expect(savedMemory("p1", "crawl-cap")).toBeUndefined();
+    await flush();
+    const m = savedMemory("p1", "crawl-cap")!;
+    expect(savedTrail(m)).toMatch(/^Lena Ortiz, /);
+    expect(savedTrail(savedMemory("p1", "never-idle")!)).toBeNull();
+    // An unknown key doesn't read the list again right away.
+    savedMemory("p1", "nope");
+    expect(calls.filter(([c]) => c === "memories_list")).toHaveLength(1);
   });
 });

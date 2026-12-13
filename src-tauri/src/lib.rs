@@ -27,6 +27,7 @@ pub mod replacements;
 pub mod report;
 pub mod room;
 pub mod rooms;
+pub mod said;
 pub mod seal;
 pub mod setup;
 pub mod sparkle;
@@ -914,7 +915,8 @@ async fn memories_list(b: State<'_, Bridge>, id: String) -> R<Vec<beads::SavedMe
     .await
 }
 
-/// Save a memory's text and priority in the project's beads, under the host's name.
+/// Save a memory's text and priority in the project's beads, under the host's name; it keeps
+/// the human it came from, or names the host if it had none.
 #[tauri::command]
 async fn memory_save(
     b: State<'_, Bridge>,
@@ -932,6 +934,7 @@ async fn memory_save(
             &text,
             priority,
             &actor,
+            chat::now_ms(),
         )?)
     })
     .await

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Bead } from "./boardLogic";
-import { beadFinder, categoryOf, savedItems, splitMemoryKeys, headline, graphOf, memoryItems, sourceOf, type Moment } from "./memoryLogic";
+import { beadFinder, categoryOf, savedItems, splitMemoryKeys, headline, graphOf, memoryItems, sourceOf, type Moment, chatKey, creditLine } from "./memoryLogic";
 
 const bead = (id: string, title: string, issue_type = "task", parent: string | null = null): Bead => ({
   id, title, issue_type, parent, description: "", status: "open", priority: 2, assignee: null, labels: [], dependencies: [], created_at: null, updated_at: null, closed_at: null,
@@ -38,16 +38,39 @@ describe("what the Memory view keeps from Sparkle's moments", () => {
     expect(beadFinder(ids)("see my-app-3f2x and srch-42.12")).toEqual([]);
   });
 
-  it("filters by who said it and orders the timeline newest first", () => {
+  it("filters by the human who defined each item and orders the timeline newest first", () => {
+    const traced = (m: Moment, human: string | null, message: string): Moment => ({ ...m, human, message });
     const ms = [
-      moment("1", "decision", "Ship srch-45", "person:Lena Ortiz", "Lena Ortiz", 10),
-      moment("2", "request.do", "I'll write srch-43", "agent:tests", "tests", 30),
-      moment("3", "question.open", "Why?", "person:Dev Okafor", "Dev Okafor", 40),
+      traced(moment("1", "decision", "Ship srch-45", "person:Lena Ortiz", "Lena Ortiz", 10), "Lena Ortiz", "m1"),
+      // An agent's answer is the asker's: Dev defined it, the tests agent put it in words.
+      traced(moment("2", "request.do", "I'll write srch-43", "agent:tests", "tests", 30), "Dev Okafor", "m2"),
+      // An agent writing unasked has no human behind it.
+      traced(moment("3", "memory", "Crawls stall on Fridays", "agent:crawler", "crawler", 35), null, "o1"),
+      moment("4", "question.open", "Why?", "person:Dev Okafor", "Dev Okafor", 40),
+      // A read the core couldn't trace: nobody on record, so it shows only under All.
+      moment("5", "decision", "Freeze on Friday", "agent:review", "review", 50),
     ];
     const known = new Set(["srch-45", "srch-43"]);
-    expect(memoryItems(ms, known, "all").map((i) => i.id)).toEqual(["2", "1"]);
-    expect(memoryItems(ms, known, "people").map((i) => i.id)).toEqual(["1"]);
-    expect(memoryItems(ms, known, "agents").map((i) => [i.id, i.by, i.source, i.beads])).toEqual([["2", "tests", "agent", ["srch-43"]]]);
+    expect(memoryItems(ms, known, "all").map((i) => i.id)).toEqual(["5", "3", "2", "1"]);
+    expect(memoryItems(ms, known, "people").map((i) => [i.id, creditLine(i)])).toEqual([
+      ["2", "Dev Okafor via tests"],
+      ["1", "Lena Ortiz"],
+    ]);
+    expect(memoryItems(ms, known, "agents").map((i) => [i.id, creditLine(i), i.message])).toEqual([["3", "crawler, unasked", "o1"]]);
+    expect(creditLine(memoryItems(ms, known, "all")[0])).toBe("Not recorded");
+  });
+
+  it("links an item back to the line it came from in the chat, or to nothing once the thread has lost it", () => {
+    const turn = (id: string, at: number, replies: number[], posted = false) =>
+      ({ id, at, text: "", to: "p", label: "", answered: true, posted, author: { name: "", role: "host" }, replies: replies.map((r) => ({ at: r, text: "x", isFinal: true })) }) as never;
+    const turns = [turn("m1", 100, [200, 300]), turn("o1", 400, [400], true)];
+    expect(chatKey(turns, "m1", 100)).toBe("m1");
+    expect(chatKey(turns, "m1", 300)).toBe("m1#1");
+    expect(chatKey(turns, "m1")).toBe("m1");
+    // A posted note's line is its first reply, though it shares the turn's time.
+    expect(chatKey(turns, "o1", 400)).toBe("o1#0");
+    expect(chatKey(turns, "gone", 1)).toBeNull();
+    expect(chatKey(turns, null)).toBeNull();
   });
 });
 
@@ -98,11 +121,23 @@ describe("saved memories (bd remember)", () => {
   });
 
   it("are memory items marked saved, linked to the beads they name, apart from what Sparkle found", () => {
-    const items = savedItems([{ key: "crawl-cap", text: "Cap srch-44 at 4x", priority: 1 }, { key: "idle", text: "Never idle", priority: null }], new Set(["srch-44"]));
+    const said = { by: "DROdio", at: 1_797_124_800_000, message: "m7" };
+    const saved = [
+      { key: "crawl-cap", text: "Cap srch-44 at 4x", priority: 1, said },
+      { key: "idle", text: "Never idle", priority: null, said: null },
+    ];
+    const items = savedItems(saved, new Set(["srch-44"]));
     expect(items.map((i) => [i.id, i.origin, i.category, i.key, i.priority, i.beads])).toEqual([
       ["mem:crawl-cap", "saved", "memory", "crawl-cap", 1, ["srch-44"]],
       ["mem:idle", "saved", "memory", "idle", null, []],
     ]);
+    // Each names the human it came from, when, and its message; one saved without that says so.
+    expect(items.map((i) => [creditLine(i), i.at, i.message, i.source])).toEqual([
+      ["DROdio", 1_797_124_800_000, "m7", "person"],
+      ["Not recorded", 0, null, "unknown"],
+    ]);
+    expect(savedItems(saved, new Set(), "people").map((i) => i.key)).toEqual(["crawl-cap"]);
+    expect(savedItems(saved, new Set(), "agents")).toEqual([]);
     const found = memoryItems([moment("1", "memory", "x", "person:Lena Ortiz", "Lena Ortiz")], new Set(), "all");
     expect(found[0].origin).toBe("found");
   });
