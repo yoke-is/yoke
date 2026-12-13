@@ -8,6 +8,8 @@ const GUEST_TYPES: ReadonlySet<string> = new Set(["send", "presence", "yjs"]);
 
 export const AUTH_TIMEOUT_MS = 5_000;
 export const BACKLOG_MAX = 500;
+/** `yjs` updates keep their own budget, so a burst of them can't push a guest's `send` out before the host replays it. */
+export const YJS_BACKLOG_MAX = 500;
 export const BACKLOG_MS = 24 * 60 * 60 * 1000;
 export const INVITE_MS = 7 * 24 * 60 * 60 * 1000;
 export const MAX_BODY = 256 * 1024;
@@ -394,7 +396,15 @@ export class Room extends DurableObject<RoomEnv> {
     const now = Date.now();
     this.setMeta("seq", String(seq));
     this.sql.exec("INSERT INTO frames (seq, ts, frame) VALUES (?, ?, ?)", seq, now, JSON.stringify(frame));
-    this.sql.exec("DELETE FROM frames WHERE seq <= ? OR ts < ?", seq - BACKLOG_MAX, now - BACKLOG_MS);
+    // Prune only the new frame's class: yjs updates, or everything else.
+    const yjs = frame.type === "yjs" ? 1 : 0;
+    this.sql.exec(
+      `DELETE FROM frames WHERE ts < ? OR seq IN (
+         SELECT seq FROM frames WHERE (json_extract(frame, '$.type') = 'yjs') = ? ORDER BY seq DESC LIMIT -1 OFFSET ?)`,
+      now - BACKLOG_MS,
+      yjs,
+      yjs ? YJS_BACKLOG_MAX : BACKLOG_MAX,
+    );
     return seq;
   }
 
