@@ -122,6 +122,8 @@ mod tests {
                     Err(e) => panic!("{e}"),
                 }
             };
+            // The accepted socket inherits the listener's non-blocking mode on macOS.
+            socket.set_nonblocking(false).unwrap();
             socket
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();
@@ -131,6 +133,19 @@ mod tests {
             socket.write_all(response.as_bytes()).unwrap();
         });
         base
+    }
+
+    #[test]
+    fn the_test_server_waits_for_a_request_that_arrives_late() {
+        let base = serve("200 OK", "{}", |request| {
+            assert!(request.starts_with("GET /late"))
+        });
+        let mut client = std::net::TcpStream::connect(base.trim_start_matches("http://")).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        client.write_all(b"GET /late HTTP/1.1\r\n\r\n").unwrap();
+        let mut response = String::new();
+        let _ = client.read_to_string(&mut response);
+        assert!(response.starts_with("HTTP/1.1 200 OK"), "{response:?}");
     }
 
     #[test]
