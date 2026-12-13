@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod activity;
 mod agent;
 
 /// An agent as named in the project's roster. Project ids disambiguate Macs.
@@ -96,6 +97,15 @@ pub fn display_name(name: &str) -> String {
     flat.trim_end().to_string()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentActivity {
+    Ticket,
+    Report,
+    Hired,
+    ClockedOut,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
@@ -115,6 +125,8 @@ pub enum Event {
         is_final: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_hash: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        activity: Option<AgentActivity>,
     },
     /// A message from the human. `to` is the project whose chief of staff got it.
     /// `context`: the block describing what the user had selected, sent ahead of `text`.
@@ -193,6 +205,7 @@ pub fn text_with_image_notice(text: &str, notice: &str) -> String {
 pub struct Threads {
     dir: PathBuf,
     write: Mutex<()>,
+    audit: Mutex<()>,
     polling: Mutex<HashSet<String>>,
     /// Messages being cancelled (thread/id), so a second cancel of one can't also tell the Concierge.
     cancelling: Mutex<HashSet<String>>,
@@ -205,6 +218,7 @@ impl Threads {
         Threads {
             dir: app_dir.join("threads"),
             write: Mutex::new(()),
+            audit: Mutex::new(()),
             polling: Mutex::new(HashSet::new()),
             cancelling: Mutex::new(HashSet::new()),
             outbox_errors: Mutex::new(HashMap::new()),
@@ -690,6 +704,7 @@ pub fn open_messages(events: &[Event], now: u64) -> Vec<(String, String)> {
                 at,
                 to,
                 reply_to: None,
+                activity: None,
                 ..
             } if !answered.contains(id.as_str()) && now.saturating_sub(*at) < POLL_FOR_MS => {
                 Some((id.clone(), to.project.clone()))

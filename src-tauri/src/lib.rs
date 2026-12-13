@@ -932,7 +932,7 @@ async fn chat_poll(
         }));
     }
     let t = Arc::clone(t.inner());
-    blocking(&b, move |b| Ok(t.poll(b, &id)?)).await
+    blocking(&b, move |b| Ok(t.poll_with_activity(b, &id)?)).await
 }
 
 /// Post what the project's Concierge left in its outbox; returns the whole thread.
