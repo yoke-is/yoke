@@ -1,0 +1,294 @@
+//! An agent stopped at a numbered choice on its screen (a permission prompt, a
+//! picker), as an ask the person answers in one click. Before a key is pressed
+//! the screen is read again and must still show the same ask.
+
+use regex::Regex;
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::sync::OnceLock;
+
+/// Lines of the agent's screen kept with a prompt, so the person sees what it is about.
+const EXCERPT_LINES: usize = 12;
+const MAX_OPTIONS: usize = 9;
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Ask {
+    pub id: String,
+    pub project: String,
+    /// The agent whose screen shows the prompt.
+    pub agent: String,
+    pub question: String,
+    /// What the prompt is about, as plain lines (see [`Prompt::subject`]).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub subject: String,
+    /// The screen around a prompt, verbatim.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub excerpt: String,
+    /// A prompt's options, in order; option `i` is answered with key `i + 1`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+}
+
+/// A numbered choice on a screen: the question above it and each option's
+/// label (which is also what must still be on screen to press it).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Prompt {
+    pub question: String,
+    pub options: Vec<String>,
+    pub excerpt: String,
+    /// What the prompt is about: the lines above its options, without the
+    /// box, the cursor or anything that ticks while it waits.
+    pub subject: String,
+}
+
+/// A status line that changes while a prompt waits, by its shape: one ending
+/// in a parenthesised note that offers the interrupt key ("Working (3s • esc
+/// to interrupt)", "… (esc to cancel, 5s)"), or a spinner frame and one word
+/// with an ellipsis ("✻ Thinking…", "· Thinking… (12s)"). Content that
+/// merely mentions these ("grep 'esc to'", "* Update the handler…") stays.
+/// A status line with neither shape ("Working (3s)") is not recognised.
+fn ticking(line: &str) -> bool {
+    static SHAPES: OnceLock<[Regex; 2]> = OnceLock::new();
+    let [hint, spinner] = SHAPES.get_or_init(|| {
+        [
+            Regex::new(r"\((?:[^()]*[\s,·•])?esc to [a-z]+[^()]*\)\s*$").expect("valid"),
+            Regex::new(r"^[·*✻✶✳✢✽⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] \S+…(?:\s*\(.*\))?$").expect("valid"),
+        ]
+    });
+    hint.is_match(line) || spinner.is_match(line)
+}
+
+fn border(line: &str) -> bool {
+    line.chars().all(|c| "─━═-_ ╭╮╰╯".contains(c))
+}
+
+/// A screen line without the box drawn around a prompt.
+fn inner(line: &str) -> &str {
+    line.trim().trim_matches(['│', '┃', '|']).trim()
+}
+
+fn cursor(line: &str) -> bool {
+    inner(line).starts_with(['❯', '>', '›'])
+}
+
+/// `│ ❯ 2. Yes, and don't ask again │` → (2, "Yes, and don't ask again").
+fn option(line: &str) -> Option<(usize, String)> {
+    let s = inner(line).trim_start_matches(['❯', '>', '›']).trim_start();
+    let (n, rest) = s.split_once(". ")?;
+    let n: usize = n.parse().ok()?;
+    let label = rest.trim();
+    ((1..=MAX_OPTIONS).contains(&n) && !label.is_empty()).then(|| (n, label.to_string()))
+}
+
+/// The last numbered choice on the screen, if its options run 1, 2, 3… with
+/// a cursor on one of them and a question above. Anything else is not a prompt.
+pub fn prompt(screen: &[String]) -> Option<Prompt> {
+    let last = screen.iter().rposition(|l| option(l).is_some())?;
+    let mut first = last;
+    while first > 0 && option(&screen[first - 1]).is_some() {
+        first -= 1;
+    }
+    let block = &screen[first..=last];
+    let opts: Vec<(usize, String)> = block.iter().filter_map(|l| option(l)).collect();
+    if opts.len() < 2 || opts.iter().enumerate().any(|(i, (n, _))| *n != i + 1) {
+        return None;
+    }
+    if !block.iter().any(|l| cursor(l)) {
+        return None;
+    }
+    let question = screen[..first]
+        .iter()
+        .rev()
+        .map(|l| inner(l))
+        .find(|l| !l.is_empty() && !border(l))?
+        .to_string();
+    let from = first.saturating_sub(EXCERPT_LINES - opts.len().min(EXCERPT_LINES));
+    let subject = screen[from..first]
+        .iter()
+        .map(|l| inner(l).split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|l| !l.is_empty() && !border(l) && !ticking(l))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some(Prompt {
+        subject,
+        question,
+        options: opts.into_iter().map(|(_, l)| l).collect(),
+        excerpt: screen[from..=last]
+            .join("\n")
+            .trim_matches('\n')
+            .to_string(),
+    })
+}
+
+/// A stable digest of `parts` (ids are kept on disk and on the phone, so
+/// they must not change with the toolchain).
+fn hash(parts: &[&str]) -> String {
+    let mut h = Sha256::new();
+    for p in parts {
+        h.update((p.len() as u64).to_le_bytes());
+        h.update(p.as_bytes());
+    }
+    h.finalize()[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The ask for a prompt on `agent`'s screen. Its id covers the screen around
+/// the prompt, not just its question: "Do you want to proceed? 1. Yes" asks
+/// about a different command each time, and an answer must only ever go to
+/// the one the person saw.
+pub fn prompt_ask(project: &str, agent: &str, p: &Prompt) -> Ask {
+    let mut parts = vec![project, agent, p.question.as_str(), p.subject.as_str()];
+    parts.extend(p.options.iter().map(String::as_str));
+    Ask {
+        id: format!("p{}", hash(&parts)),
+        project: project.into(),
+        agent: agent.into(),
+        question: p.question.clone(),
+        subject: p.subject.clone(),
+        excerpt: p.excerpt.clone(),
+        options: p.options.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lines(s: &str) -> Vec<String> {
+        s.lines().map(String::from).collect()
+    }
+
+    const EDIT: &str = "\
+⏺ Update(src/room.rs)
+  ⎿  Updated src/room.rs with 2 additions
+╭──────────────────────────────────────────╮
+│ Edit file                                │
+│ Do you want to make this edit to room.rs?│
+│ ❯ 1. Yes                                 │
+│   2. Yes, and don't ask again this session│
+│   3. No, and tell Claude what to do differently (esc)│
+╰──────────────────────────────────────────╯";
+
+    #[test]
+    fn a_claude_code_permission_prompt_parses_into_its_question_and_options() {
+        let p = prompt(&lines(EDIT)).unwrap();
+        assert_eq!(p.question, "Do you want to make this edit to room.rs?");
+        assert_eq!(
+            p.options,
+            [
+                "Yes",
+                "Yes, and don't ask again this session",
+                "No, and tell Claude what to do differently (esc)"
+            ]
+        );
+        assert!(p.excerpt.contains("Update(src/room.rs)"));
+    }
+
+    #[test]
+    fn a_plain_numbered_list_is_not_a_prompt() {
+        let list = "Plan:\n1. Read the spec\n2. Write tests\n3. Ship";
+        assert_eq!(prompt(&lines(list)), None, "no cursor");
+        let gap = "Pick one\n❯ 1. Yes\n  3. No";
+        assert_eq!(prompt(&lines(gap)), None, "options must run 1, 2, 3");
+        let one = "Continue?\n❯ 1. Yes";
+        assert_eq!(prompt(&lines(one)), None, "one option is no choice");
+        assert_eq!(prompt(&lines("❯ 1. Yes\n  2. No")), None, "no question");
+    }
+
+    #[test]
+    fn the_last_choice_on_screen_is_the_one_asked() {
+        let s = format!("Old?\n❯ 1. A\n  2. B\nsome output\n{EDIT}");
+        assert_eq!(prompt(&lines(&s)).unwrap().options.len(), 3);
+    }
+
+    #[test]
+    fn an_ask_keeps_its_id_while_the_same_prompt_is_up() {
+        let p = prompt(&lines(EDIT)).unwrap();
+        let a = prompt_ask("P", "eng1", &p);
+        assert_eq!(a.id, prompt_ask("P", "eng1", &p).id);
+        assert_ne!(a.id, prompt_ask("P", "eng2", &p).id);
+    }
+
+    #[test]
+    fn the_same_question_about_another_command_is_another_ask() {
+        let a = prompt(&lines(EDIT)).unwrap();
+        let b = prompt(&lines(
+            &EDIT.replace("Update(src/room.rs)", "Bash(rm -rf ~)"),
+        ))
+        .unwrap();
+        assert_eq!((&a.question, &a.options), (&b.question, &b.options));
+        assert_ne!(
+            prompt_ask("P", "eng1", &a).id,
+            prompt_ask("P", "eng1", &b).id
+        );
+    }
+
+    #[test]
+    fn moving_the_cursor_or_a_ticking_line_keeps_the_ask() {
+        let a = prompt(&lines(EDIT)).unwrap();
+        let moved = EDIT
+            .replace("│ ❯ 1. Yes ", "│   1. Yes ")
+            .replace("│   2. Yes, and", "│ ❯ 2. Yes, and");
+        let ticking = format!("✻ Waiting… (12s · esc to interrupt)\n{EDIT}");
+        let ticked = format!("✻ Waiting… (13s · esc to interrupt)\n{EDIT}");
+        let id = |s: &str| prompt_ask("P", "eng1", &prompt(&lines(s)).unwrap()).id;
+        assert_eq!(prompt_ask("P", "eng1", &a).id, id(&moved));
+        assert_eq!(id(&ticking), id(&ticked));
+    }
+
+    #[test]
+    fn any_agents_status_line_and_every_spinner_frame_keep_the_ask() {
+        let id = |line: &str| {
+            let s = format!("{line}\n{EDIT}");
+            prompt_ask("P", "eng1", &prompt(&lines(&s)).unwrap()).id
+        };
+        let plain = prompt_ask("P", "eng1", &prompt(&lines(EDIT)).unwrap()).id;
+        for line in [
+            "✻ Thinking… (12s · esc to interrupt)",
+            "· Thinking… (13s · ↓ 1.2k tokens · esc to interrupt)",
+            "* Thinking…",
+            "· Thinking…",
+            "⠋ Working…",
+            "Working (3s • esc to interrupt)",
+            "… (esc to cancel, 5s)",
+        ] {
+            assert_eq!(id(line), plain, "{line}");
+        }
+        assert_ne!(id("$ sleep 30s"), id("$ sleep 60s"));
+        assert_ne!(id("$ grep \"desc to\" x"), id("$ grep \"desc to\" y"));
+        assert_ne!(id("$ grep 'esc to' x"), id("$ grep 'esc to' y"));
+        assert_ne!(
+            id("Add a field (desc to struct)"),
+            id("Add a field (desc to enum)")
+        );
+        assert_ne!(
+            id("* Update the handler to cover…"),
+            id("* Delete the handler to cover…")
+        );
+        assert_ne!(id("· Remaining steps…"), id("· Remaining tasks…"));
+    }
+
+    #[test]
+    fn prompts_about_different_things_are_different_asks() {
+        let id = |s: &str| prompt_ask("P", "eng1", &prompt(&lines(s)).unwrap()).id;
+        let base = id(EDIT);
+        let bullets = |b: &str| format!("Plan:\n* {b}\n· then ship\n{EDIT}");
+        assert_ne!(
+            id(&bullets("rewrite the relay")),
+            id(&bullets("delete the relay"))
+        );
+        assert_ne!(
+            base,
+            id(&EDIT.replace("2. Yes, and don't ask", "2. Yes, and never ask"))
+        );
+        assert_ne!(base, id(&EDIT.replace("room.rs", "seal.rs")));
+    }
+
+    #[test]
+    fn ids_are_fixed_digests() {
+        assert_eq!(hash(&["P", "yoke-1"]), "65c26d1d983d84f7");
+        assert_ne!(hash(&["ab", "c"]), hash(&["a", "bc"]));
+    }
+}

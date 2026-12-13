@@ -20,6 +20,7 @@ import { selectionTagLine } from "../drag/tag";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { teamLine } from "./team";
 import { promptRail, type Rail, type RailPrompt } from "./promptRail";
+import { promptCards } from "./promptCard";
 import { copyButton, copyableReply } from "./copyButton";
 import { icon, iconButton } from "./icons";
 import { Brain, Trash2 } from "lucide";
@@ -60,7 +61,7 @@ export function chatView(p: Project): HTMLElement {
   s.mine = mine;
   const guest = state.role === "guest";
   const prompts: RailPrompt[] = [];
-  s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), guest ? guestFacts() : facts(p), ...turns.map((t) => turn(p, t, known, prompts)), ...pendingTurns(p), sendProblem(p)));
+  s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), guest ? guestFacts() : facts(p), ...turns.map((t) => turn(p, t, known, prompts)), ...pendingTurns(p), ...promptCards(p), sendProblem(p)));
   const rail = s.rail;
   rail.update(prompts);
   const msg = (key: string) => s.el.querySelector<HTMLElement>(`[data-msg="${CSS.escape(key)}"]`);

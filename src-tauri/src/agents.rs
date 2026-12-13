@@ -6,6 +6,7 @@
 
 use crate::account_launch;
 use crate::accounts;
+use crate::asks::{self, Ask};
 use crate::bridge::{BridgeError, KitchenBridge, Result};
 use crate::quote::sh_quote;
 use crate::store::{read_json, write_json, Project, Store, LOCAL};
@@ -18,6 +19,8 @@ const FILE: &str = "agents.json";
 const SUMMARY_CHARS: usize = 90;
 /// Longest `--expect` text taken from the screen.
 const EXPECT_CHARS: usize = 40;
+/// Longest `--expect` text taken from a prompt's question.
+const PROMPT_EXPECT_CHARS: usize = 200;
 /// Longest line the live view will type.
 const MAX_LINE: usize = 500;
 
@@ -510,6 +513,72 @@ pub fn press_enter(b: &KitchenBridge, project: &Project, cook: &str, text: &str)
     Ok(())
 }
 
+/// The numbered choice each of `cooks` is stopped at, if any. A cook whose
+/// screen can't be read is left out: the next read tries again.
+pub fn prompts(b: &KitchenBridge, project: &Project, cooks: &[String]) -> Result<Vec<Ask>> {
+    for c in cooks {
+        check_cook(c)?;
+    }
+    Ok(cooks
+        .iter()
+        .filter_map(|c| {
+            let screen = peek(b, project, c, false).ok()?;
+            asks::prompt(&screen.lines).map(|p| asks::prompt_ask(&project.id, c, &p))
+        })
+        .collect())
+}
+
+/// What answering a prompt did.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Answered {
+    /// The option's number was pressed.
+    Pressed,
+    /// The prompt was no longer on screen (answered elsewhere, or a new one
+    /// came up): nothing was pressed.
+    Gone,
+}
+
+/// Answer the prompt `ask` (an id from [`prompts`]) on `cook` with option
+/// `option` (1-based). The screen is read again first and must still show that
+/// same prompt; kitchen then presses only while its question is on screen.
+pub fn answer_prompt(
+    b: &KitchenBridge,
+    project: &Project,
+    cook: &str,
+    ask: &str,
+    option: usize,
+) -> Result<Answered> {
+    check_cook(cook)?;
+    let screen = peek(b, project, cook, false)?;
+    let Some(p) =
+        asks::prompt(&screen.lines).filter(|p| asks::prompt_ask(&project.id, cook, p).id == ask)
+    else {
+        return Ok(Answered::Gone);
+    };
+    let Some(label) = option.checked_sub(1).and_then(|i| p.options.get(i)) else {
+        return Err(BridgeError::Invalid("Pick one of the options.".into()));
+    };
+    let expect: String = p.question.chars().take(PROMPT_EXPECT_CHARS).collect();
+    let k = b.kitchen_of(project)?;
+    b.kitchen_call(
+        &k.host,
+        &k.name,
+        &[
+            "press",
+            &format!("--expect={expect}"),
+            "--",
+            cook,
+            &option.to_string(),
+        ],
+    )?;
+    crate::report::record(&format!(
+        "yoke: answered {cook}'s prompt in {}: {option}. {label}",
+        project.name
+    ));
+    Ok(Answered::Pressed)
+}
+
 /// A visible line to expect: one naming the cook when there is one (agent
 /// status lines do), else the last non-blank line; at most `EXPECT_CHARS`.
 fn expectation(lines: &[String], cook: &str) -> Option<String> {
@@ -785,6 +854,101 @@ mod tests {
                 ]
             );
         }
+    }
+
+    /// Every peek in `rig` shows `lines`.
+    fn show(rig: &Rig, lines: &[&str]) {
+        let screen = serde_json::json!({"agent": "x", "state": "busy", "lines": lines});
+        std::fs::write(rig.dir.path().join("peek.json"), screen.to_string()).unwrap();
+    }
+
+    const PROMPT: &[&str] = &[
+        "⏺ Bash(git push origin main)",
+        "╭──────────────────────────────╮",
+        "│ Bash command                 │",
+        "│ Do you want to proceed?      │",
+        "│ ❯ 1. Yes                     │",
+        "│   2. Yes, and don't ask again│",
+        "│   3. No                      │",
+        "╰──────────────────────────────╯",
+    ];
+
+    #[test]
+    fn prompts_reads_each_named_agent_and_keeps_the_ones_at_a_choice() {
+        let rig = Rig::new();
+        let p = rig.project("box", "chef", "/work/chef");
+        show(&rig, PROMPT);
+        let found = prompts(&rig.bridge, &p, &["sous".into(), "eng1".into()]).unwrap();
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].agent, "sous");
+        assert_eq!(found[0].question, "Do you want to proceed?");
+        assert_eq!(found[0].options, ["Yes", "Yes, and don't ask again", "No"]);
+        assert_ne!(found[0].id, found[1].id, "an id names its agent");
+        show(&rig, &["just working"]);
+        assert!(prompts(&rig.bridge, &p, &["sous".into()])
+            .unwrap()
+            .is_empty());
+        assert!(matches!(
+            prompts(&rig.bridge, &p, &["../x".into()]),
+            Err(BridgeError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn answer_presses_the_number_only_while_that_same_prompt_is_up() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        show(&rig, PROMPT);
+        let ask = prompts(&rig.bridge, &p, &["sous".into()]).unwrap()[0]
+            .id
+            .clone();
+        assert_eq!(
+            answer_prompt(&rig.bridge, &p, "sous", &ask, 2).unwrap(),
+            Answered::Pressed
+        );
+        let calls = rig.calls();
+        assert_eq!(
+            calls.last().unwrap(),
+            &[
+                "press",
+                "--kitchen",
+                "chef",
+                "--expect=Do you want to proceed?",
+                "--",
+                "sous",
+                "2"
+            ]
+        );
+        // The same question about another command is another prompt: nothing is pressed.
+        let other: Vec<&str> = PROMPT
+            .iter()
+            .map(|l| {
+                if l.contains("git push") {
+                    "⏺ Bash(rm -rf build)"
+                } else {
+                    l
+                }
+            })
+            .collect();
+        show(&rig, &other);
+        let presses = |rig: &Rig| rig.calls().iter().filter(|c| c[0] == "press").count();
+        assert_eq!(
+            answer_prompt(&rig.bridge, &p, "sous", &ask, 1).unwrap(),
+            Answered::Gone
+        );
+        show(&rig, &["done"]);
+        assert_eq!(
+            answer_prompt(&rig.bridge, &p, "sous", &ask, 1).unwrap(),
+            Answered::Gone
+        );
+        show(&rig, PROMPT);
+        for bad in [0, 4] {
+            assert!(matches!(
+                answer_prompt(&rig.bridge, &p, "sous", &ask, bad),
+                Err(BridgeError::Invalid(_))
+            ));
+        }
+        assert_eq!(presses(&rig), 1);
     }
 
     #[test]

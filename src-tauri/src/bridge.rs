@@ -1635,7 +1635,9 @@ case "$1" in
       *failhire*) echo "no running kitchen" >&2; exit 1 ;;
     esac ;;
   ticket) echo '{{"status":"queued","ticket":"t1"}}' ;;
-  peek) case "$*" in
+  # A `peek.json` file is the screen every peek shows.
+  peek) [ -e {dir}/peek.json ] && exec cat {dir}/peek.json
+    case "$*" in
       *blank*) echo '{{"agent":"blank","state":"idle","lines":["",""]}}' ;;
       *) echo '{{"agent":"eng1","state":"busy","lines":["working","  k/eng1 | eng | t1"]}}' ;;
     esac ;;
