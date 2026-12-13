@@ -312,7 +312,7 @@ class Board {
     const from = columnOf(b, byId);
     if (from === to) return false;
     // A blocker or a blocked/stalled label keeps the card in Blocked whatever its status says.
-    if (columnOf({ ...b, status: DROP_STATUS[to] }, byId) !== to) {
+    if (columnOf({ ...b, status: DROP_STATUS[to], labels: to === "blocked" ? b.labels : b.labels.filter((l) => l !== "needs-you") }, byId) !== to) {
       this.toast(`Can't move ${b.id} to ${columnTitle(to)}: ${blockedWhy(b, byId)}.`);
       return false;
     }
@@ -1165,7 +1165,7 @@ class Board {
       const on = this.onCards.get(b.id);
       const worked = on?.length ? workerLine(on) : null;
       const size = sizeOf(b);
-      const labels = plainLabels(b);
+      const labels = plainLabels(known);
       const risk = this.riskPill(b);
       body = [
         this.room ? h("h2", {}, b.title) : this.titleField(b),
@@ -1257,8 +1257,8 @@ class Board {
     }
     return h(
       "section",
-      { class: plan.blocked ? "unblock" : "unblock needs-you", "aria-label": plan.blocked ? "Why it's blocked" : "What it needs from you" },
-      h("h3", {}, plan.blocked ? "Blocked" : "Needs you"),
+      { class: needsYou(b) ? "unblock needs-you" : "unblock", "aria-label": needsYou(b) ? "What it needs from you" : "Why it's blocked" },
+      h("h3", {}, needsYou(b) ? "Needs you" : "Blocked"),
       // "Needs you" is already the whole reason; a blocked card says what blocks it.
       plan.blocked ? h("div", { class: "why" }, ...this.references(plan.why)) : null,
       h("div", { class: "how" }, h("b", {}, "To unblock: "), ...this.references(plan.how)),

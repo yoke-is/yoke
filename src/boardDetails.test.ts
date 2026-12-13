@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { boardView, openBead, stopBoard } from "./board";
-import { NEEDS_YOU_COLOR, type Bead } from "./boardLogic";
+import { type Bead } from "./boardLogic";
 import { room, beads, hostBoard as setup, hostTask as task, hostCard as card, hostDrawer as drawer } from "./boardTestFixtures";
 
 afterEach(() => stopBoard());
@@ -123,9 +123,9 @@ describe("the host's card panel and moves", () => {
     const section = drawer(el)!.querySelector<HTMLElement>(".unblock")!;
     expect(section.classList.contains("needs-you")).toBe(true);
     expect(section.querySelector("h3")!.textContent).toBe("Needs you");
-    expect(section.textContent).not.toContain("Blocked");
-    expect(section.querySelector(".why")).toBeNull();
-    expect(drawer(el)!.querySelector<HTMLElement>(".drawer-head .chip")!.style.getPropertyValue("--dot")).toBe(NEEDS_YOU_COLOR);
+    expect(section.textContent).toContain("Blocked; it needs you");
+    expect(section.querySelector(".why")).not.toBeNull();
+    expect(drawer(el)!.querySelector<HTMLElement>(".drawer-head .chip")!.style.getPropertyValue("--dot")).toBe("var(--bad, #a61b1b)");
     section.querySelector<HTMLButtonElement>("button.approve")!.click();
     await vi.waitFor(() => expect(writes).toEqual([{ kind: "comment", text: "Approved. Go ahead." }]));
   });
