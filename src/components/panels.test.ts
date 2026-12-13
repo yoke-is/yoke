@@ -40,6 +40,16 @@ describe("agents panel", () => {
     return agentsPanel(p as never);
   }
   const row = (el: HTMLElement, name: string) => [...el.querySelectorAll<HTMLElement>(".agent")].find((r) => r.querySelector(".name")?.textContent === name)!;
+  /** The items in `name`'s ⋯ menu, opened. */
+  async function menuOf(name: string) {
+    const more = row(await panel(), name).querySelector(".more-btn")!;
+    if (more.getAttribute("aria-expanded") !== "true") click(more);
+    return [...row(await panel(), name).querySelectorAll<HTMLElement>(".agent-menu [role=menuitem]")];
+  }
+  /** Choose `label` from `name`'s ⋯ menu. */
+  async function pick(name: string, label: string) {
+    click((await menuOf(name)).find((b) => b.textContent === label)!);
+  }
 
   it("names the sous the Concierge, with no role label, and colours each agent by state", async () => {
     const el = await panel();
@@ -261,26 +271,19 @@ describe("agents panel", () => {
     call.mockImplementation(async () => null);
   });
 
-  it("makes renaming findable: a pencil on hover or focus, and Rename in the row's hover actions", async () => {
+  it("keeps the name as it is on hover: the row's actions are in its ⋯ menu, and clicking the name renames", async () => {
     const el = await panel();
     for (const name of ["Concierge", "app", "rev"]) expect(row(el, name).querySelector("button.name svg.pencil")).toBeTruthy();
-    expect(row(el, "Concierge").querySelector(".hover-acts")).toBeNull();
     const css = (await import("node:fs")).readFileSync("src/agents.css", "utf8");
     expect(css).toMatch(/\.agent button\.name \.pencil \{[^}]*opacity: 0/);
     expect(css).toContain(".agent:hover button.name .pencil, .agent button.name:focus-visible .pencil { opacity: 1; }");
-    click([...row(el, "rev").querySelectorAll(".hover-acts button")].find((b) => b.textContent === "Rename")!);
+    // Nothing appears over the name on hover: no hover layer, no Rename in its place.
+    expect(el.querySelector(".hover-acts")).toBeNull();
+    expect(css).not.toContain("hover-acts");
+    expect(row(el, "Concierge").querySelector(".more-btn")).toBeNull();
+    expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Edit instructions", "Reset to default", "Retire"]);
+    click(row(await panel(), "rev").querySelector("button.name"));
     expect((await panel()).querySelector<HTMLInputElement>("form.agent-rename input")!.value).toBe("rev");
-  });
-
-  it("keeps the hover actions off a row while its name is being edited, so they can't cover the box", async () => {
-    const el = await panel();
-    click([...row(el, "rev").querySelectorAll(".hover-acts button")].find((b) => b.textContent === "Rename")!);
-    const editing = (await panel()).querySelector("form.agent-rename")!.closest<HTMLElement>(".agent")!;
-    expect(editing.querySelector(".who form.agent-rename")).toBeTruthy();
-    expect(editing.querySelector(".hover-acts")).toBeNull();
-    editing.querySelector<HTMLInputElement>("form.agent-rename input")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
-    await Promise.resolve();
-    expect(row(await panel(), "rev").querySelector(".hover-acts")).toBeTruthy();
   });
 
   it("renames the Concierge from its row, as the project's Concierge", async () => {
@@ -299,19 +302,23 @@ describe("agents panel", () => {
 
   it("offers Retire on every agent but the Concierge, and retires an idle one at once", async () => {
     let el = await panel();
-    expect(row(el, "Concierge").querySelector(".retire")).toBeNull();
+    expect(row(el, "Concierge").querySelector(".more-btn")).toBeNull();
     expect(el.querySelectorAll(".agent .trash")).toHaveLength(0);
-    expect(row(el, "app").querySelector(".retire")!.textContent).toBe("Retire");
-    click(row(el, "rev").querySelector(".retire"));
+    expect((await menuOf("app")).map((b) => b.textContent)).toContain("Retire");
+    await pick("rev", "Retire");
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_retire", { id: "p", cook: "rev", warned: false }));
     el = await panel();
     expect(row(el, "rev").querySelector(".ask-del")).toBeNull();
   });
 
   it("warns before retiring a working agent what it loses", async () => {
-    let el = await panel();
-    click(row(el, "app").querySelector(".retire"));
-    el = await panel();
+    await pick("app", "Retire");
+    const el = await panel();
+    // The question takes a line of its own, and the menu is closed.
+    expect(el.querySelector(".agent-menu")).toBeNull();
+    // While it's asked, the menu offers no second Retire.
+    expect((await menuOf("app")).map((b) => b.textContent)).not.toContain("Retire");
+    click(row(await panel(), "app").querySelector(".more-btn"));
     expect(row(el, "app").querySelector(".ask-del span")!.textContent).toBe(
       "Retire app before it's done? Its ticket in progress, “t1”, stops unfinished; 2 queued tickets won't run; and its working context ends.",
     );
@@ -319,7 +326,7 @@ describe("agents panel", () => {
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_retire", { id: "p", cook: "app", warned: true }));
   });
 
-  it("shows the countdown only on hover: time left over the name line, its number in a gray ring over the mark; Keep pins the agent", async () => {
+  it("shows the time left in the ⋯ menu and, on hover, as a number in a gray ring over the mark; Keep pins the agent", async () => {
     const saved = new Map<string, string>();
     vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) });
     const { autoRetire } = await import("../agents");
@@ -334,32 +341,33 @@ describe("agents panel", () => {
     expect(Number(arc.split(" ")[0]) / Number(arc.split(" ")[1])).toBeCloseTo(0.08, 3); // 5.5 of 120 min is under the 8% floor
     expect(row(el, "rev").querySelector(".mark .ring .dot")).toBeNull();
     expect(row(el, "rev").querySelector(".mark .count .n")!.textContent).toBe("5");
-    // The time shows on hover, in the name line's own grid cell so the row keeps its height.
+    // The time left heads the ⋯ menu, above Keep; the row keeps its name and height.
     expect(row(el, "rev").querySelector(".now")).toBeNull();
-    expect(row(el, "rev").querySelector(".hover-acts")!.textContent).toMatch(/^5 min until retiredKeepRenameRetire$/);
+    await menuOf("rev");
+    el = await panel();
+    expect(row(el, "rev").querySelector(".agent-menu .menu-note")!.textContent).toBe("5 min until retired");
     const css = (await import("node:fs")).readFileSync("src/agents.css", "utf8");
-    expect(css).toMatch(/\.agent \.hover-acts \{ grid-row: 1; grid-column: 2;/);
     expect(css).not.toMatch(/padding-bottom/);
     expect(css).toMatch(/\.agent \.who \{ grid-row: 1; grid-column: 2;/);
     expect(css).toMatch(/\.agent \.mark \.count \{[^}]*display: none/);
     // Kept current each second between renders; seconds in the last minute.
     const { tickClocks } = await import("./chatView");
     const n = row(el, "rev").querySelector<HTMLElement>(".mark [data-retires-at]")!;
-    const time = row(el, "rev").querySelector<HTMLElement>(".hover-acts [data-retires-at]")!;
+    const time = row(el, "rev").querySelector<HTMLElement>(".agent-menu [data-retires-at]")!;
     document.body.append(el);
     time.dataset.retiresAt = n.dataset.retiresAt = String(Date.now() + 35_200);
     tickClocks();
     expect([time.textContent, n.textContent]).toEqual(["36 sec until retired", "36"]);
     el.remove();
-    expect(row(el, "Concierge").querySelector(".ring, .hover-acts")).toBeNull();
+    expect(row(el, "Concierge").querySelector(".ring, .more-btn")).toBeNull();
     // A row showing work shows no countdown, whatever the clock says.
     autoRetire.idleSince.set("p:app", { since: Date.now() - 60_000, seen: Date.now() });
     el = await panel();
     expect(row(el, "app").querySelector(".ring")).toBeNull();
-    click([...row(el, "rev").querySelectorAll("button")].find((b) => b.textContent === "Keep")!);
+    await pick("rev", "Keep");
     el = await panel();
     expect(row(el, "rev").querySelector(".ring, .now")).toBeNull();
-    expect(row(el, "rev").querySelector(".hover-acts")!.textContent).toBe("KeptRenameRetire");
+    expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Let it auto-retire", "Edit instructions", "Reset to default", "Retire"]);
     expect(JSON.parse(saved.get("yoke.kept")!)).toEqual(["p:rev"]);
     vi.unstubAllGlobals();
   });
@@ -419,7 +427,8 @@ describe("agents panel", () => {
   it("keeps an open question to its own project when another has a cook of the same name", async () => {
     const { agentsPanel } = await import("./agentsPanel");
     app.state.status.set("q", app.state.status.get("p"));
-    click(row(agentsPanel(p as never), "app").querySelector(".retire"));
+    click(row(agentsPanel(p as never), "app").querySelector(".more-btn"));
+    click([...row(agentsPanel(p as never), "app").querySelectorAll<HTMLElement>("[role=menuitem]")].find((b) => b.textContent === "Retire")!);
     expect(row(agentsPanel({ ...p, id: "q" } as never), "app").querySelector(".ask-del")).toBeNull();
     expect(row(agentsPanel(p as never), "app").querySelector(".ask-del")).not.toBeNull();
   });
@@ -460,18 +469,20 @@ describe("remote agents", () => {
     const { agentsPanel } = await import("./agentsPanel");
     click([...agentsPanel(repo as never).querySelectorAll("button")].find((b) => b.textContent === "Show it under Remote")!);
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("set_remote_agent", { id: "site", agent: true }));
+    click(agentsPanel(p as never).querySelector(".remote-group .more-btn"));
     click([...agentsPanel(p as never).querySelectorAll("button")].find((b) => b.textContent === "Show as a project")!);
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("set_remote_agent", { id: "ph", agent: false }));
     await vi.waitFor(() => expect(app.loadProjects).toHaveBeenCalledTimes(2));
     expect(agentsPanel(p as never).querySelector(".remote-switch")).toBeNull();
     app.state.role = "guest";
     expect(agentsPanel(repo as never).querySelector(".remote-switch")).toBeNull();
-    expect(agentsPanel(p as never).querySelector(".remote-group .hover-acts")).toBeNull();
+    expect(agentsPanel(p as never).querySelector(".remote-group .more-btn")).toBeNull();
   });
 
   it("forgets a remote agent from its Remote row, after asking", async () => {
     const { agentsPanel } = await import("./agentsPanel");
-    click(agentsPanel(p as never).querySelector(".remote-group .hover-acts .trash"));
+    click(agentsPanel(p as never).querySelector(".remote-group .more-btn"));
+    click([...agentsPanel(p as never).querySelectorAll(".remote-group [role=menuitem]")].find((b) => b.textContent === "Forget")!);
     const ask = agentsPanel(p as never).querySelector(".remote-group .ask-del")!;
     expect(ask.textContent).toContain("Forget Pool House iMac?");
     click([...ask.querySelectorAll("button")].find((b) => b.textContent === "Forget")!);
@@ -480,7 +491,9 @@ describe("remote agents", () => {
 
   it("renames a remote agent from its Remote row", async () => {
     const { agentsPanel } = await import("./agentsPanel");
-    click([...agentsPanel(p as never).querySelectorAll(".remote-group .hover-acts button")].find((b) => b.textContent === "Rename")!);
+    // Its name opens the chat, so Rename is in the ⋯ menu.
+    click(agentsPanel(p as never).querySelector(".remote-group .more-btn"));
+    click([...agentsPanel(p as never).querySelectorAll(".remote-group [role=menuitem]")].find((b) => b.textContent === "Rename")!);
     expect(app.setMode).toHaveBeenCalledWith({ kind: "rename", id: "ph" });
     app.state.mode = { kind: "rename", id: "ph" };
     try {

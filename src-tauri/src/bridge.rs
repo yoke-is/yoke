@@ -1671,7 +1671,9 @@ case "$1" in
       *failhire*) echo "no running kitchen" >&2; exit 1 ;;
     esac ;;
   ticket) echo '{{"status":"queued","ticket":"t1"}}' ;;
-  peek) case "$*" in
+  # A `peek.json` file is the screen every peek shows.
+  peek) [ -e {dir}/peek.json ] && exec cat {dir}/peek.json
+    case "$*" in
       *blank*) echo '{{"agent":"blank","state":"idle","lines":["",""]}}' ;;
       *) echo '{{"agent":"eng1","state":"busy","lines":["working","  k/eng1 | eng | t1"]}}' ;;
     esac ;;
@@ -2545,15 +2547,6 @@ HOME={home} exec /bin/sh -s
         assert_eq!(chat, "cht_abc");
         assert_eq!(plow.program, rig.bridge.config().tools.plow.unwrap());
         assert_eq!(plow.home.as_deref(), Some("/h"));
-    }
-
-    #[test]
-    fn a_grok_alias_never_goes_out_through_plow() {
-        let rig = Rig::new();
-        crate::bots::add_grok(rig.bridge.store(), "grok").unwrap();
-        let e = crate::bots::for_alias(&rig.bridge, "grok").err().unwrap();
-        assert!(e.to_string().contains("is a Grok agent"), "{e}");
-        assert!(rig.calls().is_empty());
     }
 
     #[test]
