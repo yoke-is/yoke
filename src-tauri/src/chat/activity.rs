@@ -445,8 +445,9 @@ mod tests {
             let Event::AgentChat { text, .. } = event else {
                 unreachable!()
             };
-            assert!(
-                !text.contains("Kitchen") && !text.contains("hire") && !text.contains("clock"),
+            assert_eq!(
+                crate::preamble::kitchen_words(text),
+                Vec::<String>::new(),
                 "{text}"
             );
         }
