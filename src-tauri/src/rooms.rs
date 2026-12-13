@@ -399,6 +399,7 @@ impl crate::stop::Halt for Rooms {
         }
     }
 
+    /// Waits for the halted connections to end, so two never run for one room.
     fn settle(&self) {
         crate::stop::wait_ended(&self.loops, crate::stop::SETTLE_LIMIT);
     }
