@@ -360,10 +360,10 @@ function sizeCode(label: string): string | null {
   return code && SIZES[code] ? code : null;
 }
 
-/** A bead's labels as the panel lists them: the size label the Size row shows left out. */
+/** Labels not already represented by the Size and Risk rows. */
 export function plainLabels(b: Bead): string[] {
   const shown = b.labels.findIndex((l) => sizeCode(l) !== null);
-  return b.labels.filter((_, i) => i !== shown);
+  return b.labels.filter((label, i) => i !== shown && !/^risk:(low|medium|high|very-high)$/.test(label));
 }
 
 /** Clicking an epic filters to it; clicking it again shows everything. */
