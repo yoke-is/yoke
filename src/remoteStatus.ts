@@ -1,4 +1,4 @@
-import { isRemote, isUnreachable, type KitchenStatus, type Project, type UiError } from "./logic";
+import { isRemote, isRemoteAgent, isUnreachable, type KitchenStatus, type Project, type UiError } from "./logic";
 
 const KEY = "yoke.remote-last-seen";
 const seen = new Map<string, number>();
@@ -31,15 +31,17 @@ export interface RemoteProblem { label: string; action: string; connected?: bool
 
 export function remoteProblem(p: Project, st: KitchenStatus | UiError | "loading" | undefined): RemoteProblem | null {
   if (!isRemote(p.kitchen.host) || !st || st === "loading") return null;
+  const where = isRemoteAgent(p) ? p.name : p.kitchen.host;
   if ("kind" in st) {
-    if (/permission denied|authentication|host key/i.test(st.message)) return { label: "Connection needs attention", action: `Check Remote Login access on ${p.name}.` };
+    if (st.kind === "unreachable" && /permission denied|authentication failed|host key verification failed|remote host identification has changed/i.test(st.message)) return { label: "Connection needs attention", action: `Check Remote Login access on ${where}.` };
     if (isUnreachable(st)) {
-      if (/connection refused|could not resolve|name or service|nodename/i.test(st.message)) return { label: "Connection unavailable", action: `Check the connection to ${p.name}.` };
-      return { label: "Offline · Mac unreachable", action: `Check that ${p.name} is awake and online.` };
+      if (/connection refused/i.test(st.message)) return { label: "Connection unavailable", action: `Check Remote Login on ${where}.` };
+      if (/could not resolve|name or service|nodename/i.test(st.message)) return { label: "Address not found", action: `Check the saved address for ${where}.` };
+      return { label: "Offline · Mac unreachable", action: `Check that ${where} is awake and online.` };
     }
-    if (st.kind === "missing_tool" || /swarm|kitchen|socket/i.test(st.message)) return { label: "Swarm unavailable", action: `Check the swarm on ${p.name}.` };
-    return { label: "Status unavailable", action: `Check Yoke on ${p.name}.` };
+    if (st.kind === "missing_tool" || /swarm|kitchen|socket/i.test(st.message)) return { label: "Swarm unavailable", action: `Check the swarm on ${where}.` };
+    return { label: "Status unavailable", action: `Check Yoke on ${where}.` };
   }
-  if (!st.agents.length) return { label: "No agents in swarm", connected: true, action: `Check the swarm on ${p.name}.` };
+  if (!st.agents.length) return { label: "No agents in swarm", connected: true, action: `Check the swarm on ${where}.` };
   return null;
 }

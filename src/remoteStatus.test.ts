@@ -4,7 +4,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 const stored = new Map<string, string>();
 const storage = { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => { stored.set(key, value); } };
 vi.stubGlobal("localStorage", storage);
-const p = { id: "p", name: "Pool House iMac", folder: "/p", kitchen: { host: "imac", name: "pool" } };
+const p = { id: "p", name: "Pool House iMac", remote_agent: true, folder: "/p", kitchen: { host: "imac", name: "pool" } };
 beforeEach(() => { vi.resetModules(); vi.restoreAllMocks(); stored.clear(); });
 
 it("keeps confirmed last-seen history across failures and reloads without losing other Macs", async () => {
@@ -36,11 +36,16 @@ it("does not invent a sighting from absent, invalid, future or unavailable histo
 it("distinguishes unavailable status and access errors without guessing a sleeping Mac or dead swarm", async () => {
   const { remoteProblem } = await import("./remoteStatus");
   expect(remoteProblem(p, { kind: "unreachable", message: "Permission denied (publickey)" })?.label).toBe("Connection needs attention");
-  expect(remoteProblem(p, { kind: "failed", message: "kitchen: permission denied" })?.label).toBe("Connection needs attention");
-  expect(remoteProblem(p, { kind: "unreachable", message: "Connection refused" })?.action).toBe("Check the connection to Pool House iMac.");
+  expect(remoteProblem(p, { kind: "failed", message: "kitchen: permission denied" })?.label).toBe("Swarm unavailable");
+  expect(remoteProblem(p, { kind: "unreachable", message: "Connection refused" })?.action).toBe("Check Remote Login on Pool House iMac.");
+  for (const message of ["ssh: Could not resolve hostname imac", "Name or service not known", "nodename nor servname provided"]) {
+    expect(remoteProblem(p, { kind: "unreachable", message })?.action).toBe("Check the saved address for Pool House iMac.");
+  }
+  expect(remoteProblem(p, { kind: "parse", message: "authentication token missing in kitchen status" })?.label).toBe("Swarm unavailable");
   expect(remoteProblem(p, { kind: "parse", message: "unexpected JSON" })?.label).toBe("Status unavailable");
   expect(remoteProblem(p, { kitchen_id: "k", agents: [] })?.label).toBe("No agents in swarm");
   expect(remoteProblem(p, { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "exited", active: null }] })).toBeNull();
+  expect(remoteProblem({ ...p, remote_agent: false, name: "Site" }, { kind: "unreachable", message: "No route to host" })?.action).toBe("Check that imac is awake and online.");
   expect(remoteProblem(p, "loading")).toBeNull();
 });
 
