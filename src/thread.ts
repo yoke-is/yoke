@@ -1,8 +1,9 @@
 // Pure chat logic: the thread's events folded into turns, and @-mention routing.
 
+import { beadReferences, referenceTokens } from "./beadReferenceLogic";
 import { conciergeName } from "./agentLogic";
 import type { AgentChat } from "./agentChatLogic";
-import { beadIdsIn, beadTokens } from "./boardLogic";
+import { beadIdsIn } from "./boardLogic";
 import { routeBot, type BotSettings } from "./bots";
 import type { Project } from "./logic";
 import { parseMarkdown, type Inline } from "./markdown";
@@ -273,12 +274,15 @@ export function splitMentions(text: string, known: Mentionable[]): { text: strin
 
 /** Text split into plain runs and the known bead ids it names, for chips. */
 export function splitBeadIds(text: string, known: Set<string>): { text: string; bead: boolean }[] {
-  const ids = beadIdsIn(text, known);
-  if (!ids.length) return [{ text, bead: false }];
-  const esc = ids.map((id) => id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).sort((a, b) => b.length - a.length);
-  // Whole ids only: not the front of a longer id (yoke-7k2 inside yoke-7k2.4).
-  const parts = text.split(new RegExp(`(?<![\\w.-])(${esc.join("|")})(?![\\w-]|\\.\\d)`));
-  return parts.map((t, i) => ({ text: t, bead: i % 2 === 1 })).filter((r) => r.text);
+  const runs: { text: string; bead: boolean }[] = [];
+  let at = 0;
+  for (const reference of beadReferences(text, known)) {
+    if (reference.at > at) runs.push({ text: text.slice(at, reference.at), bead: false });
+    runs.push({ text: reference.id, bead: true });
+    at = reference.at + reference.text.length;
+  }
+  if (at < text.length) runs.push({ text: text.slice(at), bead: false });
+  return runs.length ? runs : [{ text, bead: false }];
 }
 
 function eventKey(e: ChatEvent): string {
@@ -389,8 +393,11 @@ export function mergePolled(polled: ChatEvent[], shown: ChatEvent[]): { thread: 
 export function mayNameBeads(text: string, known: Iterable<string>): boolean {
   const ids = new Set(known);
   const prefixes = [...new Set([...ids].map((id) => id.slice(0, id.lastIndexOf("-"))).filter(Boolean))];
-  for (const t of beadTokens(text)) {
-    if (ids.has(t)) continue;
+  const resolved = new Set(beadReferences(text, ids).map((reference) => reference.text));
+  for (const { text: t } of referenceTokens(text)) {
+    if (resolved.has(t)) continue;
+    // Display aliases are evidence only after lookup; prose can share their shape.
+    if (/^(?:task|epic)-/.test(t) && !prefixes.includes(t.slice(0, t.indexOf("-")))) continue;
     if (prefixes.length ? prefixes.some((p) => t.startsWith(`${p}-`)) : /^[A-Za-z]/.test(t) && /\d/.test(t.slice(t.indexOf("-")))) return true;
   }
   return false;

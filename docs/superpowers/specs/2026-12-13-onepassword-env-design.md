@@ -30,7 +30,7 @@ Yoke.
   timeout. The Keychain comes first.
 - `HOST_ONLY` in `lib.rs` lists the commands a room guest may never run. A test checks every
   command is in exactly one of `HOST_ONLY` and `GUEST_SAFE`.
-- Kitchen cooks inherit the kitchen's environment and read `.env` from their folder. Cooks that
+- Swarm cooks inherit the swarm's environment and read `.env` from their folder. Cooks that
   need a vault use a vault-scoped service-account wrapper such as `yoke-op`. Yoke doesn't manage
   that wrapper.
 
@@ -166,7 +166,7 @@ restore on a new Mac, v1 shrinks to backing up into it, or to pointing the perso
   run `op` over SSH.
 
 ### 4. Not in v1
-- Seeding kitchen worktrees. Cooks read the project folder's `.env`, or copy it as they already
+- Seeding swarm worktrees. Cooks read the project folder's `.env`, or copy it as they already
   do.
 - Agents reading a vault. They keep using a vault-scoped service-account wrapper the person sets
   up. Yoke never holds a 1Password admin credential.

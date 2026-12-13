@@ -179,10 +179,16 @@ describe("a moment kind Sparkle's organization doesn't define", () => {
     expect(missingNote([])).toBeNull();
   });
 
-  it("says memories can't be found, why, and who can fix it", () => {
-    const note = missingNote(["memory"]);
-    expect(note).toContain("Sparkle can't find memories");
-    expect(note).toContain('no live custom moment named "memory"');
-    expect(note).toContain("Whoever manages your Sparkle organization can add one");
+  it("names every missing moment without directing people to an organization manager", () => {
+    const note = missingNote(["memory", "coding_rule", "gotcha"]);
+    for (const name of ["memory", "coding_rule", "gotcha"]) expect(note).toContain(`"${name}"`);
+    expect(note).not.toContain("Whoever manages");
+    expect(note).not.toContain("only decisions and actions");
   });
+});
+
+it("links hyphen memory aliases only for known saved keys and leaves lookalikes alone", () => {
+ const known=(key:string)=>key==="release-rule";
+ expect(splitMemoryKeys("mem-release-rule.",known)).toEqual([{text:"mem:release-rule",key:"release-rule"},{text:"."}]);
+ for(const text of ["mem-leak", "item-mem-x", "mem-"]) expect(splitMemoryKeys(text,known)).toEqual([{text}]);
 });
