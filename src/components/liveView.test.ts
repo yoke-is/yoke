@@ -54,9 +54,13 @@ describe("live view", () => {
     expect(runInTerminal).toHaveBeenCalledWith(p, "kitchen attach --kitchen yoke -- app");
     runInTerminal.mockResolvedValueOnce({ ok: false, why: "The terminal isn't running. Open it and try again." });
     el.querySelector<HTMLButtonElement>(".live-popout")!.click();
-    await vi.waitFor(() => expect(el.querySelector(".live-error")!.textContent).toBe("Couldn't open the terminal: The terminal isn't running. Open it and try again."));
+    const note = el.querySelector(".live-pop-note")!;
+    await vi.waitFor(() => expect(note.textContent).toBe("Couldn't open the terminal: The terminal isn't running. Open it and try again."));
+    // A screen read that works clears its own error line, not this note.
+    await new Promise((r) => setTimeout(r, 2100));
+    expect(note.textContent).toBe("Couldn't open the terminal: The terminal isn't running. Open it and try again.");
     el.querySelector<HTMLButtonElement>(".live-popout")!.click();
-    await vi.waitFor(() => expect(el.querySelector(".live-error")!.textContent).toBe(""));
+    await vi.waitFor(() => expect(note.textContent).toBe(""));
     lv.closeLive();
     lv.openLive({ ...p, kitchen: { host: "local", name: "" } } as never, "app");
     expect(lv.liveOverlay()!.querySelector(".live-popout")).toBeNull();
