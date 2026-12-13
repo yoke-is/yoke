@@ -38,9 +38,9 @@ check merge_group present
 check push absent
 
 # ci.yml names each release-script test, so one added to scripts/tests/ without a line there would
-# never run. Every test file must be run by name.
+# never run. Every test file must have its own `bash <file>` line (present, not proven to run).
 for t in scripts/tests/*.test.sh; do
-  if grep -qE "^[[:space:]]+bash $t\$" .github/workflows/ci.yml; then
+  if sed 's/^[[:space:]]*//; s/[[:space:]]*$//' .github/workflows/ci.yml | grep -qxF "bash $t"; then
     echo "ok   $t runs in CI"
   else
     echo "FAIL $t is not run by .github/workflows/ci.yml"
