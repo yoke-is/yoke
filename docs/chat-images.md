@@ -19,3 +19,7 @@ the image line. Fenced examples stay code.
 The person's image attachments keep their original agent-readable paths and add
 a PNG preview, up to 1600 pixels on the longest side and 4 MiB, to the message.
 Click a chat picture to enlarge it; Escape or Close dismisses it.
+
+Memory receives an image placeholder, never image bytes. Shared room messages
+still have their existing 190 kB frame limit: a larger message shares an image
+notice instead of an incomplete data URL; its full images remain on the host Mac.

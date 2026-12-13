@@ -147,6 +147,27 @@ pub struct Polled {
     pub errors: Vec<(String, String)>,
 }
 
+/// Image bytes belong to the local chat, never text-only integrations or shell arguments.
+pub fn text_only(text: &str) -> String {
+    text.split_inclusive('\n')
+        .map(|line| {
+            let trimmed = line.trim();
+            if trimmed.starts_with("![")
+                && trimmed.contains("](data:image/")
+                && trimmed.ends_with(')')
+            {
+                if line.ends_with('\n') {
+                    "[Image attached]\n"
+                } else {
+                    "[Image attached]"
+                }
+            } else {
+                line
+            }
+        })
+        .collect()
+}
+
 pub struct Threads {
     dir: PathBuf,
     write: Mutex<()>,

@@ -85,6 +85,48 @@ fn image_in(file: &Path, dir: &Path, pixels: u32, max_bytes: usize) -> Option<St
     ))
 }
 
+/// A readable preview, reducing dimensions if a lossless PNG is too large.
+fn message_preview(file: &Path) -> Option<String> {
+    let ext = file.extension()?.to_str()?.to_ascii_lowercase();
+    if !IMAGE_EXTS.contains(&ext.as_str()) {
+        return None;
+    }
+    let dimensions = exec::run(Spec {
+        program: "/usr/bin/sips",
+        args: &[
+            "-g".into(),
+            "pixelWidth".into(),
+            "-g".into(),
+            "pixelHeight".into(),
+            file.to_string_lossy().into_owned(),
+        ],
+        cwd: Path::new("/"),
+        path: "/usr/bin:/bin",
+        stdin: None,
+        timeout: Duration::from_secs(10),
+    })
+    .ok()?;
+    if !dimensions.success() {
+        return None;
+    }
+    let longest = dimensions
+        .stdout
+        .lines()
+        .filter_map(|line| {
+            let (key, value) = line.trim().split_once(": ")?;
+            if key == "pixelWidth" || key == "pixelHeight" {
+                value.parse::<u32>().ok()
+            } else {
+                None
+            }
+        })
+        .max()?;
+    let dir = private_dir("yoke-images").ok()?;
+    [1600, 800, 400]
+        .into_iter()
+        .find_map(|px| image_in(file, &dir, px.min(longest), 4 << 20))
+}
+
 /// A file name safe to put in a path on another Mac: letters, digits, `.`, `-` and `_`.
 pub fn safe_name(name: &str) -> String {
     let cleaned: String = name
@@ -136,7 +178,7 @@ pub fn attach(b: &KitchenBridge, project: &Project, file: &Path) -> Result<Attac
             path: resolved.to_string_lossy().into_owned(),
             name,
             thumb: thumbnail(&resolved),
-            image: image_in(&resolved, &private_dir("yoke-images")?, 1600, 4 << 20),
+            image: message_preview(&resolved).or_else(|| thumbnail(&resolved)),
         });
     }
     let too_big = || {
@@ -167,7 +209,7 @@ pub fn attach(b: &KitchenBridge, project: &Project, file: &Path) -> Result<Attac
         path,
         name,
         thumb: thumbnail(&resolved),
-        image: image_in(&resolved, &private_dir("yoke-images")?, 1600, 4 << 20),
+        image: message_preview(&resolved).or_else(|| thumbnail(&resolved)),
     })
 }
 
@@ -480,6 +522,16 @@ mod tests {
             .as_str()
             .unwrap()
             .starts_with("data:image/png;base64,"));
+        let image = b64
+            .decode(
+                saved["image"]
+                    .as_str()
+                    .unwrap()
+                    .strip_prefix("data:image/png;base64,")
+                    .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(&image[16..24], &[0, 0, 0, 1, 0, 0, 0, 1]);
         let thumb = attach(&rig.bridge, &p, &png)
             .unwrap()
             .thumb
