@@ -482,7 +482,14 @@ impl KitchenBridge {
         }
         let mut full = vec![program.clone()];
         full.extend(rest.iter().cloned());
-        let script = remote_script(cwd, &full);
+        let script = if first == "kitchen"
+            && rest.first().map(String::as_str) == Some("open")
+            && rest.iter().any(|arg| arg == "--resume")
+        {
+            remote_resume_script(cwd, &full, timeout)
+        } else {
+            remote_script(cwd, &full)
+        };
         let out = self.ssh(host, &script, timeout)?;
         if out.code == Some(NO_CWD) {
             return Err(BridgeError::Invalid(format!(
@@ -1256,6 +1263,74 @@ fn remote_script(cwd: &str, argv: &[String]) -> String {
     )
 }
 
+/// A one-shot GUI-domain job inherits the desktop audit session rather than SSH's.
+/// Keep its result separate from launchctl's output, and never fall back to SSH
+/// when the account has no desktop session. AbandonProcessGroup lets the detached
+/// supervisor survive removal of this short-lived launcher.
+fn remote_resume_script(cwd: &str, argv: &[String], timeout: Duration) -> String {
+    // Reserve SSH's eight-second connection budget plus time for result cleanup.
+    let seconds = timeout.as_secs().saturating_sub(10).max(1);
+    let command = format!(
+        "PATH=$(cat \"$1/path\"; printf .)\nPATH=${{PATH%.}}\nexport PATH\n(\n{}\n) >\"$1/stdout\" 2>\"$1/stderr\"\nprintf '%s\\n' \"$?\" >\"$1/result.tmp\"\nmv -f \"$1/result.tmp\" \"$1/result\"\n",
+        remote_script(cwd, argv)
+    );
+    let mut end = "YOKE_RESUME_SCRIPT".to_string();
+    while command.lines().any(|line| line == end) {
+        end.push('_');
+    }
+    format!(
+        r#"{{
+deadline=$(( $(date +%s) + {seconds} ))
+if [ "$(uname -s)" != Darwin ]; then
+{plain}
+fi
+domain="gui/$(id -u)"
+launchctl print "$domain" >/dev/null 2>&1 || {{
+  echo 'Resume requires a logged-in desktop session on the remote Mac. Log in to its desktop as the SSH account, then try Resume again.' >&2
+  exit 1
+}}
+dir=$(umask 077; mktemp -d /tmp/yoke-resume.XXXXXXXX) || exit 1
+label="is.yoke.resume.${{dir##*.}}"
+loaded=false
+cleanup() {{
+  if [ "$loaded" = true ]; then launchctl bootout "$domain/$label" >/dev/null 2>&1; fi
+  rm -rf "$dir"
+}}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+printf '%s' "$PATH" >"$dir/path"
+cat >"$dir/run.sh" <<'{end}'
+{command}
+{end}
+cat >"$dir/job.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>$label</string>
+<key>ProgramArguments</key><array><string>/bin/sh</string><string>$dir/run.sh</string><string>$dir</string></array>
+<key>RunAtLoad</key><true/>
+<key>AbandonProcessGroup</key><true/>
+</dict></plist>
+EOF
+loaded=true
+launchctl bootstrap "$domain" "$dir/job.plist" >&2 || exit 1
+while [ ! -f "$dir/result" ]; do
+  if [ "$(date +%s)" -ge "$deadline" ]; then
+    echo 'Resume took too long to confirm and may still finish. Check its status before retrying.' >&2
+    exit 1
+  fi
+  sleep 0.1
+done
+cat "$dir/stdout"
+cat "$dir/stderr" >&2
+rc=$(cat "$dir/result")
+exit "$rc"
+}}
+"#,
+        plain = remote_script(cwd, argv),
+    )
+}
+
 fn ssh_args(control_dir: &Path, host: &str) -> Vec<String> {
     let cp = control_dir.join("cm-%C");
     vec![
@@ -1782,6 +1857,7 @@ pub(crate) mod tests {
                 fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
                 p.to_str().unwrap().to_string()
             };
+            write("uname", "#!/bin/sh\necho Linux\n".into());
             let log = d.join("kitchen.log");
             let kitchen = write(
                 "kitchen",
@@ -1896,6 +1972,207 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
                 )
                 .unwrap()
         }
+    }
+
+    /// The fake SSH endpoint never invokes the host's launchctl. The fake
+    /// launcher parses the actual plist and runs its argv in a marked session.
+    fn gui_rig() -> Rig {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = Rig::new();
+        let d = rig.dir.path();
+        fs::write(d.join("uname"), "#!/bin/sh\necho Darwin\n").unwrap();
+        fs::write(d.join("launchctl"), r#"#!/usr/bin/env python3
+import os, pathlib, plistlib, subprocess, sys
+root = pathlib.Path(__file__).parent
+with (root / 'launchctl.log').open('a') as log:
+    log.write(' '.join(sys.argv[1:]) + '\n')
+action = sys.argv[1]
+assert sys.argv[2].startswith('gui/')
+if action == 'print':
+    sys.exit(1 if (root / 'no-gui').exists() else 0)
+if action == 'bootstrap':
+    if (root / 'deny-bootstrap').exists():
+        print('bootstrap denied', file=sys.stderr)
+        sys.exit(5)
+    with open(sys.argv[3], 'rb') as file:
+        job = plistlib.load(file)
+    assert job['RunAtLoad'] is True
+    assert job['AbandonProcessGroup'] is True
+    (root / 'job-dir').write_text(str(pathlib.Path(sys.argv[3]).parent))
+    if (root / 'no-result').exists():
+        sys.exit(0)
+    subprocess.run(job['ProgramArguments'], env=dict(os.environ, GUI_SESSION='yes', PATH='/usr/bin:/bin'), check=True)
+elif action != 'bootout':
+    raise AssertionError(action)
+"#).unwrap();
+        fs::set_permissions(d.join("launchctl"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(
+            d.join("kitchen"),
+            r#"#!/bin/sh
+root=$(dirname "$0")
+printf '%s\n' "$1" >>"$root/lifecycle.log"
+case "$1" in
+  suspend) exit 0 ;;
+  open)
+    if [ "$GUI_SESSION" != yes ]; then echo 'Claude is not logged in' >&2; exit 1; fi
+    command -v claude >/dev/null || exit 2
+    printf '%s\n' "$@"
+    echo 'desktop diagnostic' >&2
+    [ -f "$root/resume-success" ] && exit 0
+    exit 96 ;;
+  *) echo '{"kitchens":[]}' ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::write(d.join("claude"), "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(d.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+        rig
+    }
+
+    #[test]
+    fn remote_resume_runs_in_gui_session_with_path_argv_and_exit_preserved() {
+        let rig = gui_rig();
+        let out = rig
+            .bridge
+            .run(
+                "box",
+                None,
+                &[
+                    "kitchen".into(),
+                    "open".into(),
+                    "--kitchen-id".into(),
+                    "a <&> ' \" $id\nEOF\nYOKE_RESUME_SCRIPT\nYOKE_RESUME_SCRIPT_\nnext".into(),
+                    "--resume".into(),
+                    "--detach".into(),
+                ],
+                CALL_TIMEOUT,
+            )
+            .unwrap();
+        assert_eq!(out.code, Some(REMOTE_255));
+        assert!(
+            out.stdout
+                .contains("a <&> ' \" $id\nEOF\nYOKE_RESUME_SCRIPT\nYOKE_RESUME_SCRIPT_\nnext\n"),
+            "{}",
+            out.stdout
+        );
+        assert_eq!(out.stderr, "desktop diagnostic\n");
+        let log = fs::read_to_string(rig.dir.path().join("launchctl.log")).unwrap();
+        assert!(log.contains("bootstrap gui/"));
+        assert!(log.contains("bootout gui/"));
+        let dir = fs::read_to_string(rig.dir.path().join("job-dir")).unwrap();
+        assert!(!Path::new(&dir).exists());
+    }
+
+    #[test]
+    fn remote_stop_resume_and_subsequent_json_status_use_the_desktop_launcher() {
+        let rig = gui_rig();
+        fs::write(rig.dir.path().join("resume-success"), "").unwrap();
+        rig.bridge.suspend_kitchen("box", "i1").unwrap();
+        rig.bridge
+            .reopen_kitchen(
+                &KitchenRef {
+                    host: "box".into(),
+                    name: "chef".into(),
+                },
+                Some("i1"),
+            )
+            .unwrap();
+        assert!(rig.bridge.list_kitchens("box").unwrap().is_empty());
+        assert_eq!(
+            fs::read_to_string(rig.dir.path().join("lifecycle.log")).unwrap(),
+            "suspend\nopen\nls\n"
+        );
+    }
+
+    #[test]
+    fn remote_resume_refuses_missing_gui_or_bootstrap_failure_without_ssh_fallback() {
+        for marker in ["no-gui", "deny-bootstrap"] {
+            let rig = gui_rig();
+            fs::write(rig.dir.path().join(marker), "").unwrap();
+            let err = rig
+                .bridge
+                .reopen_kitchen(
+                    &KitchenRef {
+                        host: "box".into(),
+                        name: "chef".into(),
+                    },
+                    Some("i1"),
+                )
+                .unwrap_err();
+            let message = err.to_string();
+            assert!(
+                message.contains(if marker == "no-gui" {
+                    "logged-in desktop session"
+                } else {
+                    "bootstrap denied"
+                }),
+                "{message}"
+            );
+            assert!(!message.contains("Claude is not logged in"));
+        }
+    }
+
+    #[test]
+    fn remote_resume_timeout_reports_uncertainty_and_cleans_its_own_job() {
+        let rig = gui_rig();
+        fs::write(rig.dir.path().join("no-result"), "").unwrap();
+        let err = rig
+            .bridge
+            .run(
+                "box",
+                None,
+                &["kitchen".into(), "open".into(), "--resume".into()],
+                Duration::from_secs(3),
+            )
+            .unwrap();
+        assert!(!err.success());
+        assert!(err.stderr.contains("may still finish"), "{}", err.stderr);
+        let log = fs::read_to_string(rig.dir.path().join("launchctl.log")).unwrap();
+        assert!(log.contains("bootout gui/"));
+        let dir = fs::read_to_string(rig.dir.path().join("job-dir")).unwrap();
+        assert!(!Path::new(&dir).exists());
+    }
+
+    #[test]
+    fn remote_resume_preserves_missing_folder_and_arbitrary_argument_characters() {
+        let rig = gui_rig();
+        let argv = vec!["kitchen".into(), "open".into(), "--resume".into()];
+        let missing = rig.dir.path().join("missing");
+        assert!(
+            matches!(rig.bridge.run("box", missing.to_str(), &argv, CALL_TIMEOUT), Err(BridgeError::Invalid(message)) if message.contains("folder not found"))
+        );
+        let folder = rig.dir.path().join("dir <&> ' \u{1}");
+        fs::create_dir(&folder).unwrap();
+        let out = rig
+            .bridge
+            .run("box", folder.to_str(), &argv, CALL_TIMEOUT)
+            .unwrap();
+        assert_eq!(out.code, Some(REMOTE_255));
+        let mut invalid = argv;
+        invalid.push("bad\u{1}".into());
+        let out = rig.bridge.run("box", None, &invalid, CALL_TIMEOUT).unwrap();
+        assert_eq!(out.code, Some(REMOTE_255));
+        assert!(out.stdout.contains("bad\u{1}\n"));
+    }
+
+    #[test]
+    fn remote_status_does_not_require_gui_and_local_resume_does_not_use_launchctl() {
+        let rig = gui_rig();
+        assert!(rig.bridge.list_kitchens("box").unwrap().is_empty());
+        assert!(!rig.dir.path().join("launchctl.log").exists());
+        let err = rig
+            .bridge
+            .reopen_kitchen(
+                &KitchenRef {
+                    host: LOCAL.into(),
+                    name: "chef".into(),
+                },
+                Some("i1"),
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("Claude is not logged in"));
+        assert!(!rig.dir.path().join("launchctl.log").exists());
     }
 
     #[test]
