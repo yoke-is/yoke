@@ -141,12 +141,13 @@ if (params.has("epics")) {
 }
 /** Priorities changed from a card's pill, over whatever the beads say. */
 const priorities = new Map<string, number>();
-let mockStop: { stopped: boolean; at?: number; by?: string; running: string[]; saved: boolean } = {
+let mockStop: { stopped: boolean; at?: number; by?: string; running: string[]; saved: boolean; global_key: boolean } = {
   stopped: params.has("stopped"),
   at: params.has("stopped") ? Date.now() - 4 * 60_000 : undefined,
   by: params.has("stopped") ? "key" : undefined,
   running: ["Agents and their schedules", "Terminals"],
   saved: true,
+  global_key: !params.has("nokey"),
 };
 const comments = new Map<string, { author: string; text: string; created_at: string }[]>([
   ["yoke-7k2.7", [{ author: "mock", text: "Unblock: approve using the sample beads from the docs as the board's mock data.", created_at: "2026-12-12T09:20:00Z" }]],
@@ -420,7 +421,7 @@ mockIPC(async (cmd, args) => {
       if (!mockStop.stopped) mockStop = { ...mockStop, stopped: true, at: Date.now(), by: String(a.by) };
       return mockStop;
     case "resume_all":
-      return (mockStop = { stopped: false, running: mockStop.running, saved: true });
+      return (mockStop = { ...mockStop, stopped: false, at: undefined, by: undefined, saved: true });
     // ?mode=guest: a guest in a room on the first project, as Sam.
     case "app_mode":
       if (params.get("mode") === "guest") return { mode: "guest", room: guestView() };
