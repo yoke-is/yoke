@@ -40,10 +40,11 @@ export function installMemoryPrototype() {
   const group = (name: string, nodes: PreviewNode[], empty: string, cls: string) =>
     h('section', { class: cls }, h('h3', {}, name), ...(nodes.length ? nodes.map(node => card(node)) : [h('p', { class: 'mp-empty' }, empty)]));
 
-  function draw() {
+  function draw(reveal = true) {
+    const oldScroll = pane.querySelector<HTMLElement>('.mp-timeline-list')?.scrollTop ?? 0;
     resize?.disconnect();
     const view = neighborhood(graph, focused);
-    const back = button([icon(ArrowLeft, 13), 'Back'], () => { focused = history.pop()!; draw(); }, 'mp-button');
+    const back = button([icon(ArrowLeft, 13), 'Back'], () => { focused = history.pop()!; draw(); pane.querySelector<HTMLButtonElement>('.mp-active')?.focus({ preventScroll: true }); }, 'mp-button');
     back.disabled = !history.length;
     const header = h('header', { class: 'mp-head' },
       h('div', {}, h('h1', {}, 'Memory'), h('p', {}, 'Hooli Search · connections and history')),
@@ -51,10 +52,12 @@ export function installMemoryPrototype() {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.classList.add('mp-links');
     svg.setAttribute('aria-hidden', 'true');
+    const noContext = view.focus.kind === 'epic' ? 'Top-level epic' : view.focus.kind === 'task' ? 'No parent epic recorded' : 'No task reference recorded';
+    const noSource = view.focus.kind === 'chat' ? 'This is the source message' : view.focus.item ? 'No source message recorded' : 'Source chats appear on connected memories';
     const map = h('div', { class: 'mp-map', role: 'region', 'aria-label': 'Focused memory connections' },
       svg,
-      group('Task context', view.context, 'No task reference recorded', 'mp-context'),
-      group('From chat', view.sources, 'No source message recorded', 'mp-source'),
+      group('Task context', view.context, noContext, 'mp-context'),
+      group('From chat', view.sources, noSource, 'mp-source'),
       h('section', { class: 'mp-center' }, h('h3', {}, 'In focus'), card(view.focus, true),
         h('p', { class: 'mp-focus-note' }, 'Choose a connected thought to see its neighborhood.')),
       group('Also connected', view.related, 'No other recorded connections', 'mp-related'));
@@ -67,7 +70,7 @@ export function installMemoryPrototype() {
     const rows = contextOnly ? relatedItems : graph.items;
     const filters = h('div', { class: 'mp-filters', role: 'group', 'aria-label': 'Timeline scope' });
     for (const [label, value, count] of [['All history', false, graph.items.length], ['In this context', true, relatedItems.length]] as const) {
-      const toggle = button(`${label} (${count})`, () => { contextOnly = value; draw(); }, 'mp-button');
+      const toggle = button(`${label} (${count})`, () => { contextOnly = value; draw(false); pane.querySelector<HTMLButtonElement>('.mp-filters [aria-pressed="true"]')?.focus({ preventScroll: true }); }, 'mp-button');
       toggle.setAttribute('aria-pressed', String(contextOnly === value));
       filters.append(toggle);
     }
@@ -78,11 +81,12 @@ export function installMemoryPrototype() {
       const refs = item.beads.map(id => graph.nodes.get(`bead:${id}`)!);
       for (const task of [...refs]) {
         const parent = graph.edges.find(edge => edge.to === task.id && graph.nodes.get(edge.from)?.kind === 'epic');
-        if (parent && !refs.some(node => node.id === parent.from)) refs.push(graph.nodes.get(parent.from)!);
+        if (parent && !refs.some(reference => reference.id === parent.from)) refs.push(graph.nodes.get(parent.from)!);
       }
       if (item.message) refs.push(graph.nodes.get(`chat:${item.message}`)!);
+      const hasDate = Number.isFinite(item.at) && item.at > 0;
       const row = h('li', { class: `mp-timeline-row${current ? ' mp-selected' : ''}`, 'data-item': node.id },
-        h('time', { datetime: new Date(item.at).toISOString() }, item.at ? date(item.at) : 'Date not recorded'),
+        h('time', hasDate ? { datetime: new Date(item.at).toISOString() } : {}, hasDate ? date(item.at) : 'Date not recorded'),
         h('div', { class: 'mp-entry' }, h('div', { class: 'mp-entry-head' }, pill(node), h('span', { class: 'mp-kind' }, kind(node))),
           button(node.title, () => select(node.id), 'mp-entry-title'),
           h('div', { class: 'mp-entry-foot' }, h('span', { class: 'mp-credit' }, node.credit), ...refs.map(pill))));
@@ -98,7 +102,15 @@ export function installMemoryPrototype() {
       const base = map.getBoundingClientRect();
       svg.setAttribute('width', String(base.width));
       svg.setAttribute('height', String(base.height));
-      const boxes = new Map([...map.querySelectorAll<HTMLElement>('[data-node]')].map(el => [el.dataset.node!, el.getBoundingClientRect()]));
+      const scroller = map.querySelector<HTMLElement>('.mp-related');
+      const clip = scroller?.getBoundingClientRect();
+      const boxes = new Map<string, DOMRect>();
+      for (const el of map.querySelectorAll<HTMLElement>('[data-node]')) {
+        const box = el.getBoundingClientRect();
+        const center = box.y + box.height / 2;
+        if (scroller?.contains(el) && clip && (center < clip.top || center > clip.bottom)) continue;
+        boxes.set(el.dataset.node!, box);
+      }
       svg.replaceChildren(...view.edges.flatMap(edge => {
         const a = boxes.get(edge.from), b = boxes.get(edge.to);
         if (!a || !b) return [];
@@ -110,8 +122,12 @@ export function installMemoryPrototype() {
         return [path];
       }));
     };
+    if (!reveal) list.scrollTop = oldScroll;
+    let revealPending = reveal;
     refresh = () => requestAnimationFrame(() => {
       links();
+      if (!list.isConnected || !revealPending) return;
+      revealPending = false;
       const row = [...list.children].find(el => (el as HTMLElement).dataset.item === focused) as HTMLElement | undefined;
       if (row) {
         const index = [...list.children].indexOf(row);
@@ -133,6 +149,7 @@ export function installMemoryPrototype() {
     refresh();
   };
   // Keep the existing app chrome and Memory tab while isolating all preview UI in dev/.
+  // It lives for the opt-in page, including visits back from Chat or Board.
   const observer = new MutationObserver(patch);
   observer.observe(document.getElementById('app')!, { childList: true, subtree: true });
   setView('memory');
