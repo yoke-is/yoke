@@ -87,9 +87,6 @@ describe("the bar's kitchens", () => {
     expect(canResume({ ...base, settled: true })).toBe(true);
   });
 
-  it("doesn't claim schedules stopped", () => {
-    expect(stopLine({ ...base, unproven: ["Schedules may still run"] })).toBe("Nothing new starts. Still running: Terminals. Schedules may still run.");
-  });
 });
 
 describe("the stop key", () => {

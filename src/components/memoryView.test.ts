@@ -162,7 +162,7 @@ describe("the Memory view", () => {
       ],
     };
     const el = await drawn();
-    expect(el.querySelector(".mem-map h2")!.textContent).toBe("Connections");
+    expect(el.querySelector(".mem-map h2")!.textContent).toBe("Project memory");
     const rows = () => [...el.querySelectorAll(".mem-timeline .mem-row:not(.saved)")].map((r) => [r.querySelector(".mem-text")!.textContent, r.querySelector(".mem-who")!.textContent]);
     expect(rows()).toEqual([
       ["Crawls stall on Fridays", "crawler, unasked"],
@@ -509,11 +509,14 @@ describe("Memory map navigation", () => {
     const active = (el: HTMLElement) => el.querySelector('[aria-current="true"]')?.closest<HTMLElement>("[data-node]")?.dataset.node;
     try {
       let el = await drawn();
+      expect(active(el)).toBe("project");
+      el.querySelector<HTMLButtonElement>('[data-node="item:mem:cap"]')!.click();
+      el = draw();
       expect(active(el)).toBe("item:mem:cap");
-      el.querySelector<HTMLButtonElement>('[data-node="bead:srch-44"] .mem-thought-select')!.click();
+      el.querySelector<HTMLButtonElement>('[data-node="bead:srch-44"]')!.click();
       el = draw();
       expect(active(el)).toBe("bead:srch-44");
-      el.querySelector<HTMLButtonElement>('.mem-thought-active .bead-pill')!.click();
+      el.querySelector<HTMLButtonElement>('.mem-map-detail .bead-pill')!.click();
       expect(setView).toHaveBeenLastCalledWith("board");
       expect(openBead).toHaveBeenLastCalledWith("srch-44");
       leaveMemory();
@@ -522,7 +525,9 @@ describe("Memory map navigation", () => {
       el.querySelector<HTMLButtonElement>('[aria-label="Back through Memory connections"]')!.click();
       el = draw();
       expect(active(el)).toBe("item:mem:cap");
-      el.querySelector<HTMLButtonElement>('[data-node="chat:source"] .msg-pill')!.click();
+      el.querySelector<HTMLButtonElement>('[data-node="chat:source"]')!.click();
+      el = draw();
+      el.querySelector<HTMLButtonElement>('.mem-map-detail .msg-pill')!.click();
       expect(setView).toHaveBeenLastCalledWith("chat");
       el.querySelector<HTMLButtonElement>('[data-id="connected"] .mem-history-select')!.click();
       el = draw();
@@ -536,7 +541,7 @@ describe("Memory map navigation", () => {
       [...el.querySelectorAll<HTMLButtonElement>(".mem-history-scope button")].find((b) => b.textContent?.startsWith("All history"))!.click();
       el = draw();
       expect(el.querySelector('[data-id="unlinked"]')).not.toBeNull();
-      el.querySelector<HTMLButtonElement>('.mem-thought-active .mem-pill')!.click();
+      el.querySelector<HTMLButtonElement>('.mem-map-detail .mem-pill')!.click();
       expect(setView).toHaveBeenLastCalledWith("memory");
     } finally { saved = before; chat.threads.delete("p1"); }
   });
