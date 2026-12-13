@@ -380,8 +380,14 @@ impl Stop {
                     let _counted = Passing(&me.passing);
                     let _turn = me.kitchen_turn.hold();
                     let pass = std::panic::AssertUnwindSafe(|| me.suspend_pass(&*k));
-                    if std::panic::catch_unwind(pass).is_err() {
-                        eprintln!("stop: the pass over the kitchens failed");
+                    if let Err(e) = std::panic::catch_unwind(pass) {
+                        let why = e
+                            .downcast_ref::<&str>()
+                            .map(|s| s.to_string())
+                            .or_else(|| e.downcast_ref::<String>().cloned())
+                            .unwrap_or_default();
+                        eprintln!("stop: the pass over the kitchens failed: {why}");
+                        me.failed_check();
                     }
                     me.unanswered();
                 }
@@ -390,6 +396,16 @@ impl Stop {
         }
         self.changed();
         self.state()
+    }
+
+    /// A pass that broke off has checked nothing it can vouch for.
+    fn failed_check(&self) {
+        let mut saved = self.saved.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(s) = saved.as_mut() {
+            s.checked = false;
+            s.kitchens_problem = Some("Yoke's check of the kitchens broke off".into());
+        }
+        self.save(&saved);
     }
 
     /// After a pass: a kitchen still waiting for an answer won't get one, so Retry may ask again
@@ -1251,6 +1267,8 @@ mod tests {
         refuse_reopen: Mutex<Vec<String>>,
         /// When set, suspend panics.
         panic: Mutex<bool>,
+        /// When set, finding the project kitchens panics.
+        panic_targets: Mutex<bool>,
     }
 
     fn kref(host: &str, name: &str) -> KitchenRef {
@@ -1292,6 +1310,10 @@ mod tests {
 
     impl Kitchens for Fake {
         fn targets(&self) -> Result<Vec<KitchenRef>, String> {
+            assert!(
+                !*self.panic_targets.lock().unwrap(),
+                "reading the projects panics"
+            );
             match &*self.no_projects.lock().unwrap() {
                 Some(e) => Err(e.clone()),
                 None => Ok(self.targets.clone()),
@@ -1697,6 +1719,16 @@ mod tests {
             result_of(&s, "yoke"),
             (Some(Before::Running), Outcome::Suspended)
         );
+        assert!(s.state().checked);
+        // A retry that breaks off before reaching any kitchen takes "checked" back.
+        *fake.panic_targets.lock().unwrap() = true;
+        s.stop("button");
+        until("the broken retry ended", || {
+            s.state().settled && s.kitchen_turn_free()
+        });
+        let st = s.state();
+        assert!(!st.checked && st.kitchens_problem.is_some());
+        *fake.panic_targets.lock().unwrap() = false;
         assert!(!s.resume(&[]).unwrap().stopped);
     }
 
