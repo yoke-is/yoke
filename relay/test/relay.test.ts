@@ -62,13 +62,14 @@ async function token(
     exp = "1h",
     iss = env.CLERK_ISSUER,
     client = env.CLERK_AUDIENCE,
+    azp,
     aud,
     typ = "at+jwt",
     key,
-  }: { exp?: string | number; iss?: string; client?: string | null; aud?: string; typ?: string; key?: CryptoKey } = {},
+  }: { exp?: string | number; iss?: string; client?: string | null; azp?: string; aud?: string; typ?: string; key?: CryptoKey } = {},
 ): Promise<string> {
   // Shaped like Clerk's: the OAuth app in client_id, and aud only when the client asked for a resource.
-  const jwt = new SignJWT(client === null ? {} : { client_id: client })
+  const jwt = new SignJWT({ ...(client === null ? {} : { client_id: client }), ...(azp === undefined ? {} : { azp }) })
     .setProtectedHeader({ alg: "RS256", typ })
     .setSubject(user)
     .setIssuer(iss);
@@ -83,7 +84,8 @@ describe("a refused token", () => {
   it("logs which check failed and the claim names it had, never the token or a value", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const cases: [string, Promise<string>][] = [
-      ["no client_id", token("user_a", { client: null })],
+      ["no client_id or azp", token("user_a", { client: null })],
+      ["azp isn't this app", token("user_a", { client: null, azp: "someone_else" })],
       ["client_id isn't this app", token("user_a", { client: "someone_else" })],
       ["aud doesn't name this app", token("user_a", { aud: "https://elsewhere.test" })],
       ['"iss"', token("user_a", { iss: "https://other-issuer.test" })],
@@ -305,6 +307,9 @@ describe("Clerk tokens", () => {
       client: await token(user, { client: "someone-else" }),
       noClient: await token(user, { client: null }),
       clientAsAudOnly: await token(user, { client: null, aud: env.CLERK_AUDIENCE }),
+      azpOther: await token(user, { client: null, azp: "someone-else" }),
+      clientRightAzpOther: await token(user, { azp: "someone-else" }),
+      clientOtherAzpRight: await token(user, { client: "someone-else", azp: env.CLERK_AUDIENCE }),
       aud: await token(user, { aud: "someone-else" }),
       typ: await token(user, { typ: "JWT" }),
     };
@@ -321,10 +326,17 @@ describe("Clerk tokens", () => {
     expect((await call("/api/rooms", { token: await token(user), body: { org } })).status).toBe(201);
   });
 
-  it("accepts our client's token with or without an aud naming that client", async () => {
+  it("accepts our client named in client_id, in azp, or both, with or without an aud naming it", async () => {
     const org = newOrg();
     const user = seat(org);
-    for (const tok of [await token(user), await token(user, { aud: env.CLERK_AUDIENCE })]) {
+    const app = env.CLERK_AUDIENCE;
+    for (const tok of [
+      await token(user),
+      await token(user, { aud: app }),
+      await token(user, { client: null, azp: app }),
+      await token(user, { client: null, azp: app, aud: app }),
+      await token(user, { azp: app }),
+    ]) {
       expect((await call("/api/rooms", { token: tok, body: { org }, from: `203.0.113.${++ip % 250}` })).status).toBe(201);
     }
   });
