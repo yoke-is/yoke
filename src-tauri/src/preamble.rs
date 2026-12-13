@@ -268,14 +268,7 @@ pub fn render_with(
         ],
     );
     // The stored chat keeps image bytes; the shell ticket uses the readable attachment paths.
-    let agent_text = text
-        .lines()
-        .filter(|line| {
-            let line = line.trim();
-            !(line.starts_with("![") && line.contains("](data:image/") && line.ends_with(')'))
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+    let agent_text = crate::chat::text_only(text);
     format!("{head}{}{tail}", agent_text.trim_end())
 }
 
