@@ -125,18 +125,18 @@ async function base64(blob: Blob): Promise<string> {
   return btoa(bin);
 }
 
-/** Draw on a canvas; Done attaches the drawing to `p`'s next message, Cancel (or Escape) drops it. */
+/** Draw on a canvas; Done attaches the drawing to `p`'s next message, Cancel (or Escape) drops it after asking. */
 export async function draw(p: Project) {
   if (document.querySelector(".draw-scrim")) return;
   const host = h("div", { class: "draw-host" });
   const status = h("p", { class: "draw-status", role: "status" });
   const done = button("Done", () => void finish(), "btn primary") as HTMLButtonElement;
   done.disabled = true;
-  const cancel = button("Cancel", () => close(), "btn");
+  const cancel = button("Cancel", () => leave(), "btn");
   const dialog = h(
     "div",
     { class: "whats-new dialog draw-dialog", role: "dialog", "aria-modal": "true", "aria-label": "Canvas" },
-    closeX(() => close()),
+    closeX(() => leave()),
     h("h2", {}, "Canvas"),
     host,
     h("div", { class: "draw-foot" }, status, cancel, done),
@@ -144,10 +144,34 @@ export async function draw(p: Project) {
   const scrim = h("div", { class: "whats-new-scrim draw-scrim" }, dialog);
   let editor: CanvasEditor | null = null;
   let busy = false;
+  let drawn = false;
+  /** Asked once whether to throw a drawing away; the next Cancel, close or Escape does. */
+  let confirming = false;
   const onKey = (e: KeyboardEvent) => {
-    // Escape inside the canvas belongs to the canvas (it ends a tool); outside it, it cancels.
-    if (e.key === "Escape" && !host.contains(e.target as Node)) close();
+    // Escape inside the canvas, or in one of its own popups, belongs to the canvas (it ends a tool).
+    const t = e.target as Element | null;
+    if (e.key !== "Escape" || e.defaultPrevented || host.contains(t) || t?.closest?.(".excalidraw, .excalidraw-modal-container")) return;
+    leave();
   };
+  /** Cancel, the close button and Escape: a drawing is thrown away only when asked twice. */
+  function leave() {
+    if (drawn && !confirming) {
+      confirming = true;
+      status.textContent = "Throw this drawing away?";
+      cancel.textContent = "Discard";
+      return;
+    }
+    close();
+  }
+  function changed(empty: boolean) {
+    drawn = !empty;
+    done.disabled = busy || empty;
+    if (confirming) {
+      confirming = false;
+      status.textContent = "";
+      cancel.textContent = "Cancel";
+    }
+  }
   function close() {
     if (busy) return;
     document.removeEventListener("keydown", onKey, true);
@@ -177,7 +201,7 @@ export async function draw(p: Project) {
     const adapter = await canvasAdapter();
     if (!scrim.isConnected) return;
     status.textContent = "";
-    editor = adapter.mount(host, null, (scene) => (done.disabled = busy || scene.empty));
+    editor = adapter.mount(host, null, (scene) => changed(scene.empty));
   } catch (e) {
     status.textContent = `Couldn't open the canvas: ${(e as Error).message ?? String(e)}`;
   }

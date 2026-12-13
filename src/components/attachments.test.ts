@@ -135,24 +135,55 @@ describe("composer attachments", () => {
       expect(at.messageFor("A", "This").message).toBe("This\n\nAttached:\n- /tmp/yoke-shots/Drawing-1.png");
     });
 
-    it("Cancel, or Escape outside the drawing, drops it and attaches nothing", async () => {
-      for (const how of ["cancel", "escape"]) {
+    it("Cancel, the close button or Escape outside the drawing drop it, asking first once something is drawn", async () => {
+      const escape = () => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      const close = () => dialog()!.querySelector<HTMLButtonElement>(".dialog-x")!.click();
+      const cancel = () => dialog()!.querySelector<HTMLButtonElement>(".draw-foot .btn:not(.primary)")!.click();
+      for (const how of [cancel, close, escape]) {
+        // Nothing drawn: gone at once.
+        icons()[2].click();
+        await flush();
+        how();
+        expect(dialog()).toBeNull();
+        // Something drawn: the first asks, the second throws it away.
         icons()[2].click();
         await flush();
         onChange({ text: "{}", empty: false });
-        if (how === "cancel") btn("Cancel").click();
-        else document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        how();
+        expect(dialog()).not.toBeNull();
+        expect(dialog()!.querySelector(".draw-status")!.textContent).toBe("Throw this drawing away?");
+        expect(btn("Discard")).toBeTruthy();
+        how();
         expect(dialog()).toBeNull();
       }
-      expect(destroy).toHaveBeenCalledTimes(2);
+      expect(destroy).toHaveBeenCalledTimes(6);
       expect(calls("drawing_save")).toHaveLength(0);
       expect(at.messageFor("A", "This").message).toBe("This");
     });
 
+    it("drawing again takes the question back; Escape in the canvas or its popups is the canvas's", async () => {
+      icons()[2].click();
+      await flush();
+      onChange({ text: "{}", empty: false });
+      btn("Cancel").click();
+      onChange({ text: "{}", empty: false });
+      expect([btn("Cancel"), dialog()!.querySelector(".draw-status")!.textContent]).toEqual([expect.anything(), ""]);
+      const pop = document.body.appendChild(Object.assign(document.createElement("div"), { className: "excalidraw-modal-container" }));
+      for (const at of [dialog()!.querySelector(".draw-host")!, pop]) {
+        at.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        at.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      }
+      expect(dialog()).not.toBeNull();
+      pop.remove();
+      btn("Cancel").click();
+      btn("Discard").click();
+    });
+
     it("keeps the drawing open and says why when it can't be attached", async () => {
-      call.mockImplementation(async (cmd: string) => {
+      const base = call.getMockImplementation()!;
+      call.mockImplementation(async (cmd: string, a: unknown) => {
         if (cmd === "drawing_save") throw { kind: "invalid", message: "That drawing is too big to attach: at most 20 MB." };
-        return null;
+        return base(cmd, a);
       });
       icons()[2].click();
       await flush();
@@ -162,7 +193,9 @@ describe("composer attachments", () => {
       expect(dialog()!.querySelector(".draw-status")!.textContent).toBe("Couldn't attach the drawing: That drawing is too big to attach: at most 20 MB.");
       expect(btn("Done").disabled).toBe(false);
       expect(destroy).not.toHaveBeenCalled();
+      expect(calls("chat_attach")).toHaveLength(0);
       btn("Cancel").click();
+      btn("Discard").click();
     });
   });
 

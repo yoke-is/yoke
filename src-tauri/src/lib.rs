@@ -1470,6 +1470,16 @@ async fn screenshot_take() -> R<Option<String>> {
 #[tauri::command]
 async fn drawing_save(png: String) -> R<String> {
     use base64::Engine;
+    // Refused before decoding: base64 is 4 characters for every 3 bytes.
+    if png.len() > capture::MAX_DRAWING / 3 * 4 + 4 {
+        return Err(UiError {
+            kind: "invalid".into(),
+            message: format!(
+                "That drawing is too big to attach: at most {} MB.",
+                capture::MAX_DRAWING >> 20
+            ),
+        });
+    }
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(png.as_bytes())
         .map_err(|_| UiError {
