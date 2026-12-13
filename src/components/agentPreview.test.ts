@@ -54,7 +54,7 @@ describe("an agent row's live preview", () => {
   }
   const preview = (cook: string) => el.querySelector<HTMLElement>(`.preview[data-cook="${cook}"]`)!;
 
-  it("shows the last three lines of each agent's screen, frame and footer gone, secrets hidden", async () => {
+  it("shows only the working line off each agent's screen; an agent not working shows none", async () => {
     await panel();
     const { pollPreviews } = await import("./agentPreview");
     // The panel's own reads (brief, beads) settle first.
@@ -66,14 +66,12 @@ describe("an agent row's live preview", () => {
     // First lines for a row: a render, so the ticket line gives way to them.
     expect(app.render).toHaveBeenCalled();
     await panel();
-    expect([...preview("app").querySelectorAll(".line")].map((l) => l.textContent)).toEqual([
-      "⎿ Read src/board.ts (699 lines)",
-      "export KEY=•••",
-      "✳ Choreographing… (12s · ↓ 1.2k tokens)",
-    ]);
+    // The status line from mid-screen, without the interrupt hint; the work lines and footer stay off.
+    expect([...preview("app").querySelectorAll(".line")].map((l) => l.textContent)).toEqual(["✳ Choreographing… (12s · ↓ 1.2k tokens)"]);
     expect(preview("app").hidden).toBe(false);
     expect(el.querySelector(".agent.ok .now")).toBeNull();
-    expect(preview("rev").textContent).toBe("Done. Nothing to review.");
+    expect(preview("rev").hidden).toBe(true);
+    expect(preview("rev").closest("button.peek")!.querySelector(".hint")!.textContent).toBe("Show the live screen");
   });
 
   it("repaints a changed screen in place, without a render", async () => {
@@ -85,7 +83,7 @@ describe("an agent row's live preview", () => {
     screens.app = ["⏺ Running the tests", "✳ Choreographing… (14s)"];
     await pollPreviews();
     expect(app.render).not.toHaveBeenCalled();
-    expect(preview("app").textContent).toBe("⏺ Running the tests✳ Choreographing… (14s)");
+    expect(preview("app").textContent).toBe("✳ Choreographing… (14s)");
   });
 
   it("reads nothing while the window is hidden, and stops once no panel shows a preview", async () => {
@@ -147,14 +145,14 @@ describe("an agent row's live preview", () => {
     await panel();
     const { pollPreviews, previewOf } = await import("./agentPreview");
     await pollPreviews();
-    expect(previewOf("p", "app")).toHaveLength(3);
+    expect(previewOf("p", "app")).toHaveLength(1);
     call.mockImplementation(async (cmd: string, a: { cook: string }) => {
       if (cmd === "agent_peek" && a.cook === "app") throw { kind: "unreachable", message: "gone" };
       return ok(cmd, a);
     });
     try {
       await pollPreviews();
-      expect(previewOf("p", "app")).toHaveLength(3);
+      expect(previewOf("p", "app")).toHaveLength(1);
       app.render.mockClear();
       await pollPreviews();
       expect(previewOf("p", "app")).toEqual([]);
@@ -199,6 +197,7 @@ describe("an agent row's live preview", () => {
   });
 
   it("forgets an agent no panel draws any more", async () => {
+    screens.rev = ["✻ Reviewing… (3s)"];
     await panel();
     const { pollPreviews, previewOf } = await import("./agentPreview");
     await pollPreviews();
@@ -274,12 +273,12 @@ describe("an agent row's live preview", () => {
     await panel();
     expect(peekOf("rev").querySelector(".hint")!.textContent).toBe("Show the live screen");
     // First lines: the hint gives way to them.
-    screens.rev = ["⏺ Reviewed it"];
+    screens.rev = ["⏺ Reviewing it", "✻ Reviewing… (3s)"];
     vi.spyOn(Date, "now").mockReturnValue(Date.now() + 62_000);
     await pollPreviews();
     await panel();
     expect(peekOf("rev").querySelector(".hint")).toBeNull();
-    expect(preview("rev").textContent).toBe("⏺ Reviewed it");
+    expect(preview("rev").textContent).toBe("✻ Reviewing… (3s)");
   });
 
   it("keeps nothing from a peek that ends after its agent stopped being drawn", async () => {

@@ -1,7 +1,7 @@
 /* Status colours: the agent's mark and the project's initial carry them. */
 :root { --ok: #2f9e5b; --idle: #a8a69f; --warn: #e07b00; --bad: #a61b1b; }
 
-/* Agent rows: kind mark (status colour) · name (click to rename) · task pill; the line and live preview below (click for the live view); Retire on hover. */
+/* Agent rows: kind mark (status colour) · name (click to rename) · task pill; the line or its live working line below (click for the live view); Retire on hover. */
 .agent { grid-template-columns: 16px 1fr auto; position: relative; }
 .agent .kind { width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; color: var(--idle); }
 .agent .kind:empty::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
@@ -33,7 +33,7 @@
 /* The agent's task, as on the board: its id and status dot; a click opens the card. */
 .agent .task-pill { display: inline-flex; align-items: center; gap: 5px; font: 500 11px/1.6 ui-monospace, "SF Mono", monospace; padding: 0 6px; border-radius: 6px; background: var(--side); box-shadow: inset 0 0 0 1px var(--rule); white-space: nowrap; cursor: pointer; }
 .agent .task-pill:hover { background: var(--side-sel); }
-/* The agent's terminal, live: its last few lines, light gray and monospace. */
+/* The agent's working line, live off its terminal: light gray and monospace. */
 .agent .preview { display: block; grid-column: 2 / 4; min-width: 0; margin-top: 2px; font: 10.5px/1.45 ui-monospace, "SF Mono", Menlo, monospace; color: var(--faint); }
 .agent .preview[hidden] { display: none; }
 .agent .preview .line { display: block; white-space: pre; overflow: hidden; text-overflow: ellipsis; }

@@ -1,47 +1,44 @@
 import { describe, expect, it } from "vitest";
-import { previewLines, redact } from "./previewLogic";
+import { redact, statusLine } from "./previewLogic";
 
-describe("an agent's preview lines", () => {
-  it("keeps the last three lines of work, without Claude Code's frame, prompt and footer", () => {
-    const screen = [
-      "⏺ Commit is in; roborev is reviewing it.",
-      "",
-      "  Peek own screen to see chrome shape",
-      "  ⎿  $ kitchen peek panel",
-      "",
-      "· Thinking… (4m 41s · ↓ 22.2k tokens)",
-      "",
-      "─".repeat(110),
-      "❯ ",
-      "─".repeat(110),
-      "  yoke/panel | eng | 8691af29",
-      "  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt · ← 4 agents",
-    ];
-    expect(previewLines(screen)).toEqual(["Peek own screen to see chrome shape", "⎿ $ kitchen peek panel", "· Thinking… (4m 41s · ↓ 22.2k tokens)"]);
+describe("an agent's status line", () => {
+  const claude = [
+    "⏺ Commit is in; roborev is reviewing it.",
+    "",
+    "  ⎿  $ kitchen peek panel",
+    "",
+    "✻ Booping… (36m 3s · ↓ 56.6k tokens · esc to interrupt)",
+    "",
+    "─".repeat(110),
+    "❯ ",
+    "─".repeat(110),
+    "  yoke/panel | eng | 8691af29",
+    "  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt · ← 4 agents",
+  ];
+
+  it("is the spinner line that shows the agent working, without the interrupt hint", () => {
+    expect(statusLine(claude)).toBe("✻ Booping… (36m 3s · ↓ 56.6k tokens)");
+    expect(statusLine(["· Thinking… (4m 41s · ↓ 22.2k tokens · thought for 3s)"])).toBe("· Thinking… (4m 41s · ↓ 22.2k tokens · thought for 3s)");
+    expect(statusLine(["* Booping... (36m 3s, 56.6k tokens)"])).toBe("* Booping... (36m 3s, 56.6k tokens)");
+    // Codex's, with its own bullet and footer.
+    expect(statusLine(["• Ran npx vitest", "", "◦ Working (6s • esc to interrupt)", "", "› ", "  ⏎ send   ⌃J newline   82% context left"])).toBe("◦ Working (6s)");
+    expect(statusLine(["✶ Hatching… (esc to interrupt)"])).toBe("✶ Hatching…");
   });
 
-  it("drops a boxed frame's edges and Codex's footer, and keeps a short screen whole", () => {
-    expect(previewLines(["╭──────────╮", "│ Choreographing… │", "╰──────────╯", "› ", "  ⏎ send   ⌃J newline   82% context left"])).toEqual(["Choreographing…"]);
-    expect(previewLines([])).toEqual([]);
-    expect(previewLines(["", "  ", "────"])).toEqual([]);
-    expect(previewLines(["⏺ Working", "────────────── drag ─", "❯ "])).toEqual(["⏺ Working"]);
+  it("is found wherever it sits, the lowest one winning", () => {
+    expect(statusLine(["✳ Choreographing… (4s · ↓ 74 tokens)", "  ⎿  step 2: read src/file2.ts", "⏺ Next I'll run the tests."])).toBe("✳ Choreographing… (4s · ↓ 74 tokens)");
+    expect(statusLine(["✻ Old… (1s)", "", "✳ New… (9s · ↓ 1 tokens)"])).toBe("✳ New… (9s · ↓ 1 tokens)");
   });
 
-  it("drops the status lines, update notice and tips seen on real screens", () => {
-    expect(
-      previewLines([
-        "⏺ Shipped it.",
-        "✔ Update installed · Restart to update",
-        "  ⎿  Tip: Run tasks in the cloud while you keep coding locally · clau.de/web",
-        "  yoke | cooks 13/17 | unread 0",
-        "  yoke/improver | eng | idle",
-        "  yoke/rev | reviewer | paused",
-        "✻ Cooked for 1m 9s · done 1:42 PM",
-      ]),
-    ).toEqual(["⏺ Shipped it.", "✻ Cooked for 1m 9s · done 1:42 PM"]);
-    // A table row or a command's pipes are work, not a status line.
-    expect(previewLines(["name | role | state"])).toEqual(["name | role | state"]);
-    expect(previewLines(["⎿ $ roborev list --open | jq -r '.[]' | sort"])).toEqual(["⎿ $ roborev list --open | jq -r '.[]' | sort"]);
+  it("is none when the agent isn't working: done, idle, waiting on a prompt, or plain work lines", () => {
+    expect(statusLine(["⏺ Shipped it.", "✻ Cooked for 1m 9s · done 1:42 PM", "❯ "])).toBeNull();
+    expect(statusLine([" Do you want to proceed?", " ❯ 1. Yes", "   2. No"])).toBeNull();
+    expect(statusLine(["⏺ Bash(sleep 5)", "  ⎿  Running… (5s)", "• Ran tests (3 files)"])).toBeNull();
+    expect(statusLine([])).toBeNull();
+  });
+
+  it("hides a secret on the line", () => {
+    expect(statusLine(["✻ Reading ghp_abcdefghijklmnopqrstuvwxyz0123… (2s)"])).toBe("✻ Reading •••… (2s)");
   });
 });
 
@@ -74,7 +71,7 @@ describe("redacting a preview line", () => {
     ]) expect(redact(line)).toBe(line);
   });
 
-  it("redacts what previewLines returns", () => {
-    expect(previewLines(["$ echo $TOKEN", "  ⎿ ghp_abcdefghijklmnopqrstuvwxyz0123"])).toEqual(["$ echo $TOKEN", "⎿ •••"]);
+  it("redacts nothing else", () => {
+    expect(redact("$ echo $TOKEN")).toBe("$ echo $TOKEN");
   });
 });
