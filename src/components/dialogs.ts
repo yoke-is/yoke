@@ -7,6 +7,7 @@ import { keepAgent } from "../agents";
 import { loadBots } from "../chat";
 import { button, h } from "../dom";
 import type { KitchenStatus, Project, UiError } from "../logic";
+import { failedWhileStopped } from "../stopLogic";
 import { roomFacts } from "../room";
 import { AGENT_TYPES, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, nextCookName, preselect, reachesPeople, setupFixText, signinText, type AgentType, type ChatList, type Hire, type HireBackend, type PickableAccount, type PlowChat, type SetupFix, type Signin } from "../addAgent";
 import { instructionsCopy, type AgentInstructions } from "../instructionsLogic";
@@ -408,8 +409,7 @@ function accountPicker(backend: HireBackend): { el: HTMLElement; chosen: () => {
                 send.textContent = "Code sent";
                 if (mine === gen && active) poll();
               },
-              // While stopped, say why and what to do rather than "try again".
-              (e) => (send.textContent = (e as UiError).kind === "stopped" ? (e as UiError).message : "Couldn't send: try again"),
+              (e) => (send.textContent = failedWhileStopped(e, "Couldn't send: try again")),
             );
           }, "btn");
           parts.push(h("div", { class: "row" }, code, send));

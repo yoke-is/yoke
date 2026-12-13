@@ -22,6 +22,14 @@ describe("the stop bar's errors", () => {
     expect(stopBar()!.textContent).toContain("Couldn't stop: no reply");
   });
 
+  it("shows a failed stop and a failed read together", () => {
+    stop.error = "Couldn't stop: no reply";
+    stop.readError = "Couldn't read whether everything is stopped: no reply";
+    const text = stopBar()!.textContent!;
+    expect(text).toContain("Couldn't stop: no reply");
+    expect(text).toContain("Couldn't read whether everything is stopped");
+  });
+
   it("drops a failed read once a read works", async () => {
     call.mockRejectedValueOnce({ kind: "failed", message: "no reply" });
     await loadStop();

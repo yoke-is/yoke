@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isStopKey, stopLine, stopSince, stopTitle } from "./stopLogic";
+import { failedWhileStopped, isStopKey, stopLine, stopSince, stopTitle } from "./stopLogic";
 
 const key = (over: Partial<{ key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }>) => ({ key: ".", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...over });
 
@@ -42,5 +42,16 @@ describe("the stop key", () => {
     expect(isStopKey(key({ metaKey: true, shiftKey: true }))).toBe(false);
     expect(isStopKey(key({ ctrlKey: true }))).toBe(false);
     expect(isStopKey(key({ metaKey: true, key: "," }))).toBe(false);
+  });
+});
+
+describe("failedWhileStopped", () => {
+  it("names Resume for a stopped refusal, and keeps the usual text otherwise", () => {
+    const msg = "Everything is stopped. Resume to sign in an account.";
+    expect(failedWhileStopped({ kind: "stopped", message: msg }, "Couldn't send: try again")).toBe(msg);
+    expect(failedWhileStopped({ kind: "failed", message: "x" }, "Couldn't send: try again")).toBe("Couldn't send: try again");
+    expect(failedWhileStopped("bare string", "Couldn't send")).toBe("Couldn't send");
+    expect(failedWhileStopped(null, "Couldn't send")).toBe("Couldn't send");
+    expect(failedWhileStopped(undefined, "Couldn't send")).toBe("Couldn't send");
   });
 });
