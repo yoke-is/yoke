@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Project } from "../logic";
+import { memoryId } from "../memoryIdLogic";
 
 const calls: [string, Record<string, unknown> | undefined][] = [];
 let memory: unknown = { state: "off" };
@@ -89,9 +90,9 @@ describe("the Memory view", () => {
     memory = { state: "ready", moments: [moment("crawl-cap", "memory", "A found memory", "person:Pat", 1000, "Pat"), moment("decision", "decision", "A decision", "person:Pat", 2000, "Pat")] };
     const el = await drawn();
     const pill = el.querySelector<HTMLButtonElement>('.mem-history .saved .mem-pill')!;
-    expect(pill.textContent).toBe("mem-crawl-cap");
+    expect(pill.textContent).toBe(memoryId({ project: p.id, source: "saved", storageId: "crawl-cap" }));
     expect(pill.querySelector("svg path")?.getAttribute("d")).toContain("M19.5 4.7832V7.6709");
-    expect(el.querySelector(".mem-timeline .mem-pill")?.textContent).toBe("mem-crawl-cap");
+    expect(el.querySelector(".mem-timeline .mem-pill")?.textContent).toBe(memoryId({ project: p.id, source: "sparkle", storageId: "crawl-cap" }));
     el.querySelector<HTMLButtonElement>(".mem-timeline .mem-pill")!.click();
     expect(memoryView(p).querySelector('.mem-row[data-id="crawl-cap"]')?.classList.contains("on")).toBe(true);
     expect(memoryView(p).querySelector(".mem-edit")).toBeNull();
@@ -556,4 +557,75 @@ it("keeps the focused thought while the history author filter changes", async ()
   [...pane.querySelectorAll<HTMLButtonElement>(".mem-filter button")].find((b) => b.textContent === "All")!.click();
   pane = draw();
   expect(pane.querySelector('[data-id="filter-person"]')?.classList.contains("on")).toBe(true);
+});
+
+
+describe("memory detail panel", () => {
+  it("opens saved details outside the timeline with key, owner, links and the original save destination", async () => {
+    const before = saved.map((m) => ({ ...m }));
+    const el = await drawn();
+    const pill = el.querySelector<HTMLButtonElement>('.saved[data-id="mem:crawl-cap"] .mem-pill')!;
+    const label = pill.textContent;
+    expect(pill.title).toContain("crawl-cap");
+    expect(pill.title).toContain("Cap srch-44 at 4x");
+    pill.click();
+    const next = memoryView(p);
+    document.body.replaceChildren(next);
+    const panel = next.querySelector<HTMLElement>('aside.detail-panel[aria-label="Memory details"]')!;
+    expect(panel).not.toBeNull();
+    expect(next.querySelector(".mem-timeline textarea")).toBeNull();
+    expect(panel.textContent).toContain("crawl-cap");
+    expect(panel.textContent).toContain("Lena Ortiz");
+    expect(panel.querySelector(".mem-pill")!.textContent).toBe(label);
+    expect(next.querySelector('.mem-thought-active .mem-thought-label')!.textContent).toBe(label);
+    expect(panel.querySelector(".bead-pill")).not.toBeNull();
+    const text = panel.querySelector("textarea")!;
+    text.value = "Updated detail"; text.dispatchEvent(new Event("input"));
+    panel.querySelector("select")!.value = "3";
+    [...panel.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Save")!.click();
+    await flush();
+    expect(calls).toContainEqual(["memory_save", { id: p.id, key: "crawl-cap", text: "Updated detail", priority: 3 }]);
+    expect(memoryView(p).querySelector('.saved[data-id="mem:crawl-cap"] .mem-pill')!.textContent).toBe(label);
+    saved = before;
+  });
+
+  it("shows the full Sparkle text and storage id instead of editing a found headline", async () => {
+    memory = { state: "ready", moments: [{ ...moment("remote-key", "memory", "Full original text", "person:Pat", 1000, "Pat"), title: "Short headline" }] };
+    const el = await drawn();
+    const pill = el.querySelector<HTMLButtonElement>('[data-id="remote-key"] .mem-pill')!;
+    expect(pill.title).toContain("Full original text");
+    pill.click();
+    const next = memoryView(p); document.body.replaceChildren(next);
+    const panel = next.querySelector<HTMLElement>('[aria-label="Memory details"]')!;
+    expect(panel.textContent).toContain("remote-key");
+    expect(panel.textContent).toContain("Full original text");
+    expect(panel.querySelector("textarea")).toBeNull();
+    panel.querySelector<HTMLButtonElement>('[aria-label="Close memory"]')!.click();
+    expect(memoryView(p).querySelector('[aria-label="Memory details"]')).toBeNull();
+  });
+
+  it("uses the same derived pill for a Concierge key reference and a saved Memory entry", async () => {
+    const { memoryChip } = await import("./chatView");
+    const el = await drawn();
+    const inMemory = el.querySelector<HTMLElement>('.saved[data-id="mem:crawl-cap"] .mem-pill')!;
+    const inChat = memoryChip("crawl-cap", p.id);
+    expect(inChat.textContent).toBe(inMemory.textContent);
+    expect(inChat.title).toContain("crawl-cap");
+    expect(inChat.title).toContain("Cap srch-44 at 4x");
+    inChat.click();
+    const panel = memoryView(p).querySelector('[aria-label="Memory details"]')!;
+    expect(panel.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("Cap srch-44 at 4x");
+  });
+
+  it("Escape closes the panel while keeping its draft for reopening", async () => {
+    focusMemory("never-idle");
+    const el = await drawn();
+    const panel = el.querySelector<HTMLElement>('[aria-label="Memory details"]')!;
+    const text = panel.querySelector("textarea")!;
+    text.value = "Still unsaved"; text.dispatchEvent(new Event("input"));
+    panel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(memoryView(p).querySelector('[aria-label="Memory details"]')).toBeNull();
+    focusMemory("never-idle");
+    expect(memoryView(p).querySelector<HTMLTextAreaElement>('.memory-panel textarea')!.value).toBe("Still unsaved");
+  });
 });

@@ -260,15 +260,13 @@ function paragraphs(p: Project, text: string): HTMLElement[] {
  *  in its detail. The host's opens it in the Memory view to edit; a guest has no Memory view
  *  (nor the project's memories), so theirs is only a label. */
 export function memoryChip(key: string, project: string): HTMLElement {
-  if (state.role === "guest") return memoryPill(key);
-  const pill = memoryPill(key, () => {
-    focusMemory(key);
-    setView("memory");
-  });
+  if (state.role === "guest") return memoryPill(key, undefined, { project });
   const m = savedMemory(project, key);
-  const trail = m && savedTrail(m);
-  pill.title = m ? `mem-${key}, from ${trail ?? "someone not on record"}. Open in Memory.` : `mem-${key}. Open in Memory.`;
-  return withContext(pill, controlContext(`Open memory mem-${key} in the Memory view`));
+  const pill = memoryPill(m?.key ?? key, () => {
+    focusMemory(m?.key ?? key);
+    setView("memory");
+  }, { project, text: m?.text, trail: m && savedTrail(m) });
+  return withContext(pill, controlContext(`Open memory ${pill.textContent} in the Memory view`));
 }
 
 function sendProblem(p: Project): HTMLElement | null {

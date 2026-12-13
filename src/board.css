@@ -90,11 +90,6 @@
 }
 .board-view .board-hint { text-align: center; color: var(--b-faint); margin: 0 0 16px; }
 
-.board-view .drawer {
-  position: absolute; top: 0; right: 0; bottom: 0; width: min(420px, 90%); overflow-y: auto;
-  background: #fff; border-left: 1px solid var(--b-rule); box-shadow: -8px 0 24px rgba(21, 20, 15, 0.08);
-  padding: 14px 20px 24px;
-}
 .board-view .drawer-head { display: flex; align-items: center; justify-content: space-between; }
 .board-view .drawer button.close, .board-view .drawer button.refer { padding: 2px 10px; font-size: 16px; }
 .board-view .drawer-actions { display: inline-flex; gap: 6px; }
