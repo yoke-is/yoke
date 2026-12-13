@@ -60,8 +60,9 @@ fresh; mkfifo "$tmp/in$n"
 YOKE_SLOTS=1 bash "$slot" --hold < "$tmp/in$n" > /dev/null & holder=$!
 exec 3> "$tmp/in$n"
 for _ in $(seq 50); do [ -f "$YOKE_SLOT_DIR/0/owner" ] && break; sleep 0.1; done
-kill -TERM $holder; for _ in $(seq 30); do [ -z "$(ls "$YOKE_SLOT_DIR")" ] && break; sleep 0.1; done
+readers=$(pgrep -P $holder); kill -TERM $holder; for _ in $(seq 30); do [ -z "$(ls "$YOKE_SLOT_DIR")" ] && break; sleep 0.1; done
 expect "a stopped --hold gives its slot back with stdin still open" "" "$(ls "$YOKE_SLOT_DIR")"
+sleep 0.3; expect "and leaves no reader of its stdin behind" "" "$(for r in $readers; do kill -0 "$r" 2>/dev/null && echo "$r"; done)"
 exec 3>&-; wait $holder 2>/dev/null
 
 fresh
@@ -74,7 +75,8 @@ expect "a stopped run gives its slot back at once" "yes " "$([ $(( $(date +%s) -
 fresh
 s=$(date +%s); YOKE_SLOTS=1 YOKE_SLOT_TIMEOUT=20 bash "$slot" -- bash "$slot" -- true
 expect "work under a slot that asks again uses the same slot" yes "$([ $(( $(date +%s) - s )) -lt 5 ] && echo yes)"
-expect "a marker left by a finished holder is ignored: the work takes a slot" 0 "$(YOKE_SLOT_HELD=999999 bash "$slot" -- ls "$YOKE_SLOT_DIR")"
+sh -c 'exit 0' & gone=$!; wait $gone
+expect "a marker left by a finished holder is ignored: the work takes a slot" 0 "$(YOKE_SLOT_HELD=$gone bash "$slot" -- ls "$YOKE_SLOT_DIR")"
 
 fresh; mkdir -p "$YOKE_SLOT_DIR"; chmod 500 "$YOKE_SLOT_DIR"
 s=$(date +%s); YOKE_SLOT_TIMEOUT=20 bash "$slot" -- sh -c 'exit 4'
