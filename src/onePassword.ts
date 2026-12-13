@@ -106,7 +106,8 @@ export function onePasswordSection(call: Call): HTMLElement | null {
   async function choose(choice: OpChoice | null, done: string) {
     try {
       const before = await call<OpChoice | null>("op_choose", { choice });
-      envs?.vaultChanged(before?.vault.name ?? null);
+      // Choosing the same vault again changes nothing the section shows.
+      if (before?.account !== choice?.account || before?.vault.id !== choice?.vault.id) envs?.vaultChanged(before?.vault.name ?? null);
       undo = { before };
       note = done;
       leaveVaults();
@@ -123,9 +124,8 @@ export function onePasswordSection(call: Call): HTMLElement | null {
     const was = undo;
     if (!was) return;
     try {
-      const from = status?.choice?.vault.name ?? null;
-      await call("op_choose", { choice: was.before });
-      envs?.vaultChanged(from);
+      const from = await call<OpChoice | null>("op_choose", { choice: was.before });
+      envs?.vaultChanged(from?.vault.name ?? null);
       note = was.before ? `Backups go to ${was.before.vault.name} again.` : "No vault is chosen now.";
       undo = null;
       leaveVaults();
