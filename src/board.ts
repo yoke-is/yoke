@@ -5,7 +5,6 @@
 // its polling; main.ts mounts it.
 import "./board.css";
 import { taskTextRuns } from "./taskTextLogic";
-import { codeChip } from "./components/codeSnippet";
 import { chiclet } from "./components/chiclet";
 import { markIcon } from "./components/beadMark";
 import { epicBoard } from "./components/epicBoard";
@@ -47,6 +46,7 @@ import {
   APPROVED,
 } from "./boardLogic";
 import { icon } from "./components/icons";
+import { codeChip, codeRuns } from "./components/codeSnippet";
 import { isDrag } from "./drag/selection";
 import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
 import { isUnreachable, type Project, type UiError } from "./logic";
@@ -950,10 +950,10 @@ class Board {
   }
 
   /** Reference controls stop at their own action, even inside a clickable card. */
-  private references(text: string): (Node | string)[] {
+  private references(text: string): (HTMLElement | string)[] {
     const beads = this.beads ?? [];
     const byId = new Map(beads.map((b) => [b.id, b]));
-    return taskTextRuns(text, new Set(byId.keys())).map((run) => {
+    return codeRuns(text, (plain) => taskTextRuns(plain, new Set(byId.keys())).map((run) => {
       if (run.kind === "text") return run.text;
       if (run.kind === "code") return codeChip(run.text);
       const mark = run.kind === "bead" ? beadMark(byId.get(run.text)!, beads, byId) : null;
@@ -966,7 +966,7 @@ class Board {
         else if (run.kind === "pr") void this.call("open_url", { url: run.url }).catch((err) => this.toast(`Couldn't open the link: ${asUiError(err).message}`));
       });
       return pill;
-    });
+    }));
   }
 
   private card(b: Bead, byId: Map<string, Bead>): HTMLElement {
@@ -1159,6 +1159,7 @@ class Board {
         ),
         this.unblockSection(known, byId, data.comments),
         b.description ? h("div", { class: "desc" }, ...this.references(b.description)) : h("p", { class: "muted" }, "No description."),
+
         this.mentionsSection(b.id),
         // An epic's tasks as a mini board, a bar per task that opens it.
         isEpic(known) ? epicBoard(summarizeEpic(known, this.beads ?? [], byId).strip, (task) => void this.open(task), true) : null,
@@ -1166,7 +1167,8 @@ class Board {
         // The host's snapshot carries no comments: say so rather than count none.
         this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : h("h3", {}, `Comments (${data.comments.length})`),
         ...data.comments.map((c) =>
-          h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("p", {}, ...this.references(c.text))),
+          h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("div", { class: "text" }, ...this.references(c.text))),
+
         ),
         this.room ? null : this.commentBox(b),
       ].filter((n): n is HTMLElement => n !== null);
@@ -1198,7 +1200,8 @@ class Board {
     return h("span", { class: "chip", style: `--dot: ${pillDot(column, needs)}`, title: pillWords(column, needs) }, beadLabel(id, isEpic(known)));
   }
 
-  /** A blocked card, or one that needs you, says why and how to get it moving, above its description. */
+  /** A blocked card, or one that needs you, says why and how to get it moving, above its description.
+   *  Its text may hold a code block, so it sits in divs, not paragraphs. */
   private unblockSection(b: Bead, byId: Map<string, Bead>, comments: BeadDetail["comments"]): HTMLElement | null {
     const plan = unblockPlan(b, byId, comments, !this.room);
     if (!plan) return null;
@@ -1219,8 +1222,8 @@ class Board {
       { class: plan.blocked ? "unblock" : "unblock needs-you", "aria-label": plan.blocked ? "Why it's blocked" : "What it needs from you" },
       h("h3", {}, plan.blocked ? "Blocked" : "Needs you"),
       // "Needs you" is already the whole reason; a blocked card says what blocks it.
-      plan.blocked ? h("p", { class: "why" }, plan.why) : null,
-      h("p", { class: "how" }, h("b", {}, "To unblock: "), plan.how),
+      plan.blocked ? h("div", { class: "why" }, ...this.references(plan.why)) : null,
+      h("div", { class: "how" }, h("b", {}, "To unblock: "), ...this.references(plan.how)),
       actions.length ? h("div", { class: "unblock-actions" }, ...actions) : null,
     );
   }
