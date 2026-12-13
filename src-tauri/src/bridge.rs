@@ -506,14 +506,28 @@ impl KitchenBridge {
 
     /// Run `script` with `/bin/sh -s` on `host`, over one shared ssh connection.
     fn ssh(&self, host: &str, script: &str, timeout: Duration) -> Result<Output> {
+        self.ssh_connected(host, script, timeout)
+            .map(|(out, _)| out)
+    }
+
+    fn ssh_connected(
+        &self,
+        host: &str,
+        script: &str,
+        timeout: Duration,
+    ) -> Result<(Output, String)> {
         self.no_guest()?;
         let started = Instant::now();
-        let (address, alias) = self.ssh_destination(host);
-        let mut out = self.ssh_at(&address, alias.as_deref(), script, timeout)?;
-        if address == host
-            && out.code == Some(SSH_UNREACHABLE)
-            && ssh_name_not_found(host, &out.stderr)
-        {
+        let alias = self
+            .config
+            .lock()
+            .unwrap()
+            .ssh_host_key_aliases
+            .get(ssh_hostname(host))
+            .cloned();
+        let mut out = self.ssh_at(host, alias.as_deref(), script, timeout)?;
+        let mut address = host.to_string();
+        if out.code == Some(SSH_UNREACHABLE) && ssh_name_not_found(host, &out.stderr) {
             if let Some(fallback) = mdns_address(host) {
                 let remaining = timeout
                     .checked_sub(started.elapsed())
@@ -522,7 +536,7 @@ impl KitchenBridge {
                         BridgeError::Timeout(format!("{host}: SSH lookup used the call timeout"))
                     })?;
                 out = self.ssh_at(&fallback, Some(ssh_hostname(host)), script, remaining)?;
-                if out.success() {
+                if out.code.is_some_and(|code| code != SSH_UNREACHABLE) {
                     let mut c = self.config.lock().unwrap();
                     c.ssh_host_key_aliases.insert(
                         ssh_hostname(&fallback).to_string(),
@@ -534,6 +548,7 @@ impl KitchenBridge {
                         eprintln!("yoke: remembering SSH address: {error}");
                     }
                 }
+                address = fallback;
             }
         }
         if out.code == Some(SSH_UNREACHABLE) {
@@ -542,43 +557,45 @@ impl KitchenBridge {
                 out.stderr.trim()
             )));
         }
-        Ok(out)
+        Ok((out, address))
     }
 
-    fn ssh_destination(&self, host: &str) -> (String, Option<String>) {
-        let c = self.config.lock().unwrap();
-        if let Some(alias) = c.ssh_host_key_aliases.get(ssh_hostname(host)) {
-            return (host.to_string(), Some(alias.clone()));
-        }
-        if let Some(address) = mdns_address(host) {
-            if c.ssh_host_key_aliases
-                .get(ssh_hostname(&address))
-                .is_some_and(|alias| alias == ssh_hostname(host))
-            {
-                return (address, Some(ssh_hostname(host).to_string()));
-            }
-        }
-        (host.to_string(), None)
-    }
-
-    /// Verify the address before saving it, retaining its host-key identity in
-    /// config so a reload uses the same known_hosts entry.
+    /// New remote saves require a successful read-only connection check, so
+    /// their stored address is one the app actually reached. Host-key metadata
+    /// must be durable before a new project can depend on it after reload.
     pub(crate) fn add_remote_project(
         &self,
         name: &str,
         folder: &str,
         mut kitchen: KitchenRef,
     ) -> Result<Project> {
-        let out = self.ssh(&kitchen.host, ":\n", CALL_TIMEOUT)?;
+        let (out, address) = self
+            .ssh_connected(&kitchen.host, ":\n", CALL_TIMEOUT)
+            .map_err(|error| match error {
+                BridgeError::Unreachable(reason) => {
+                    BridgeError::Unreachable(format!("Remote project was not added: {reason}"))
+                }
+                BridgeError::Timeout(reason) => {
+                    BridgeError::Timeout(format!("Remote project was not added: {reason}"))
+                }
+                other => other,
+            })?;
         if !out.success() {
             return Err(BridgeError::Failed(format!(
-                "connecting to {}: {}",
+                "Remote project was not added: the connection check failed on {}: {}",
                 kitchen.host,
                 out.stderr.trim()
             )));
         }
-        kitchen.host = self.ssh_destination(&kitchen.host).0;
-        self.save_config(&self.config.lock().unwrap())?;
+        kitchen.host = address;
+        {
+            let c = self.config.lock().unwrap();
+            if c.ssh_host_key_aliases
+                .contains_key(ssh_hostname(&kitchen.host))
+            {
+                self.save_config(&c)?;
+            }
+        }
         Ok(self.store.add_project(name, folder, kitchen)?)
     }
 
@@ -1834,7 +1851,7 @@ HOME={root} exec /bin/sh -s
     }
 
     #[test]
-    fn mdns_resolution_fallback_keeps_saved_host_key_and_reuses_success() {
+    fn mdns_resolution_fallback_keeps_saved_host_key_without_pinning_the_address() {
         let rig = mdns_rig();
         assert!(rig.bridge.list_kitchens("box").is_ok());
         let calls = ssh_calls(&rig);
@@ -1849,8 +1866,9 @@ HOME={root} exec /bin/sh -s
         );
         assert!(calls[1].iter().any(|arg| arg == "HostKeyAlias=box"));
         assert!(rig.bridge.list_kitchens("box").is_ok());
-        assert_eq!(ssh_calls(&rig).len(), 3);
-        assert_eq!(ssh_calls(&rig)[2], calls[1]);
+        assert_eq!(ssh_calls(&rig).len(), 4);
+        assert_eq!(ssh_calls(&rig)[2], calls[0]);
+        assert_eq!(ssh_calls(&rig)[3], calls[1]);
     }
 
     #[test]
@@ -1893,8 +1911,31 @@ HOME={root} exec /bin/sh -s
             assert!(calls[2].iter().any(|arg| arg == "HostKeyAlias=box"));
             assert_eq!(calls[2][calls[2].len() - 2], project.kitchen.host);
             assert!(reloaded.run_script(host, ":\n").unwrap().success());
-            assert_eq!(ssh_calls(&rig).len(), 4);
+            assert_eq!(ssh_calls(&rig).len(), 5);
         }
+    }
+
+    #[test]
+    fn mdns_rechecks_original_name_instead_of_pinning_an_old_local_success() {
+        let rig = mdns_rig();
+        assert!(rig.bridge.run_script("box", ":\n").unwrap().success());
+        fs::write(rig.dir.path().join("alias-works"), "").unwrap();
+        fs::write(rig.dir.path().join("key-error"), "").unwrap();
+        let project = rig
+            .bridge
+            .add_remote_project(
+                "Current alias",
+                "/work",
+                KitchenRef {
+                    host: "box".into(),
+                    name: "chef".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(project.kitchen.host, "box");
+        let calls = ssh_calls(&rig);
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[2][calls[2].len() - 2], "box");
     }
 
     #[test]
@@ -1920,6 +1961,51 @@ HOME={root} exec /bin/sh -s
             .unwrap_or_default()
             .is_empty());
         assert!(rig.bridge.config().ssh_host_key_aliases.is_empty());
+    }
+
+    #[test]
+    fn mdns_remembers_the_host_key_after_a_remote_command_returns_nonzero() {
+        let rig = mdns_rig();
+        let out = rig.bridge.run_script("box", "exit 17\n").unwrap();
+        assert_eq!(out.code, Some(17));
+        assert_eq!(
+            rig.bridge
+                .store()
+                .load_config()
+                .unwrap()
+                .ssh_host_key_aliases
+                .get("box.local")
+                .map(String::as_str),
+            Some("box")
+        );
+        assert!(rig.bridge.run_script("box.local", ":\n").unwrap().success());
+        assert_eq!(ssh_calls(&rig).len(), 3);
+    }
+
+    #[test]
+    fn mdns_unreachable_new_project_reports_that_nothing_was_saved() {
+        let rig = mdns_rig();
+        fs::write(rig.dir.path().join("timeout-error"), "").unwrap();
+        let error = rig
+            .bridge
+            .add_remote_project(
+                "Remote",
+                "/work",
+                KitchenRef {
+                    host: "box".into(),
+                    name: "chef".into(),
+                },
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("project was not added"));
+        assert!(rig
+            .bridge
+            .store()
+            .load_projects()
+            .unwrap()
+            .unwrap_or_default()
+            .is_empty());
+        assert_eq!(ssh_calls(&rig).len(), 1);
     }
 
     #[test]
