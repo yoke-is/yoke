@@ -4,10 +4,11 @@
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
 import "./board.css";
+import { taskTextRuns } from "./taskTextLogic";
 import { chiclet } from "./components/chiclet";
 import { markIcon } from "./components/beadMark";
 import { epicBoard } from "./components/epicBoard";
-import { ChevronDown, ChevronRight, MessageSquare, Send, Undo2, X } from "lucide";
+import { ChevronDown, ChevronRight, GitPullRequest, MessageSquare, Send, Undo2, X } from "lucide";
 import {
   beadLabel,
   COLUMNS,
@@ -45,7 +46,7 @@ import {
   APPROVED,
 } from "./boardLogic";
 import { icon } from "./components/icons";
-import { codeRuns } from "./components/codeSnippet";
+import { codeChip, codeRuns } from "./components/codeSnippet";
 import { isDrag } from "./drag/selection";
 import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
 import { isUnreachable, type Project, type UiError } from "./logic";
@@ -951,6 +952,26 @@ class Board {
     window.addEventListener("pointercancel", cancel, true);
   }
 
+  /** Reference controls stop at their own action, even inside a clickable card. */
+  private references(text: string): (HTMLElement | string)[] {
+    const beads = this.beads ?? [];
+    const byId = new Map(beads.map((b) => [b.id, b]));
+    return codeRuns(text, (plain) => taskTextRuns(plain, new Set(byId.keys())).map((run) => {
+      if (run.kind === "text") return run.text;
+      if (run.kind === "code") return codeChip(run.text);
+      const mark = run.kind === "bead" ? beadMark(byId.get(run.text)!, beads, byId) : null;
+      const label = mark ? beadLabel(run.text, mark.epic) : run.text;
+      const pill = h("button", { type: "button", class: `chip task-reference ${mark ? "bead-pill" : "pr-pill"}`, title: mark ? `${run.text} · ${mark.words} · open on the board` : `Open ${run.text} on GitHub` }, mark ? markIcon(mark) : icon(GitPullRequest, 12), label);
+      pill.addEventListener("pointerdown", (e) => e.stopPropagation());
+      pill.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (run.kind === "bead") void this.open(run.text);
+        else if (run.kind === "pr") void this.call("open_url", { url: run.url }).catch((err) => this.toast(`Couldn't open the link: ${asUiError(err).message}`));
+      });
+      return pill;
+    }));
+  }
+
   private card(b: Bead, byId: Map<string, Bead>): HTMLElement {
     const column = columnOf(b, byId);
     const blocked = column === "blocked";
@@ -958,9 +979,8 @@ class Board {
     const size = sizeOf(b);
     const needs = needsYou(b);
     const el = h(
-      "button",
+      "article",
       {
-        type: "button",
         class: "card",
         "data-bead": b.id,
         "data-bead-id": b.id,
@@ -969,8 +989,8 @@ class Board {
         ...(this.room ? {} : { "data-drag": "" }),
         [CONTEXT_ATTR]: JSON.stringify(beadContext(b, COLUMNS.find((c) => c.key === column)?.title ?? column, epic?.title ?? null)),
       },
-      h("p", { class: "t" }, b.title || b.id),
-      blocked ? h("p", { class: "why" }, blockedWhy(b, byId)) : null,
+      h("button", { type: "button", class: "t" }, b.title || b.id),
+      blocked ? h("p", { class: "why" }, ...this.references(blockedWhy(b, byId))) : null,
       h(
         "div",
         { class: "s" },
@@ -1149,7 +1169,8 @@ class Board {
           labels.length ? h("dd", { class: "labels" }, ...labels.map((l) => this.labelChip(l))) : null,
         ),
         this.unblockSection(known, byId, data.comments),
-        b.description ? h("div", { class: "desc" }, ...codeRuns(b.description)) : h("p", { class: "muted" }, "No description."),
+        b.description ? h("div", { class: "desc" }, ...this.references(b.description)) : h("p", { class: "muted" }, "No description."),
+
         this.mentionsSection(b.id),
         // An epic's tasks as a mini board, a bar per task that opens it.
         isEpic(known) ? epicBoard(summarizeEpic(known, this.beads ?? [], byId).strip, (task) => void this.open(task), true) : null,
@@ -1157,7 +1178,8 @@ class Board {
         // The host's snapshot carries no comments: say so rather than count none.
         this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : h("h3", {}, `Comments (${data.comments.length})`),
         ...data.comments.map((c) =>
-          h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("div", { class: "text" }, ...codeRuns(c.text))),
+          h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("div", { class: "text" }, ...this.references(c.text))),
+
         ),
         this.room ? null : this.commentBox(b),
       ].filter((n): n is HTMLElement => n !== null);
@@ -1211,8 +1233,8 @@ class Board {
       { class: plan.blocked ? "unblock" : "unblock needs-you", "aria-label": plan.blocked ? "Why it's blocked" : "What it needs from you" },
       h("h3", {}, plan.blocked ? "Blocked" : "Needs you"),
       // "Needs you" is already the whole reason; a blocked card says what blocks it.
-      plan.blocked ? h("div", { class: "why" }, ...codeRuns(plan.why)) : null,
-      h("div", { class: "how" }, h("b", {}, "To unblock: "), ...codeRuns(plan.how)),
+      plan.blocked ? h("div", { class: "why" }, ...this.references(plan.why)) : null,
+      h("div", { class: "how" }, h("b", {}, "To unblock: "), ...this.references(plan.how)),
       actions.length ? h("div", { class: "unblock-actions" }, ...actions) : null,
     );
   }
@@ -1247,11 +1269,12 @@ class Board {
           { class: "mentions-list" },
           ...found.map((m) => {
             const expanded = this.expandedMentions.has(m.key);
-            const jump = h("button", { type: "button", class: "mention-jump", title: "Show in chat", "aria-label": `Show ${m.who}'s message in chat` }, "msg");
+            const jump = h("button", { type: "button", class: "mention-jump", "data-msg": m.key, title: "Show in chat", "aria-label": `Show ${m.who}'s message in chat` }, "msg");
             jump.addEventListener("click", () => this.links.show(m.key));
             const snippet = h("span", { class: "snippet" }, ...pills(m.parts));
-            const item = h("button", { type: "button", class: "mention-expand", "data-msg": m.key, "aria-expanded": String(expanded) }, expanded ? "Collapse message" : snippet);
-            const full = h("div", { class: "mention-full" });
+            const bodyId = `mention-${encodeURIComponent(id)}-${encodeURIComponent(m.key)}`;
+            const item = h("button", { type: "button", class: "mention-expand", "data-msg": m.key, "aria-expanded": String(expanded), "aria-label": `Message from ${m.who}: ${snippet.textContent}`, "aria-controls": bodyId }, snippet);
+            const full = h("div", { class: "mention-full", id: bodyId });
             full.hidden = !expanded;
             if (expanded) full.append(...this.mentionBody(m.text));
             item.addEventListener("click", () => {
@@ -1259,7 +1282,6 @@ class Board {
               if (open) this.expandedMentions.add(m.key);
               else this.expandedMentions.delete(m.key);
               item.setAttribute("aria-expanded", String(open));
-              item.replaceChildren(open ? "Collapse message" : snippet);
               full.hidden = !open;
               if (open) full.replaceChildren(...this.mentionBody(m.text));
             });
@@ -1321,9 +1343,16 @@ class Board {
     const focused = document.activeElement as HTMLElement | null;
     const onToggle = focused?.classList.contains("mentions-toggle");
     const onItem = focused?.closest(".mentions-list") ? focused.dataset.msg : undefined;
+    const control = focused?.classList.contains("mention-jump") ? ".mention-jump" : ".mention-expand";
     this.render();
-    if (onToggle) this.el.querySelector<HTMLElement>(".drawer .mentions-toggle")?.focus();
-    else if (onItem) this.el.querySelector<HTMLElement>(`.drawer .mentions-list [data-msg="${CSS.escape(onItem)}"]`)?.focus();
+    const target = onToggle
+      ? this.el.querySelector<HTMLElement>(".drawer .mentions-toggle")
+      : onItem ? this.el.querySelector<HTMLElement>(`.drawer .mentions-list ${control}[data-msg="${CSS.escape(onItem)}"]`) : null;
+    target?.focus();
+    // The outer app render can reparent the board after this redraw, blurring its new control.
+    if (target) queueMicrotask(() => {
+      if (target.isConnected && document.activeElement === document.body) target.focus({ preventScroll: true });
+    });
   }
 
   /** The title, edited in place: Enter or leaving the field saves it, Esc puts it back. */

@@ -76,6 +76,12 @@ export default defineConfig({
   build: { target: "safari16", outDir: "dist" },
   plugins: [canvasFonts()],
   optimizeDeps: { esbuildOptions: { plugins: [noCdnPrebundle] } },
-  // relay/ is a Cloudflare Worker with its own package and test runner.
-  test: { exclude: [...configDefaults.exclude, "relay/**"] },
+  test: {
+    // relay/ is a Cloudflare Worker with its own package and test runner.
+    exclude: [...configDefaults.exclude, "relay/**"],
+    // Locally many agents share one Mac, and vitest's default pool (one worker per core) times
+    // many concurrent runs swamps it; 4 workers cost ~2 s of wall time per run. CI runners are
+    // single-tenant, so they keep the default.
+    maxWorkers: process.env.CI ? undefined : 4,
+  },
 });
