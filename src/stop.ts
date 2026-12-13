@@ -11,8 +11,8 @@ export const stop = { state: null as StopState | null, error: "" };
 
 async function load() {
   try {
+    // A refresh leaves a failed stop's or resume's message on the bar.
     stop.state = await call<StopState>("stop_state");
-    stop.error = "";
   } catch (e) {
     stop.error = `Couldn't read whether everything is stopped: ${(e as UiError).message}`;
   }

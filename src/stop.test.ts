@@ -1,0 +1,35 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const call = vi.fn();
+vi.mock("./app", () => ({ call: (...a: unknown[]) => call(...a), render: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+
+const { stop, stopAll, stopBar } = await import("./stop");
+const running = { stopped: false, running: ["Terminals"], saved: true };
+
+describe("the stop bar's errors", () => {
+  beforeEach(() => {
+    call.mockReset();
+    stop.state = running;
+    stop.error = "";
+  });
+
+  it("shows a stop that failed, and Dismiss clears it", async () => {
+    call.mockRejectedValueOnce({ kind: "failed", message: "no reply" });
+    await stopAll("button");
+    const bar = stopBar()!;
+    expect(bar.textContent).toContain("Couldn't stop: no reply");
+    [...bar.querySelectorAll("button")].find((b) => b.textContent === "Dismiss")!.click();
+    expect(stop.error).toBe("");
+    expect(stopBar()).toBeNull();
+  });
+
+  it("clears an old error when the next stop works", async () => {
+    stop.error = "Couldn't stop: no reply";
+    call.mockResolvedValueOnce({ ...running, stopped: true, at: 1 });
+    await stopAll("key");
+    expect(stop.error).toBe("");
+    expect(stopBar()!.textContent).toContain("Everything is stopped");
+  });
+});

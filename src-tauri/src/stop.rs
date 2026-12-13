@@ -199,6 +199,8 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("setup_install", "install setup tools"),
     ("account_add", "sign in an account"),
     ("account_signin_start", "sign in an account"),
+    ("account_signin_code", "sign in an account"),
+    ("account_signin_name", "sign in an account"),
     ("bd_init", "set up beads"),
 ];
 
@@ -267,8 +269,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "account_meter_on",
     "account_accept",
     "account_signin_poll",
-    "account_signin_code",
-    "account_signin_name",
     "account_signin_cancel",
     "set_auto_update",
     "app_version",
