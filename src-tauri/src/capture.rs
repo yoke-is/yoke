@@ -127,6 +127,30 @@ pub fn screen_access() -> &'static str {
     }
 }
 
+/// Ask macOS for Screen Recording on Yoke's own behalf: the first time, macOS shows its prompt
+/// and lists Yoke under Privacy & Security, Screen Recording (a capture run by screencapture
+/// doesn't). Gives back the same three words as `screen_access`; a grant counts only once Yoke
+/// is reopened.
+pub fn request_screen_access() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        #[link(name = "CoreGraphics", kind = "framework")]
+        extern "C" {
+            fn CGRequestScreenCaptureAccess() -> bool;
+        }
+        // SAFETY: takes nothing and returns a bool.
+        if unsafe { CGRequestScreenCaptureAccess() } {
+            "granted"
+        } else {
+            "not_granted"
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "unavailable"
+    }
+}
+
 /// Yoke's own folder for screenshots, readable only by the person.
 fn shots_dir() -> Result<PathBuf> {
     let dir = std::env::temp_dir().join("yoke-shots");
@@ -198,8 +222,12 @@ fn take_with(program: &Path, dir: &Path) -> Result<Option<PathBuf>> {
     }
 }
 
-/// Open System Settings at Privacy & Security > Screen Recording.
+/// Open System Settings at Privacy & Security > Screen Recording, with Yoke in its list.
 pub fn open_screen_settings() -> Result<()> {
+    // Without asking first, Yoke isn't in the list and there is nothing to turn on.
+    if screen_access() == "not_granted" {
+        request_screen_access();
+    }
     let args = [
         "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture".to_string(),
     ];
