@@ -8,6 +8,7 @@
 //! A guest can ask for nothing but a message: other frame types, and any field
 //! in a `send` beyond its text and context, are refused.
 
+use crate::canvas_room::{Incoming, Part};
 use crate::chat::{Author, Event};
 use crate::seal::{valid_id, RoomKey};
 use serde::de::IgnoredAny;
@@ -177,7 +178,16 @@ pub struct HostRoom {
     path: PathBuf,
     /// Closed by the host: nothing more is handled, sent or saved.
     closed: bool,
+    /// The project's bead ids from the last beads snapshot: a guest may draw on these canvases only.
+    beads: Option<std::collections::HashSet<String>>,
+    /// Canvas parts from guests, until the window takes them.
+    canvas: Vec<Incoming>,
+    /// Told when a canvas part arrives.
+    on_canvas: Option<CanvasNotify>,
 }
+
+/// Wakes the host's window to take canvas parts in.
+pub type CanvasNotify = std::sync::Arc<dyn Fn() + Send + Sync>;
 
 pub fn path(app_dir: &Path, project: &str) -> PathBuf {
     app_dir.join("rooms").join(format!("{project}.json"))
@@ -198,6 +208,9 @@ impl HostRoom {
             room,
             key,
             closed: false,
+            beads: None,
+            canvas: Vec::new(),
+            on_canvas: None,
         })
     }
 
@@ -319,6 +332,10 @@ impl HostRoom {
                 }
                 Vec::new()
             }
+            "yjs" if from != HOST && !from.is_empty() => {
+                self.on_canvas(&from, f.body.as_deref().unwrap_or(""));
+                Vec::new()
+            }
             "presence" | "yjs" => Vec::new(),
             other => {
                 eprintln!("yoke: refused a {other:?} frame from room member {from:?}");
@@ -420,6 +437,54 @@ impl HostRoom {
             Ok(f) => vec![f],
             Err(error) => vec![self.finish(&m.id, &id, Ack::Failed { error })],
         }
+    }
+
+    /// A guest's canvas part: kept for the window if the guest is admitted and
+    /// the canvas is a bead of this project.
+    fn on_canvas(&mut self, member: &str, body: &str) {
+        if self.room.revoked.iter().any(|r| r == member)
+            || !self.member(member).is_some_and(|m| m.admitted)
+        {
+            return;
+        }
+        let part = match crate::canvas_room::open(&self.key, &self.room.room, body) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("yoke: a canvas change from room member {member:?} was refused: {e}");
+                return;
+            }
+        };
+        if !self.beads.as_ref().is_some_and(|b| b.contains(&part.doc)) {
+            eprintln!("yoke: a canvas change for a bead this project doesn't have was refused");
+            return;
+        }
+        crate::canvas_room::push(
+            &mut self.canvas,
+            Incoming {
+                from: member.into(),
+                part,
+            },
+        );
+        if let Some(n) = &self.on_canvas {
+            n();
+        }
+    }
+
+    /// Canvas parts from guests since the last call.
+    pub fn take_canvas(&mut self) -> Vec<Incoming> {
+        std::mem::take(&mut self.canvas)
+    }
+
+    /// A canvas part from the host's window, sealed for every guest.
+    pub fn canvas_frame(&self, p: &Part) -> Result<Frame, String> {
+        if self.closed {
+            return Err("this project has no room".into());
+        }
+        crate::canvas_room::seal(&self.key, &self.room.room, p)
+    }
+
+    pub fn set_canvas_notify(&mut self, n: CanvasNotify) {
+        self.on_canvas = Some(n);
     }
 
     fn member(&self, id: &str) -> Option<&Member> {
@@ -701,6 +766,13 @@ impl HostRoom {
         }
         let mut out = g.events.map(|e| self.broadcast(&e)).unwrap_or_default();
         for (kind, v) in g.snapshots {
+            if kind == "beads" {
+                self.beads = v.as_array().map(|a| {
+                    a.iter()
+                        .filter_map(|b| b["id"].as_str().map(str::to_string))
+                        .collect()
+                });
+            }
             out.extend(self.snapshot(kind, &v));
         }
         out

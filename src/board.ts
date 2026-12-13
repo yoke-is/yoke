@@ -41,7 +41,7 @@ import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
 import { isUnreachable, type Project, type UiError } from "./logic";
 import { hasCanvas } from "./canvas/canvasLogic";
 import { workerLine, type Worker } from "./ownerLogic";
-import type { CanvasPanel } from "./canvas/panel";
+import type { CanvasPanel, LivePanel } from "./canvas/panel";
 import type { BeadMention } from "./thread";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -335,11 +335,11 @@ class Board {
     const linked = (this.beads ?? []).some((b) => b.id === id && b.labels.includes("canvas"));
     const opening = (this.opening = {});
     // A canvas just closed may still be saving: its file is read once that save lands.
-    Promise.all([import("./canvas/panel"), this.closing])
-      .then(([{ CanvasPanel }]) => {
+    Promise.all([import("./canvas/panel"), this.closing, this.liveCanvas(id)])
+      .then(([{ CanvasPanel }, , live]) => {
         if (this.opening !== opening || this.stopped) return;
         this.opening = null;
-        const panel = new CanvasPanel(id, this.project.id, this.call, head, linked, () => this.reread(), () => void this.closeCanvas(true));
+        const panel = new CanvasPanel(id, this.project.id, this.call, head, linked, () => this.reread(), () => void this.closeCanvas(true), undefined, live);
         this.canvas = panel;
         this.el.append(panel.el);
         void panel.start();
@@ -349,6 +349,13 @@ class Board {
         this.opening = null;
         this.toast(`Couldn't open the canvas: ${asUiError(e).message}`);
       });
+  }
+
+  /** In a room the canvas is shared live: a guest always, the host when this project has a room open. */
+  private async liveCanvas(bead: string): Promise<LivePanel | null> {
+    if (this.room) return (await import("./canvas/live")).guestPanel(this.call, bead);
+    const room = await this.call<unknown>("room_view", { id: this.project.id }).catch(() => null);
+    return room ? (await import("./canvas/live")).hostPanel(this.project.id, this.call, bead) : null;
   }
 
   /** Back to the card's details. The canvas saves first; if it can't, it stays open
@@ -916,8 +923,7 @@ class Board {
         this.room ? null : this.commentBox(b),
       ].filter((n): n is HTMLElement => n !== null);
     }
-    // A guest's canvas arrives with live rooms; until then only the host draws.
-    const canvas = !this.room && data && !("kind" in data) && hasCanvas(data.bead.issue_type);
+    const canvas = data && !("kind" in data) && hasCanvas(data.bead.issue_type);
     const head = h("div", { class: "drawer-head" }, h("span", { class: "chip" }, id), canvas ? this.tabs(id, "details") : "", close);
     const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, head, ...body);
     panel.addEventListener("keydown", (ev) => {

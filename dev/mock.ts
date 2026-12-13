@@ -2,6 +2,7 @@
 // open /dev/mock.html. Projects persist in localStorage so add/remove/reload
 // can be exercised. `?unreachable=1` makes remote hosts unreachable.
 import { emit } from "@tauri-apps/api/event";
+import type { CanvasRoom, El, Part } from "../src/canvas/canvasSync";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import voiceEvents from "./voice-events.json";
 import { agentMock, defaultInstructions, setDefaultInstructions } from "./mockAgents";
@@ -134,6 +135,36 @@ const seed: Project[] = [
 // got its own kitchen are, with nothing blocked on its board. Its own beads: none (its square
 // is gray), `&drodio=working` (a task in progress: green) or `&drodio=needs` (also a task
 // labelled needs-you: amber).
+/** Parts the mock host sent the guest, until it takes them. */
+const hostSent: Part[] = [];
+let host: Promise<{ room: CanvasRoom }> | null = null;
+function mockHost() {
+  host ??= (async () => {
+    const { CanvasRoom } = await import("../src/canvas/canvasSync");
+    const { convertToExcalidrawElements } = await import("@excalidraw/excalidraw");
+    const shapes = (s: Parameters<typeof convertToExcalidrawElements>[0]) => convertToExcalidrawElements(s) as unknown as El[];
+    const scene = JSON.stringify({
+      type: "excalidraw",
+      // No label: text is measured as it's made, and the hand-drawn face isn't loaded until an editor opens.
+      elements: shapes([{ type: "rectangle", x: 120, y: 120, width: 260, height: 140, backgroundColor: "#FFB200", fillStyle: "solid" }]),
+      appState: {},
+      files: {},
+    });
+    const room: CanvasRoom = new CanvasRoom(
+      { send: async (parts) => (hostSent.push(...parts), void emit("guest-canvas", "")) },
+      "host",
+      async () => scene,
+    );
+    (window as unknown as { __hostDraw: (bead: string) => Promise<void> }).__hostDraw = async (bead) => {
+      const c = await room.open(bead);
+      c.edit(shapes([{ type: "ellipse", x: 460, y: 140, width: 180, height: 120, label: { text: "and this, live" } }]), {});
+    };
+    return { room };
+  })();
+  return host;
+}
+
+const guestView = () => ({ room: load()[0].id, member: "user_sam", name: "Sam", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] });
 const SHARED = "01SEEDSHARED";
 const sharedBeads = (): unknown[] => {
   const mode = params.get("drodio");
@@ -331,8 +362,12 @@ mockIPC(async (cmd, args) => {
     case "auth_cancel_sign_in":
     case "auth_manage_team":
       return null;
+    // ?mode=guest: a guest in a room on the first project, as Sam.
     case "app_mode":
+      if (params.get("mode") === "guest") return { mode: "guest", room: guestView() };
       return { mode: params.get("mode") === "fresh" ? "fresh" : "host", room: null };
+    case "guest_view":
+      return params.get("mode") === "guest" ? guestView() : null;
     case "relay_up":
       return params.get("relay") === "up";
     case "list_projects": {
@@ -560,6 +595,18 @@ mockIPC(async (cmd, args) => {
     }
     case "room_invite":
       return "https://yoke.is/join#mock-invite";
+    // The mock room has no guests: what the host draws goes nowhere, and nothing comes in.
+    case "room_canvas_send":
+      return null;
+    case "room_canvas_take":
+      return [];
+    // As a guest (?mode=guest), the mock plays the host: it answers from a canvas with a
+    // box on it, and `window.__hostDraw()` has the host draw another while the tab is open.
+    case "guest_canvas_send":
+      await (await mockHost()).room.receive((a.parts as unknown as Part[]).map((p) => ({ ...p, from: "user_sam" })));
+      return null;
+    case "guest_canvas_take":
+      return hostSent.splice(0);
     case "room_act":
       if (a.act === "close") rooms.delete(a.id);
       return rooms.get(a.id) ?? null;
