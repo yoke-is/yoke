@@ -60,7 +60,7 @@ impl Default for Gate {
     }
 }
 
-/// The app's gate: the global stop stops and resumes it.
+/// The app's gate. The global stop isn't built yet; when it is, it stops and resumes this.
 pub static GATE: Gate = Gate::new();
 
 #[derive(Debug, Clone, PartialEq)]
@@ -143,11 +143,18 @@ impl<'a> Op<'a> {
                 stdin: None,
                 timeout: self.timeout,
             },
-            &|| self.gate.stops.load(Ordering::SeqCst) != stops,
+            // A stop that lands between the check above and reading the count still stops it.
+            &|| self.gate.is_stopped() || self.gate.stops.load(Ordering::SeqCst) != stops,
         )
         .map_err(|e| match e {
             exec::ExecError::Timeout { .. } => OpError::TimedOut,
-            exec::ExecError::Spawn(_) => OpError::NotInstalled,
+            exec::ExecError::Spawn(_) if !Path::new(self.program).is_file() => {
+                OpError::NotInstalled
+            }
+            exec::ExecError::Spawn(_) => OpError::Failed {
+                code: None,
+                message: "couldn't start the 1Password CLI".into(),
+            },
         })?
         .ok_or(OpError::Stopped)?;
         if out.success() {
@@ -155,17 +162,35 @@ impl<'a> Op<'a> {
         }
         Err(OpError::Failed {
             code: out.code,
-            message: without_home(out.stderr.trim()),
+            message: without_home(
+                out.stderr.trim(),
+                &std::env::var("HOME").unwrap_or_default(),
+            ),
         })
     }
 }
 
 /// `text` with the home folder written as `~`, so no error names the person's account folder.
-fn without_home(text: &str) -> String {
-    match std::env::var("HOME") {
-        Ok(home) if home.len() > 1 => text.replace(home.trim_end_matches('/'), "~"),
-        _ => text.to_string(),
+/// Only whole path components match: with home `/Users/al`, `/Users/alice` is left alone.
+fn without_home(text: &str, home: &str) -> String {
+    let home = home.trim_end_matches('/');
+    if home.is_empty() {
+        return text.to_string();
     }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(home) {
+        let after = &rest[at + home.len()..];
+        let whole = after
+            .chars()
+            .next()
+            .is_none_or(|c| c == '/' || c.is_whitespace() || "'\"`,:;)".contains(c));
+        out.push_str(&rest[..at]);
+        out.push_str(if whole { "~" } else { home });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 fn argv(parts: &[&str]) -> Vec<String> {
@@ -319,6 +344,60 @@ mod tests {
                 .unwrap_err()
         });
         assert_eq!(err, OpError::Stopped);
+    }
+
+    #[test]
+    fn only_whole_home_paths_are_hidden() {
+        let home = "/Users/al";
+        assert_eq!(
+            without_home("can't read /Users/al/p/.env", home),
+            "can't read ~/p/.env"
+        );
+        assert_eq!(without_home("in '/Users/al' now", home), "in '~' now");
+        assert_eq!(
+            without_home("/Users/alice/x and /Users/al", home),
+            "/Users/alice/x and ~"
+        );
+        assert_eq!(without_home("nothing here", ""), "nothing here");
+    }
+
+    #[test]
+    fn a_stop_between_the_check_and_the_start_still_stops_the_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let (op, _) = fake_op(dir.path());
+        let gate = Gate::new();
+        let op = Op::with(&op, None, &gate, OP_TIMEOUT);
+        // The stop is set, with no later stop to bump the count: only `is_stopped` can end it.
+        let start = Instant::now();
+        let err = std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(200));
+                gate.stopped.store(true, Ordering::SeqCst);
+            });
+            op.run(argv(&["slow"])).unwrap_err()
+        });
+        assert_eq!(err, OpError::Stopped);
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn an_op_that_exists_but_cant_start_isnt_called_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("op");
+        std::fs::write(&script, "#!/bin/sh\necho hi\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let gate = Gate::new();
+        let err = Op::with(script.to_str().unwrap(), None, &gate, OP_TIMEOUT)
+            .run(vault_list_argv())
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "1Password: couldn't start the 1Password CLI"
+        );
     }
 
     #[test]
