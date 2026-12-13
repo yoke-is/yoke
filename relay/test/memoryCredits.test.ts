@@ -5,23 +5,28 @@ import { SIGNUP_UNITS } from "../src/credits";
 const operation = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const other = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
 let used: number, cap: number;
-let requests: { method: string; body: Record<string, unknown>; path: string }[];
-let oldBackend: boolean, failClose: boolean;
+let requests: { method: string; body: Record<string, unknown>; path: string; idempotency: string | null }[];
+let oldBackend: boolean, failClose: boolean, failPurge: boolean, failKey: boolean;
+let organization: string;
 beforeEach(() => {
-  used = 187; cap = 0; requests = []; oldBackend = false; failClose = false;
+  used = 187; cap = 0; requests = []; oldBackend = false; failClose = false; failPurge = false; failKey = false; organization = "org_member";
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = new URL(String(input)).pathname;
     const method = init?.method ?? "GET";
     const body = init?.body ? JSON.parse(String(init.body)) : {};
-    requests.push({ method, path, body });
-    expect(path).toMatch(/^\/public\/v1\/partner\/members\/user_test(?:\/keys)?$/);
+    requests.push({ method, path, body, idempotency: new Headers(init?.headers).get("idempotency-key") });
+    expect(path).toMatch(/^\/public\/v1\/partner\/members\/user_(?:test|other)(?:\/keys)?$/);
     if (method === "PUT" || method === "POST") expect(new Headers(init?.headers).get("idempotency-key")).toBeTruthy();
     if (method === "PUT") {
       if (body.total_seconds === 0 && failClose) throw new Error("private upstream detail");
       cap = body.total_seconds;
-      return Response.json(oldBackend ? { monthly_minutes: 300 } : { total_seconds: cap, used_seconds: used, organization_id: "org_member" });
+      return Response.json(oldBackend ? { monthly_minutes: 300 } : { total_seconds: cap, used_seconds: used, organization_id: organization });
     }
-    if (method === "DELETE") return new Response(null, { status: 204 });
+    if (method === "DELETE") {
+      if (!path.endsWith("/keys") && failPurge) return new Response(null, { status: 503 });
+      return new Response(null, { status: 204 });
+    }
+    if (failKey) return new Response(null, { status: 503 });
     return Response.json({ raw_key: "spk_test_fake_device", api_key: { id: "key_device" } });
   });
 });
@@ -59,7 +64,7 @@ it("fails closed on old protocols and recovers without issuing a key", async () 
   expect(await stub.authorizeMemory("user_test", operation)).toEqual({ error: "memory_unavailable" });
   expect(requests.some((r) => r.method === "POST")).toBe(false);
   expect((await stub.account()).balance_units).toBe(0);
-  oldBackend = false;
+  // No funded key was issued; an older provider cannot wedge the empty reservation.
   await runDurableObjectAlarm(stub);
   expect((await stub.account()).balance_units).toBe(SIGNUP_UNITS);
 });
@@ -99,4 +104,76 @@ it("keeps historical charges when a person deletes the member and starts a new o
   await stub.authorizeMemory("user_test", other);
   await stub.settleMemory(other);
   expect((await stub.account()).balance_units).toBe(chargedBalance);
+});
+
+async function expire(stub: ReturnType<typeof account>) {
+  await runInDurableObject(stub, async (_instance, state) => {
+    const lease = await state.storage.get<{ expires: number }>("memory_lease");
+    await state.storage.put("memory_lease", { ...lease, expires: Date.now() - 30_001 });
+  });
+}
+it("sizes the hold from bounded demand and recovers an expired lease", async () => {
+  const stub = account();
+  expect(await stub.authorizeMemory("user_test", operation, 20)).toMatchObject({ seconds: 20, expires_in_ms: expect.any(Number) });
+  expect((await stub.account()).balance_units).toBe(SIGNUP_UNITS - 20 * MEMORY_UNITS_PER_SECOND);
+  await expire(stub);
+  expect(await stub.authorizeMemory("user_test", other, 20)).toEqual({ error: "memory_busy" });
+  expect((await stub.account()).balance_units).toBe(SIGNUP_UNITS);
+  expect(await stub.authorizeMemory("user_test", other, 20)).toMatchObject({ seconds: 20 });
+});
+it("does not mint an unfunded retry key after an out-of-band organization replacement", async () => {
+  const stub = account();
+  await stub.authorizeMemory("user_test", operation, 20);
+  organization = "org_replacement"; used = 0;
+  expect(await stub.authorizeMemory("user_test", operation, 20)).toEqual({ error: "memory_recovery_pending" });
+  expect(requests.filter((r) => r.method === "POST")).toHaveLength(1);
+  expect((await stub.account()).balance_units).toBe(SIGNUP_UNITS - 20 * MEMORY_UNITS_PER_SECOND);
+  expect(await stub.purgeMemory("user_test")).toEqual({ error: "memory_recovery_pending" });
+  await expire(stub); await runDurableObjectAlarm(stub);
+  expect((await stub.account()).balance_units).toBe(SIGNUP_UNITS);
+  expect(await stub.authorizeMemory("user_test", other, 20)).toMatchObject({ seconds: 20 });
+});
+it("contains a provider's over-cap count without overdraft or an endless hold", async () => {
+  const stub = account(); await stub.authorizeMemory("user_test", operation, 20);
+  used += 21;
+  expect(await stub.settleMemory(operation)).toMatchObject({ pending: true });
+  await expire(stub); await runDurableObjectAlarm(stub);
+  expect((await stub.account()).balance_units).toBe(SIGNUP_UNITS - 20 * MEMORY_UNITS_PER_SECOND);
+  await runInDurableObject(stub, async (_instance, state) => {
+    expect(await state.storage.get("memory_lease")).toMatchObject({ state: "closed", recovery: "usage" });
+  });
+  expect(await stub.purgeMemory("user_test")).toEqual({ ok: true });
+});
+it("blocks new leases during an uncertain purge and completes it from the alarm", async () => {
+  const stub = account(); await stub.authorizeMemory("user_test", operation, 20);
+  used += 5; failPurge = true;
+  expect(await stub.purgeMemory("user_test")).toEqual({ error: "memory_unavailable" });
+  expect(await stub.authorizeMemory("user_test", other, 20)).toEqual({ error: "memory_busy" });
+  failPurge = false; await runDurableObjectAlarm(stub); used = 0;
+  expect(await stub.authorizeMemory("user_test", other, 20)).toMatchObject({ seconds: 20 });
+  await stub.settleMemory(other);
+  expect((await stub.account()).balance_units).toBe(SIGNUP_UNITS - 5 * MEMORY_UNITS_PER_SECOND);
+});
+it("recovers a key-issuance failure after opening the funded ceiling", async () => {
+  const stub = account(); failKey = true;
+  expect(await stub.authorizeMemory("user_test", operation, 20)).toEqual({ error: "memory_unavailable" });
+  expect((await stub.account()).balance_units).toBe(SIGNUP_UNITS - 20 * MEMORY_UNITS_PER_SECOND);
+  await runDurableObjectAlarm(stub);
+  expect((await stub.account()).balance_units).toBe(SIGNUP_UNITS);
+});
+it("sizes a new hold after reconciling a late refund", async () => {
+  const stub = account(); await stub.authorizeMemory("user_test", operation, 20);
+  used += 10; await stub.settleMemory(operation);
+  await stub.debit({ operation: "other-feature", amount_units: (await stub.account()).balance_units - MEMORY_UNITS_PER_SECOND, feature: "test" });
+  used -= 10;
+  expect(await stub.authorizeMemory("user_test", other, 20)).toMatchObject({ seconds: 11 });
+});
+
+it("namespaces key recovery by member even when two people choose the same operation", async () => {
+  await account().authorizeMemory("user_test", operation, 20);
+  await account().authorizeMemory("user_other", operation, 20);
+  const ids = requests.filter((r) => r.method === "POST").map((r) => r.idempotency);
+  expect(ids).toHaveLength(2);
+  expect(ids[0]).not.toBe(ids[1]);
+  expect(ids.every((id) => id && id.length <= 128)).toBe(true);
 });

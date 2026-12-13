@@ -20,11 +20,12 @@ export async function memory(request: Request, env: Env, path: string): Promise<
 
   const account = env.CREDITS.get(env.CREDITS.idFromName(person.user));
   if ((path === "/authorize" || path === "/settle") && request.method === "POST") {
-    const body = await request.json<{ operation?: unknown }>().catch(() => null);
+    const body = await request.json<{ operation?: unknown; seconds?: unknown }>().catch(() => null);
     if (typeof body?.operation !== "string" || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(body.operation)) return json({ error: "invalid_operation" }, 400);
+    if (path === "/authorize" && (typeof body.seconds !== "number" || !Number.isSafeInteger(body.seconds) || body.seconds < 1 || body.seconds > 2000)) return json({ error: "invalid_allowance" }, 400);
     try {
       const result = path === "/authorize"
-        ? await account.authorizeMemory(person.user, body.operation)
+        ? await account.authorizeMemory(person.user, body.operation, body.seconds as number)
         : await account.settleMemory(body.operation);
       return json(result, "error" in result ? 409 : 200);
     } catch { return json({ error: "memory_unavailable" }, 502); }
@@ -51,9 +52,11 @@ export async function memory(request: Request, env: Env, path: string): Promise<
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     // Close the funded allowance before erasing the counter or revoking device keys.
-    const settled = await account.settleMemory();
-    if ("error" in settled) return json({ error: "memory_unavailable" }, 502);
-    const suffix = path === "/member" ? "" : single ? `/keys/${single[1]}` : "/keys";
+    if (!single) {
+      const settled = await account.settleMemory();
+      if ("error" in settled) return json({ error: "memory_unavailable" }, 502);
+    }
+    const suffix = single ? `/keys/${single[1]}` : "/keys";
     const removed = await send(`${member}${suffix}`, "DELETE");
     // A single key already revoked is gone; don't make a device retry its removal forever.
     if (!removed.ok && !(single && removed.status === 404)) return json({ error: "memory_unavailable" }, 502);

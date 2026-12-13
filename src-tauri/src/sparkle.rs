@@ -1,7 +1,7 @@
 //! The Memory view's source: a project's chat, sent to Sparkle's classifier (sparkle.ai)
 //! only for projects the person opted in from Settings, read back as decisions, memories
 //! and actions. Funded credentials live only in RAM; results are kept in plain files under
-//! `memory/` so the view opens without another call until the chat changes.
+//! `memory/` so completed reads open without another call; unfinished streams can be caught up.
 
 use crate::chat::Event;
 use crate::store::{read_json, write_json};
@@ -196,8 +196,6 @@ pub struct ViewSpeaker {
 pub enum MemoryState {
     /// The project isn't opted in: nothing is sent.
     Off,
-    /// Opted in, but no API key is saved.
-    NoKey,
     Error {
         message: String,
     },
@@ -651,8 +649,34 @@ pub fn read(
     })
 }
 
-/// A global pause preserves the project's cached moments and upload checkpoints.
-pub fn paused(dir: &Path, project: &str, message: &str) -> MemoryState {
+/// Conservative content seconds needed by this read. No work means the completed cache can
+/// open without credentials; a still-open written conversation needs only a small catch-up lease.
+pub fn needed_seconds(dir: &Path, project: &str, events: &[Event], host: &str) -> Option<u64> {
+    let path = dir.join("memory").join(format!("{project}.json"));
+    let cache = read_json::<Cache>(&path).ok().flatten().unwrap_or_default();
+    let sent: HashSet<&str> = if cache.pending.is_some() {
+        HashSet::new()
+    } else {
+        cache.turn_ids.iter().map(String::as_str).collect()
+    };
+    let (turns, _) = turns(events, host);
+    let seconds: u64 = turns
+        .iter()
+        .filter(|t| !sent.contains(t.id.as_str()))
+        .map(|t| (t.text.chars().count() as u64).div_ceil(10).max(1))
+        .sum();
+    if seconds > 0 {
+        return Some(seconds.min(2000));
+    }
+    (cache.chat_metered
+        && cache
+            .open
+            .as_ref()
+            .is_some_and(|o| crate::chat::now_ms().saturating_sub(o.added_at) <= IDLE_MS))
+    .then_some(1)
+}
+
+pub fn cached(dir: &Path, project: &str) -> MemoryState {
     let cache = read_json::<Cache>(&dir.join("memory").join(format!("{project}.json")))
         .ok()
         .flatten()
@@ -661,8 +685,17 @@ pub fn paused(dir: &Path, project: &str, message: &str) -> MemoryState {
         moments: cache.moments,
         missing: Vec::new(),
         reading: false,
-        notice: Some(message.into()),
+        notice: None,
     }
+}
+
+/// A global pause preserves the project's cached moments and upload checkpoints.
+pub fn paused(dir: &Path, project: &str, message: &str) -> MemoryState {
+    let mut state = cached(dir, project);
+    if let MemoryState::Ready { notice, .. } = &mut state {
+        *notice = Some(message.into());
+    }
+    state
 }
 
 /// Forget a project's kept moments (when it is opted out).
@@ -944,6 +977,21 @@ mod tests {
             .iter()
             .all(|t| t.is_final && t.channel == "remote" && t.end > t.start));
         assert_eq!(times["sent-m2"].at, 4_000);
+    }
+
+    #[test]
+    fn completed_cache_needs_no_credential_and_new_content_sizes_its_hold() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(needed_seconds(dir.path(), "p1", &[], "You"), None);
+        let events = vec![sent("m1", 1000, "Ten letters", Author::default(), None)];
+        assert_eq!(needed_seconds(dir.path(), "p1", &events, "You"), Some(2));
+        go(&fake(), dir.path(), &events).unwrap();
+        // The pre-chat-metering cache is preserved locally until new input opens a written chat.
+        assert_eq!(needed_seconds(dir.path(), "p1", &events, "You"), None);
+        assert!(matches!(
+            cached(dir.path(), "p1"),
+            MemoryState::Ready { notice: None, .. }
+        ));
     }
 
     #[test]

@@ -4,7 +4,7 @@ export const MEMORY_UNITS_PER_SECOND = 50_000;
 export const MEMORY_LEASE_MS = 120_000;
 export type Lease = {
   operation: string; user: string; reserved: number; baseline: number | null;
-  expires: number; state: "opening" | "active" | "closing" | "closed";
+  requested?: number; expires: number; recovery?: "identity" | "usage"; state: "opening" | "active" | "closing" | "closed";
 };
 
 /** Only counts and scoped credentials pass through the relay. Chat stays on the direct SDK path. */
@@ -30,7 +30,7 @@ export class SparkleBudget {
   async cap(seconds: number): Promise<number> {
     // The independent monthly ceiling is deliberately generous; the funded cumulative ceiling
     // is the authoritative budget and survives calendar rollovers and transcript deletion.
-    const response = await this.send("", "PUT", { monthly_minutes: 1_000_000, total_seconds: seconds }, crypto.randomUUID());
+    const response = await this.send("", "PUT", { monthly_minutes: seconds === 0 ? 0 : 1_000_000, total_seconds: seconds }, crypto.randomUUID());
     const value = await response.json<{ total_seconds?: number; used_seconds?: number; organization_id?: string }>();
     if (!value.organization_id || !/^[A-Za-z0-9_-]{1,128}$/.test(value.organization_id) || value.total_seconds !== seconds || !Number.isSafeInteger(value.used_seconds) || value.used_seconds! < 0
       || value.used_seconds! > 1_000_000_000) throw new Error("memory_protocol_unavailable");
@@ -40,10 +40,14 @@ export class SparkleBudget {
   async purge() { await this.send("", "DELETE", undefined, undefined, true); }
   async revoke() { await this.send("/keys", "DELETE"); }
   async key(lease: Lease): Promise<{ raw_key: string; key_id: string }> {
+    // Operation IDs are not secrets. Namespace the provider's idempotency cache by member,
+    // so another person's chosen nonce can never recover this person's credential.
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${this.member}:${lease.operation}`));
+    const keyOperation = `yoke-memory-${Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("")}`;
     const response = await this.send("/keys", "POST", {
       expires_at: new Date(lease.expires).toISOString(),
       scopes: ["conversation:view", "conversation:create", "conversation:edit", "custom_moment:view"],
-    }, `memory:${lease.operation}`);
+    }, keyOperation);
     const value = await response.json<{ raw_key?: string; api_key?: { id?: string } }>();
     if (!value.raw_key || !/^spk_(test|live)_[A-Za-z0-9_-]+$/.test(value.raw_key)
       || !value.api_key?.id || !/^[A-Za-z0-9_-]{1,128}$/.test(value.api_key.id)) throw new Error("memory_unavailable");

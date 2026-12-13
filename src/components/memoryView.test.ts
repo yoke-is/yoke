@@ -68,6 +68,7 @@ describe("the Memory view", () => {
     const el = await drawn();
     expect(el.textContent).toContain("AI Enabled is off on this Mac.");
     expect(el.textContent).toContain("Kept while paused");
+    expect([...el.querySelectorAll("button")].some((b) => b.textContent === "Try again")).toBe(true);
   });
   it("shows a saved memory's task and source chat as pills that jump across tabs", async () => {
     const { chat } = await import("../chat");
