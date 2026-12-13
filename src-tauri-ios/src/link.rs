@@ -4,8 +4,9 @@
 //! backlog; within a run, each new connection (on coming back to the foreground,
 //! say) catches up from the last seq this run saw. The Mac's frames are folded
 //! into a [`Mirror`] the page reads whole. "Connected" means the Mac itself is
-//! there: it beats a `presence` frame every few seconds while its control room is
-//! up, and answers the phone's own at once.
+//! there: every few seconds the phone sends a `presence` frame with a fresh
+//! nonce, and the Mac's answer must echo one of the phone's recent nonces, so a
+//! recorded answer replayed by the relay doesn't count.
 
 use crate::auth::AuthError;
 use crate::mirror::Mirror;
@@ -24,7 +25,12 @@ const READ_EVERY: Duration = Duration::from_millis(250);
 const PING_EVERY: Duration = Duration::from_secs(20);
 const DEAD_AFTER: Duration = Duration::from_secs(60);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
-/// The Mac beats every 5 s: four missed beats and it is gone.
+/// How often the phone asks whether the Mac is there.
+#[cfg(not(test))]
+const ASK_MAC_EVERY: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const ASK_MAC_EVERY: Duration = Duration::from_millis(300);
+/// Four unanswered asks and the Mac is gone; an answer to an older ask doesn't count.
 #[cfg(not(test))]
 const HOST_GONE_AFTER: Duration = Duration::from_secs(20);
 #[cfg(test)]
@@ -193,7 +199,7 @@ enum Incoming {
     Out(String, CommandState),
     /// The relay counts from below our place: it started again, so catch up from its start.
     Restarted,
-    /// The Mac's beat, with the Mac's clock time: never stored by the relay, so it has no seq.
+    /// The Mac's answer to the phone's ask with this nonce: never stored by the relay, so no seq.
     Present(u64),
     Frame(Opened),
 }
@@ -224,7 +230,7 @@ impl Reader {
                 .open("presence", &self.room, w.body.as_deref()?)
                 .ok()?;
             let beat: serde_json::Value = serde_json::from_slice(&plain).ok()?;
-            return Some(Incoming::Present(beat["at"].as_u64()?));
+            return Some(Incoming::Present(beat["n"].as_u64()?));
         }
         let seq = w.seq.filter(|s| *s > self.last_seq)?;
         self.last_seq = seq;
@@ -590,6 +596,12 @@ pub fn run(
 
 type Socket = tungstenite::WebSocket<MaybeTlsStream<TcpStream>>;
 
+fn nonce() -> u64 {
+    let mut raw = [0u8; 8];
+    getrandom::getrandom(&mut raw).expect("the system random source failed");
+    u64::from_le_bytes(raw)
+}
+
 fn connect(url: &str) -> Result<Socket, String> {
     let uri: tungstenite::http::Uri = url.parse().map_err(|_| "bad relay address")?;
     let host = uri.host().ok_or("bad relay address")?;
@@ -646,11 +658,27 @@ fn session(
     let (mut heard, mut pinged) = (Instant::now(), Instant::now());
     // Commands go out once the relay has let this connection in, each once per connection.
     let (mut greeted, mut sent) = (false, Vec::new());
-    // When the relay let this connection in, when the Mac last beat, and what the page was told.
+    // When the relay let this connection in, when the Mac last answered, and what the page was told.
     let (mut let_in, mut mac_beat, mut mac_here) = (None::<Instant>, None::<Instant>, None);
-    // The latest beat's time: an older or repeated one is a replay, not the Mac.
-    let mut beat_at = 0u64;
+    // The nonces asked and not yet answered, oldest first, with when each went.
+    let mut asked: std::collections::VecDeque<(u64, Instant)> = Default::default();
     loop {
+        if greeted
+            && asked
+                .back()
+                .is_none_or(|(_, at)| at.elapsed() >= ASK_MAC_EVERY)
+        {
+            asked.retain(|(_, at)| at.elapsed() < HOST_GONE_AFTER);
+            let n = nonce();
+            asked.push_back((n, Instant::now()));
+            let plain = serde_json::json!({"remote": "online", "n": n}).to_string();
+            let body = reader
+                .key
+                .seal("presence", &t.room, "remote", plain.as_bytes());
+            let ask = serde_json::json!({"type": "presence", "body": body});
+            ws.send(Message::text(ask.to_string()))
+                .map_err(|e| e.to_string())?;
+        }
         if let Some(at) = let_in {
             let here = mac_beat.is_some_and(|b| b.elapsed() < HOST_GONE_AFTER);
             if (here || at.elapsed() >= AWAY_AFTER) && mac_here != Some(here) {
@@ -702,9 +730,10 @@ fn session(
                     let _ = ws.flush();
                     return Ok(End::Woken);
                 }
-                if let Some(Incoming::Present(at)) = got {
-                    if at > beat_at {
-                        beat_at = at;
+                if let Some(Incoming::Present(n)) = got {
+                    // Each nonce counts once: it and every older ask are done with.
+                    if let Some(i) = asked.iter().position(|(a, _)| *a == n) {
+                        asked.drain(..=i);
                         mac_beat = Some(Instant::now());
                     }
                     continue;
@@ -712,14 +741,6 @@ fn session(
                 if matches!(got, Some(Incoming::Hello)) && !greeted {
                     greeted = true;
                     let_in = Some(Instant::now());
-                    // The Mac answers the phone's beat with its own, so it is known at once.
-                    let beat =
-                        reader
-                            .key
-                            .seal("presence", &t.room, "remote", br#"{"remote":"online"}"#);
-                    let beat = serde_json::json!({"type": "presence", "body": beat});
-                    ws.send(Message::text(beat.to_string()))
-                        .map_err(|e| e.to_string())?;
                 }
                 if let Some(i) = got {
                     on(i);
@@ -848,11 +869,6 @@ mod tests {
             self.mirrors.recv_timeout(Duration::from_secs(5)).unwrap()
         }
 
-        /// The Mac's beat, as the relay passes it on: no seq.
-        fn beat(&self) -> Message {
-            beat(&self.key)
-        }
-
         fn sealed(&self, seq: u64, device: &str, kind: &str, v: serde_json::Value) -> Message {
             let body = self.key.seal(kind, ROOM, "id1", v.to_string().as_bytes());
             Message::text(
@@ -866,15 +882,9 @@ mod tests {
         "imac".into()
     }
 
-    /// The Mac's beat, stamped now (in ms, as the Mac does), as the relay passes it on.
-    fn beat(key: &RoomKey) -> Message {
-        static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let at = LAST.fetch_add(1, Ordering::Relaxed) + 1_700_000_000_000;
-        beat_at(key, at)
-    }
-
-    fn beat_at(key: &RoomKey, at: u64) -> Message {
-        let plain = serde_json::json!({"host": "online", "at": at}).to_string();
+    /// The Mac's answer to the phone's ask `n`, as the relay passes it on: no seq.
+    fn said(key: &RoomKey, n: u64) -> Message {
+        let plain = serde_json::json!({"host": "online", "n": n}).to_string();
         let body = key.seal("presence", ROOM, "host", plain.as_bytes());
         Message::text(
             serde_json::json!({"v": 1, "from": "user_me", "device": "host", "type": "presence", "body": body})
@@ -882,30 +892,52 @@ mod tests {
         )
     }
 
-    /// The phone's next text frame, opened: (type, plain body).
-    fn next_frame(
-        key: &RoomKey,
-        ws: &mut tungstenite::WebSocket<TcpStream>,
-    ) -> (String, serde_json::Value) {
+    /// The nonce of the phone's latest ask whether the Mac is there.
+    fn latest_ask(key: &RoomKey, ws: &mut tungstenite::WebSocket<TcpStream>) -> u64 {
+        ws.get_ref()
+            .set_read_timeout(Some(Duration::from_millis(50)))
+            .unwrap();
+        let mut n = None;
+        let until = Instant::now() + Duration::from_secs(5);
         loop {
-            if let Message::Text(t) = ws.read().unwrap() {
-                let f: serde_json::Value = serde_json::from_str(&t).unwrap();
-                let kind = f["type"].as_str().unwrap().to_string();
-                let (_, plain) = key.open(&kind, ROOM, f["body"].as_str().unwrap()).unwrap();
-                return (kind, serde_json::from_slice(&plain).unwrap());
+            match ws.read() {
+                Ok(Message::Text(t)) => {
+                    let f: serde_json::Value = serde_json::from_str(&t).unwrap();
+                    if f["type"] == "presence" {
+                        let (_, plain) = key
+                            .open("presence", ROOM, f["body"].as_str().unwrap())
+                            .unwrap();
+                        let ask: serde_json::Value = serde_json::from_slice(&plain).unwrap();
+                        assert_eq!(ask["remote"], "online");
+                        n = ask["n"].as_u64();
+                    }
+                }
+                Ok(_) => {}
+                // Drained: the last ask read is the freshest.
+                Err(_) if n.is_some() => break,
+                Err(_) => assert!(Instant::now() < until, "the phone never asked"),
             }
         }
+        ws.get_ref().set_read_timeout(None).unwrap();
+        n.unwrap()
     }
 
-    /// Nothing but the phone's own beat comes within `wait`.
-    fn nothing_but_its_beat(ws: &mut tungstenite::WebSocket<TcpStream>, wait: u64) {
+    /// Answer the phone's latest ask, as the Mac does.
+    fn answer(key: &RoomKey, ws: &mut tungstenite::WebSocket<TcpStream>) {
+        let n = latest_ask(key, ws);
+        ws.send(said(key, n)).unwrap();
+    }
+
+    /// Nothing but the phone's asks for the Mac comes within `wait` ms.
+    fn nothing_but_its_asks(ws: &mut tungstenite::WebSocket<TcpStream>, wait: u64) {
         ws.get_ref()
-            .set_read_timeout(Some(Duration::from_millis(wait)))
+            .set_read_timeout(Some(Duration::from_millis(100)))
             .unwrap();
-        while let Ok(m) = ws.read() {
-            if let Message::Text(t) = m {
+        let until = Instant::now() + Duration::from_millis(wait);
+        while Instant::now() < until {
+            if let Ok(Message::Text(t)) = ws.read() {
                 let f: serde_json::Value = serde_json::from_str(&t).unwrap();
-                assert_eq!(f["type"], "presence", "only its beat was sent: {t}");
+                assert_eq!(f["type"], "presence", "only its asks were sent: {t}");
             }
         }
     }
@@ -938,12 +970,8 @@ mod tests {
             serde_json::json!({"type": "auth", "token": "tok", "device": "remote", "since": 0})
         );
         hello(&mut ws);
-        // In the room, but the Mac isn't heard yet: the phone says it's here and waits.
-        assert_eq!(
-            next_frame(&p.key, &mut ws),
-            ("presence".into(), serde_json::json!({"remote": "online"}))
-        );
-        ws.send(p.beat()).unwrap();
+        // In the room, but the Mac isn't heard yet: the phone asks for it and waits.
+        answer(&p.key, &mut ws);
         assert_eq!(p.view(), View::Connected { mac: mac() });
         ws.send(p.sealed(
             3,
@@ -1016,36 +1044,47 @@ mod tests {
         assert_eq!(p.view(), View::Connecting { mac: mac() });
         let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
         hello(&mut ws);
-        // Neither another device's beat nor one that doesn't open is the Mac's.
-        let mut theirs = p.beat();
+        // Not the Mac: another device echoing the phone's nonce, an echo sealed with another
+        // key, and an answer to a nonce the phone never sent.
+        let n = latest_ask(&p.key, &mut ws);
+        let mut theirs = said(&p.key, n);
         if let Message::Text(t) = &mut theirs {
             *t = t.replace("\"device\":\"host\"", "\"device\":\"remote\"");
         }
         ws.send(theirs).unwrap();
-        ws.send(beat(&RoomKey::random())).unwrap();
+        ws.send(said(&RoomKey::random(), n)).unwrap();
+        ws.send(said(&p.key, n.wrapping_add(1))).unwrap();
         let started = Instant::now();
         assert_eq!(p.view(), View::Away { mac: mac() }, "not heard: not there");
         assert!(
             started.elapsed() >= AWAY_AFTER / 2,
             "it waited for the Mac first"
         );
-        let last = p.beat();
-        ws.send(last.clone()).unwrap();
+        let n = latest_ask(&p.key, &mut ws);
+        ws.send(said(&p.key, n)).unwrap();
         assert_eq!(p.view(), View::Connected { mac: mac() });
-        // The Mac quit: the relay is still there, its beat isn't. Its old beat, sent again,
-        // doesn't stand in for it.
+        // The Mac quit, and the relay plays its last answer again and again: the phone
+        // still finds it gone.
         let quiet = Instant::now();
-        std::thread::sleep(HOST_GONE_AFTER * 9 / 10);
-        ws.send(last).unwrap();
-        assert_eq!(p.view(), View::Away { mac: mac() });
+        let away = loop {
+            ws.send(said(&p.key, n)).unwrap();
+            if let Ok(v) = p.views.recv_timeout(Duration::from_millis(200)) {
+                break v;
+            }
+            assert!(
+                quiet.elapsed() < Duration::from_secs(5),
+                "a replay kept it connected"
+            );
+        };
+        assert_eq!(away, View::Away { mac: mac() });
         let gone = quiet.elapsed();
         assert!(
             gone >= HOST_GONE_AFTER - Duration::from_millis(100),
             "{gone:?}"
         );
-        // Taking the replay for the Mac would have put this off past 2.8 s.
-        assert!(gone < HOST_GONE_AFTER * 8 / 5, "{gone:?}");
-        ws.send(p.beat()).unwrap();
+        // An answer counted twice would have held it up to about twice as long.
+        assert!(gone < HOST_GONE_AFTER * 7 / 5, "{gone:?}");
+        answer(&p.key, &mut ws);
         assert_eq!(p.view(), View::Connected { mac: mac() });
         p.link.stop();
     }
@@ -1176,7 +1215,7 @@ mod tests {
         p.link.wake();
         let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
         hello(&mut ws);
-        nothing_but_its_beat(&mut ws, 600);
+        nothing_but_its_asks(&mut ws, 600);
         p.link.stop();
     }
 
@@ -1206,7 +1245,7 @@ mod tests {
         link.wake();
         let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
         hello(&mut ws);
-        nothing_but_its_beat(&mut ws, 600);
+        nothing_but_its_asks(&mut ws, 600);
         link.stop();
     }
 
@@ -1259,7 +1298,7 @@ mod tests {
             .command("another-room", serde_json::json!({"op": "stop"}));
         let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
         hello(&mut ws);
-        nothing_but_its_beat(&mut ws, 600);
+        nothing_but_its_asks(&mut ws, 600);
         // The next pass (a pairing change wakes the link) forgets it.
         p.link.wake();
         let (_, _ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -1289,7 +1328,7 @@ mod tests {
         p.link.wake();
         let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
         hello(&mut ws);
-        ws.send(p.beat()).unwrap();
+        answer(&p.key, &mut ws);
         assert!(
             std::iter::from_fn(|| p.views.recv_timeout(Duration::from_secs(5)).ok())
                 .any(|v| v == View::Connected { mac: mac() })
@@ -1387,7 +1426,7 @@ mod tests {
         );
         let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
         hello(&mut ws);
-        ws.send(beat(&key)).unwrap();
+        answer(&key, &mut ws);
         let mut later = Vec::new();
         while later.last() != Some(&View::Connected { mac: mac() }) {
             later.push(
@@ -1420,7 +1459,7 @@ mod tests {
         let p = Phone::start(&url, true);
         let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
         hello(&mut ws);
-        ws.send(p.beat()).unwrap();
+        answer(&p.key, &mut ws);
         drop(ws);
         assert!(
             std::iter::from_fn(|| p.views.recv_timeout(Duration::from_secs(5)).ok())
@@ -1428,7 +1467,7 @@ mod tests {
         );
         let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
         hello(&mut ws);
-        ws.send(p.beat()).unwrap();
+        answer(&p.key, &mut ws);
         assert!(
             std::iter::from_fn(|| p.views.recv_timeout(Duration::from_secs(5)).ok())
                 .any(|v| v == View::Connected { mac: mac() })
