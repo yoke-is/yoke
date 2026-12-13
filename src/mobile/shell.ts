@@ -1,6 +1,7 @@
 // The phone app's frame: a title, where it is connected to, the current tab's page, and the tab bar.
 
 import { button, h } from "../dom";
+import { accountView, type Account } from "./accountLogic";
 import { emptyState, linkLine, TABS, type Link, type Tab } from "./shellLogic";
 
 export interface ShellState {
@@ -11,6 +12,12 @@ export interface ShellState {
   scanning: boolean;
   /** Why the last pairing didn't happen. */
   pairError: string | null;
+  /** Who is signed in; null until the app has read it. */
+  account: Account | null;
+  /** The sign-in sheet is up. */
+  signingIn: boolean;
+  /** Why the last sign-in or sign-out didn't happen. */
+  accountError: string | null;
 }
 
 export interface ShellActions {
@@ -18,6 +25,8 @@ export interface ShellActions {
   scan(): void;
   cancelScan(): void;
   unpair(): void;
+  signIn(): void;
+  signOut(): void;
 }
 
 export function shellView(s: ShellState, act: ShellActions): HTMLElement {
@@ -65,7 +74,24 @@ function page(s: ShellState, act: ShellActions): HTMLElement {
       : null,
     s.pairError ? h("p", { class: "error", role: "alert" }, s.pairError) : null,
     unpaired ? button("Scan the code", act.scan, "action") : button("Unpair", act.unpair, "action"),
+    ...accountSection(s, act),
     h("h2", {}, "This phone"),
     s.version ? h("p", { class: "version" }, `Yoke ${s.version}`) : null,
   );
+}
+
+function accountSection(s: ShellState, act: ShellActions): (HTMLElement | null)[] {
+  const v = accountView(s.account, s.signingIn);
+  let action: HTMLElement | null = null;
+  if (v.action) {
+    const b = button(v.action.label, v.action.does === "sign_in" ? act.signIn : act.signOut, "action");
+    (b as HTMLButtonElement).disabled = v.action.busy;
+    action = b;
+  }
+  return [
+    h("h2", {}, "Your account"),
+    ...v.lines.map((line) => h("p", { class: "account" }, line)),
+    s.accountError ? h("p", { class: "error", role: "alert" }, s.accountError) : null,
+    action,
+  ];
 }

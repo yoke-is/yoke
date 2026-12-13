@@ -9,6 +9,7 @@ import {
   requestPermissions,
   scan,
 } from "@tauri-apps/plugin-barcode-scanner";
+import { failure, type Account } from "./accountLogic";
 import { shellView, type ShellState } from "./shell";
 import { scanAndPair, type PairedView } from "./pairingLogic";
 import type { Tab } from "./shellLogic";
@@ -25,12 +26,15 @@ const state: ShellState = {
   version: null,
   scanning: false,
   pairError: null,
+  account: null,
+  signingIn: false,
+  accountError: null,
 };
 
 function render() {
   document.documentElement.classList.toggle("scanning", state.scanning);
   const root = document.getElementById("app")!;
-  root.replaceChildren(shellView(state, { go, scan: startScan, cancelScan, unpair }));
+  root.replaceChildren(shellView(state, { go, scan: startScan, cancelScan, unpair, signIn, signOut }));
 }
 
 function go(tab: Tab) {
@@ -93,6 +97,31 @@ async function unpair() {
   }
 }
 
+async function signIn() {
+  if (state.signingIn) return;
+  state.signingIn = true;
+  state.accountError = null;
+  render();
+  try {
+    state.account = await invoke<Account>("sign_in");
+  } catch (e) {
+    state.accountError = failure(e, "Sign-in didn't finish. Try again.");
+  } finally {
+    state.signingIn = false;
+  }
+  render();
+}
+
+async function signOut() {
+  state.accountError = null;
+  try {
+    state.account = await invoke<Account>("sign_out");
+  } catch (e) {
+    state.accountError = failure(e, "Sign-out didn't finish. Try again.");
+  }
+  render();
+}
+
 render();
 // Outside the app (the mock page in a browser) there is no version or pairing to read.
 getVersion().then(
@@ -111,4 +140,11 @@ invoke<PairedView | null>("paired").then(
     if (typeof e === "string" && !changed) state.pairError = e;
     render();
   },
+);
+invoke<Account>("account_state").then(
+  (a) => {
+    state.account = a;
+    render();
+  },
+  () => {},
 );
