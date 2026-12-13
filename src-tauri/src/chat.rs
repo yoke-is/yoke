@@ -152,30 +152,15 @@ pub fn text_only(text: &str) -> String {
     text_with_image_notice(text, "[Image attached]")
 }
 
+/// Suppress image tokens even inside prose/code, including unsupported subtypes. A false
+/// positive loses only the encoded token; a false negative could upload private image bytes.
 pub fn text_with_image_notice(text: &str, notice: &str) -> String {
     static IMAGE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let image = IMAGE.get_or_init(|| {
-        regex::Regex::new(
-            r"^!\[[^\]\r\n]*\]\(data:image/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}\)$",
-        )
-        .unwrap()
-    });
-    text.split_inclusive('\n')
-        .map(|line| {
-            if image.is_match(line.trim()) {
-                let ending = if line.ends_with("\r\n") {
-                    "\r\n"
-                } else if line.ends_with('\n') {
-                    "\n"
-                } else {
-                    ""
-                };
-                format!("{notice}{ending}")
-            } else {
-                line.to_string()
-            }
-        })
-        .collect()
+    let image = IMAGE
+        .get_or_init(|| regex::Regex::new(r"(?i)!\[[^\]\r\n]*\]\(data:image/[^()\s]+\)").unwrap());
+    image
+        .replace_all(text, regex::NoExpand(notice))
+        .into_owned()
 }
 
 pub struct Threads {
@@ -691,7 +676,7 @@ mod tests {
             "before\r\n[Image attached]\r\nafter"
         );
         let prose = format!("{image} see (note)");
-        assert_eq!(text_only(&prose), prose);
+        assert_eq!(text_only(&prose), "[Image attached] see (note)");
         assert_eq!(text_only("plain\r\ntext"), "plain\r\ntext");
         // Code examples also stay out of text-only exports so their image bytes cannot upload.
         assert_eq!(
