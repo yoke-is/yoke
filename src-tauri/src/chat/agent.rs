@@ -138,7 +138,11 @@ impl Threads {
             if !self.dispatch_confirmed(id) {
                 self.uncertain_note(&source.id, id)?;
             } else {
-                self.agent_note(&source.id, &format!("agent-replay-{id}.md"), "This agent request was already recorded and was not sent again. Use a new filename for a new request.")?;
+                self.agent_note(
+                    &source.id,
+                    &format!("agent-replay-{id}.md"),
+                    "This agent request was recorded earlier. It was not sent again.",
+                )?;
             }
             return Ok(true);
         }
@@ -331,7 +335,7 @@ mod tests {
         request(&rig, &source, "ask.md", "AD", "@AP ping");
         let result = t.outbox(&rig.bridge, &source.id).unwrap();
         assert!(
-            matches!(&result.events[..], [Event::AgentChat { .. }, Event::Posted { text, .. }] if text.contains("was not sent again") && text.contains("new filename"))
+            matches!(&result.events[..], [Event::AgentChat { .. }, Event::Posted { text, .. }] if text.contains("recorded earlier") && text.contains("was not sent again"))
         );
         assert_eq!(rig.calls().iter().filter(|a| a[0] == "ticket").count(), 1);
     }
