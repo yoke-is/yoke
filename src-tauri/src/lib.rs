@@ -1458,7 +1458,7 @@ async fn agent_paste_image(
     .await
 }
 
-/// Press Enter in a cook: finishes a typed line whose Enter failed.
+/// The numbered choice each named cook's screen is stopped at, if any.
 #[tauri::command]
 async fn agent_prompts(b: State<'_, Bridge>, id: String, cooks: Vec<String>) -> R<Vec<asks::Ask>> {
     blocking(&b, move |b| {
@@ -1466,6 +1466,7 @@ async fn agent_prompts(b: State<'_, Bridge>, id: String, cooks: Vec<String>) -> 
     })
     .await
 }
+/// Press one option of a prompt `agent_prompts` found, if it is still the one on screen.
 #[tauri::command]
 async fn agent_answer(
     b: State<'_, Bridge>,
@@ -1485,6 +1486,7 @@ async fn agent_answer(
     })
     .await
 }
+/// Press Enter in a cook: finishes a typed line whose Enter failed.
 #[tauri::command]
 async fn agent_press(b: State<'_, Bridge>, id: String, cook: String, text: String) -> R<()> {
     blocking(&b, move |b| {

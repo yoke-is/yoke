@@ -39,6 +39,9 @@ pub struct Prompt {
     /// What the prompt is about: the lines above its options, without the
     /// box, the cursor or anything that ticks while it waits.
     pub subject: String,
+    /// The most specific line of the subject as it is on screen (the
+    /// command, the file): what must still show for a key to be pressed.
+    pub anchor: String,
 }
 
 /// A status line that changes while a prompt waits, by its shape: one ending
@@ -109,7 +112,17 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
         .filter(|l| !l.is_empty() && !border(l) && !ticking(l))
         .collect::<Vec<_>>()
         .join("\n");
+    // The longest line wins: "Do you want to proceed?" asks about every
+    // command, but the command's own line is on screen only for its prompt.
+    let anchor = screen[from..first]
+        .iter()
+        .map(|l| inner(l))
+        .filter(|l| !l.is_empty() && !border(l) && !ticking(l) && *l != question)
+        .max_by_key(|l| l.chars().count())
+        .unwrap_or(&question)
+        .to_string();
     Some(Prompt {
+        anchor,
         subject,
         question,
         options: opts.into_iter().map(|(_, l)| l).collect(),
@@ -184,6 +197,9 @@ mod tests {
             ]
         );
         assert!(p.excerpt.contains("Update(src/room.rs)"));
+        assert_eq!(p.anchor, "⎿  Updated src/room.rs with 2 additions");
+        let bare = prompt(&lines("Proceed?\n❯ 1. Yes\n  2. No")).unwrap();
+        assert_eq!(bare.anchor, "Proceed?");
     }
 
     #[test]

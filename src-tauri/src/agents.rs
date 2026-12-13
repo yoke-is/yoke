@@ -19,7 +19,7 @@ const FILE: &str = "agents.json";
 const SUMMARY_CHARS: usize = 90;
 /// Longest `--expect` text taken from the screen.
 const EXPECT_CHARS: usize = 40;
-/// Longest `--expect` text taken from a prompt's question.
+/// Longest `--expect` text taken from a prompt's screen.
 const PROMPT_EXPECT_CHARS: usize = 200;
 /// Longest line the live view will type.
 const MAX_LINE: usize = 500;
@@ -541,7 +541,9 @@ pub enum Answered {
 
 /// Answer the prompt `ask` (an id from [`prompts`]) on `cook` with option
 /// `option` (1-based). The screen is read again first and must still show that
-/// same prompt; kitchen then presses only while its question is on screen.
+/// same prompt; kitchen then presses only while its most specific line (the
+/// command or file it asks about) is on screen. A pressed key can't be taken
+/// back: the person's click on that option is the confirmation.
 pub fn answer_prompt(
     b: &KitchenBridge,
     project: &Project,
@@ -559,7 +561,7 @@ pub fn answer_prompt(
     let Some(label) = option.checked_sub(1).and_then(|i| p.options.get(i)) else {
         return Err(BridgeError::Invalid("Pick one of the options.".into()));
     };
-    let expect: String = p.question.chars().take(PROMPT_EXPECT_CHARS).collect();
+    let expect: String = p.anchor.chars().take(PROMPT_EXPECT_CHARS).collect();
     let k = b.kitchen_of(project)?;
     b.kitchen_call(
         &k.host,
@@ -913,7 +915,7 @@ mod tests {
                 "press",
                 "--kitchen",
                 "chef",
-                "--expect=Do you want to proceed?",
+                "--expect=⏺ Bash(git push origin main)",
                 "--",
                 "sous",
                 "2"
