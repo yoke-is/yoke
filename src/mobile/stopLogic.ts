@@ -10,7 +10,8 @@ export type Stop =
   | { kind: "sending" }
   /** On its way: still on the phone, being written to the relay, or written to it. */
   | { kind: "sent"; id: string; phase: Phase }
-  | { kind: "stopped" }
+  /** The Mac acked: it got the stop and is stopping. Its kitchens may still be stopping. */
+  | { kind: "received" }
   | { kind: "not_stopped" }
   /** The app couldn't queue it. */
   | { kind: "error"; message: string };
@@ -42,9 +43,10 @@ export function afterState(stop: Stop, id: string, c: CommandState | null): Stop
     // A command only moves forward: an older read answered after a newer event is stale.
     return PHASES.indexOf(c.state) > PHASES.indexOf(stop.phase) ? { ...stop, phase: c.state } : stop;
   }
-  // Already handled: the Mac stopped on an earlier copy of this same command.
+  // An ack is receipt, not completion: the Mac acks, then stops its kitchens. Already handled:
+  // it got an earlier copy of this same command.
   const ok = c.ack.status === "done" || c.ack.status === "already_handled";
-  return { kind: ok ? "stopped" : "not_stopped" };
+  return { kind: ok ? "received" : "not_stopped" };
 }
 
 /** The link changed: an outcome about a Mac the phone can't stop now is old news. */
@@ -91,8 +93,12 @@ export function stopView(stop: Stop, link: Link): StopView | null {
         actions: [{ label: "Don't send", does: "withdraw" }],
         danger: false,
       };
-    case "stopped":
-      return { line: `${mac} stopped everything. Start it again on the Mac.`, actions: again, danger: false };
+    case "received":
+      return {
+        line: `${mac} got the stop and is stopping everything. Check on the Mac that it all stopped; only the Mac can start it again.`,
+        actions: again,
+        danger: false,
+      };
     case "not_stopped":
       return { line: `${mac} didn't stop. Try again, or stop it on the Mac.`, actions: again, danger: true };
     case "error":
