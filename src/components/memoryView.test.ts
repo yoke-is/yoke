@@ -4,13 +4,17 @@ import type { Project } from "../logic";
 
 const calls: [string, Record<string, unknown> | undefined][] = [];
 let memory: unknown = { state: "off" };
+let listFails = false;
 let saved = [{ key: "crawl-cap", text: "Cap srch-44 at 4x", priority: 1 }, { key: "never-idle", text: "No agent is idle", priority: null }];
 const setMode = vi.fn();
 vi.mock("../app", () => ({
   call: vi.fn(async (cmd: string, a?: Record<string, unknown>) => {
     calls.push([cmd, a]);
     if (cmd === "memory_read") return memory;
-    if (cmd === "memories_list") return saved;
+    if (cmd === "memories_list") {
+      if (listFails) throw { kind: "failed", message: "bd is busy" };
+      return saved;
+    }
     if (cmd === "memory_save") {
       saved = saved.map((m) => (m.key === a?.key ? { key: m.key, text: String(a?.text), priority: (a?.priority as number | null) ?? null } : m));
       return null;
@@ -135,5 +139,22 @@ describe("the Memory view", () => {
     const again = memoryView(p);
     expect(again.querySelector<HTMLTextAreaElement>(".mem-edit textarea")!.value).toBe("Cap srch-44 at 3x");
     expect(again.querySelector<HTMLSelectElement>(".mem-edit select")!.value).toBe("2");
+  });
+
+  it("closes the editor after a save whose list reload fails, keeping the list and saying so", async () => {
+    memory = { state: "no_key" };
+    focusMemory("crawl-cap");
+    const el = await drawn();
+    listFails = true;
+    try {
+      [...el.querySelectorAll<HTMLButtonElement>(".mem-edit button")].find((b) => b.textContent === "Save")!.click();
+      await flush();
+      const after = memoryView(p);
+      expect(after.querySelector(".mem-edit")).toBeNull();
+      expect(after.querySelectorAll(".mem-saved .mem-row")).toHaveLength(2);
+      expect(after.textContent).toContain("Saved, but couldn't reload the list: bd is busy");
+    } finally {
+      listFails = false;
+    }
   });
 });
