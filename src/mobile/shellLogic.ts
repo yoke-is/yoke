@@ -11,6 +11,8 @@ export const TABS: { id: Tab; label: string }[] = [
 /** How far the phone is from its Mac. */
 export type Link =
   | { kind: "unpaired" }
+  /** Paired by its code, with no connection to the Mac yet. */
+  | { kind: "paired" }
   | { kind: "connecting"; mac: string }
   | { kind: "connected"; mac: string }
   /** Signed in as someone other than the Mac's owner: the relay won't let this phone in. */
@@ -30,6 +32,11 @@ export function emptyState(tab: Tab, link: Link): Empty | null {
       return {
         title: "Pair with your Mac",
         body: "On your Mac, open Yoke, then Settings, Your phone, Pair iPhone.",
+      };
+    case "paired":
+      return {
+        title: "Paired with your Mac",
+        body: "This version of Yoke for iPhone doesn't connect to your Mac yet.",
       };
     case "mismatch":
       return {
@@ -52,6 +59,8 @@ export function linkLine(link: Link): string {
   switch (link.kind) {
     case "unpaired":
       return "Not paired";
+    case "paired":
+      return "Paired with your Mac";
     case "connecting":
       return `Connecting to ${link.mac}`;
     case "connected":
