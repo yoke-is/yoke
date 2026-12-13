@@ -245,6 +245,24 @@ describe("Your phone", () => {
     expect(call.mock.calls.filter(([c]) => c === "phone_unpair").length).toBe(0);
   });
 
+  it("won't make a code while unpairing", async () => {
+    let gone: (v: unknown) => void = () => {};
+    const call = vi.fn((cmd: string) => {
+      if (cmd === "phone_unpair") return new Promise((r) => (gone = r));
+      if (cmd === "phone_pair") return Promise.resolve({ link: LINK, svg: SVG });
+      return Promise.resolve({ paired: true, devices: [PHONE], error: null });
+    });
+    const el = mount(call);
+    await flush();
+    unpairAll(el)!.click();
+    await flush();
+    expect(pairButton(el).disabled).toBe(true);
+    pairButton(el).click();
+    gone(null);
+    await flush();
+    expect(call.mock.calls.filter(([c]) => c === "phone_pair").length).toBe(0);
+  });
+
   it("says why pairing failed", async () => {
     const call = vi.fn(async (cmd: string) => {
       if (cmd === "phone_devices") return { paired: false, devices: [], error: null };

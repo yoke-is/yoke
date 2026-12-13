@@ -1227,11 +1227,12 @@ impl Controls {
             }
             // The key may still be on disk: keep Unpair on offer, which removes it.
             Err(e) => {
+                eprintln!("yoke: the control room couldn't be read: {e}");
                 return Ok(Phones {
                     paired: true,
                     devices: Vec::new(),
-                    error: Some(format!("the pairing couldn't be read: {e}")),
-                })
+                    error: Some("the saved pairing couldn't be read. Unpair to clear it".into()),
+                });
             }
         };
         let (devices, error) = match api::devices(&relay, &room, &crate::relay::clerk_token()) {
@@ -1425,7 +1426,8 @@ fn pump(
                 ) => {}
             Err(e) => return Err(e.to_string()),
         }
-        if greeted.load(Ordering::Relaxed) {
+        // Checked again here: an unpair may have stopped the room during the read above.
+        if greeted.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed) {
             while let Some(f) = queue.front() {
                 ws.send(Message::text(
                     serde_json::to_string(f).expect("serializable"),
