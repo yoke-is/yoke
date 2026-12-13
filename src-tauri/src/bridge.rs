@@ -573,10 +573,10 @@ impl KitchenBridge {
             .ssh_connected(&kitchen.host, ":\n", CALL_TIMEOUT)
             .map_err(|error| match error {
                 BridgeError::Unreachable(reason) => {
-                    BridgeError::Unreachable(format!("Remote project was not added: {reason}"))
+                    BridgeError::Unreachable(format!("{reason}; the remote project was not added"))
                 }
                 BridgeError::Timeout(reason) => {
-                    BridgeError::Timeout(format!("Remote project was not added: {reason}"))
+                    BridgeError::Timeout(format!("{reason}; the remote project was not added"))
                 }
                 other => other,
             })?;
