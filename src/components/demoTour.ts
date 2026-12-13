@@ -23,16 +23,27 @@ export function demoTour(stage: HTMLElement, image: HTMLElement, steps: readonly
   let frame = 0;
   function point() {
     if (!stage.isConnected) return;
-    const host = stage.getBoundingClientRect(), to = target.getBoundingClientRect(), from = card.getBoundingClientRect();
     const region = imageRegion.getBoundingClientRect();
-    const imageY = to.top + to.height / 2 - region.top;
-    stage.classList.toggle("room-for-note", from.height + 16 > Math.max(imageY, region.height - imageY));
+    if (!region.width || !region.height) return;
+    // A fixed card width makes the fit decision independent of its positioning mode.
+    const width = `${Math.max(0, Math.min(220, region.width - 16))}px`;
+    if (card.style.width !== width) card.style.width = width;
+    const marker = target.getBoundingClientRect();
+    const imageY = marker.top + marker.height / 2 - region.top;
+    const needsRoom = card.getBoundingClientRect().height + 16 > Math.max(imageY, region.height - imageY);
+    stage.classList.toggle("room-for-note", needsRoom);
+    // Switching to normal flow moves the card and grows the stage.
+    const host = stage.getBoundingClientRect(), to = target.getBoundingClientRect(), from = card.getBoundingClientRect();
     if (!host.width || !host.height) return;
     const tx = to.left + to.width / 2 - host.left, ty = to.top + to.height / 2 - host.top;
     const x = Math.max(from.left + 12, Math.min(to.left + to.width / 2, from.right - 12)) - host.left;
     const y = (to.top < from.top ? from.top : from.bottom) - host.top;
     line.setAttribute("viewBox", `0 0 ${host.width} ${host.height}`);
     path.setAttribute("d", `M ${x} ${y} L ${tx} ${ty}`);
+  }
+  function schedulePoint() {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(point);
   }
   function draw() {
     const step = steps[index];
@@ -46,15 +57,14 @@ export function demoTour(stage: HTMLElement, image: HTMLElement, steps: readonly
     next.disabled = index === steps.length - 1;
     if (document.activeElement === back && back.disabled) next.focus();
     if (document.activeElement === next && next.disabled) back.focus();
-    cancelAnimationFrame(frame);
-    frame = requestAnimationFrame(point);
+    schedulePoint();
   }
   back.addEventListener("click", () => { if (index > 0) { index -= 1; draw(); } });
   next.addEventListener("click", () => { if (index < steps.length - 1) { index += 1; draw(); } });
-  const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(point);
+  const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedulePoint);
   observer?.observe(stage);
   observer?.observe(card);
-  window.addEventListener("resize", point);
+  window.addEventListener("resize", schedulePoint);
   draw();
-  return { focus: () => x.focus(), dispose: () => { observer?.disconnect(); window.removeEventListener("resize", point); cancelAnimationFrame(frame); } };
+  return { focus: () => x.focus(), dispose: () => { observer?.disconnect(); window.removeEventListener("resize", schedulePoint); cancelAnimationFrame(frame); } };
 }

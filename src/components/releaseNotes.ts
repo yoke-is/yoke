@@ -91,12 +91,14 @@ function openDemo(scene: HTMLElement, words: HTMLElement, back: HTMLElement) {
   const tour = steps.length ? demoTour(stage, big, steps, () => void closeDemo()) : null;
   if (tour) el.querySelector(".demo-zoom")?.classList.add("demo-tour");
   const handleKeys = (event: KeyboardEvent) => {
+    const otherDialog = event.target instanceof Element ? event.target.closest('[aria-modal="true"]') : null;
+    if (otherDialog && !el.contains(otherDialog)) return;
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
       closeDemo();
     } else if (event.key === "Tab") {
-      const controls = [...el.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], [tabindex="0"], input:not(:disabled), textarea:not(:disabled), select:not(:disabled)')];
+      const controls = [...el.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], [tabindex="0"], input:not(:disabled), textarea:not(:disabled), select:not(:disabled)')].filter(control => !control.closest('[hidden], [inert]') && getComputedStyle(control).display !== 'none' && getComputedStyle(control).visibility !== 'hidden');
       const first = controls[0], last = controls[controls.length - 1];
       if (!controls.includes(document.activeElement as HTMLElement) || (event.shiftKey ? document.activeElement === first : document.activeElement === last)) {
         event.preventDefault();

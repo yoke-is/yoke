@@ -10,6 +10,8 @@ import { DEMO_IDS, demo, sectionBanner } from "./whatsNewDemos";
 
 vi.mock("../app", () => ({ call: vi.fn() }));
 
+afterEach(() => { closeDemo(); document.body.replaceChildren(); });
+
 const NOTES = [
   "Intro.",
   "### Agents and chat",
@@ -243,8 +245,6 @@ it("bundles captures from committed source with matching accessible descriptions
 });
 
 
-afterEach(() => { closeDemo(); document.body.replaceChildren(); });
-
 it("authors bounded targets and notes for every feature", () => {
   for (const feature of RELEASE_FEATURES) {
     expect(feature.steps.length).toBeGreaterThan(0);
@@ -256,7 +256,7 @@ it("authors bounded targets and notes for every feature", () => {
   }
 });
 
-it("recaptures keyboard focus after an image click and works without ResizeObserver", () => {
+it("recaptures keyboard focus from the page body and works without ResizeObserver", () => {
   vi.stubGlobal("ResizeObserver", undefined);
   try {
     const scrim = shown("### Agents and chat\n- **Task and epic pills:** task references.");
@@ -268,6 +268,9 @@ it("recaptures keyboard focus after an image click and works without ResizeObser
     document.body.dispatchEvent(new KeyboardEvent("keydown", {key:"Tab",bubbles:true,cancelable:true}));
     expect(document.activeElement).toBe(close);
     close.blur();
+    document.body.dispatchEvent(new KeyboardEvent("keydown", {key:"Tab",shiftKey:true,bubbles:true,cancelable:true}));
+    expect(document.activeElement).toBe(scrim.querySelector('.demo-zoom [aria-label="Next, next step"]'));
+    (document.activeElement as HTMLElement).blur();
     document.body.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape",bubbles:true,cancelable:true}));
     expect(scrim.querySelector(".demo-zoom")).toBeNull();
   } finally {vi.unstubAllGlobals();}
