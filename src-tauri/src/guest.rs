@@ -1408,12 +1408,17 @@ mod tests {
         assert!(h.on_frame(f, &sous, &sam()).is_empty());
         assert!(h.take_canvas().cursors.is_empty());
         let f = from_guest(&mut g, &at(None, 0.0), &mut seq);
+        assert!(f.body.as_deref().unwrap().len() <= crate::room::LEFT_MAX);
         assert_eq!(
-            h.on_frame(f, &sous, &sam()).len(),
+            h.on_frame(f.clone(), &sous, &sam()).len(),
             1,
             "a leave is never dropped"
         );
         assert_eq!(h.take_canvas().cursors[0].cursor.doc, None);
+        // But one leave after another, faster than ten a second, is.
+        assert!(h.on_frame(f, &sous, &sam()).is_empty());
+        let f = from_guest(&mut g, &at(None, 0.0), &mut seq);
+        assert!(h.on_frame(f, &sous, &sam()).is_empty());
         std::thread::sleep(crate::canvas_room::CURSOR_GAP);
         // On a bead outside the project: dropped.
         let f = from_guest(&mut g, &at(Some("other-9/c1"), 1.0), &mut seq);
