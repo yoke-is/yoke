@@ -1,8 +1,8 @@
-import { beadReferences } from "./beadReferenceLogic";
 // Pure chat logic: the thread's events folded into turns, and @-mention routing.
 
+import { beadReferences, referenceTokens } from "./beadReferenceLogic";
 import { conciergeName } from "./agentLogic";
-import { beadIdsIn, beadTokens } from "./boardLogic";
+import { beadIdsIn } from "./boardLogic";
 import { routeBot, type BotSettings } from "./bots";
 import type { Project } from "./logic";
 import { parseMarkdown, type Inline } from "./markdown";
@@ -390,9 +390,13 @@ export function mergePolled(polled: ChatEvent[], shown: ChatEvent[]): { thread: 
 export function mayNameBeads(text: string, known: Iterable<string>): boolean {
   const ids = new Set(known);
   const prefixes = [...new Set([...ids].map((id) => id.slice(0, id.lastIndexOf("-"))).filter(Boolean))];
-  for (const t of beadTokens(text)) {
-    if (beadReferences(t, ids).length) continue;
-    if (/^(?:task|epic)-[a-z0-9]+(?:\.[0-9]+)*$/.test(t)) return true;
+  const resolved = new Set(beadReferences(text, ids).map((reference) => reference.text));
+  const lengths = new Set([...ids].map((id) => id.slice(id.lastIndexOf("-") + 1).split(".")[0].length));
+  for (const { text: t } of referenceTokens(text)) {
+    if (resolved.has(t)) continue;
+    // Unknown display aliases are lookup hints only when shaped like this project's ids.
+    const alias = /^(?:task|epic)-([a-z0-9]+)(?:\.[0-9]+)*$/.exec(t);
+    if (alias && (/\d/.test(alias[1]) || lengths.has(alias[1].length))) return true;
     if (prefixes.length ? prefixes.some((p) => t.startsWith(`${p}-`)) : /^[A-Za-z]/.test(t) && /\d/.test(t.slice(t.indexOf("-")))) return true;
   }
   return false;
