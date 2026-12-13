@@ -63,6 +63,11 @@ impl Config {
     ) -> Result<Config, AuthError> {
         let cfg = match (env("YOKE_CLERK_ISSUER"), env("YOKE_CLERK_CLIENT_ID"), built) {
             (Some(issuer), Some(client_id), _) => Config { issuer, client_id },
+            (Some(_), None, _) | (None, Some(_), _) => {
+                return Err(AuthError::NotConfigured(
+                    "set both YOKE_CLERK_ISSUER and YOKE_CLERK_CLIENT_ID, or neither".into(),
+                ))
+            }
             (_, _, Some(built)) if !file.exists() => built,
             _ => {
                 let text = std::fs::read_to_string(file).map_err(|_| {
@@ -937,6 +942,10 @@ mod tests {
             })
         };
         assert_eq!(id(&env), "from_env");
+        // Half an override is a mistake, not a reason to fall back to the built-in instance.
+        let half =
+            |k: &str| (k == "YOKE_CLERK_ISSUER").then(|| "https://dev.clerk.accounts.dev".into());
+        assert!(Config::from_sources(half, &file, built()).is_err());
         std::fs::write(
             &file,
             r#"{"issuer":"https://x.clerk.accounts.dev","client_id":"from_file"}"#,
