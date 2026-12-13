@@ -53,7 +53,8 @@ it("keeps an epic decision visible on its card and preserves its dependency inst
   await vi.waitFor(() => expect(el.querySelector(".epic")).not.toBeNull());
   openBead(epic.id);
   await vi.waitFor(() => expect(el.querySelector(".drawer .how")?.textContent ?? "").toContain("release checks"));
-  expect(el.querySelector(".epic-decision-note")?.textContent).toContain("Needs you");
+  expect(el.querySelector(".epic-decision-note")?.textContent).toContain("is not counted");
+  expect(el.querySelector('[aria-label="Epic decision"]')).not.toBeNull();
 });
 
 describe("the board's layout", () => {
