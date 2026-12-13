@@ -1,3 +1,6 @@
+import { agentReferences } from "./agentReference";
+import { agents } from "../agents";
+import { openLive } from "./liveView";
 import { messageReferences } from "./messageReference";
 import { initBeads, setView, state } from "../app";
 import { beadIdsIn } from "../boardLogic";
@@ -238,7 +241,9 @@ function waitingLine(lead: string, since: number, problem: string | null, cancel
 /** The project's bead ids in `text` as chips that open the card; the rest stays text. */
 function beadRuns(p: Project, text: string): (Node | string)[] {
   const known = chat.beadIds.get(p.id) ?? new Set<string>();
-  return splitMemoryKeys(text).flatMap((m) => m.key ? [memoryChip(m.key, p.id)] : messageReferences(m.text, (id) => showInChat(p.id, id), (t) => splitBeadIds(t, known).map((r) => (r.bead ? beadChip(r.text, p.id) : r.text))));
+  const status = state.status.get(p.id);
+  const roster = status && typeof status === "object" && "agents" in status ? status.agents : [];
+  return splitMemoryKeys(text).flatMap((m) => m.key ? [memoryChip(m.key, p.id)] : messageReferences(m.text, (id) => showInChat(p.id, id), (t) => splitBeadIds(t, known).flatMap((r) => r.bead ? [beadChip(r.text, p.id)] : agentReferences(p, r.text, roster, agents.aliases[p.id], openLive))));
 }
 
 /** Reply text as Markdown, with the project's bead ids as chips that open the card and
