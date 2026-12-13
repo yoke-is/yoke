@@ -583,7 +583,8 @@ impl Threads {
                         Ok((plow, chat)) => match plow.send_if(&chat, body, can_send) {
                             Ok(None) => "Not sent: Stop interrupted this handoff. After resuming, request a new handoff if it is still needed.",
                             Ok(Some(sent)) if !sent.outcome_unknown => "Sent through Plow. The chat's participants can read this work; delivered messages cannot be recalled.",
-                            Err(BridgeError::Invalid(_) | BridgeError::MissingTool(_)) => "Not sent: Plow refused the request or isn't available. Check Settings, then request a new handoff.",
+                            Err(crate::bots::SendFailure::Before(_)) => "Not sent: Yoke couldn't read the Plow chat before sending. Check the connection, then request a new handoff.",
+                            Err(crate::bots::SendFailure::After(BridgeError::Invalid(_) | BridgeError::MissingTool(_) | BridgeError::Failed(_))) => "Not sent: Plow refused the request or isn't available. Check Settings, then request a new handoff.",
                             _ => "Yoke can't confirm delivery through Plow. Check the chat before trying again; Yoke will not resend automatically.",
                         },
                     };
@@ -1057,6 +1058,86 @@ exit 5
             fs::read_to_string(calls).unwrap(),
             "Research this project; keep `$HOME` literal."
         );
+    }
+
+    #[test]
+    fn handoff_notes_distinguish_stop_read_failure_refusal_and_success() {
+        use std::os::unix::fs::PermissionsExt;
+        for (read, send, allowed_checks, expected, attempted) in [
+            (
+                "echo '{\"messages\":[]}'",
+                "echo '{\"message\":{\"uid\":\"msg_sent\"}}'",
+                1,
+                "Not sent: Stop interrupted",
+                false,
+            ),
+            (
+                "echo '{\"messages\":[]}'",
+                "echo '{\"message\":{\"uid\":\"msg_sent\"}}'",
+                2,
+                "Not sent: Stop interrupted",
+                false,
+            ),
+            (
+                "echo broken",
+                "exit 0",
+                99,
+                "Not sent: Yoke couldn't read",
+                false,
+            ),
+            (
+                "echo '{\"messages\":[]}'",
+                "exit 2",
+                99,
+                "Not sent: Plow refused",
+                true,
+            ),
+            (
+                "echo '{\"messages\":[]}'",
+                "echo '{\"message\":{\"uid\":\"msg_sent\"}}'",
+                99,
+                "Sent through Plow.",
+                true,
+            ),
+        ] {
+            let rig = crate::bridge::tests::Rig::new();
+            let p = rig.project("box", "k", "/");
+            crate::bots::set_alias(rig.bridge.store(), "cedar", "cht_test").unwrap();
+            let program = rig.dir.path().join("plow");
+            let sent = rig.dir.path().join("sent");
+            fs::write(
+                &program,
+                format!(
+                    "#!/bin/sh\nif [ \"$2\" = read ]; then {read}; else touch '{}'; {send}; fi\n",
+                    sent.display()
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+            rig.bridge.set_tool("plow", program.to_str()).unwrap();
+            let outbox = rig.dir.path().join(".yoke/outbox").join(&p.id);
+            fs::create_dir_all(&outbox).unwrap();
+            fs::write(outbox.join("work.md"), "<!-- yoke:plow cedar -->\nwork").unwrap();
+            let checks = std::cell::Cell::new(0);
+            let events = Threads::new(rig.bridge.store().dir())
+                .outbox(&rig.bridge, &p.id, || {
+                    checks.set(checks.get() + 1);
+                    checks.get() <= allowed_checks
+                })
+                .unwrap()
+                .events;
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(e, Event::Bot { text, .. } if text.starts_with(expected))),
+                "{events:?}"
+            );
+            assert!(!events
+                .iter()
+                .any(|e| matches!(e, Event::Bot { text, .. } if text.contains("can't confirm"))));
+            assert_eq!(sent.exists(), attempted);
+            assert!(outbox.join("sent/work.md").exists());
+        }
     }
 
     #[test]
