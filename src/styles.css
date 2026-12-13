@@ -21,6 +21,9 @@
   --ink-2: var(--muted);
   --line: var(--rule);
   --paper: var(--white);
+  /* Corners (4-8px, src/radius.test.ts): a chip, badge or menu item; every other control. */
+  --radius-chip: 4px;
+  --radius-control: 6px;
 }
 *, *::before, *::after { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
