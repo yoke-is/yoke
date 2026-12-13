@@ -5,7 +5,7 @@ import {pathToFileURL} from 'node:url';
 // output for a rewrite rather than changing its meaning or publishing a rollout nag.
 export function upgradeNotice(text) {
   const segments=String(text).split(/\r?\n\s*\r?\n|\r?\n(?=\s*(?:[-*+]\s|\d+[.)]\s|>(?:\s|$)|#{1,6}\s))/)
-    .flatMap(block=>block.replace(/[*_`]/g,'').replace(/\s+/g,' ').replace(/\b(?:e\.g|i\.e|Inc|vs)\.(?=\s+[a-z,)])/gi,word=>word.replaceAll('.','')).split(/[.!?]["')\]]*(?=\s|$)/));
+    .flatMap(block=>block.replace(/[*_`]/g,'').replace(/\s+/g,' ').replace(/\b(?:[Ee]\.g|[Ii]\.e|Inc|[Vv]s)\.(?=\s+[a-z,)])/g,word=>word.replaceAll('.','')).split(/[.!?]["')\]”’»]*(?=\s|$)/));
   return segments.some(plain=>matchesUpgrade(plain));
 }
 
