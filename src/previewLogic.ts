@@ -1,42 +1,29 @@
-// Pure logic for an agent row's live preview: the last few meaningful lines of
-// its terminal, without the TUI's frame and with secret-looking strings hidden.
-// No DOM, no Tauri.
+// Pure logic for an agent row's status: the line an agent's screen shows while it works
+// ("✻ Booping… (36m 3s · ↓ 56.6k tokens)"), with secret-looking strings hidden. No DOM, no Tauri.
 
-export const PREVIEW_LINES = 3;
+/** The spinner glyphs Claude Code and Codex lead their working line with. */
+const SPINNER = "·✢✳✶✻✽*◦•";
+/** A spinner, the activity, then its parenthesis: "✻ Booping… (36m 3s · ↓ 56.6k tokens · esc to interrupt)". */
+const WORKING = new RegExp(`^([${SPINNER}])\\s+(.+?)\\s+\\(([^()]*)\\)$`, "u");
+/** A running time ("6s", "36m 3s", "1h 2m"): only a working line's parenthesis has one. */
+const DURATION = /\b\d+[hms]\b/;
+const INTERRUPT = /^esc to interrupt$/i;
 
-/** Box-drawing, block and rule characters a TUI frames its screen with. */
-const FRAME = /[─-▟]/g;
-
-/** Footer and input-box lines of the agent TUIs, not the agent's own work. */
-const CHROME = [
-  /^[❯›>]\s*$/u, // the empty input prompt
-  /^⏵⏵/u, // Claude Code's mode line
-  /\besc to interrupt\b/i,
-  /\? for shortcuts/i,
-  /shift\+tab to cycle/i,
-  /\bctrl\+[a-z] /i,
-  /⏎ send/u,
-  /\d+% context left/i,
-  // Kitchen's status lines: "yoke/panel | eng | 8691af29", "yoke/x | eng | idle" (any state word), "yoke | cooks 13/17 | unread 0".
-  /^[\w.-]+\/[\w.-]+ \| [\w-]+ \| (?:[0-9a-f]{6,}|[a-z]+)$/,
-  /^[\w.-]+ \| cooks \d+\/\d+ \| unread \d+$/,
-  /\bupdate installed\b|\brestart to update\b/i,
-  /^(?:⎿\s*)?Tip: /u,
-];
-
-/** The last `n` lines worth reading off a screen, frame and footer removed. */
-export function previewLines(screen: string[], n = PREVIEW_LINES): string[] {
-  const out: string[] = [];
-  for (const raw of screen) {
-    // A rule, even one with a name drawn into it ("──── app ─").
-    if (/[\u2500-\u259f]{3,}/.test(raw)) continue;
-    const line = raw.replace(/ /g, " ").replace(FRAME, " ").replace(/\s+/g, " ").trim();
-    // A rule or frame row leaves nothing, or only stray punctuation.
-    if (!/[\p{L}\p{N}]/u.test(line)) continue;
-    if (CHROME.some((re) => re.test(line))) continue;
-    out.push(redact(line));
+/**
+ * The lowest working line on an agent's screen, wherever it sits, without the interrupt hint;
+ * null when there is none (done, idle, or waiting on a prompt).
+ */
+export function statusLine(screen: string[]): string | null {
+  for (let i = screen.length - 1; i >= 0; i--) {
+    const line = screen[i].replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
+    const m = WORKING.exec(line);
+    if (!m) continue;
+    const parts = m[3].split(/\s+[·•]\s+/);
+    if (!DURATION.test(m[3]) && !parts.some((x) => INTERRUPT.test(x))) continue;
+    const kept = parts.filter((x) => !INTERRUPT.test(x)).join(" · ");
+    return redact(`${m[1]} ${m[2]}${kept ? ` (${kept})` : ""}`);
   }
-  return out.slice(-n);
+  return null;
 }
 
 const HIDDEN = "•••";
