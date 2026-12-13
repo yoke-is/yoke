@@ -1163,7 +1163,7 @@ class Board {
     const actions = h("span", { class: "drawer-actions" }, talk, close);
     const head = h("div", { class: "drawer-head" }, this.idChip(id, data), canvas ? this.tabs(id, "details") : "", actions);
     const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, head, ...body);
-    for (const text of panel.querySelectorAll<HTMLElement>(".desc, .comment p")) decorateMessageReferences(text, (id) => this.links.show(id));
+    for (const text of panel.querySelectorAll<HTMLElement>(".desc, .comment p, .comment .text")) decorateMessageReferences(text, (id) => this.links.show(id));
     panel.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") this.close();
     });
