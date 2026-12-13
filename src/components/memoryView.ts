@@ -90,8 +90,23 @@ async function load(p: Project, redraw = true) {
   revealFocus();
 }
 
-async function save(p: Project, key: string, text: string, priority: number | null) {
+/** Each project's saves, one after another: bd applies writes in the order they finish, and
+ *  a save's list reload must not land after a later one's, so a Save clicked last always wins. */
+const saving = new Map<string, Promise<void>>();
+
+function save(p: Project, key: string, text: string, priority: number | null): Promise<void> {
   const mine = session;
+  const run = () => write(p, key, text, priority, mine);
+  // One that went wrong still lets the next one through.
+  const next = (saving.get(p.id) ?? Promise.resolve()).then(run, run);
+  saving.set(p.id, next);
+  void next.then(() => {
+    if (saving.get(p.id) === next) saving.delete(p.id);
+  });
+  return next;
+}
+
+async function write(p: Project, key: string, text: string, priority: number | null, mine: number) {
   try {
     await call("memory_save", { id: p.id, key, text, priority });
   } catch (e) {
@@ -403,4 +418,5 @@ export function resetMemory() {
   edit(null);
   forPills.clear();
   asking.clear();
+  saving.clear();
 }
