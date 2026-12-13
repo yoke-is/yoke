@@ -42,9 +42,43 @@ async function realScreen(): Promise<unknown | null> {
   return r && r.ok && (r.headers.get("content-type") ?? "").includes("json") ? r.json() : null;
 }
 
-function fakeScreen(cook: string) {
+/** The end of each mock agent's screen: idle, busy, blocked, Codex's footer and a long line. */
+function screenTail(cook: string): string[] {
+  const spin = `(${tick * 2}s · ↓ ${tick * 37} tokens)`;
+  switch (cook) {
+    case "sous":
+      return ["⏺ Filed yoke-7k2.6 and asked app to pick it up after the board work.", "", "✻ Cooked for 42s · done 1:42 PM"];
+    case "mock":
+      return [
+        "• Ran npx vitest run src/components/boardView.test.ts src/boardLogic.test.ts src/components/agentsPanel.test.ts --reporter=verbose --bail=1",
+        `  └ ${tick % 2 ? "✓ 41 passed" : "running 41 tests"} in src/components/boardView.test.ts and two more files, 1.8 s of 2.4 s spent collecting`,
+        "",
+        `◦ Working ${spin}`,
+        "",
+        "› ",
+        "  ⏎ send   ⌃J newline   ⌃T transcript   82% context left",
+      ];
+    case "ops":
+      return [
+        "⏺ Bash(curl -H 'Authorization: Bearer mock-not-a-real-token-0123456789' https://api.example.com/health)",
+        "",
+        " Do you want to proceed?",
+        " ❯ 1. Yes",
+        "   2. No, and tell Claude what to do differently (esc)",
+      ];
+    case "guest":
+      return ["⏺ Done with the ticket; the report is in.", "", "✻ Baked for 3m 2s · done 12:58 PM"];
+    case "reviewer":
+      return ["⏺ Chunk 1 has no Critical or Important findings.", "  Two Lows, both closed with a reason.", "", "✻ Brewed for 1m 9s · done 1:31 PM"];
+    default:
+      return [`  ⎿  step ${tick}: read src/file${tick % 9}.ts`, "", `✳ Choreographing… ${spin}`];
+  }
+}
+
+function fakeScreen(cook: string, full: boolean) {
   tick += 1;
-  const work = Array.from({ length: 80 }, (_, i) => `  ⎿  step ${i + 1}: read src/file${i}.ts`);
+  // The live view reads the whole scrollback; the rows' previews read only the screen.
+  const work = full ? Array.from({ length: 80 }, (_, i) => `  ⎿  step ${i + 1}: read src/file${i}.ts`) : [];
   return {
     agent: cook,
     state: "busy",
@@ -52,8 +86,7 @@ function fakeScreen(cook: string) {
       `⏺ ${cook} is working on the ticket`,
       ...work,
       ...typed.map((t) => `❯ ${t}`),
-      "",
-      `✳ Thinking… (${tick * 2}s · ↓ ${tick * 37} tokens)`,
+      ...screenTail(cook),
       "",
       `──────────── ${cook} ─`,
       "❯ ",
@@ -98,7 +131,7 @@ export async function agentMock(cmd: string, a: Record<string, string>): Promise
     case "agent_paste_image":
       return `/var/folders/mock/T/yoke-paste-01MOCK.${a.ext}`;
     case "agent_peek":
-      return (await realScreen()) ?? fakeScreen(a.cook);
+      return (await realScreen()) ?? fakeScreen(a.cook, String(a.full) === "true");
     case "agent_type":
       if (!a.text.trim()) throw { kind: "invalid", message: "Nothing to type." };
       typed.push(a.text.trim());

@@ -2461,6 +2461,15 @@ HOME={home} exec /bin/sh -s
     }
 
     #[test]
+    fn a_grok_alias_never_goes_out_through_plow() {
+        let rig = Rig::new();
+        crate::bots::add_grok(rig.bridge.store(), "grok").unwrap();
+        let e = crate::bots::for_alias(&rig.bridge, "grok").err().unwrap();
+        assert!(e.to_string().contains("is a Grok agent"), "{e}");
+        assert!(rig.calls().is_empty());
+    }
+
+    #[test]
     fn title_cases_kitchen_names() {
         assert_eq!(title_case("yoke"), "Yoke");
         assert_eq!(title_case(""), "");

@@ -74,6 +74,10 @@ export interface VoiceView {
   /** A pause won't send this draft, because a send failed and handed it back or the user was
    *  away a long time; only Send or more speech will. */
   pauseWontSend: boolean;
+  /** Speech Speak held because it wasn't in the owner's voice: the latest segment's words and
+   *  how many segments are held. Never sent; "It was me" moves the latest into the draft, and
+   *  the one before it shows next. */
+  held: { text: string; count: number } | null;
   /** `paused`: frozen while the user types; it restarts from a full wait when they stop. */
   countdown: { remainingMs: number; fraction: number; paused: boolean } | null;
 }
@@ -207,9 +211,11 @@ export const LOG_EVENTS = [
   "countdown-stale",
   "ptt-release",
   "ptt-held-short",
+  "held-not-you",
+  "held-claimed",
 ] as const;
 export type LogEvent = (typeof LOG_EVENTS)[number];
-export const LOG_FIELDS = ["words", "ms"] as const;
+export const LOG_FIELDS = ["words", "ms", "score"] as const;
 export type LogData = Partial<Record<(typeof LOG_FIELDS)[number], number>>;
 
 export function joinTranscript(draft: string, text: string): string {
@@ -231,6 +237,8 @@ export class VoiceController {
   /** The hold in progress, or released and waiting for its last words: what it heard, and when
    *  it began and ended. Null whenever no hold is live. */
   private hold: { heard: string; downAt: number; upAt: number | null } | null = null;
+  /** The words of each segment held as not the owner's voice, oldest first. */
+  private heldTexts: string[] = [];
   /** A send is in flight. Another one asked for meanwhile runs when it settles (if it
    *  succeeded), sending the draft as it stands then, as pressing Send would. */
   private sending = false;
@@ -265,6 +273,7 @@ export class VoiceController {
       muted: false,
       background: false,
       notice: null,
+      held: null,
       starting: false,
       listening: false,
       speaking: false,
@@ -355,6 +364,7 @@ export class VoiceController {
     if (mode !== "send" && !this.s.available) return;
     if (mode === this.s.mode) return;
     this.s.notice = null;
+    this.clearHeld();
     this.roomReplies = [];
     this.s.mode = mode;
     this.command = null;
@@ -410,6 +420,39 @@ export class VoiceController {
     void this.doSend();
   }
 
+  /** "It was me": the latest held words go into the draft, where they wait for Send; a
+   *  countdown already running for the draft stops. */
+  claimHeld(): void {
+    const text = this.heldTexts.pop();
+    if (text === undefined) return;
+    this.showHeld();
+    this.log("held-claimed");
+    this.s.draft = joinTranscript(this.s.draft, text);
+    this.utteranceFrom = null;
+    this.command = null;
+    this.s.pauseWontSend = true;
+    this.timer = noteSpeechResumed(this.timer);
+    this.updateCountdown();
+    this.o.onDraftReplaced?.(this.s.draft);
+    this.changed();
+  }
+
+  dismissHeld(): void {
+    if (!this.s.held) return;
+    this.clearHeld();
+    this.changed();
+  }
+
+  private showHeld(): void {
+    const n = this.heldTexts.length;
+    this.s.held = n ? { text: this.heldTexts[n - 1], count: n } : null;
+  }
+
+  private clearHeld(): void {
+    this.heldTexts = [];
+    this.s.held = null;
+  }
+
   /**
    * For a composer switching to another conversation: close the mic, wait for the words
    * still being transcribed, then return the draft and clear it, so nothing said for one
@@ -437,6 +480,8 @@ export class VoiceController {
     }
     const draft = this.s.draft;
     this.s.draft = "";
+    // Held words were heard in the old conversation.
+    this.clearHeld();
     this.utteranceFrom = null;
     this.lastGestureAt = null;
     this.command = null;
@@ -582,8 +627,16 @@ export class VoiceController {
         this.s.interim = e.text.trim();
         break;
       case "partial":
-        this.log("partial", { words: wordCount(e.text) });
+        this.log("partial", { words: wordCount(e.text), ...(e.voice ? { score: Math.round(e.voice.score * 100) } : {}) });
         this.s.interim = "";
+        // Not the owner's voice: Speak keeps it out of the draft. Push to talk takes it, since
+        // holding the key says who is talking.
+        if (this.s.mode === "speak" && e.voice && !e.voice.matched) {
+          this.log("held-not-you", { words: wordCount(e.text), score: Math.round(e.voice.score * 100) });
+          this.heldTexts.push(e.text.trim());
+          this.showHeld();
+          break;
+        }
         this.utteranceFrom ??= this.s.draft.length;
         this.command = null;
         this.s.draft = joinTranscript(this.s.draft, e.text);
@@ -711,11 +764,15 @@ export class VoiceController {
       do {
         this.resync = false;
         const want = this.wantMic();
+        // Speak scores each segment's voice; Push to talk doesn't need to.
+        const judge = this.s.mode === "speak";
+        const stale = want && this.s.listening && judge && !this.judging;
         if (want && !this.s.listening) {
           this.s.starting = true;
           this.changed();
           try {
-            await this.o.backend.start();
+            await this.o.backend.start({ judge });
+            this.judging = judge;
             this.s.listening = true;
             if (this.s.problem?.kind !== "silent-mic") this.s.problem = null;
           } catch (e) {
@@ -728,7 +785,9 @@ export class VoiceController {
           }
           this.s.starting = false;
           this.s.model = null;
-        } else if (!want && this.s.listening) {
+        } else if ((!want || stale) && this.s.listening) {
+          // A session opened for Push to talk is reopened, so Speak never runs unjudged.
+          if (stale) this.resync = true;
           // Registered before stopping: Tauri doesn't order events against command replies.
           const final = this.waitForFinal();
           try {
@@ -753,6 +812,8 @@ export class VoiceController {
   }
 
   private idleWaiters: (() => void)[] = [];
+  /** Whether the open session scores voices (it was opened for Speak). */
+  private judging = false;
   private whenIdle(): Promise<void> {
     return new Promise((r) => this.idleWaiters.push(r));
   }

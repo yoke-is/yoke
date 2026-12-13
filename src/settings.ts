@@ -1,11 +1,13 @@
 // Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the toolbar's Add agent.
 import "./settings.css";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
+import { grokMessages, isGrok, runGrokExchange } from "./grok";
 import type { UiError } from "./logic";
 import { autoRetire } from "./agents";
 import { saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
 import { accountsSection } from "./accounts";
+import { voiceprintSection } from "./voiceprint";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -94,6 +96,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
   const trySelect = h("select", { "aria-label": "Bot" });
   const tryText = h("input", { placeholder: "Say hello", "aria-label": "Message to the bot" });
   const accounts = accountsSection(call);
+  const yourVoice = voiceprintSection(call);
   const guidelines = h("textarea", { name: "guidelines", rows: "5", "aria-label": "Guidelines", placeholder: "For example: Lead with what needs me. Keep replies short." });
   const instructions = h("textarea", { name: "instructions", rows: "8", "aria-label": "Instructions for new agents", spellcheck: "false" });
   let guidelinesLoaded = false;
@@ -155,13 +158,9 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
     cancelTry = () => (cancelled = true);
     tryLog.replaceChildren(h("li", { class: "me" }, h("b", {}, "You"), ` @${a} ${text}`));
     tryText.value = "";
-    runBotExchange(
-      a,
-      text,
-      { call: (c, args) => call(c, args), sleep: (ms) => new Promise((r) => setTimeout(r, ms)), now: () => Date.now() },
-      addEvent,
-      () => cancelled || !el.isConnected,
-    );
+    const deps = { call, sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)), now: () => Date.now() };
+    if (data && isGrok(data.bots, a)) void runGrokExchange(a, grokMessages([], a, text, ""), deps, (e) => !cancelled && el.isConnected && addEvent(e));
+    else runBotExchange(a, text, deps, addEvent, () => cancelled || !el.isConnected);
   };
   tryText.addEventListener("keydown", (ev) => {
     if (ev.key === "Enter") sendTry();
@@ -238,6 +237,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
         replacementTable,
         h("div", { class: "row" }, btn("Add replacement", addReplacement)),
       ),
+      yourVoice,
       h(
         "section",
         {},
