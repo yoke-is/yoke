@@ -10,6 +10,7 @@ export interface AgentChat {
   to: { name: string; project: string; mac?: string };
   text: string;
   activity?: "ticket" | "report" | "hired" | "clocked_out";
+  /** Lifecycle without requester attribution: inferred roster (true) or source history (false). */
   observed?: boolean;
   file?: string;
   reply_to?: string;

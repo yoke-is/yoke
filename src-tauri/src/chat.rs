@@ -133,6 +133,7 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         activity: Option<AgentActivity>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        /// Lifecycle requester is unknown: true is inferred from a roster, false is source history.
         observed: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resend_of: Option<String>,

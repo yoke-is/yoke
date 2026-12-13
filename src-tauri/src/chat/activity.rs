@@ -1,4 +1,4 @@
-//! Read-only capture of Kitchen history and observed roster transitions. The
+//! Read-only capture of source history, with observed rosters for older runtimes. The
 //! cursor advances only after the chat append; stable source keys make retries
 //! safe when a process stops between the append and its checkpoint write.
 
@@ -36,7 +36,26 @@ struct Snapshot {
     agents: Vec<View>,
     tickets: Vec<Ticket>,
     reports: Vec<Report>,
+    /// Absent on older runtimes; an empty supported feed is authoritative too.
+    #[serde(default)]
+    lifecycle: Option<Vec<SourceLifecycle>>,
 }
+#[derive(Deserialize)]
+struct SourceLifecycle {
+    id: String,
+    at: u64,
+    kind: LifecycleKind,
+    agent: String,
+    #[serde(default)]
+    reason: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LifecycleKind {
+    Hired,
+    ClockedOut,
+}
+
 #[derive(Deserialize)]
 struct View {
     agent: Agent,
@@ -176,6 +195,7 @@ impl Threads {
             project: project.id.clone(),
             mac: None,
         };
+        let source_lifecycle = snapshot.lifecycle.is_some();
         let now = now_ms();
         let mut fresh = Vec::new();
         let mut record = |kind: AgentActivity,
@@ -222,7 +242,7 @@ impl Threads {
                     resend_of: None,
                     activity: Some(kind),
                     observed: matches!(kind, AgentActivity::Hired | AgentActivity::ClockedOut)
-                        .then_some(true),
+                        .then_some(!source_lifecycle),
                 });
             }
         };
@@ -305,7 +325,26 @@ impl Threads {
         // Initial agents establish a baseline, including pending starts. Only
         // confirmed ready executions can leave or join the activity stream;
         // failed bootstraps and resumes must not manufacture lifecycle events.
-        if let Some(old) = baseline {
+        if let Some(events) = &snapshot.lifecycle {
+            for event in events.iter().filter(|event| event.agent != "sous") {
+                let (kind, text) = match event.kind {
+                    LifecycleKind::Hired => (
+                        AgentActivity::Hired,
+                        "This agent was added to the project roster.",
+                    ),
+                    LifecycleKind::ClockedOut if event.reason.as_deref() == Some("replaced") => (
+                        AgentActivity::ClockedOut,
+                        "This agent was removed from the roster when it was replaced.",
+                    ),
+                    LifecycleKind::ClockedOut => (
+                        AgentActivity::ClockedOut,
+                        "This agent was removed from the project roster.",
+                    ),
+                };
+                record(kind, &format!("source:{}", event.id), "Yoke", &event.agent,
+                    format!("{text}\n\nRecorded by the swarm runtime at the time of the change. The requester was not recorded."), Some(event.at));
+            }
+        } else if let Some(old) = baseline {
             for (name, entry) in &old.roster {
                 if entry.ready
                     && !roster
@@ -495,20 +534,34 @@ mod tests {
 
     #[test]
     fn checkpoint_failure_replays_the_source_without_duplicate_chat_records() {
-        let rig = Rig::new();
-        let p = rig.project(LOCAL, "local", "/");
-        let t = Threads::new(rig.bridge.store().dir());
-        let path = t.dir.join("agent-audit").join(format!("{}.json", p.id));
-        fs::create_dir_all(&path).unwrap();
-        assert!(t
-            .ingest_activity(&p, serde_json::from_value(snapshot()).unwrap(), None, &path)
-            .is_err());
-        let first = t.load(&p.id).unwrap();
-        assert_eq!(first.len(), 2);
-        fs::remove_dir(&path).unwrap();
-        let reopened = Threads::new(rig.bridge.store().dir());
-        ingest(&reopened, &p, snapshot()).unwrap();
-        assert_eq!(reopened.load(&p.id).unwrap(), first);
+        for source_feed in [false, true] {
+            let mut value = snapshot();
+            if source_feed {
+                value["lifecycle"] = serde_json::json!([
+                    {"id":"durable-start","kind":"hired","agent":"gone","at":102},
+                    {"id":"durable-stop","kind":"clocked_out","agent":"gone","at":103}
+                ]);
+            }
+            let rig = Rig::new();
+            let p = rig.project(LOCAL, "local", "/");
+            let t = Threads::new(rig.bridge.store().dir());
+            let path = t.dir.join("agent-audit").join(format!("{}.json", p.id));
+            fs::create_dir_all(&path).unwrap();
+            assert!(t
+                .ingest_activity(
+                    &p,
+                    serde_json::from_value(value.clone()).unwrap(),
+                    None,
+                    &path
+                )
+                .is_err());
+            let first = t.load(&p.id).unwrap();
+            assert_eq!(first.len(), if source_feed { 4 } else { 2 });
+            fs::remove_dir(&path).unwrap();
+            let reopened = Threads::new(rig.bridge.store().dir());
+            ingest(&reopened, &p, value).unwrap();
+            assert_eq!(reopened.load(&p.id).unwrap(), first);
+        }
     }
 
     #[test]
@@ -644,6 +697,93 @@ mod polling_tests {
         println!(
             "{} existing source records persisted once across reopen",
             captured.events.len()
+        );
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_feed_tests {
+    use super::*;
+    use crate::bridge::tests::Rig;
+
+    #[test]
+    fn source_lifecycle_replays_short_lived_agents_after_restart_once() {
+        let rig = Rig::new();
+        let project = rig.project(LOCAL, "local", "/");
+        let threads = Threads::new(rig.bridge.store().dir());
+        let path = threads
+            .dir
+            .join("agent-audit")
+            .join(format!("{}.json", project.id));
+        let value = serde_json::json!({"kitchen_id":"K","cursor":"e.1","agents":[],"tickets":[],"reports":[],"lifecycle":[
+            {"id":"source-start","kind":"hired","agent":"flash","execution":"E","at":100,"reason":"hired"},
+            {"id":"source-stop","kind":"clocked_out","agent":"flash","execution":"E","at":101,"reason":"clocked_out"}
+        ]});
+        threads
+            .ingest_activity(
+                &project,
+                serde_json::from_value(value.clone()).unwrap(),
+                None,
+                &path,
+            )
+            .unwrap();
+        let events = threads.load(&project.id).unwrap();
+        assert_eq!(
+            events.len(),
+            2,
+            "source history must survive an empty current roster"
+        );
+        assert!(
+            matches!(&events[0], Event::AgentChat { at: 100_000, activity: Some(AgentActivity::Hired), observed: Some(false), to, .. } if to.name == "flash")
+        );
+        assert!(matches!(
+            &events[1],
+            Event::AgentChat {
+                at: 101_000,
+                activity: Some(AgentActivity::ClockedOut),
+                observed: Some(false),
+                ..
+            }
+        ));
+        let reopened = Threads::new(rig.bridge.store().dir());
+        reopened
+            .ingest_activity(
+                &project,
+                serde_json::from_value(value).unwrap(),
+                read_json(&path).unwrap(),
+                &path,
+            )
+            .unwrap();
+        assert_eq!(reopened.load(&project.id).unwrap(), events);
+        assert!(
+            rig.calls().is_empty(),
+            "ingestion never changes a real swarm"
+        );
+    }
+
+    #[test]
+    fn a_supported_empty_feed_does_not_infer_resume_as_hire() {
+        let rig = Rig::new();
+        let project = rig.project(LOCAL, "local", "/");
+        let threads = Threads::new(rig.bridge.store().dir());
+        let path = threads
+            .dir
+            .join("agent-audit")
+            .join(format!("{}.json", project.id));
+        for execution in ["E1", "E2"] {
+            let value = serde_json::json!({"kitchen_id":"K","agents":[{"agent":{"name":"eng","execution":execution,"ready":true}}],"tickets":[],"reports":[],"lifecycle":[]});
+            threads
+                .ingest_activity(
+                    &project,
+                    serde_json::from_value(value).unwrap(),
+                    read_json(&path).unwrap(),
+                    &path,
+                )
+                .unwrap();
+        }
+        assert!(
+            threads.load(&project.id).unwrap().is_empty(),
+            "source support suppresses snapshot guesses"
         );
     }
 }
