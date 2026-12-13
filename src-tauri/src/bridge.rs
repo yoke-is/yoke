@@ -1,8 +1,8 @@
 //! `KitchenBridge`: every call Yoke makes to `kitchen` and `bd`, on this Mac or
 //! on another one over ssh.
 //!
-//! Remote calls run `ssh <host> /bin/sh -s` and send the command on stdin, so
-//! the remote login shell only ever sees that fixed string and every argument is
+//! Remote calls load the account's login PATH before running `/bin/sh -s`.
+//! SSH sees only a fixed wrapper; every command argument arrives on stdin and is
 //! parsed exactly once, by `/bin/sh`, through `quote::sh_quote`. One shared ssh
 //! connection per host (ControlMaster) keeps polling cheap.
 
@@ -504,7 +504,7 @@ impl KitchenBridge {
         Ok(out)
     }
 
-    /// Run `script` with `/bin/sh -s` on `host`, over one shared ssh connection.
+    /// Run `script` with `/bin/sh -s` and the remote login PATH, over shared ssh.
     fn ssh(&self, host: &str, script: &str, timeout: Duration) -> Result<Output> {
         self.no_guest()?;
         let ssh = self
@@ -518,12 +518,13 @@ impl KitchenBridge {
         fs::create_dir_all(&self.control_dir)?;
         set_private(&self.control_dir);
         let args = ssh_args(&self.control_dir, host);
+        let script = login_script(script);
         let out = exec::run(Spec {
             program: &ssh,
             args: &args,
             cwd: Path::new("/"),
             path: &exec::path_for(&[&ssh]),
-            stdin: Some(script),
+            stdin: Some(&script),
             timeout,
         })
         .map_err(|e| match e {
@@ -1206,6 +1207,39 @@ fn local_path(tools: &ToolPaths) -> String {
     exec::path_for(&all)
 }
 
+/// Load only PATH from a login shell; profiles cannot read the payload or keep SSH
+/// channels open through background children. On failure keep the inherited PATH.
+fn login_script(script: &str) -> String {
+    let capture = format!(
+        "exec /bin/sh -c {}",
+        sh_quote(r#"printf '%s' "$PATH" > "$YOKE_BRIDGE_LOGIN_PATH_FILE""#)
+    );
+    format!(
+        r#"yoke_bridge_login_path() {{
+  yoke_bridge_shell=${{SHELL:-/bin/sh}}
+  case "${{yoke_bridge_shell##*/}}" in sh|bash|zsh|ksh) ;; *) return 0 ;; esac
+  yoke_bridge_path_file=$(umask 077; /usr/bin/mktemp "${{TMPDIR:-/tmp}}/yoke-login-path.XXXXXXXX" 2>/dev/null) || return 0
+  trap '/bin/rm -f "$yoke_bridge_path_file"' EXIT
+  trap 'exit 1' HUP INT TERM
+  YOKE_BRIDGE_LOGIN_PATH_FILE=$yoke_bridge_path_file
+  export YOKE_BRIDGE_LOGIN_PATH_FILE
+  if "$yoke_bridge_shell" -lc {capture} </dev/null >/dev/null 2>&1 && [ -s "$yoke_bridge_path_file" ]; then
+    if yoke_bridge_path=$(/bin/cat "$yoke_bridge_path_file" && printf .); then
+      PATH=${{yoke_bridge_path%.}}
+      export PATH
+    fi
+  fi
+  /bin/rm -f "$yoke_bridge_path_file"
+  trap - EXIT HUP INT TERM
+}}
+yoke_bridge_login_path
+unset -f yoke_bridge_login_path
+unset yoke_bridge_shell yoke_bridge_path_file yoke_bridge_path YOKE_BRIDGE_LOGIN_PATH_FILE
+{script}"#,
+        capture = sh_quote(&capture)
+    )
+}
+
 /// The script a remote host runs: check the program, cd, run the quoted argv.
 /// The command's own exits 255, 96 and 97 become 254, so those codes only ever
 /// mean ssh failed, the program is missing, or the folder is missing.
@@ -1797,6 +1831,12 @@ esac
                     dir = sh_quote(d.to_str().unwrap())
                 ),
             );
+            // A login shell must keep this fake host's runtimes ahead of installed tools.
+            fs::write(
+                d.join(".profile"),
+                format!("export PATH={}:\"$PATH\"\n", sh_quote(d.to_str().unwrap())),
+            )
+            .unwrap();
             let ssh = write(
                 "ssh",
                 format!(
@@ -1805,7 +1845,8 @@ while [ "$1" != "--" ]; do shift; done
 shift
 host="$1"
 if [ "$host" = down ]; then echo "ssh: connect to host down: timed out" >&2; exit 255; fi
-HOME={home} exec /bin/sh -s
+shift
+HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
 "#,
                     home = sh_quote(d.to_str().unwrap())
                 ),
@@ -1892,6 +1933,206 @@ HOME={home} exec /bin/sh -s
                 "host {host}"
             );
         }
+    }
+
+    #[test]
+    fn login_path_capture_keeps_the_command_umask_and_cleans_its_file() {
+        let rig = Rig::new();
+        let ssh = rig.dir.path().join("ssh");
+        let stub = fs::read_to_string(&ssh).unwrap();
+        fs::write(
+            ssh,
+            stub.replacen("#!/bin/sh\n", "#!/bin/sh\numask 022\n", 1)
+                .replace(
+                    "SHELL=/bin/sh",
+                    &format!(
+                        "SHELL=/bin/sh TMPDIR={}",
+                        sh_quote(rig.dir.path().to_str().unwrap())
+                    ),
+                ),
+        )
+        .unwrap();
+        let out = rig
+            .bridge
+            .run(
+                "box",
+                None,
+                &["/bin/sh".into(), "-c".into(), "umask".into()],
+                CALL_TIMEOUT,
+            )
+            .unwrap();
+        assert!(out.success());
+        assert_eq!(u32::from_str_radix(out.stdout.trim(), 8).unwrap(), 0o022);
+        assert!(fs::read_dir(rig.dir.path()).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("yoke-login-path.")
+        }));
+    }
+
+    #[test]
+    fn login_profile_early_exit_keeps_the_inherited_path() {
+        let rig = Rig::new();
+        let ssh = rig.dir.path().join("ssh");
+        let stub = fs::read_to_string(&ssh).unwrap();
+        fs::write(
+            ssh,
+            stub.replace("SHELL=/bin/sh", "SHELL=/bin/sh PATH=/usr/bin:/bin"),
+        )
+        .unwrap();
+        for code in [0, 7] {
+            fs::write(rig.dir.path().join(".profile"), format!("exit {code}\n")).unwrap();
+            let out = rig
+                .bridge
+                .run(
+                    "box",
+                    None,
+                    &[
+                        "/bin/sh".into(),
+                        "-c".into(),
+                        "printf '%s' \"$PATH\"".into(),
+                    ],
+                    CALL_TIMEOUT,
+                )
+                .unwrap();
+            assert!(out.success(), "profile exit {code}: {out:?}");
+            assert_eq!(out.stdout, "/usr/bin:/bin", "profile exit {code}");
+        }
+    }
+
+    #[test]
+    fn unsupported_login_shell_keeps_plain_sh_commands_working() {
+        let rig = Rig::new();
+        let ssh = rig.dir.path().join("ssh");
+        let stub = fs::read_to_string(&ssh).unwrap();
+        fs::write(
+            ssh,
+            stub.replace("SHELL=/bin/sh", "SHELL=/not-installed/tcsh"),
+        )
+        .unwrap();
+        let project = rig.project("box", "chef", "/work/chef");
+        assert_eq!(
+            rig.bridge.status(&project).unwrap().sous().unwrap().state,
+            "idle"
+        );
+    }
+
+    #[test]
+    fn remote_login_background_jobs_do_not_hold_the_ssh_channel_open() {
+        let rig = Rig::new();
+        // A real SSH channel waits for output EOF, not just the remote shell's exit.
+        let ssh = rig.dir.path().join("ssh");
+        let stub = fs::read_to_string(&ssh).unwrap();
+        assert!(stub.contains("exec /bin/sh -c \"$1\""));
+        fs::write(
+            ssh,
+            stub.replacen("exec /bin/sh -c \"$1\"", "/bin/sh -c \"$1\" | /bin/cat", 1),
+        )
+        .unwrap();
+        let fifo = rig.dir.path().join("profile-input");
+        assert!(std::process::Command::new("/usr/bin/mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success());
+        let keeper = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&fifo)
+            .unwrap();
+        let profile = rig.dir.path().join(".profile");
+        fs::write(
+            &profile,
+            format!(
+                "{}\n/bin/cat <{} >/dev/null &\n",
+                fs::read_to_string(&profile).unwrap(),
+                sh_quote(fifo.to_str().unwrap())
+            ),
+        )
+        .unwrap();
+        let (finish, receiver) = std::sync::mpsc::channel();
+        // one-shot: release the fake profile's input on completion or timeout.
+        let release = std::thread::spawn(move || {
+            let timed_out = receiver.recv_timeout(Duration::from_secs(5)).is_err();
+            drop(keeper);
+            timed_out
+        });
+        let out = rig.bridge.run(
+            "box",
+            None,
+            &["kitchen".into(), "status".into()],
+            Duration::from_secs(2),
+        );
+        let _ = finish.send(());
+        let waited_for_background_job = release.join().unwrap();
+        assert!(
+            !waited_for_background_job,
+            "SSH waited for a profile's background job"
+        );
+        let out = out.unwrap();
+        assert!(out.success());
+        assert_eq!(
+            parse_status(&out.stdout).unwrap().sous().unwrap().state,
+            "idle"
+        );
+    }
+
+    #[test]
+    fn remote_resume_inherits_the_login_path_for_agent_children() {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = Rig::new();
+        let home = rig.dir.path();
+        let bins = home.join("agent tools ' bin\n");
+        fs::create_dir(&bins).unwrap();
+        let agent = bins.join("claude");
+        fs::write(&agent, "#!/bin/sh\nprintf 'fake Claude ready\\n'\n").unwrap();
+        fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(
+            home.join(".zprofile"),
+            format!(
+                "printf 'login startup noise\\n'\ncat >/dev/null\nexport PATH={}\n",
+                sh_quote(bins.to_str().unwrap())
+            ),
+        )
+        .unwrap();
+        fs::write(
+            home.join("ssh"),
+            format!(
+                "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift 2\nHOME={h} ZDOTDIR={h} SHELL=/bin/zsh PATH=/usr/bin:/bin:/usr/sbin:/sbin exec /bin/sh -c \"$1\"\n",
+                h = sh_quote(home.to_str().unwrap())
+            ),
+        )
+        .unwrap();
+        let kitchen = home.join("kitchen");
+        let original = fs::read_to_string(&kitchen).unwrap();
+        let resumed = home.join("resumed");
+        let check = format!(
+            "if [ \"$1\" = open ]; then\n  claude --version >{} || {{ echo \"Claude Code not found in PATH $PATH\" >&2; exit 1; }}\nfi\n",
+            sh_quote(resumed.to_str().unwrap())
+        );
+        fs::write(
+            &kitchen,
+            original.replacen("#!/bin/sh\n", &format!("#!/bin/sh\n{check}"), 1),
+        )
+        .unwrap();
+        rig.bridge.suspend_kitchen("box", "i1").unwrap();
+        rig.bridge
+            .reopen_kitchen(
+                &KitchenRef {
+                    host: "box".into(),
+                    name: "chef".into(),
+                },
+                Some("i1"),
+            )
+            .unwrap();
+        assert_eq!(fs::read_to_string(resumed).unwrap(), "fake Claude ready\n");
+        let project = rig.project("box", "chef", "/work/chef");
+        assert_eq!(
+            rig.bridge.status(&project).unwrap().sous().unwrap().state,
+            "idle"
+        );
     }
 
     #[test]
