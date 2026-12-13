@@ -60,6 +60,33 @@ describe("what the Memory view keeps from Sparkle's moments", () => {
     expect(creditLine(memoryItems(ms, known, "all")[0])).toBe("Not recorded");
   });
 
+  it("shows a memory or decision once when the agent's reply in the same message only confirms it", () => {
+    const traced = (m: Moment, human: string | null, message: string): Moment => ({ ...m, human, message });
+    const lena = (id: string, kind: string, text: string, at: number) => traced(moment(id, kind, text, "person:Lena Ortiz", "Lena Ortiz", at), "Lena Ortiz", "m1");
+    const concierge = (id: string, kind: string, text: string, at: number, message = "m1") => traced(moment(id, kind, text, "agent:Concierge", "Concierge", at), "Lena Ortiz", message);
+    const ms = [
+      lena("1", "memory", "Staging resets every Sunday night", 10),
+      concierge("2", "memory", "Saved as mem:staging-resets-sunday", 20),
+      lena("3", "decision", "Postgres for the job queue", 11),
+      concierge("4", "decision", "Noted: the job queue moves to Postgres", 21),
+      // An action the agent's reply names stays: it can add work the person's line didn't.
+      lena("5", "request.do", "Write the migration plan by Thursday", 12),
+      concierge("6", "request.do", "Migration plan Thursday; schema review tomorrow", 22),
+      // A memory the agent puts in words for a message with no memory of the person's own stays.
+      concierge("7", "memory", "Lena prefers short replies", 30, "m2"),
+    ];
+    const all = memoryItems(ms, new Set(), "all");
+    expect(all.map((i) => [i.id, i.category, creditLine(i)])).toEqual([
+      ["7", "memory", "Lena Ortiz via Concierge"],
+      ["6", "action", "Lena Ortiz via Concierge"],
+      ["5", "action", "Lena Ortiz"],
+      ["3", "decision", "Lena Ortiz"],
+      ["1", "memory", "Lena Ortiz"],
+    ]);
+    // Counts match under every filter: the echo is gone from People too.
+    expect(memoryItems(ms, new Set(), "people").map((i) => i.id)).toEqual(["7", "6", "5", "3", "1"]);
+  });
+
   it("links an item back to the line it came from in the chat, or to nothing once the thread has lost it", () => {
     const turn = (id: string, at: number, replies: number[], posted = false) =>
       ({ id, at, text: "", to: "p", label: "", answered: true, posted, author: { name: "", role: "host" }, replies: replies.map((r) => ({ at: r, text: "x", isFinal: true })) }) as never;
