@@ -102,7 +102,7 @@ fn sample() -> Vec<Event> {
     let lines: [(&Author, &str, &str); 4] = [
         (&host, "We're going with Postgres for the job queue, not Redis. Decided.", "Noted: the job queue moves to Postgres. I'll file it as a task."),
         (&lena, "Please remember that the staging database resets every Sunday night, so don't schedule migrations then.", "Saved as mem:staging-resets-sunday."),
-        (&host, "Lena, can you write the migration plan by Thursday? And I'll review the queue schema tomorrow.", "Filed: migration plan (Lena, due Thursday) and schema review (DROdio, tomorrow)."),
+        (&host, "Lena, can you write the migration plan by Thursday? And I'll review the queue schema tomorrow.", "Filed: migration plan (Lena, due Thursday) and schema review (you, tomorrow)."),
         (&lena, "Yes, I'll have the migration plan done by Thursday.", "Great, I've put it on the board."),
     ];
     let mut out = Vec::new();
