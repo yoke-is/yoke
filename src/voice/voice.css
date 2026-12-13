@@ -50,6 +50,11 @@
 .vc-listen[data-tone="counting"] .vc-dot { background: var(--vc-amber); box-shadow: none; animation: vc-pulse 1s ease-in-out infinite; }
 
 .vc-banner { display: flex; align-items: center; gap: 12px; margin: -2px 4px 8px; font-size: 12.5px; color: var(--vc-ink); }
+.vc-held { display: flex; align-items: center; gap: 10px; margin: -2px 4px 8px; font-size: 12.5px; color: var(--vc-ink); min-width: 0; }
+.vc-held[hidden] { display: none; }
+.vc-tag { flex: none; font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--vc-ink); }
+.vc-held-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--vc-muted); }
+.vc-held .vc-link { flex: none; }
 .vc-link { background: none; border: 0; padding: 0; color: var(--vc-ink); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 
 /* A container for the narrow-composer rule below; it is a block that fills its column, so containment doesn't shrink it. */

@@ -2,7 +2,7 @@
 // Speak, Auto-send) plus @-mention autocomplete. There is one for the whole
 // window, since it owns the microphone; each project keeps its own draft.
 
-import { render, setMode, state } from "../app";
+import { render, setMode, setView, state } from "../app";
 import { botSuggestions } from "../bots";
 import { chat, projectCooks, sendMessage } from "../chat";
 import { controlContext, withContext } from "../context";
@@ -13,6 +13,7 @@ import { completions, cookMentionables, mentionables, mentionAt } from "../threa
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import { handover } from "../drag/handover";
+import { attachIcons, attachmentChips, attachmentNote, dropAttachments, messageFor, sentWith, syncAttachIcons } from "./attachments";
 import { syncTerminalIcon, terminalIcon } from "./terminalDrawer";
 
 /** An autocomplete row; `insert` null means "open Settings" (an unset-up bot). */
@@ -47,6 +48,11 @@ interface Built {
   vc: VoiceComposer;
   text: HTMLTextAreaElement;
   terminal: HTMLButtonElement;
+  attach: HTMLButtonElement[];
+  /** Holds what's attached to the shown project's next message, inside the message box. */
+  strip: HTMLElement;
+  /** Holds why attaching failed, or the Screen Recording card, above the box. */
+  attachNote: HTMLElement;
 }
 
 let built: Built | null = null;
@@ -60,6 +66,9 @@ export function composer(p: Project): HTMLElement {
   built ??= build();
   shown = p;
   syncTerminalIcon(built.terminal, p);
+  syncAttachIcons(built.attach);
+  built.strip.replaceChildren(...[attachmentChips(p)].filter((x) => x !== null));
+  built.attachNote.replaceChildren(...[attachmentNote(p)].filter((x) => x !== null));
   if (!current) take(built, p);
   else if (current.id !== p.id && !switching) void switchTo(built);
   else if (current.id === p.id && current !== p) label(built, (current = p));
@@ -99,6 +108,7 @@ async function switchTo(b: Built) {
     switching = false;
     b.note.hidden = true;
     b.vc.setDisabled(false);
+    aimBox(b);
   }
 }
 
@@ -138,6 +148,41 @@ export function composerShown() {
 /** Forget drafts of projects that are gone. */
 export function dropComposers(keep: Set<string>) {
   for (const id of drafts.keys()) if (!keep.has(id)) drafts.delete(id);
+  dropAttachments(keep);
+}
+
+/**
+ * Write about a task: `p`'s draft starts "re: <id> " (once; a draft already
+ * starting so is kept), then the chat shows with the caret right after it.
+ */
+export function referTo(p: Project, id: string) {
+  const words = `re: ${id} `;
+  const live = built && current?.id === p.id ? built : null;
+  const before = live ? live.text.value : (drafts.get(p.id) ?? "");
+  // A reference to another of the project's tasks at the start gives way to this one.
+  const earlier = /^re: (\S+) /.exec(before);
+  const task = earlier && (earlier[1] === id || chat.beadIds.get(p.id)?.has(earlier[1]));
+  const rest = task ? before.slice(earlier[0].length) : before;
+  const text = words + rest.trimStart();
+  if (live) setDraft(live, text);
+  else drafts.set(p.id, text);
+  aim = { project: p.id, at: words.length };
+  setView("chat");
+  // The box may still be moving over from another project; that switch aims it when done.
+  if (built) aimBox(built);
+  else aim = null;
+}
+
+/** Where the caret goes once the composer is writing to that project. Used once: by
+ *  `referTo` itself, or by the switch under way, whichever project that lands on. */
+let aim: { project: string; at: number } | null = null;
+function aimBox(b: Built) {
+  if (!aim || switching) return;
+  const a = aim;
+  aim = null;
+  if (current?.id !== a.project || !b.text.isConnected) return;
+  b.text.focus();
+  b.text.setSelectionRange(a.at, a.at);
 }
 
 /** Through the composer's own input path, so it resizes and its controller hears it. */
@@ -149,8 +194,12 @@ function setDraft(b: Built, text: string) {
 function build(): Built {
   // The project shown, not `current`: the drawer belongs to the chat on screen.
   const terminal = terminalIcon(() => shown);
+  const attach = attachIcons(() => shown);
+  // What's attached sits in the box above the words.
+  const strip = h("div", { class: "attach-slot" });
   const vc = createVoiceComposer({
-    tools: [terminal],
+    tools: [...attach, terminal],
+    above: strip,
     // Off the page (the Board, Settings), the chat it writes to can't be seen: no mic, no ⌘.
     onlyOnScreen: true,
     // Throwing hands the words back to the composer, which shows why.
@@ -160,12 +209,17 @@ function build(): Built {
       // The controller sends one at a time.
       let ok = false;
       let failed: { error: unknown } | null = null;
+      const outgoing = messageFor(p.id, text);
       try {
-        ok = await sendMessage(p, text);
+        ok = await sendMessage(p, outgoing.message);
       } catch (error) {
         failed = { error };
       }
-      if (ok) return;
+      if (ok) {
+        sentWith(p.id, outgoing);
+        render();
+        return;
+      }
       if (current?.id !== p.id) {
         // Switched away meanwhile: the words go back to their own project's draft,
         // and its thread says why when it's opened again.
@@ -246,6 +300,7 @@ function build(): Built {
   );
 
   const note = h("p", { class: "handoff note", hidden: "" });
-  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, vc.el)), note, vc, text, terminal };
+  const attachNote = h("div", { class: "attach-note-slot" });
+  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, vc.el)), note, vc, text, terminal, attach, strip, attachNote };
   return b;
 }

@@ -1,0 +1,320 @@
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Project } from "../logic";
+
+const calls: [string, Record<string, unknown> | undefined][] = [];
+let memory: unknown = { state: "off" };
+let listFails = false;
+let holdSave: Promise<void> | null = null;
+let saveFails = false;
+/** When set, each memory_save waits here until the test lets it finish. */
+let gated: (() => void)[] | null = null;
+type Said = { by: string; at: number; message: string | null } | null;
+let saved: { key: string; text: string; priority: number | null; said: Said }[] = [
+  { key: "crawl-cap", text: "Cap srch-44 at 4x", priority: 1, said: { by: "Lena Ortiz", at: 1_000, message: "m1" } },
+  { key: "never-idle", text: "No agent is idle", priority: null, said: null },
+];
+const setView = vi.fn();
+const setMode = vi.fn();
+vi.mock("../app", () => ({
+  call: vi.fn(async (cmd: string, a?: Record<string, unknown>) => {
+    calls.push([cmd, a]);
+    if (cmd === "memory_read") return memory;
+    if (cmd === "memories_list") {
+      if (listFails) throw { kind: "failed", message: "bd is busy" };
+      return saved;
+    }
+    if (cmd === "memory_save") {
+      if (holdSave) await holdSave;
+      if (gated) await new Promise<void>((done) => gated!.push(done));
+      if (saveFails) throw { kind: "failed", message: "bd is locked" };
+      saved = saved.map((m) => (m.key === a?.key ? { ...m, text: String(a?.text), priority: (a?.priority as number | null) ?? null } : m));
+      return null;
+    }
+    if (cmd === "beads_list") return [{ id: "srch-44", title: "Raise the crawl rate", issue_type: "task", parent: null, description: "", status: "open", priority: 2, assignee: null, labels: [], dependencies: [], created_at: null, updated_at: null, closed_at: null }];
+    return null;
+  }),
+  render: vi.fn(),
+  setMode: (m: unknown) => setMode(m),
+  setView: (v: unknown) => setView(v),
+  state: { projects: [], role: "host" },
+}));
+
+const { focusMemory, memoryView, resetMemory } = await import("./memoryView");
+const p: Project = { id: "p1", name: "Search", folder: "/x", kitchen: { host: "local", name: "search" } };
+const flush = () => new Promise((r) => setTimeout(r, 0));
+const moment = (id: string, kind: string, text: string, key: string, at: number, human?: string | null, message?: string) => ({ id, kind, title: null, text, speaker: { key, name: key.split(":")[1] }, at, turn_ids: [], human, message });
+
+/** Draw, let the reads land, draw again (as the app's render would). */
+async function drawn(): Promise<HTMLElement> {
+  memoryView(p);
+  await flush();
+  const el = memoryView(p);
+  document.body.replaceChildren(el);
+  return el;
+}
+
+afterEach(() => {
+  resetMemory();
+  calls.length = 0;
+  document.body.replaceChildren();
+});
+
+describe("the Memory view", () => {
+  it("says Sparkle is off and points to Settings, and still shows saved memories", async () => {
+    memory = { state: "off" };
+    const el = await drawn();
+    expect(el.querySelector(".mem-notice")!.textContent).toContain("Sparkle is off for this project");
+    expect(el.querySelector(".mem-notice")!.textContent).toContain("Turn it on in Settings, under Memory");
+    expect([...el.querySelectorAll(".mem-saved .mem-text")].map((t) => t.textContent)).toEqual(["Cap srch-44 at 4x", "No agent is idle"]);
+    [...el.querySelectorAll("button")].find((b) => b.textContent === "Open Settings")!.click();
+    expect(setMode).toHaveBeenCalledWith({ kind: "settings" });
+  });
+
+  it("says what would fill it when Sparkle found nothing and nothing is saved", async () => {
+    const was = saved;
+    saved = [];
+    memory = { state: "ready", moments: [] };
+    try {
+      const el = await drawn();
+      expect(el.querySelector(".mem-notice")).toBeNull();
+      expect(el.querySelector(".mem-note")!.textContent).toContain("in the chat, Sparkle finds it and it shows here");
+      expect(el.querySelector(".mem-saved .mem-empty")!.textContent).toBe("None yet. Ask in the chat to remember something, and it's saved here.");
+    } finally {
+      saved = was;
+    }
+  });
+
+  it("says where to add the Sparkle key when none is saved", async () => {
+    memory = { state: "no_key" };
+    const el = await drawn();
+    expect(el.querySelector(".mem-notice")!.textContent).toContain("Add a Sparkle API key in Settings, under Memory");
+  });
+
+  it("graphs and lists decisions, memories and actions, each credited to its human, with a filter for people or agents", async () => {
+    memory = {
+      state: "ready",
+      moments: [
+        moment("d", "decision", "Start srch-44 with 500 sites", "person:Marcus Webb", 2_000, "Marcus Webb", "m2"),
+        moment("a", "request.do", "I'll start srch-44 once approved", "agent:crawler", 3_000, "Marcus Webb", "m2"),
+        moment("m", "memory", "Infra caps the crawl at 4x", "person:Marcus Webb", 1_000, "Marcus Webb", "m1"),
+        moment("n", "memory", "Crawls stall on Fridays", "agent:crawler", 3_500, null, "o1"),
+        moment("q", "question.open", "Why?", "person:Dev Okafor", 4_000, "Dev Okafor", "m3"),
+      ],
+    };
+    const el = await drawn();
+    expect(el.querySelectorAll(".mem-hub")).toHaveLength(1);
+    const rows = () => [...el.querySelectorAll(".mem-timeline .mem-row")].map((r) => [r.querySelector(".mem-text")!.textContent, r.querySelector(".mem-who")!.textContent]);
+    expect(rows()).toEqual([
+      ["Crawls stall on Fridays", "crawler, unasked"],
+      ["I'll start srch-44 once approved", "Marcus Webb via crawler"],
+      ["Start srch-44 with 500 sites", "Marcus Webb"],
+      ["Infra caps the crawl at 4x", "Marcus Webb"],
+    ]);
+    // Saved memories name their human and when too, or say nobody is on record.
+    expect([...el.querySelectorAll(".mem-saved .mem-row .mem-who")].map((w) => w.textContent)).toEqual(["Lena Ortiz", "Not recorded"]);
+    // A saved memory that names a task is in the graph too, marked as saved; Sparkle's memory as found.
+    const saved = el.querySelector<HTMLElement>('.mem-node[data-id="mem:crawl-cap"]')!;
+    expect(saved.textContent).toContain("Saved");
+    expect(el.querySelector<HTMLElement>('.mem-node[data-id="m"]')!.textContent).toContain("Found");
+
+    [...el.querySelectorAll(".mem-filter button")].find((b) => b.textContent === "Agents")!.dispatchEvent(new Event("click"));
+    const agents = memoryView(p);
+    // An agent's answer to Marcus is his; only what an agent raised unasked is the agents'.
+    expect([...agents.querySelectorAll(".mem-timeline .mem-row .mem-text")].map((t) => t.textContent)).toEqual(["Crawls stall on Fridays"]);
+    expect(agents.querySelectorAll(".mem-saved .mem-row")).toHaveLength(0);
+    [...agents.querySelectorAll(".mem-filter button")].find((b) => b.textContent === "People")!.dispatchEvent(new Event("click"));
+    const people = memoryView(p);
+    expect(people.querySelectorAll(".mem-timeline .mem-row")).toHaveLength(3);
+    // A memory with nobody on record is under All only.
+    expect([...people.querySelectorAll(".mem-saved .mem-row")].map((r) => r.getAttribute("data-id"))).toEqual(["mem:crawl-cap"]);
+  });
+
+  it("credits Sparkle with a link to sparkle.ai, opened outside the app", async () => {
+    memory = { state: "ready", moments: [] };
+    const el = await drawn();
+    const by = el.querySelector<HTMLAnchorElement>(".mem-by")!;
+    expect(by.textContent).toBe("Powered by Sparkle");
+    by.click();
+    expect(calls).toContainEqual(["open_url", { url: "https://sparkle.ai" }]);
+  });
+
+  it("asks the core again each time the view is entered, not on every redraw", async () => {
+    memory = { state: "no_key" };
+    await drawn();
+    memoryView(p);
+    expect(calls.filter(([c]) => c === "memory_read")).toHaveLength(1);
+    const { leaveMemory } = await import("./memoryView");
+    leaveMemory();
+    await drawn();
+    expect(calls.filter(([c]) => c === "memory_read")).toHaveLength(2);
+  });
+
+  it("opens a memory a chat pill asked for, ready to edit, and saves its text and priority", async () => {
+    memory = { state: "no_key" };
+    focusMemory("never-idle");
+    const el = await drawn();
+    const editor = el.querySelector<HTMLElement>('.mem-edit[data-id="mem:never-idle"]')!;
+    expect(editor).not.toBeNull();
+    const text = editor.querySelector("textarea")!;
+    expect(text.value).toBe("No agent is idle");
+    text.value = "No agent is ever idle";
+    editor.querySelector("select")!.value = "0";
+    [...editor.querySelectorAll("button")].find((b) => b.textContent === "Save")!.click();
+    await flush();
+    expect(calls).toContainEqual(["memory_save", { id: "p1", key: "never-idle", text: "No agent is ever idle", priority: 0 }]);
+    const after = memoryView(p);
+    expect(after.querySelector(".mem-edit")).toBeNull();
+    expect(after.querySelector('.mem-saved [data-id="mem:never-idle"]')!.textContent).toContain("P0");
+  });
+
+  it("keeps the last text saved when an earlier save of the same memory would finish after it", async () => {
+    memory = { state: "no_key" };
+    gated = [];
+    try {
+      focusMemory("never-idle");
+      const el = await drawn();
+      const editor = el.querySelector<HTMLElement>('.mem-edit[data-id="mem:never-idle"]')!;
+      const text = editor.querySelector("textarea")!;
+      const save = () => [...editor.querySelectorAll("button")].find((b) => b.textContent === "Save")!.click();
+      text.value = "first";
+      save();
+      text.value = "latest";
+      save();
+      // Each write finishes in the reverse of the order it was asked for, as far as it can.
+      for (let i = 0; i < 10; i++) {
+        await flush();
+        gated.pop()?.();
+      }
+      await flush();
+      expect(calls.filter(([c]) => c === "memory_save").map(([, a]) => a?.text)).toEqual(["first", "latest"]);
+      expect(saved.find((m) => m.key === "never-idle")?.text).toBe("latest");
+      expect(memoryView(p).querySelector('.mem-saved [data-id="mem:never-idle"]')!.textContent).toContain("latest");
+    } finally {
+      gated = null;
+    }
+  });
+
+  it("says so when a pill names a memory the project doesn't have", async () => {
+    memory = { state: "no_key" };
+    focusMemory("gone");
+    const el = await drawn();
+    expect(el.textContent).toContain("Nothing is saved as mem:gone in this project.");
+  });
+
+  it("keeps what's typed in the editor when the window redraws", async () => {
+    memory = { state: "no_key" };
+    focusMemory("crawl-cap");
+    const el = await drawn();
+    const text = el.querySelector<HTMLTextAreaElement>(".mem-edit textarea")!;
+    text.value = "Cap srch-44 at 3x";
+    text.dispatchEvent(new Event("input"));
+    const select = el.querySelector<HTMLSelectElement>(".mem-edit select")!;
+    select.value = "2";
+    select.dispatchEvent(new Event("change"));
+    const again = memoryView(p);
+    expect(again.querySelector<HTMLTextAreaElement>(".mem-edit textarea")!.value).toBe("Cap srch-44 at 3x");
+    expect(again.querySelector<HTMLSelectElement>(".mem-edit select")!.value).toBe("2");
+  });
+
+  it("closes the editor after a save whose list reload fails, keeping the list and saying so", async () => {
+    memory = { state: "no_key" };
+    focusMemory("crawl-cap");
+    const el = await drawn();
+    listFails = true;
+    try {
+      [...el.querySelectorAll<HTMLButtonElement>(".mem-edit button")].find((b) => b.textContent === "Save")!.click();
+      await flush();
+      const after = memoryView(p);
+      expect(after.querySelector(".mem-edit")).toBeNull();
+      expect(after.querySelectorAll(".mem-saved .mem-row")).toHaveLength(2);
+      expect(after.textContent).toContain("Saved, but couldn't reload the list: bd is busy");
+    } finally {
+      listFails = false;
+    }
+  });
+
+  it("a save that lands late leaves the editor the person has moved on to open", async () => {
+    memory = { state: "no_key" };
+    focusMemory("crawl-cap");
+    const el = await drawn();
+    let land = () => {};
+    holdSave = new Promise((r) => (land = r));
+    try {
+      [...el.querySelectorAll<HTMLButtonElement>(".mem-edit button")].find((b) => b.textContent === "Save")!.click();
+      focusMemory("never-idle");
+      const next = memoryView(p);
+      const text = next.querySelector<HTMLTextAreaElement>('.mem-edit[data-id="mem:never-idle"] textarea')!;
+      text.value = "Half typed";
+      text.dispatchEvent(new Event("input"));
+      land();
+      await flush();
+      expect(calls.filter(([c]) => c === "memories_list")).toHaveLength(2);
+      const after = memoryView(p);
+      expect(after.querySelector<HTMLTextAreaElement>('.mem-edit[data-id="mem:never-idle"] textarea')!.value).toBe("Half typed");
+    } finally {
+      holdSave = null;
+    }
+  });
+
+  it("a save that fails after the person moved on says so on the list, not in the editor they're in", async () => {
+    memory = { state: "no_key" };
+    focusMemory("crawl-cap");
+    const el = await drawn();
+    let land = () => {};
+    holdSave = new Promise((r) => (land = r));
+    saveFails = true;
+    try {
+      [...el.querySelectorAll<HTMLButtonElement>(".mem-edit button")].find((b) => b.textContent === "Save")!.click();
+      focusMemory("never-idle");
+      land();
+      await flush();
+      const after = memoryView(p);
+      expect(after.querySelector(".mem-edit .mem-error")).toBeNull();
+      expect(after.querySelector(".mem-saved")!.textContent).toContain(`Couldn't save mem:crawl-cap ("Cap srch-44 at 4x"): bd is locked`);
+      // Saving another memory doesn't clear it: only crawl-cap saving does.
+      saveFails = false;
+      holdSave = null;
+      [...after.querySelectorAll<HTMLButtonElement>(".mem-edit button")].find((b) => b.textContent === "Save")!.click();
+      await flush();
+      expect(memoryView(p).querySelector(".mem-saved")!.textContent).toContain("Couldn't save mem:crawl-cap");
+    } finally {
+      holdSave = null;
+      saveFails = false;
+    }
+  });
+
+  it("links an item back to the message it came from, when the thread still has it", async () => {
+    const { chat } = await import("../chat");
+    chat.threads.set("p1", [
+      { type: "sent", id: "m1", at: 1_000, text: "Cap the crawl at 4x", to: "p1", label: "AD" },
+      { type: "reply", id: "m1", at: 1_500, file: "m1.md", seq: null, is_final: true, text: "Noted." },
+    ] as never);
+    try {
+      memory = { state: "ready", moments: [moment("r", "memory", "Crawl capped at 4x", "agent:Concierge", 1_500, "Lena Ortiz", "m1"), moment("x", "decision", "Old one", "person:Pat", 900, "Pat", "gone")] };
+      const el = await drawn();
+      const link = (id: string) => el.querySelector<HTMLButtonElement>(`.mem-lists [data-id="${id}"] .mem-link`);
+      // The agent's line is the first reply to m1; a message the thread lost has no link.
+      expect(link("x")).toBeNull();
+      link("r")!.click();
+      expect(setView).toHaveBeenLastCalledWith("chat");
+      // The saved memory goes to its message itself.
+      expect(link("mem:crawl-cap")).not.toBeNull();
+      expect(link("mem:never-idle")).toBeNull();
+    } finally {
+      chat.threads.delete("p1");
+    }
+  });
+
+  it("gives a chat pill's detail who saved the memory for, and when", async () => {
+    const { savedMemory, savedTrail } = await import("./memoryView");
+    expect(savedMemory("p1", "crawl-cap")).toBeUndefined();
+    await flush();
+    const m = savedMemory("p1", "crawl-cap")!;
+    expect(savedTrail(m)).toMatch(/^Lena Ortiz, /);
+    expect(savedTrail(savedMemory("p1", "never-idle")!)).toBeNull();
+    // An unknown key doesn't read the list again right away.
+    savedMemory("p1", "nope");
+    expect(calls.filter(([c]) => c === "memories_list")).toHaveLength(1);
+  });
+});

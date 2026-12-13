@@ -9,9 +9,13 @@ citation everywhere else.
 
 Yoke is a Mac app where a team of people, some of them not technical, works with a swarm
 of coding agents. It shows what is being built, what needs a person and what just
-landed. A leaked implementation detail (a terminal, a branch name, a raw error) on a
-user-facing surface is a defect against that premise, not a style nit: judge copy by
-"would a non-technical teammate know what to do next?".
+landed. A leaked implementation detail (a branch name, a raw error) on a user-facing
+surface is a defect against that premise, not a style nit: judge copy by "would a
+non-technical teammate know what to do next?". So is an agent reading or typing into the
+person's terminal, or agent work that needs the person to open one; the person's own
+terminal drawer is fine. One-time setup or sign-in may ask the person to run a command in
+Terminal only when Yoke can't do the step in-app, and then with a copy button and one
+command per block; flag such a step where an in-app button would do.
 
 ## Light by design
 
@@ -41,3 +45,8 @@ user-facing surface is a defect against that premise, not a style nit: judge cop
 CI (`.github/workflows/ci.yml`) runs the UI build and tests, `cargo fmt --check`,
 `cargo test` and `cargo clippy -D warnings` for both feature sets. A change is reviewed
 with them green.
+
+Before merging, rebase on the latest `origin/main` and rerun the affected checks.
+For Rust changes, run `cd src-tauri && cargo fmt --check` after the rebase, even
+if the branch passed its earlier checks: main may have added a formatting gate
+since the branch was created. Confirm CI passes on the rebased head before merging.

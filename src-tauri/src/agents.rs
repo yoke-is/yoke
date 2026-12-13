@@ -4,17 +4,23 @@
 //! the human gives cooks (kept in Yoke's `agents.json`; kitchen names never
 //! change).
 
+use crate::account_launch;
+use crate::accounts;
+use crate::asks::{self, Ask};
 use crate::bridge::{BridgeError, KitchenBridge, Result};
-use crate::quote::sh_quote;
-use crate::store::{read_json, write_json, Project, Store};
+use crate::quote::{sh_join, sh_quote};
+use crate::store::{read_json, write_json, Project, Store, LOCAL};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::path::Path;
 
 const FILE: &str = "agents.json";
 /// Longest summary shown for a ticket or report.
 const SUMMARY_CHARS: usize = 90;
 /// Longest `--expect` text taken from the screen.
 const EXPECT_CHARS: usize = 40;
+/// Longest `--expect` text taken from a prompt's screen.
+const PROMPT_EXPECT_CHARS: usize = 200;
 /// Longest line the live view will type.
 const MAX_LINE: usize = 500;
 
@@ -207,15 +213,17 @@ pub fn clock_out(b: &KitchenBridge, project: &Project, cook: &str, warned: bool)
 }
 
 /// What hiring a cook from Add agent came to: hired (it starts in the
-/// background), or something the human can fix first, in plain words with the
-/// command to run when there is one.
+/// background), or something the human can fix first, in plain words. A fix
+/// Yoke can make itself names its Host setup step; otherwise `commands` lists
+/// what to run in Terminal, one command each.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Hire {
     Hired,
     Problem {
         message: String,
-        command: Option<String>,
+        commands: Vec<&'static str>,
+        setup: Option<&'static str>,
     },
 }
 
@@ -229,12 +237,14 @@ const SIGNED_OUT: i32 = 12;
 
 /// Run on the kitchen's host before hiring, with `$1` the backend and `$2` the
 /// folder: is the folder there, is the runtime installed (on the PATH Yoke
-/// gives kitchen, else the login shell's) and signed in. Signed out is only
+/// gives kitchen, else the login shell's) and, unless `$3` says the cook runs on
+/// a saved account, signed in. Signed out is only
 /// what the runtime itself says; a status it can't give lets the hire go on.
 const HIRE_CHECK: &str = r#"[ -d "$2" ] || exit 10
 p=$(command -v "$1" 2>/dev/null)
 case "$p" in /*) ;; *) p=$("${SHELL:-/bin/zsh}" -lc "command -v $1" 2>/dev/null </dev/null | grep '^/' | tail -n 1) ;; esac
 case "$p" in /*) ;; *) exit 11 ;; esac
+[ -n "$3" ] && exit 0
 case "$1" in
   codex) s=$("$p" login status 2>&1 </dev/null) ;;
   *) s=$("$p" auth status 2>&1 </dev/null) ;;
@@ -243,15 +253,34 @@ printf '%s\n' "$s" | grep -Eiq 'not logged in|"loggedIn"[[:space:]]*:[[:space:]]
 exit 0
 "#;
 
-/// Start a new cook in `project`'s kitchen: `kitchen hire NAME --role eng
-/// --cwd FOLDER --backend BACKEND`, after checking what would make it fail
-/// in a way the human can fix.
+/// Start a new cook in `project`'s kitchen with the default instructions
+/// ([`crate::instructions::hire`]), after checking what would make it fail in a way
+/// the human can fix. `account` is a saved account's id (see [`crate::accounts`]); none,
+/// or this Mac's own login, hires on that login.
 pub fn hire(
     b: &KitchenBridge,
     project: &Project,
     name: &str,
     folder: &str,
     backend: &str,
+    account: Option<&str>,
+) -> Result<Hire> {
+    hire_in(
+        b,
+        project,
+        (name, folder, backend, account),
+        &account_launch::kitchen_root(),
+        account_launch::has_token,
+    )
+}
+
+/// [`hire`] with kitchen's root folder and the Keychain check passed in.
+fn hire_in(
+    b: &KitchenBridge,
+    project: &Project,
+    (name, folder, backend, account): (&str, &str, &str, Option<&str>),
+    root: &Path,
+    has_token: fn(&str) -> bool,
 ) -> Result<Hire> {
     check_cook(name)?;
     if !HIRE_BACKENDS.contains(&backend) {
@@ -265,44 +294,144 @@ pub fn hire(
             "Choose a folder: a full path that starts with /.".into(),
         ));
     }
-    let problem = |message: String, command: Option<&str>| {
+    let problem = |message: String| {
         Ok(Hire::Problem {
             message,
-            command: command.map(str::to_string),
+            commands: vec![],
+            setup: None,
         })
     };
     if b.status(project)?.agents.iter().any(|a| a.name == name) {
-        return problem(
-            format!("{name} is already an agent here: choose another name."),
-            None,
-        );
+        return problem(format!(
+            "{name} is already an agent here: choose another name."
+        ));
     }
+    let account = match accounts::saved_id(account) {
+        None => None,
+        Some(id) => {
+            let acc = accounts::find(b.store(), id)?;
+            if acc.provider != backend {
+                return Err(BridgeError::Invalid(format!(
+                    "{} isn't a {backend} account",
+                    acc.label
+                )));
+            }
+            if backend != "claude" {
+                return problem(
+                    format!("Kitchen runs every Codex agent on this Mac's Codex login for now, so Yoke can't start one on {}. Choose This Mac's Codex login.", acc.label),
+                );
+            }
+            if !project.is_local() {
+                return problem(
+                    format!("Saved accounts are for agents on this Mac; {} runs agents on its own login. Choose its login instead.", project.kitchen.host),
+                );
+            }
+            let signed_in = if acc.keychain {
+                has_token(&acc.id)
+            } else {
+                accounts::signed_in(&acc)
+            };
+            if !signed_in {
+                return problem(
+                    format!("{} isn't signed in any more. Sign in to it again from Add agent, or choose another account.", acc.label),
+                );
+            }
+            Some(acc)
+        }
+    };
     let k = b.kitchen_of(project)?;
     let place = if project.is_local() {
         "this Mac".to_string()
     } else {
         k.host.clone()
     };
+    // On a saved account the runtime's own login doesn't matter: only that it is installed.
     let script = format!(
-        "set -- {} {}\n{HIRE_CHECK}",
+        "set -- {} {} {}\n{HIRE_CHECK}",
         sh_quote(backend),
-        sh_quote(folder)
+        sh_quote(folder),
+        if account.is_some() { "account" } else { "''" }
     );
     let out = b.run_script(&k.host, &script)?;
-    if let Some(p) = check_problem(out.code, backend, folder, &place) {
+    if let Some(p) = check_problem(out.code, backend, folder, &place, project.is_local()) {
         return Ok(p);
     }
-    let mut args = vec!["hire", "--role", "eng", "--cwd", folder];
+    let text = crate::instructions::default_text(b.store())?;
+    let mut args = vec!["hire", "--cwd", folder];
     if backend != "claude" {
         args.extend(["--backend", backend]);
     }
+    // A Claude cook on this Mac goes through its account's launcher: by kitchen's own
+    // `--account` where kitchen has it, else through the `claude` shim in the kitchen's bin.
+    // Cleanup for a cook hired on its usual login only matters once some cook was hired on an
+    // account the old way, and it never stops the hire.
+    let instance = if backend == "claude"
+        && project.is_local()
+        && (account.is_some() || account_launch::has_cook_accounts(b.store()))
+    {
+        // On an account the lookup must work; for cleanup alone it may fail quietly.
+        let kitchens = match b.list_kitchens(LOCAL) {
+            Ok(k) => k,
+            Err(e) if account.is_some() => return Err(e),
+            Err(_) => Vec::new(),
+        };
+        let id = kitchens
+            .into_iter()
+            .find(|x| x.name == k.name || x.id == k.name)
+            .map(|x| x.id);
+        id.map(|id| root.join("kitchens").join(id))
+    } else {
+        None
+    };
+    let fail = |e: std::io::Error| BridgeError::Failed(e.to_string());
+    // The cook's route before this hire, put back if kitchen refuses the hire.
+    let mut before = None;
+    if let Some(acc) = &account {
+        let launch = account_launch::launcher_for(b.store(), acc).map_err(fail)?;
+        let help = b.kitchen_call(&k.host, &k.name, &["hire", "--help"])?;
+        if account_launch::hire_help_has_account(&help) {
+            account_launch::set_kitchen_account(root, &acc.id, &launch).map_err(fail)?;
+            if let Some(i) = &instance {
+                before =
+                    account_launch::set_cook_account(b.store(), i, name, None).map_err(fail)?;
+            }
+            args.extend(["--account", &acc.id]);
+        } else {
+            let i = instance.as_ref().ok_or_else(|| {
+                BridgeError::Failed(format!("Yoke couldn't find kitchen {} on this Mac", k.name))
+            })?;
+            before = account_launch::set_cook_account(b.store(), i, name, Some(&launch))
+                .map_err(fail)?;
+        }
+    } else if let Some(i) = &instance {
+        // A cook by this name hired on an account before now runs on this Mac's login.
+        before = account_launch::set_cook_account(b.store(), i, name, None).unwrap_or_else(|e| {
+            eprintln!("hire: clearing {name}'s old route: {e}");
+            None
+        });
+    }
     args.extend(["--", name]);
-    b.kitchen_call(&k.host, &k.name, &args)?;
+    if let Err(e) = crate::instructions::hire(b, &k, name, &args, &text) {
+        // No cook started: its route goes back to what it was.
+        if let Some(i) = &instance {
+            if let Err(re) = account_launch::set_cook_account(b.store(), i, name, before.as_deref())
+            {
+                eprintln!("hire: putting back {name}'s route after a refused hire: {re}");
+            }
+        }
+        return Err(e);
+    }
     Ok(Hire::Hired)
 }
 
 /// The fixable problem [`HIRE_CHECK`]'s exit `code` names, if any.
-fn check_problem(code: Option<i32>, backend: &str, folder: &str, place: &str) -> Option<Hire> {
+fn check_problem(
+    code: Option<i32>,
+    backend: &str,
+    folder: &str,
+    place: &str,
+    local: bool,
+) -> Option<Hire> {
     let (label, install, login) = match backend {
         "codex" => ("Codex", "npm install -g @openai/codex", "codex login"),
         _ => (
@@ -311,25 +440,46 @@ fn check_problem(code: Option<i32>, backend: &str, folder: &str, place: &str) ->
             "claude auth login",
         ),
     };
-    let (message, command) = match code {
+    // Host setup installs Claude Code and opens its sign-in on this Mac, so Add agent offers
+    // that step as a button instead of a command.
+    let in_app = local && backend != "codex";
+    let (message, commands, setup) = match code {
         Some(0) => return None,
-        Some(NO_FOLDER) => (format!("There's no folder {folder} on {place}: choose another."), None),
+        Some(NO_FOLDER) => (
+            format!("There's no folder {folder} on {place}: choose another."),
+            vec![],
+            None,
+        ),
+        Some(NO_RUNTIME) if in_app => (
+            format!("Yoke can't find {label} on {place}. Install it, sign in, then click Add again."),
+            vec![],
+            Some("claude"),
+        ),
         Some(NO_RUNTIME) => (
-            format!("Yoke can't find {label} on {place}. If it isn't installed, install it in Terminal and sign in, then click Add again."),
-            Some(install),
+            format!("Yoke can't find {label} on {place}. If it isn't installed, run these in Terminal on {place}, one at a time, to install it and sign in. Then click Add again."),
+            vec![install, login],
+            None,
+        ),
+        Some(SIGNED_OUT) if in_app => (
+            format!("{label} isn't signed in on {place}. Sign in, then click Add again."),
+            vec![],
+            Some("sign_in"),
         ),
         Some(SIGNED_OUT) => (
-            format!("{label} isn't signed in on {place}. Sign in in Terminal, then click Add again."),
-            Some(login),
+            format!("{label} isn't signed in on {place}. To sign in, run this in Terminal on {place}, then click Add again."),
+            vec![login],
+            None,
         ),
         other => (
             format!("Yoke couldn't check {label} on {place} (exit {}). Click Add to try again.", other.map_or("none".into(), |c| c.to_string())),
+            vec![],
             None,
         ),
     };
     Some(Hire::Problem {
         message,
-        command: command.map(str::to_string),
+        commands,
+        setup,
     })
 }
 
@@ -370,6 +520,53 @@ pub fn save_image(
     )
 }
 
+/// The command line that shows `cook`'s own terminal (`kitchen attach`) in the person's shell,
+/// for the live view to paste: kitchen by the path Yoke resolved on its host, since a remote
+/// shell run by ssh has no `~/.local/bin` on its PATH. Every word is quoted for `sh`, the
+/// remote one once more inside ssh's.
+pub fn attach_command(b: &KitchenBridge, project: &Project, cook: &str) -> Result<String> {
+    check_cook(cook)?;
+    let k = b.kitchen_of(project)?;
+    let kitchen = b.tools(&k.host)?.kitchen.ok_or_else(|| {
+        BridgeError::Failed(format!("Yoke can't find kitchen on {}.", where_(&k.host)))
+    })?;
+    attach_line(&k.host, &kitchen, &k.name, cook)
+}
+
+fn where_(host: &str) -> String {
+    if host == LOCAL {
+        "this Mac".into()
+    } else {
+        host.to_string()
+    }
+}
+
+/// `kitchen attach` for `cook` of kitchen `name`, run by `kitchen` (an absolute path), wrapped in
+/// `ssh -t` for another Mac.
+fn attach_line(host: &str, kitchen: &str, name: &str, cook: &str) -> Result<String> {
+    if name.is_empty() {
+        return Err(BridgeError::Invalid(
+            "Yoke hasn't found this project's kitchen yet.".into(),
+        ));
+    }
+    // Quoting makes a word safe for sh, but a newline pasted into a terminal still runs the line
+    // without the person pressing Return.
+    if [host, kitchen, name, cook]
+        .iter()
+        .any(|w| w.chars().any(char::is_control))
+    {
+        return Err(BridgeError::Invalid(
+            "A name here has a line break or control character, so Yoke won't paste it.".into(),
+        ));
+    }
+    let attach = sh_join(&[kitchen, "attach", "--kitchen", name, "--", cook]);
+    if host == LOCAL {
+        return Ok(attach);
+    }
+    // A host is never read as an ssh option, whatever it starts with.
+    Ok(sh_join(&["ssh", "-t", "--", host, &attach]))
+}
+
 /// Press Enter in `cook` to finish `text`, a line typed whose Enter failed.
 /// Kitchen presses only while the line's tail is visible, which narrows (but
 /// can't rule out, if that text still shows elsewhere) an Enter landing on
@@ -387,6 +584,74 @@ pub fn press_enter(b: &KitchenBridge, project: &Project, cook: &str, text: &str)
         &["press", &format!("--expect={typed}"), "--", cook, "Enter"],
     )?;
     Ok(())
+}
+
+/// The numbered choice each of `cooks` is stopped at, if any. A cook whose
+/// screen can't be read is left out: the next read tries again.
+pub fn prompts(b: &KitchenBridge, project: &Project, cooks: &[String]) -> Result<Vec<Ask>> {
+    for c in cooks {
+        check_cook(c)?;
+    }
+    Ok(cooks
+        .iter()
+        .filter_map(|c| {
+            let screen = peek(b, project, c, false).ok()?;
+            asks::prompt(&screen.lines).map(|p| asks::prompt_ask(&project.id, c, &p))
+        })
+        .collect())
+}
+
+/// What answering a prompt did.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Answered {
+    /// The option's number was pressed.
+    Pressed,
+    /// The prompt was no longer on screen (answered elsewhere, or a new one
+    /// came up): nothing was pressed.
+    Gone,
+}
+
+/// Answer the prompt `ask` (an id from [`prompts`]) on `cook` with option
+/// `option` (1-based). The screen is read again first and must still show that
+/// same prompt; kitchen then presses only while its most specific line (the
+/// command or file it asks about) is on screen. A pressed key can't be taken
+/// back: the person's click on that option is the confirmation.
+pub fn answer_prompt(
+    b: &KitchenBridge,
+    project: &Project,
+    cook: &str,
+    ask: &str,
+    option: usize,
+) -> Result<Answered> {
+    check_cook(cook)?;
+    let screen = peek(b, project, cook, false)?;
+    let Some(p) =
+        asks::prompt(&screen.lines).filter(|p| asks::prompt_ask(&project.id, cook, p).id == ask)
+    else {
+        return Ok(Answered::Gone);
+    };
+    let Some(label) = option.checked_sub(1).and_then(|i| p.options.get(i)) else {
+        return Err(BridgeError::Invalid("Pick one of the options.".into()));
+    };
+    let expect: String = p.anchor.chars().take(PROMPT_EXPECT_CHARS).collect();
+    let k = b.kitchen_of(project)?;
+    b.kitchen_call(
+        &k.host,
+        &k.name,
+        &[
+            "press",
+            &format!("--expect={expect}"),
+            "--",
+            cook,
+            &option.to_string(),
+        ],
+    )?;
+    crate::report::record(&format!(
+        "yoke: answered {cook}'s prompt in {}: {option}. {label}",
+        project.name
+    ));
+    Ok(Answered::Pressed)
 }
 
 /// A visible line to expect: one naming the cook when there is one (agent
@@ -530,6 +795,55 @@ mod tests {
         v.iter().map(|s| s.to_string()).collect()
     }
 
+    /// The words a real `/bin/sh` reads from `line`.
+    fn words(line: &str) -> Vec<String> {
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!("for w in {line}; do printf '%s\\0' \"$w\"; done"))
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .split('\0')
+            .filter(|w| !w.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn attach_runs_kitchen_by_its_resolved_path_here_and_over_ssh() {
+        let k = "/Users/me/.local/bin/kitchen";
+        assert_eq!(
+            attach_line(LOCAL, k, "yoke", "app").unwrap(),
+            "/Users/me/.local/bin/kitchen attach --kitchen yoke -- app"
+        );
+        let remote = attach_line("me@imac", k, "site", "eng-2").unwrap();
+        let outer = words(&remote);
+        assert_eq!(outer[..4], ["ssh", "-t", "--", "me@imac"]);
+        assert_eq!(outer.len(), 5, "the remote command is one ssh argument");
+        // The remote shell reads that argument back into kitchen's argv.
+        assert_eq!(
+            words(&outer[4]),
+            [k, "attach", "--kitchen", "site", "--", "eng-2"]
+        );
+    }
+
+    #[test]
+    fn attach_quotes_odd_paths_and_names_and_refuses_an_unknown_kitchen() {
+        let k = "/Users/a b/bin/kit'chen";
+        let line = attach_line("-oProxyCommand=x", k, "my kitchen;rm", "app").unwrap();
+        let outer = words(&line);
+        assert_eq!(outer[..4], ["ssh", "-t", "--", "-oProxyCommand=x"]);
+        assert_eq!(
+            words(&outer[4]),
+            [k, "attach", "--kitchen", "my kitchen;rm", "--", "app"]
+        );
+        assert!(attach_line(LOCAL, k, "", "app").is_err());
+        assert!(attach_line("imac\n", k, "site", "app").is_err());
+        assert!(attach_line(LOCAL, k, "site\rx", "app").is_err());
+        assert!(attach_line(LOCAL, "/bin/kit\tchen", "site", "app").is_err());
+    }
+
     #[test]
     fn expectation_prefers_the_line_naming_the_cook() {
         let screen = lines(&[
@@ -664,6 +978,96 @@ mod tests {
                 ]
             );
         }
+    }
+
+    /// Every peek in `rig` shows `lines`.
+    fn show(rig: &Rig, lines: &[&str]) {
+        let screen = serde_json::json!({"agent": "x", "state": "busy", "lines": lines});
+        std::fs::write(rig.dir.path().join("peek.json"), screen.to_string()).unwrap();
+    }
+
+    const PROMPT: &[&str] = &[
+        "⏺ Bash(git push origin main)",
+        "╭──────────────────────────────╮",
+        "│ Bash command                 │",
+        "│   git push origin main       │",
+        "│ Do you want to proceed?      │",
+        "│ ❯ 1. Yes                     │",
+        "│   2. Yes, and don't ask again│",
+        "│   3. No                      │",
+        "╰──────────────────────────────╯",
+    ];
+
+    #[test]
+    fn prompts_reads_each_named_agent_and_keeps_the_ones_at_a_choice() {
+        let rig = Rig::new();
+        let p = rig.project("box", "chef", "/work/chef");
+        show(&rig, PROMPT);
+        let found = prompts(&rig.bridge, &p, &["sous".into(), "eng1".into()]).unwrap();
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].agent, "sous");
+        assert_eq!(found[0].question, "Do you want to proceed?");
+        assert_eq!(found[0].options, ["Yes", "Yes, and don't ask again", "No"]);
+        assert_ne!(found[0].id, found[1].id, "an id names its agent");
+        show(&rig, &["just working"]);
+        assert!(prompts(&rig.bridge, &p, &["sous".into()])
+            .unwrap()
+            .is_empty());
+        assert!(matches!(
+            prompts(&rig.bridge, &p, &["../x".into()]),
+            Err(BridgeError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn answer_presses_the_number_only_while_that_same_prompt_is_up() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        show(&rig, PROMPT);
+        let ask = prompts(&rig.bridge, &p, &["sous".into()]).unwrap()[0]
+            .id
+            .clone();
+        assert_eq!(
+            answer_prompt(&rig.bridge, &p, "sous", &ask, 2).unwrap(),
+            Answered::Pressed
+        );
+        let calls = rig.calls();
+        assert_eq!(
+            calls.last().unwrap(),
+            &[
+                "press",
+                "--kitchen",
+                "chef",
+                "--expect=git push origin main",
+                "--",
+                "sous",
+                "2"
+            ]
+        );
+        // The same question about another command is another prompt: nothing is pressed.
+        let other: Vec<String> = PROMPT
+            .iter()
+            .map(|l| l.replace("git push origin main", "rm -rf build        "))
+            .collect();
+        show(&rig, &other.iter().map(String::as_str).collect::<Vec<_>>());
+        let presses = |rig: &Rig| rig.calls().iter().filter(|c| c[0] == "press").count();
+        assert_eq!(
+            answer_prompt(&rig.bridge, &p, "sous", &ask, 1).unwrap(),
+            Answered::Gone
+        );
+        show(&rig, &["done"]);
+        assert_eq!(
+            answer_prompt(&rig.bridge, &p, "sous", &ask, 1).unwrap(),
+            Answered::Gone
+        );
+        show(&rig, PROMPT);
+        for bad in [0, 4] {
+            assert!(matches!(
+                answer_prompt(&rig.bridge, &p, "sous", &ask, bad),
+                Err(BridgeError::Invalid(_))
+            ));
+        }
+        assert_eq!(presses(&rig), 1);
     }
 
     #[test]
@@ -816,25 +1220,57 @@ mod tests {
         }
     }
 
+    /// The last kitchen call, a hire, with its instructions file's temporary path as `FILE`.
+    fn hired(rig: &Rig) -> Vec<String> {
+        let mut a = rig.calls().last().unwrap().clone();
+        let i = a
+            .iter()
+            .position(|x| x == "--instructions")
+            .expect("a hire with instructions");
+        a[i + 1] = "FILE".into();
+        a
+    }
+
+    /// [`hire`] with a temp folder for kitchen's root and every Keychain token present.
+    fn hire_t(
+        rig: &Rig,
+        p: &Project,
+        name: &str,
+        folder: &str,
+        backend: &str,
+        account: Option<&str>,
+    ) -> Result<Hire> {
+        hire_in(
+            &rig.bridge,
+            p,
+            (name, folder, backend, account),
+            &rig.dir.path().join("kroot"),
+            |_| true,
+        )
+    }
+
     #[test]
-    fn hire_starts_an_eng_cook_in_the_folder_with_its_backend() {
+    fn hire_starts_a_cook_in_the_folder_with_its_backend_and_the_default_instructions() {
         for host in [LOCAL, "box"] {
             let rig = Rig::new();
             runtimes(&rig);
             let p = rig.project(host, "chef", "/work/chef");
             let folder = rig.dir.path().to_str().unwrap().to_string();
+            let seen =
+                || std::fs::read_to_string(rig.dir.path().join("instructions.seen")).unwrap();
+            // The temporary file's path is the one argument that changes.
             assert_eq!(
-                hire(&rig.bridge, &p, "codex-1", &folder, "codex").unwrap(),
+                hire_t(&rig, &p, "codex-1", &folder, "codex", None).unwrap(),
                 Hire::Hired
             );
             assert_eq!(
-                rig.calls().last().unwrap(),
-                &[
+                hired(&rig),
+                [
                     "hire",
                     "--kitchen",
                     "chef",
-                    "--role",
-                    "eng",
+                    "--instructions",
+                    "FILE",
                     "--cwd",
                     &folder,
                     "--backend",
@@ -844,18 +1280,20 @@ mod tests {
                 ],
                 "host {host}"
             );
+            assert_eq!(seen(), crate::instructions::SEED);
+            crate::instructions::set_default(rig.bridge.store(), "Be brief.").unwrap();
             assert_eq!(
-                hire(&rig.bridge, &p, "claude-1", &folder, "claude").unwrap(),
+                hire_t(&rig, &p, "claude-1", &folder, "claude", None).unwrap(),
                 Hire::Hired
             );
             assert_eq!(
-                rig.calls().last().unwrap(),
-                &[
+                hired(&rig),
+                [
                     "hire",
                     "--kitchen",
                     "chef",
-                    "--role",
-                    "eng",
+                    "--instructions",
+                    "FILE",
                     "--cwd",
                     &folder,
                     "--",
@@ -863,6 +1301,7 @@ mod tests {
                 ],
                 "host {host}"
             );
+            assert_eq!(seen(), "Be brief.\n");
         }
     }
 
@@ -874,25 +1313,32 @@ mod tests {
         let folder = rig.dir.path().to_str().unwrap().to_string();
         let hires = |rig: &Rig| rig.calls().iter().filter(|c| c[0] == "hire").count();
         let problem = |h: Hire| match h {
-            Hire::Problem { message, command } => (message, command),
+            Hire::Problem {
+                message,
+                commands,
+                setup,
+            } => (message, commands, setup),
             Hire::Hired => panic!("hired"),
         };
-        let (m, c) = problem(hire(&rig.bridge, &p, "sous", &folder, "claude").unwrap());
+        let (m, c, _) = problem(hire_t(&rig, &p, "sous", &folder, "claude", None).unwrap());
         assert!(m.contains("sous is already an agent here"), "{m}");
-        assert_eq!(c, None);
-        let (m, _) = problem(hire(&rig.bridge, &p, "eng1", "/no/such/folder", "codex").unwrap());
+        assert!(c.is_empty());
+        let (m, _, _) =
+            problem(hire_t(&rig, &p, "eng1", "/no/such/folder", "codex", None).unwrap());
         assert!(m.contains("/no/such/folder"), "{m}");
         std::fs::write(rig.dir.path().join("signed-out"), "").unwrap();
-        for (backend, login) in [("codex", "codex login"), ("claude", "claude auth login")] {
-            let (m, c) = problem(hire(&rig.bridge, &p, "eng1", &folder, backend).unwrap());
-            assert!(m.contains("isn't signed in on this Mac"), "{m}");
-            assert_eq!(c.as_deref(), Some(login));
-        }
+        // Codex's login is a command to run; Claude Code's is Host setup's sign-in step.
+        let (m, c, s) = problem(hire_t(&rig, &p, "eng1", &folder, "codex", None).unwrap());
+        assert!(m.contains("isn't signed in on this Mac"), "{m}");
+        assert_eq!((c, s), (vec!["codex login"], None));
+        let (m, c, s) = problem(hire_t(&rig, &p, "eng1", &folder, "claude", None).unwrap());
+        assert!(m.contains("isn't signed in on this Mac"), "{m}");
+        assert_eq!((c, s), (vec![], Some("sign_in")));
         assert_eq!(hires(&rig), 0);
         // A runtime too old to say whether it's signed in: kitchen gets to try.
         std::fs::write(rig.dir.path().join("old-cli"), "").unwrap();
         assert_eq!(
-            hire(&rig.bridge, &p, "eng1", &folder, "codex").unwrap(),
+            hire_t(&rig, &p, "eng1", &folder, "codex", None).unwrap(),
             Hire::Hired
         );
         std::fs::remove_file(rig.dir.path().join("old-cli")).unwrap();
@@ -903,11 +1349,219 @@ mod tests {
             ("bad name", "/", "claude"),
         ] {
             assert!(matches!(
-                hire(&rig.bridge, &p, name, folder, backend),
+                hire_t(&rig, &p, name, folder, backend, None),
                 Err(BridgeError::Invalid(_))
             ));
         }
         assert_eq!(hires(&rig), 1);
+    }
+
+    /// A saved Claude account in the rig's store: a Keychain one, or a folder logged in once.
+    fn saved(rig: &Rig, id: &str, provider: &str, keychain: bool, signed_in: bool) -> String {
+        let dir = rig.dir.path().join("acc").join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        if signed_in && !keychain {
+            std::fs::write(
+                dir.join(".claude.json"),
+                r#"{"oauthAccount":{"emailAddress":"w@x.com"}}"#,
+            )
+            .unwrap();
+        }
+        accounts::add_signed_in(
+            rig.bridge.store(),
+            id,
+            provider,
+            &format!("{id}@x.com"),
+            dir.to_str().unwrap(),
+            None,
+            keychain,
+        )
+        .unwrap();
+        dir.to_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn a_cook_on_a_saved_account_starts_through_the_kitchen_bin_shim_on_todays_kitchen() {
+        let rig = Rig::new();
+        runtimes(&rig);
+        // Signed out on this Mac's own login: a cook on a saved account doesn't need it.
+        std::fs::write(rig.dir.path().join("signed-out"), "").unwrap();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let folder = rig.dir.path().to_str().unwrap().to_string();
+        saved(&rig, "01acc", "claude", true, true);
+        assert_eq!(
+            hire_t(&rig, &p, "eng1", &folder, "claude", Some("01acc")).unwrap(),
+            Hire::Hired
+        );
+        let last = hired(&rig);
+        assert_eq!(
+            last,
+            [
+                "hire",
+                "--kitchen",
+                "chef",
+                "--instructions",
+                "FILE",
+                "--cwd",
+                &folder,
+                "--",
+                "eng1"
+            ]
+        );
+        let shim = rig.dir.path().join("kroot/kitchens/i1/bin/claude");
+        let text = std::fs::read_to_string(&shim).unwrap();
+        let launcher = rig
+            .bridge
+            .store()
+            .dir()
+            .join("bin")
+            .join(account_launch::LAUNCHER);
+        assert!(launcher.exists());
+        assert!(
+            text.contains(&format!(
+                "'eng1') set -- '{}' '{}' '01acc' \"$real\"",
+                launcher.display(),
+                account_launch::SERVICE
+            )),
+            "{text}"
+        );
+        // A hire kitchen refuses leaves the cook's route as it was: none, or its old account.
+        assert!(hire_t(&rig, &p, "failhire", &folder, "claude", Some("01acc")).is_err());
+        assert!(!std::fs::read_to_string(&shim).unwrap().contains("failhire"));
+        let instance = rig.dir.path().join("kroot/kitchens/i1");
+        let old = vec!["/old-launcher".to_string()];
+        account_launch::set_cook_account(rig.bridge.store(), &instance, "failhire", Some(&old))
+            .unwrap();
+        assert!(hire_t(&rig, &p, "failhire", &folder, "claude", Some("01acc")).is_err());
+        assert!(std::fs::read_to_string(&shim)
+            .unwrap()
+            .contains("'failhire') set -- '/old-launcher' \"$real\""));
+        // The same without an account (signed in on this Mac now): the old route stays too.
+        std::fs::remove_file(rig.dir.path().join("signed-out")).unwrap();
+        assert!(hire_t(&rig, &p, "failhire", &folder, "claude", None).is_err());
+        assert!(std::fs::read_to_string(&shim)
+            .unwrap()
+            .contains("'failhire') set -- '/old-launcher' \"$real\""));
+        account_launch::set_cook_account(rig.bridge.store(), &instance, "failhire", None).unwrap();
+        // The same name hired again on this Mac's login no longer goes through the account.
+        assert_eq!(
+            hire_t(&rig, &p, "eng1", &folder, "claude", Some("claude-default")).unwrap(),
+            Hire::Hired
+        );
+        assert!(!shim.exists());
+        assert!(!rig.dir.path().join("kroot/kitchen.json").exists());
+    }
+
+    #[test]
+    fn a_kitchen_with_accounts_gets_the_launcher_in_kitchen_json_and_hire_account() {
+        let rig = Rig::new();
+        runtimes(&rig);
+        std::fs::write(rig.dir.path().join("kitchen-accounts"), "").unwrap();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let folder = rig.dir.path().to_str().unwrap().to_string();
+        saved(&rig, "01acc", "claude", true, true);
+        let dir = saved(&rig, "01dir", "claude", false, true);
+        assert_eq!(
+            hire_t(&rig, &p, "eng1", &folder, "claude", Some("01acc")).unwrap(),
+            Hire::Hired
+        );
+        assert_eq!(
+            hired(&rig),
+            [
+                "hire",
+                "--kitchen",
+                "chef",
+                "--instructions",
+                "FILE",
+                "--cwd",
+                &folder,
+                "--account",
+                "01acc",
+                "--",
+                "eng1"
+            ]
+        );
+        assert_eq!(
+            hire_t(&rig, &p, "eng2", &folder, "claude", Some("01dir")).unwrap(),
+            Hire::Hired
+        );
+        let v: serde_json::Value = read_json(&rig.dir.path().join("kroot/kitchen.json"))
+            .unwrap()
+            .unwrap();
+        let launcher = rig
+            .bridge
+            .store()
+            .dir()
+            .join("bin")
+            .join(account_launch::LAUNCHER);
+        assert_eq!(
+            v["accounts"]["01acc"]["launcher"],
+            serde_json::json!([launcher.to_str().unwrap(), account_launch::SERVICE, "01acc"])
+        );
+        assert_eq!(
+            v["accounts"]["01dir"]["launcher"],
+            serde_json::json!([
+                "/usr/bin/env",
+                "YOKE_ACCOUNT_LAUNCHED=1",
+                format!("CLAUDE_CONFIG_DIR={dir}")
+            ])
+        );
+        assert!(!rig.dir.path().join("kroot/kitchens/i1/bin/claude").exists());
+    }
+
+    #[test]
+    fn a_hire_on_an_account_it_cant_run_on_says_so_and_hires_nothing() {
+        let rig = Rig::new();
+        runtimes(&rig);
+        let local = rig.project(LOCAL, "chef", "/work/chef");
+        let remote = rig.project("box", "chef", "/work/chef");
+        let folder = rig.dir.path().to_str().unwrap().to_string();
+        saved(&rig, "01cdx", "codex", false, true);
+        saved(&rig, "01acc", "claude", false, true);
+        saved(&rig, "01out", "claude", false, false);
+        let problem = |h: Result<Hire>| match h.unwrap() {
+            Hire::Problem { message, .. } => message,
+            Hire::Hired => panic!("hired"),
+        };
+        let m = problem(hire_t(
+            &rig,
+            &local,
+            "eng1",
+            &folder,
+            "codex",
+            Some("01cdx"),
+        ));
+        assert!(
+            m.contains("every Codex agent on this Mac's Codex login"),
+            "{m}"
+        );
+        let m = problem(hire_t(
+            &rig,
+            &remote,
+            "eng1",
+            &folder,
+            "claude",
+            Some("01acc"),
+        ));
+        assert!(
+            m.contains("Saved accounts are for agents on this Mac"),
+            "{m}"
+        );
+        let m = problem(hire_t(
+            &rig,
+            &local,
+            "eng1",
+            &folder,
+            "claude",
+            Some("01out"),
+        ));
+        assert!(m.contains("isn't signed in any more"), "{m}");
+        assert!(matches!(
+            hire_t(&rig, &local, "eng1", &folder, "codex", Some("01acc")),
+            Err(BridgeError::Invalid(_))
+        ));
+        assert!(hire_t(&rig, &local, "eng1", &folder, "claude", Some("nope")).is_err());
+        assert_eq!(rig.calls().iter().filter(|c| c[0] == "hire").count(), 0);
     }
 
     #[test]
@@ -925,27 +1579,50 @@ mod tests {
         };
         assert_eq!(run(&["yoke-test-no-such-runtime", "/"]), Some(NO_RUNTIME));
         assert_eq!(run(&["sh", "/no/such/folder"]), Some(NO_FOLDER));
-        let (m, c) = match check_problem(Some(NO_RUNTIME), "codex", "/w", "box").unwrap() {
-            Hire::Problem { message, command } => (message, command),
-            Hire::Hired => unreachable!(),
-        };
-        assert_eq!(
-            m,
-            "Yoke can't find Codex on box. If it isn't installed, install it in Terminal and sign in, then click Add again."
-        );
-        assert_eq!(c.as_deref(), Some("npm install -g @openai/codex"));
-        assert_eq!(check_problem(Some(0), "codex", "/w", "box"), None);
-        for code in [None, Some(3)] {
-            let Some(Hire::Problem { message, command }) =
-                check_problem(code, "claude", "/w", "this Mac")
-            else {
-                panic!("no problem for {code:?}");
+        let fix =
+            |code, backend, place, local| match check_problem(code, backend, "/w", place, local) {
+                Some(Hire::Problem {
+                    message,
+                    commands,
+                    setup,
+                }) => (message, commands, setup),
+                other => panic!("{other:?}"),
             };
+        assert_eq!(
+            fix(Some(NO_RUNTIME), "codex", "box", false),
+            (
+                "Yoke can't find Codex on box. If it isn't installed, run these in Terminal on box, one at a time, to install it and sign in. Then click Add again.".to_string(),
+                vec!["npm install -g @openai/codex", "codex login"],
+                None
+            )
+        );
+        // Claude Code on another host is still commands; on this Mac, Host setup installs it.
+        let (_, c, s) = fix(Some(NO_RUNTIME), "claude", "box", false);
+        assert_eq!(
+            (c, s),
+            (
+                vec![
+                    "curl -fsSL https://claude.ai/install.sh | bash",
+                    "claude auth login"
+                ],
+                None
+            )
+        );
+        let (m, c, s) = fix(Some(NO_RUNTIME), "claude", "this Mac", true);
+        assert_eq!(
+            (m.as_str(), c, s),
+            ("Yoke can't find Claude Code on this Mac. Install it, sign in, then click Add again.", vec![], Some("claude"))
+        );
+        let (_, c, s) = fix(Some(SIGNED_OUT), "claude", "box", false);
+        assert_eq!((c, s), (vec!["claude auth login"], None));
+        assert_eq!(check_problem(Some(0), "codex", "/w", "box", false), None);
+        for code in [None, Some(3)] {
+            let (message, commands, setup) = fix(code, "claude", "this Mac", true);
             assert!(
                 message.starts_with("Yoke couldn't check Claude Code on this Mac"),
                 "{message}"
             );
-            assert_eq!(command, None);
+            assert_eq!((commands, setup), (vec![], None));
         }
     }
 

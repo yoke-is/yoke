@@ -94,6 +94,45 @@ pub struct Config {
     /// Off switch for automatic update checks (on by default).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_auto_update: bool,
+    /// Projects whose chat may be sent to Sparkle for the Memory view (off unless listed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sparkle_projects: Vec<String>,
+}
+
+/// What Yoke did to a project on the person's behalf, kept so it can be undone.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionKind {
+    /// Added with its own kitchen. Undo forgets the project; its folder, kitchen and
+    /// beads stay.
+    Added,
+    /// Moved off a shared kitchen to its own. Undo points it back at `before`.
+    OwnTeam,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ProjectAction {
+    pub id: String,
+    /// Milliseconds since the epoch.
+    pub at: u64,
+    /// The project's id.
+    pub project: String,
+    pub kind: ActionKind,
+    /// What was done, as the person reads it.
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<KitchenRef>,
+    pub after: KitchenRef,
+    #[serde(default)]
+    pub undone: bool,
+    /// The person closed its Undo with Done; it stays in the log.
+    #[serde(default)]
+    pub dismissed: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct ActionsFile {
+    actions: Vec<ProjectAction>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -133,6 +172,15 @@ impl Store {
     /// Hold this across a load-change-save of `projects.json`.
     pub fn lock(&self) -> MutexGuard<'_, ()> {
         self.lock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether some caller holds [`Store::lock`] now.
+    #[cfg(test)]
+    pub(crate) fn is_locked(&self) -> bool {
+        matches!(
+            self.lock.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        )
     }
 
     /// `~/Library/Application Support/is.yoke.app` (`.dev` in a dev build).
@@ -308,6 +356,66 @@ impl Store {
         self.save_projects(&all)
     }
 
+    /// Every logged action, oldest first.
+    pub fn actions(&self) -> io::Result<Vec<ProjectAction>> {
+        Ok(
+            read_json::<ActionsFile>(&self.path("project-actions.json"))?
+                .map(|f| f.actions)
+                .unwrap_or_default(),
+        )
+    }
+
+    pub fn log_action(&self, a: &ProjectAction) -> io::Result<()> {
+        let _g = self.lock();
+        let mut actions = self.actions()?;
+        actions.push(a.clone());
+        write_json(&self.path("project-actions.json"), &ActionsFile { actions })
+    }
+
+    /// Mark action `id` undone, once: a second undo is refused.
+    pub fn mark_undone(&self, id: &str) -> io::Result<ProjectAction> {
+        let _g = self.lock();
+        let mut actions = self.actions()?;
+        let a = actions
+            .iter_mut()
+            .find(|a| a.id == id)
+            .ok_or_else(|| not_found(id))?;
+        if a.undone {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "that was already undone",
+            ));
+        }
+        a.undone = true;
+        let out = a.clone();
+        write_json(&self.path("project-actions.json"), &ActionsFile { actions })?;
+        Ok(out)
+    }
+
+    /// Close action `id`'s Undo: it stays in the log, but isn't offered again.
+    pub fn dismiss(&self, id: &str) -> io::Result<()> {
+        let _g = self.lock();
+        let mut actions = self.actions()?;
+        let a = actions
+            .iter_mut()
+            .find(|a| a.id == id)
+            .ok_or_else(|| not_found(id))?;
+        a.dismissed = true;
+        write_json(&self.path("project-actions.json"), &ActionsFile { actions })
+    }
+
+    /// Hand an undo back: action `id` can be undone again.
+    pub fn reopen(&self, id: &str) -> io::Result<()> {
+        let _g = self.lock();
+        let mut actions = self.actions()?;
+        let a = actions
+            .iter_mut()
+            .find(|a| a.id == id)
+            .ok_or_else(|| not_found(id))?;
+        a.undone = false;
+        write_json(&self.path("project-actions.json"), &ActionsFile { actions })
+    }
+
     pub fn get_project(&self, id: &str) -> io::Result<Project> {
         self.load_projects()?
             .unwrap_or_default()
@@ -392,6 +500,46 @@ pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_action_log_keeps_actions_and_undoes_each_once() {
+        let d = tempfile::tempdir().unwrap();
+        let store = Store::new(d.path().join("s"));
+        assert!(store.actions().unwrap().is_empty());
+        let a = ProjectAction {
+            id: "A1".into(),
+            at: 1,
+            project: "P".into(),
+            kind: ActionKind::OwnTeam,
+            summary: "moved".into(),
+            before: Some(KitchenRef {
+                host: LOCAL.into(),
+                name: "old".into(),
+            }),
+            after: KitchenRef {
+                host: LOCAL.into(),
+                name: "new".into(),
+            },
+            undone: false,
+            dismissed: false,
+        };
+        store.log_action(&a).unwrap();
+        // Another store on the same folder reads it back: it's on disk.
+        let again = Store::new(d.path().join("s"));
+        assert_eq!(again.actions().unwrap(), std::slice::from_ref(&a));
+        assert!(again.mark_undone("A1").unwrap().undone);
+        assert_eq!(
+            again.mark_undone("A1").unwrap_err().kind(),
+            io::ErrorKind::InvalidInput,
+            "a second undo is refused, as team::undo expects"
+        );
+        again.reopen("A1").unwrap();
+        assert!(!store.actions().unwrap()[0].undone);
+        assert_eq!(
+            store.mark_undone("nope").unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+    }
 
     #[test]
     fn a_dev_build_keeps_its_data_apart_from_the_released_app() {

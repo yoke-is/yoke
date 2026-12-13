@@ -1,0 +1,38 @@
+/* A bead's canvas: a wide panel over the board's right side. */
+.board-view .canvas-panel {
+  position: absolute; top: 0; right: 0; bottom: 0; width: min(1100px, 96%); z-index: 3;
+  display: flex; flex-direction: column;
+  background: #fff; border-left: 1px solid var(--b-rule); box-shadow: -8px 0 24px rgba(21, 20, 15, 0.08);
+  padding: 14px 20px 16px;
+}
+.board-view .canvas-panel .canvas-bar { display: flex; align-items: center; gap: 8px; margin: 8px 0; min-height: 22px; }
+.board-view .canvas-panel .canvas-status { margin: 0; font-size: 12px; color: var(--b-faint); }
+.board-view .canvas-panel .canvas-status.error, .board-view .canvas-panel .canvas-note.error { color: var(--danger); }
+.board-view .canvas-panel .canvas-host { position: relative; flex: 1; min-height: 0; border: 1px solid var(--b-rule); }
+.board-view .canvas-panel .canvas-note { margin: 24px; color: var(--b-faint); }
+.board-view .canvas-panel button.close {
+  display: inline-flex; align-items: center; padding: 2px 10px; font-size: 16px;
+  background: #fff; border: 1px solid var(--b-rule); border-radius: 6px; cursor: pointer;
+}
+.board-view .canvas-panel .add-canvas {
+  margin-left: auto; font: 500 12.5px/1 system-ui, sans-serif;
+  background: var(--ink); color: #fff; border: 0; border-radius: 6px; padding: 6px 10px; cursor: pointer;
+}
+.board-view .canvas-panel .add-canvas:disabled { opacity: 0.5; cursor: default; }
+.board-view .canvas-panel .discard {
+  padding: 2px 8px; font: 12px system-ui, sans-serif; color: var(--ink);
+  background: #fff; border: 1px solid var(--b-rule); border-radius: 6px; cursor: pointer;
+}
+
+/* Editor controls that can't work inside the app: Browse libraries opens excalidraw.com in a new
+   window, Publish library sends the library to Excalidraw's server, and Web Embed makes an iframe the
+   CSP refuses. Web Embed is matched as the More-tools item after Frame, since the Mermaid item shares
+   its test id. That item is the tool's only way in here: it has no shortcut, and the adapter doesn't
+   render Excalidraw's command palette. With validateEmbeddable off, no pasted link becomes an iframe.
+   The empty library's hint points at the hidden browser, so it is swapped for Excalidraw's hint for a
+   library with nothing to browse; the parent's colour, size and spacing apply to it. */
+.canvas-panel .excalidraw .library-menu-browse-button,
+.canvas-panel .excalidraw [data-testid="lib-dropdown--remove"],
+.canvas-panel .excalidraw [data-testid="toolbar-frame"] + [data-testid="toolbar-embeddable"] { display: none; }
+.canvas-panel .excalidraw .library-menu-items__no-items__hint { display: none; }
+.canvas-panel .excalidraw .library-menu-items__no-items::after { content: "Select an item on canvas to add it here."; }

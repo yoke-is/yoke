@@ -58,6 +58,8 @@
    Each item (id, priority, agent, size) is short, so it stays on one line. */
 .board-view .card .s { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; font-size: 11.5px; color: var(--b-faint); }
 .board-view .card .s > * { white-space: nowrap; }
+/* A long owner's name ends in an ellipsis; the tooltip has it whole. */
+.board-view .card .s .worker { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 
 .board-view .chip, .board-view .drawer .chip {
   display: inline-flex; align-items: center; gap: 5px;
@@ -69,7 +71,7 @@
 .board-view .board-state { margin: 48px auto; max-width: 480px; text-align: center; color: var(--b-muted); }
 .board-view .board-state strong { color: var(--ink); font-size: 15px; }
 .board-view .board-state p { margin: 6px 0 14px; word-break: break-word; }
-.board-view .board-state button, .board-view .drawer button.close {
+.board-view .board-state button, .board-view .drawer button.close, .board-view .drawer button.refer {
   background: #fff; border: 1px solid var(--b-rule); border-radius: 6px; padding: 6px 12px; cursor: pointer;
 }
 .board-view .board-hint { text-align: center; color: var(--b-faint); margin: 0 0 16px; }
@@ -80,26 +82,37 @@
   padding: 14px 20px 24px;
 }
 .board-view .drawer-head { display: flex; align-items: center; justify-content: space-between; }
-.board-view .drawer button.close { padding: 2px 10px; font-size: 16px; }
+.board-view .drawer button.close, .board-view .drawer button.refer { padding: 2px 10px; font-size: 16px; }
+.board-view .drawer-actions { display: inline-flex; gap: 6px; }
 .board-view .drawer h2 { font-size: 17px; margin: 14px 0 10px; }
 .board-view .drawer h3 { font-size: 12.5px; color: var(--b-muted); margin: 18px 0 8px; }
 .board-view .drawer dl { display: grid; grid-template-columns: 80px 1fr; gap: 6px 12px; margin: 0 0 12px; font-size: 13px; }
 .board-view .drawer dt { color: var(--b-faint); }
 .board-view .drawer dd { margin: 0; }
 .board-view .drawer .desc { white-space: pre-wrap; line-height: 1.5; font-size: 13px; }
+.board-view .drawer .mentions-in-chat { margin: 18px 0 0; }
+.board-view .drawer .mentions-toggle { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 0; border-radius: 4px; font-size: 12.5px; font-weight: 600; color: var(--b-muted); }
+.board-view .drawer .mentions-toggle:hover { color: var(--ink); }
+.board-view .drawer .mentions-none { margin: 18px 0 0; font-size: 12.5px; }
+.board-view .drawer .mentions-list { list-style: none; margin: 6px 0 0; padding: 0; }
+.board-view .drawer .mentions-list button { display: block; width: 100%; text-align: left; padding: 6px 8px; border-radius: 6px; font-size: 13px; }
+.board-view .drawer .mentions-list button:hover { background: rgba(21, 20, 15, 0.05); }
+.board-view .drawer .mentions-list .who { display: block; color: var(--b-faint); font-size: 11.5px; }
+.board-view .drawer .mentions-list .who b { color: var(--ink); }
+.board-view .drawer .mentions-list .snippet { margin-top: 2px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .board-view .drawer .comment { border-top: 1px solid var(--b-rule); padding: 8px 0; font-size: 13px; }
 .board-view .drawer .comment .who { color: var(--b-faint); font-size: 11.5px; }
 .board-view .drawer .comment .who b { color: var(--ink); }
 .board-view .drawer .comment p { margin: 4px 0 0; white-space: pre-wrap; }
 .board-view .drawer .muted { padding: 0; color: var(--b-faint); }
 
-/* Priority badge (P0 red … P3 gray, P4 outlined) and the menu it opens; size is a muted code. */
-.board-view .prio {
-  display: inline-flex; align-items: center; padding: 3px 7px; border-radius: 4px; white-space: nowrap;
-  font: 600 10.5px/1 system-ui, sans-serif; color: #fff; background: var(--pc); border: 1px solid var(--pc);
+/* Priority chiclet (P0 red … P3 gray, P4 outlined) and the menu it opens; size is a muted code. */
+.board-view .prio, .bead-pill .prio {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 22px; padding: 2px 4px; border-radius: 3px; white-space: nowrap;
+  font: 700 10.5px/1 system-ui, sans-serif; font-variant-numeric: tabular-nums; color: #fff; background: var(--pc); border: 1px solid var(--pc);
 }
-.board-view .prio.outline { background: #fff; color: var(--b-muted); border-color: #cfccc4; }
-.board-view .prio:not([style*="--pc"]):not(.outline) { background: #fff; color: var(--b-faint); border: 1px dashed #cfccc4; }
+.board-view .prio.outline, .bead-pill .prio.outline { background: #fff; color: var(--b-muted, #55534b); border: 1px solid #cfccc4; }
+.board-view .prio:not([style*="--pc"]):not(.outline), .bead-pill .prio:not([style*="--pc"]):not(.outline) { background: #fff; color: var(--b-faint, #6b6962); border: 1px dashed #cfccc4; }
 .board-view .prio[role="button"] { cursor: pointer; }
 .board-view .prio[role="button"]:hover { filter: brightness(1.08); }
 .board-view .card .size { margin-left: auto; font-size: 11px; font-weight: 600; color: var(--b-faint); }
@@ -108,7 +121,6 @@
   background: #fff; border-radius: 8px; box-shadow: 0 0 0 1px var(--b-rule), 0 8px 24px rgba(21, 20, 15, 0.12);
 }
 .board-view .prio-menu button { display: flex; align-items: center; gap: 8px; text-align: left; padding: 6px 8px; border-radius: 5px; font-size: 12.5px; cursor: pointer; }
-.board-view .prio-menu button::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--pc, #fff); box-shadow: inset 0 0 0 1px var(--pc, #a8a69f); }
 .board-view .prio-menu button:hover, .board-view .prio-menu button:focus-visible { background: #f1f0ec; }
 .board-view .prio-menu button[aria-checked="true"] { font-weight: 600; }
 .board-view .board-flash { margin: 12px 22px 0; color: var(--bad); font-size: 12.5px; }
@@ -131,7 +143,7 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 }
 .board-view .drawer .title-edit:hover { border-color: var(--b-rule); }
 .board-view .drawer .title-edit:focus { border-color: #cfccc4; outline: none; background: #fff; }
-.board-view .drawer .close { display: inline-flex; align-items: center; }
+.board-view .drawer .close, .board-view .drawer .refer { display: inline-flex; align-items: center; }
 .board-view .comment-box { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
 .board-view .comment-box textarea { font: inherit; font-size: 13px; padding: 8px; border: 1px solid var(--b-rule); border-radius: 6px; resize: vertical; }
 .board-view .comment-box div { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; }
@@ -154,3 +166,76 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .board-prompt p { margin: 0; width: 100%; font-weight: 600; font-size: 13px; }
 .board-prompt input { flex: 1; font: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid var(--b-rule); border-radius: 6px; }
 .board-prompt button[type="button"] { background: #fff; color: var(--ink); box-shadow: inset 0 0 0 1px var(--b-rule); }
+
+.board-view .board-content { display: contents; }
+
+/* Details · Canvas: square tabs, the open one marked with an amber rule. */
+.board-view .bead-tabs { display: flex; gap: 2px; margin-left: 10px; margin-right: auto; }
+.board-view .bead-tabs button {
+  background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0;
+  padding: 4px 8px; font: 500 12.5px/1.2 system-ui, sans-serif; color: var(--b-muted); cursor: pointer;
+}
+.board-view .bead-tabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--amber); }
+
+/* Epic rank: #N in the corner, a menu to pick another, and drag between epics. Square corners. */
+.board-view .epic { position: relative; }
+.board-view .epic[data-drag] { cursor: grab; }
+.board-view .epic .rank {
+  position: absolute; top: 8px; right: 9px; padding: 2px 5px; border-radius: 0;
+  font: 600 11px/1 system-ui, sans-serif; color: var(--ink); background: #f1f0ec;
+}
+.board-view .epic .rank[role="button"] { cursor: pointer; }
+.board-view .epic .rank[role="button"]:hover, .board-view .epic .rank:focus-visible { box-shadow: inset 0 0 0 1px var(--ink); }
+.board-view .epic.lifted { opacity: 0.35; }
+.board-view .epic.drop-before { box-shadow: 0 -3px 0 0 var(--amber), 0 0 0 1px var(--edge), 3px 3px 0 0 #fff, 3px 3px 0 1px var(--edge); }
+.board-view .epic.drop-after { box-shadow: 0 6px 0 0 var(--amber), 0 0 0 1px var(--edge), 3px 3px 0 0 #fff, 3px 3px 0 1px var(--edge); }
+.epic-ghost {
+  position: fixed; left: 0; top: 0; z-index: 50; pointer-events: none; text-align: left;
+  background: #fff; border-radius: 0; padding: 10px 12px; box-shadow: 0 0 0 1px #cfccc4, 0 8px 20px rgba(21, 20, 15, 0.16);
+}
+.epic-ghost .t { margin: 0; font-size: 13px; font-weight: 600; }
+.epic-ghost .kind, .epic-ghost .strip, .epic-ghost .s, .epic-ghost .rank { display: none; }
+.board-view .rank-menu {
+  position: absolute; z-index: 5; display: flex; flex-direction: column; width: 190px; max-height: 320px; overflow-y: auto; padding: 4px;
+  background: #fff; border-radius: 0; box-shadow: 0 0 0 1px var(--b-rule), 0 8px 24px rgba(21, 20, 15, 0.12);
+}
+.board-view .rank-menu button {
+  display: flex; align-items: baseline; gap: 8px; text-align: left; height: 28px; padding: 0 8px; line-height: 28px; border: 0; border-radius: 0;
+  background: transparent; font-size: 12.5px; color: var(--ink); cursor: pointer; min-width: 0;
+}
+.board-view .rank-menu button b { flex: none; width: 26px; font-weight: 600; }
+.board-view .rank-menu button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--b-muted); }
+.board-view .rank-menu button:hover, .board-view .rank-menu button:focus-visible { background: #f1f0ec; }
+.board-view .rank-menu button[aria-checked="true"] { box-shadow: inset 3px 0 0 var(--amber); }
+/* An epic holding an open P0 shows first: this says why. Square, in the blocked red. */
+.board-view .epic .kind .p0-inside {
+  margin-left: 6px; padding: 1px 4px; border: 1px solid var(--bad, #a61b1b); border-radius: 0;
+  color: var(--bad, #a61b1b); letter-spacing: 0.04em;
+}
+
+/* A card's added canvases, as pictures above its comments. */
+.board-view .drawer .canvas-thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 8px; }
+.board-view .drawer .canvas-thumb {
+  display: flex; align-items: center; justify-content: center; aspect-ratio: 4 / 3; overflow: hidden; padding: 4px;
+  background: #fff; border: 1px solid var(--b-rule); border-radius: 6px; cursor: pointer; font-size: 12px;
+}
+.board-view .drawer .canvas-thumb:hover { border-color: var(--b-muted); }
+.board-view .drawer .canvas-thumb img { max-width: 100%; max-height: 100%; object-fit: contain; }
+/* Labels in a task's panel: each a small chip that filters the board to it. */
+.board-view .drawer dd.labels { display: flex; flex-wrap: wrap; gap: 4px; }
+.board-view .label-chip {
+  display: inline-flex; align-items: center; padding: 2px 6px; border-radius: 4px;
+  font: 500 11.5px/1.3 system-ui, sans-serif; color: var(--ink); background: #f3f2ee; border: 1px solid var(--b-rule);
+}
+.board-view button.label-chip { cursor: pointer; }
+.board-view button.label-chip:hover { border-color: #cfccc4; background: #ebe9e3; }
+.board-view .drawer dd.size { font-weight: 600; }
+/* The label the lanes are narrowed to, over the board, with its way back. */
+.board-view .board-filter {
+  display: flex; align-items: center; gap: 6px; margin: 12px 22px 0; font-size: 12.5px; color: var(--b-muted);
+}
+.board-view .board-filter button.clear {
+  display: inline-flex; align-items: center; gap: 3px; padding: 2px 7px; border-radius: 4px; cursor: pointer;
+  font-size: 12px; color: var(--ink); background: #fff; border: 1px solid var(--b-rule);
+}
+.board-view .board-filter button.clear:hover { border-color: #cfccc4; }
