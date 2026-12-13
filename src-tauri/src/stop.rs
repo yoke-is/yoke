@@ -16,6 +16,7 @@ pub const FILE: &str = "stopped.json";
 pub const STILL_RUNNING: &[&str] = &[
     "Agents and their schedules",
     "Rooms and the guest connection already open",
+    "The phone connection",
     "Voice already listening",
     "Update downloads",
     "Terminals",
@@ -202,6 +203,8 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("account_signin_code", "sign in an account"),
     ("account_signin_name", "sign in an account"),
     ("bd_init", "set up beads"),
+    ("phone_pair", "pair a phone"),
+    ("env_restore", "restore from 1Password"),
 ];
 
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
@@ -316,6 +319,10 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "voice_log",
     "voice_voiceprint",
     "voice_forget",
+    "phone_devices",
+    "phone_unpair",
+    "env_undo_restore",
+    "env_delete_replaced",
 ];
 
 pub fn refused(cmd: &str) -> Option<&'static str> {
