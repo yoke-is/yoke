@@ -38,6 +38,10 @@ impl Mirror {
                     self.boards.retain(|k, _| ids.contains(&k.as_str()));
                     self.threads.retain(|k, _| ids.contains(&k.as_str()));
                     self.projects = Some(Value::Array(list.clone()));
+                    // The roster names the asks still open: one whose close this phone missed goes.
+                    if let Some(open) = b["asks"].as_array() {
+                        self.asks.retain(|a| open.contains(&a["id"]));
+                    }
                     true
                 }
                 None => false,
@@ -144,6 +148,19 @@ mod tests {
         assert!(m.threads.is_empty());
         assert!(m.boards.contains_key("p1"));
         assert_eq!(m.version, 6);
+    }
+
+    #[test]
+    fn an_ask_the_roster_no_longer_names_is_dropped_even_if_its_close_was_missed() {
+        let mut m = Mirror::default();
+        let open = |id: &str| json!({"ask": {"id": id}, "open": true});
+        m.apply(&frame(1, "ask", open("a1")));
+        m.apply(&frame(2, "ask", open("a2")));
+        m.apply(&frame(3, "agents", json!({"projects": [], "asks": ["a2"]})));
+        assert_eq!(m.asks, [json!({"id": "a2"})]);
+        // A roster from a Mac that doesn't say which asks are open leaves them be.
+        m.apply(&frame(4, "agents", json!({"projects": []})));
+        assert_eq!(m.asks.len(), 1);
     }
 
     #[test]
