@@ -20,6 +20,7 @@ pub mod hired_on;
 pub mod instructions;
 pub mod kitchens;
 pub mod links;
+pub mod onepassword;
 pub mod owners;
 pub mod preamble;
 pub mod quote;
