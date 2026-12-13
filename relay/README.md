@@ -210,12 +210,16 @@ Do not deploy this relay until that upstream contract and migration are deployed
   entries together equal Sparkle's authoritative incremental seconds. An uncertain
   result retains its hold; durable alarms recover it after expiry. Counts are
   reconciled after settlement to return late upstream transaction refunds, and
-  again before the next lease. The cumulative counter spans months and environments.
+  again before the next lease. Late positive counts are collected only within the
+  original funded authorization and available balance; any provider excess is
+  explicitly waived, and a later refund cannot return waived money. The cumulative
+  counter spans months and environments.
   If an operator replaces an organization out of band, its lost usage cannot prove
   a charge: after old credentials expire, the unprovable hold is released with an
   explicit recovery receipt, preserving previous charges. If the provider reports
   usage above its funded ceiling, only the hold can be consumed; no overdraft or
-  endless hold is possible. A fresh counter epoch follows either provider fault.
+  endless hold is possible. Same-organization counts remain reconcilable for real
+  refunds; a replaced organization starts a fresh counter epoch.
 - `POST /api/memory/keys` is retired (410); it cannot issue an unmetered key.
 - `DELETE /api/memory/keys` settles the active lease before revoking every key.
   `/keys/<key_id>` removes only that key, without cancelling another device's lease.
