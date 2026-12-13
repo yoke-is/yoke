@@ -338,12 +338,13 @@ export function statusLight(agents: (Pick<AgentState, "state" | "blocked"> & { n
   const items = facts.needsYou ? (facts.needsYou === 1 ? "1 item needs you" : `${facts.needsYou} items need you`) : null;
   const asked = facts.questions ? (facts.questions === 1 ? "1 question waits on your answer" : `${facts.questions} questions wait on your answer`) : null;
   const needsYou = items && asked ? `${items}; ${asked}` : (items ?? asked);
+  const blockedLead = blockedTasks && needsYou ? `${blockedTasks}; ${needsYou}` : blockedTasks;
   const known = facts.inProgress !== undefined;
   const inProgress = facts.inProgress ? tasks(facts.inProgress, "is in progress", "are in progress") : known ? "Nothing is in progress" : null;
-  const lead = blockedTasks ?? needsYou ?? inProgress;
+  const lead = blockedLead ?? needsYou ?? inProgress;
   const beadColor: LightColor | null = blockedTasks ? "red" : needsYou ? "amber" : known ? (facts.inProgress ? "green" : "gray") : null;
   // Before the kitchen answers, only what's wrong is certain enough to show.
-  if (!agents) return blockedTasks ? light("red", blockedTasks) : needsYou ? light("amber", needsYou) : waiting ? { color: "amber", why: waiting } : null;
+  if (!agents) return blockedLead ? light("red", blockedLead) : needsYou ? light("amber", needsYou) : waiting ? { color: "amber", why: waiting } : null;
   // A kitchen shared by several projects: say whose agents these are.
   const where = facts.sharedWith?.length ? ` in the ${facts.kitchen} kitchen, which this project shares with ${andList(facts.sharedWith)}` : "";
   const count = (n: number, what: string) => `${n === 1 ? "1 agent is" : `${n} agents are`} ${what}${where}`;

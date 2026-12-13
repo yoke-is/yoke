@@ -8,6 +8,7 @@
 import * as Y from "yjs";
 import { SaveQueue } from "./canvasLogic";
 import { pieces } from "./updatePieces";
+import { fromBase64, toBase64 } from "../base64";
 
 /** The fields of an Excalidraw element this code reads; the rest travels as is. */
 export interface El {
@@ -163,19 +164,6 @@ export class SharedCanvas {
     this.doc.on("afterTransaction", seen);
     return () => this.doc.off("afterTransaction", seen);
   }
-}
-
-export function toBase64(b: Uint8Array): string {
-  let s = "";
-  for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
-  return btoa(s);
-}
-
-export function fromBase64(s: string): Uint8Array {
-  const bin = atob(s);
-  const b = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
-  return b;
 }
 
 function messageId(): string {
