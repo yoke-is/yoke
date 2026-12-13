@@ -1,7 +1,7 @@
 //! `KitchenBridge`: every call Yoke makes to `kitchen` and `bd`, on this Mac or
 //! on another one over ssh.
 //!
-//! Remote calls load the account's login environment before running `/bin/sh -s`.
+//! Remote calls load the account's login PATH before running `/bin/sh -s`.
 //! SSH sees only a fixed wrapper; every command argument arrives on stdin and is
 //! parsed exactly once, by `/bin/sh`, through `quote::sh_quote`. One shared ssh
 //! connection per host (ControlMaster) keeps polling cheap.
@@ -504,7 +504,7 @@ impl KitchenBridge {
         Ok(out)
     }
 
-    /// Run `script` with `/bin/sh -s` in the remote login environment, over shared ssh.
+    /// Run `script` with `/bin/sh -s` and the remote login PATH, over shared ssh.
     fn ssh(&self, host: &str, script: &str, timeout: Duration) -> Result<Output> {
         self.no_guest()?;
         let ssh = self
@@ -1224,6 +1224,33 @@ fn remote_script(cwd: &str, argv: &[String]) -> String {
 
 fn ssh_args(control_dir: &Path, host: &str) -> Vec<String> {
     let cp = control_dir.join("cm-%C");
+    // Profile children must not inherit SSH's input/output channels. Only the final
+    // PATH is captured, without evaluating profile output as shell source.
+    let capture = format!(
+        "exec /bin/sh -c {}",
+        sh_quote(r#"printf '%s' "$PATH" > "$YOKE_BRIDGE_LOGIN_PATH_FILE""#)
+    );
+    let login = format!(
+        r#"shell=${{SHELL:-/bin/sh}};
+        case "${{shell##*/}}" in sh|bash|zsh|ksh) ;; *) exec /bin/sh -s ;; esac;
+        umask 077;
+        path_file=$(/usr/bin/mktemp "${{TMPDIR:-/tmp}}/yoke-login-path.XXXXXXXX") || exit 1;
+        trap '/bin/rm -f "$path_file"' EXIT;
+        trap 'exit 1' HUP INT TERM;
+        YOKE_BRIDGE_LOGIN_PATH_FILE=$path_file; export YOKE_BRIDGE_LOGIN_PATH_FILE;
+        if ! "$shell" -lc {capture} </dev/null >/dev/null 2>&1; then
+          echo 'Could not load remote login PATH' >&2; exit 1;
+        fi;
+        login_path=$(/bin/cat "$path_file" && printf .) || exit 1;
+        PATH=${{login_path%.}}; export PATH;
+        /bin/rm -f "$path_file";
+        trap - EXIT HUP INT TERM;
+        unset YOKE_BRIDGE_LOGIN_PATH_FILE;
+        exec /bin/sh -s"#,
+        capture = sh_quote(&capture)
+    );
+    // Keep the fixed SSH command on one line for the account's outer command shell.
+    let login = login.lines().map(str::trim).collect::<Vec<_>>().join(" ");
     vec![
         "-o".into(),
         "BatchMode=yes".into(),
@@ -1240,9 +1267,7 @@ fn ssh_args(control_dir: &Path, host: &str) -> Vec<String> {
         "-T".into(),
         "--".into(),
         host.to_string(),
-        // Profiles may print or read stdin. Preserve the payload's channels separately,
-        // then close those extra descriptors before executing any command from it.
-        r#"/bin/sh -c 'exec 3>&1 4<&0; exec "${SHELL:-/bin/sh}" -lc "exec /bin/sh -s <&4 >&3 3>&- 4<&-" </dev/null >/dev/null'"#.into(),
+        format!("/bin/sh -c {}", sh_quote(&login)),
     ]
 }
 
@@ -1640,14 +1665,10 @@ pub(crate) mod tests {
         assert!(j.contains("BatchMode=yes"));
         assert!(j.contains("ControlMaster=auto"));
         assert!(j.contains("ControlPath=/h/.yoke/ssh/cm-%C"));
-        assert_eq!(
-            &a[a.len() - 3..],
-            &[
-                "--",
-                "imac",
-                r#"/bin/sh -c 'exec 3>&1 4<&0; exec "${SHELL:-/bin/sh}" -lc "exec /bin/sh -s <&4 >&3 3>&- 4<&-" </dev/null >/dev/null'"#,
-            ]
-        );
+        assert_eq!(&a[a.len() - 3..a.len() - 1], &["--", "imac"]);
+        assert!(a.last().unwrap().starts_with("/bin/sh -c "));
+        // The wrapper is fixed; host-specific data never enters its shell source.
+        assert_eq!(a.last(), ssh_args(Path::new("/other"), "other").last());
     }
 
     #[test]
@@ -1908,6 +1929,78 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
                 "host {host}"
             );
         }
+    }
+
+    #[test]
+    fn unsupported_login_shell_keeps_plain_sh_commands_working() {
+        let rig = Rig::new();
+        let ssh = rig.dir.path().join("ssh");
+        let stub = fs::read_to_string(&ssh).unwrap();
+        fs::write(
+            ssh,
+            stub.replace("SHELL=/bin/sh", "SHELL=/not-installed/tcsh"),
+        )
+        .unwrap();
+        let project = rig.project("box", "chef", "/work/chef");
+        assert_eq!(
+            rig.bridge.status(&project).unwrap().sous().unwrap().state,
+            "idle"
+        );
+    }
+
+    #[test]
+    fn remote_login_background_jobs_do_not_hold_the_ssh_channel_open() {
+        let rig = Rig::new();
+        // A real SSH channel waits for output EOF, not just the remote shell's exit.
+        let ssh = rig.dir.path().join("ssh");
+        let stub = fs::read_to_string(&ssh).unwrap();
+        assert!(stub.contains("exec /bin/sh -c \"$1\""));
+        fs::write(
+            ssh,
+            stub.replacen("exec /bin/sh -c \"$1\"", "/bin/sh -c \"$1\" | /bin/cat", 1),
+        )
+        .unwrap();
+        let fifo = rig.dir.path().join("profile-input");
+        assert!(std::process::Command::new("/usr/bin/mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success());
+        let keeper = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&fifo)
+            .unwrap();
+        let profile = rig.dir.path().join(".profile");
+        fs::write(
+            &profile,
+            format!(
+                "{}\n/bin/cat <{} >/dev/null &\n",
+                fs::read_to_string(&profile).unwrap(),
+                sh_quote(fifo.to_str().unwrap())
+            ),
+        )
+        .unwrap();
+        let (finish, receiver) = std::sync::mpsc::channel();
+        // one-shot: release the fake profile's input on completion or timeout.
+        let release = std::thread::spawn(move || {
+            let timed_out = receiver.recv_timeout(Duration::from_secs(5)).is_err();
+            drop(keeper);
+            timed_out
+        });
+        let out = rig.bridge.run(
+            "box",
+            None,
+            &["kitchen".into(), "status".into()],
+            Duration::from_secs(2),
+        );
+        let _ = finish.send(());
+        let waited_for_background_job = release.join().unwrap();
+        assert!(
+            !waited_for_background_job,
+            "SSH waited for a profile's background job"
+        );
+        assert!(out.unwrap().success());
     }
 
     #[test]
