@@ -79,6 +79,15 @@ describe("the stop bar's errors", () => {
     await vi.waitFor(() => expect(stopBar()).toBeNull());
   });
 
+  it("names kitchens left suspended, with nothing to retry", () => {
+    stop.dismissedReopen = "";
+    stop.state = { ...running, left_suspended: ["yoke on local"] };
+    const bar = stopBar()!;
+    expect(bar.textContent).toContain("No project uses yoke on local any more, so it stays suspended.");
+    expect(bar.textContent).not.toContain("couldn't reopen");
+    expect([...bar.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Dismiss"]);
+  });
+
   it("offers no Retry once the line is dismissed", () => {
     stop.state = { ...running, not_reopened: ["api on studio: timed out"] };
     [...stopBar()!.querySelectorAll("button")].find((b) => b.textContent === "Dismiss")!.click();
