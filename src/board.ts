@@ -1212,7 +1212,7 @@ class Board {
             jump.addEventListener("click", () => this.links.show(m.key));
             const snippet = h("span", { class: "snippet" }, ...pills(m.parts));
             const bodyId = `mention-${encodeURIComponent(id)}-${encodeURIComponent(m.key)}`;
-            const item = h("button", { type: "button", class: "mention-expand", "data-msg": m.key, "aria-expanded": String(expanded), "aria-label": `Message from ${m.who}: ${m.snippet}`, "aria-controls": bodyId }, expanded ? "Collapse message" : snippet);
+            const item = h("button", { type: "button", class: "mention-expand", "data-msg": m.key, "aria-expanded": String(expanded), "aria-label": `Message from ${m.who}: ${m.snippet}`, "aria-controls": bodyId }, snippet);
             const full = h("div", { class: "mention-full", id: bodyId });
             full.hidden = !expanded;
             if (expanded) full.append(...this.mentionBody(m.text));
@@ -1221,7 +1221,6 @@ class Board {
               if (open) this.expandedMentions.add(m.key);
               else this.expandedMentions.delete(m.key);
               item.setAttribute("aria-expanded", String(open));
-              item.replaceChildren(open ? "Collapse message" : snippet);
               full.hidden = !open;
               if (open) full.replaceChildren(...this.mentionBody(m.text));
             });
