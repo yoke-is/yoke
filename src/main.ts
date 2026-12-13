@@ -1,3 +1,4 @@
+import { allocationOverlay } from "./components/allocation";
 import { watchRelay, watchRooms } from "./room";
 import { call, loadProjects, onRender, setMode, refreshProject, selectedProject, state, type GuestView } from "./app";
 import { becomeGuest, watchGuest, watchJoinLinks, welcome } from "./guest";
@@ -114,7 +115,7 @@ function draw(top: HTMLElement[]) {
   dropScrollers(ids);
   root.replaceChildren(
     ...top,
-    h("div", { class: `window${panel ? "" : " no-panel"}` }, sidebar(), toolbar(), main, panel, paneHandle("side"), panel ? paneHandle("panel") : null, liveOverlay(), dialogOverlay(), updatePrompt(), whatsNewModal(), reportModal(), signInOverlay()),
+    h("div", { class: `window${panel ? "" : " no-panel"}` }, sidebar(), toolbar(), main, panel, paneHandle("side"), panel ? paneHandle("panel") : null, liveOverlay(), dialogOverlay(), allocationOverlay(), updatePrompt(), whatsNewModal(), reportModal(), signInOverlay()),
   );
 }
 
