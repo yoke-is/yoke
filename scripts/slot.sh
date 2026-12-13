@@ -132,9 +132,11 @@ if [ -n "${YOKE_SLOT_HELD:-}" ] && alive "$YOKE_SLOT_HELD"; then skip=1; fi
 
 # The work runs in the foreground, so Ctrl-C reaches it and its children as usual. A trap runs
 # once the work has ended, so the slot is held exactly as long as the work runs.
-trap release EXIT
-trap 'release; exit 130' INT
-trap 'release; exit 143' TERM
+reader=""
+finish() { [ -z "$reader" ] || kill "$reader" 2>/dev/null; release; }
+trap finish EXIT
+trap 'finish; exit 130' INT
+trap 'finish; exit 143' TERM
 
 if [ "$mode" = hold ]; then
   [ -n "$skip" ] || acquire || true
@@ -142,14 +144,16 @@ if [ "$mode" = hold ]; then
   # Keep the slot until the caller closes our stdin or dies. cat runs in the background so a
   # signal to this process releases the slot at once rather than when stdin closes.
   cat > /dev/null <&0 &
-  wait $!
+  reader=$!
+  wait "$reader"
   exit 0
 fi
 
 [ $# -gt 0 ] || { echo "usage: slot.sh [--label TEXT] -- COMMAND [ARGS...]" >&2; exit 2; }
 [ -n "$label" ] || label="$*"
 [ -n "$skip" ] || acquire || true
-if [ -n "$held" ]; then YOKE_SLOT_HELD=$$ "$@"; else "$@"; fi
+# Nested work defers to this run, whether it got a slot or waited out the timeout.
+if [ -z "$skip" ]; then YOKE_SLOT_HELD=$$ "$@"; else "$@"; fi
 status=$?
 release
 exit "$status"
