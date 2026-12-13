@@ -172,7 +172,7 @@ pub fn redact(input: &str, home: Option<&str>) -> String {
     s = re(&URL_PASS, r"(://[^/\s:@]+:)[^@\s/]+@")
         .replace_all(&s, format!("${{1}}{R}@"))
         .into();
-    s = re(&PREFIXED, r"\b(sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|xox[abpr]-[A-Za-z0-9-]{8,}|re_[A-Za-z0-9_]{16,}|AKIA[A-Z0-9]{16}|ops_[A-Za-z0-9_-]{16,})")
+    s = re(&PREFIXED, r"\b(sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|xox[abpr]-[A-Za-z0-9-]{8,}|re_[A-Za-z0-9_]{16,}|AKIA[A-Z0-9]{16}|ops_[A-Za-z0-9_-]{16,}|xai-[A-Za-z0-9_-]{16,})")
         .replace_all(&s, R)
         .into();
     // A quoted value is redacted whole, spaces and escaped quotes included, up to its closing quote or the
@@ -346,6 +346,10 @@ mod tests {
             (
                 "key sk-ant-api03-ABCDEFGH12345678 used",
                 "key «redacted» used",
+            ),
+            (
+                "grok said xai-AbCdEfGh0123456789xyz bad",
+                "grok said «redacted» bad",
             ),
             (
                 "gh token ghp_ABCDEFGHIJKLMNOP1234 ok",

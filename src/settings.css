@@ -33,3 +33,5 @@
 .settings table.replacements td { padding: 0 8px 6px 0; }
 .settings table.replacements td:last-child { width: 1%; padding-right: 0; }
 .settings table.replacements input { box-sizing: border-box; width: 100%; }
+.settings .voiceprint p { margin: 0 0 10px; }
+.settings .voiceprint .passage blockquote { margin: 0 0 12px; padding: 10px 14px; border-left: 3px solid var(--amber); background: var(--side); font-size: 15px; line-height: 1.5; color: var(--ink); }
