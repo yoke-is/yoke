@@ -72,6 +72,7 @@ pub struct Check {
     #[serde(skip)]
     folder: String,
     phase: &'static str,
+    cleanup_pending: bool,
     tools: Vec<Tool>,
     free_gb: f64,
     detail: String,
@@ -208,6 +209,7 @@ fn inspect(remote: &impl Remote, target: &Target) -> Result<Check> {
         detail = "Claude's sign-in link couldn't be read. Cancel setup and try again.";
     }
     Ok(Check {
+        cleanup_pending: false,
         arch: fields.get("arch").unwrap_or(&"").to_string(),
         folder: fields
             .get("folder_real")
@@ -406,7 +408,75 @@ fn remember_engine(b: &KitchenBridge, target: &Target, id: &str) -> Result<()> {
     }
     Ok(())
 }
+static CLEANUP_WARNINGS: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+fn cleanup_memory_key(b: &KitchenBridge, target: &Target) -> String {
+    format!("{}:{}", b.store().dir().display(), target.key())
+}
+fn cleanup_entries(b: &KitchenBridge) -> Result<Vec<String>> {
+    match std::fs::read(b.store().dir().join("worker-cleanup.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|_| failed("Worker cleanup history couldn't be read.")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(e.into()),
+    }
+}
+fn cleanup_detail(b: &KitchenBridge, target: &Target) -> Option<&'static str> {
+    let in_memory = CLEANUP_WARNINGS
+        .get_or_init(|| Mutex::new(Default::default()))
+        .lock()
+        .unwrap()
+        .contains(&cleanup_memory_key(b, target));
+    match cleanup_entries(b) {
+        Ok(entries) if in_memory || entries.contains(&target.key()) => Some("The supervisor may still be running. Retry setup or disconnect this worker to confirm it stopped."),
+        Ok(_) => None,
+        Err(_) => Some("Worker cleanup history couldn't be read. Existing agents were kept."),
+    }
+}
+fn clear_cleanup(b: &KitchenBridge, target: &Target) -> Result<()> {
+    let mut entries = cleanup_entries(b)?;
+    let key = target.key();
+    if entries.contains(&key) {
+        entries.retain(|entry| entry != &key);
+        crate::store::write_json(&b.store().dir().join("worker-cleanup.json"), &entries)?;
+    }
+    CLEANUP_WARNINGS
+        .get_or_init(|| Mutex::new(Default::default()))
+        .lock()
+        .unwrap()
+        .remove(&cleanup_memory_key(b, target));
+    Ok(())
+}
+fn empty_check(target: &Target, detail: &str) -> Check {
+    Check {
+        arch: String::new(),
+        folder: target.folder.clone(),
+        provider: "codex",
+        phase: "blocked",
+        cleanup_pending: false,
+        tools: vec![],
+        free_gb: 0.0,
+        detail: detail.into(),
+        code: None,
+        url: None,
+        project: None,
+    }
+}
+
 fn cleanup_note(b: &KitchenBridge, target: &Target, id: Option<&str>) {
+    CLEANUP_WARNINGS
+        .get_or_init(|| Mutex::new(Default::default()))
+        .lock()
+        .unwrap()
+        .insert(cleanup_memory_key(b, target));
+    let _ = std::fs::create_dir_all(b.store().dir());
+    if let Ok(mut entries) = cleanup_entries(b) {
+        let key = target.key();
+        if !entries.contains(&key) {
+            entries.push(key);
+            let _ =
+                crate::store::write_json(&b.store().dir().join("worker-cleanup.json"), &entries);
+        }
+    }
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     if let Ok(mut file) = std::fs::OpenOptions::new()
@@ -517,6 +587,11 @@ fn valid_signin_code(code: &str) -> bool {
 }
 
 fn connected(b: &KitchenBridge, target: &Target, mut check: Check) -> Check {
+    if let Some(detail) = cleanup_detail(b, target) {
+        check.cleanup_pending = true;
+        check.phase = "blocked";
+        check.detail = detail.into();
+    }
     if let Ok(all) = load(b) {
         check.project = all
             .iter()
@@ -592,18 +667,7 @@ pub fn act(
         if let Some(flag) = jobs().lock().unwrap().get(&key) {
             flag.store(true, Ordering::SeqCst);
         }
-        return Ok(Check {
-            arch: String::new(),
-            folder: target.folder.clone(),
-            provider: "codex",
-            phase: "blocked",
-            tools: vec![],
-            free_gb: 0.0,
-            detail: "Setup cancelled. Installed tools and your project files were kept.".into(),
-            code: None,
-            url: None,
-            project: None,
-        });
+        return Ok(connected(&b, &target, empty_check(&target, "Cancellation requested. Check this Mac to confirm setup stopped. Installed tools and project files were kept.")));
     }
     if stop.is_stopped() {
         return Err(failed(
@@ -671,10 +735,14 @@ pub fn act(
             }
             prepare(&remote, &target)
         }
-        Action::Check | Action::Status => Ok(signin_result(
-            &target,
-            connected(&b, &target, inspect(&remote, &target)?),
-        )),
+        Action::Check | Action::Status => {
+            let check = if let Some(detail) = cleanup_detail(&b, &target) {
+                empty_check(&target, detail)
+            } else {
+                inspect(&remote, &target)?
+            };
+            Ok(signin_result(&target, connected(&b, &target, check)))
+        }
         Action::Login => {
             let check = inspect(&remote, &target)?;
             if check.phase != "signin" {
@@ -934,6 +1002,7 @@ pub fn act(
             if stop.is_stopped() || cancel.load(Ordering::SeqCst) {
                 return Err(failed("Worker setup stopped."));
             }
+            clear_cleanup(&b, &target)?;
             new_engine.armed = false;
             check.phase = "running";
             check.detail="Worker agent is running on your other Mac. Disconnect stops only this worker; installed tools stay.".into();
@@ -950,18 +1019,19 @@ pub fn act(
                 Some(i) => i,
                 None => {
                     let engines = owned_engines(&b)?;
-                    if let Some(engine) = engines
+                    let owned: Vec<_> = engines
                         .iter()
-                        .find(|e| e.host == target.host && e.folder == target.folder)
-                    {
-                        if !b
-                            .list_kitchens(&target.host)?
-                            .iter()
-                            .any(|k| k.id == engine.kitchen && k.running)
-                        {
-                            return Ok(Check { arch: String::new(), folder: target.folder.clone(), provider: "codex", phase: "blocked", tools: vec![], free_gb: 0.0, detail: "Setup disconnected before a worker connection was added. Installed tools and project files were kept.".into(), code: None, url: None, project: None });
+                        .filter(|e| e.host == target.host && e.folder == target.folder)
+                        .collect();
+                    if !owned.is_empty() {
+                        let listed = b.list_kitchens(&target.host)?;
+                        if owned.iter().any(|engine| {
+                            listed.iter().any(|k| k.id == engine.kitchen && k.running)
+                        }) {
+                            return Err(failed("The supervisor is still running. Retry setup to reconnect, then disconnect it."));
                         }
-                        return Err(failed("The supervisor is still running. Retry setup to reconnect, then disconnect it."));
+                        clear_cleanup(&b, &target)?;
+                        return Ok(empty_check(&target, "Setup disconnected before a worker connection was added. Installed tools and project files were kept."));
                     }
                     return Err(failed("No worker connection is recorded for this folder."));
                 }
@@ -1032,6 +1102,7 @@ pub fn act(
                     }
                 }
             }
+            clear_cleanup(&b, &target)?;
             if c.created_project
                 && b.store()
                     .load_projects()?
@@ -1044,6 +1115,7 @@ pub fn act(
             all.remove(i);
             save(&b, &all)?;
             Ok(Check {
+                cleanup_pending: false,
                 arch: String::new(),
                 folder: target.folder.clone(),
                 provider: "codex",
@@ -1443,6 +1515,12 @@ printf 'credential remains remote' > "$HOME/signed-in"
             .unwrap()
             .replace("const timeoutMs = 600000;", "const timeoutMs = 100;")
             .replace("const timer = setTimeout(terminate, timeoutMs);", "let timer; const receipt = setInterval(function () { if (require('fs').existsSync(process.env.TEST_PID_FILE)) { clearInterval(receipt); timer = setTimeout(terminate, timeoutMs); } }, 10);");
+        let js = js.replace(
+            "function finish(code) {",
+            "function finish(code) { clearInterval(receipt);",
+        );
+        assert!(js.contains("const receipt = setInterval"));
+        assert!(js.contains("function finish(code) { clearInterval(receipt);"));
         let mut child = std::process::Command::new("node")
             .args(["-e", &js])
             .env(
@@ -1910,7 +1988,7 @@ esac
         }
     }
     #[test]
-    fn private_node_is_used_ahead_of_an_older_existing_node_without_replacing_it() {
+    fn private_node_probe_uses_the_worker_copy_ahead_of_an_existing_node() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join(".local/bin");
@@ -1948,6 +2026,48 @@ esac
         assert!(dir.path().join("private-node-used").exists());
         assert!(!dir.path().join("old-node-used").exists());
         assert_eq!(std::fs::read_to_string(bin.join("node")).unwrap(), old);
+    }
+    #[test]
+    fn cleanup_review_stale_history_must_not_hide_a_newer_running_engine() {
+        let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
+        let t = Target {
+            host: "box".into(),
+            folder: "/work/chef".into(),
+            name: "Worker".into(),
+            signin_code: None,
+        };
+        remember_engine(&bridge, &t, "i0").unwrap();
+        remember_engine(&bridge, &t, "i1").unwrap();
+        let result = act(
+            Arc::new(bridge),
+            Arc::new(crate::stop::Stop::load(dir.path())),
+            t,
+            Action::Disconnect,
+        );
+        assert!(
+            result.is_err(),
+            "an older stopped engine must not hide a newer running one"
+        );
+    }
+    #[test]
+    fn cleanup_review_failed_cleanup_is_visible_in_setup() {
+        let rig = crate::bridge::tests::Rig::new();
+        let t = target();
+        cleanup_note(&rig.bridge, &t, Some("unconfirmed"));
+        let ready = inspect(&fake(vec![out(facts(true, true))]), &t).unwrap();
+        let check = connected(&rig.bridge, &t, ready);
+        assert_eq!(check.phase, "blocked");
+        assert!(check.detail.contains("supervisor"));
+        assert!(check.cleanup_pending);
+        CLEANUP_WARNINGS
+            .get()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .remove(&cleanup_memory_key(&rig.bridge, &t));
+        assert!(cleanup_detail(&rig.bridge, &t).is_some());
+        clear_cleanup(&rig.bridge, &t).unwrap();
+        assert!(cleanup_detail(&rig.bridge, &t).is_none());
     }
     #[test]
     fn installer_skips_working_tools_and_cleans_only_its_own_failed_download() {
