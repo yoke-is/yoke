@@ -44,6 +44,8 @@ export interface Item {
   /** The chat message it traces back to, and that line's exact time when known. */
   message: string | null;
   messageAt?: number;
+  /** All source line identifiers retained by Sparkle. */
+  turnIds?: string[];
   beads: string[];
   /** Saved with `bd remember`, or found in the chat by Sparkle. */
   origin: "saved" | "found";
@@ -112,7 +114,7 @@ export function memoryItems(moments: Moment[], known: Set<string>, filter: Filte
     const human = m.message ? (m.human ?? null) : said === "person" ? m.speaker.name : null;
     const source: Source = human ? "person" : m.message ? "agent" : "unknown";
     const via = said === "agent" ? m.speaker.name : null;
-    items.push({ id: m.id, category, text: headline(m), human, via, source, at: m.at, message: m.message ?? null, messageAt: m.at, beads: refs(`${m.title ?? ""} ${m.text}`), origin: "found" });
+    items.push({ id: m.id, category, text: headline(m), human, via, source, at: m.at, message: m.message ?? null, messageAt: m.at, turnIds: m.turn_ids, beads: refs(`${m.title ?? ""} ${m.text}`), origin: "found" });
   }
   return withoutEchoes(items)
     .filter((it) => passes(it.source, filter))

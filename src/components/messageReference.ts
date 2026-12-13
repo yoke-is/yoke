@@ -3,6 +3,16 @@ import { MessageSquare } from "lucide";
 import { button } from "../dom";
 import { icon } from "./icons";
 
+/** A full chat destination (including an optional reply index) behind its short label. */
+export function messagePill(key: string, show: (key: string) => void): HTMLButtonElement {
+  const id = key.split("#")[0];
+  const pill = button([icon(MessageSquare, 12), `msg-${id.slice(-7)}`], () => show(key), "chip msg-pill");
+  const reply = key.split("#")[1];
+  pill.title = `Show Yoke message ${id}${reply === undefined ? "" : ` reply ${Number(reply) + 1}`} in chat`;
+  pill.setAttribute("aria-label", pill.title);
+  return pill;
+}
+
 /** Decorate explicit Yoke message citations; other text keeps its caller's bead/code rendering. */
 export function messageReferences(text: string, show: (id: string) => void, decorate: (text: string) => (Node | string)[] = (t) => [t]): (Node | string)[] {
   const refs = /\bYoke msg ([0-7][0-9A-HJKMNP-TV-Z]{25})\b/g;
@@ -11,9 +21,7 @@ export function messageReferences(text: string, show: (id: string) => void, deco
   for (const match of text.matchAll(refs)) {
     parts.push(...decorate(text.slice(at, match.index)));
     const id = match[1];
-    const pill = button([icon(MessageSquare, 12), `msg-${id.slice(-7)}`], () => show(id), "chip msg-pill");
-    pill.title = `Show Yoke message ${id} in chat`;
-    pill.setAttribute("aria-label", `Show Yoke message ${id} in chat`);
+    const pill = messagePill(id, show);
     parts.push(pill);
     at = match.index! + match[0].length;
   }
