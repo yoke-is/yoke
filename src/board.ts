@@ -6,7 +6,7 @@
 import "./board.css";
 import { chiclet } from "./components/chiclet";
 import { markIcon } from "./components/beadMark";
-import { ChevronDown, ChevronRight, Send, Undo2, X } from "lucide";
+import { ChevronDown, ChevronRight, MessageSquare, Send, Undo2, X } from "lucide";
 import {
   COLUMNS,
   PRIORITIES,
@@ -58,6 +58,8 @@ export const TOAST_MS = 8000;
 export interface ChatLinks {
   mentions: (id: string) => BeadMention[];
   show: (key: string) => void;
+  /** Start a chat message about a bead ("re: <id> "), shown in the chat. */
+  refer?: (id: string) => void;
 }
 const NO_LINKS: ChatLinks = { mentions: () => [], show: () => {} };
 
@@ -942,7 +944,14 @@ class Board {
     }
     // A guest's canvas arrives with live rooms; until then only the host draws.
     const canvas = !this.room && data && !("kind" in data) && hasCanvas(data.bead.issue_type);
-    const head = h("div", { class: "drawer-head" }, h("span", { class: "chip" }, id), canvas ? this.tabs(id, "details") : "", close);
+    const refer = this.links.refer;
+    let talk: HTMLButtonElement | null = null;
+    if (refer) {
+      talk = h("button", { type: "button", class: "refer", "aria-label": "Write about this in the chat", title: "Write about this in the chat" }, icon(MessageSquare, 15));
+      talk.addEventListener("click", () => refer(id));
+    }
+    const actions = h("span", { class: "drawer-actions" }, talk, close);
+    const head = h("div", { class: "drawer-head" }, h("span", { class: "chip" }, id), canvas ? this.tabs(id, "details") : "", actions);
     const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, head, ...body);
     panel.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") this.close();

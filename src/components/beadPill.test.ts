@@ -29,6 +29,20 @@ describe("bead pills in a reply", () => {
     expect(openBead).toHaveBeenCalledWith("yoke-1v8.4");
   });
 
+  it("shows a known id in a sent message as a pill too, beside an @mention", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    chat.beadIds.set("p", new Set(["yoke-1v8"]));
+    chat.threads.set("p", [{ type: "sent", id: "m3", at: 1, text: "re: yoke-1v8 can @AD land this? yoke-zzz too", to: "p", label: "Concierge" }] as never);
+    const bubble = chatView(p as never).querySelector('[data-msg="m3"] .bubble')!;
+    expect([...bubble.querySelectorAll(".bead-pill")].map((b) => b.textContent)).toEqual(["yoke-1v8"]);
+    expect(bubble.textContent).toContain("yoke-zzz too");
+    openBead.mockClear();
+    bubble.querySelector<HTMLButtonElement>(".bead-pill")!.click();
+    expect(openBead).toHaveBeenCalledWith("yoke-1v8");
+  });
+
   it("shows mem:<key> as a memory pill that opens the Memory view; a guest's is only a label", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./chatView");
