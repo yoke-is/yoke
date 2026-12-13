@@ -425,6 +425,11 @@ impl Control {
             .open("presence", &self.rec.room, f.body.as_deref()?)
             .ok()?;
         let asked: serde_json::Value = serde_json::from_slice(&plain).ok()?;
+        // Sealed, so the relay can't change it: this Mac's own answer, relabelled as the
+        // phone's, says `host`.
+        if asked["remote"] != "online" {
+            return None;
+        }
         let n = asked["n"].as_u64()?;
         Some(self.out(
             "presence",
@@ -1707,6 +1712,17 @@ mod tests {
         let mut bare = phone_beat(&c, OWNER, "remote", 0);
         bare.body = Some(c.key.seal("presence", &c.rec.room, "remote", b"{}"));
         assert!(c.on_frame(bare, &h).is_empty(), "nothing to echo");
+        let mut mine = phone_beat(&c, OWNER, "remote", 45);
+        mine.body = Some(c.key.seal(
+            "presence",
+            &c.rec.room,
+            "host",
+            br#"{"host":"online","n":45}"#,
+        ));
+        assert!(
+            c.on_frame(mine, &h).is_empty(),
+            "its own answer, relabelled, isn't the phone"
+        );
         c.retired = true;
         assert!(c
             .on_frame(phone_beat(&c, OWNER, "remote", 44), &h)
