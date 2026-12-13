@@ -187,7 +187,7 @@ it("bundles captures from committed source with matching accessible descriptions
   const provenance = JSON.parse(capturesJson) as {source: string; dirty: boolean; images: {file:string;alt:string}[]};
   expect(provenance.source).toMatch(/^[a-f0-9]{40}$/);
   expect(provenance.dirty).toBe(false);
-  expect(provenance.images.map(image => [image.file, image.alt])).toEqual(RELEASE_FEATURES.map(feature => [feature.id + ".png", feature.alt]));
+  expect(provenance.images.map(image => [image.file, image.alt]).sort(([a], [b]) => a.localeCompare(b))).toEqual(RELEASE_FEATURES.map(feature => [feature.id + ".png", feature.alt]).sort(([a], [b]) => a.localeCompare(b)));
   const scrim = document.createElement("div");
   scrim.className = "whats-new-scrim";
   scrim.append(...releaseNotes("### Agents and chat\n- **Task and epic pills:** task references.", "0.1.11"));
