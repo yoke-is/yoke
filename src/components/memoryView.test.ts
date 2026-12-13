@@ -115,6 +115,12 @@ describe("the Memory view", () => {
       expect(document.querySelector(`.mem-timeline [data-id="${id}"].on`)).not.toBeNull();
       expect(scroll.mock.contexts.some((row) => (row as HTMLElement).dataset.id === id)).toBe(true);
       expect(document.querySelector(".mem-edit")).toBeNull();
+      scroll.mockClear();
+      const { leaveMemory } = await import("./memoryView");
+      leaveMemory();
+      document.body.replaceChildren(memoryView(p));
+      await flush();
+      expect(scroll).not.toHaveBeenCalled();
     } finally { vi.mocked(render).mockReset(); scroll.mockRestore(); }
   });
 
