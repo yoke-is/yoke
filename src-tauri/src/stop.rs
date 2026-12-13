@@ -978,6 +978,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "open_url",
     "open_in_app",
     "get_settings",
+    "ai_status",
+    "set_ai_enabled",
     "set_guidelines",
     "set_replacements",
     "set_bot_alias",

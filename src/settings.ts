@@ -1,4 +1,5 @@
 // Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the toolbar's Add agent.
+import { aiSettings } from "./aiSettings";
 import "./settings.css";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import type { UiError } from "./logic";
@@ -64,6 +65,7 @@ const msg = (e: unknown) => (e && typeof e === "object" && "message" in e ? Stri
 
 let view: HTMLElement | null = null;
 let removeScrollListener: (() => void) | null = null;
+let disposeAi: (() => void) | null = null;
 
 /** The Settings screen; built once while open so typing survives re-renders. */
 export function settingsView(call: Call, onClose: () => void): HTMLElement {
@@ -149,6 +151,8 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
   >;
   const trySelect = h("select", { "aria-label": "Bot" });
   const tryText = h("input", { placeholder: "Say hello", "aria-label": "Message to the bot" });
+  const ai = aiSettings(call);
+  disposeAi = ai.dispose;
   const accounts = accountsSection(call);
   const phone = phoneSection(call);
   const onePassword = onePasswordSection(call);
@@ -354,6 +358,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
         h("div", { class: "row" }, btn("Save", () => save(() => call("set_guidelines", { text: guidelines.value }), "Saved guidelines."))),
       ),
       accounts,
+      ai.element,
       phone,
       h(
         "section",
@@ -470,6 +475,8 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
     cancelTry?.();
     removeScrollListener?.();
     removeScrollListener = null;
+    disposeAi?.();
+    disposeAi = null;
     view = null;
     onClose();
   }
@@ -481,6 +488,8 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
 
 /** Drop the cached screen (e.g. when navigating away). */
 export function closeSettings() {
+  disposeAi?.();
+  disposeAi = null;
   removeScrollListener?.();
   removeScrollListener = null;
   view = null;
