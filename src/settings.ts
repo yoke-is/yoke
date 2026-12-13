@@ -71,6 +71,15 @@ let removeScrollListener: (() => void) | null = null;
 let disposeAi: (() => void) | null = null;
 
 /** The Settings screen; built once while open so typing survives re-renders. */
+let requestedSection: string | null = null;
+let revealSection: (() => void) | null = null;
+
+/** Select a Settings section, including one whose integration is still loading. */
+export function focusSettingsSection(label: string) {
+  requestedSection = label;
+  revealSection?.();
+}
+
 export function settingsView(call: Call, onClose: () => void): HTMLElement {
   if (view) return view;
   const el = h("section", { class: "settings", "aria-label": "Settings" });
@@ -95,6 +104,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
       return button;
     }));
     highlight(currentSection);
+    revealSection?.();
   };
   const highlight = (label: string) => {
     currentSection = label;
@@ -102,6 +112,20 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
       if (button.textContent === label) button.setAttribute("aria-current", "location");
       else button.removeAttribute("aria-current");
     }
+  };
+  revealSection = () => {
+    const target = sections.find((part) => part.querySelector("h2")?.textContent === requestedSection);
+    if (!target) return;
+    const label = requestedSection!;
+    requestedSection = null;
+    queueMicrotask(() => {
+      if (!target.isConnected) return;
+      target.scrollIntoView({ block: "start" });
+      highlight(label);
+      const focus = target.querySelector<HTMLElement>("input:not([disabled]), textarea:not([disabled]), button:not([disabled]), select:not([disabled])") ?? target;
+      if (focus === target) target.setAttribute("tabindex", "-1");
+      focus.focus({ preventScroll: true });
+    });
   };
   const onScroll = (event: Event) => {
     const scroller = event.target;
@@ -578,6 +602,8 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
 
 /** Drop the cached screen (e.g. when navigating away). */
 export function closeSettings() {
+  requestedSection = null;
+  revealSection = null;
   disposeAi?.();
   disposeAi = null;
   removeScrollListener?.();
