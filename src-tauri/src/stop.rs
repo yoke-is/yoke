@@ -1766,9 +1766,14 @@ mod tests {
 
     #[test]
     fn a_panic_while_the_saved_stop_is_held_doesnt_break_the_stop() {
+        let fake = Arc::new(Fake::with(
+            &[("local", "yoke")],
+            &[("local", vec![info("k1", "yoke", true)])],
+        ));
         let d = tempfile::tempdir().unwrap();
-        let s = Arc::new(Stop::load(d.path()));
+        let s = stop_with(d.path(), &fake);
         s.stop("key");
+        until("every kitchen answered", || s.state().settled);
         let held = Arc::clone(&s);
         let _ = std::thread::spawn(move || {
             let _g = held.saved();
@@ -1777,8 +1782,11 @@ mod tests {
         .join();
         assert!(s.saved.is_poisoned());
         assert!(s.state().stopped);
-        assert!(!s.suspended(&kref("local", "yoke")));
+        assert!(s.suspended(&kref("local", "yoke")));
+        // A pass under the poisoned lock still runs to the end.
         s.stop("button");
+        until("the retry answered", || s.state().settled);
+        assert!(s.state().checked);
         assert!(!s.resume(&[]).unwrap().stopped);
         assert!(s.stop("key").stopped);
     }
