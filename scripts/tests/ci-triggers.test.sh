@@ -43,6 +43,11 @@ classify=$(awk '
   body && /^          / { sub(/^          /, ""); print; next }
   body { exit }
 ' .github/workflows/ci.yml)
+if [ -z "$classify" ]; then
+  echo "FAIL can't read the classify run block in .github/workflows/ci.yml"
+  exit 1
+fi
+# The gh stub exercises the old changed-file classifier if it is reintroduced.
 # A Rust PR used to request the same macOS matrix twice (here and in its merge group).
 gh() { printf '%s\n' src-tauri/src/lib.rs; }
 export -f gh

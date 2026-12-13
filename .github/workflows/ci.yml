@@ -18,6 +18,7 @@ concurrency:
 jobs:
   # Reserve scarce macOS runners for the exact commits the merge queue will land.
   # PRs get Linux feedback first; both Rust feature sets still gate every merge group.
+  # Even CI/script changes defer macOS feedback until the queue to avoid duplicate builds.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -27,7 +28,6 @@ jobs:
       - uses: actions/checkout@v4
       - name: Classifier tests
         run: |
-          bash scripts/tests/needs-macos.test.sh
           bash scripts/tests/ci-triggers.test.sh
       - id: classify
         run: |
