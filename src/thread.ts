@@ -394,7 +394,7 @@ export function mayNameBeads(text: string, known: Iterable<string>): boolean {
   for (const { text: t } of referenceTokens(text)) {
     if (resolved.has(t)) continue;
     // Display aliases are evidence only after lookup; prose can share their shape.
-    if (/^(?:task|epic)-/.test(t) && !prefixes.includes(t.slice(0, t.indexOf("-")))) continue;
+    if (/^(?:task|epic|bug|feature|chore)-/.test(t) && !prefixes.includes(t.slice(0, t.indexOf("-")))) continue;
     if (prefixes.length ? prefixes.some((p) => t.startsWith(`${p}-`)) : /^[A-Za-z]/.test(t) && /\d/.test(t.slice(t.indexOf("-")))) return true;
   }
   return false;
