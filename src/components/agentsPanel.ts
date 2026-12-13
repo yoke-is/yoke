@@ -4,7 +4,7 @@ import { agents, autoRetire, ensureBrief, keepAgent, renameAgent, renameConcierg
 import { clockKey, retireText, retiresIn } from "../autoRetire";
 import { agentName, agentTone, hasWork, heldLine, kindOf, leadingBead, retireQuestion, stateWord, taskBead, workingLine } from "../agentLogic";
 import { chat, ensureBeadIds, loadBeadIds } from "../chat";
-import { beadChip } from "./chatView";
+import { beadChip } from "./beadChip";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";

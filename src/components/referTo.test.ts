@@ -73,6 +73,40 @@ describe("writing about a task from its card", () => {
     expect(m.pill()).toBeNull();
   });
 
+  it("a task picked while the message is on its way stays for the next one; a failed send keeps the pill", async () => {
+    const m = await load();
+    let arrive: (v: unknown) => void = () => {};
+    app.call.mockImplementationOnce(() => new Promise((r) => (arrive = r)));
+    m.referTo(p as never, "yoke-1v8");
+    m.box().value = "first";
+    m.box().dispatchEvent(new Event("input"));
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await flush();
+    m.referTo(p as never, "yoke-96ij.5");
+    arrive({ type: "sent", id: "m1", at: Date.now(), text: "re: yoke-1v8 first", to: "p", label: "AD" });
+    await flush();
+    expect(m.pill()).toBe("yoke-96ij.5");
+    app.call.mockImplementationOnce(async () => {
+      throw { kind: "send", message: "offline" };
+    });
+    m.box().value = "second";
+    m.box().dispatchEvent(new Event("input"));
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await flush();
+    expect(app.call).toHaveBeenLastCalledWith("chat_send", expect.objectContaining({ text: "re: yoke-96ij.5 second" }));
+    expect(m.pill()).toBe("yoke-96ij.5");
+  });
+
+  it("is forgotten with its project", async () => {
+    const m = await load();
+    document.body.replaceChildren(m.chatView(p as never));
+    m.referTo(p as never, "yoke-1v8");
+    const { dropComposers } = await import("./composer");
+    dropComposers(new Set());
+    document.body.replaceChildren(m.chatView(p as never));
+    expect(m.pill()).toBeNull();
+  });
+
   it("the pill's × or Backspace at the start of the words takes it away; the words stay", async () => {
     const m = await load();
     m.referTo(p as never, "yoke-1v8");
