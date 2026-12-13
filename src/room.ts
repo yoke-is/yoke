@@ -33,7 +33,7 @@ const notes = new Map<string, string>();
 const loading = new Set<string>();
 /** Projects whose "Close room" was clicked once and awaits the second click. */
 const closing = new Set<string>();
-/** Projects with a saved room that can't be read, so none can be made. */
+/** Projects with a saved room that can't be read or reopened, so none can be made. */
 const unreadable = new Set<string>();
 
 async function run(p: Project, f: () => Promise<RoomView | null | void>) {
@@ -104,7 +104,7 @@ export function roomFacts(p: Project): HTMLElement {
   const tag = (el: HTMLElement, purpose: string) => withContext(el, controlContext(purpose, p));
   if (!r) {
     const start = button("Invite someone to this project", () => signedIn("create a room", () => void run(p, () => call<RoomView>("room_create", { id: p.id }))), "link");
-    // A saved room that can't be read blocks a new one until it is forgotten.
+    // A saved room that can't be read or reopened blocks a new one until it is forgotten.
     const forget = !unreadable.has(p.id)
       ? null
       : closing.has(p.id)
