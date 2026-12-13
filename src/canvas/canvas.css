@@ -22,9 +22,11 @@
 /* Editor controls that can't work inside the app: the library browser opens excalidraw.com in a new
    window, publishing sends the library to Excalidraw's server, and a web embed is an iframe the CSP
    refuses. The Web Embed item is matched as the one after Frame: the Mermaid item shares its test id.
-   The empty library's hint points at the hidden browser, so it gets the hint without it. */
+   The menu is the only way to the Web Embed tool here (it has no shortcut, and the adapter doesn't
+   render Excalidraw's command palette), and with validateEmbeddable off no link becomes an iframe. The empty library's hint points at the
+   hidden browser, so it is replaced with the hint Excalidraw shows when there's nothing to browse. */
 .canvas-panel .excalidraw .library-menu-browse-button,
 .canvas-panel .excalidraw [data-testid="lib-dropdown--remove"],
 .canvas-panel .excalidraw [data-testid="toolbar-frame"] + [data-testid="toolbar-embeddable"] { display: none; }
-.canvas-panel .excalidraw .library-menu-items__no-items__hint { font-size: 0; }
-.canvas-panel .excalidraw .library-menu-items__no-items__hint::after { content: "Select an item on canvas to add it here."; font-size: 14px; }
+.canvas-panel .excalidraw .library-menu-items__no-items__hint { display: none; }
+.canvas-panel .excalidraw .library-menu-items__no-items::after { content: "Select an item on canvas to add it here."; font-size: 14px; text-align: center; }
