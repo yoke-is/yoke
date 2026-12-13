@@ -33,6 +33,7 @@ pub mod quote;
 pub mod relay;
 pub mod replacements;
 pub mod report;
+pub mod risk;
 pub mod room;
 pub mod rooms;
 pub mod said;
@@ -65,6 +66,7 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 /// since a guest may run exactly what GUEST_SAFE lists.
 #[cfg(test)]
 const HOST_ONLY: &[&str] = &[
+    "set_risk_levels",
     // The host's own project kitchens.
     "stop_suspended_kitchens",
     "stop_retry_reopen",
@@ -1166,6 +1168,7 @@ struct SettingsView {
     tools: store::ToolPaths,
     auto_update: bool,
     guidelines: String,
+    risk_levels: risk::Definitions,
     replacements: Vec<replacements::Replacement>,
     /// Set when `replacements.json` couldn't be read and was moved aside to this file.
     replacements_moved: Option<String>,
@@ -1191,6 +1194,7 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             tools: c.tools,
             auto_update: !c.no_auto_update,
             guidelines: b.store().guidelines_or_empty(),
+            risk_levels: risk::load(b.store().dir())?,
             replacements: table,
             replacements_moved: moved.map(|p| p.display().to_string()),
             instructions: instructions::default_text(b.store())?,
@@ -1206,6 +1210,11 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
 #[tauri::command]
 async fn set_guidelines(b: State<'_, Bridge>, text: String) -> R<()> {
     blocking(&b, move |b| Ok(b.store().set_guidelines(&text)?)).await
+}
+
+#[tauri::command]
+async fn set_risk_levels(b: State<'_, Bridge>, definitions: risk::Definitions) -> R<()> {
+    blocking(&b, move |b| Ok(risk::save(b.store().dir(), &definitions)?)).await
 }
 
 #[tauri::command]
@@ -2646,6 +2655,7 @@ pub fn run() {
             open_in_app,
             get_settings,
             set_guidelines,
+            set_risk_levels,
             set_replacements,
             set_bot_alias,
             set_sparkle,

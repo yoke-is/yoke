@@ -979,6 +979,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "open_in_app",
     "get_settings",
     "set_guidelines",
+    "set_risk_levels",
     "set_replacements",
     "set_bot_alias",
     "set_sparkle",

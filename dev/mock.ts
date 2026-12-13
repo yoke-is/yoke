@@ -892,8 +892,17 @@ mockIPC(async (cmd, args) => {
     case "account_signin_cancel":
       signin = null;
       return null;
+    case "set_risk_levels":
+      if (Object.values(a.definitions).some((value) => typeof value !== "string" || !value.trim() || value.length > 8000)) throw { kind: "invalid", message: "Each risk definition needs text." };
+      localStorage.setItem("yoke-mock-risk-levels", JSON.stringify(a.definitions));
+      return null;
     case "get_settings":
-      return { sparkle: sparkle(), auto_update: autoUpdate(), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
+      return { risk_levels: JSON.parse(localStorage.getItem("yoke-mock-risk-levels") ?? "null") ?? {
+        low: "Wording, styling, tests, docs, internal tooling, easy to undo, nobody else affected.",
+        medium: "New or changed visible features and normal-path fixes, undone by the next release.",
+        high: "Data formats and migrations, sign-in and security, billing logic, relay protocol, releases: harder to undo or affects others.",
+        very_high: "Irreversible or outward: real money, live secrets or partner accounts, deleting someone's data, emailing or posting to users, legal/trademark.",
+      }, sparkle: sparkle(), auto_update: autoUpdate(), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
     case "set_replacements": {
       const rows = (a.rows as unknown as { heard: string; write: string }[]).map((r) => ({ heard: r.heard.trim(), write: r.write.trim() })).filter((r) => r.heard);
       localStorage.setItem(REPLACEMENTS_KEY, JSON.stringify(rows));
