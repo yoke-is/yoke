@@ -50,7 +50,7 @@ describe("kitchenLabel", () => {
   it("names the host", () => {
     expect(kitchenLabel(p("local", "yoke"))).toBe("yoke on this Mac");
     expect(kitchenLabel(p("imac", "ap"))).toBe("ap on imac");
-    expect(kitchenLabel(p("imac", ""))).toBe("finding kitchen on imac");
+    expect(kitchenLabel(p("imac", ""))).toBe("finding swarm on imac");
   });
 });
 

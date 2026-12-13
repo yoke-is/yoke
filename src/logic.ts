@@ -89,7 +89,7 @@ export function isRemoteAgent(p: Project): boolean {
 /** "yoke on this Mac" / "pool-house on imac" / "finding kitchen on imac". */
 export function kitchenLabel(p: Project): string {
   const where = p.kitchen.host === LOCAL ? "this Mac" : p.kitchen.host;
-  return p.kitchen.name ? `${p.kitchen.name} on ${where}` : `finding kitchen on ${where}`;
+  return p.kitchen.name ? `${p.kitchen.name} on ${where}` : `finding swarm on ${where}`;
 }
 
 /** Sous first, then busy agents, then the rest; alphabetical within each. */
