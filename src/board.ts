@@ -1172,8 +1172,8 @@ class Board {
     const byId = new Map((this.beads ?? []).map((x) => [x.id, x]));
     const known = byId.get(data.bead.id) ?? data.bead;
     if (isEpic(known)) {
-      const mark = beadMark(known, this.beads ?? [], byId);
-      return h("span", { class: "chip", "data-epic-pill": "", title: mark.words }, markIcon(mark), `epic-${id.slice(id.lastIndexOf("-") + 1)}`);
+      const mark = this.beads ? beadMark(known, this.beads, byId) : { epic: true, color: "var(--idle, #a8a69f)", words: "Epic" };
+      return h("span", { class: "chip", "data-epic-pill": "", title: `${id} · ${mark.words}` }, markIcon(mark), `epic-${id.slice(id.lastIndexOf("-") + 1)}`);
     }
     const column = columnOf(known, byId);
     const needs = needsYou(known);

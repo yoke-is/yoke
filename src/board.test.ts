@@ -1035,3 +1035,18 @@ describe("an epic's detail header", () => {
     expect(pill.title).toContain("Epic");
   });
 });
+
+describe("an epic header before its board list arrives", () => {
+  it("makes no progress claim until its child tasks are known, then refreshes the mark", async () => {
+    const epic = { ...beads[0], id: "yoke-e", issue_type: "epic" };
+    const child = { ...beads[0], id: "yoke-e.1", parent: epic.id, labels: ["blocked"] };
+    let give!: (value: unknown) => void;
+    const list = new Promise((resolve) => { give = resolve; });
+    const call = vi.fn(async (cmd: string) => cmd === "beads_list" ? list : { bead: epic, comments: [] });
+    const el = boardView({ ...room, folder: "/work" }, call as never, false);
+    await openBead(epic.id);
+    expect(el.querySelector<HTMLElement>(".drawer-head .chip")!.title).toBe("yoke-e · Epic");
+    give([epic, child]);
+    await vi.waitFor(() => expect(el.querySelector<HTMLElement>(".drawer-head .chip")!.title).toContain("blocked"));
+  });
+});
