@@ -165,17 +165,18 @@ fn git_run(
     .map_err(|e| io::Error::other(format!("git: {e}")))
 }
 
-/// Whether `root` is in a git work tree. Only git's own "not a git repository" answer means
-/// no: any other failure (a timeout, a folder git won't trust) is an error, because reading it
-/// as "not a repository" would let a tracked file through as if nothing tracked it.
+/// Whether `root` is in a git work tree. With no `.git` in it or any folder above it, it isn't,
+/// and git isn't asked. With one, git must say yes: any other answer (a timeout, a folder git
+/// won't trust) is an error, because reading it as "not a repository" would let a tracked file
+/// through as if nothing tracked it. No git message text is read, so a translated git works too.
 fn is_repo(root: &Path, git: &str) -> io::Result<bool> {
+    if !root.ancestors().any(|d| d.join(".git").exists()) {
+        return Ok(false);
+    }
     let args = ["rev-parse", "--is-inside-work-tree"].map(String::from);
     let out = git_run(root, git, &args, None)?;
     if out.code == Some(0) && out.stdout.trim() == "true" {
         return Ok(true);
-    }
-    if out.stderr.contains("not a git repository") {
-        return Ok(false);
     }
     Err(io::Error::other(
         "git couldn't tell whether this is a repository",
@@ -397,13 +398,20 @@ mod tests {
         git(d.path(), &["add", ".env"]);
         let bin = tempfile::tempdir().unwrap();
         let broken = bin.path().join("git");
+        // A translated "not a git repository" isn't read as one: inside a repository, any
+        // answer but yes stops the check.
         fs::write(
             &broken,
-            "#!/bin/sh\necho 'fatal: detected dubious ownership' >&2\nexit 128\n",
+            "#!/bin/sh\necho 'fatal: kein Git-Repository' >&2\nexit 128\n",
         )
         .unwrap();
         fs::set_permissions(&broken, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(scan(d.path(), Some(broken.to_str().unwrap())).is_err());
+        // Outside any repository git isn't asked, so the same git still reads "not a repository".
+        let plain = tempfile::tempdir().unwrap();
+        write(plain.path(), ".env", "A=1\n");
+        let (state, _) = scan(plain.path(), Some(broken.to_str().unwrap())).unwrap();
+        assert_eq!(state, GitState::NotRepo);
     }
 
     #[cfg(unix)]

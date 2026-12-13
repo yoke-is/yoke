@@ -355,6 +355,16 @@ pub fn back_up(
     }
 }
 
+/// `paths` once each, in order: the same path twice would create two items, and two backups
+/// block both.
+pub fn once_each(paths: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::BTreeSet::new();
+    paths
+        .into_iter()
+        .filter(|p| seen.insert(p.clone()))
+        .collect()
+}
+
 /// Undo a first backup: archive the item, but only while it is still the project's and still
 /// the version Yoke left, so a backup changed since, by anyone, is never removed.
 pub fn undo_first(
@@ -697,6 +707,15 @@ mod tests {
             Outcome::Failed {
                 message: "1Password: [ERROR] vault not found".into()
             }
+        );
+    }
+
+    #[test]
+    fn a_path_sent_twice_is_backed_up_once() {
+        let p = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            once_each(p(&[".env", "web/.env", ".env"])),
+            p(&[".env", "web/.env"])
         );
     }
 
