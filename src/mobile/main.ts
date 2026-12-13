@@ -14,6 +14,7 @@ import { afterFailure, failure, type Account } from "./accountLogic";
 import { shellView, type ShellState } from "./shell";
 import { scanAndPair, type PairedView } from "./pairingLogic";
 import { followLink } from "./linkLogic";
+import { createPushRegistration } from "./pushLogic";
 import { followControl, type Mirror } from "./controlLogic";
 import { afterLink, afterState, type CommandState, type StopAction } from "./stopLogic";
 import type { Link, Tab } from "./shellLogic";
@@ -21,6 +22,7 @@ import "./mobile.css";
 
 /** A pairing step is under way: a second tap waits for it. */
 let busy = false;
+const notifications = createPushRegistration(() => invoke("register_push"));
 
 const state: ShellState = {
   tab: "projects",
@@ -92,6 +94,7 @@ async function unpair() {
   try {
     await invoke("unpair");
     state.link = { kind: "unpaired" };
+    void notifications.update(state.link);
     state.pairError = null;
     // The core drops a stop queued for the Mac this phone just left.
     state.stop = { kind: "idle" };
@@ -111,6 +114,7 @@ async function accountCall(cmd: "sign_in" | "sign_out", fallback: string) {
   render();
   try {
     state.account = await invoke<Account>(cmd);
+    notifications.reset();
   } catch (e) {
     Object.assign(state, afterFailure(state.account, failure(e, fallback)));
   } finally {
@@ -182,6 +186,7 @@ followLink({
   apply: (l) => {
     state.link = l;
     state.stop = afterLink(state.stop, l);
+    void notifications.update(l);
     render();
     refreshStop();
   },
@@ -198,6 +203,7 @@ followControl({
 // iOS drops the connection in the background: coming back connects again and catches up.
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible") return;
+  notifications.reset();
   invoke("link_wake").catch(() => {});
   refreshStop();
 });
