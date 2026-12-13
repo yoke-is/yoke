@@ -1,0 +1,601 @@
+//! Signing in to Yoke on the phone with Clerk: the OAuth 2.0 authorization-code grant
+//! with PKCE, shown in iOS's sign-in sheet and redirected to the app's own scheme.
+//! The refresh token lives in the Keychain; the access token only in memory.
+//! Nothing here prints, and errors never carry a token or a response body.
+
+use crate::store::Secret;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::time::{Duration, Instant};
+
+const SCOPES: &str = "openid profile email offline_access user:org:read";
+/// Where Clerk sends the person back: the app's own URL scheme (its bundle id).
+pub const SCHEME: &str = "is.yoke.ios";
+pub const REDIRECT: &str = "is.yoke.ios:/oauth/callback";
+const HTTP_TIMEOUT: Duration = Duration::from_secs(20);
+/// Refresh this long before the access token runs out.
+const EARLY: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthError {
+    NotConfigured,
+    SignedOut,
+    Cancelled,
+    Refused(String),
+    Failed(String),
+}
+
+impl std::fmt::Display for AuthError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AuthError::NotConfigured => write!(f, "Sign-in isn't set up in this build of Yoke."),
+            AuthError::SignedOut => write!(f, "You're signed out. Sign in again."),
+            AuthError::Cancelled => write!(f, "Sign-in was cancelled."),
+            AuthError::Refused(why) => write!(f, "Sign-in was refused: {why}"),
+            AuthError::Failed(why) => write!(f, "Sign-in didn't finish: {why}"),
+        }
+    }
+}
+
+/// The Clerk instance (its Frontend API URL) and the public OAuth client's id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    pub issuer: String,
+    pub client_id: String,
+}
+
+impl Config {
+    /// The issuer and client id this build was compiled with: both public, set by CI.
+    pub fn built_in() -> Option<Config> {
+        Config::from(
+            option_env!("YOKE_CLERK_ISSUER"),
+            option_env!("YOKE_CLERK_CLIENT_ID"),
+        )
+    }
+
+    fn from(issuer: Option<&str>, client_id: Option<&str>) -> Option<Config> {
+        let (issuer, client_id) = (issuer?.trim_end_matches('/'), client_id?);
+        (issuer.starts_with("https://") && !client_id.is_empty()).then(|| Config {
+            issuer: issuer.into(),
+            client_id: client_id.into(),
+        })
+    }
+}
+
+/// One sign-in attempt's secrets: the PKCE verifier and the state that must come back.
+pub struct Attempt {
+    verifier: String,
+    state: String,
+}
+
+impl Default for Attempt {
+    fn default() -> Attempt {
+        Attempt::new()
+    }
+}
+
+impl Attempt {
+    pub fn new() -> Attempt {
+        Attempt {
+            verifier: random_b64(32),
+            state: random_b64(16),
+        }
+    }
+
+    /// The page the sign-in sheet opens.
+    pub fn url(&self, cfg: &Config) -> String {
+        format!(
+            "{}/oauth/authorize?response_type=code&client_id={}&redirect_uri={}&scope={}&code_challenge={}&code_challenge_method=S256&state={}",
+            cfg.issuer,
+            enc(&cfg.client_id),
+            enc(REDIRECT),
+            enc(SCOPES),
+            B64.encode(Sha256::digest(self.verifier.as_bytes())),
+            self.state
+        )
+    }
+
+    /// The authorization code from the sheet's redirect, if it is this attempt's.
+    pub fn code(&self, redirect: &str) -> Result<String, AuthError> {
+        let query = redirect
+            .strip_prefix(REDIRECT)
+            .and_then(|rest| rest.strip_prefix('?'))
+            .ok_or_else(|| AuthError::Failed("Clerk sent you back to the wrong place".into()))?;
+        let param = |name: &str| {
+            query
+                .split('&')
+                .filter_map(|kv| kv.split_once('='))
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| dec(v))
+        };
+        if param("state").as_deref() != Some(self.state.as_str()) {
+            return Err(AuthError::Failed(
+                "the answer was for another sign-in".into(),
+            ));
+        }
+        if let Some(error) = param("error") {
+            return Err(match error.as_str() {
+                "access_denied" => AuthError::Cancelled,
+                _ => AuthError::Refused(short(&error)),
+            });
+        }
+        param("code")
+            .filter(|c| !c.is_empty())
+            .ok_or_else(|| AuthError::Failed("Clerk sent no code".into()))
+    }
+}
+
+/// The signed-in person, for the phone's own display. The relay never trusts this.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Person {
+    pub sub: String,
+    pub name: String,
+    pub email: String,
+}
+
+/// Where the refresh token is kept: its own Keychain item, apart from the pairing.
+pub fn keychain() -> Box<dyn Secret> {
+    Box::new(crate::store::Keychain {
+        service: "is.yoke.ios",
+        account: "clerk-refresh",
+    })
+}
+
+#[derive(Deserialize)]
+struct Tokens {
+    access_token: String,
+    expires_in: Option<u64>,
+    refresh_token: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct UserInfo {
+    sub: String,
+    name: Option<String>,
+    given_name: Option<String>,
+    family_name: Option<String>,
+    email: Option<String>,
+}
+
+/// The signed-in session: Clerk's endpoints, the vault, and the access token in memory.
+pub struct Auth {
+    cfg: Config,
+    vault: Box<dyn Secret>,
+    access: Option<(String, Instant)>,
+    person: Option<Person>,
+    http: ureq::Agent,
+}
+
+impl Auth {
+    pub fn new(cfg: Config, vault: Box<dyn Secret>) -> Auth {
+        Auth {
+            cfg,
+            vault,
+            access: None,
+            person: None,
+            http: ureq::AgentBuilder::new()
+                .timeout(HTTP_TIMEOUT)
+                .redirects(0)
+                .build(),
+        }
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.cfg
+    }
+
+    /// Finish a sign-in: trade the sheet's code for tokens, keep the refresh token, read who it is.
+    pub fn finish(&mut self, attempt: &Attempt, redirect: &str) -> Result<Person, AuthError> {
+        let code = attempt.code(redirect)?;
+        let tokens = self.token(&[
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("redirect_uri", REDIRECT),
+            ("code_verifier", &attempt.verifier),
+        ])?;
+        self.keep(tokens)?;
+        self.person = None;
+        self.person()?.ok_or(AuthError::SignedOut)
+    }
+
+    /// A current access token, refreshed through the Keychain's refresh token when needed.
+    pub fn access_token(&mut self) -> Result<String, AuthError> {
+        if let Some((token, until)) = &self.access {
+            if Instant::now() + EARLY < *until {
+                return Ok(token.clone());
+            }
+        }
+        let refresh = self.refresh()?.ok_or(AuthError::SignedOut)?;
+        match self.token(&[("grant_type", "refresh_token"), ("refresh_token", &refresh)]) {
+            Ok(tokens) => {
+                self.keep(tokens)?;
+                Ok(self.access.as_ref().expect("just kept").0.clone())
+            }
+            Err(AuthError::Refused(_)) => {
+                // The refresh token is dead: forget it, so the app shows signed out.
+                self.access = None;
+                self.person = None;
+                self.vault.delete().map_err(AuthError::Failed)?;
+                Err(AuthError::SignedOut)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Who is signed in, read once from `/oauth/userinfo`; `None` when signed out.
+    pub fn person(&mut self) -> Result<Option<Person>, AuthError> {
+        if self.person.is_some() {
+            return Ok(self.person.clone());
+        }
+        let token = match self.access_token() {
+            Ok(t) => t,
+            Err(AuthError::SignedOut) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let info: UserInfo = self
+            .http
+            .get(&format!("{}/oauth/userinfo", self.cfg.issuer))
+            .set("Authorization", &format!("Bearer {token}"))
+            .call()
+            .map_err(why)?
+            .into_json()
+            .map_err(|_| AuthError::Failed("Clerk's answer wasn't readable".into()))?;
+        let joined = [info.given_name, info.family_name]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let name = info.name.filter(|n| !n.is_empty()).unwrap_or(joined);
+        self.person = Some(Person {
+            sub: info.sub,
+            name,
+            email: info.email.unwrap_or_default(),
+        });
+        Ok(self.person.clone())
+    }
+
+    /// Forget the session on this phone. Revoking at Clerk is best effort.
+    pub fn sign_out(&mut self) -> Result<(), AuthError> {
+        if let Ok(Some(refresh)) = self.refresh() {
+            let _ = self
+                .http
+                .post(&format!("{}/oauth/token/revoke", self.cfg.issuer))
+                .send_form(&[
+                    ("token", refresh.as_str()),
+                    ("client_id", self.cfg.client_id.as_str()),
+                ]);
+        }
+        self.access = None;
+        self.person = None;
+        self.vault.delete().map_err(AuthError::Failed)
+    }
+
+    fn refresh(&self) -> Result<Option<String>, AuthError> {
+        match self.vault.get().map_err(AuthError::Failed)? {
+            None => Ok(None),
+            Some(b) => String::from_utf8(b)
+                .map(Some)
+                .map_err(|_| AuthError::Failed("the saved sign-in couldn't be read".into())),
+        }
+    }
+
+    fn token(&self, form: &[(&str, &str)]) -> Result<Tokens, AuthError> {
+        let mut all = form.to_vec();
+        all.push(("client_id", &self.cfg.client_id));
+        self.http
+            .post(&format!("{}/oauth/token", self.cfg.issuer))
+            .send_form(&all)
+            .map_err(why)?
+            .into_json()
+            .map_err(|_| AuthError::Failed("Clerk's answer wasn't readable".into()))
+    }
+
+    fn keep(&mut self, t: Tokens) -> Result<(), AuthError> {
+        if let Some(refresh) = t.refresh_token.filter(|r| !r.is_empty()) {
+            self.vault
+                .set(refresh.as_bytes())
+                .map_err(AuthError::Failed)?;
+        }
+        let life = Duration::from_secs(t.expires_in.unwrap_or(60));
+        self.access = Some((t.access_token, Instant::now() + life));
+        Ok(())
+    }
+}
+
+/// A failed call, without its body (which can echo a token).
+fn why(e: ureq::Error) -> AuthError {
+    match e {
+        ureq::Error::Status(400 | 401, r) => {
+            let code = r
+                .into_json::<serde_json::Value>()
+                .ok()
+                .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(short))
+                .unwrap_or_else(|| "invalid request".into());
+            AuthError::Refused(code)
+        }
+        ureq::Error::Status(s, _) => AuthError::Failed(format!("Clerk answered {s}")),
+        ureq::Error::Transport(_) => AuthError::Failed("couldn't reach Clerk".into()),
+    }
+}
+
+/// An OAuth error code as given, cut short and limited to the characters codes use.
+fn short(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .take(40)
+        .collect()
+}
+
+fn random_b64(n: usize) -> String {
+    let mut buf = vec![0u8; n];
+    getrandom::getrandom(&mut buf).expect("system randomness");
+    B64.encode(buf)
+}
+
+fn enc(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+fn dec(s: &str) -> String {
+    let b = s.as_bytes();
+    let (mut out, mut i) = (Vec::new(), 0);
+    while i < b.len() {
+        let hex = b
+            .get(i + 1..i + 3)
+            .and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
+        match (b[i], hex) {
+            (b'%', Some(v)) => {
+                out.push(v);
+                i += 2;
+            }
+            (b'+', _) => out.push(b' '),
+            (c, _) => out.push(c),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    /// A Keychain stand-in the test can still read after handing it to `Auth`.
+    #[derive(Clone, Default)]
+    struct Memory(Arc<Mutex<Option<Vec<u8>>>>);
+    impl Secret for Memory {
+        fn get(&self) -> Result<Option<Vec<u8>>, String> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+        fn set(&self, v: &[u8]) -> Result<(), String> {
+            *self.0.lock().unwrap() = Some(v.to_vec());
+            Ok(())
+        }
+        fn delete(&self) -> Result<(), String> {
+            *self.0.lock().unwrap() = None;
+            Ok(())
+        }
+    }
+    impl Memory {
+        fn text(&self) -> Option<String> {
+            self.get().unwrap().map(|b| String::from_utf8(b).unwrap())
+        }
+    }
+
+    /// A fake Clerk on 127.0.0.1: answers each request with `answer(path, body)`, and logs them.
+    fn clerk(
+        answer: impl Fn(&str, &str) -> (u16, String) + Send + 'static,
+    ) -> (Config, Arc<Mutex<Vec<String>>>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let seen = log.clone();
+        std::thread::spawn(move || {
+            for s in l.incoming().flatten() {
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let mut line = String::new();
+                r.read_line(&mut line).unwrap();
+                let path = line.split(' ').nth(1).unwrap_or("").to_string();
+                let mut len = 0;
+                loop {
+                    let mut h = String::new();
+                    r.read_line(&mut h).unwrap();
+                    if h.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; len];
+                r.read_exact(&mut body).unwrap();
+                let body = String::from_utf8(body).unwrap();
+                seen.lock().unwrap().push(format!("{path} {body}"));
+                let (status, text) = answer(&path, &body);
+                let mut s = s;
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
+                    text.len()
+                );
+            }
+        });
+        // The fake is plain http; real configs must be https (checked in Config::from).
+        let cfg = Config {
+            issuer: format!("http://127.0.0.1:{port}"),
+            client_id: "client-1".into(),
+        };
+        (cfg, log)
+    }
+
+    fn good(path: &str, body: &str) -> (u16, String) {
+        match path {
+            "/oauth/token" if body.contains("grant_type=authorization_code") => (
+                200,
+                r#"{"access_token":"at-1","expires_in":3600,"refresh_token":"rt-1"}"#.into(),
+            ),
+            "/oauth/token" => (
+                200,
+                r#"{"access_token":"at-2","expires_in":3600,"refresh_token":"rt-2"}"#.into(),
+            ),
+            "/oauth/userinfo" => (
+                200,
+                r#"{"sub":"user_1","given_name":"Jane","family_name":"Doe","email":"jane@example.com"}"#
+                    .into(),
+            ),
+            _ => (404, "{}".into()),
+        }
+    }
+
+    fn redirect(a: &Attempt, rest: &str) -> String {
+        format!("{REDIRECT}?state={}&{rest}", enc(&a.state))
+    }
+
+    #[test]
+    fn the_page_asks_for_a_pkce_code_back_at_the_apps_own_scheme() {
+        let cfg = Config::from(Some("https://clerk.yoke.is/"), Some("abc")).unwrap();
+        let a = Attempt::new();
+        let url = a.url(&cfg);
+        assert!(url.starts_with(
+            "https://clerk.yoke.is/oauth/authorize?response_type=code&client_id=abc&"
+        ));
+        assert!(url.contains("&redirect_uri=is.yoke.ios%3A%2Foauth%2Fcallback&"));
+        assert!(url.contains("&code_challenge_method=S256&"));
+        assert!(!url.contains(&a.verifier), "only the challenge travels");
+        assert!(url.ends_with(&format!("&state={}", a.state)));
+    }
+
+    #[test]
+    fn a_build_without_https_clerk_settings_is_not_set_up() {
+        assert_eq!(Config::from(None, Some("abc")), None);
+        assert_eq!(Config::from(Some("https://clerk.yoke.is"), None), None);
+        assert_eq!(
+            Config::from(Some("http://clerk.yoke.is"), Some("abc")),
+            None
+        );
+        assert_eq!(Config::from(Some("https://clerk.yoke.is"), Some("")), None);
+    }
+
+    #[test]
+    fn only_this_attempts_redirect_gives_a_code() {
+        let a = Attempt::new();
+        assert_eq!(a.code(&redirect(&a, "code=c-1")), Ok("c-1".into()));
+        let other = Attempt::new();
+        assert!(matches!(
+            a.code(&redirect(&other, "code=c-1")),
+            Err(AuthError::Failed(_))
+        ));
+        assert!(matches!(
+            a.code(&format!(
+                "https://evil.example/oauth/callback?state={}&code=c",
+                a.state
+            )),
+            Err(AuthError::Failed(_))
+        ));
+        assert_eq!(
+            a.code(&redirect(&a, "error=access_denied")),
+            Err(AuthError::Cancelled)
+        );
+        assert_eq!(
+            a.code(&redirect(&a, "error=invalid_scope%3Cb%3E")),
+            Err(AuthError::Refused("invalid_scopeb".into()))
+        );
+        assert!(matches!(
+            a.code(&redirect(&a, "code=")),
+            Err(AuthError::Failed(_))
+        ));
+    }
+
+    #[test]
+    fn signing_in_keeps_only_the_refresh_token_and_reads_who_it_is() {
+        let (cfg, log) = clerk(good);
+        let vault = Memory::default();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        let a = Attempt::new();
+        let person = auth.finish(&a, &redirect(&a, "code=c-1")).unwrap();
+        assert_eq!(
+            person,
+            Person {
+                sub: "user_1".into(),
+                name: "Jane Doe".into(),
+                email: "jane@example.com".into()
+            }
+        );
+        assert_eq!(vault.text().as_deref(), Some("rt-1"));
+        let log = log.lock().unwrap().clone();
+        assert!(log[0].starts_with("/oauth/token "));
+        assert!(log[0].contains(&format!("code_verifier={}", enc(&a.verifier))));
+        assert!(log[0].contains("redirect_uri=is.yoke.ios%3A%2Foauth%2Fcallback"));
+        assert!(log[0].contains("client_id=client-1"));
+        assert_eq!(
+            auth.access_token().unwrap(),
+            "at-1",
+            "still fresh: no second call"
+        );
+        assert_eq!(log.len(), 2);
+    }
+
+    #[test]
+    fn a_relaunch_refreshes_from_the_keychain_and_a_dead_token_signs_out() {
+        let (cfg, log) = clerk(good);
+        let vault = Memory::default();
+        vault.set(b"rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        assert_eq!(auth.person().unwrap().unwrap().name, "Jane Doe");
+        assert_eq!(vault.text().as_deref(), Some("rt-2"), "rotated");
+        assert!(log.lock().unwrap()[0].contains("grant_type=refresh_token"));
+
+        let (cfg, _) = clerk(|_, _| (400, r#"{"error":"invalid_grant"}"#.into()));
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        assert_eq!(auth.person(), Ok(None));
+        assert_eq!(vault.text(), None);
+    }
+
+    #[test]
+    fn signed_out_until_there_is_a_refresh_token() {
+        let (cfg, log) = clerk(good);
+        let mut auth = Auth::new(cfg, Box::new(Memory::default()));
+        assert_eq!(auth.person(), Ok(None));
+        assert_eq!(auth.access_token(), Err(AuthError::SignedOut));
+        assert!(log.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn signing_out_forgets_the_token_even_when_clerk_is_down() {
+        let (cfg, _) = clerk(|_, _| (503, "{}".into()));
+        let vault = Memory::default();
+        vault.set(b"rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        auth.sign_out().unwrap();
+        assert_eq!(vault.text(), None);
+    }
+
+    #[test]
+    fn errors_never_carry_what_clerk_sent() {
+        let (cfg, _) = clerk(|_, _| {
+            (
+                401,
+                r#"{"error":"invalid_client","token":"rt-secret"}"#.into(),
+            )
+        });
+        let vault = Memory::default();
+        vault.set(b"rt-secret").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault));
+        let a = Attempt::new();
+        let e = auth.finish(&a, &redirect(&a, "code=c")).unwrap_err();
+        assert_eq!(e, AuthError::Refused("invalid_client".into()));
+        assert!(!e.to_string().contains("rt-secret"));
+    }
+}
