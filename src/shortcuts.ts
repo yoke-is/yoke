@@ -126,16 +126,14 @@ export function installShortcuts(): () => void {
   };
 }
 
-/** Marks a control with its shortcut: a small pill on the right that shows on hover, and the keys
- *  for assistive tech and the tooltip. */
+/** Marks a control with its shortcut: a small pill on the right that shows on hover (drawn from
+ *  data-shortcut in CSS, so the control's own text and name stay as they were) and the keys for
+ *  assistive tech. */
 export function withShortcut<T extends HTMLElement>(el: T, id: string): T {
   const s = shortcut(id);
   if (!s) return el;
-  const keys = glyphs(s.accel);
+  el.dataset.shortcut = glyphs(s.accel);
   el.setAttribute("aria-keyshortcuts", ariaKeys(s.accel));
-  const title = el.getAttribute("title");
-  if (title) el.setAttribute("title", `${title} (${keys})`);
-  el.append(h("kbd", { class: "kbd-pill", "aria-hidden": "true" }, keys));
   return el;
 }
 
