@@ -118,3 +118,14 @@
 .agent-menu button:hover, .agent-menu button:focus-visible { background: rgba(21, 20, 15, 0.06); }
 /* The time an idle agent has left, above its actions. */
 .agent-menu .menu-note { padding: 4px 10px 6px; font-size: 11px; color: var(--muted); white-space: nowrap; }
+
+/* A remote failure stays visible, separate from an agent's idle state. */
+.remote-problem { grid-column: 2 / 4; display: grid; gap: 4px; margin: 6px 0 2px; font-size: 12px; line-height: 1.45; }
+.remote-problem-label { display: flex; align-items: center; gap: 5px; color: var(--danger); font-weight: 600; }
+.remote-problem-label .icon { width: 14px; height: 14px; flex: none; }
+.remote-problem time, .remote-problem > span:not(.remote-problem-label) { color: var(--muted); font-size: 11px; }
+.remote-problem .remote-action { margin: 0; color: var(--ink); }
+
+.agent.checking .name { font-weight: 500; }
+.agent.disconnected .now { color: var(--muted); font-style: normal; }
+.remote-problem.connected .remote-problem-label { color: var(--ink); }
