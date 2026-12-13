@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ownerLine, ownerTitle, workerLine, workersOf } from "./ownerLogic";
+import { ownerLine, ownerTitle, rowOwnerLine, workerLine, workersOf } from "./ownerLogic";
 
 describe("owner line", () => {
   it("names the signed-in owner, and marks a name taken from this Mac", () => {
@@ -16,6 +16,12 @@ describe("owner line", () => {
   it("says in the tooltip where the name came from", () => {
     expect(ownerTitle({ name: "DROdio", this_mac: false })).toBe("Owner: DROdio, signed in to Yoke");
     expect(ownerTitle({ name: "Dan Rodio", this_mac: true })).toMatch(/this Mac's account/);
+  });
+});
+
+describe("row owner line", () => {
+  it("keeps a Mac-account owner visible when a signed-in viewer's identity cannot be matched", () => {
+    expect(rowOwnerLine({ name: "Dan Rodio", this_mac: true }, "local", "user_signed_in")).toBe("Dan Rodio's agent · this Mac");
   });
 });
 
