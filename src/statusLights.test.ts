@@ -8,7 +8,7 @@ const app = vi.hoisted(() => {
 vi.mock("./app", () => app);
 
 const { BEADS_EVERY, LIGHT_MS, lightOf, startLights } = await import("./statusLights");
-const { chat } = await import("./chat");
+const { chat, loadBeadIds } = await import("./chat");
 
 /** Kitchen status answers from `status`, in turn; beads from `beads`. */
 function answer(status: (() => Promise<unknown>)[], beads: () => unknown = () => []) {
@@ -24,6 +24,7 @@ afterEach(() => {
   chat.blocked.clear();
   chat.needsYou.clear();
   chat.inProgress.clear();
+  chat.beadClaims.clear();
 });
 
 describe("status lights", () => {
@@ -58,6 +59,28 @@ describe("status lights", () => {
     answer(Array.from({ length: 20 }, () => () => Promise.resolve(busy)), () => Promise.reject({ kind: "failed", message: "bd broke" }));
     await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY);
     expect([lightOf(p)?.color, chat.blocked.has("p"), chat.needsYou.has("p"), chat.inProgress.has("p")]).toEqual(["green", false, false, false]);
+  });
+
+  it("drops agents' task claims when the board can no longer be read", async () => {
+    vi.useFakeTimers();
+    app.state.status.set("p", busy);
+    const claimed = [{ id: "w", title: "w", description: "", status: "in_progress", issue_type: "task", priority: 2, assignee: "a", labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null }];
+    let beads: () => unknown = () => claimed;
+    answer(Array.from({ length: 40 }, () => () => Promise.resolve(busy)), () => beads());
+    startLights();
+    await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY);
+    expect(chat.beadClaims.get("p")?.get("a")).toBe("w");
+    beads = () => Promise.reject({ kind: "failed", message: "bd broke" });
+    await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY);
+    expect(chat.beadClaims.has("p")).toBe(false);
+  });
+
+  it("redraws when a failed board read drops only task claims", async () => {
+    chat.beadClaims.set("q", new Map([["a", "w"]]));
+    answer([], () => Promise.reject({ kind: "failed", message: "bd broke" }));
+    app.render.mockClear();
+    await loadBeadIds("q");
+    expect([chat.beadClaims.has("q"), app.render.mock.calls.length > 0]).toEqual([false, true]);
   });
 
   it("goes amber for a task that needs the person, and green or gray from the project's own tasks, read every few rounds", async () => {
