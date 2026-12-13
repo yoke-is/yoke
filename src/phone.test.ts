@@ -1,45 +1,127 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, vi } from "vitest";
-import { phoneSection } from "./phone";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { phoneSection, SHOW_MS, WATCH_MS } from "./phone";
 
-const flush = () => new Promise((r) => setTimeout(r, 0));
+const flush = async () => {
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+};
+const LINK = "yoke://pair/r#k=secret-room-key&r=https://relay";
+const SVG = "<svg xmlns='http://www.w3.org/2000/svg'><script>x</script></svg>";
+const PHONE = { id: "0123456789abcdef", name: "iPhone 16 Pro", env: "production", created: 1 };
 
-function fake(devices = [{ id: "0123456789abcdef", name: "iPhone 16 Pro", env: "production", created: 1 }]) {
-  return vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
-    if (cmd === "phone_devices") return devices;
-    if (cmd === "phone_pair") return { link: "yoke://pair/r#k=secret&r=https://relay", svg: "<svg xmlns='http://www.w3.org/2000/svg'><script>x</script></svg>" };
+function fake(devices = [PHONE]) {
+  const state = { devices, failList: false, pairs: 0 };
+  const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+    if (cmd === "phone_devices") {
+      if (state.failList) throw { kind: "failed", message: "offline" };
+      return state.devices;
+    }
+    if (cmd === "phone_pair") {
+      state.pairs++;
+      return { link: LINK, svg: SVG };
+    }
     if (cmd === "phone_unpair") {
-      devices = devices.filter((d) => d.id !== args?.device);
+      if (args?.device === "bad") throw { kind: "failed", message: "No such phone." };
+      state.devices = state.devices.filter((d) => d.id !== args?.device);
       return null;
     }
     throw new Error(cmd);
   });
+  return { call, state };
 }
 
+function mount(call: unknown, now = () => Date.now()) {
+  const el = phoneSection(call as never, now);
+  document.body.append(el);
+  return el;
+}
+const pairButton = (el: HTMLElement) => el.querySelector<HTMLButtonElement>("button.primary")!;
+
+afterEach(() => {
+  vi.useRealTimers();
+  document.body.replaceChildren();
+});
+
 describe("Your phone", () => {
-  it("shows the pairing code as an image, never as markup, and not the link's key as text", async () => {
-    const call = fake([]);
-    const el = phoneSection(call as never);
+  it("shows the pairing code as an image of the SVG, never as markup, and never the link", async () => {
+    const { call } = fake([]);
+    const el = mount(call);
     await flush();
-    el.querySelector<HTMLButtonElement>("button.primary")!.click();
+    pairButton(el).click();
     await flush();
     const img = el.querySelector<HTMLImageElement>("img.phone-qr")!;
-    expect(img.src.startsWith("data:image/svg+xml")).toBe(true);
+    expect(decodeURIComponent(img.src)).toBe(`data:image/svg+xml;charset=utf-8,${SVG}`);
     expect(el.querySelector("svg, script")).toBeNull();
-    expect(el.textContent).not.toContain("secret");
+    expect(el.innerHTML).not.toContain("secret-room-key");
   });
 
-  it("lists paired phones and unpairs one", async () => {
-    const call = fake();
-    const el = phoneSection(call as never);
+  it("makes one code however often Pair is clicked while it's being made", async () => {
+    const { call, state } = fake([]);
+    const el = mount(call);
     await flush();
+    pairButton(el).click();
+    pairButton(el).click();
+    await flush();
+    expect(state.pairs).toBe(1);
+  });
+
+  it("hides the code and says so once the phone pairs", async () => {
+    vi.useFakeTimers();
+    const { call, state } = fake([]);
+    const el = mount(call);
+    await flush();
+    pairButton(el).click();
+    await flush();
+    state.devices = [PHONE];
+    await vi.advanceTimersByTimeAsync(WATCH_MS);
+    expect(el.querySelector("img.phone-qr")).toBeNull();
+    expect(el.textContent).toContain("Paired: iPhone 16 Pro.");
     expect(el.querySelector(".phone-list")!.textContent).toContain("iPhone 16 Pro");
-    [...el.querySelectorAll("button")].find((b) => b.textContent === "Unpair")!.click();
+  });
+
+  it("hides an unused code after a few minutes, and on Hide code", async () => {
+    vi.useFakeTimers();
+    let t = 0;
+    const { call } = fake([]);
+    const el = mount(call, () => t);
     await flush();
+    pairButton(el).click();
     await flush();
-    expect(call).toHaveBeenCalledWith("phone_unpair", { device: "0123456789abcdef" });
+    t = SHOW_MS;
+    await vi.advanceTimersByTimeAsync(WATCH_MS);
+    expect(el.querySelector("img.phone-qr")).toBeNull();
+    pairButton(el).click();
+    await flush();
+    [...el.querySelectorAll("button")].find((b) => b.textContent === "Hide code")!.click();
+    expect(el.querySelector("img.phone-qr")).toBeNull();
+  });
+
+  it("lists paired phones and unpairs one, each button naming its phone", async () => {
+    const { call } = fake();
+    const el = mount(call);
+    await flush();
+    const b = el.querySelector<HTMLButtonElement>(".phone-list button")!;
+    expect(b.getAttribute("aria-label")).toBe("Unpair iPhone 16 Pro");
+    b.click();
+    await flush();
+    expect(call).toHaveBeenCalledWith("phone_unpair", { device: PHONE.id });
     expect(el.querySelector(".phone-list")).toBeNull();
     expect(el.textContent).toContain("won't get alerts");
+  });
+
+  it("drops a list error once the list reads again", async () => {
+    vi.useFakeTimers();
+    const { call, state } = fake([]);
+    state.failList = true;
+    const el = mount(call);
+    await flush();
+    expect(el.textContent).toContain("Can't list your phones: offline");
+    state.failList = false;
+    pairButton(el).click();
+    await flush();
+    await vi.advanceTimersByTimeAsync(WATCH_MS);
+    expect(el.textContent).not.toContain("Can't list your phones");
+    expect(el.querySelector("img.phone-qr")).not.toBeNull();
   });
 
   it("says why pairing failed", async () => {
@@ -47,10 +129,11 @@ describe("Your phone", () => {
       if (cmd === "phone_devices") return [];
       throw { kind: "failed", message: "Sign in first to pair a phone." };
     });
-    const el = phoneSection(call as never);
+    const el = mount(call);
     await flush();
-    el.querySelector<HTMLButtonElement>("button.primary")!.click();
+    pairButton(el).click();
     await flush();
     expect(el.textContent).toContain("Sign in first to pair a phone.");
+    expect(pairButton(el).disabled).toBe(false);
   });
 });
