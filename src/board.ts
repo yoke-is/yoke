@@ -1135,7 +1135,7 @@ class Board {
           h("dt", {}, "Priority"),
           h("dd", {}, this.pill(known)),
           size ? h("dt", {}, "Size") : null,
-          size ? h("dd", { class: "size", title: `Size ${size.code}: ${size.meaning}` }, size.code) : null,
+          size ? h("dd", {}, h("span", { class: "size-pill", title: `Size ${size.code}: ${size.meaning}` }, size.code)) : null,
           h("dt", {}, "Assignee"),
           h("dd", {}, this.assigneeRow(assignee), this.startAvailability(assignee)),
           worked ? h("dt", {}, "Agent") : null,
