@@ -68,7 +68,10 @@ export async function noteLatest(id: string) {
     else done.delete(id);
   } catch {
     // Read again later, as the offer is.
-    setTimeout(() => read.delete(id), RETRY_MS);
+    setTimeout(() => {
+      read.delete(id);
+      render();
+    }, RETRY_MS);
     return;
   }
   render();
