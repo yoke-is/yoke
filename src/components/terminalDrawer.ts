@@ -8,6 +8,7 @@ import "@xterm/xterm/css/xterm.css";
 import { ChevronDown, Plus, SquareChevronRight, SquareTerminal, X } from "lucide";
 import { call, render, state } from "../app";
 import { h } from "../dom";
+import { registerTextSelection } from "../drag/textSelection";
 import type { Project } from "../logic";
 import { afterClose, clampHeight, iconAction, isCommandBlock, pasteFor, startFolder, tabTitle, type Paste } from "../terminalLogic";
 import { TALK_KEY } from "../voice/pushToTalk";
@@ -101,6 +102,18 @@ function newTab(p: Project): Tab {
   const fit = new FitAddon();
   term.loadAddon(fit);
   const host = h("div", { class: "term-host" });
+  registerTextSelection(host, () => term.getSelection());
+  term.attachCustomKeyEventHandler((e) => {
+    if (e.type !== "keydown" || !e.metaKey || e.altKey || e.key.toLowerCase() !== "c" || !term.hasSelection()) return true;
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      void navigator.clipboard.writeText(term.getSelection()).catch(() => setNote("Copy failed. Select the text and try again."));
+    } catch {
+      setNote("Copy failed. Select the text and try again.");
+    }
+    return false;
+  });
   let markStarted = () => {};
   const started = new Promise<void>((r) => (markStarted = r));
   const tab: Tab = { project: p.id, title: tabTitle(p, drawer.tabs), folder: startFolder(p), id: null, term, fit, host, mounted: false, ended: false, attach: false, writes: Promise.resolve(), lastOutput: 0, started, markStarted };
@@ -216,28 +229,60 @@ export async function runInTerminal(p: Project, block: string, opts: { ownTab?: 
 }
 const running = new Set<string>();
 
-async function paste(p: Project, block: string, ownTab: boolean): Promise<Paste> {
+/** Run only the host-built attach line in a fresh tab; code blocks remain paste-only. */
+export async function attachInTerminal(p: Project, command: string, name: string): Promise<Paste> {
+  if (!command.trim() || /[\p{Cc}\p{Cf}]/u.test(command)) return { ok: false, why: "The attach command must be one line without control characters." };
+  if (running.has(p.id)) return { ok: false, why: "Already opening the terminal." };
+  running.add(p.id);
+  try {
+    return await paste(p, command, true, name);
+  } finally {
+    running.delete(p.id);
+  }
+}
+
+async function paste(p: Project, block: string, ownTab: boolean, agent?: string): Promise<Paste> {
   const live = (t: Tab | undefined) => t && t.project === p.id && !t.ended && !t.attach;
   const shown = drawer.tabs[drawer.active];
   const tab = ownTab ? undefined : live(shown) ? shown! : drawer.tabs.filter((t) => live(t)).pop();
   if (tab) show(drawer.tabs.indexOf(tab));
   const target = tab ?? openNew(p);
   target.attach ||= ownTab;
+
   await atPrompt(target);
   const i = drawer.tabs.indexOf(target);
   if (target.id === null || target.ended || i < 0) {
     const why = "The terminal isn't running. Open it and try again.";
+    if (agent !== undefined && i >= 0) closeTab(i);
     setNote(`Not pasted. ${why}`);
     return { ok: false, why };
   }
   const plan = pasteFor(block, target.term.modes.bracketedPasteMode);
+  if (!plan.ok && agent !== undefined) {
+    closeTab(i);
+    setNote(`Couldn't attach: ${plan.why}`);
+    return plan;
+  }
   // The person may have picked another tab meanwhile: the command goes where they can see it.
   if (plan.ok && (drawer.active !== i || !drawer.open)) show(i);
   if (plan.ok) {
-    target.term.paste(plan.text);
+    if (agent !== undefined) {
+      try {
+        await target.writes;
+        await call("terminal_write", { id: target.id, data: plan.text + "\r" });
+      } catch {
+        const why = "Couldn't attach to the agent. Try again.";
+        const failed = drawer.tabs.indexOf(target);
+        if (failed >= 0) closeTab(failed);
+        setNote(why);
+        return { ok: false, why };
+      }
+    } else target.term.paste(plan.text);
+    if (agent !== undefined) { target.title = agent; render(); }
     target.term.focus();
   }
-  setNote(plan.ok ? "Pasted. Press Return to run it." : `Not pasted. ${plan.why}`);
+  if (!plan.ok) setNote(`Not pasted. ${plan.why}`);
+  else setNote(agent !== undefined ? "" : "Pasted. Press Return to run it.");
   return plan;
 }
 
