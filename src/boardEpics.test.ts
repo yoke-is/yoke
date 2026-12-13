@@ -34,7 +34,7 @@ describe("an epic header before its board list arrives", () => {
     expect(el.textContent).toContain("Loading tasks…");
     expect(el.querySelector(".drawer-head .chip")).toBeNull();
     give([epic, child]);
-    await vi.waitFor(() => expect(el.querySelector<HTMLElement>(".drawer-head .chip")!.title).toContain("blocked"));
+    await vi.waitFor(() => expect(el.querySelector<HTMLElement>(".drawer-head .chip")!.title).toContain("waiting"));
   });
 });
 

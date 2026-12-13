@@ -474,3 +474,14 @@ button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--sid
 .memory .mem-pill { font: 500 12px/1.6 ui-monospace, "SF Mono", monospace; padding: 0 7px; border-radius: 6px; background: var(--side); box-shadow: inset 0 0 0 1px var(--rule); margin: 4px 6px 4px 0; }
 .memory button.mem-pill { cursor: pointer; }
 .memory button.mem-pill:hover { background: var(--side-sel); }
+
+.view-toggle .badge.waiting { background: var(--warn, #e07b00); color: var(--ink, #15140f); }
+.needs-you-review { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex-basis: 100%; padding-top: 8px; border-top: 1px solid var(--rule); }
+.needs-you-review button { padding: 5px 9px; border: 1px solid var(--rule); border-radius: 6px; font-size: 12px; }
+.needs-you-review .review-needs-you { border-left: 4px solid var(--bad, #a61b1b); font-weight: 600; }
+.needs-you-review button:disabled { opacity: .5; cursor: default; }
+.needs-you-review .review-position { font-size: 12px; color: var(--muted); }
+
+.window:has(> .app-bar .needs-you-review) { grid-template-rows: minmax(96px, auto) minmax(0, 1fr); }
+.app-bar:has(.needs-you-review) { flex-wrap: wrap; padding-block: 8px; align-content: center; row-gap: 6px; }
+.needs-you-review { order: 10; }

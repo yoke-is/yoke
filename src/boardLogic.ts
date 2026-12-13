@@ -121,25 +121,25 @@ export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[
 /** Each column's colour: a task card's status dot and an epic's strip share it. */
 export const STATUS_COLOR: Record<Column, string> = {
   backlog: "var(--idle, #a8a69f)",
-  blocked: "var(--bad, #a61b1b)",
+  blocked: "var(--warn, #e07b00)",
   in_progress: "var(--ok, #2f9e5b)",
   done: "var(--ink, #15140f)",
 };
 
 /**
- * A bead pill's dot: the four status colours an agent's mark and a project's square use. Red
- * blocked, amber when it needs you (open and labelled needs-you), green in progress, gray not
+ * A bead pill's dot: the four status colours an agent's mark and a project's square use. Amber
+ * waiting, red when it needs you (open and labelled needs-you), green in progress, gray not
  * started. Done isn't one of the four: its dot is the board's done colour.
  */
 export function pillDot(column: Column, needsYou = false): string {
-  if (column === "blocked") return STATUS_COLOR.blocked;
   if (column === "done") return STATUS_COLOR.done;
   if (needsYou) return NEEDS_YOU_COLOR;
+  if (column === "blocked") return STATUS_COLOR.blocked;
   return STATUS_COLOR[column];
 }
 
-/** Amber: waiting on the person, as an agent's mark and a project's square draw it. */
-export const NEEDS_YOU_COLOR = "var(--warn, #e07b00)";
+/** Red is reserved for a task waiting on its person. */
+export const NEEDS_YOU_COLOR = "var(--bad, #a61b1b)";
 
 /** A bead's mark, as its pills and cards draw it: a task's dot or an epic's layered icon. */
 export interface BeadMark {
@@ -156,7 +156,7 @@ export function needsYou(b: Bead): boolean {
 
 /**
  * The colour and words of any bead's mark. A task's follow its own column (pillDot). An epic's
- * follow its tasks too: red when it or a task is blocked, amber when it or an open task needs
+ * follow its tasks too: amber when it or a task is waiting, red when it or an open task needs
  * you, green on track (it or a task is under way, or some are done), gray not started, and the
  * board's done colour once it's closed or all its tasks are.
  */
@@ -170,22 +170,22 @@ export function beadMark(b: Bead, all: Bead[], byId: Map<string, Bead>): BeadMar
   const kids = all.filter((k) => k.parent === b.id);
   const mark = (color: string, words: string) => ({ epic: true, color, words: `Epic, ${words}` });
   if (column === "done" || (s.total > 0 && s.done === s.total)) return mark(STATUS_COLOR.done, "done");
-  if (column === "blocked" || s.blocked) return mark(STATUS_COLOR.blocked, s.blocked ? `${s.blocked} blocked` : "blocked");
   if (needsYou(b) || kids.some(needsYou)) return mark(NEEDS_YOU_COLOR, "needs you");
+  if (column === "blocked" || s.blocked) return mark(STATUS_COLOR.blocked, s.blocked ? `${s.blocked} waiting` : "waiting");
   if (column === "in_progress" || s.working || s.done) return mark(STATUS_COLOR.in_progress, "on track");
   return mark(STATUS_COLOR.backlog, "not started");
 }
 
 /** The pill's tooltip words for its status. */
 export function pillWords(column: Column, needsYou = false): string {
-  return needsYou && column !== "blocked" && column !== "done" ? `${columnTitle(column)}, needs you` : columnTitle(column);
+  return needsYou && column !== "done" ? `${columnTitle(column)}, needs you` : columnTitle(column);
 }
 
 /** One group per column, in board order: a bar per child task in that column. */
 export interface StripGroup {
   column: Column;
   /** The column's tasks, one bar each; a bar opens its task. */
-  tasks: { id: string; title: string }[];
+  tasks: { id: string; title: string; needsYou?: boolean }[];
 }
 
 export interface EpicSummary {
@@ -208,7 +208,7 @@ export function isEpic(b: Bead): boolean {
 export function summarizeEpic(epic: Bead, all: Bead[], byId: Map<string, Bead>): EpicSummary {
   const kids = all.filter((b) => b.parent === epic.id);
   const cols = kids.map((k) => columnOf(k, byId));
-  const tasks = (c: Column) => kids.filter((_, i) => cols[i] === c).map((k) => ({ id: k.id, title: k.title }));
+  const tasks = (c: Column) => kids.filter((_, i) => cols[i] === c).map((k) => ({ id: k.id, title: k.title, ...(needsYou(k) ? { needsYou: true } : {}) }));
   const p0 = kids.some((k) => k.priority === 0 && k.status !== "closed");
   const count = (c: Column) => cols.filter((x) => x === c).length;
   const s = { total: cols.length, done: count("done"), working: count("in_progress"), blocked: count("blocked") };
@@ -316,10 +316,10 @@ export function buildBoard(all: Bead[], filter: string | null, label: string | n
 export const NEEDS_YOU = "needs-you";
 
 /** What a project's status light reads from its beads: blocked and in-progress tasks as the
- *  board shows them, and open beads (epics too) labelled `needs-you`. */
+ *  board shows them, and nonclosed tasks labelled `needs-you`. */
 export function lightCounts(all: Bead[]): { blocked: number; inProgress: number; needsYou: number } {
   const { columns } = buildBoard(all, null);
-  const needsYou = all.filter((b) => b.status !== "closed" && b.labels.includes(NEEDS_YOU)).length;
+  const needsYou = all.filter((b) => b.status !== "closed" && !isEpic(b) && b.labels.includes(NEEDS_YOU)).length;
   return { blocked: columns.blocked.length, inProgress: columns.in_progress.length, needsYou };
 }
 

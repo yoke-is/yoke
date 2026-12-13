@@ -212,7 +212,7 @@ describe("toolbar", () => {
     expect(app.setView).toHaveBeenCalledWith("board");
   });
 
-  it("puts a red badge with the Blocked column's count on the Board icon, and none at zero", async () => {
+  it("puts an amber badge with the waiting column's count on the Board icon, and none at zero", async () => {
     const { chat, noteBeads } = await import("../chat");
     // A project's first list is news even when empty: the first load draws.
     expect(noteBeads("first", [])).toBe(true);
@@ -221,13 +221,13 @@ describe("toolbar", () => {
     noteBeads("p", [blocked("a"), blocked("b"), blocked("e", { issue_type: "epic" }), blocked("c", { status: "closed" }), blocked("d", { status: "open" })]);
     const board = (await import("./toolbar")).toolbar().querySelectorAll(".view-toggle button")[1];
     expect(board.querySelector(".badge")?.textContent).toBe("2");
-    expect(board.getAttribute("aria-label")).toBe("Board, 2 blocked");
+    expect(board.getAttribute("aria-label")).toBe("Board, 2 waiting");
     // The count follows the tab's name, hidden from screen readers, which hear it in the label.
-    expect([board.getAttribute("title"), board.textContent, board.lastElementChild?.className, board.querySelector(".badge")?.getAttribute("aria-hidden")]).toEqual(["Board, 2 blocked", "Board2", "badge", "true"]);
+    expect([board.getAttribute("title"), board.textContent, board.lastElementChild?.className, board.querySelector(".badge")?.getAttribute("aria-hidden")]).toEqual(["Board, 2 waiting", "Board2", "badge waiting", "true"]);
     // The same list again changes nothing shown, so the chat poll draws nothing.
     expect(noteBeads("p", [blocked("a"), blocked("b"), blocked("e", { issue_type: "epic" }), blocked("c", { status: "closed" }), blocked("d", { status: "open" })])).toBe(false);
     expect(noteBeads("p", Array.from({ length: 120 }, (_, i) => blocked(`x${i}`)))).toBe(true);
-    expect((await import("./toolbar")).toolbar().querySelector(".view-toggle .badge")?.textContent).toBe("99+");
+    expect((await import("./toolbar")).toolbar().querySelector(".view-toggle .badge")?.textContent).toBe("120");
     expect(noteBeads("p", [blocked("d", { status: "open" })])).toBe(true);
     expect(chat.blocked.get("p")).toBe(0);
     const none = (await import("./toolbar")).toolbar().querySelectorAll(".view-toggle button")[1];
