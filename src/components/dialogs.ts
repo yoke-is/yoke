@@ -23,11 +23,13 @@ let open: Open = null;
 /** The Add agent and instructions dialogs keep their element, and so what's typed, across renders. */
 let botsEl: HTMLElement | null = null;
 let instructionsEl: HTMLElement | null = null;
+let invite: { open: Open; el: HTMLElement; body: HTMLElement } | null = null;
 
 /** `bead`: Invite people opened from that card's canvas, so the link opens on it. */
 export function openDialog(kind: "invite" | "bots", project: string, bead?: string) {
   open = { kind, project, bead };
   botsEl = null;
+  invite = null;
   render();
 }
 
@@ -35,12 +37,14 @@ export function openDialog(kind: "invite" | "bots", project: string, bead?: stri
 export function openInstructions(project: string, cook: string, shown: string, reset: boolean) {
   open = { kind: "instructions", project, cook, shown, reset };
   instructionsEl = null;
+  invite = null;
   render();
 }
 
 export function closeDialog() {
   if (!open) return;
   open = botsEl = instructionsEl = null;
+  invite = null;
   render();
 }
 
@@ -69,9 +73,17 @@ function modal(title: string, ...body: (Node | null)[]): HTMLElement {
 
 export function dialogOverlay(): HTMLElement | null {
   const p = selectedProject();
-  if (!open || !p || p.id !== open.project) return (open = null);
+  if (!open || !p || p.id !== open.project) {
+    invite = null;
+    return (open = null);
+  }
   if (open.kind === "invite") {
-    return modal("Invite people", roomFacts(p, open.bead));
+    if (invite?.open !== open) {
+      const body = h("div", {});
+      invite = { open, body, el: modal("Invite people", body) };
+    }
+    invite.body.replaceChildren(roomFacts(p, open.bead));
+    return invite.el;
   }
   if (open.kind === "instructions") {
     const o = open;
