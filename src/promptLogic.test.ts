@@ -28,7 +28,12 @@ describe("agent prompts", () => {
     const busy = [a("sous", "sous", "busy")];
     expect(statusLight(busy, null, { waiting: ["Concierge"] })).toEqual({ color: "amber", why: "Concierge is waiting on you" });
     expect(statusLight(null, null, { waiting: ["Concierge"] })).toEqual({ color: "amber", why: "Concierge is waiting on you" });
-    expect(statusLight(busy, null, { waiting: ["Concierge"], needsYou: 1, inProgress: 2 })).toEqual({ color: "amber", why: "Concierge is waiting on you" });
+    expect(statusLight(busy, null, { waiting: ["Concierge"], inProgress: 2 })).toEqual({ color: "amber", why: "Concierge is waiting on you" });
+    expect(statusLight(busy, null, { waiting: ["Concierge"], needsYou: 1, questions: 2, inProgress: 2 })).toEqual({
+      color: "amber",
+      why: "Concierge is waiting on you; 1 item needs you; 2 questions wait on your answer",
+    });
+    expect(statusLight(null, null, { waiting: ["Concierge"], needsYou: 2 })).toEqual({ color: "amber", why: "Concierge is waiting on you; 2 items need you" });
     expect(statusLight(busy, null, { waiting: ["Concierge"], blockedTasks: 2 })).toEqual({ color: "red", why: "2 tasks are blocked; 1 agent is working; Concierge is waiting on you" });
     expect(statusLight(null, null, { waiting: ["Concierge"], blockedTasks: 1 })).toEqual({ color: "red", why: "1 task is blocked; Concierge is waiting on you" });
     expect(statusLight(busy, "imac", { waiting: ["Concierge"] })!.why).toBe("Can't reach imac");

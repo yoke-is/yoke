@@ -332,7 +332,7 @@ export function statusLight(agents: (Pick<AgentState, "state" | "blocked"> & { n
   if (unreachable) return { color: "red", why: `Can't reach ${unreachable}` };
   const waiting = facts.waiting?.length ? waitingWhy(facts.waiting) : null;
   const light = (color: LightColor, why: string): Light =>
-    waiting && color !== "red" ? { color: "amber", why: waiting } : { color, why: waiting ? `${why}; ${waiting}` : why };
+    waiting && color !== "red" ? { color: "amber", why: needsYou ? `${waiting}; ${needsYou}` : waiting } : { color, why: waiting ? `${why}; ${waiting}` : why };
   const blockedTasks = facts.blockedTasks ? tasks(facts.blockedTasks, "is blocked", "are blocked") : null;
   // Any open bead counts, epics too, so these are items rather than tasks.
   const items = facts.needsYou ? (facts.needsYou === 1 ? "1 item needs you" : `${facts.needsYou} items need you`) : null;
