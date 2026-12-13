@@ -61,6 +61,19 @@ afterEach(() => {
 });
 
 describe("the Memory view", () => {
+  it("labels saved and found memories with brain pills and opens a saved pill", async () => {
+    memory = { state: "ready", moments: [moment("found-one", "memory", "A found memory", "person:Pat", 1000, "Pat")] };
+    const el = await drawn();
+    const pill = el.querySelector<HTMLButtonElement>('.mem-saved .mem-pill')!;
+    expect(pill.textContent).toBe("mem-crawl-cap");
+    expect(pill.querySelector("svg path")?.getAttribute("d")).toContain("M19.5 4.7832V7.6709");
+    expect(el.querySelector(".mem-timeline .mem-pill")?.textContent).toBe("mem-found-one");
+    el.querySelector<HTMLButtonElement>(".mem-timeline .mem-pill")!.click();
+    expect(memoryView(p).querySelector('.mem-row[data-id="found-one"]')?.classList.contains("on")).toBe(true);
+    pill.click();
+    expect(memoryView(p).querySelector('.mem-edit[data-id="mem:crawl-cap"]')).not.toBeNull();
+  });
+
   it("explains the import's redaction and its limits", async () => {
     memory = { state: "ready", moments: [] };
     const el = await drawn();
