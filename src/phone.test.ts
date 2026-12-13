@@ -9,26 +9,30 @@ const LINK = "yoke://pair/r#k=secret-room-key&r=https://relay";
 const SVG = "<svg xmlns='http://www.w3.org/2000/svg'><script>x</script></svg>";
 const PHONE = { id: "0123456789abcdef", name: "iPhone 16 Pro", env: "production", created: 1 };
 
-function fake(devices = [PHONE]) {
-  const state = { devices, failList: false, pairs: 0 };
-  const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+function fake(devices = [PHONE], paired = devices.length > 0) {
+  const state = { devices, paired, failList: false, listError: null as string | null, failUnpair: false, pairs: 0 };
+  const call = vi.fn(async (cmd: string) => {
     if (cmd === "phone_devices") {
       if (state.failList) throw { kind: "failed", message: "offline" };
-      return state.devices;
+      return { paired: state.paired, devices: state.devices, error: state.listError };
     }
     if (cmd === "phone_pair") {
       state.pairs++;
+      state.paired = true;
       return { link: LINK, svg: SVG };
     }
     if (cmd === "phone_unpair") {
-      if (args?.device === "bad") throw { kind: "failed", message: "No such phone." };
-      state.devices = state.devices.filter((d) => d.id !== args?.device);
+      if (state.failUnpair) throw { kind: "failed", message: "The pairing couldn't be forgotten." };
+      state.devices = [];
+      state.paired = false;
       return null;
     }
     throw new Error(cmd);
   });
   return { call, state };
 }
+const unpairAll = (el: HTMLElement) =>
+  [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Unpair all phones");
 
 function mount(call: unknown, now = () => Date.now()) {
   const el = phoneSection(call as never, now);
@@ -111,17 +115,51 @@ describe("Your phone", () => {
     expect(el.querySelector("img.phone-qr")).toBeNull();
   });
 
-  it("lists paired phones and unpairs one, each button naming its phone", async () => {
+  it("unpairs every phone at once, since they all hold the one key", async () => {
     const { call } = fake();
     const el = mount(call);
     await flush();
-    const b = el.querySelector<HTMLButtonElement>(".phone-list button")!;
-    expect(b.getAttribute("aria-label")).toBe("Unpair iPhone 16 Pro");
-    b.click();
+    expect(el.querySelector(".phone-list")!.textContent).toContain("iPhone 16 Pro");
+    expect(el.querySelector(".phone-list button")).toBeNull();
+    unpairAll(el)!.click();
     await flush();
-    expect(call).toHaveBeenCalledWith("phone_unpair", { device: PHONE.id });
+    expect(call).toHaveBeenCalledWith("phone_unpair");
     expect(el.querySelector(".phone-list")).toBeNull();
-    expect(el.textContent).toContain("won't get alerts");
+    expect(unpairAll(el)).toBeUndefined();
+    expect(el.textContent).toContain("none can reach this Mac until you pair one again");
+  });
+
+  it("offers Unpair for a phone with alerts off, and while the list can't be read", async () => {
+    const { call, state } = fake([], true);
+    const el = mount(call);
+    await flush();
+    expect(el.querySelector(".phone-list")).toBeNull();
+    expect(unpairAll(el)).toBeDefined();
+    state.listError = "couldn't reach the relay";
+    pairButton(el).click();
+    await flush();
+    await vi.advanceTimersByTimeAsync(WATCH_MS);
+    expect(el.textContent).toContain("Can't list your phones: couldn't reach the relay");
+    expect(unpairAll(el)).toBeDefined();
+  });
+
+  it("offers no Unpair before any code was made", async () => {
+    const { call } = fake([], false);
+    const el = mount(call);
+    await flush();
+    expect(unpairAll(el)).toBeUndefined();
+  });
+
+  it("hides a code on screen when unpairing, since it carries the forgotten key", async () => {
+    const { call } = fake();
+    const el = mount(call);
+    await flush();
+    pairButton(el).click();
+    await flush();
+    expect(el.querySelector("img.phone-qr")).not.toBeNull();
+    unpairAll(el)!.click();
+    await flush();
+    expect(el.querySelector("img.phone-qr")).toBeNull();
   });
 
   it("drops a list error once the list reads again", async () => {
@@ -138,13 +176,15 @@ describe("Your phone", () => {
     expect(el.querySelector("img.phone-qr")).not.toBeNull();
   });
 
-  it("shows an unpair that failed even when the list didn't change", async () => {
-    const { call } = fake([{ ...PHONE, id: "bad" }]);
+  it("shows an unpair that failed, and keeps the button", async () => {
+    const { call, state } = fake();
+    state.failUnpair = true;
     const el = mount(call);
     await flush();
-    el.querySelector<HTMLButtonElement>(".phone-list button")!.click();
+    unpairAll(el)!.click();
     await flush();
-    expect(el.textContent).toContain("No such phone.");
+    expect(el.textContent).toContain("The pairing couldn't be forgotten.");
+    expect(unpairAll(el)).toBeDefined();
   });
 
   it("checks the list once at a time", async () => {
@@ -170,35 +210,27 @@ describe("Your phone", () => {
     expect(reads()).toBe(4);
   });
 
-  it("shows a second unpair's notice while the first one's read is slow", async () => {
-    let answer: (v: unknown) => void = () => {};
-    let list = [PHONE, { ...PHONE, id: "fedcba9876543210", name: "iPad" }];
-    const call = vi.fn((cmd: string, args?: Record<string, unknown>) => {
-      if (cmd === "phone_unpair") {
-        list = list.filter((d) => d.id !== args?.device);
-        return Promise.resolve(null);
-      }
-      return new Promise((r) => (answer = () => r(list)));
+  it("unpairs once however often the button is pressed meanwhile", async () => {
+    let done: (v: unknown) => void = () => {};
+    const call = vi.fn((cmd: string) => {
+      if (cmd === "phone_unpair") return new Promise((r) => (done = r));
+      return Promise.resolve({ paired: true, devices: [PHONE], error: null });
     });
     const el = mount(call);
-    answer(null);
     await flush();
-    const [a, b] = el.querySelectorAll<HTMLButtonElement>(".phone-list button");
-    a.click();
+    unpairAll(el)!.click();
     await flush();
-    b.click();
+    const busy = [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Unpairing…")!;
+    expect(busy.disabled).toBe(true);
+    busy.click();
+    done(null);
     await flush();
-    expect(el.textContent).toContain("iPad won't get alerts");
-    answer(null);
-    await flush();
-    answer(null);
-    await flush();
-    expect(el.querySelector(".phone-list")).toBeNull();
+    expect(call.mock.calls.filter(([c]) => c === "phone_unpair").length).toBe(1);
   });
 
   it("says why pairing failed", async () => {
     const call = vi.fn(async (cmd: string) => {
-      if (cmd === "phone_devices") return [];
+      if (cmd === "phone_devices") return { paired: false, devices: [], error: null };
       throw { kind: "failed", message: "Sign in first to pair a phone." };
     });
     const el = mount(call);
