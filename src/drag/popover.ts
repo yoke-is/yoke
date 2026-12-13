@@ -2,6 +2,7 @@
 // rectangle, sending to the project's chief of staff with the selection's
 // context block ahead of the text. Its exchange is also in the main thread.
 
+import { SECRET_MARKER } from "../secretRedaction";
 import { render, state } from "../app";
 import { chat, sendMessage, threadTurns } from "../chat";
 import { parkComposer, unparkComposer } from "../components/composer";
@@ -40,6 +41,9 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     { class: "yk-pop", role: "dialog", "aria-label": `Ask ${label} about the selection` },
     h("div", { class: "yk-pop-head" }, h("b", {}, `Ask ${label} about`), closeBtn),
     selectionTagLine(block),
+    h("p", { class: "muted", role: "status" }, block.includes(SECRET_MARKER)
+      ? "This selection contains [REDACTED SECRET] markers. Secret-looking strings are screened before sending; this screen may miss secrets."
+      : "Selections are screened for secret-looking strings before sending. This screen may miss secrets."),
     thread,
     failed,
     slot,
