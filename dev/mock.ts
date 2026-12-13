@@ -932,6 +932,8 @@ mockIPC(async (cmd, args) => {
       localStorage.setItem("yoke-mock-risk-levels", JSON.stringify(definitions));
       return null;
     }
+    case "capacity_estimate":
+      return { agents: 12, complete: false, hosts: [{ host: "local", agents: 8 }, { host: "studio.local", agents: 4 }, { host: "offline.local", agents: null }] };
     case "get_settings":
       return { risk_levels: JSON.parse(localStorage.getItem("yoke-mock-risk-levels") ?? "null") ?? {
         ask_before_merging_at: "medium",

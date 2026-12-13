@@ -12,6 +12,7 @@ pub mod bots;
 pub mod bridge;
 pub mod canvas;
 pub mod canvas_room;
+pub mod capacity;
 pub mod capture;
 pub mod chat;
 pub mod control;
@@ -70,6 +71,7 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 #[cfg(test)]
 const HOST_ONLY: &[&str] = &[
     "deploy_inspect",
+    "capacity_estimate",
     "set_risk_levels",
     // The host's own project kitchens.
     "stop_suspended_kitchens",
@@ -1200,6 +1202,11 @@ struct SettingsView {
 struct SparkleView {
     projects: Vec<String>,
     has_key: bool,
+}
+
+#[tauri::command]
+async fn capacity_estimate(b: State<'_, Bridge>) -> R<capacity::Estimate> {
+    blocking(&b, |b| Ok(capacity::read(b)?)).await
 }
 
 #[tauri::command]
@@ -2705,6 +2712,7 @@ pub fn run() {
             open_url,
             open_in_app,
             get_settings,
+            capacity_estimate,
             ai_status,
             set_ai_enabled,
             set_guidelines,
