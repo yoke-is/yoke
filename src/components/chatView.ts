@@ -103,8 +103,12 @@ function chatMessages(p: Project, turns: Turn[], known: Mentionable[], prompts: 
     }
   }
   const events = visibleChatEvents(chat.threads.get(p.id) ?? [], showsAgentChats(chatPreferencePerson()));
-  for (const e of events) if (e.type === "agent_chat") rows.push({ at: e.at, node: agentMessage(p, e) });
-  return rows.sort((a, b) => a.at - b.at).map((r) => r.node);
+  const agents = events.filter((e): e is AgentChat => e.type === "agent_chat").sort((a, b) => a.at - b.at);
+  for (const e of agents) {
+    const before = rows.findIndex((row) => row.at > e.at);
+    rows.splice(before < 0 ? rows.length : before, 0, { at: e.at, node: agentMessage(p, e) });
+  }
+  return rows.map((r) => r.node);
 }
 
 function agentMessage(p: Project, e: AgentChat): HTMLElement {

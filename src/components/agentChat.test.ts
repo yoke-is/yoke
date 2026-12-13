@@ -80,3 +80,36 @@ it("separates unsigned guests from the local host", async () => {
   app.state.joined = { member: "guest-1" };
   expect(chatPreferencePerson()).toBe("guest:guest-1");
 });
+
+it("keeps overlapping human turns grouped when agent conversations are hidden or shown", async () => {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./chatView");
+  const { saveAgentChats } = await import("../agentChatLogic");
+  chat.threads.set("p", [
+    { type: "sent", id: "first", at: 1, to: "p", label: "AD", text: "First question" },
+    { type: "sent", id: "second", at: 3, to: "p", label: "AD", text: "Second question" },
+    { type: "reply", id: "first", at: 5, file: "first.md", seq: null, is_final: true, text: "First answer" },
+    { type: "reply", id: "second", at: 6, file: "second.md", seq: null, is_final: true, text: "Second answer" },
+    { type: "agent_chat", id: "agent", at: 2, from: { name: "AD", project: "p" }, to: { name: "AP", project: "remote" }, text: "Check it" },
+  ]);
+  const order = () => [...chatView(p as never).querySelectorAll<HTMLElement>("[data-msg]")].map((n) => n.dataset.msg);
+  expect(order()).toEqual(["first", "first#0", "second", "second#0"]);
+  saveAgentChats("local-host", true);
+  expect(order()).toEqual(["first", "agent", "first#0", "second", "second#0"]);
+});
+
+it("keeps keyboard focus on the checkbox when the change redraws the toolbar", async () => {
+  const { toolbar } = await import("./toolbar");
+  document.body.replaceChildren(toolbar());
+  const check = document.querySelector<HTMLInputElement>('.chat-tab input')!;
+  check.focus();
+  app.render.mockImplementationOnce(() => document.body.replaceChildren(toolbar()));
+  check.click();
+  const replacement = document.querySelector<HTMLInputElement>('.chat-tab input')!;
+  expect(replacement).toBe(check);
+  expect(replacement.checked).toBe(true);
+  expect(document.activeElement).toBe(replacement);
+  const { keepingFocus } = await import("../dom");
+  keepingFocus(() => document.body.replaceChildren(toolbar()));
+  expect(document.activeElement).toBe(document.querySelector('.chat-tab input'));
+});
