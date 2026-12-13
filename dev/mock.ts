@@ -394,6 +394,8 @@ if (params.has("media") && !thread(seed[0].id).some((e) => e.id === "01MEDIA")) 
   record(seed[0].id, { type: "sent", id, at: Date.now() - 1000, text: "Show me the options for yoke-7k2.4", to: seed[0].id, label: "AD" });
   const text = `**Choose a look** for yoke-7k2.4. I recommend A.\n\n![Option A](${mockThumb(640)})`;
   record(seed[0].id, { type: "reply", id, at: Date.now(), file: `${id}.md`, seq: null, is_final: true, text });
+  record(seed[0].id, { type: "reply", id, at: Date.now() + 1, file: `${id}.1.md`, seq: 1, is_final: false, text: `Another option, from the same chat.\n\n![Option B](${mockThumb(480)})` });
+  record(seed[0].id, { type: "posted", id: "01M9MAJBPEPKKS6V7RJBGMYF46", at: Date.now() + 2, file: "evidence.md", text: `Evidence from the task's cited chat.\n\n![Evidence](${mockThumb(320)})` });
 }
 
 // `?code`: a Concierge post with inline code and a code block, as commands show in chat.
@@ -762,7 +764,7 @@ mockIPC(async (cmd, args) => {
     case "bead_show": {
       const b = (await beads()).find((x) => (x as { id: string }).id === a.bead);
       if (!b) throw { kind: "failed", message: `no bead ${a.bead}` };
-      return { bead: bead(b as Record<string, unknown>), comments: [{ author: "AD", text: "Filed from the Yoke chat.", created_at: "2026-12-11T07:55:00Z" }, ...(comments.get(a.bead) ?? [])] };
+      return { bead: bead(b as Record<string, unknown>), comments: [{ author: "AD", text: params.has("media") && a.bead === "yoke-7k2.4" ? `Filed from the Yoke chat.\n\n![Comment image](${mockThumb(240)})` : "Filed from the Yoke chat.", created_at: "2026-12-11T07:55:00Z" }, ...(comments.get(a.bead) ?? [])] };
     }
     case "bead_write": {
       // Changes the built-in set (a beads.local.json dump is re-read and stays as it is).
