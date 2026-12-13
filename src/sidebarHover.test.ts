@@ -1,27 +1,37 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-// The sidebar's full-width rows share one hover: a slightly darker shade of the sidebar. A white fill
-// reads as a stray bar against the warm grey, and a row with no hover reads as dead.
+// The sidebar's controls share one hover: a slightly darker shade of the sidebar. A white fill reads
+// as a stray bar against the warm grey, and a row with no hover reads as dead.
 
-const css = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
+const css = readFileSync(new URL("./styles.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
 
-function hoverBackground(row: string): string | undefined {
-  for (const m of css.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
-    const selectors = m[1].split(",").map((s) => s.trim());
-    if (selectors.includes(`${row}:hover`)) return m[2].match(/(?:^|[;\s])background\s*:\s*([^;]+)/)?.[1].trim();
+/** The background the last rule naming `selector` sets, as the cascade would leave it. */
+function background(selector: string): string | undefined {
+  let found: string | undefined;
+  for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    if (!m[1].split(",").map((s) => s.trim()).includes(selector)) continue;
+    found = m[2].match(/(?:^|[;\s])background\s*:\s*([^;]+)/)?.[1].trim() ?? found;
   }
-  return undefined;
+  return found;
 }
 
-describe("sidebar row hover", () => {
-  it.each([".side .person-chip", ".side .add", ".proj"])("%s darkens on hover", (row) => {
-    expect(hoverBackground(row)).toBe("var(--side-hover)");
-  });
+function luminance(name: string): number {
+  const hex = css.match(new RegExp(`--${name}:\\s*#([0-9a-f]{6})`, "i"))![1];
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+describe("sidebar hover", () => {
+  it.each([".side .person-chip:hover", '.side .person-chip[aria-expanded="true"]', ".side .add:hover", ".side .add-proj:hover", ".proj:hover"])(
+    "%s uses the sidebar hover shade",
+    (selector) => {
+      expect(background(selector)).toBe("var(--side-hover)");
+    },
+  );
 
   it("the hover shade sits between the sidebar and the selected row", () => {
-    const value = (name: string) => parseInt(css.match(new RegExp(`--${name}:\\s*#([0-9a-f]{6})`, "i"))![1].slice(0, 2), 16);
-    expect(value("side-hover")).toBeLessThan(value("side"));
-    expect(value("side-hover")).toBeGreaterThan(value("side-sel"));
+    expect(luminance("side-hover")).toBeLessThan(luminance("side"));
+    expect(luminance("side-hover")).toBeGreaterThan(luminance("side-sel"));
   });
 });
