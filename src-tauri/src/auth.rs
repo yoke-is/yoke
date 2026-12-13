@@ -704,11 +704,6 @@ pub fn with_local_person<T>(f: impl FnOnce(&Person) -> Result<T, String>) -> Res
     with(|a| a.with_local_person(f))
 }
 
-/// The identity already established in this process; never contacts Clerk.
-pub fn local_person() -> Result<Option<Person>, AuthError> {
-    with(|a| Ok(a.local_person()))
-}
-
 /// Run a destructive account operation before forgetting the session, under one lock.
 pub fn end_session(
     expected: &str,
@@ -1081,10 +1076,19 @@ mod tests {
         vault.set("fake-refresh").unwrap();
         let relay = Http::new(cfg.issuer.clone(), String::new());
         let mut auth = Auth::new(cfg, Box::new(vault));
-        auth.person().unwrap().unwrap();
+        assert_eq!(auth.person().unwrap().unwrap().user_id, "user_1");
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            2,
+            "token and initial profile lookup"
+        );
         auth.access.as_mut().unwrap().renew_at = SystemTime::UNIX_EPOCH;
         offline.store(true, Ordering::SeqCst);
         seen.lock().unwrap().clear();
+        // Account discovery can still resolve a saved session on first use; a known
+        // profile remains local even when its access token needs renewal.
+        assert_eq!(auth.person().unwrap().unwrap().user_id, "user_1");
+        assert!(seen.lock().unwrap().is_empty());
         let dir = tempfile::tempdir().unwrap();
         let account = Account::new(dir.path(), "user_1", &SavedKey, &relay).unwrap();
         account.ensure().unwrap();
