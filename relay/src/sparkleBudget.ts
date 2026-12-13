@@ -4,7 +4,7 @@ export const MEMORY_UNITS_PER_SECOND = 50_000;
 export const MEMORY_LEASE_MS = 120_000;
 export type Lease = {
   operation: string; user: string; reserved: number; baseline: number | null;
-  requested?: number; expires: number; recovery?: "identity" | "usage"; state: "opening" | "active" | "closing" | "closed";
+  requested?: number; expires: number; recovery?: "identity" | "usage"; recovery_used?: number; state: "opening" | "active" | "closing" | "closed";
 };
 
 /** Only counts and scoped credentials pass through the relay. Chat stays on the direct SDK path. */
