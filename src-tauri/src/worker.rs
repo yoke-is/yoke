@@ -12,11 +12,13 @@ use std::sync::{
 };
 use std::time::Duration;
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Target {
     pub host: String,
     pub folder: String,
     pub name: String,
+    #[serde(default)]
+    pub signin_code: Option<String>,
 }
 impl Target {
     fn validate(&self) -> Result<()> {
@@ -65,6 +67,10 @@ pub struct Tool {
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Check {
+    #[serde(skip)]
+    arch: String,
+    #[serde(skip)]
+    folder: String,
     phase: &'static str,
     tools: Vec<Tool>,
     free_gb: f64,
@@ -72,7 +78,8 @@ pub struct Check {
     #[serde(skip_serializing_if = "Option::is_none")]
     code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    url: Option<&'static str>,
+    url: Option<String>,
+    provider: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     project: Option<String>,
 }
@@ -82,6 +89,7 @@ pub enum Action {
     Check,
     Install,
     Login,
+    LoginCode,
     Status,
     Start,
     Cancel,
@@ -91,9 +99,12 @@ pub enum Action {
 
 trait Remote {
     fn run(&self, script: &str, timeout: Duration) -> Result<Output>;
+    fn artifact(&self, _name: &str, _arch: &str) -> Result<Vec<u8>> {
+        Err(failed("No verified worker artifact is available."))
+    }
 }
 fn script(target: &Target, body: &str) -> String {
-    format!("{{\numask 077\nroot=\"$HOME/.local/share/yoke-worker\"\nfolder={}\nexport PATH=\"$root/node/bin:$root/cargo/bin:$root/npm/bin:$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\"\n[ ! -d \"$root/rustup\" ] || export CARGO_HOME=\"$root/cargo\" RUSTUP_HOME=\"$root/rustup\"\n{}\n}}\n", sh_quote(&target.folder), body)
+    format!("{{\numask 077\nroot=\"$HOME/.local/share/yoke-worker\"\nexport CLAUDE_CONFIG_DIR=\"$root/claude\"\nfolder={}\nexport PATH=\"$root/bin:$root/node/bin:$root/cargo/bin:$root/npm/bin:$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\"\n[ ! -d \"$root/rustup\" ] || export CARGO_HOME=\"$root/cargo\" RUSTUP_HOME=\"$root/rustup\"\n{}\n}}\n", sh_quote(&target.folder), body)
 }
 fn inspect(remote: &impl Remote, target: &Target) -> Result<Check> {
     target.validate()?;
@@ -121,6 +132,7 @@ fn inspect(remote: &impl Remote, target: &Target) -> Result<Check> {
         ("Node.js", "node"),
         ("Swarm engine", "kitchen"),
         ("Session host", "tmux"),
+        ("Supervisor", "claude"),
     ]
     .into_iter()
     .map(|(id, key)| Tool {
@@ -128,7 +140,7 @@ fn inspect(remote: &impl Remote, target: &Target) -> Result<Check> {
         ready: yes(key),
     })
     .collect();
-    let (phase, detail) = if fields.get("os") != Some(&"Darwin")
+    let (mut phase, mut detail) = if fields.get("os") != Some(&"Darwin")
         || !matches!(fields.get("arch"), Some(&"arm64" | &"x86_64"))
     {
         (
@@ -140,15 +152,15 @@ fn inspect(remote: &impl Remote, target: &Target) -> Result<Check> {
             "blocked",
             "That project folder isn't on this Mac. Check its full path.",
         )
-    } else if !yes("kitchen") || !yes("tmux") {
-        (
-            "blocked",
-            "This Mac needs a running swarm engine and session host before it can accept workers.",
-        )
     } else if free_gb < 6.0 {
         ("blocked","At least 6 GB is needed. Setup removes only its own temporary downloads; your files were kept.")
     } else if tools.iter().any(|t| !t.ready) {
         ("missing", "Yoke can install the missing tools on this Mac.")
+    } else if !yes("supervisor_signed_in") {
+        (
+            "signin",
+            "Tools are ready. Sign in to Claude for the swarm supervisor, then Codex for workers.",
+        )
     } else if !yes("signed_in") {
         (
             "signin",
@@ -157,7 +169,7 @@ fn inspect(remote: &impl Remote, target: &Target) -> Result<Check> {
     } else {
         ("ready", "Signed in. Ready to start worker agents.")
     };
-    let code = fields
+    let mut code = fields
         .get("code")
         .filter(|s| {
             s.len() <= 10
@@ -165,10 +177,39 @@ fn inspect(remote: &impl Remote, target: &Target) -> Result<Check> {
                     .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'-')
         })
         .map(|s| s.to_string());
-    let url = code
-        .as_ref()
-        .map(|_| "https://auth.openai.com/codex/device");
+    let provider = if yes("supervisor_signed_in") {
+        "codex"
+    } else {
+        "claude"
+    };
+    if provider == "claude" {
+        code = None;
+    }
+    let url = if provider == "codex" {
+        code.as_ref()
+            .map(|_| "https://auth.openai.com/codex/device".to_string())
+    } else {
+        fields
+            .get("signin_url")
+            .filter(|url| {
+                url.len() < 8192
+                    && (url.starts_with("https://claude.ai/oauth/authorize?")
+                        || url.starts_with("https://console.anthropic.com/oauth/authorize?"))
+                    && !url.chars().any(char::is_control)
+            })
+            .map(|s| s.to_string())
+    };
+    if provider == "claude" && fields.contains_key("signin_url") && url.is_none() {
+        phase = "blocked";
+        detail = "Claude's sign-in link couldn't be read. Cancel setup and try again.";
+    }
     Ok(Check {
+        arch: fields.get("arch").unwrap_or(&"").to_string(),
+        folder: fields
+            .get("folder_real")
+            .filter(|p| p.starts_with('/') && !p.chars().any(char::is_control))
+            .map_or_else(|| target.folder.clone(), |p| p.to_string()),
+        provider,
         phase,
         tools,
         free_gb,
@@ -183,6 +224,12 @@ fn prepare(remote: &impl Remote, target: &Target) -> Result<Check> {
     if before.phase != "missing" {
         return Ok(before);
     }
+    for (id, name) in [("Swarm engine", "kitchen"), ("Session host", "tmux")] {
+        if before.tools.iter().any(|t| t.id == id && !t.ready) {
+            let bytes = remote.artifact(name, &before.arch)?;
+            install_artifact(remote, target, name, &bytes)?;
+        }
+    }
     let out = remote.run(
         &script(target, include_str!("worker/install.sh")),
         Duration::from_secs(900),
@@ -194,6 +241,47 @@ fn prepare(remote: &impl Remote, target: &Target) -> Result<Check> {
     }
     inspect(remote, target)
 }
+fn install_artifact(remote: &impl Remote, target: &Target, name: &str, bytes: &[u8]) -> Result<()> {
+    use base64::Engine;
+    if !["kitchen", "tmux"].contains(&name) || bytes.is_empty() {
+        return Err(failed("Invalid worker artifact."));
+    }
+    let hash = format!("{:x}", Sha256::digest(bytes));
+    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+    let body = format!(
+        r#"set -eu
+[ ! -L "$root" ] && [ ! -L "$root/bin" ] || exit 22
+mkdir -p "$root/bin"
+# Preserve any executable installed before this request.
+command -v {name} >/dev/null 2>&1 && exit 0
+scratch=$(mktemp -d "$root/download.XXXXXX")
+printf 'Yoke worker download scratch\n' > "$scratch/.yoke-owned"
+trap 'rm -rf "$scratch"' EXIT HUP INT TERM
+base64 -D > "$scratch/{name}" <<'YOKE_ARTIFACT'
+{encoded}
+YOKE_ARTIFACT
+printf '%s  %s\n' {hash} "$scratch/{name}" | shasum -a 256 -c - >/dev/null
+chmod 700 "$scratch/{name}"
+# A hard link publishes completely written bytes without replacing an existing file.
+if [ ! -e "$root/bin/{name}" ] && [ ! -L "$root/bin/{name}" ]; then
+  ln "$scratch/{name}" "$root/bin/{name}"
+fi
+"#
+    );
+    if !remote
+        .run(
+            &script(target, &body),
+            Duration::from_secs(90 + (bytes.len() as u64 / 32768).min(810)),
+        )?
+        .success()
+    {
+        return Err(failed(
+            "Verified worker tools couldn't be installed. Existing files were kept.",
+        ));
+    }
+    Ok(())
+}
+
 fn failed(message: &str) -> BridgeError {
     BridgeError::Failed(message.into())
 }
@@ -208,6 +296,7 @@ impl Drop for InstallGuard {
 }
 static JOBS: OnceLock<Jobs> = OnceLock::new();
 static LOGINS: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+static LOGIN_ERRORS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
 fn jobs() -> &'static Jobs {
     JOBS.get_or_init(|| Mutex::new(HashMap::new()))
 }
@@ -218,6 +307,33 @@ struct BridgeRemote<'a> {
     cancel: Arc<AtomicBool>,
 }
 impl Remote for BridgeRemote<'_> {
+    fn artifact(&self, name: &str, arch: &str) -> Result<Vec<u8>> {
+        if self.stop.is_stopped() || self.cancel.load(Ordering::SeqCst) {
+            return Err(failed("Worker setup stopped."));
+        }
+        let arch = arch.to_string();
+        let name = name.to_string();
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        // one-shot: bounded artifact retrieval; a cancelled request drops the result without installing it.
+        std::thread::spawn(move || {
+            let result = match name.as_str() {
+                "kitchen" => crate::setup::kitchen_binary_for(&arch),
+                "tmux" => crate::setup::worker_tmux_for(&arch),
+                _ => Err("unknown worker artifact".into()),
+            };
+            let _ = send.send(result);
+        });
+        loop {
+            if self.stop.is_stopped() || self.cancel.load(Ordering::SeqCst) {
+                return Err(failed("Worker setup stopped."));
+            }
+            match receive.recv_timeout(Duration::from_millis(100)) {
+                Ok(result) => return result.map_err(|_| failed("A verified tool for this Mac couldn't be obtained. Try an updated Yoke build.")),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {},
+                Err(_) => return Err(failed("Worker artifact download didn't finish.")),
+            }
+        }
+    }
     fn run(&self, script: &str, timeout: Duration) -> Result<Output> {
         self.bridge.worker_script(self.host, script, timeout, &|| {
             self.stop.is_stopped() || self.cancel.load(Ordering::SeqCst)
@@ -233,6 +349,8 @@ struct Connection {
     cook: String,
     kitchen: String,
     created_project: bool,
+    #[serde(default)]
+    created_engine: bool,
 }
 fn connections(b: &KitchenBridge) -> std::path::PathBuf {
     b.store().dir().join("worker-connections.json")
@@ -249,37 +367,84 @@ fn save(b: &KitchenBridge, all: &[Connection]) -> Result<()> {
     crate::store::write_json(&connections(b), &all).map_err(Into::into)
 }
 
-fn engine_for(b: &KitchenBridge, target: &Target) -> Result<crate::bridge::KitchenInfo> {
-    let list = b.list_kitchens(&target.host)?;
-    let projects = b.store().load_projects()?.unwrap_or_default();
-    let saved = projects
-        .iter()
-        .find(|p| p.kitchen.host == target.host && p.folder == target.folder);
-    let running: Vec<_> = list.into_iter().filter(|k| k.running).collect();
-    if let Some(found) = running.iter().find(|k| {
-        saved.is_some_and(|p| p.kitchen.name == k.id || p.kitchen.name == k.name)
-            || k.cwd.as_deref() == Some(target.folder.as_str())
-    }) {
-        return Ok(found.clone());
-    }
-    if running.len() == 1 {
-        return Ok(running[0].clone());
-    }
-    Err(failed(
-        "Choose a folder with a running swarm engine on that Mac.",
-    ))
+/// Failed setup must not strand a supervisor it just created. Suspending preserves its work.
+struct NewEngine<'a> {
+    bridge: &'a KitchenBridge,
+    target: &'a Target,
+    armed: bool,
+    id: Option<String>,
 }
-fn connected(b: &KitchenBridge, target: &Target, mut check: Check) -> Check {
-    if check.phase != "blocked" && engine_for(b, target).is_err() {
-        check.phase = "blocked";
-        check.detail =
-            "This folder needs an existing running swarm engine on the worker Mac.".into();
+impl Drop for NewEngine<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let body = match &self.id {
+                Some(id) => format!("kitchen --kitchen-id {} suspend </dev/null", sh_quote(id)),
+                None => format!(
+                    "cd {} || exit 1\nkitchen suspend </dev/null",
+                    sh_quote(&self.target.folder)
+                ),
+            };
+            let _ = self.bridge.worker_script(
+                &self.target.host,
+                &script(self.target, &body),
+                Duration::from_secs(30),
+                &|| false,
+            );
+        }
     }
+}
+
+fn select_engine<'a>(
+    kitchens: &'a [crate::bridge::KitchenInfo],
+    target: &Target,
+    canonical: &str,
+    saved: Option<&str>,
+) -> Option<&'a crate::bridge::KitchenInfo> {
+    kitchens
+        .iter()
+        .filter(|k| {
+            saved == Some(k.id.as_str())
+                || saved == Some(k.name.as_str())
+                || k.cwd
+                    .as_deref()
+                    .is_some_and(|cwd| cwd == canonical || cwd == target.folder)
+        })
+        .max_by_key(|k| {
+            (
+                k.running,
+                saved == Some(k.id.as_str()) || saved == Some(k.name.as_str()),
+            )
+        })
+}
+fn valid_signin_code(code: &str) -> bool {
+    !code.is_empty()
+        && code.len() <= 4096
+        && code
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.#".contains(&c))
+}
+
+fn connected(b: &KitchenBridge, target: &Target, mut check: Check) -> Check {
     if let Ok(all) = load(b) {
         check.project = all
             .iter()
             .find(|c| c.host == target.host && c.folder == target.folder)
             .map(|c| c.project.clone());
+    }
+    check
+}
+
+fn signin_result(target: &Target, mut check: Check) -> Check {
+    let key = format!("{}:{}", target.host, check.provider);
+    if check.phase == "signin"
+        && LOGIN_ERRORS
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap()
+            .contains_key(&key)
+    {
+        check.phase = "blocked";
+        check.detail = "Sign-in didn't finish. Cancel setup and try again.".into();
     }
     check
 }
@@ -290,6 +455,7 @@ fn log_action(b: &KitchenBridge, target: &Target, action: Action) -> Result<()> 
     let label = match action {
         Action::Install => "install tools",
         Action::Login => "device sign-in",
+        Action::LoginCode => "complete supervisor sign-in",
         Action::Start => "start worker",
         Action::Disconnect => "disconnect worker",
         Action::Cleanup => "clean owned downloads",
@@ -323,10 +489,21 @@ pub fn act(
     }
     let key = target.key();
     if matches!(action, Action::Cancel) {
+        LOGIN_ERRORS
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap()
+            .retain(|key, _| {
+                key != &format!("{}:claude", target.host)
+                    && key != &format!("{}:codex", target.host)
+            });
         if let Some(flag) = jobs().lock().unwrap().get(&key) {
             flag.store(true, Ordering::SeqCst);
         }
         return Ok(Check {
+            arch: String::new(),
+            folder: target.folder.clone(),
+            provider: "codex",
             phase: "blocked",
             tools: vec![],
             free_gb: 0.0,
@@ -396,37 +573,77 @@ pub fn act(
                 hosts.push(target.host.clone());
             }
             let _guard = InstallGuard(target.host.clone());
-            let check = connected(&b, &target, inspect(&remote, &target)?);
+            let check = inspect(&remote, &target)?;
             if check.phase == "blocked" {
                 return Ok(check);
             }
             prepare(&remote, &target)
         }
-        Action::Check | Action::Status => Ok(connected(&b, &target, inspect(&remote, &target)?)),
+        Action::Check | Action::Status => Ok(signin_result(
+            &target,
+            connected(&b, &target, inspect(&remote, &target)?),
+        )),
         Action::Login => {
             let check = inspect(&remote, &target)?;
             if check.phase != "signin" {
                 return Ok(check);
             }
+            let login_key = format!("{}:{}", target.host, check.provider);
             if !LOGINS
                 .get_or_init(|| Mutex::new(Default::default()))
                 .lock()
                 .unwrap()
-                .insert(target.host.clone())
+                .insert(login_key.clone())
             {
                 return Ok(check);
             }
+            LOGIN_ERRORS
+                .get_or_init(|| Mutex::new(HashMap::new()))
+                .lock()
+                .unwrap()
+                .remove(&login_key);
             let bridge = Arc::clone(&b);
             let host = target.host.clone();
-            let body = script(&target, include_str!("worker/login.sh"));
+            let body = if check.provider == "claude" {
+                script(&target, include_str!("worker/supervisor-login.sh"))
+            } else {
+                script(&target, include_str!("worker/login.sh"))
+            };
             // one-shot: one cancellable device-auth attempt; never restarted on Resume.
             std::thread::spawn(move || {
-                let _ = bridge.worker_script(&host, &body, Duration::from_secs(600), &|| {
-                    stop.is_stopped() || cancel.load(Ordering::SeqCst)
-                });
-                LOGINS.get().unwrap().lock().unwrap().remove(&host);
+                let finished = bridge
+                    .worker_script(&host, &body, Duration::from_secs(600), &|| {
+                        stop.is_stopped() || cancel.load(Ordering::SeqCst)
+                    })
+                    .is_ok_and(|out| out.success());
+                if !finished && !stop.is_stopped() && !cancel.load(Ordering::SeqCst) {
+                    LOGIN_ERRORS
+                        .get_or_init(|| Mutex::new(HashMap::new()))
+                        .lock()
+                        .unwrap()
+                        .insert(login_key.clone(), "Sign-in didn't finish.".into());
+                }
+                LOGINS.get().unwrap().lock().unwrap().remove(&login_key);
             });
             Ok(check)
+        }
+        Action::LoginCode => {
+            let code = target.signin_code.as_deref().unwrap_or_default();
+            if !valid_signin_code(code) {
+                return Err(failed("Paste the sign-in code shown by Claude."));
+            }
+            let body = format!(
+                "code={}\n{}",
+                sh_quote(code),
+                include_str!("worker/supervisor-code.sh")
+            );
+            if !remote
+                .run(&script(&target, &body), Duration::from_secs(10))?
+                .success()
+            {
+                return Err(failed("The sign-in attempt ended. Start sign-in again."));
+            }
+            inspect(&remote, &target)
         }
         Action::Start => {
             let _connection = CONNECTION_LOCK.lock().unwrap();
@@ -434,7 +651,81 @@ pub fn act(
             if check.phase != "ready" {
                 return Ok(check);
             }
-            let engine = engine_for(&b, &target)?;
+            // Distinguish an absent engine from a failed remote read; never open on an error.
+            let kitchens = b.list_kitchens(&target.host)?;
+            let projects = b.store().load_projects()?.unwrap_or_default();
+            let saved = projects.iter().find(|p| {
+                p.kitchen.host == target.host
+                    && (p.folder == target.folder || p.folder == check.folder)
+            });
+            let matching = select_engine(
+                &kitchens,
+                &target,
+                &check.folder,
+                saved.map(|p| p.kitchen.name.as_str()),
+            );
+            let previous = load(&b)?;
+            let owned = matching.is_some_and(|k| {
+                previous.iter().any(|c| {
+                    c.host == target.host
+                        && c.folder == target.folder
+                        && c.kitchen == k.id
+                        && c.created_engine
+                })
+            });
+            if matching.is_some_and(|k| !k.running) && !owned {
+                return Err(failed(
+                    "This folder has a stopped swarm. Resume it before connecting a worker.",
+                ));
+            }
+            let needs_open = matching.is_none_or(|k| !k.running);
+            let created_engine = matching.is_none() || owned;
+            let mut new_engine = NewEngine {
+                bridge: &b,
+                target: &target,
+                armed: false,
+                id: None,
+            };
+            let engine = if needs_open {
+                if !remote
+                    .run(
+                        &script(&target, include_str!("worker/supervisor-ready.sh")),
+                        Duration::from_secs(30),
+                    )?
+                    .success()
+                {
+                    return Err(failed("The supervisor's private project profile couldn't be prepared. Existing profiles were kept."));
+                }
+                if stop.is_stopped() || cancel.load(Ordering::SeqCst) {
+                    return Err(failed("Worker setup stopped."));
+                }
+                new_engine.armed = created_engine;
+                let body = format!(
+                    "cd {} || exit 1\nkitchen open --detach {} </dev/null",
+                    sh_quote(&target.folder),
+                    if matching.is_some() { "--resume" } else { "" }
+                );
+                if !remote
+                    .run(&script(&target, &body), Duration::from_secs(90))?
+                    .success()
+                {
+                    return Err(failed(
+                        "The swarm supervisor couldn't start. Existing swarms were kept.",
+                    ));
+                }
+                b.list_kitchens(&target.host)?
+                    .into_iter()
+                    .filter(|k| k.running)
+                    .find(|k| {
+                        k.cwd
+                            .as_deref()
+                            .is_some_and(|cwd| cwd == check.folder || cwd == target.folder)
+                    })
+                    .ok_or_else(|| failed("The new supervisor hasn't confirmed it is running."))?
+            } else {
+                matching.unwrap().clone()
+            };
+            new_engine.id = Some(engine.id.clone());
             let mut all = load(&b)?;
             let owned_before = all
                 .iter()
@@ -493,6 +784,7 @@ pub fn act(
                     cook: target.cook(),
                     kitchen: engine.id.clone(),
                     created_project: created,
+                    created_engine,
                 });
                 if let Err(error) = save(&b, &all) {
                     if created {
@@ -537,6 +829,10 @@ pub fn act(
             if !confirmed {
                 return Err(failed("The worker hasn't confirmed it is running. Check its live screen before continuing."));
             }
+            if stop.is_stopped() || cancel.load(Ordering::SeqCst) {
+                return Err(failed("Worker setup stopped."));
+            }
+            new_engine.armed = false;
             check.phase = "running";
             check.detail="Worker agent is running on your other Mac. Disconnect stops only this worker; installed tools stay.".into();
             check.project = Some(project.id);
@@ -555,25 +851,65 @@ pub fn act(
                 sh_quote(&c.kitchen),
                 sh_quote(&c.cook)
             );
-            let status: serde_json::Value =
-                serde_json::from_str(&b.kitchen_call(&c.host, &c.kitchen, &["status"])?).map_err(
-                    |_| failed("Couldn't confirm worker state. Its connection was kept."),
-                )?;
-            let agents = status
-                .get("agents")
-                .and_then(|a| a.as_array())
-                .ok_or_else(|| failed("Couldn't confirm worker state. Its connection was kept."))?;
-            let present = agents
-                .iter()
-                .any(|a| a.get("name").and_then(|n| n.as_str()) == Some(c.cook.as_str()));
-            if present
-                && !remote
-                    .run(&script(&target, &body), Duration::from_secs(30))?
-                    .success()
-            {
-                return Err(failed(
-                    "The worker didn't confirm it stopped. Its connection was kept.",
-                ));
+            let already_stopped = c.created_engine
+                && !b
+                    .list_kitchens(&c.host)?
+                    .iter()
+                    .any(|k| k.id == c.kitchen && k.running);
+            if !already_stopped {
+                let status: serde_json::Value =
+                    serde_json::from_str(&b.kitchen_call(&c.host, &c.kitchen, &["status"])?)
+                        .map_err(|_| {
+                            failed("Couldn't confirm worker state. Its connection was kept.")
+                        })?;
+                let agents = status
+                    .get("agents")
+                    .and_then(|a| a.as_array())
+                    .ok_or_else(|| {
+                        failed("Couldn't confirm worker state. Its connection was kept.")
+                    })?;
+                let present = agents
+                    .iter()
+                    .any(|a| a.get("name").and_then(|n| n.as_str()) == Some(c.cook.as_str()));
+                if present
+                    && !remote
+                        .run(&script(&target, &body), Duration::from_secs(30))?
+                        .success()
+                {
+                    return Err(failed(
+                        "The worker didn't confirm it stopped. Its connection was kept.",
+                    ));
+                }
+                if c.created_engine {
+                    let current: serde_json::Value =
+                        serde_json::from_str(&b.kitchen_call(&c.host, &c.kitchen, &["status"])?)
+                            .map_err(|_| {
+                                failed("Couldn't confirm swarm state. Its connection was kept.")
+                            })?;
+                    let agents = current
+                        .get("agents")
+                        .and_then(|a| a.as_array())
+                        .ok_or_else(|| {
+                            failed("Couldn't confirm swarm state. Its connection was kept.")
+                        })?;
+                    if agents
+                        .iter()
+                        .all(|a| a.get("role").and_then(|r| r.as_str()) == Some("sous"))
+                    {
+                        let body = format!(
+                            "kitchen --kitchen-id {} suspend </dev/null",
+                            sh_quote(&c.kitchen)
+                        );
+                        if !remote
+                            .run(&script(&target, &body), Duration::from_secs(30))?
+                            .success()
+                        {
+                            return Err(failed(
+                            "The supervisor didn't confirm it stopped. Its connection was kept.",
+                        ));
+                        }
+                    }
+                }
             }
             if c.created_project
                 && b.store()
@@ -587,6 +923,9 @@ pub fn act(
             all.remove(i);
             save(&b, &all)?;
             Ok(Check {
+                arch: String::new(),
+                folder: target.folder.clone(),
+                provider: "codex",
                 phase: "blocked",
                 tools: vec![],
                 free_gb: 0.0,
@@ -607,8 +946,16 @@ mod tests {
     struct Fake {
         replies: Mutex<VecDeque<Output>>,
         scripts: Mutex<Vec<String>>,
+        artifacts: Mutex<Vec<(String, String)>>,
     }
     impl Remote for Fake {
+        fn artifact(&self, name: &str, arch: &str) -> Result<Vec<u8>> {
+            self.artifacts
+                .lock()
+                .unwrap()
+                .push((name.into(), arch.into()));
+            Ok(format!("fake {name} for {arch}").into_bytes())
+        }
         fn run(&self, body: &str, _: Duration) -> Result<Output> {
             self.scripts.lock().unwrap().push(body.into());
             Ok(self
@@ -627,12 +974,13 @@ mod tests {
         }
     }
     fn facts(ready: bool, signed: bool) -> String {
-        format!("os=Darwin\narch=arm64\nfree_kb=41943040\nfolder=1\nkitchen=1\ntmux=1\ncodex={}\nrustc={}\nnode={}\nsigned_in={}\n",u8::from(ready),u8::from(ready),u8::from(ready),u8::from(signed))
+        format!("os=Darwin\narch=arm64\nfree_kb=41943040\nfolder=1\nkitchen=1\ntmux=1\nclaude=1\nsupervisor_signed_in=1\ncodex={}\nrustc={}\nnode={}\nsigned_in={}\n",u8::from(ready),u8::from(ready),u8::from(ready),u8::from(signed))
     }
     fn fake(replies: Vec<Output>) -> Fake {
         Fake {
             replies: Mutex::new(replies.into()),
             scripts: Mutex::new(vec![]),
+            artifacts: Mutex::new(vec![]),
         }
     }
     fn target() -> Target {
@@ -640,6 +988,7 @@ mod tests {
             host: "fake-worker.local".into(),
             folder: "/Users/test/project 'quoted'".into(),
             name: "Worker".into(),
+            signin_code: None,
         }
     }
     #[test]
@@ -660,15 +1009,76 @@ mod tests {
         assert!(!scripts[1].contains("rm -rf \"$HOME"));
     }
     #[test]
-    fn low_disk_and_missing_engine_never_run_an_installer() {
-        for facts in [
-            facts(false, false).replace("41943040", "1024"),
-            facts(false, false).replace("kitchen=1", "kitchen=0"),
-        ] {
-            let f = fake(vec![out(facts)]);
-            assert_eq!(prepare(&f, &target()).unwrap().phase, "blocked");
+    fn a_bare_mac_offers_setup_instead_of_requiring_a_running_engine() {
+        for arch in ["arm64", "x86_64"] {
+            let text = facts(false, false)
+                .replace("arch=arm64", &format!("arch={arch}"))
+                .replace("kitchen=1", "kitchen=0")
+                .replace("tmux=1", "tmux=0");
+            let f = fake(vec![out(text)]);
+            assert_eq!(inspect(&f, &target()).unwrap().phase, "missing");
             assert_eq!(f.scripts.lock().unwrap().len(), 1);
         }
+    }
+    #[test]
+    fn a_bare_mac_installs_verified_engine_and_session_host_for_its_own_architecture() {
+        for arch in ["arm64", "x86_64"] {
+            let missing = facts(false, false)
+                .replace("arch=arm64", &format!("arch={arch}"))
+                .replace("kitchen=1", "kitchen=0")
+                .replace("tmux=1", "tmux=0")
+                .replace("claude=1", "claude=0")
+                .replace("supervisor_signed_in=1", "supervisor_signed_in=0");
+            let installed =
+                facts(true, false).replace("supervisor_signed_in=1", "supervisor_signed_in=0");
+            let f = fake(vec![
+                out(missing),
+                out(String::new()),
+                out(String::new()),
+                out(String::new()),
+                out(installed),
+            ]);
+            let check = prepare(&f, &target()).unwrap();
+            assert_eq!(check.phase, "signin");
+            assert_eq!(check.provider, "claude");
+            assert_eq!(
+                *f.artifacts.lock().unwrap(),
+                vec![
+                    ("kitchen".into(), arch.into()),
+                    ("tmux".into(), arch.into())
+                ]
+            );
+            let scripts = f.scripts.lock().unwrap();
+            for body in &scripts[1..3] {
+                assert!(body.contains("shasum -a 256 -c"));
+                assert!(body.contains("ln \"$scratch/"));
+                assert!(!body.contains("mv "));
+            }
+            assert!(scripts[3].contains("@anthropic-ai/claude-code"));
+        }
+    }
+    #[test]
+    fn supervisor_then_codex_signin_keeps_credentials_on_the_worker() {
+        let text = facts(true, false).replace("supervisor_signed_in=1", "supervisor_signed_in=0");
+        let text = format!(
+            "{text}signin_url=https://claude.ai/oauth/authorize?code=true\ntoken=private\n"
+        );
+        let check = inspect(&fake(vec![out(text)]), &target()).unwrap();
+        assert_eq!(check.provider, "claude");
+        assert_eq!(check.phase, "signin");
+        assert!(check.url.unwrap().starts_with("https://claude.ai/"));
+        let check = inspect(&fake(vec![out(facts(true, false))]), &target()).unwrap();
+        assert_eq!(check.provider, "codex");
+        assert_eq!(check.phase, "signin");
+        assert!(!serde_json::to_string(&check).unwrap().contains("private"));
+        let check = inspect(&fake(vec![out(facts(true, true))]), &target()).unwrap();
+        assert_eq!(check.phase, "ready");
+    }
+    #[test]
+    fn low_disk_never_runs_an_installer() {
+        let f = fake(vec![out(facts(false, false).replace("41943040", "1024"))]);
+        assert_eq!(prepare(&f, &target()).unwrap().phase, "blocked");
+        assert_eq!(f.scripts.lock().unwrap().len(), 1);
     }
     #[test]
     fn a_failed_installer_is_not_reported_ready() {
@@ -711,7 +1121,10 @@ mod tests {
         let json = serde_json::to_string(&c).unwrap();
         assert!(!json.contains("secret"));
         assert_eq!(c.code.as_deref(), Some("FAKE-CODE"));
-        assert_eq!(c.url, Some("https://auth.openai.com/codex/device"));
+        assert_eq!(
+            c.url.as_deref(),
+            Some("https://auth.openai.com/codex/device")
+        );
     }
     #[test]
     fn bridge_uses_only_its_fake_ssh_and_can_be_cancelled() {
@@ -731,6 +1144,259 @@ mod tests {
         assert!(before.elapsed() < Duration::from_secs(2));
     }
     #[test]
+    fn artifact_transfer_runs_atomically_and_rejects_corrupted_bytes_without_touching_existing_files(
+    ) {
+        struct Shell {
+            home: std::path::PathBuf,
+            corrupt: bool,
+        }
+        impl Remote for Shell {
+            fn run(&self, body: &str, _: Duration) -> Result<Output> {
+                let mut body = body
+                    .lines()
+                    .map(|line| {
+                        if line.starts_with("export PATH=") {
+                            "export PATH=\"$root/bin:/usr/bin:/bin\""
+                        } else {
+                            line
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if self.corrupt {
+                    body = body.replace("IyEvYmluL3NoCg==", "YmFk");
+                }
+                let output = std::process::Command::new("/bin/sh")
+                    .args(["-c", &body])
+                    .env_clear()
+                    .env("HOME", &self.home)
+                    .output()?;
+                Ok(Output {
+                    code: output.status.code(),
+                    stdout: String::from_utf8_lossy(&output.stdout).into(),
+                    stderr: String::from_utf8_lossy(&output.stderr).into(),
+                })
+            }
+        }
+        for corrupt in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let remote = Shell {
+                home: dir.path().into(),
+                corrupt,
+            };
+            let result = install_artifact(&remote, &target(), "kitchen", b"#!/bin/sh\n");
+            let dest = dir.path().join(".local/share/yoke-worker/bin/kitchen");
+            assert_eq!(result.is_ok(), !corrupt);
+            assert_eq!(dest.exists(), !corrupt);
+            if !corrupt {
+                install_artifact(&remote, &target(), "kitchen", b"replacement").unwrap();
+                assert_eq!(std::fs::read(&dest).unwrap(), b"#!/bin/sh\n");
+            }
+            let root = dest.parent().unwrap().parent().unwrap();
+            assert!(!std::fs::read_dir(root).unwrap().any(|entry| entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("download.")));
+        }
+    }
+    #[test]
+    fn supervisor_signin_script_receives_the_browser_code_without_returning_credentials() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("fake-bin");
+        std::fs::create_dir(&bin).unwrap();
+        let claude = bin.join("claude");
+        std::fs::write(
+            &claude,
+            r#"#!/bin/sh
+[ "$1 $2" = 'auth login' ] || exit 1
+"$BROWSER" 'https://claude.ai/oauth/authorize?fake=1'
+IFS= read -r code
+[ "$code" = 'fake-once#state' ] || exit 2
+printf 'credential remains remote' > "$HOME/signed-in"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let root = dir.path().join(".local/share/yoke-worker");
+        let stale = root.join("auth.claude.stale");
+        std::fs::create_dir_all(&stale).unwrap();
+        std::fs::write(stale.join(".yoke-owned"), "Yoke worker Claude sign-in\n").unwrap();
+        std::fs::write(stale.join("pid"), "999999990\n").unwrap();
+        std::fs::write(root.join("claude-current"), stale.display().to_string()).unwrap();
+        let keep = root.join("auth.claude.personal");
+        std::fs::create_dir(&keep).unwrap();
+        std::fs::write(keep.join("notes"), "keep").unwrap();
+        let body = script(&target(), include_str!("worker/supervisor-login.sh")).replacen(
+            "export PATH=\"",
+            &format!("export PATH=\"{}:", bin.display()),
+            1,
+        );
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", &body])
+            .env_clear()
+            .env("HOME", dir.path())
+            .env("PATH", "/usr/bin:/bin")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let attempt = loop {
+            let attempt = std::fs::read_to_string(root.join("claude-current"))
+                .ok()
+                .map(|s| std::path::PathBuf::from(s.trim()));
+            if let Some(attempt) = attempt.filter(|p| p.join("url").exists()) {
+                break attempt;
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("fake sign-in never published its browser URL");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let code_body = format!(
+            "code={}\n{}",
+            sh_quote("fake-once#state"),
+            include_str!("worker/supervisor-code.sh")
+        );
+        let delivered = std::process::Command::new("/bin/sh")
+            .args(["-c", &script(&target(), &code_body)])
+            .env_clear()
+            .env("HOME", dir.path())
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap();
+        if !delivered.status.success() {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("fake code delivery failed");
+        }
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.stdout.is_empty());
+        assert!(output.stderr.is_empty());
+        assert!(dir.path().join("signed-in").exists());
+        assert!(!attempt.exists());
+        assert!(!stale.exists());
+        assert!(!root.join("claude-current").exists());
+        assert_eq!(std::fs::read_to_string(keep.join("notes")).unwrap(), "keep");
+    }
+    #[test]
+    fn supervisor_preparation_trusts_only_the_selected_project_in_its_private_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let global = dir.path().join(".claude.json");
+        std::fs::write(&global, "global account kept byte-for-byte").unwrap();
+        let profile = dir.path().join(".local/share/yoke-worker/claude");
+        std::fs::create_dir_all(&profile).unwrap();
+        let config = profile.join(".claude.json");
+        std::fs::write(
+            &config,
+            r#"{"account":"kept","projects":{"/other":{"setting":"kept"}}}"#,
+        )
+        .unwrap();
+        let mut t = target();
+        t.folder = project.display().to_string();
+        let run = |t: &Target| {
+            std::process::Command::new("/bin/sh")
+                .args(["-c", &script(t, include_str!("worker/supervisor-ready.sh"))])
+                .env("HOME", dir.path())
+                .output()
+                .unwrap()
+        };
+        let result = run(&t);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+        assert_eq!(value["account"], "kept");
+        assert_eq!(value["projects"]["/other"]["setting"], "kept");
+        let canonical = std::fs::canonicalize(&project).unwrap();
+        assert_eq!(
+            value["projects"][canonical.display().to_string()]["hasTrustDialogAccepted"],
+            true
+        );
+        let before = std::fs::read(&config).unwrap();
+        t.folder = dir.path().display().to_string();
+        assert!(!run(&t).status.success());
+        assert_eq!(std::fs::read(&config).unwrap(), before);
+        assert_eq!(
+            std::fs::read_to_string(global).unwrap(),
+            "global account kept byte-for-byte"
+        );
+    }
+    #[test]
+    fn invalid_auth_codes_and_unexpected_signin_urls_are_rejected() {
+        for code in [
+            String::new(),
+            "x".repeat(4097),
+            "$(id)".into(),
+            "one\ntwo".into(),
+            "code;id".into(),
+        ] {
+            assert!(!valid_signin_code(&code));
+        }
+        assert!(valid_signin_code("one-use_code#state"));
+        for url in [
+            "https://hostile.test/oauth/authorize?code=1",
+            "https://claude.ai.attacker.test/oauth/authorize?x=1",
+            "file:///private/key",
+        ] {
+            let text =
+                facts(true, false).replace("supervisor_signed_in=1", "supervisor_signed_in=0");
+            let check = inspect(
+                &fake(vec![out(format!("{text}signin_url={url}\n"))]),
+                &target(),
+            )
+            .unwrap();
+            assert_eq!(check.phase, "blocked");
+            assert!(check.url.is_none());
+        }
+    }
+    #[test]
+    fn engine_selection_prefers_running_and_accepts_typed_canonical_and_saved_paths() {
+        let t = target();
+        let make = |id: &str, cwd: &str, running| crate::bridge::KitchenInfo {
+            id: id.into(),
+            name: id.into(),
+            cwd: Some(cwd.into()),
+            running,
+        };
+        let engines = vec![
+            make("old", &t.folder, false),
+            make("running", &t.folder, true),
+        ];
+        assert_eq!(
+            select_engine(&engines, &t, "/canonical", None).unwrap().id,
+            "running"
+        );
+        let engines = vec![
+            make("canonical", "/canonical", true),
+            make("saved", "/alias", true),
+        ];
+        assert_eq!(
+            select_engine(&engines, &t, "/canonical", Some("saved"))
+                .unwrap()
+                .id,
+            "saved"
+        );
+        assert_eq!(
+            select_engine(&engines, &t, "/canonical", None).unwrap().id,
+            "canonical"
+        );
+    }
+    #[test]
     fn generated_scripts_are_valid_shell_without_executing_them() {
         use std::io::Write;
         use std::process::{Command, Stdio};
@@ -738,6 +1404,8 @@ mod tests {
             include_str!("worker/probe.sh"),
             include_str!("worker/install.sh"),
             include_str!("worker/login.sh"),
+            include_str!("worker/supervisor-login.sh"),
+            include_str!("worker/supervisor-ready.sh"),
             include_str!("worker/cleanup.sh"),
         ] {
             let mut child = Command::new("/bin/sh")
@@ -764,6 +1432,7 @@ mod tests {
             host: "box".into(),
             folder: folder.display().to_string(),
             name: "Worker".into(),
+            signin_code: None,
         };
         let cook = target.cook();
         let marker = dir.path().join("worker.started");
@@ -840,6 +1509,145 @@ mod tests {
             .is_empty());
     }
     #[test]
+    fn fake_mac_starts_its_own_supervisor_and_undo_or_failed_start_suspends_only_that_engine() {
+        use std::os::unix::fs::PermissionsExt;
+        for mode in ["ready", "blocked", "blocked_disconnect", "stopped"] {
+            let blocked = mode.starts_with("blocked");
+            let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
+            let folder = dir.path().join("project");
+            std::fs::create_dir(&folder).unwrap();
+            let target = Target {
+                host: "box".into(),
+                folder: folder.display().to_string(),
+                name: "New worker".into(),
+                signin_code: None,
+            };
+            let engine = dir.path().join("engine.started");
+            let registered = dir.path().join("engine.registered");
+            let cook = dir.path().join("cook.started");
+            let log = dir.path().join("actions");
+            let kitchens = serde_json::json!({"kitchens":[{"id":"new","name":"new","cwd":target.folder,"running":true},{"id":"other","name":"other","cwd":"/untouched","running":true}]}).to_string();
+            let suspended = kitchens.replace("\"running\":true", "\"running\":false");
+            let other = serde_json::json!({"kitchens":[{"id":"other","name":"other","cwd":"/untouched","running":true}]}).to_string();
+            let state = if blocked { "blocked" } else { "idle" };
+            let status = serde_json::json!({"kitchen_id":"new","agents":[{"name":"sous","role":"sous","state":"idle","backend":"claude"},{"name":target.cook(),"role":"eng","state":state,"backend":"codex"}]}).to_string();
+            let empty = serde_json::json!({"kitchen_id":"new","agents":[{"name":"sous","role":"sous","state":"idle","backend":"claude"}]}).to_string();
+            let body = format!(
+                r#"#!/bin/sh
+id=''
+if [ "$1" = --kitchen-id ]; then id="$2"; shift 2; fi
+printf '%s %s\n' "$1" "$id" >> {log}
+[ "$id" != other ] || exit 99
+case "$1" in
+ls) if [ -f {engine} ]; then printf '%s\n' {kitchens}; elif [ -f {registered} ]; then printf '%s\n' {suspended}; else printf '%s\n' {other}; fi ;;
+open) touch {registered} {engine}; {open_pause} ;;
+status) [ -f {engine} ] || exit 44; if [ -f {cook} ]; then printf '%s\n' {status}; else printf '%s\n' {empty}; fi ;;
+hire) touch {cook} ;;
+clock-out) rm -f {cook} ;;
+suspend) rm -f {engine} ;;
+esac
+"#,
+                open_pause = if mode == "stopped" { "sleep 10" } else { ":" },
+                log = sh_quote(&log.display().to_string()),
+                engine = sh_quote(&engine.display().to_string()),
+                registered = sh_quote(&registered.display().to_string()),
+                suspended = sh_quote(&suspended),
+                cook = sh_quote(&cook.display().to_string()),
+                kitchens = sh_quote(&kitchens),
+                other = sh_quote(&other),
+                status = sh_quote(&status),
+                empty = sh_quote(&empty)
+            );
+            std::fs::write(dir.path().join("kitchen"), body).unwrap();
+            let bin = dir.path().join(".local/bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::os::unix::fs::symlink(dir.path().join("kitchen"), bin.join("kitchen")).unwrap();
+            // Only the project-ready Node step is stubbed; the real shell executes the start/undo path.
+            std::fs::write(bin.join("node"), "#!/bin/sh\ncat >/dev/null\n").unwrap();
+            std::fs::set_permissions(bin.join("node"), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+            let ssh = format!("#!/bin/sh\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *) printf '%s' \"$body\" | HOME={home} /bin/sh -s ;; esac\n",facts=sh_quote(&facts(true,true)),home=sh_quote(&dir.path().display().to_string()));
+            std::fs::write(dir.path().join("ssh"), ssh).unwrap();
+            std::fs::set_permissions(
+                dir.path().join("ssh"),
+                std::fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+            let b = Arc::new(bridge);
+            let stop = Arc::new(crate::stop::Stop::load(dir.path()));
+            let stopper = if mode == "stopped" {
+                let stop = Arc::clone(&stop);
+                let marker = engine.clone();
+                Some(std::thread::spawn(move || {
+                    let until = std::time::Instant::now() + Duration::from_secs(3);
+                    while !marker.exists() && std::time::Instant::now() < until {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    stop.stop("fake worker regression");
+                }))
+            } else {
+                None
+            };
+            let result = act(
+                Arc::clone(&b),
+                Arc::clone(&stop),
+                target.clone(),
+                Action::Start,
+            );
+            if let Some(stopper) = stopper {
+                stopper.join().unwrap();
+            }
+            if blocked || mode == "stopped" {
+                assert!(result.is_err());
+                assert!(
+                    !engine.exists(),
+                    "failed setup must suspend its newly created supervisor"
+                );
+                if blocked {
+                    if mode == "blocked" {
+                        let path = dir.path().join("kitchen");
+                        let body = std::fs::read_to_string(&path)
+                            .unwrap()
+                            .replace("\"state\":\"blocked\"", "\"state\":\"idle\"");
+                        std::fs::write(path, body).unwrap();
+                        assert_eq!(
+                            act(
+                                Arc::clone(&b),
+                                Arc::clone(&stop),
+                                target.clone(),
+                                Action::Start
+                            )
+                            .unwrap()
+                            .phase,
+                            "running"
+                        );
+                    }
+                    act(
+                        Arc::clone(&b),
+                        Arc::clone(&stop),
+                        target.clone(),
+                        Action::Disconnect,
+                    )
+                    .unwrap();
+                    assert!(load(&b).unwrap().is_empty());
+                    assert!(!engine.exists());
+                }
+            } else {
+                assert_eq!(result.unwrap().phase, "running");
+                assert!(engine.exists());
+                assert!(load(&b).unwrap()[0].created_engine);
+                act(Arc::clone(&b), stop, target, Action::Disconnect).unwrap();
+                assert!(!engine.exists());
+                assert!(!cook.exists());
+            }
+            let actions = std::fs::read_to_string(log).unwrap();
+            assert!(actions.contains("open "));
+            assert!(actions.contains("suspend "));
+            assert!(!actions.lines().any(|line| line.ends_with(" other")));
+            assert!(folder.is_dir());
+        }
+    }
+    #[test]
     fn installer_skips_working_tools_and_cleans_only_its_own_failed_download() {
         use std::os::unix::fs::PermissionsExt;
         for fail in [false, true] {
@@ -860,7 +1668,7 @@ mod tests {
                 "df",
                 "#!/bin/sh\necho 'disk 99999999 0 41943040 1% /'\n".into(),
             );
-            for tool in ["node", "rustc", "codex"] {
+            for tool in ["node", "rustc", "codex", "claude", "kitchen", "tmux"] {
                 write(
                     tool,
                     format!(
@@ -884,6 +1692,7 @@ mod tests {
                 host: "fake".into(),
                 folder: temp.path().display().to_string(),
                 name: "Fake".into(),
+                signin_code: None,
             };
             let result = std::process::Command::new("/bin/sh")
                 .arg("-c")
@@ -954,6 +1763,7 @@ mod tests {
             host: "fake".into(),
             folder: "/tmp/fake".into(),
             name: "Fake".into(),
+            signin_code: None,
         };
         assert!(std::process::Command::new("/bin/sh")
             .arg("-c")

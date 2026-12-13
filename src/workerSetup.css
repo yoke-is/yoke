@@ -8,3 +8,5 @@
 .worker-ready, .worker-missing { min-width: 50px; color: var(--muted); font-size: 12px; }
 .worker-error { font-size: 13px; }
 .worker-signin code { display: block; font-size: 20px; padding: 12px 0; }
+.worker-signin label { display: grid; gap: 5px; margin: 12px 0; font-size: 13px; }
+.worker-signin input { box-sizing: border-box; width: 100%; padding: 8px; border: 1px solid var(--rule); border-radius: 4px; color: var(--ink); background: var(--white); }

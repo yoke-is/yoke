@@ -1,10 +1,11 @@
-export interface WorkerTarget { host: string; folder: string; name: string }
+export interface WorkerTarget { host: string; folder: string; name: string; signin_code?: string }
 export interface WorkerCheck {
   phase: "missing" | "signin" | "ready" | "running" | "blocked";
   tools: { id: string; ready: boolean }[];
   free_gb: number;
   detail: string;
   project?: string;
+  provider?: "claude" | "codex";
   code?: string;
   url?: string;
   demo?: boolean;
