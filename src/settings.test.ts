@@ -208,16 +208,85 @@ describe("Settings: Memory", () => {
       const key = el.querySelector<HTMLInputElement>('input[name="sparkle_key"]')!;
       expect(key.type).toBe("password");
       key.value = "spk_test_abc";
+      key.dispatchEvent(new Event("input"));
       [...key.parentElement!.querySelectorAll("button")].find((b) => b.textContent === "Save")!.click();
       await flush();
       expect(call).toHaveBeenCalledWith("set_sparkle_key", { key: "spk_test_abc" });
       expect(key.value).toBe("");
       expect(el.textContent).not.toContain("spk_test_abc");
-      expect(key.placeholder).toBe("Saved in your Keychain");
+      expect(el.querySelector('input[name="sparkle_key"]')).toBeNull();
+      expect(el.querySelector('[role="status"][aria-label="Sparkle API key status"]')?.textContent).toBe("Saved in Keychain");
     } finally {
       el.remove();
     }
   });
+
+  it("shows a saved key, replaces only on Save, and removes it explicitly", async () => {
+    let hasKey = true;
+    const writes: string[] = [];
+    const call = vi.fn(async (cmd: string, a?: Record<string, unknown>) => {
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "", sparkle: { projects: [], has_key: hasKey } };
+      if (cmd === "accounts_list") return [];
+      if (cmd === "set_sparkle_key") { writes.push(String(a?.key)); hasKey = !!a?.key; }
+      return null;
+    });
+    const { closeSettings, settingsView } = await import("./settings");
+    closeSettings();
+    const el = settingsView(call as never, () => {});
+    document.body.append(el);
+    const status = () => el.querySelector('[aria-label="Sparkle API key status"]');
+    const press = (text: string) => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === text)!.click();
+    try {
+      await flush();
+      expect(status()?.textContent).toBe("Saved in Keychain");
+      expect(el.querySelector('input[name="sparkle_key"]')).toBeNull();
+      press("Replace");
+      const key = el.querySelector<HTMLInputElement>('input[name="sparkle_key"]')!;
+      expect(key.type).toBe("password");
+      expect(key.value).toBe("");
+      key.value = "discarded-placeholder-key";
+      press("Cancel");
+      expect(writes).toEqual([]);
+      expect(status()?.textContent).toBe("Saved in Keychain");
+      press("Replace");
+      expect(key.value).toBe("");
+      key.value = "replacement-placeholder-key";
+      key.dispatchEvent(new Event("input"));
+      [...key.parentElement!.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Save")!.click();
+      await flush();
+      expect(writes).toEqual(["replacement-placeholder-key"]);
+      expect(status()?.textContent).toBe("Saved in Keychain");
+      expect(el.querySelector('input[name="sparkle_key"]')).toBeNull();
+      expect(key.value).toBe("");
+      press("Remove");
+      await flush();
+      expect(writes).toEqual(["replacement-placeholder-key", ""]);
+      expect(status()).toBeNull();
+      expect(el.querySelector<HTMLInputElement>('input[name="sparkle_key"]')!.value).toBe("");
+    } finally { el.remove(); closeSettings(); }
+  });
+
+  it("keeps the saved key state after a failed removal", async () => {
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "", sparkle: { projects: [], has_key: true } };
+      if (cmd === "accounts_list") return [];
+      if (cmd === "set_sparkle_key") throw { message: "Keychain is unavailable." };
+      return null;
+    });
+    const { closeSettings, settingsView } = await import("./settings");
+    closeSettings();
+    const el = settingsView(call as never, () => {});
+    document.body.append(el);
+    try {
+      await flush();
+      [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Remove")!.click();
+      await flush();
+      expect(el.textContent).toContain("Keychain is unavailable.");
+      expect(el.querySelector('[aria-label="Sparkle API key status"]')?.textContent).toBe("Saved in Keychain");
+      expect(el.querySelector('input[name="sparkle_key"]')).toBeNull();
+    } finally { el.remove(); closeSettings(); }
+  });
+
 });
 
 describe("Settings > Agents: an accepted update", () => {
