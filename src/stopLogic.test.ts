@@ -1,29 +1,29 @@
 import { describe, expect, it } from "vitest";
-import { failedWhileStopped, isStopKey, stopLine, stopSince, stopTitle } from "./stopLogic";
+import { failedWhileStopped, isStopKey, stopLine, stopNote, stopSince, stopTitle } from "./stopLogic";
 
 const key = (over: Partial<{ key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }>) => ({ key: ".", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...over });
 
 describe("the stop bar", () => {
   it("says everything is stopped only when nothing but terminals still runs", () => {
-    expect(stopTitle({ stopped: true, saved: true, running: ["Terminals"] })).toBe("Everything is stopped");
-    expect(stopTitle({ stopped: true, saved: true, running: ["Agents and their schedules", "Terminals"] })).toBe("Not everything stopped");
+    expect(stopTitle({ stopped: true, saved: true, global_key: true, running: ["Terminals"] })).toBe("Everything is stopped");
+    expect(stopTitle({ stopped: true, saved: true, global_key: true, running: ["Agents and their schedules", "Terminals"] })).toBe("Not everything stopped");
   });
 
   it("names what still runs", () => {
-    expect(stopLine({ stopped: true, saved: true, running: ["Agents and their schedules", "Update downloads", "Terminals"] })).toBe(
+    expect(stopLine({ stopped: true, saved: true, global_key: true, running: ["Agents and their schedules", "Update downloads", "Terminals"] })).toBe(
       "Nothing new starts. Still running: Agents and their schedules, Update downloads and Terminals.",
     );
-    expect(stopLine({ stopped: true, saved: true, running: ["Terminals"] })).toBe("Nothing new starts. Still running: Terminals.");
+    expect(stopLine({ stopped: true, saved: true, global_key: true, running: ["Terminals"] })).toBe("Nothing new starts. Still running: Terminals.");
   });
 
   it("says when the stop couldn't be saved", () => {
-    expect(stopLine({ stopped: true, saved: false, running: ["Terminals"] })).toBe(
+    expect(stopLine({ stopped: true, saved: false, global_key: true, running: ["Terminals"] })).toBe(
       "Nothing new starts. Still running: Terminals. The stop couldn't be saved, so restarting Yoke won't keep it.",
     );
   });
 
   it("says why when the saved stop couldn't be read", () => {
-    expect(stopLine({ stopped: true, saved: true, by: "unreadable", running: ["Terminals"] })).toBe(
+    expect(stopLine({ stopped: true, saved: true, global_key: true, by: "unreadable", running: ["Terminals"] })).toBe(
       "Yoke couldn't read its saved stop, so it stays stopped. Nothing new starts. Still running: Terminals.",
     );
   });
@@ -53,5 +53,23 @@ describe("failedWhileStopped", () => {
     expect(failedWhileStopped("bare string", "Couldn't send")).toBe("Couldn't send");
     expect(failedWhileStopped(null, "Couldn't send")).toBe("Couldn't send");
     expect(failedWhileStopped(undefined, "Couldn't send")).toBe("Couldn't send");
+  });
+});
+
+describe("stopNote", () => {
+  const s = { stopped: false, running: ["Terminals"], saved: true, global_key: true };
+  it("says how to stop and that terminals keep running", () => {
+    const [first, ...rest] = stopNote(s);
+    expect(first).toMatch(/^⌃⌥⌘\. stops everything Yoke runs/);
+    expect(first).toContain("Your own terminals keep running.");
+    expect(rest).toEqual([]);
+  });
+
+  it("says when macOS refused the key, and that the other ways still work", () => {
+    expect(stopNote({ ...s, global_key: false })[1]).toMatch(/^macOS didn't give Yoke ⌃⌥⌘\./);
+  });
+
+  it("doesn't claim the key failed before the state is known", () => {
+    expect(stopNote(null)).toHaveLength(1);
   });
 });

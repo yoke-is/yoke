@@ -9,6 +9,19 @@ export interface StopState {
   running: string[];
   /** False when the stop couldn't be saved, so a relaunch won't stay stopped. */
   saved: boolean;
+  /** Whether ⌃⌥⌘. works system-wide; false when macOS refused it. */
+  global_key: boolean;
+}
+
+/** Settings' lines about stopping: how, what still runs, and whether macOS took the key. */
+export function stopNote(s: StopState | null): string[] {
+  const lines = [
+    "⌃⌥⌘. stops everything Yoke runs, from anywhere on this Mac. In Yoke's window ⌘. does the same, and so do Stop in the toolbar and Stop Everything in the Yoke menu. Pressing it again changes nothing; Resume is on the red bar, which names anything still running. Your own terminals keep running.",
+  ];
+  if (s && !s.global_key) {
+    lines.push("macOS didn't give Yoke ⌃⌥⌘., so it only works with Yoke in front: another app may use it. The other ways still work.");
+  }
+  return lines;
 }
 
 /** The bar's heading: everything only once nothing but the person's terminals still runs. */
