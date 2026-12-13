@@ -282,9 +282,9 @@ function byRecentlyClosed(a: Bead, b: Bead): number {
 /**
  * Epics down the left in rank order (open ones, plus a closed one while it is the filter),
  * non-epic beads in columns. With an epic filter, the columns hold only that
- * epic's children.
+ * epic's children; with a label too, only those of them carrying the label.
  */
-export function buildBoard(all: Bead[], filter: string | null): BoardModel {
+export function buildBoard(all: Bead[], filter: string | null, label: string | null = null): BoardModel {
   const byId = new Map(all.map((b) => [b.id, b]));
   if (filter && !byId.has(filter)) filter = null;
   const epics = all
@@ -297,6 +297,7 @@ export function buildBoard(all: Bead[], filter: string | null): BoardModel {
   for (const b of all) {
     if (isEpic(b)) continue;
     if (filter && b.parent !== filter) continue;
+    if (label !== null && !b.labels.includes(label)) continue;
     columns[columnOf(b, byId)].push(b);
   }
   columns.backlog.sort(byPriorityThenAge);
@@ -342,10 +343,22 @@ const SIZES: Record<string, string> = { XS: "up to an hour", S: "up to a day", M
 /** The size an agent filed with a `size:` label, e.g. "M", with what it means; null if none. */
 export function sizeOf(b: Bead): { code: string; meaning: string } | null {
   for (const l of b.labels) {
-    const code = /^size:(\w+)$/i.exec(l)?.[1].toUpperCase();
-    if (code && SIZES[code]) return { code, meaning: SIZES[code] };
+    const code = sizeCode(l);
+    if (code) return { code, meaning: SIZES[code] };
   }
   return null;
+}
+
+/** "M" for a known `size:m` label; null for any other label. */
+function sizeCode(label: string): string | null {
+  const code = /^size:(\w+)$/i.exec(label)?.[1].toUpperCase();
+  return code && SIZES[code] ? code : null;
+}
+
+/** A bead's labels as the panel lists them: the size label the Size row shows left out. */
+export function plainLabels(b: Bead): string[] {
+  const shown = b.labels.findIndex((l) => sizeCode(l) !== null);
+  return b.labels.filter((_, i) => i !== shown);
 }
 
 /** Clicking an epic filters to it; clicking it again shows everything. */

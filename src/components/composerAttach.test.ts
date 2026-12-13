@@ -1,0 +1,58 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
+const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
+  if (cmd === "chat_attach") return { path: a!.path, name: String(a!.path).split("/").pop(), thumb: "data:image/png;base64,AAAA" };
+  if (cmd === "screenshot_access") return "granted";
+  if (cmd === "screenshot_take") throw { kind: "failed", message: "no screen" };
+  return null;
+});
+const app = {
+  call,
+  render: vi.fn(),
+  refreshProject: vi.fn(),
+  setView: vi.fn(),
+  setMode: vi.fn(),
+  initBeads: vi.fn(),
+  showNotice: vi.fn(),
+  statusWriter: vi.fn(),
+  selectedProject: () => p,
+  state: { role: "host", projects: [p], selected: "p" as string | null, status: new Map<string, unknown>(), beads: new Map(), mode: { kind: "view" } },
+};
+vi.mock("../app", () => app);
+const open = vi.fn();
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open }));
+const store = new Map<string, string>();
+vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k), clear: () => store.clear() });
+const flush = async () => {
+  for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+};
+
+describe("the composer's attachments", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    store.clear();
+    document.body.replaceChildren();
+  });
+
+  it("sit inside the message box above the words; a note about attaching sits above the box", async () => {
+    const { composer } = await import("./composer");
+    const draw = () => document.body.replaceChildren(composer(p as never));
+    app.render.mockImplementation(draw);
+    draw();
+    open.mockResolvedValue(["/Users/me/shot.png"]);
+    document.querySelector<HTMLButtonElement>('[aria-label="Attach a file"]')!.click();
+    await flush();
+    const box = document.querySelector(".vc-box")!;
+    const strip = box.querySelector(".attach-strip")!;
+    expect(strip.querySelector("img.attach-thumb")).not.toBeNull();
+    // Before the words, so the box grows taller to hold it.
+    expect(strip.compareDocumentPosition(box.querySelector(".vc-field")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    document.querySelector<HTMLButtonElement>('[aria-label="Take a screenshot"]')!.click();
+    await flush();
+    const note = document.querySelector(".attach-note.error")!;
+    expect(note.textContent).toContain("Couldn't take a screenshot");
+    expect(box.contains(note)).toBe(false);
+  });
+});

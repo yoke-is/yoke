@@ -1,42 +1,53 @@
-// Pure logic for an agent row's live preview: the last few meaningful lines of
-// its terminal, without the TUI's frame and with secret-looking strings hidden.
-// No DOM, no Tauri.
+// Pure logic for an agent row's status: the line an agent's screen shows while it works
+// ("✻ Booping… (36m 3s · ↓ 56.6k tokens)"), with secret-looking strings hidden. No DOM, no Tauri.
 
-export const PREVIEW_LINES = 3;
+/** The spinner glyphs Claude Code and Codex lead their working line with. */
+const SPINNER = "·✢✳✶✻✽*◦•";
+/**
+ * A spinner, its activity, then a parenthesis that opens with its running time or a key hint:
+ * "✻ Booping… (36m 3s · ↓ 56.6k tokens · esc to interrupt)". The activity ends in "…"
+ * ("Razzle-dazzling…", "Running 3 agents…"), or is Codex's "◦ Working": the same
+ * glyphs are list bullets, and "* Retry (30s timeout)" is prose, not a status.
+ */
+const WORD = "\\p{L}[\\p{L}'’-]*";
+const MORE = "[\\p{L}\\p{N}][\\p{L}\\p{N}'’-]*";
+const ACTIVITY = `[${SPINNER}] ${WORD}(?: ${MORE})*(?:…|\\.\\.\\.)|[◦•] Working`;
+const WORKING = new RegExp(`^((?:${ACTIVITY})) \\(([^()]*)\\)$`, "u");
+/** A key hint segment: "esc to interrupt", "ctrl+t to show todos", "shift+tab to cycle". */
+const HINT = /^(?:esc|ctrl\+\w|shift\+tab)\b.* to /i;
+/** The parenthesis opens with a running time ("6s", "36m 3s") or a key hint. */
+const opens = (first: string) => /^\d+[hms]\b/.test(first) || HINT.test(first);
 
-/** Box-drawing, block and rule characters a TUI frames its screen with. */
-const FRAME = /[─-▟]/g;
-
-/** Footer and input-box lines of the agent TUIs, not the agent's own work. */
-const CHROME = [
-  /^[❯›>]\s*$/u, // the empty input prompt
-  /^⏵⏵/u, // Claude Code's mode line
-  /\besc to interrupt\b/i,
-  /\? for shortcuts/i,
-  /shift\+tab to cycle/i,
-  /\bctrl\+[a-z] /i,
-  /⏎ send/u,
-  /\d+% context left/i,
-  // Kitchen's status lines: "yoke/panel | eng | 8691af29", "yoke/x | eng | idle" (any state word), "yoke | cooks 13/17 | unread 0".
-  /^[\w.-]+\/[\w.-]+ \| [\w-]+ \| (?:[0-9a-f]{6,}|[a-z]+)$/,
-  /^[\w.-]+ \| cooks \d+\/\d+ \| unread \d+$/,
-  /\bupdate installed\b|\brestart to update\b/i,
-  /^(?:⎿\s*)?Tip: /u,
-];
-
-/** The last `n` lines worth reading off a screen, frame and footer removed. */
-export function previewLines(screen: string[], n = PREVIEW_LINES): string[] {
-  const out: string[] = [];
-  for (const raw of screen) {
-    // A rule, even one with a name drawn into it ("──── app ─").
-    if (/[\u2500-\u259f]{3,}/.test(raw)) continue;
-    const line = raw.replace(/ /g, " ").replace(FRAME, " ").replace(/\s+/g, " ").trim();
-    // A rule or frame row leaves nothing, or only stray punctuation.
-    if (!/[\p{L}\p{N}]/u.test(line)) continue;
-    if (CHROME.some((re) => re.test(line))) continue;
-    out.push(redact(line));
+/**
+ * The lowest working line on an agent's screen, wherever it sits, without its key hints;
+ * null when there is none (done, idle, or waiting on a prompt).
+ */
+export function statusLine(screen: string[]): string | null {
+  for (let i = screen.length - 1; i >= 0; i--) {
+    const line = screen[i].replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
+    const m = WORKING.exec(line);
+    if (!m) continue;
+    const parts = m[2].split(/ [·•] /);
+    // Codex's bare "Working" always carries its interrupt hint; "• Working (30s timeout)" is prose.
+    if (!opens(parts[0]) || (m[1].endsWith(" Working") && !parts.some((x) => HINT.test(x)))) continue;
+    const kept = parts.filter((x) => !HINT.test(x)).map(redact).join(" · ");
+    return `${redact(m[1])}${kept ? ` (${kept})` : ""}`;
   }
-  return out.slice(-n);
+  return null;
+}
+
+/** Kitchen's tmux status lines: "yoke/panel | eng | 8691af29", "yoke/x | eng | idle" (any state
+ *  word), "yoke | cooks 13/17 | unread 0". */
+const STATUS = [/^[\w.-]+\/[\w.-]+ \| [\w-]+ \| (?:[0-9a-f]{6,}|[a-z]+)$/, /^[\w.-]+ \| cooks \d+\/\d+ \| unread \d+$/];
+
+/** A full screen without the blank rows at its end or the tmux status line under them. */
+export function withoutStatusLine(lines: string[]): string[] {
+  let n = lines.length;
+  const blank = () => n > 0 && !lines[n - 1].trim();
+  while (blank()) n--;
+  if (n > 0 && STATUS.some((re) => re.test(lines[n - 1].trim()))) n--;
+  while (blank()) n--;
+  return lines.slice(0, n);
 }
 
 const HIDDEN = "•••";

@@ -509,6 +509,52 @@ describe("the host's card panel and moves", () => {
     expect(drawer(el)).not.toBeNull();
     expect(writes.length).toBe(2);
   });
+
+  it("shows Size on its own row and each other label as a chip that filters the board until cleared", async () => {
+    const other = { ...task, id: "yoke-9", title: "Site copy", labels: ["site"] };
+    const { el } = setup("open", { labels: ["size:S", "ui", "needs-you"] }, [other]);
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    await openBead("yoke-5si.6");
+    await vi.waitFor(() => expect(drawer(el)!.querySelector(".label-chip")).not.toBeNull());
+    const rows = [...drawer(el)!.querySelectorAll("dt")].map((dt) => [dt.textContent, dt.nextElementSibling!.textContent]);
+    expect(rows).toContainEqual(["Size", "S"]);
+    const chips = [...drawer(el)!.querySelectorAll<HTMLButtonElement>("button.label-chip")];
+    expect(chips.map((c) => c.textContent)).toEqual(["ui", "needs-you"]);
+    expect(el.querySelector(".board-filter")).toBeNull();
+
+    chips[0].click();
+    await vi.waitFor(() => expect(drawer(el)).toBeNull());
+    const shown = () => [...el.querySelectorAll<HTMLElement>(".lanes .card")].map((c) => c.dataset.bead);
+    expect(shown()).toEqual(["yoke-5si.6"]);
+    expect(el.querySelector(".board-filter")?.textContent).toContain("ui");
+
+    el.querySelector<HTMLButtonElement>(".board-filter button.clear")!.click();
+    expect(el.querySelector(".board-filter")).toBeNull();
+    expect(shown().sort()).toEqual(["yoke-5si.6", "yoke-9"]);
+  });
+});
+
+describe("a card's chat button", () => {
+  it("sits beside Close and starts a chat message about the card", async () => {
+    const refer = vi.fn();
+    const el = boardView(room, vi.fn(async () => beads) as never, true, undefined, undefined, { mentions: () => [], show: vi.fn(), refer });
+    await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
+    await openBead("demo-1");
+    const head = el.querySelector(".drawer .drawer-head")!;
+    const talk = head.querySelector<HTMLButtonElement>("button.refer")!;
+    expect(talk.getAttribute("aria-label")).toBe("Write about this in the chat");
+    expect(talk.nextElementSibling?.matches("button.close")).toBe(true);
+    talk.click();
+    expect(refer).toHaveBeenCalledWith("demo-1");
+  });
+
+  it("isn't drawn when there's no chat to write in", async () => {
+    const el = boardView(room, vi.fn(async () => beads) as never, true);
+    await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
+    await openBead("demo-1");
+    expect(el.querySelector(".drawer button.close")).not.toBeNull();
+    expect(el.querySelector(".drawer button.refer")).toBeNull();
+  });
 });
 
 describe("a card's 'Mentioned in chat' list", () => {

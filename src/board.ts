@@ -6,7 +6,7 @@
 import "./board.css";
 import { chiclet } from "./components/chiclet";
 import { markIcon } from "./components/beadMark";
-import { ChevronDown, ChevronRight, Send, Undo2, X } from "lucide";
+import { ChevronDown, ChevronRight, MessageSquare, Send, Undo2, X } from "lucide";
 import {
   COLUMNS,
   PRIORITIES,
@@ -26,6 +26,7 @@ import {
   undoRankWrites,
   priorityLabel,
   sameBeads,
+  plainLabels,
   sizeOf,
   toggleFilter,
   type Bead,
@@ -44,9 +45,10 @@ import { icon } from "./components/icons";
 import { isDrag } from "./drag/selection";
 import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
 import { isUnreachable, type Project, type UiError } from "./logic";
-import { hasCanvas } from "./canvas/canvasLogic";
+import { attachedCanvases, canvasPath, hasCanvas, newCanvasId } from "./canvas/canvasLogic";
 import { workerLine, type Worker } from "./ownerLogic";
 import type { CanvasPanel } from "./canvas/panel";
+import type { CanvasAdapter } from "./canvas/adapter";
 import type { BeadMention } from "./thread";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -59,10 +61,14 @@ export const TOAST_MS = 8000;
 export interface ChatLinks {
   mentions: (id: string) => BeadMention[];
   show: (key: string) => void;
+  /** Start a chat message about a bead ("re: <id> "), shown in the chat. */
+  refer?: (id: string) => void;
 }
 const NO_LINKS: ChatLinks = { mentions: () => [], show: () => {} };
 
 export const POLL_MS = 4000;
+/** The longer side of a canvas's picture above a card's comments, in px (drawn at 2x for sharpness). */
+const PREVIEW_PX = 480;
 /** The rank menu's tallest (it scrolls past this) and each row's height, in px; board.css agrees. */
 const RANK_MENU_MAX = 320;
 const RANK_ROW = 28;
@@ -94,6 +100,13 @@ class Board {
   private readonly content = h("div", { class: "board-content" });
   /** The open card's canvas, if its Canvas tab is open. */
   private canvas: CanvasPanel | null = null;
+  /** Pictures of attached canvases by `bead/canvas`: an object URL, or "" when there's none to show. */
+  private readonly previews = new Map<string, string>();
+  private readonly previewing = new Set<string>();
+  /** Bumped per `bead/canvas` when its picture goes stale, so a load already under way for it is dropped. */
+  private readonly previewGen = new Map<string, number>();
+  /** The canvas editor's code, loaded once for every picture. */
+  private adapter: Promise<CanvasAdapter> | null = null;
   /** A canvas whose code is still loading; a newer open or a close replaces it. */
   private opening: object | null = null;
   /** Settles once every closed canvas has saved. */
@@ -101,6 +114,8 @@ class Board {
   private beads: Bead[] | undefined;
   private error: UiError | null = null;
   private filter: string | null = null;
+  /** A label picked in a task's panel: the lanes show only tasks carrying it, until cleared. */
+  private labelFilter: string | null = null;
   private detail: { id: string; data: BeadDetail | UiError | null } | null = null;
   private timer: number | undefined;
   /** The poll in flight, if any; only its owner clears it. */
@@ -178,6 +193,7 @@ class Board {
     window.clearInterval(this.timer);
     // The board is going away: save what it can, and close the canvas whatever the answer.
     void this.closeCanvas(true);
+    for (const key of [...this.previews.keys()]) this.forgetPreview(key);
   }
 
   async refresh() {
@@ -218,6 +234,8 @@ class Board {
     if (this.canvas && this.canvas.bead !== id && !(await this.closeCanvas())) return;
     if (this.canvas?.bead !== id) this.opening = null;
     if (this.detail?.id !== id) this.mentionsOpen = false;
+    // A picture that couldn't be drawn last time is tried again.
+    for (const [key, url] of [...this.previews]) if (url === "") this.previews.delete(key);
     this.detail = { id, data: null };
     this.focusDrawer = true;
     // A guest's card is drawn from the snapshot as it is at each render.
@@ -325,27 +343,38 @@ class Board {
     return bead ? { bead, comments: [] } : { kind: "failed", message: "This task isn't in what the host has shared." };
   }
 
-  private async close() {
-    if (!(await this.closeCanvas())) return;
+  /** False when the canvas couldn't save, so the panel stays open. */
+  private async close(): Promise<boolean> {
+    if (!(await this.closeCanvas())) return false;
     this.detail = null;
     this.draft = "";
     this.render();
+    return true;
   }
 
-  /** Open the card's canvas over the board's right side. */
-  private openCanvas(id: string) {
-    if (this.canvas?.bead === id || this.opening) return;
+  /** Open one of the card's canvases over the board's right side: `canvas`, one
+   *  already added to it, or with none a new, blank one. */
+  private async openCanvas(id: string, canvas?: string) {
+    if (this.opening || (this.canvas?.bead === id && (canvas === undefined || this.canvas.canvas === canvas))) return;
+    if (this.canvas && !(await this.closeCanvas())) return;
     const close = h("button", { type: "button", class: "close", "aria-label": "Close", title: "Close" }, icon(X, 15));
     close.addEventListener("click", () => void this.close());
     const head = h("div", { class: "drawer-head" }, h("span", { class: "chip" }, id), this.tabs(id, "canvas"), close);
-    const linked = (this.beads ?? []).some((b) => b.id === id && b.labels.includes("canvas"));
+    const kind = (this.beads ?? []).find((b) => b.id === id)?.issue_type === "epic" ? "epic" : "task";
+    const name = canvas ?? newCanvasId();
     const opening = (this.opening = {});
     // A canvas just closed may still be saving: its file is read once that save lands.
     Promise.all([import("./canvas/panel"), this.closing])
       .then(([{ CanvasPanel }]) => {
         if (this.opening !== opening || this.stopped) return;
         this.opening = null;
-        const panel = new CanvasPanel(id, this.project.id, this.call, head, linked, () => this.reread(), () => void this.closeCanvas(true));
+        const panel = new CanvasPanel(id, this.project.id, this.call, head, {
+          canvas: name,
+          attached: canvas !== undefined,
+          kind,
+          onAttached: () => void this.attachedCanvas(id, name),
+          onDiscard: () => void this.closeCanvas(true),
+        });
         this.canvas = panel;
         this.el.append(panel.el);
         void panel.start();
@@ -367,7 +396,79 @@ class Board {
     this.closing = Promise.all([this.closing, closed]).then(() => {});
     if (!(await closed)) return false;
     if (this.canvas === c) this.canvas = null;
+    // Its picture is redrawn from what was saved.
+    this.forgetPreview(`${c.bead}/${c.canvas}`);
+    if (!this.stopped) this.render();
     return true;
+  }
+
+  /** A canvas was just added to `bead`: tell the Concierge like any new comment, so the agent on it sees it. */
+  private async attachedCanvas(bead: string, canvas: string) {
+    this.reread();
+    let d: BeadDetail;
+    try {
+      d = await this.call<BeadDetail>("bead_show", { id: this.project.id, bead });
+    } catch {
+      this.toast("Added, but couldn't tell the Concierge.");
+      return;
+    }
+    if (this.detail?.id === bead) this.detail.data = d;
+    const rel = canvasPath(bead, canvas);
+    const c = [...d.comments].reverse().find((x) => x.text.includes(rel));
+    if (!c || !(await this.tell(commentTicket(d.bead, c.author || "Someone", c.text)))) this.toast("Added, but couldn't tell the Concierge.");
+    this.render();
+  }
+
+  private forgetPreview(key: string) {
+    this.previewGen.set(key, (this.previewGen.get(key) ?? 0) + 1);
+    this.previewing.delete(key);
+    const url = this.previews.get(key);
+    if (url) URL.revokeObjectURL(url);
+    this.previews.delete(key);
+  }
+
+  /** The canvases added to a card, as pictures above its comments; each opens for editing. */
+  private canvasesSection(bead: string, comments: readonly { text: string }[]): HTMLElement | null {
+    const ids = attachedCanvases(bead, comments);
+    if (!ids.length) return null;
+    const thumbs = ids.map((canvas, i) => {
+      const key = `${bead}/${canvas}`;
+      const url = this.previews.get(key);
+      if (url === undefined) void this.loadPreview(bead, canvas);
+      const label = `Open canvas ${i + 1}`;
+      const face = url ? h("img", { src: url, alt: "" }) : h("span", { class: "muted" }, url === "" ? "No picture" : "Loading…");
+      const b = h("button", { type: "button", class: "canvas-thumb", "data-canvas": canvas, "aria-label": label, title: label }, face);
+      b.addEventListener("click", () => void this.openCanvas(bead, canvas));
+      return b;
+    });
+    return h("section", { class: "canvases" }, h("h3", {}, `Canvases (${ids.length})`), h("div", { class: "canvas-thumbs" }, ...thumbs));
+  }
+
+  private async loadPreview(bead: string, canvas: string) {
+    const key = `${bead}/${canvas}`;
+    if (this.previewing.has(key)) return;
+    this.previewing.add(key);
+    const gen = this.previewGen.get(key);
+    let url = "";
+    try {
+      const [adapter, scene] = await Promise.all([
+        (this.adapter ??= import("./canvas/adapter")
+          .then((m) => m.loadAdapter())
+          .catch((e) => {
+            this.adapter = null;
+            throw e;
+          })),
+        this.call<string | null>("canvas_load", { id: this.project.id, bead, canvas }),
+      ]);
+      if (scene) url = URL.createObjectURL(await adapter.preview(scene, PREVIEW_PX));
+    } catch {
+      /* "No picture": the canvas itself still opens and says what's wrong */
+    }
+    // The board went away, or the canvas was saved since: this picture is out of date.
+    if (this.stopped || gen !== this.previewGen.get(key)) return URL.revokeObjectURL(url);
+    this.previewing.delete(key);
+    this.previews.set(key, url);
+    this.render();
   }
 
   private tabs(id: string, on: "details" | "canvas"): HTMLElement {
@@ -380,7 +481,7 @@ class Board {
       "div",
       { class: "bead-tabs", role: "tablist" },
       tab("details", "Details", () => void this.closeCanvas()),
-      tab("canvas", "Canvas", () => this.openCanvas(id)),
+      tab("canvas", "Canvas", () => void this.openCanvas(id)),
     );
   }
 
@@ -459,13 +560,14 @@ class Board {
     if (!this.project.folder && !this.room) return [this.state("This project has no folder yet.", "Yoke learns it from the kitchen once it can reach it.")];
     if (this.error) return [this.errorState(this.error)];
     if (!this.beads) return [this.state("Loading tasks…")];
-    const model = buildBoard(this.beads, this.filter);
+    const model = buildBoard(this.beads, this.filter, this.labelFilter);
     this.filter = model.filter;
     // #N is a place in the stored rank among open epics: a closed epic shown as the filter
     // isn't counted, and an epic shown first for its P0 keeps its own number.
     const open = epicRankOrder(this.beads);
     const nodes: Node[] = [];
     if (this.flash) nodes.push(h("p", { class: "board-flash", role: "status" }, this.flash));
+    if (this.labelFilter !== null) nodes.push(this.labelFilterBar(this.labelFilter));
     const byId = new Map(this.beads.map((b) => [b.id, b]));
     nodes.push(
       h(
@@ -513,6 +615,16 @@ class Board {
       nodes.push(h("div", { class: "board-toast", role: "status" }, n.text, undo));
     }
     return nodes;
+  }
+
+  /** Says which label the lanes are narrowed to, with the button that shows every task again. */
+  private labelFilterBar(label: string): HTMLElement {
+    const clear = h("button", { type: "button", class: "clear", title: "Show every task" }, icon(X, 13), "Clear");
+    clear.addEventListener("click", () => {
+      this.labelFilter = null;
+      this.render();
+    });
+    return h("div", { class: "board-filter" }, "Showing tasks labelled", h("span", { class: "label-chip" }, label), clear);
   }
 
   /** Why a card dropped on Blocked is blocked; the reason is optional. */
@@ -895,6 +1007,8 @@ class Board {
       const parent = known.parent ? byId.get(known.parent) : undefined;
       const on = this.onCards.get(b.id);
       const worked = on?.length ? workerLine(on) : null;
+      const size = sizeOf(b);
+      const labels = plainLabels(b);
       body = [
         this.room ? h("h2", {}, b.title) : this.titleField(b),
         h(
@@ -904,18 +1018,21 @@ class Board {
           h("dd", {}, `${lane} (${b.status})`),
           h("dt", {}, "Priority"),
           h("dd", {}, this.pill(known)),
+          size ? h("dt", {}, "Size") : null,
+          size ? h("dd", { class: "size", title: `Size ${size.code}: ${size.meaning}` }, size.code) : null,
           h("dt", {}, "Assignee"),
           h("dd", {}, b.assignee || "nobody yet"),
           worked ? h("dt", {}, "Agent") : null,
           worked ? h("dd", { class: "worker" }, worked) : null,
           parent ? h("dt", {}, "Epic") : null,
           parent ? h("dd", {}, parent.title) : null,
-          b.labels.length ? h("dt", {}, "Labels") : null,
-          b.labels.length ? h("dd", {}, b.labels.join(", ")) : null,
+          labels.length ? h("dt", {}, "Labels") : null,
+          labels.length ? h("dd", { class: "labels" }, ...labels.map((l) => this.labelChip(l))) : null,
         ),
         this.unblockSection(known, byId, data.comments),
         b.description ? h("div", { class: "desc" }, b.description) : h("p", { class: "muted" }, "No description."),
         this.mentionsSection(b.id),
+        this.room ? null : this.canvasesSection(b.id, data.comments),
         // The host's snapshot carries no comments: say so rather than count none.
         this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : h("h3", {}, `Comments (${data.comments.length})`),
         ...data.comments.map((c) =>
@@ -926,7 +1043,14 @@ class Board {
     }
     // A guest's canvas arrives with live rooms; until then only the host draws.
     const canvas = !this.room && data && !("kind" in data) && hasCanvas(data.bead.issue_type);
-    const head = h("div", { class: "drawer-head" }, this.idChip(id, data), canvas ? this.tabs(id, "details") : "", close);
+    const refer = this.links.refer;
+    let talk: HTMLButtonElement | null = null;
+    if (refer) {
+      talk = h("button", { type: "button", class: "refer", "aria-label": "Write about this in the chat", title: "Write about this in the chat" }, icon(MessageSquare, 15));
+      talk.addEventListener("click", () => refer(id));
+    }
+    const actions = h("span", { class: "drawer-actions" }, talk, close);
+    const head = h("div", { class: "drawer-head" }, this.idChip(id, data), canvas ? this.tabs(id, "details") : "", actions);
     const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, head, ...body);
     panel.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") this.close();
@@ -968,6 +1092,17 @@ class Board {
       h("p", { class: "how" }, h("b", {}, "To unblock: "), plan.how),
       actions.length ? h("div", { class: "unblock-actions" }, ...actions) : null,
     );
+  }
+
+  /** A label in the panel: clicking it closes the panel onto the board filtered to that label. */
+  private labelChip(label: string): HTMLElement {
+    const chip = h("button", { type: "button", class: "label-chip", title: `Show every task labelled ${label}` }, label);
+    chip.addEventListener("click", async () => {
+      if (!(await this.close())) return;
+      this.labelFilter = label;
+      this.render();
+    });
+    return chip;
   }
 
   /** The chat messages that name this card, newest first, behind a toggle; each one opens in the chat. */

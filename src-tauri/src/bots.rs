@@ -32,7 +32,11 @@ pub struct BotSettings {
 const FILE: &str = "bots.json";
 
 pub fn load(store: &Store) -> Result<BotSettings> {
-    Ok(read_json(&store.dir().join(FILE))?.unwrap_or_default())
+    let mut s: BotSettings = read_json(&store.dir().join(FILE))?.unwrap_or_default();
+    // Only a Plow chat can answer an alias; any other target, such as one an older version
+    // saved for an integration it no longer has, is left out and dropped at the next write.
+    s.aliases.retain(|_, chat| check_chat(chat).is_ok());
+    Ok(s)
 }
 
 /// Read-change-write `bots.json` under the store lock.
@@ -53,18 +57,6 @@ pub fn set_alias(store: &Store, alias: &str, chat: &str) -> Result<BotSettings> 
     check_chat(chat)?;
     update(store, |s| {
         s.aliases.insert(alias, chat.to_string());
-        Ok(())
-    })
-}
-
-/// Add a Grok agent (xAI's API) as `alias`; an alias already taken is refused.
-pub fn add_grok(store: &Store, alias: &str) -> Result<BotSettings> {
-    let alias = normalize_alias(alias)?;
-    update(store, |s| {
-        if s.aliases.contains_key(&alias) {
-            return Err(BridgeError::Invalid(format!("@{alias} is already taken")));
-        }
-        s.aliases.insert(alias, crate::grok::TARGET.to_string());
         Ok(())
     })
 }
@@ -150,11 +142,6 @@ pub fn for_alias(b: &KitchenBridge, alias: &str) -> Result<(Plow, String)> {
             "@{alias} isn't set up: add its Plow chat in Settings"
         ))
     })?;
-    if chat == crate::grok::TARGET {
-        return Err(BridgeError::Invalid(format!(
-            "@{alias} is a Grok agent, not a Plow chat"
-        )));
-    }
     Ok((plow(b, settings.plow_home)?, chat))
 }
 
@@ -749,26 +736,6 @@ mod tests {
         assert_eq!(s.aliases.get("grok").map(String::as_str), Some("cht_abc"));
         assert_eq!(s.plow_home.as_deref(), Some("/Users/me/.plow"));
         remove_alias(&store, "grok").unwrap();
-        add_grok(&store, "@Grok").unwrap();
-        assert_eq!(
-            load(&store)
-                .unwrap()
-                .aliases
-                .get("grok")
-                .map(String::as_str),
-            Some("xai")
-        );
-        assert!(add_grok(&store, "grok").is_err(), "a taken alias");
-        rename_alias(&store, "grok", "grok-2").unwrap();
-        assert_eq!(
-            load(&store)
-                .unwrap()
-                .aliases
-                .get("grok-2")
-                .map(String::as_str),
-            Some("xai")
-        );
-        remove_alias(&store, "grok-2").unwrap();
         set_plow_home(&store, Some("  ")).unwrap();
         assert_eq!(load(&store).unwrap(), BotSettings::default());
     }
@@ -1114,6 +1081,20 @@ esac
         )
         .chats();
         assert!(matches!(other, Err(BridgeError::Failed(_))), "{other:?}");
+    }
+
+    #[test]
+    fn an_alias_to_anything_but_a_plow_chat_is_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        std::fs::write(
+            dir.path().join(FILE),
+            r#"{"aliases":{"grok":"xai","codex":"cht_abc"},"plow_home":null}"#,
+        )
+        .unwrap();
+        let s = load(&store).unwrap();
+        assert_eq!(s.aliases.len(), 1);
+        assert_eq!(s.aliases.get("codex").map(String::as_str), Some("cht_abc"));
     }
 
     #[test]

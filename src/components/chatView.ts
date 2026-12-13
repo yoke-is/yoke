@@ -20,13 +20,13 @@ import { selectionTagLine } from "../drag/tag";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { teamLine } from "./team";
 import { promptRail, type Rail, type RailPrompt } from "./promptRail";
+import { promptCards } from "./promptCard";
 import { copyButton, copyableReply } from "./copyButton";
 import { icon, iconButton } from "./icons";
 import { Brain, Trash2 } from "lucide";
 import { msgMenu } from "./msgMenu";
 import { splitMemoryKeys } from "../memoryLogic";
 import { focusMemory, savedMemory, savedTrail } from "./memoryView";
-import { botVia } from "../grok";
 
 // The thread's scroll box and its prompt rail are kept per project: a render re-attaches
 // them, and the browser resets a detached box's scroll, so its position is put back after.
@@ -60,7 +60,7 @@ export function chatView(p: Project): HTMLElement {
   s.mine = mine;
   const guest = state.role === "guest";
   const prompts: RailPrompt[] = [];
-  s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), guest ? guestFacts() : facts(p), ...turns.map((t) => turn(p, t, known, prompts)), ...pendingTurns(p), sendProblem(p)));
+  s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), guest ? guestFacts() : facts(p), ...turns.map((t) => turn(p, t, known, prompts)), ...pendingTurns(p), ...promptCards(p), sendProblem(p)));
   const rail = s.rail;
   rail.update(prompts);
   const msg = (key: string) => s.el.querySelector<HTMLElement>(`[data-msg="${CSS.escape(key)}"]`);
@@ -130,7 +130,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
     h(
       "div",
       { class: "bubble" },
-      ...markdown(t.text, (run) => splitMentions(run, known).map((r) => (r.mention ? h("span", { class: "mention" }, r.text) : r.text))),
+      ...markdown(t.text, (run) => splitMentions(run, known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : beadRuns(p, r.text)))),
       mine ? copyButton(() => t.text, "Copy message") : null,
       mine ? msgMenu(() => t.text) : null,
     ),
@@ -148,7 +148,8 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
       continue;
     }
     const who = r.from || name;
-    const where = `${t.bot && !help ? `${botVia(chat.bots, t.bot)}, ` : elsewhere ? `${target?.name ?? "another project"}, ` : ""}${time(r.at)}`;
+    // An alias that no longer reaches a Plow chat may have answered some other way.
+    const where = `${t.bot && !help ? (t.bot in chat.bots.aliases ? "via Plow, " : "") : elsewhere ? `${target?.name ?? "another project"}, ` : ""}${time(r.at)}`;
     const msg = h(
       "div",
       { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}`, "data-msg": `${t.id}#${n}` },
@@ -234,16 +235,21 @@ function waitingLine(lead: string, since: number, problem: string | null, cancel
   );
 }
 
+/** The project's bead ids in `text` as chips that open the card; the rest stays text. */
+function beadRuns(p: Project, text: string): (HTMLElement | string)[] {
+  const known = chat.beadIds.get(p.id) ?? new Set<string>();
+  return splitBeadIds(text, known).map((r) => (r.bead ? beadChip(r.text, p.id) : r.text));
+}
+
 /** Reply text as Markdown, with the project's bead ids as chips that open the card and
  *  `mem:<key>` as memory pills that open it in the Memory view. */
 function paragraphs(p: Project, text: string): HTMLElement[] {
-  const known = chat.beadIds.get(p.id) ?? new Set<string>();
   return markdown(
     text,
     (t) =>
       // Memory keys first: a key may be a bead id (mem:srch-44), and then it's the key.
       splitMemoryKeys(t).flatMap((m) =>
-        m.key ? [memoryChip(m.key, p.id)] : splitBeadIds(m.text, known).map((r) => (r.bead ? beadChip(r.text, p.id) : r.text)),
+        m.key ? [memoryChip(m.key, p.id)] : beadRuns(p, m.text),
       ),
     runAction(p),
   );
