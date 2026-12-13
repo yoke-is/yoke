@@ -10,6 +10,7 @@
 use crate::sparkle::MOMENT_TYPES;
 use crate::sparkle::{conversation_id, why, RawMoment, Turn};
 use serde::Deserialize;
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,6 +19,8 @@ use std::time::Duration;
 const BASE: &str = "https://api.sparkle.ai/public/v1";
 /// Most turns Sparkle takes in one request.
 pub const MAX_TURNS_PER_ADD: usize = 500;
+// A schema-wide rejection must not fan out into hundreds of HTTP requests.
+const MAX_ADD_REQUESTS: usize = 32;
 /// A stream that sends nothing, not even a keep-alive comment, for this long is taken as dead.
 const STREAM_SILENCE: Duration = Duration::from_secs(120);
 /// Longest stream line read; a longer one ends the stream as broken.
@@ -57,7 +60,7 @@ pub(crate) struct AddError {
     pub status: Option<u16>,
     pub message: String,
     pub accepted: Vec<String>,
-    pub failed: Vec<String>,
+    pub rejected: Vec<(String, u16)>,
 }
 
 impl From<ureq::Error> for AddError {
@@ -70,7 +73,7 @@ impl From<ureq::Error> for AddError {
             status,
             message: why(error),
             accepted: vec![],
-            failed: vec![],
+            rejected: vec![],
         }
     }
 }
@@ -193,13 +196,16 @@ impl Live {
             status: None,
             message,
             accepted: vec![],
-            failed: vec![],
+            rejected: vec![],
         })?;
+        let remaining = Cell::new(MAX_ADD_REQUESTS);
         Self::collect_adds(
             turns
                 .chunks(MAX_TURNS_PER_ADD)
                 .enumerate()
-                .map(|(index, batch)| self.add_batch(id, batch, &format!("{key}-{index}"), active)),
+                .map(|(index, batch)| {
+                    self.add_batch(id, batch, &format!("{key}-{index}"), active, &remaining)
+                }),
         )
         .map(|_| ())
     }
@@ -208,27 +214,28 @@ impl Live {
         results: impl Iterator<Item = Result<Vec<String>, AddError>>,
     ) -> Result<Vec<String>, AddError> {
         let mut accepted = vec![];
-        let mut rejected: Option<AddError> = None;
+        let mut rejected = vec![];
         for result in results {
             match result {
                 Ok(ids) => accepted.extend(ids),
                 Err(mut error) => {
                     accepted.append(&mut error.accepted);
+                    rejected.append(&mut error.rejected);
                     if !matches!(error.status, Some(400 | 413 | 422)) {
                         error.accepted = accepted;
+                        error.rejected = rejected;
                         return Err(error);
-                    }
-                    if let Some(rejected) = &mut rejected {
-                        rejected.failed.append(&mut error.failed);
-                    } else {
-                        rejected = Some(error);
                     }
                 }
             }
         }
-        if let Some(mut error) = rejected {
-            error.accepted = accepted;
-            Err(error)
+        if let Some((_, status)) = rejected.first() {
+            Err(AddError {
+                status: Some(*status),
+                message: format!("Sparkle answered {status}."),
+                accepted,
+                rejected,
+            })
         } else {
             Ok(accepted)
         }
@@ -240,15 +247,18 @@ impl Live {
         batch: &[Turn],
         key: &str,
         active: &dyn Fn() -> bool,
+        remaining: &Cell<usize>,
     ) -> Result<Vec<String>, AddError> {
-        if !active() {
+        if !active() || remaining.get() == 0 {
             return Err(AddError {
                 status: None,
-                message: "Memory delivery was interrupted.".into(),
+                message: "Sparkle delivery paused; unsent turns remain queued for the next read."
+                    .into(),
                 accepted: vec![],
-                failed: vec![],
+                rejected: vec![],
             });
         }
+        remaining.set(remaining.get() - 1);
         let response = self.post_raw(
             &format!("/conversations/{id}/turns"),
             key,
@@ -262,19 +272,21 @@ impl Live {
                 status: Some(response.status()),
                 message: format!("Sparkle answered {}.", response.status()),
                 accepted: vec![],
-                failed: vec![],
+                rejected: vec![],
             },
             Err(error) => error,
         };
         if matches!(error.status, Some(400 | 413 | 422)) && batch.len() > 1 {
             let (left, right) = batch.split_at(batch.len() / 2);
-            return Self::collect_adds(
-                [left, right].into_iter().enumerate().map(|(index, part)| {
-                    self.add_batch(id, part, &format!("{key}-{index}"), active)
-                }),
-            );
+            return Self::collect_adds([left, right].into_iter().enumerate().map(
+                |(index, part)| {
+                    self.add_batch(id, part, &format!("{key}-{index}"), active, remaining)
+                },
+            ));
         }
-        error.failed = batch.iter().map(|t| t.id.clone()).collect();
+        if let Some(status @ (400 | 413 | 422)) = error.status {
+            error.rejected = batch.iter().map(|t| (t.id.clone(), status)).collect();
+        }
         Err(error)
     }
 
@@ -1670,6 +1682,110 @@ mod tests {
             .unwrap();
         assert_eq!(state["sent"].as_array().unwrap().len(), 500);
         assert_eq!(state["held"].as_object().unwrap().len(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn systemic_rejections_are_bounded_and_unprocessed_turns_remain_queued() {
+        let (live, log) = fake(|request| {
+            if request.line == "POST /conversations HTTP/1.1" {
+                (
+                    201,
+                    JSON,
+                    r#"{"conversation":{"id":"cnv_live","started_at":"2026-12-13T06:00:00Z"}}"#
+                        .into(),
+                )
+            } else if request.line.starts_with("GET ") {
+                (200, SSE, String::new())
+            } else {
+                (422, JSON, String::new())
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("yoke-chat-{}", crate::store::new_id()));
+        let history = History(std::cell::Cell::new(0));
+        chat_read(&history, &live, &dir, &[]).unwrap();
+        let events: Vec<_> = (0..500)
+            .map(|i| chat_event(&format!("bad-{i}"), "Rejected"))
+            .collect();
+        assert!(chat_read(&history, &live, &dir, &events).is_err());
+        let state: serde_json::Value = crate::store::read_json(&dir.join("memory/p.live.json"))
+            .unwrap()
+            .unwrap();
+        let held = state["held"].as_object().unwrap();
+        let queued = state["pending"]["turns"].as_array().unwrap();
+        assert!(!held.is_empty() && !queued.is_empty());
+        assert_eq!(held.len() + queued.len(), events.len());
+        let first = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.line.starts_with("POST ") && r.line.contains("/turns "))
+            .count();
+        assert_eq!(first, MAX_ADD_REQUESTS);
+        let held_ids: HashSet<_> = held.keys().cloned().collect();
+        assert!(chat_read(&history, &live, &dir, &events).is_err());
+        let requests = log.lock().unwrap();
+        let adds: Vec<_> = requests
+            .iter()
+            .filter(|r| r.line.starts_with("POST ") && r.line.contains("/turns "))
+            .collect();
+        assert!(adds.len() - first <= MAX_ADD_REQUESTS);
+        for request in &adds[first..] {
+            let body: serde_json::Value = serde_json::from_str(&request.body).unwrap();
+            for turn in body["turns"].as_array().unwrap() {
+                assert!(!held_ids.contains(turn["id"].as_str().unwrap()));
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_rejected_half_is_checkpointed_when_the_next_half_fails_transiently() {
+        let repaired = Arc::new(AtomicBool::new(false));
+        let works = repaired.clone();
+        let (live, log) = fake(move |request| {
+            if request.line == "POST /conversations HTTP/1.1" {
+                (
+                    201,
+                    JSON,
+                    r#"{"conversation":{"id":"cnv_live","started_at":"2026-12-13T06:00:00Z"}}"#
+                        .into(),
+                )
+            } else if request.line.starts_with("GET ") {
+                (200, SSE, String::new())
+            } else if request.body.contains("sent-bad") {
+                (422, JSON, String::new())
+            } else if !works.load(Ordering::Relaxed) {
+                (500, JSON, String::new())
+            } else {
+                (202, JSON, String::new())
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("yoke-chat-{}", crate::store::new_id()));
+        let history = History(std::cell::Cell::new(0));
+        chat_read(&history, &live, &dir, &[]).unwrap();
+        let events = [
+            chat_event("bad", "Bad"),
+            chat_event("flaky", "Temporarily unavailable"),
+        ];
+        assert!(chat_read(&history, &live, &dir, &events).is_err());
+        let state: serde_json::Value = crate::store::read_json(&dir.join("memory/p.live.json"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(state["held"]["sent-bad"]["status"], 422);
+        let queued = state["pending"]["turns"].as_array().unwrap();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0]["id"], "sent-flaky");
+        repaired.store(true, Ordering::Relaxed);
+        chat_read(&history, &live, &dir, &events).unwrap();
+        let requests = log.lock().unwrap();
+        let adds: Vec<_> = requests
+            .iter()
+            .filter(|r| r.line.starts_with("POST ") && r.line.contains("/turns "))
+            .collect();
+        assert_eq!(adds.len(), 4);
+        assert!(!adds[3].body.contains("sent-bad"));
+        assert!(adds[3].body.contains("sent-flaky"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
