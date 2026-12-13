@@ -19,7 +19,7 @@ Yoke is the open-source multiplayer harness: a team of people and a swarm of age
 - Against real agents: `cd src-tauri && cargo build --features dev-tools`, then `target/debug/yoke-roundtrip [--project NAME]`, `target/debug/yoke-chat --thread NAME [--to NAME] TEXT`, `target/debug/yoke-live`
 - Run the app (people only): `npx tauri dev --features voice`. Agents never launch the app on someone's Mac (`tauri dev`, `target/debug/yoke`, `open Yoke.app`): it puts a window over theirs. In Claude Code `scripts/no-app-window.sh` refuses it.
 
-CI (`.github/workflows/ci.yml`) is the source of truth for the checks; if this list and CI disagree, CI wins and this file gets fixed. On a PR the Linux `web` job (build and UI tests) always runs; the macOS `build-and-test` legs (Rust, release scripts) run only when `scripts/ci/needs-macos.sh` says the PR touches what they check, and always on main and in the merge queue. `ci-gate` passes when every leg that should run passed.
+CI (`.github/workflows/ci.yml`) is the source of truth for the checks; if this list and CI disagree, CI wins and this file gets fixed. On a PR the Linux `web` and `relay` jobs always run; the macOS `build-and-test` legs (both Rust feature sets and release scripts) run in the merge queue, avoiding duplicate builds on scarce runners. `ci-gate` passes when every leg that should run passed; every merge group requires both macOS legs.
 
 ## Definition of done
 A task is not done until you have run the checks for what you touched and pasted the command and its result into your report. "Tests pass" without output is not evidence. If you could not run a check, say so and why.
