@@ -939,9 +939,9 @@ async fn chat_poll(
 #[tauri::command]
 async fn chat_outbox(
     b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
     t: State<'_, Arc<Threads>>,
     g: GuestState<'_>,
-    s: State<'_, Arc<stop::Stop>>,
     id: String,
 ) -> R<Polled> {
     if g.mode() != guest::Mode::Host {
