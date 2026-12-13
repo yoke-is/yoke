@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { checkChangelogPage, docsRelease, evaluate, parseWaivers, readRange, readRelease } from "./release-gate.mjs";
 
@@ -21,6 +22,8 @@ describe("docsRelease", () => {
     expect(docsRelease("These docs cover the current release, v0.2.0-beta-1+build.5.")).toBe("0.2.0-beta-1+build.5");
   });
   it("compares it with the version the release builds", () => {
+    const conf = JSON.parse(readFileSync(new URL("../../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
+    expect(readRelease()).toBe(conf.version);
     expect(docsRelease(`These docs cover the current release, v${readRelease()}.`)).toBe(readRelease());
   });
 });
