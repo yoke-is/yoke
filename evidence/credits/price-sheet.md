@@ -38,7 +38,7 @@ tax and future payment fees are excluded. 50% margin means doubling cost, not ad
 
 `100 / 3 = 33⅓ billable minutes = 2,000 seconds`, with estimated marginal cost $0.50.
 **Illustrative day, not observed usage:** 100 short turns in one conversation,
-at most about 50 words each: `(20 × 100 − 10) / 60 = 33⅙ minutes`, costing
+at most 49 words each: `(20 × 100 − 10) / 60 = 33⅙ minutes`, costing
 99.5 credits, leaving 0.5. That is roughly 50 human/agent exchanges in a day.
 A light 30-turn day costs 29.5 credits. A 300-turn initial catch-up spans 99⅚ minutes
 and would cost 299.5 credits: the free grant cannot pay for that whole batch.
