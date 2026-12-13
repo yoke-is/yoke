@@ -65,20 +65,24 @@ impl Default for Gate {
 pub static GATE: Gate = Gate::new();
 
 /// Keep `gate` shut while `stop` is stopped: from now, as after a relaunch while
-/// stopped, and on each stop and resume after.
-pub fn follow(stop: &crate::stop::Stop, gate: &'static Gate) {
-    if stop.is_stopped() {
-        gate.stop();
-    }
-    stop.subscribe(
-        move |stopped| {
-            if stopped {
-                gate.stop()
-            } else {
-                gate.resume()
-            }
-        },
-    );
+/// stopped, and on each stop and resume after. Each change sets the gate from the
+/// stop's state as it is then, not from the order the changes were told in.
+pub fn follow(stop: &std::sync::Arc<crate::stop::Stop>, gate: &'static Gate) {
+    let sync = move |s: &crate::stop::Stop| {
+        if s.is_stopped() {
+            gate.stop()
+        } else {
+            gate.resume()
+        }
+    };
+    // Subscribed before the first look, so a stop between the two isn't missed.
+    let weak = std::sync::Arc::downgrade(stop);
+    stop.subscribe(move |_| {
+        if let Some(s) = weak.upgrade() {
+            sync(&s)
+        }
+    });
+    sync(stop);
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -399,6 +403,8 @@ pub fn is_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Instant;
 
     #[test]
     fn the_global_stop_stops_and_resumes_the_gate_and_a_launch_stopped_starts_stopped() {
@@ -407,16 +413,17 @@ mod tests {
         let before = crate::stop::Stop::load(d.path());
         before.stop("key");
         // Relaunched while stopped: the gate starts shut.
-        let s = crate::stop::Stop::load(d.path());
+        let s = std::sync::Arc::new(crate::stop::Stop::load(d.path()));
         follow(&s, &G);
         assert!(G.is_stopped());
         s.resume().unwrap();
         assert!(!G.is_stopped());
         s.stop("button");
         assert!(G.is_stopped());
+        // A call through the gate is refused while stopped.
+        let refused = Op::with("/bin/echo", None, &G, OP_TIMEOUT).run(vault_list_argv());
+        assert_eq!(refused.unwrap_err(), OpError::Stopped);
     }
-    use std::os::unix::fs::PermissionsExt;
-    use std::time::Instant;
 
     /// A fake `op` that records each argv (one per line) and acts on its first argument:
     /// `slow` sleeps, `fail` prints a secret-looking stdout and a stderr naming a home path.
