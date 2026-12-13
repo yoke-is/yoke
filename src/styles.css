@@ -225,10 +225,25 @@ input, select { font: inherit; color: inherit; }
 .msg.them .bubble { display: inline-block; border-radius: 14px 14px 14px 4px; }
 .bubble > :last-child, .bubble > :has(+ .copy:last-child) { margin-bottom: 0; }
 .msg.other { border-left: 2px solid var(--rule); padding-left: 14px; }
-.msg.agent-chat { border-left: 2px solid var(--rule); padding-left: 12px; }
-.msg.agent-chat .who { flex-wrap: wrap; }
+.msg.agent-chat { margin-bottom: 7px; border-left: 2px solid var(--rule); padding-left: 10px; color: var(--muted); }
+.agent-chat > summary { display: flex; align-items: center; gap: 7px; height: 27px; min-width: 0; list-style: none; cursor: pointer; font-size: 12px; }
+.agent-chat > summary::-webkit-details-marker { display: none; }
+.agent-chat > summary::before { content: "›"; flex: none; font-size: 17px; }
+.agent-chat[open] > summary::before { transform: rotate(90deg); }
+.agent-chat-direction { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 45%; flex-shrink: 1; white-space: nowrap; }
+.msg .chat-agent-pill { min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 0 4px; border: 1px solid var(--rule); border-radius: 5px; background: var(--side); color: inherit; font: 500 11px/1.6 var(--text); }
+.agent-chat-direction > .chat-agent-pill { max-width: 65%; }
+.agent-chat-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-activity-label { flex: none; padding: 0 4px; border: 1px solid var(--rule); border-radius: 4px; font-size: 10px; }
+.agent-chat-mac { max-width: 24%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; }
+.agent-chat-body { padding-left: 14px; }
+.agent-chat-body:not(:empty) { margin: 7px 0 12px; }
+.agent-chat:hover .agent-chat-body .who .copy, .agent-chat:hover .agent-chat-body .who .msg-menu > summary { opacity: 1; }
 .msg.agent-chat p, .msg.agent-chat ul, .msg.agent-chat ol { font-size: 13px; color: var(--muted); }
-.msg .who .chat-agent-pill { max-width: 100%; overflow-wrap: anywhere; padding: 1px 6px; border: 1px solid var(--rule); border-radius: 5px; background: var(--side); color: var(--muted); font: 500 11px/1.6 var(--text); }
+.msg.agent-needs-you { color: var(--ink); margin-top: 20px; border-left: 2px solid var(--danger); padding-left: 12px; }
+.agent-needs-label { color: var(--danger); }
+.agent-needs-you .agent-chat-direction span { color: var(--ink); }
+.agent-needs-you .agent-chat-direction { max-width: 65%; }
 .msg.progress p { color: var(--muted); font-size: 13px; }
 .msg .copy { position: relative; align-self: center; display: inline-flex; padding: 3px; border: 0; border-radius: 5px; background: none; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity 0.12s; }
 .msg .copy:hover { color: var(--ink); background: var(--side); }
