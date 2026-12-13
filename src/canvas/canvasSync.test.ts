@@ -426,7 +426,7 @@ describe("a shared canvas's file edited outside Yoke", () => {
     await settle();
     const host = await r.host.open("yoke-1/c1");
     await settle();
-    // The check's interval is the room's only timer left running: closing ends it, so nothing keeps the room alive.
+    // Closing clears the check's interval, so no timer keeps the closed room alive.
     const running = vi.getTimerCount();
     r.host.close();
     expect(vi.getTimerCount()).toBe(running - 1);
