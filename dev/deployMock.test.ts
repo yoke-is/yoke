@@ -40,3 +40,12 @@ it("advances the moving sample without modifying shared fixtures",()=>{
  expect(view.querySelector('[data-pr="126"]')?.getAttribute('aria-label')).toContain('Merged');
  expect(HOOLI_PRS.find(r=>r.pr===126)?.station).toBe('Checks');
 });
+it("keeps keyboard focus after release and sample advancement",()=>{
+ const view=deployMock();document.body.append(view);
+ try{
+  const release=view.querySelector<HTMLButtonElement>('.deploy-release')!;release.focus();release.click();
+  expect(document.activeElement).toBe(view.querySelector('[data-pr="124"]'));
+  const advance=view.querySelector<HTMLButtonElement>('.deploy-advance')!;advance.focus();advance.click();
+  expect(document.activeElement).toBe(view.querySelector('.deploy-advance'));
+ }finally{view.remove();}
+});

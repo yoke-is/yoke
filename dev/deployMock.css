@@ -62,3 +62,6 @@
 .deploy-workspace.has-panel .deploy-map { width:850px; }
 .deploy-pr.selected .deploy-hover { display:none; }
 @media(max-width:1000px) { .deploy-workspace.has-panel .deploy-map { width:1100px; } }
+
+.deploy-pr.tip-below .deploy-hover { bottom:auto; top:calc(100% + 10px); }
+.deploy-pr.near-start .deploy-hover { left:0; transform:none; }

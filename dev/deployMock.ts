@@ -52,8 +52,9 @@ export function deployMock(rows=HOOLI_PRS): HTMLElement {
     const pending=!!merged && adapters.some(a=>a.isCommitLive(merged.commit)===false);
     const map=h("div",{class:"deploy-map","aria-label":"PR delivery map"},tracks());
     for (const [i,name] of STATIONS.entries()) {
+      const count=data.filter(r=>r.station===name).length;
       const x=i===4 ? 850 : 100+i*200;
-      map.append(h("div",{class:"deploy-station",style:`left:${x/11}%;top:${i===4?5:25}%`},h("strong",{},name),h("small",{},i===1?"Knightwatch verdict":i===4?"One answer per target":`${data.filter(r=>r.station===name).length} pull requests`)));
+      map.append(h("div",{class:"deploy-station",style:`left:${x/11}%;top:${i===4?5:25}%`},h("strong",{},name),h("small",{},i===1?"Knightwatch verdict":i===4?"One answer per target":`${count} pull request${count===1?"":"s"}`)));
     }
     for (const station of ["Reviewed","Checks"] as const) {
       const count=data.filter(r=>r.station===station && r.tone!=="moving").length;
@@ -67,11 +68,11 @@ export function deployMock(rows=HOOLI_PRS): HTMLElement {
       const tip=h("span",{class:"deploy-hover",id:`deploy-tip-${r.pr}`,role:"tooltip"},h("strong",{},title(r)),h("span",{class:"deploy-pills"},pill(`PR #${r.pr}`),pill(`task-${r.task}`),pill(r.agent)),h("span",{},`${label(r.tone)} · ${r.detail}`));
       const dot=button([h("span",{class:"deploy-dot-core","aria-hidden":"true"}),h("span",{class:"deploy-dot-number"},String(r.pr))],()=>{selected=r.pr;draw();main.querySelector<HTMLElement>(".deploy-panel h3")?.focus();},`deploy-dot ${r.tone}`);
       dot.setAttribute("aria-label",`PR #${r.pr} · ${r.station} · ${label(r.tone)}`);dot.setAttribute("aria-describedby",tip.id);dot.setAttribute("aria-expanded",String(selected===r.pr));dot.setAttribute("data-pr",String(r.pr));
-      map.append(h("div",{class:`deploy-pr${selected===r.pr?" selected":""}`,style:`left:${r.x/11}%;top:${r.y/5.3}%`},dot,tip));
+      map.append(h("div",{class:`deploy-pr${selected===r.pr?" selected":""}${r.y<180?" tip-below":""}${r.x<200?" near-start":""}`,style:`left:${r.x/11}%;top:${r.y/5.3}%`},dot,tip));
     }
     const panel=selected===null?null:details(data.find(r=>r.pr===selected)! ,adapters,()=>{const old=selected;selected=null;draw();main.querySelector<HTMLButtonElement>(`[data-pr="${old}"]`)?.focus();});
-    const release=button("Release app",()=>{released=true;if(merged){merged.station="Live";merged.tone="moving";merged.x=850;merged.y=120;merged.detail="Sample app release published · all three targets confirm this commit";}draw();},"deploy-release");
-    const advance=button("Advance sample",()=>{const r=data.find(r=>r.pr===126);if(r){r.station="Merged";r.x=700;r.y=300;r.tone="waiting";r.detail="Merged in this simulation · target status unknown";}draw();},"deploy-advance");
+    const release=button("Release app",()=>{released=true;if(merged){merged.station="Live";merged.tone="moving";merged.x=850;merged.y=120;merged.detail="Sample app release published · all three targets confirm this commit";}draw();main.querySelector<HTMLButtonElement>('[data-pr="124"]')?.focus();},"deploy-release");
+    const advance=button("Advance sample",()=>{const r=data.find(r=>r.pr===126);if(r){r.station="Merged";r.x=700;r.y=320;r.tone="waiting";r.detail="Merged in this simulation · target status unknown";}draw();main.querySelector<HTMLButtonElement>(".deploy-advance")?.focus();},"deploy-advance");
     main.replaceChildren(
       h("div",{class:"deploy-heading"},h("div",{},h("span",{class:"deploy-eyebrow"},"HOOLI / SEARCH"),h("h2",{},"The route to live"),h("p",{},"Every dot is a pull request. Follow the queues, then check each destination.")),pill("Prototype · sample data")),
       h("div",{class:"deploy-legend"},...["moving","waiting","person"].map(t=>h("span",{},h("i",{class:t,"aria-hidden":"true"}),label(t as Tone))),h("span",{class:"deploy-hint"},"Hover for context · click for details"),advance),
