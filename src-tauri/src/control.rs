@@ -30,6 +30,8 @@ const DEAD_AFTER: Duration = Duration::from_secs(60);
 const PING_EVERY: Duration = Duration::from_secs(20);
 /// The longest `--expect` text handed to `kitchen press`.
 const EXPECT_MAX: usize = 200;
+/// Looks (about 4 s each) an answered prompt may stay on screen before it is asked again.
+const ANSWERED_LOOKS: u8 = 5;
 
 /// The board columns a card can be moved to, and the status each one writes.
 const COLUMNS: [(&str, &str, &str); 4] = [
@@ -158,9 +160,10 @@ pub struct Control {
     snapshots: BTreeMap<String, u64>,
     /// Asks sent as open on this connection.
     sent: BTreeSet<String>,
-    /// Prompts answered from the phone (id, project), until their screen changes:
-    /// the agent may not have redrawn yet, and that is not a new ask.
-    answered: Vec<(String, String)>,
+    /// Prompts answered from the phone (id, project, looks left), until their
+    /// screen changes: the agent may not have redrawn yet. One still up after
+    /// `ANSWERED_LOOKS` looks didn't take the answer, and is asked again.
+    answered: Vec<(String, String, u8)>,
     log: PathBuf,
     /// What the log should add about the command being carried out.
     note: Option<serde_json::Value>,
@@ -186,6 +189,11 @@ struct ProjectLook {
 /// Read every project: agents, the prompt on each blocked agent's screen, the
 /// board and the thread. This is the slow part (kitchen, bd, ssh).
 pub fn look(host: &dyn Host) -> Option<Look> {
+    look_while(host, &|| true)
+}
+
+/// `look`, giving up between projects once `go` turns false.
+fn look_while(host: &dyn Host, go: &dyn Fn() -> bool) -> Option<Look> {
     let projects = match host.projects() {
         Ok(p) => p,
         Err(e) => {
@@ -201,6 +209,7 @@ pub fn look(host: &dyn Host) -> Option<Look> {
         .to_lowercase();
     let projects = projects
         .into_iter()
+        .take_while(|_| go())
         .map(|(id, name)| {
             let agents = host.agents(&id);
             let mut prompts = Vec::new();
@@ -489,10 +498,13 @@ impl Control {
                 else {
                     return refuse("No such card on that board.");
                 };
-                self.note = Some(serde_json::json!({
-                    "undo": {"op": "move", "project": project, "bead": bead, "to": column_of(&card.status)}
-                }));
-                done(host.move_card(&project, &bead, &to))
+                let r = host.move_card(&project, &bead, &to);
+                if r.is_ok() {
+                    self.note = Some(serde_json::json!({
+                        "undo": {"op": "move", "project": project, "bead": bead, "to": column_of(&card.status)}
+                    }));
+                }
+                done(r)
             }
             Op::Answer { ask, option, text } => {
                 let Some(a) = self.asks.iter().find(|a| a.id == ask).cloned() else {
@@ -523,7 +535,11 @@ impl Control {
                         match host.press(&a.project, &agent, &expect, &n.to_string()) {
                             Ok(()) => {
                                 self.asks.retain(|x| x.id != a.id);
-                                self.answered.push((a.id.clone(), a.project.clone()));
+                                self.answered.push((
+                                    a.id.clone(),
+                                    a.project.clone(),
+                                    ANSWERED_LOOKS,
+                                ));
                                 let gone = self.resolved(&a.id);
                                 (Ack::Done, vec![gone])
                             }
@@ -664,12 +680,17 @@ impl Control {
 
     fn reconcile(&mut self, found: Vec<Ask>, unread: &[String]) -> Vec<Wire> {
         let read = |p: &str| !unread.iter().any(|u| u == p);
-        // An answered prompt stays answered until its screen changes.
+        // An answered prompt stays answered until its screen changes, for a few looks.
+        for t in self.answered.iter_mut() {
+            if read(&t.1) && found.iter().any(|f| f.id == t.0) {
+                t.2 = t.2.saturating_sub(1);
+            }
+        }
         self.answered
-            .retain(|(id, p)| !read(p) || found.iter().any(|f| &f.id == id));
+            .retain(|(id, p, left)| !read(p) || (*left > 0 && found.iter().any(|f| &f.id == id)));
         let found: Vec<Ask> = found
             .into_iter()
-            .filter(|f| !self.answered.iter().any(|(id, _)| *id == f.id))
+            .filter(|f| !self.answered.iter().any(|(id, _, _)| *id == f.id))
             .collect();
         let kept: Vec<Ask> = self
             .asks
@@ -1169,7 +1190,8 @@ fn session(
             while live.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed) {
                 if greeted_ref.load(Ordering::Relaxed) && last.is_none_or(|t| t.elapsed() >= TICK) {
                     last = Some(Instant::now());
-                    if let Some(l) = look(host) {
+                    let go = || live.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed);
+                    if let Some(l) = look_while(host, &go).filter(|_| go()) {
                         if tx.send(lock().take(l)).is_err() {
                             return;
                         }
@@ -1275,6 +1297,7 @@ mod tests {
         fail_beads: RefCell<bool>,
         fail_screen: RefCell<bool>,
         fail_press: RefCell<bool>,
+        fail_move: RefCell<bool>,
     }
 
     impl Fake {
@@ -1319,6 +1342,9 @@ mod tests {
             Ok(())
         }
         fn move_card(&self, p: &str, bead: &str, column: &str) -> Result<(), String> {
+            if *self.fail_move.borrow() {
+                return Err("bd failed".into());
+            }
             self.calls
                 .borrow_mut()
                 .push(format!("move {p} {bead} {column}"));
@@ -1744,6 +1770,39 @@ mod tests {
             .mode();
         assert_eq!(mode & 0o777, 0o600);
         assert_eq!(h.calls(), ["move P yoke-1 done"]);
+    }
+
+    #[test]
+    fn a_prompt_still_up_well_after_its_answer_is_asked_again() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let id = open_ask(&mut c, &h);
+        let op = serde_json::json!({"op": "answer", "ask": id, "option": 1});
+        c.on_frame(cmd(&c, 1, "a1", op), &h);
+        for _ in 0..ANSWERED_LOOKS - 1 {
+            assert!(!kinds(&c.tick(&h)).contains(&"notify"));
+        }
+        assert!(kinds(&c.tick(&h)).contains(&"notify"));
+    }
+
+    #[test]
+    fn a_failed_move_logs_no_undo() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        *h.fail_move.borrow_mut() = true;
+        let op = serde_json::json!({"op": "move", "project": "P", "bead": "yoke-1", "to": "done"});
+        c.on_frame(cmd(&c, 1, "m1", op), &h);
+        let log = std::fs::read_to_string(log_path(d.path())).unwrap();
+        let line: serde_json::Value = serde_json::from_str(log.trim()).unwrap();
+        assert_eq!(line["ack"]["status"], "failed");
+        assert!(line.get("undo").is_none());
+    }
+
+    #[test]
+    fn a_look_stops_between_projects_once_the_session_ends() {
+        let h = Fake::new();
+        assert_eq!(look_while(&h, &|| true).unwrap().projects.len(), 1);
+        assert!(look_while(&h, &|| false).unwrap().projects.is_empty());
     }
 
     #[test]
