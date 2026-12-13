@@ -148,10 +148,12 @@ function parseBlocks(src: string): Block[] {
       continue;
     }
     const image = /^!\[([^\]\n]*)\]\((data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2})\)$/.exec(line.trim());
-    if (image && image[2].length <= 6 * 1024 * 1024) {
+    if (image) {
       flushPara();
       flushList();
-      blocks.push({ kind: "image", alt: image[1], src: image[2] });
+      blocks.push(image[2].length <= 6 * 1024 * 1024
+        ? { kind: "image", alt: image[1], src: image[2] }
+        : { kind: "p", inline: [{ kind: "text", text: "Image too large to display." }] });
       continue;
     }
     const fence = FENCE.exec(line);
