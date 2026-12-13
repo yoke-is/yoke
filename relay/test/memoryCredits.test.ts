@@ -256,3 +256,29 @@ it("never turns waived late usage into a refund of money it did not collect", as
     expect((await stub.account()).balance_units).toBe(i === 2 ? MEMORY_UNITS_PER_SECOND : 0);
   }
 });
+it("reconciles provider count oscillation at zero balance without reusing ledger ids", async () => {
+  const stub = account(); await stub.authorizeMemory("user_test", operation, 20); await stub.settleMemory(operation);
+  await stub.debit({ operation: "empty-balance", amount_units: SIGNUP_UNITS, feature: "test" });
+  for (const count of [3, 2, 3]) {
+    used = 187 + count;
+    await runInDurableObject(stub, async (_instance, state) => { await state.storage.setAlarm(Date.now()); });
+    await runDurableObjectAlarm(stub);
+  }
+  const snapshot = await stub.account();
+  expect(snapshot.balance_units).toBe(0);
+  expect(snapshot.entries.filter((e) => e.feature === "memory_late")).toHaveLength(2);
+  await runInDurableObject(stub, async (_instance, state) => {
+    expect(await state.storage.get("memory_meter")).toMatchObject({ waived: 3 * MEMORY_UNITS_PER_SECOND });
+    expect(await state.storage.getAlarm()).toBeNull();
+  });
+});
+it("reconciles repeated refund and late provider count oscillation without wedging", async () => {
+  const stub = account(); await stub.authorizeMemory("user_test", operation, 20);
+  used += 5; await stub.settleMemory(operation);
+  for (const count of [3, 5, 3]) {
+    used = 187 + count;
+    await runInDurableObject(stub, async (_instance, state) => { await state.storage.setAlarm(Date.now()); });
+    await runDurableObjectAlarm(stub);
+    expect((await stub.account()).balance_units).toBe(SIGNUP_UNITS - count * MEMORY_UNITS_PER_SECOND);
+  }
+});

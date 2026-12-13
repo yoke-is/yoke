@@ -236,14 +236,15 @@ export class CreditAccount extends DurableObject {
     }
     await this.ctx.storage.transaction(async (tx) => {
       const balance = this.initialize().balance_units;
+      const event = this.latest()!.sequence + 1;
       if (correction > 0) {
-        this.append(`memory:${lease.operation}:refund:${used}:${meter.charged}`, correction, balance + correction, "memory_refund");
+        this.append(`memory:${lease.operation}:refund:${event}`, correction, balance + correction, "memory_refund");
         await tx.put("memory_meter", { ...meter, charged: measured.payable, waived: measured.waived });
       } else {
         // A late count is still real usage, but cannot exceed the original funded authorization
         // or take spendable credit negative. Any provider excess is explicitly written off.
         const collectible = Math.min(-correction, balance, Math.max(0, (meter.authorized ?? Math.max(0, (lease.baseline ?? meter.baseline) - meter.baseline) * MEMORY_UNITS_PER_SECOND + lease.reserved) - meter.charged));
-        this.append(`memory:${lease.operation}:late:${used}:${meter.charged}`, -collectible, balance - collectible, "memory_late");
+        this.append(`memory:${lease.operation}:late:${event}`, -collectible, balance - collectible, "memory_late");
         await tx.put("memory_meter", { ...meter, charged: meter.charged + collectible,
           waived: measured.waived + (-correction - collectible) });
       }
