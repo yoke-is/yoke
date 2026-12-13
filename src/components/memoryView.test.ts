@@ -175,6 +175,7 @@ describe("the Memory view", () => {
       text.dispatchEvent(new Event("input"));
       land();
       await flush();
+      expect(calls.filter(([c]) => c === "memories_list")).toHaveLength(2);
       const after = memoryView(p);
       expect(after.querySelector<HTMLTextAreaElement>('.mem-edit[data-id="mem:never-idle"] textarea')!.value).toBe("Half typed");
     } finally {

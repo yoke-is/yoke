@@ -38,7 +38,11 @@ let saveError: string | null = null;
 /** What's typed in the open editor, kept across redraws (chat polls redraw the window). */
 let draft: { key: string; text: string; priority: number | null } | null = null;
 
+/** Bumped each time an editor opens or closes, so a save that lands late knows whether its editor is still the open one. */
+let session = 0;
+
 function edit(key: string | null) {
+  session += 1;
   editing = key;
   draft = null;
   saveError = null;
@@ -80,6 +84,7 @@ async function load(p: Project, redraw = true) {
 }
 
 async function save(p: Project, key: string, text: string, priority: number | null) {
+  const mine = session;
   try {
     await call("memory_save", { id: p.id, key, text, priority });
   } catch (e) {
@@ -88,7 +93,7 @@ async function save(p: Project, key: string, text: string, priority: number | nu
     return;
   }
   // Only the editor that was saved closes: the person may have opened another, or another project, meanwhile.
-  if (shown === p.id && editing === key) edit(null);
+  if (session === mine) edit(null);
   try {
     const saved = await call<SavedMemory[]>("memories_list", { id: p.id });
     const got = loaded.get(p.id);
