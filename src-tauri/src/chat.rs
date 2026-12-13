@@ -483,9 +483,14 @@ impl Threads {
     /// Post the project's outbox files into its thread (a thread is its project's; one that
     /// isn't a project's has no outbox); returns the whole thread. Apart from `poll`, so a slow
     /// kitchen never holds back a thread's replies.
-    pub fn outbox(&self, bridge: &KitchenBridge, thread: &str) -> Result<Polled> {
+    pub fn outbox(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        can_send: impl Fn() -> bool,
+    ) -> Result<Polled> {
         if let Ok(project) = bridge.store().get_project(thread) {
-            let why = self.poll_outbox(bridge, thread, &project).err();
+            let why = self.poll_outbox(bridge, thread, &project, &can_send).err();
             let why = why.map(|e| e.to_string());
             // Only an error returns true, so `why` is set when this logs.
             if self.outbox_failed(thread, why.as_deref()) {
@@ -513,8 +518,77 @@ impl Threads {
         }
     }
 
-    fn poll_outbox(&self, bridge: &KitchenBridge, thread: &str, project: &Project) -> Result<()> {
-        let posts = bridge.poll_outbox(project)?;
+    fn poll_outbox(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        project: &Project,
+        can_send: &impl Fn() -> bool,
+    ) -> Result<()> {
+        let mut posts = Vec::new();
+        for post in bridge.poll_outbox(project)? {
+            if let Some((alias, body)) = plow_request(&post.text) {
+                if !can_send() {
+                    continue;
+                }
+                let concierge = bridge
+                    .store()
+                    .load_projects()?
+                    .unwrap_or_default()
+                    .first()
+                    .is_some_and(|p| p.id == project.id);
+                if !concierge {
+                    return Err(BridgeError::Invalid(
+                        "only the Concierge can hand off Plow work".into(),
+                    ));
+                }
+                let id = format!("plow-outbox-{}", post.file);
+                let event = |role: &str, text: String| Event::Bot {
+                    id: id.clone(),
+                    at: now_ms(),
+                    alias: alias.clone(),
+                    role: role.into(),
+                    from: "Concierge".into(),
+                    text,
+                    author: Author {
+                        name: "Concierge".into(),
+                        ..Default::default()
+                    },
+                };
+                let fresh = {
+                    let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+                    let seen = self
+                        .load(thread)?
+                        .iter()
+                        .any(|e| matches!(e, Event::Bot { id: old, .. } if old == &id));
+                    if !seen {
+                        self.append(thread, &[event("me", format!("@{alias} {body}")), event("note", "Attempting Plow send once. If no result follows, delivery is unknown; Yoke will not resend automatically.".into())])?;
+                        // Persist the attempt before crossing the outward-send boundary.
+                        OpenOptions::new()
+                            .write(true)
+                            .open(self.path(thread))?
+                            .sync_all()?;
+                    }
+                    !seen
+                };
+                if fresh {
+                    let result = crate::bots::for_alias(bridge, &alias).and_then(|(plow, chat)| {
+                        if !can_send() {
+                            return Err(BridgeError::Invalid("stopped".into()));
+                        }
+                        plow.send(&chat, body)
+                    });
+                    let text = match result {
+                        Ok(sent) if !sent.outcome_unknown => "Sent through Plow. The chat's participants can read this work; delivered messages cannot be recalled.",
+                        _ => "Yoke can't confirm delivery through Plow. Check the chat before trying again; Yoke will not resend automatically.",
+                    };
+                    self.record(thread, &event("note", text.into()))?;
+                }
+                bridge.ack_outbox(project, &[post.file])?;
+            } else {
+                posts.push(post);
+            }
+        }
         if posts.is_empty() {
             return Ok(());
         }
@@ -600,6 +674,19 @@ pub fn new_replies(events: &[Event], id: &str, replies: Vec<Reply>, now: u64) ->
             text: r.text,
         })
         .collect()
+}
+
+/// An explicit Plow handoff; ordinary Markdown never becomes an outward send.
+fn plow_request(text: &str) -> Option<(String, &str)> {
+    let (header, body) = text.split_once('\n')?;
+    let alias = header
+        .strip_prefix("<!-- yoke:plow ")?
+        .strip_suffix(" -->")?;
+    let normalized = crate::bots::normalize_alias(alias).ok()?;
+    if normalized != alias || body.trim().is_empty() {
+        return None;
+    }
+    Some((normalized, body))
 }
 
 /// Posted events for outbox files not already recorded with the same text.
@@ -903,6 +990,94 @@ mod tests {
     }
 
     #[test]
+    fn concierge_plow_handoffs_are_logged_before_send_and_never_retried_after_restart() {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "k", "/");
+        crate::bots::set_alias(rig.bridge.store(), "cedar", "cht_test").unwrap();
+        let program = rig.dir.path().join("plow");
+        let calls = rig.dir.path().join("sends");
+        let history = rig
+            .bridge
+            .store()
+            .dir()
+            .join("threads")
+            .join(format!("{}.jsonl", p.id));
+        fs::write(
+            &program,
+            format!(
+                r#"#!/bin/sh
+if [ "$2" = read ]; then echo '{{"messages":[]}}'; exit 0; fi
+grep -q 'Attempting Plow send' '{}' || exit 9
+cat >> '{}'
+echo '{{"error":{{"code":"outcome_unknown"}}}}' >&2
+exit 5
+"#,
+                history.display(),
+                calls.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        rig.bridge.set_tool("plow", program.to_str()).unwrap();
+        let outbox = rig.dir.path().join(".yoke/outbox").join(&p.id);
+        fs::create_dir_all(&outbox).unwrap();
+        let request = "<!-- yoke:plow cedar -->\nResearch this project; keep `$HOME` literal.";
+        fs::write(outbox.join("research.md"), request).unwrap();
+        let stopped = Threads::new(rig.bridge.store().dir())
+            .outbox(&rig.bridge, &p.id, || false)
+            .unwrap();
+        assert!(stopped.events.is_empty());
+        assert!(!calls.exists());
+        assert!(outbox.join("claimed/research.md").exists());
+        let first = Threads::new(rig.bridge.store().dir())
+            .outbox(&rig.bridge, &p.id, || true)
+            .unwrap();
+        assert!(first.events.iter().any(
+            |e| matches!(e, Event::Bot { text, .. } if text.contains("Attempting Plow send"))
+        ));
+        assert_eq!(
+            fs::read_to_string(&calls).unwrap(),
+            "Research this project; keep `$HOME` literal."
+        );
+        assert!(first
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::Bot { text, .. } if text.contains("can't confirm"))));
+        fs::write(outbox.join("research.md"), request).unwrap();
+        Threads::new(rig.bridge.store().dir())
+            .outbox(&rig.bridge, &p.id, || true)
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(calls).unwrap(),
+            "Research this project; keep `$HOME` literal."
+        );
+    }
+
+    #[test]
+    fn plow_handoffs_require_an_explicit_valid_alias_and_the_concierge() {
+        for text in [
+            "@cedar do work",
+            "<!-- yoke:plow cedar -->",
+            "<!-- yoke:plow cedar -->\n ",
+            "<!-- yoke:plow $(send) -->\nwork",
+            "<!-- yoke:plow CEDAR -->\nwork",
+        ] {
+            assert!(plow_request(text).is_none(), "{text}");
+        }
+        let rig = crate::bridge::tests::Rig::new();
+        rig.project("box", "first", "/");
+        let p = rig.project("box", "second", "/second");
+        let outbox = rig.dir.path().join(".yoke/outbox").join(&p.id);
+        fs::create_dir_all(&outbox).unwrap();
+        fs::write(outbox.join("work.md"), "<!-- yoke:plow cedar -->\nwork").unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        let err = t.poll_outbox(&rig.bridge, &p.id, &p, &|| true).unwrap_err();
+        assert!(err.to_string().contains("only the Concierge"));
+        assert!(t.load(&p.id).unwrap().is_empty());
+    }
+
+    #[test]
     fn outbox_files_post_once_into_their_projects_thread() {
         let rig = crate::bridge::tests::Rig::new();
         let p = rig.project("box", "k", "/");
@@ -927,7 +1102,7 @@ mod tests {
         // A thread's poll doesn't wait on the outbox; the outbox poll reads it.
         t.poll(&rig.bridge, &p.id).unwrap();
         assert!(outbox.join("research.md").exists());
-        let first = t.outbox(&rig.bridge, &p.id).unwrap();
+        let first = t.outbox(&rig.bridge, &p.id, || true).unwrap();
         assert_eq!(
             posted(&first.events),
             vec![(
@@ -941,7 +1116,7 @@ mod tests {
         // Recorded but not moved (a failed move): not posted twice. Same name, new text: posted.
         fs::write(outbox.join("research.md"), "**Done:** the research.").unwrap();
         fs::write(outbox.join("review.md"), "Review finished.").unwrap();
-        let again = t.outbox(&rig.bridge, &p.id).unwrap();
+        let again = t.outbox(&rig.bridge, &p.id, || true).unwrap();
         assert_eq!(posted(&again.events).len(), 2);
         assert_eq!(posted(&again.events)[1].1, "Review finished.");
         // The thread file keeps them across a reopen.
