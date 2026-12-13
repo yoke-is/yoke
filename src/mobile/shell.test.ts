@@ -13,6 +13,7 @@ function state(over: Partial<ShellState> = {}): ShellState {
     pending: null,
     accountError: null,
     stop: { kind: "idle" },
+    control: null,
     ...over,
   };
 }
@@ -156,5 +157,36 @@ describe("pairing in Settings", () => {
     expect(el.querySelector(".tabs")).toBeNull();
     tap(el, "Cancel");
     expect(act.cancelScan).toHaveBeenCalled();
+  });
+});
+
+describe("what the Mac said", () => {
+  const control = {
+    version: 4,
+    projects: [
+      { id: "p1", name: "yoke", agents: [{}, {}] },
+      { id: "p2", name: "site", agents: null, error: "kitchen is down" },
+    ],
+    boards: {},
+    threads: {},
+    asks: [{ id: "a1", project: "p1", agent: "eng1", question: "Do you want to run this?" }],
+  };
+  const rows = (el: HTMLElement) => [...el.querySelectorAll(".rows li")].map((li) => li.textContent);
+
+  it("lists the Mac's projects and what waits on the person", () => {
+    const link = { kind: "connected", mac: "imac" } as const;
+    expect(rows(shellView(state({ tab: "projects", link, control }), actions()))).toEqual([
+      "yoke2 agents",
+      "siteAgents couldn't be read",
+    ]);
+    expect(rows(shellView(state({ tab: "waiting", link, control }), actions()))).toEqual([
+      "Do you want to run this?yoke, eng1",
+    ]);
+  });
+
+  it("keeps the last word under a header that says the Mac isn't answering", () => {
+    const el = shellView(state({ tab: "projects", link: { kind: "away", mac: "imac" }, control }), actions());
+    expect(el.querySelector(".phone-head .link")!.textContent).toBe("imac isn't answering");
+    expect(rows(el)).toHaveLength(2);
   });
 });

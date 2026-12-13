@@ -29,6 +29,8 @@ const TICK: Duration = Duration::from_secs(4);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
 const DEAD_AFTER: Duration = Duration::from_secs(60);
 const PING_EVERY: Duration = Duration::from_secs(20);
+/// The Mac's beat: the phone shows it as there while these keep coming (it allows 20 s).
+const PRESENCE_EVERY: Duration = Duration::from_secs(5);
 /// The longest `--expect` text handed to `kitchen press`.
 const EXPECT_MAX: usize = 200;
 /// Looks (about 4 s each) an answered prompt may stay on screen before it is asked again.
@@ -412,6 +414,12 @@ impl Control {
         }
     }
 
+    /// Sealed `{host: "online"}`, the Mac's beat; nothing once the room is retired.
+    pub fn presence(&self) -> Option<Wire> {
+        (!self.retired)
+            .then(|| self.out("presence", "host", &serde_json::json!({"host": "online"})))
+    }
+
     /// A new connection: resend every snapshot and open ask on the next tick.
     pub fn new_connection(&mut self) {
         self.snapshots.clear();
@@ -472,6 +480,14 @@ impl Control {
                     && f.from == self.owner =>
             {
                 self.on_control(f.seq, f.body.as_deref().unwrap_or(""), HELD_LOOKS, host)
+            }
+            // The owner's phone just came in: answer at once rather than at the next beat.
+            "presence"
+                if f.device.as_deref() == Some("remote")
+                    && self.owner.is_some()
+                    && f.from == self.owner =>
+            {
+                self.presence().into_iter().collect()
             }
             "presence" => Vec::new(),
             other => {
@@ -1486,6 +1502,7 @@ fn pump(
 ) -> Result<(), String> {
     let lock = || ctl.lock().unwrap_or_else(|e| e.into_inner());
     let (mut heard, mut pinged) = (Instant::now(), Instant::now());
+    let mut beat: Option<Instant> = None;
     loop {
         if stop.load(Ordering::Relaxed) {
             let _ = ws.close(None);
@@ -1529,6 +1546,16 @@ fn pump(
             Err(e) => return Err(e.to_string()),
         }
         if greeted.load(Ordering::Relaxed) {
+            // Not stored by the relay, so sent outside the queue: a stale one is worthless.
+            if beat.is_none_or(|b| b.elapsed() >= PRESENCE_EVERY) {
+                beat = Some(Instant::now());
+                if let Some(p) = lock().presence() {
+                    ws.send(Message::text(
+                        serde_json::to_string(&p).expect("serializable"),
+                    ))
+                    .map_err(|e| e.to_string())?;
+                }
+            }
             // Checked per frame: an unpair may stop the room during the read or the sends.
             while let Some(f) = queue.front().filter(|_| !stop.load(Ordering::Relaxed)) {
                 ws.send(Message::text(
@@ -1647,6 +1674,92 @@ mod tests {
         );
         cs.unpair().unwrap();
         assert!(!path(d.path()).exists());
+    }
+
+    /// The owner's phone's beat, as the relay passes it on.
+    fn phone_beat(c: &Control, from: &str, device: &str) -> Wire {
+        Wire {
+            v: 1,
+            from: Some(from.into()),
+            device: Some(device.into()),
+            kind: "presence".into(),
+            body: Some(
+                c.key
+                    .seal("presence", &c.rec.room, "remote", br#"{"remote":"online"}"#),
+            ),
+            ..Wire::default()
+        }
+    }
+
+    #[test]
+    fn the_owners_phone_coming_in_hears_the_mac_at_once_and_a_retired_room_says_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let out = c.on_frame(phone_beat(&c, OWNER, "remote"), &h);
+        assert_eq!(kinds(&out), ["presence"]);
+        assert_eq!(open(&c, &out[0]), serde_json::json!({"host": "online"}));
+        assert!(c
+            .on_frame(phone_beat(&c, "user_other", "remote"), &h)
+            .is_empty());
+        assert!(c.on_frame(phone_beat(&c, OWNER, "host"), &h).is_empty());
+        c.retired = true;
+        assert!(c.on_frame(phone_beat(&c, OWNER, "remote"), &h).is_empty());
+        assert_eq!(c.presence(), None);
+    }
+
+    #[test]
+    fn the_mac_beats_as_soon_as_the_relay_lets_it_in_and_answers_the_phones_beat() {
+        let d = tempfile::tempdir().unwrap();
+        let ctl = Mutex::new(control(d.path()));
+        let halt = Arc::new(AtomicBool::new(false));
+        let h = StopHost {
+            stop: Arc::new(crate::stop::Stop::load(d.path())),
+            halt: Arc::clone(&halt),
+        };
+        let token: crate::relay::Token = Arc::new(|| Ok("t".into()));
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}/api/rooms/r1/ws", l.local_addr().unwrap());
+        let phone = phone_beat(&ctl.lock().unwrap(), OWNER, "remote");
+        let next = |ws: &mut tungstenite::WebSocket<std::net::TcpStream>| loop {
+            if let Message::Text(t) = ws.read().unwrap() {
+                let f: Wire = serde_json::from_str(&t).unwrap();
+                if f.kind == "presence" {
+                    return Instant::now();
+                }
+            }
+        };
+        let gaps = std::thread::scope(|s| {
+            let relay = s.spawn(|| {
+                // Ends the Mac's loop however this ends, a failed read included.
+                struct Halt<'a>(&'a AtomicBool);
+                impl Drop for Halt<'_> {
+                    fn drop(&mut self) {
+                        self.0.store(true, Ordering::Relaxed);
+                    }
+                }
+                let _halt = Halt(&halt);
+                let (tcp, _) = l.accept().unwrap();
+                tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+                let mut ws = tungstenite::accept(tcp).unwrap();
+                let _auth = ws.read().unwrap();
+                let greeted = Instant::now();
+                ws.send(Message::text(serde_json::to_string(&hello()).unwrap()))
+                    .unwrap();
+                let first = next(&mut ws).duration_since(greeted);
+                let asked = Instant::now();
+                ws.send(Message::text(serde_json::to_string(&phone).unwrap()))
+                    .unwrap();
+                let answered = next(&mut ws).duration_since(asked);
+                (first, answered)
+            });
+            run(&ctl, &h, &token, &url, &halt);
+            relay.join().unwrap()
+        });
+        assert!(gaps.0 < PRESENCE_EVERY / 2, "beat on arrival: {gaps:?}");
+        assert!(
+            gaps.1 < PRESENCE_EVERY / 2,
+            "answered, not left to the next beat: {gaps:?}"
+        );
     }
 
     #[test]
