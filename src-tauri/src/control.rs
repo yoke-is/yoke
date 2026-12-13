@@ -1797,10 +1797,13 @@ mod tests {
             c.tick(&h);
         }
         *h.fail_screen.borrow_mut() = false;
-        assert!(
-            !kinds(&c.tick(&h)).contains(&"notify"),
-            "the countdown paused"
-        );
+        for _ in 0..ANSWERED_LOOKS - 1 {
+            assert!(
+                !kinds(&c.tick(&h)).contains(&"notify"),
+                "the countdown paused"
+            );
+        }
+        assert!(kinds(&c.tick(&h)).contains(&"notify"), "and then ran out");
     }
 
     #[test]
