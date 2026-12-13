@@ -11,7 +11,7 @@ npm ci
 npm test               # vitest inside the Workers runtime (Miniflare)
 npm run typecheck
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
-npx wrangler deploy --env production   # yoke.is/api/rooms* and yoke.is/join/*
+npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/health and /join/*
 ```
 
 ## Identity (Clerk)
@@ -37,6 +37,7 @@ host 403 `host_only` on host routes, and Clerk being unreachable 503.
 
 | Route | Who | Result |
 |---|---|---|
+| `GET /api/health` | anyone, no token | 200 `{service: "yoke-relay", protocol: 1}`; the app shows room controls only for a protocol it speaks |
 | `POST /api/rooms` `{org}` | any member of `org` (rate-limited per IP) | 201 `{room, org}`; the caller is the host |
 | `POST /api/rooms/<room>/invites` | host | 201 `{id, secret, expires}`; single use, 7 days |
 | `DELETE /api/rooms/<room>/invites/<id>` | host | 204 |

@@ -13,6 +13,7 @@ import { completions, cookMentionables, mentionables, mentionAt } from "../threa
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import { handover } from "../drag/handover";
+import { attachIcons, attachmentStrip, dropAttachments, messageFor, sentWith, syncAttachIcons } from "./attachments";
 import { syncTerminalIcon, terminalIcon } from "./terminalDrawer";
 
 /** An autocomplete row; `insert` null means "open Settings" (an unset-up bot). */
@@ -35,7 +36,7 @@ function choicesFor(query: string, leading: boolean): Choice[] {
     ? completions(query, cookMentionables(current.id, projectCooks(current))).map((c) => ({ insert: `@${c.handle} `, name: `@${c.handle}`, detail: c.label === c.handle ? "Agent here" : `${c.label}, agent here` }))
     : [];
   const bots = botSuggestions(query, chat.bots).map((s) =>
-    s.kind === "alias" ? { insert: s.insert, name: `@${s.alias}`, detail: "Plow chat" } : { insert: null, name: "@grok", detail: s.label },
+    s.kind === "alias" ? { insert: s.insert, name: `@${s.alias}`, detail: s.detail } : { insert: null, name: "@grok", detail: s.label },
   );
   return [...kitchens, ...cooks, ...bots];
 }
@@ -47,6 +48,9 @@ interface Built {
   vc: VoiceComposer;
   text: HTMLTextAreaElement;
   terminal: HTMLButtonElement;
+  attach: HTMLButtonElement[];
+  /** Holds what's attached to the shown project's next message. */
+  strip: HTMLElement;
 }
 
 let built: Built | null = null;
@@ -60,6 +64,8 @@ export function composer(p: Project): HTMLElement {
   built ??= build();
   shown = p;
   syncTerminalIcon(built.terminal, p);
+  syncAttachIcons(built.attach);
+  built.strip.replaceChildren(...[attachmentStrip(p)].filter((x) => x !== null));
   if (!current) take(built, p);
   else if (current.id !== p.id && !switching) void switchTo(built);
   else if (current.id === p.id && current !== p) label(built, (current = p));
@@ -138,6 +144,7 @@ export function composerShown() {
 /** Forget drafts of projects that are gone. */
 export function dropComposers(keep: Set<string>) {
   for (const id of drafts.keys()) if (!keep.has(id)) drafts.delete(id);
+  dropAttachments(keep);
 }
 
 /** Through the composer's own input path, so it resizes and its controller hears it. */
@@ -149,8 +156,9 @@ function setDraft(b: Built, text: string) {
 function build(): Built {
   // The project shown, not `current`: the drawer belongs to the chat on screen.
   const terminal = terminalIcon(() => shown);
+  const attach = attachIcons(() => shown);
   const vc = createVoiceComposer({
-    tools: [terminal],
+    tools: [...attach, terminal],
     // Off the page (the Board, Settings), the chat it writes to can't be seen: no mic, no ⌘.
     onlyOnScreen: true,
     // Throwing hands the words back to the composer, which shows why.
@@ -160,12 +168,17 @@ function build(): Built {
       // The controller sends one at a time.
       let ok = false;
       let failed: { error: unknown } | null = null;
+      const outgoing = messageFor(p.id, text);
       try {
-        ok = await sendMessage(p, text);
+        ok = await sendMessage(p, outgoing.message);
       } catch (error) {
         failed = { error };
       }
-      if (ok) return;
+      if (ok) {
+        sentWith(p.id, outgoing);
+        render();
+        return;
+      }
       if (current?.id !== p.id) {
         // Switched away meanwhile: the words go back to their own project's draft,
         // and its thread says why when it's opened again.
@@ -246,6 +259,7 @@ function build(): Built {
   );
 
   const note = h("p", { class: "handoff note", hidden: "" });
-  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, vc.el)), note, vc, text, terminal };
+  const strip = h("div", { class: "attach-slot" });
+  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, strip, vc.el)), note, vc, text, terminal, attach, strip };
   return b;
 }
