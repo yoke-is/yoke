@@ -128,17 +128,27 @@ pub fn is_help(text: &str) -> bool {
 /// JSON values means one of them failed.
 pub const WORK_ORDER: &str = r#"{ bd list --type epic --limit 0 --json; bd ready --unassigned --exclude-label retro --limit 0 --json; } | jq -rs 'if length != 2 then error("a bd command failed: run the two bd commands on their own to see why") else . end | (.[0] | map(select(.status != "closed")) | sort_by(.metadata.rank // 1e9, .priority // 9, .created_at // "~") | to_entries | map({key: .value.id, value: .key}) | from_entries) as $at | .[1] | map(select(.issue_type != "epic")) | sort_by(.priority // 9, ($at[.parent // ""] // 1e9), .created_at // "~") | .[] | "\(.id)  P\(.priority // "?")  \(.title)"'"#;
 
-/// Reads `sysctl -n vm.loadavg hw.ncpu`; anything short of both lines is no room.
+/// Reads `sysctl -n kern.memorystatus_level` (the share of memory macOS could still hand
+/// out, 0-100), then `top -l 3 -s 2 -n 0`, whose first CPU line counts since boot and whose
+/// next two are 2-second samples. Anything short of all of that is no room.
 macro_rules! awk {
     () => {
-        "NR == 1 { load = $2 } NR == 2 { ok = load < $1 } END { exit !ok }"
+        "NR == 1 && /^[0-9]+$/ { mem = $1 } \
+/^CPU usage/ { n++; if (n > 1) { sub(\"%\", \"\", $7); idle += $7 } } \
+END { exit !(mem >= 25 && n == 3 && 100 - idle / 2 < 85) }"
     };
 }
 #[cfg(test)]
-const LOAD_AWK: &str = awk!();
-/// Succeeds while this Mac has room for one more task: its 1-minute load average is
-/// below its core count.
-pub const LOAD_OK: &str = concat!("sysctl -n vm.loadavg hw.ncpu | awk '", awk!(), "'");
+const ROOM_AWK: &str = awk!();
+/// Succeeds while this Mac has room for one more task: memory isn't under pressure and the
+/// CPU is under 85% busy over about 4 seconds. Not the load average: on a Mac running many
+/// agents it reads about ten times the busy core count, so it refuses work while cores idle.
+/// An agent itself costs little CPU; heavy steps queue for scripts/slot.sh's slots.
+pub const ROOM_OK: &str = concat!(
+    "{ sysctl -n kern.memorystatus_level; top -l 3 -s 2 -n 0; } | awk '",
+    awk!(),
+    "'"
+);
 
 /// How the host's guidelines (`Store::guidelines`) sit in the preamble.
 const GUIDELINES: &str =
@@ -254,7 +264,7 @@ pub fn render_with(
             ("folder", &inline(&project.folder)),
             ("guidelines", &guidelines),
             ("work_order", WORK_ORDER),
-            ("load_ok", LOAD_OK),
+            ("room_ok", ROOM_OK),
         ],
     );
     format!("{head}{}{tail}", text.trim_end())
@@ -442,40 +452,65 @@ mod tests {
     }
 
     #[test]
-    fn keeps_idle_cooks_busy_within_the_machine_s_load() {
+    fn keeps_idle_cooks_busy_while_the_machine_has_room() {
         let t = render("01J", "P", &host("Pat"), "x");
         assert!(t.contains("Never idle"));
-        assert!(t.contains(LOAD_OK), "the preamble carries the load check");
+        assert!(t.contains(ROOM_OK), "the preamble carries the room check");
+        assert!(!t.contains("loadavg"), "the load average is not the gate");
         assert!(t.contains("Hire no new cooks for this"));
     }
 
-    /// The load check's comparison, fed `sysctl -n vm.loadavg hw.ncpu` lines.
-    fn load_ok(sysctl: &str) -> Option<i32> {
+    /// The room check's comparison, fed what `sysctl` and `top` print.
+    fn room_ok(out: &str) -> Option<i32> {
         use std::io::Write;
         let mut child = std::process::Command::new("awk")
-            .arg(LOAD_AWK)
+            .arg(ROOM_AWK)
             .stdin(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        write!(child.stdin.take().unwrap(), "{sysctl}").unwrap();
+        write!(child.stdin.take().unwrap(), "{out}").unwrap();
         child.wait().unwrap().code()
     }
 
+    /// `sysctl` then `top` output: memory level, then idle percentages (first since boot).
+    fn readings(mem: &str, idle: &[&str]) -> String {
+        let mut out = format!("{mem}\nProcesses: 2036 total, 8 running\n");
+        for i in idle {
+            out += &format!(
+                "Load Avg: 89.0, 80.0, 60.0 \nCPU usage: 30.65% user, 15.26% sys, {i}% idle \n"
+            );
+        }
+        out
+    }
+
     #[test]
-    fn the_load_check_says_yes_below_the_core_count_and_no_at_it() {
-        assert_eq!(load_ok("{ 3.10 2.00 1.50 }\n8\n"), Some(0));
-        assert_eq!(load_ok("{ 8.40 7.90 6.00 }\n8\n"), Some(1));
-        assert_eq!(load_ok("{ 8.00 8.00 8.00 }\n8\n"), Some(1));
-        // Missing or short sysctl output means no room, never a free start.
-        assert_eq!(load_ok(""), Some(1));
-        assert_eq!(load_ok("{ 1.00 1.00 1.00 }\n"), Some(1));
+    fn the_room_check_wants_free_memory_and_an_unsaturated_cpu() {
+        // A real reading from a Mac with ~10 agents: load 89, CPU about half busy.
+        assert_eq!(
+            room_ok(&readings("69", &["80.1", "54.7", "38.57"])),
+            Some(0)
+        );
+        // A high load average alone doesn't refuse: the load line is ignored.
+        assert_eq!(room_ok(&readings("40", &["99", "20", "20"])), Some(0));
+        assert_eq!(room_ok(&readings("24", &["80", "60", "60"])), Some(1));
+        assert_eq!(room_ok(&readings("69", &["80", "10", "15"])), Some(1));
+        // The since-boot line doesn't count.
+        assert_eq!(room_ok(&readings("69", &["0", "60", "60"])), Some(0));
+    }
+
+    #[test]
+    fn the_room_check_fails_closed_on_short_output() {
+        assert_eq!(room_ok(""), Some(1));
+        assert_eq!(room_ok(&readings("", &["80", "60", "60"])), Some(1));
+        assert_eq!(room_ok(&readings("69", &["80", "60"])), Some(1));
+        assert_eq!(room_ok("69\n"), Some(1));
     }
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn the_load_check_runs_on_a_mac() {
+    fn the_room_check_runs_on_a_mac() {
         let s = std::process::Command::new("sh")
-            .args(["-c", LOAD_OK])
+            .args(["-c", ROOM_OK])
             .status()
             .expect("sh runs");
         assert!(matches!(s.code(), Some(0 | 1)), "{s:?}");
