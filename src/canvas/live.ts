@@ -8,6 +8,7 @@ import { loadAdapter } from "./adapter";
 import { attachedCanvases } from "./canvasLogic";
 import { CanvasRoom, type El, type Files, type Incoming, type Part, type SharedCanvas } from "./canvasSync";
 import { picture, sha256, type Call, type LivePanel } from "./panel";
+import { Presence, type Seen } from "./presence";
 
 /** How long the host trusts what a bead's comments said about its canvases. */
 const ADDED_MS = 5000;
@@ -15,6 +16,9 @@ const addedCache = new Map<string, { at: number; ids: Promise<string[]> }>();
 
 const hosts = new Map<string, CanvasRoom>();
 let guest: CanvasRoom | null = null;
+/** Who is on each room's canvases: the host's per project, the guest's for its room. */
+const hostCursors = new Map<string, Presence>();
+let guestCursors: Presence | null = null;
 /** What the guest's window last saw, so a canvas opened while the host is away starts knowing it. */
 let hostOnline = true;
 const listeners = new Set<(message: string) => void>();
@@ -80,6 +84,20 @@ function hostRoom(id: string, call: Call): CanvasRoom {
   return r;
 }
 
+function hostPresence(id: string, call: Call): Presence {
+  let p = hostCursors.get(id);
+  if (!p) {
+    p = new Presence((cursor) => call("room_canvas_cursor", { id, cursor }));
+    hostCursors.set(id, p);
+  }
+  return p;
+}
+
+function guestPresence(call: Call): Presence {
+  guestCursors ??= new Presence((cursor) => call("guest_canvas_cursor", { cursor }));
+  return guestCursors;
+}
+
 function guestRoom(call: Call): CanvasRoom {
   guest ??= new CanvasRoom({ send: (parts) => call("guest_canvas_send", { parts }) }, "guest", undefined, undefined, problem, hostOnline);
   return guest;
@@ -89,18 +107,22 @@ function guestRoom(call: Call): CanvasRoom {
  *  room opened later starts again from the files. */
 export function hostClosed(id: string) {
   hosts.delete(id);
+  hostCursors.get(id)?.dispose();
+  hostCursors.delete(id);
 }
 
-/** Take in the parts guests sent for project `id`'s canvases. */
+/** Take in the parts and cursors guests sent for project `id`'s canvases. */
 export async function hostTake(id: string, call: Call) {
-  const parts = await call<Incoming[]>("room_canvas_take", { id });
+  const { parts, cursors } = await call<{ parts: Incoming[]; cursors: Seen[] }>("room_canvas_take", { id });
+  if (cursors.length) hostPresence(id, call).receive(cursors);
   if (parts.length) await hostRoom(id, call).receive(parts);
 }
 
 /** Take in the parts the host sent; after a reconnect, sync every open canvas. */
 export async function guestTake(call: Call) {
-  const { parts, resync } = await call<{ parts: Part[]; resync: boolean }>("guest_canvas_take");
+  const { parts, resync, cursors } = await call<{ parts: Part[]; resync: boolean; cursors: Seen[] }>("guest_canvas_take");
   if (resync) guest?.resync();
+  if (cursors.length) guestPresence(call).receive(cursors);
   if (parts.length) await guestRoom(call).receive(parts);
 }
 
@@ -109,7 +131,7 @@ export function guestHostOnline(on: boolean) {
   guest?.setHostOnline(on);
 }
 
-function panel(room: CanvasRoom, doc: string, saves: boolean): LivePanel {
+function panel(room: CanvasRoom, cursors: Presence, doc: string, saves: boolean): LivePanel {
   let canvas: SharedCanvas | null = null;
   let shown = false;
   return {
@@ -131,6 +153,14 @@ function panel(room: CanvasRoom, doc: string, saves: boolean): LivePanel {
         if (elements.length || Object.keys(files).length) f(elements, files);
         return stop;
       },
+      presence: {
+        move: (x, y, sel) => cursors.move(doc, x, y, sel),
+        away: () => cursors.leave(doc),
+        onPeers(f) {
+          f(cursors.peers(doc));
+          return cursors.onPeers(doc, f);
+        },
+      },
     },
     problems(f) {
       listeners.add(f);
@@ -139,18 +169,19 @@ function panel(room: CanvasRoom, doc: string, saves: boolean): LivePanel {
     close() {
       if (shown) room.show(doc, false);
       shown = false;
+      cursors.leave(doc);
     },
   };
 }
 
 /** A tab on the host's Mac showing canvas `canvas` of `bead`, added to it, in a project with a room. */
 export function hostPanel(id: string, call: Call, bead: string, canvas: string): LivePanel {
-  return panel(hostRoom(id, call), `${bead}/${canvas}`, true);
+  return panel(hostRoom(id, call), hostPresence(id, call), `${bead}/${canvas}`, true);
 }
 
 /** A canvas tab on a guest's Mac. */
 export function guestPanel(call: Call, bead: string, canvas: string): LivePanel {
-  return panel(guestRoom(call), `${bead}/${canvas}`, false);
+  return panel(guestRoom(call), guestPresence(call), `${bead}/${canvas}`, false);
 }
 
 /** On a guest's Mac: the canvases added to `bead`, as the host says, or null when it didn't answer. */

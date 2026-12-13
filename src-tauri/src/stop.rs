@@ -13,14 +13,7 @@ pub const FILE: &str = "stopped.json";
 
 /// What keeps running while stopped, as the bar names it. Terminals are the person's own and
 /// always keep running; the rest leave this list as each one learns to halt on the stop.
-pub const STILL_RUNNING: &[&str] = &[
-    "Agents and their schedules",
-    "Rooms and the guest connection already open",
-    "The phone connection",
-    "Voice already listening",
-    "Update downloads",
-    "Terminals",
-];
+pub const STILL_RUNNING: &[&str] = &["Agents and their schedules", "Terminals"];
 
 /// What saved the stop: the window's key or button, or (later) the menu or the phone.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -52,6 +45,8 @@ pub struct Stop {
     flag: AtomicBool,
     unsaved: AtomicBool,
     listeners: Mutex<Vec<Listener>>,
+    /// Held while a governed piece halts or resumes.
+    turning: Mutex<()>,
 }
 
 impl Stop {
@@ -85,6 +80,7 @@ impl Stop {
             dir: dir.to_path_buf(),
             flag: AtomicBool::new(saved.is_some()),
             unsaved: AtomicBool::new(false),
+            turning: Mutex::new(()),
             saved: Mutex::new(saved),
             listeners: Mutex::new(Vec::new()),
         }
@@ -205,6 +201,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("account_signin_name", "sign in an account"),
     ("bd_init", "set up beads"),
     ("phone_pair", "pair a phone"),
+    ("room_act", "manage a room"),
     ("env_restore", "restore from 1Password"),
 ];
 
@@ -251,8 +248,10 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // A person's own drawing on a room's canvas, over a room that is already open.
     "room_canvas_take",
     "room_canvas_send",
+    "room_canvas_cursor",
     "guest_canvas_take",
     "guest_canvas_send",
+    "guest_canvas_cursor",
     "open_url",
     "open_in_app",
     "get_settings",
@@ -298,9 +297,12 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "agent_instructions_set",
     "agent_instructions_reset",
     "set_default_instructions",
+    "instruction_updates",
+    "instruction_update_accept",
+    "instruction_update_skip",
+    "instruction_update_undo",
     "agent_attach_command",
     "room_view",
-    "room_act",
     "app_mode",
     "choose_host",
     "setup_status",
@@ -331,6 +333,93 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "env_delete_replaced",
 ];
 
+/// A piece that halts on the stop and starts again on Resume, keeping everything it holds:
+/// rooms, keys, members, the outbox and pairings stay.
+pub trait Halt: Send + Sync {
+    fn halt(&self);
+    /// Before `resume`, outside the lock a new stop takes: wait for halted loops to end, so a
+    /// resumed piece never runs beside its old loop. Required, so no piece skips it.
+    fn settle(&self);
+    fn resume(&self);
+}
+
+/// The longest Resume waits for a halted loop: a connect in progress ends within its own
+/// 10-second timeout, then sees the stop.
+pub const SETTLE_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Keep `t` in `loops`, forgetting loops that have already ended.
+pub fn keep(loops: &Mutex<Vec<std::thread::JoinHandle<()>>>, t: std::thread::JoinHandle<()>) {
+    let mut all = loops.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|t| !t.is_finished());
+    all.push(t);
+}
+
+/// Wait up to `limit` for every loop in `loops` to end; whether they all did. One still running
+/// is logged and left to end on its own.
+pub fn wait_ended(
+    loops: &Mutex<Vec<std::thread::JoinHandle<()>>>,
+    limit: std::time::Duration,
+) -> bool {
+    let all: Vec<_> = std::mem::take(&mut *loops.lock().unwrap_or_else(|e| e.into_inner()));
+    let until = std::time::Instant::now() + limit;
+    let mut ended = true;
+    for t in all {
+        while !t.is_finished() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if t.is_finished() {
+            let _ = t.join();
+        } else {
+            eprintln!("stop: a halted connection hasn't ended yet; resuming beside it");
+            // Kept, so the next Resume waits for it again.
+            keep(loops, t);
+            ended = false;
+        }
+    }
+    ended
+}
+
+impl Stop {
+    /// Halt `piece` now if stopped, and on every stop after; start it again on Resume, off the
+    /// caller's thread (reconnecting can take a while). A halt and a resume of pieces never
+    /// overlap, and a resume that finds the Mac stopped again does nothing.
+    pub fn govern(self: &std::sync::Arc<Self>, piece: std::sync::Arc<dyn Halt>) {
+        let (p, stop) = (std::sync::Arc::clone(&piece), std::sync::Arc::clone(self));
+        // Subscribed first, so a stop between the two can't be missed; halting twice is harmless.
+        self.subscribe(move |stopped| {
+            if stopped {
+                let _turn = stop.turning.lock().unwrap_or_else(|e| e.into_inner());
+                p.halt();
+                return;
+            }
+            let (p, stop) = (std::sync::Arc::clone(&p), std::sync::Arc::clone(&stop));
+            // one-shot: starts one piece again on Resume
+            std::thread::spawn(move || {
+                p.settle();
+                let _turn = stop.turning.lock().unwrap_or_else(|e| e.into_inner());
+                if !stop.is_stopped() {
+                    p.resume();
+                }
+            });
+        });
+        if self.is_stopped() {
+            let _turn = self.turning.lock().unwrap_or_else(|e| e.into_inner());
+            piece.halt();
+        }
+    }
+}
+
+/// Start a long-running loop on its own thread. Every loop starts here (a test refuses other
+/// spawns that aren't marked one-shot), so each one is owned by a piece that implements `Halt`
+/// and ends the loop within a tick of the stop.
+/// The handle lets a piece wait for a halted loop to end before it starts the next one.
+pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> std::thread::JoinHandle<()> {
+    std::thread::Builder::new()
+        .name(format!("yoke-{name}"))
+        .spawn(f)
+        .expect("the system couldn't start a thread")
+}
+
 pub fn refused(cmd: &str) -> Option<&'static str> {
     REFUSED
         .iter()
@@ -356,6 +445,147 @@ fn now() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_governed_piece_halts_on_the_stop_and_settles_before_it_resumes() {
+        use std::sync::Arc;
+        #[derive(Default)]
+        struct Piece(Mutex<Vec<&'static str>>);
+        impl Halt for Piece {
+            fn halt(&self) {
+                self.0.lock().unwrap().push("halt");
+            }
+            fn settle(&self) {
+                self.0.lock().unwrap().push("settle");
+            }
+            fn resume(&self) {
+                self.0.lock().unwrap().push("resume");
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let s = Arc::new(Stop::load(d.path()));
+        s.stop("key");
+        let p = Arc::new(Piece::default());
+        s.govern(Arc::clone(&p) as Arc<dyn Halt>);
+        assert_eq!(
+            *p.0.lock().unwrap(),
+            ["halt"],
+            "a launch while stopped halts it at once"
+        );
+        s.resume().unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while p.0.lock().unwrap().len() < 3 && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(*p.0.lock().unwrap(), ["halt", "settle", "resume"]);
+    }
+
+    #[test]
+    fn resume_waits_for_halted_loops_to_end_but_not_forever() {
+        let loops = Mutex::new(Vec::new());
+        keep(
+            &loops,
+            std::thread::spawn(|| std::thread::sleep(std::time::Duration::from_millis(200))),
+        );
+        let at = std::time::Instant::now();
+        assert!(wait_ended(&loops, std::time::Duration::from_secs(5)));
+        assert!(
+            at.elapsed() >= std::time::Duration::from_millis(180),
+            "it waited"
+        );
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        keep(
+            &loops,
+            std::thread::spawn(move || {
+                let _ = held.recv();
+            }),
+        );
+        let at = std::time::Instant::now();
+        assert!(
+            !wait_ended(&loops, std::time::Duration::from_millis(200)),
+            "a stuck loop"
+        );
+        assert!(at.elapsed() < std::time::Duration::from_secs(2), "bounded");
+        assert_eq!(
+            loops.lock().unwrap().len(),
+            1,
+            "a stuck loop is kept for the next wait"
+        );
+        drop(release);
+        assert!(wait_ended(&loops, std::time::Duration::from_secs(5)));
+        assert!(loops.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn keep_forgets_loops_that_ended() {
+        let loops = Mutex::new(Vec::new());
+        let t = std::thread::spawn(|| {});
+        while !t.is_finished() {
+            std::thread::yield_now();
+        }
+        keep(&loops, t);
+        keep(&loops, std::thread::spawn(|| {}));
+        assert_eq!(loops.lock().unwrap().len(), 1);
+    }
+
+    /// Every thread or task outside `spawn` is marked, on its line or the line above, as
+    /// `// one-shot: <reason>` (finite work) or `// process-lifetime: <reason>` (Yoke's own
+    /// plumbing, not work), so a new loop can't skip the stop.
+    #[test]
+    fn every_spawn_is_a_governed_loop_or_marked_one_shot() {
+        fn files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    files(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let mut all = Vec::new();
+        files(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut all,
+        );
+        let spawns = [
+            "thread::spawn",
+            "thread::Builder",
+            "thread::scope",
+            "tokio::spawn",
+            "task::spawn",
+            "async_runtime::spawn",
+        ];
+        let mut unmarked = Vec::new();
+        for f in all {
+            let text = std::fs::read_to_string(&f).unwrap();
+            let lines: Vec<&str> = text.lines().collect();
+            // Tests start threads for stand-in servers; they run nothing in the app.
+            let end = (1..lines.len())
+                .find(|&i| {
+                    lines[i - 1].trim() == "#[cfg(test)]"
+                        && lines[i].trim_start().starts_with("mod ")
+                })
+                .map_or(lines.len(), |i| i - 1);
+            for (i, l) in lines[..end].iter().enumerate() {
+                let code = l.split("//").next().unwrap();
+                if !spawns.iter().any(|s| code.contains(s)) {
+                    continue;
+                }
+                let marked =
+                    |l: &str| l.contains("// one-shot: ") || l.contains("// process-lifetime: ");
+                let is_helper = f.ends_with("stop.rs") && code.contains("thread::Builder::new()");
+                if !(marked(l) || i > 0 && marked(lines[i - 1]) || is_helper) {
+                    unmarked.push(format!("{}:{}", f.display(), i + 1));
+                }
+            }
+        }
+        assert!(
+            unmarked.is_empty(),
+            "start loops with stop::spawn, or mark one-shot work `// one-shot: <reason>`:\n{}",
+            unmarked.join("\n")
+        );
+    }
+
     use super::*;
     use std::sync::Arc;
 

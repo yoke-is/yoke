@@ -24,6 +24,40 @@ export function setDefaultInstructions(text: string) {
   if (!text.trim()) throw { kind: "invalid", message: "Write some instructions first: an agent can't start with none." };
   localStorage.setItem(DEFAULT_KEY, text.trimEnd() + "\n");
 }
+// The weekly scan's recommended updates: two to the default, one to a repo's AGENTS.md.
+type MockUpdate = { id: string; scan: string; target: string; replace: string | null; text: string; why: string; source: string; state: "pending" | "accepted" | "skipped"; before?: string };
+const UPDATES_KEY = "yoke-mock-instruction-updates";
+const mockUpdates = (): MockUpdate[] =>
+  JSON.parse(localStorage.getItem(UPDATES_KEY) ?? "null") ?? [
+    { id: "2026-12-14#1", scan: "2026-12-14", target: "Instructions for new agents", replace: null, text: "If the repo's AGENTS.md or CLAUDE.md names a command or path that doesn't work, fix that line in your change and say so in your report.", why: "Agents follow stale commands and never repair the file themselves.", source: "https://arxiv.org/abs/2611.09802", state: "pending" },
+    { id: "2026-12-14#2", scan: "2026-12-14", target: "~/code/yoke/AGENTS.md", replace: "CI wins and this file gets fixed.", text: "CI wins and this file gets fixed. A PR that changes a command named here updates this file in the same PR.", why: "Stale lines are worse than none because agents trust them.", source: "https://addyosmani.com/agents/15-agents-md/", state: "pending" },
+    { id: "2026-12-14#3", scan: "2026-12-14", target: "Instructions for new agents", replace: null, text: "Don't generate or expand an AGENTS.md from a repo scan.", why: "Generated context files cost more and helped no task.", source: "https://arxiv.org/abs/2602.11988", state: "pending" },
+  ];
+export const instructionUpdates = {
+  list: () => mockUpdates().map(({ before: _, ...u }) => u),
+  act(cmd: string, id: string) {
+    const all = mockUpdates();
+    const u = all.find((x) => x.id === id);
+    if (!u) throw { kind: "invalid", message: "That update isn't in Yoke's list anymore." };
+    const onDefault = u.target === "Instructions for new agents";
+    if (cmd === "instruction_update_undo") {
+      if (u.state === "accepted" && onDefault && u.before !== undefined) setDefaultInstructions(u.before);
+      u.state = "pending";
+    } else if (u.state !== "pending") {
+      throw { kind: "invalid", message: "You already decided on that update. Undo it first to change your mind." };
+    } else if (cmd === "instruction_update_skip") {
+      u.state = "skipped";
+    } else {
+      if (onDefault) {
+        u.before = defaultInstructions();
+        setDefaultInstructions(`${u.before.trimEnd()}\n\n${u.text}`);
+      }
+      u.state = "accepted";
+    }
+    localStorage.setItem(UPDATES_KEY, JSON.stringify(all));
+    return this.list();
+  },
+};
 // `app` starts with a long text of its own, so the dialog shows one that scrolls.
 const own = (): Record<string, string> =>
   JSON.parse(localStorage.getItem(OWN_KEY) ?? "null") ?? {

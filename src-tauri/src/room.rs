@@ -8,7 +8,7 @@
 //! A guest can ask for nothing but a message: other frame types, and any field
 //! in a `send` beyond its text and context, are refused.
 
-use crate::canvas_room::{Incoming, Part};
+use crate::canvas_room::{Cursor, Incoming, Part, Seen};
 use crate::chat::{Author, Event};
 use crate::seal::{valid_id, RoomKey};
 use serde::de::IgnoredAny;
@@ -182,8 +182,23 @@ pub struct HostRoom {
     beads: Option<std::collections::HashSet<String>>,
     /// Canvas parts from guests, until the window takes them.
     canvas: Vec<Incoming>,
-    /// Told when a canvas part arrives.
+    /// Told when a canvas part or cursor arrives.
     on_canvas: Option<CanvasNotify>,
+    /// Each guest's newest cursor, until the window takes them.
+    cursors: Vec<Seen>,
+    /// When each guest's last cursor was taken in, and whether it was on a canvas.
+    cursor_at: std::collections::HashMap<String, (std::time::Instant, bool)>,
+}
+
+/// The longest sealed body a cursor that left every canvas can have (it is about 110).
+pub(crate) const LEFT_MAX: usize = 200;
+
+/// What the host's window takes in for its canvases.
+#[derive(Debug, Default, PartialEq, Serialize)]
+pub struct HostTake {
+    pub parts: Vec<Incoming>,
+    /// Each guest's newest cursor.
+    pub cursors: Vec<Seen>,
 }
 
 /// Wakes the host's window to take canvas parts in.
@@ -211,6 +226,8 @@ impl HostRoom {
             beads: None,
             canvas: Vec::new(),
             on_canvas: None,
+            cursors: Vec::new(),
+            cursor_at: std::collections::HashMap::new(),
         })
     }
 
@@ -305,6 +322,14 @@ impl HostRoom {
         // The relay's own frames: `hello`'s seq is the room's newest, not this frame's.
         match f.kind.as_str() {
             "hello" => return Vec::new(),
+            // Never stored, so nothing to persist; only a guest's is ours to read.
+            "presence" => {
+                let from = f.from.as_deref().unwrap_or_default();
+                if from == HOST || from.is_empty() {
+                    return Vec::new();
+                }
+                return self.on_cursor(from, f.body.as_deref().unwrap_or(""));
+            }
             // An error doesn't say which frame it refers to, so nothing waits on one.
             "error" => {
                 eprintln!(
@@ -336,7 +361,7 @@ impl HostRoom {
                 self.on_canvas(&from, f.body.as_deref().unwrap_or(""));
                 Vec::new()
             }
-            "presence" | "yjs" => Vec::new(),
+            "yjs" => Vec::new(),
             other => {
                 eprintln!("yoke: refused a {other:?} frame from room member {from:?}");
                 Vec::new()
@@ -470,9 +495,92 @@ impl HostRoom {
         }
     }
 
-    /// Canvas parts from guests since the last call.
-    pub fn take_canvas(&mut self) -> Vec<Incoming> {
-        std::mem::take(&mut self.canvas)
+    /// A guest's cursor: kept for the window and passed on to every guest, named
+    /// as the host knows them, if the guest is admitted and the canvas is a bead of
+    /// this project. One that can't be read is dropped without a word: the next
+    /// comes within seconds. Past ten a second it is dropped unopened, unless it
+    /// may be the one that says the guest left every canvas, which is sent once.
+    fn on_cursor(&mut self, member: &str, body: &str) -> Vec<Frame> {
+        let Some(name) = self
+            .member(member)
+            .filter(|m| m.admitted && !self.room.revoked.iter().any(|r| r == member))
+            .map(|m| m.name.clone())
+        else {
+            return Vec::new();
+        };
+        // Before opening it: a guest sending faster costs the host no decryption.
+        let now = std::time::Instant::now();
+        let (early, was_on) = self
+            .cursor_at
+            .get(member)
+            .map_or((false, false), |(t, on)| {
+                (now.duration_since(*t) < crate::canvas_room::CURSOR_GAP, *on)
+            });
+        // Too soon, and it can't be a guest on a canvas leaving it: a leave after
+        // a leave says nothing, and one longer than a leave is a cursor.
+        if early && (!was_on || body.len() > LEFT_MAX) {
+            return Vec::new();
+        }
+        let cursor = match self.key.open("presence", &self.room.room, body) {
+            Ok((id, plain)) if id == crate::canvas_room::CURSOR_ID => {
+                match serde_json::from_slice::<Cursor>(&plain) {
+                    Ok(c) if c.check().is_ok() => c,
+                    _ => return Vec::new(),
+                }
+            }
+            _ => return Vec::new(),
+        };
+        if early && cursor.doc.is_some() {
+            return Vec::new();
+        }
+        if cursor
+            .bead()
+            .is_some_and(|b| !self.beads.as_ref().is_some_and(|all| all.contains(b)))
+        {
+            return Vec::new();
+        }
+        self.cursor_at
+            .insert(member.into(), (now, cursor.doc.is_some()));
+        let seen = Seen {
+            from: member.into(),
+            name,
+            cursor,
+        };
+        self.cursors.retain(|c| c.from != member);
+        self.cursors.push(seen.clone());
+        if let Some(n) = &self.on_canvas {
+            n();
+        }
+        vec![crate::canvas_room::seal_cursor(
+            &self.key,
+            &self.room.room,
+            &seen,
+        )]
+    }
+
+    /// Canvas parts and the newest cursors from guests since the last call.
+    pub fn take_canvas(&mut self) -> HostTake {
+        HostTake {
+            parts: std::mem::take(&mut self.canvas),
+            cursors: std::mem::take(&mut self.cursors),
+        }
+    }
+
+    /// The host's own cursor, sealed for every guest.
+    pub fn cursor_frame(&self, c: &Cursor) -> Result<Frame, String> {
+        if self.closed {
+            return Err("this project has no room".into());
+        }
+        c.check()?;
+        Ok(crate::canvas_room::seal_cursor(
+            &self.key,
+            &self.room.room,
+            &Seen {
+                from: HOST.into(),
+                name: "Host".into(),
+                cursor: c.clone(),
+            },
+        ))
     }
 
     /// A canvas part from the host's window, sealed for every guest.

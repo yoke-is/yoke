@@ -617,7 +617,7 @@ describe("a card's canvases in a room", () => {
     const { hostTake } = await import("./canvas/live");
     const asked = new Promise<Part[]>((r) => void new CanvasRoom({ send: async (parts) => r(parts) }, "guest").canvases("t-1", 50));
     const parts = (await asked).map((p) => ({ ...p, from: "m1" }));
-    await hostTake("p1", (async (cmd: string, a: Record<string, unknown>) => (cmd === "room_canvas_take" ? parts : call(cmd, a))) as never);
+    await hostTake("p1", (async (cmd: string, a: Record<string, unknown>) => (cmd === "room_canvas_take" ? { parts, cursors: [] } : call(cmd, a))) as never);
     const el = await openCard("t-1");
     tab(el, "Canvas").click();
     await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
@@ -646,7 +646,7 @@ describe("a card's canvases in a room", () => {
     hostAnswers = async (parts) => {
       await host.receive(parts.map((p) => ({ ...p, from: "m1" })));
       await new Promise((r) => setTimeout(r, 0));
-      await guestTake((async () => ({ parts: toGuest.splice(0), resync: false })) as never);
+      await guestTake((async () => ({ parts: toGuest.splice(0), resync: false, cursors: [] })) as never);
     };
     const el = await openCard("t-1", true);
     expect(tabs(el)).toEqual([]);

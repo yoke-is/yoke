@@ -19,6 +19,27 @@ export interface CanvasLink {
   edit(elements: readonly unknown[], files: Record<string, unknown>): void;
   /** `f` gets elements and files someone else changed; returns a function that stops it. */
   onRemote(f: (elements: unknown[], files: Record<string, unknown>) => void): () => void;
+  /** Who else is on the canvas: this window's pointer goes out, others' come in. */
+  presence?: CanvasPresence;
+}
+
+/** Someone else on a shared canvas, in the canvas's own coordinates. */
+export interface CanvasPeer {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  /** The ids of the elements they have selected. */
+  sel: string[];
+}
+
+export interface CanvasPresence {
+  /** This window's pointer moved, or its selection changed. */
+  move(x: number, y: number, sel: readonly string[]): void;
+  /** The pointer left the canvas, or the window went to the background: the others take it down until it moves again. */
+  away(): void;
+  /** `f` hears who else is on the canvas, now and each time that changes; returns a function that stops it. */
+  onPeers(f: (peers: CanvasPeer[]) => void): () => void;
 }
 
 export interface CanvasAdapter {
