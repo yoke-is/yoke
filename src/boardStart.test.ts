@@ -53,6 +53,18 @@ it("keeps Start now disabled until the move's refreshed status arrives", async (
   await vi.waitFor(() => expect(start()).toBeNull());
 });
 
+it("does not re-enable a confirmed start when a refresh still reports the old status", async () => {
+  const { start, call, tell } = await setup();
+  const original = call.getMockImplementation()!;
+  call.mockImplementation(((cmd: string, args?: Record<string, unknown>) => cmd === "beads_list" ? Promise.resolve([task]) : original(cmd, args)) as never);
+  start().click();
+  await vi.waitFor(() => expect(tell).toHaveBeenCalledTimes(1));
+  await new Promise((r) => setTimeout(r, 0));
+  expect(start().disabled).toBe(true);
+  start().click();
+  expect(tell).toHaveBeenCalledTimes(1);
+});
+
 it("says why a blocked task cannot start, without writing or sending a ticket", async () => {
   const { start, call, tell, el } = await setup({ labels: ["stalled"] });
   start().click();
