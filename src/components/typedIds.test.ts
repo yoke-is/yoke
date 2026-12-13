@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Bead } from "../boardLogic";
 const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: { name: "Sam", outbox: [] }, projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
@@ -8,6 +8,12 @@ vi.mock("../board", () => ({ openBead }));
 const project = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
 const bead = (id: string, issue_type = "task"): Bead => ({ id, issue_type, title: id, description: "", status: "open", priority: 1, labels: ["size:S"], parent: null, assignee: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
 beforeEach(() => { app.state.projects = [project]; openBead.mockClear(); });
+afterEach(async () => {
+ app.state.role="host";
+ app.call.mockImplementation(async()=>null);
+ const {chat}=await import("../chat");
+ chat.beadReadPending.clear();
+});
 it("renders typed and stray canonical ids by looked-up kind, even inside bold prose", async () => {
  const { chat, noteBeads } = await import("../chat");
  const { chatView } = await import("./chatView");
@@ -61,7 +67,7 @@ it("waits for a fresh bead read before showing not-filed for a new typed alias",
  chat.threads.set("p",[{type:"sent",id:"new-task",at:1,text:"Make the board load faster on big projects",to:"p",label:"Concierge"},{type:"reply",id:"new-task",at:2,file:"new-task.md",seq:null,is_final:true,text:"Filed task-abcd."}] as never);
  let give!:(value:unknown)=>void;
  app.call.mockImplementation((()=>new Promise(resolve=>{give=resolve;})) as never);
- const read=loadBeadIds("p");
+ const read=loadBeadIds("p",true);
  try {
   expect(chatView(project as never).querySelector(".not-filed")).toBeNull();
   give([bead("yoke-abcd")]); await read;
@@ -70,7 +76,7 @@ it("waits for a fresh bead read before showing not-filed for a new typed alias",
   expect(view.querySelector(".bead-pill")?.textContent).toContain("task-abcd");
  } finally { give([bead("yoke-abcd")]); await read; app.call.mockImplementation(async()=>null); }
  chat.threads.set("p",[{type:"sent",id:"missing-task",at:1,text:"Make the board load faster on big projects",to:"p",label:"Concierge"},{type:"reply",id:"missing-task",at:2,file:"missing-task.md",seq:null,is_final:true,text:"Filed task-efgh."}] as never);
- const missing=loadBeadIds("p"); await missing;
+ const missing=loadBeadIds("p",true); await missing;
  // A failed read is not evidence of an absent task.
  expect(chatView(project as never).querySelector(".not-filed")).toBeNull();
  app.call.mockResolvedValue([] as never);
