@@ -1,0 +1,119 @@
+{
+  "source": "0fab01739616f3508b832fa74c7772204f8dac9c",
+  "dirty": false,
+  "version": "0.1.11",
+  "images": [
+    {
+      "file": "chat.png",
+      "alt": "Chat with your team and agents",
+      "width": 1440,
+      "height": 960,
+      "kind": "app"
+    },
+    {
+      "file": "board.png",
+      "alt": "Tasks, owners and progress on the Board",
+      "width": 1440,
+      "height": 960,
+      "kind": "app"
+    },
+    {
+      "file": "memory.png",
+      "alt": "Saved decisions and moments in Memory",
+      "width": 1440,
+      "height": 960,
+      "kind": "app"
+    },
+    {
+      "file": "demo-agent-row.png",
+      "alt": "Agent rows, each showing one line: what its agent is doing now",
+      "width": 320,
+      "height": 180,
+      "kind": "demo"
+    },
+    {
+      "file": "demo-rename.png",
+      "alt": "Clicking an agent's name opens a box to rename it",
+      "width": 320,
+      "height": 180,
+      "kind": "demo"
+    },
+    {
+      "file": "demo-agent-logos.png",
+      "alt": "Each agent shows its tool's logo, in its status colour",
+      "width": 320,
+      "height": 180,
+      "kind": "demo"
+    },
+    {
+      "file": "demo-prompt-card.png",
+      "alt": "An agent's numbered prompt shown in the chat as an amber card with a button per option",
+      "width": 320,
+      "height": 180,
+      "kind": "demo"
+    },
+    {
+      "file": "demo-draw-in-box.png",
+      "alt": "The pen beside the message box opens a canvas; the drawing attaches to the message",
+      "width": 320,
+      "height": 180,
+      "kind": "demo"
+    },
+    {
+      "file": "demo-label-filter.png",
+      "alt": "Clicking a label chip filters the board to tasks with that label, with a Clear bar",
+      "width": 320,
+      "height": 180,
+      "kind": "demo"
+    },
+    {
+      "file": "demo-needs-you.png",
+      "alt": "A task that needs you shows an amber Needs you box with its instructions and Approve",
+      "width": 320,
+      "height": 180,
+      "kind": "demo"
+    },
+    {
+      "file": "demo-stop-bar.png",
+      "alt": "One key stops everything: the red bar says so, and Resume starts things again",
+      "width": 320,
+      "height": 180,
+      "kind": "demo"
+    },
+    {
+      "file": "demo-agent-terminal.png",
+      "alt": "Sketch: the live view's terminal button opens the agent's terminal in a tab of the drawer",
+      "width": 320,
+      "height": 180,
+      "kind": "demo"
+    },
+    {
+      "file": "demo-task-canvases.png",
+      "alt": "Sketch: a task holds several canvases, shown as thumbnails above its comments",
+      "width": 320,
+      "height": 180,
+      "kind": "demo"
+    },
+    {
+      "file": "demo-memory.png",
+      "alt": "Sketch: Memory saves what the project learned, and says what to do when it's empty",
+      "width": 320,
+      "height": 180,
+      "kind": "demo"
+    },
+    {
+      "file": "demo-env-backup.png",
+      "alt": "Sketch: a project's .env files back up to a 1Password vault, and restore with Undo",
+      "width": 320,
+      "height": 180,
+      "kind": "demo"
+    },
+    {
+      "file": "demo-shared-canvas.png",
+      "alt": "Sketch: a room shares a task's canvas live, with each person's pointer and name",
+      "width": 320,
+      "height": 180,
+      "kind": "demo"
+    }
+  ]
+}
