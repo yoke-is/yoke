@@ -9,6 +9,7 @@ it.each([
   'Load key "/Users/me/.ssh/key": Permission denied\nuser@imac: Permission denied (publickey)',
   "sign_and_send_pubkey: signing failed for ED25519 from agent: agent refused operation\nPermission denied (publickey)",
   "no such identity: /Users/me/.ssh/key: No such file or directory",
+  "no such identity: /Users/me/.ssh/key: No such file or directory\nPermission denied (publickey)",
 ])("keeps local access failure %s on the sending Mac", (message) => {
   const problem = remoteProblem(p, { kind: "unreachable", message });
   expect(problem?.action).toContain("this Mac");
@@ -18,10 +19,10 @@ it.each([
 it.each(["Permission denied (publickey,password)", "Permission denied (keyboard-interactive)"])("keeps actual destination login rejection %s distinct", message => {
   expect(remoteProblem(p, { kind: "unreachable", message })).toMatchObject({ label: "Connection needs attention", help: "login" });
 });
-it.each(["Permission denied", "Permission denied (os error 42)"])("uses cause-neutral help for %s", message => {
+it.each(["Permission denied", "Permission denied (os error 42)", "No such file or directory (os error 2)"])("uses cause-neutral help for %s", message => {
   const problem = remoteProblem(p, { kind: "unreachable", message });
   expect(problem?.action).not.toContain("Remote Login"); expect(problem?.help).toBe("access");
 });
-it.each(["Host key verification failed", "REMOTE HOST IDENTIFICATION HAS CHANGED!", "No ED25519 host key is known for imac and you have requested strict checking."])("offers identity verification for %s", message => {
+it.each(["Host key verification failed", "REMOTE HOST IDENTIFICATION HAS CHANGED!", "WARNING: POSSIBLE DNS SPOOFING DETECTED!", "No ED25519 host key is known for imac and you have requested strict checking."])("offers identity verification for %s", message => {
   expect(remoteProblem(p, { kind: "unreachable", message })).toMatchObject({ label: "Mac identity unverified", help: "identity" });
 });

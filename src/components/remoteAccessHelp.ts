@@ -1,4 +1,4 @@
-import { setMode } from "../app";
+import { call, setMode } from "../app";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
 import type { RemoteAccessHelp } from "../remoteStatus";
@@ -9,13 +9,14 @@ const guides = new Map<string, HTMLDetailsElement>();
 document.addEventListener("keydown", (e) => {
   if (e.defaultPrevented || (e.key !== "Escape" && e.key !== "Tab")) return;
   const guide = [...guides.values()].find((g) => g.open && g.isConnected);
-  if (!guide) return;
+  if (!guide || document.querySelector('[aria-modal="true"]:not(.remote-access-guide)')) return;
   e.preventDefault(); e.stopImmediatePropagation();
   if (e.key === "Escape") { guide.open = false; guide.querySelector("summary")?.focus(); }
   else {
     const stops = [...guide.querySelectorAll<HTMLElement>(".remote-access-guide button, .remote-access-guide a[href]")];
     const index = stops.indexOf(document.activeElement as HTMLElement);
-    stops[(index + (e.shiftKey ? stops.length - 1 : 1)) % stops.length]?.focus();
+    const next = index < 0 ? (e.shiftKey ? stops.length - 1 : 0) : (index + (e.shiftKey ? stops.length - 1 : 1)) % stops.length;
+    stops[next]?.focus();
   }
 }, true);
 
@@ -52,9 +53,16 @@ export function remoteAccessHelp(p: Project, kind: RemoteAccessHelp): HTMLDetail
       text("These optional Terminal checks inspect the current account, SSH file metadata and public fingerprints held by the signing agent. They do not change files or permissions. A missing config, known_hosts file or signing agent can be normal."),
       codeBlock("id -un"), codeBlock('ls -ld "$HOME/.ssh" "$HOME/.ssh/config" "$HOME/.ssh/known_hosts"'), codeBlock("ssh-add -l"),
       text("If an error names a key file, inspect that specific file’s owner and access in Finder → Get Info. Ask the Mac’s administrator to repair the named executable, config or key access as appropriate; do not broaden permissions or copy private keys into a report."));
-    if (kind === "local") section("Then try again", text("This is a sending-side access problem, not evidence that Remote Login is disabled on the destination. A key-loading, signing-agent or local OS permission error should be resolved on this Mac before investigating the destination’s login settings."));
+    if (kind === "local") section("Then try again", text("The message names a sending-side access issue. Check it on this Mac first; it does not establish that Remote Login is disabled on the destination. A later account or key rejection may also need destination-account checks."));
     else section("Then try again", text("After the sender and destination account are confirmed, return to the project to read its status again. This guide does not change permissions, authorize a key or start a swarm."));
   }
-  body.append(h("a", { href: "https://man.openbsd.org/ssh-keygen", target: "_blank", rel: "noopener noreferrer" }, "OpenSSH key and fingerprint reference"));
+  const referenceStatus = h("p", { role: "status" }); referenceStatus.hidden = true;
+  body.append(button("OpenSSH key and fingerprint reference", () => {
+    referenceStatus.hidden = true;
+    void Promise.resolve().then(() => call("open_url", { url: "https://man.openbsd.org/ssh-keygen" })).catch(() => {
+      referenceStatus.textContent = "Couldn't open the reference. Try again or check your browser.";
+      referenceStatus.hidden = false;
+    });
+  }, "link remote-reference"), referenceStatus);
   guide.append(scrim); guides.set(key, guide); return guide;
 }
