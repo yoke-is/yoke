@@ -196,9 +196,15 @@ export function buildBoard(all: Bead[], filter: string | null): BoardModel {
   return { epics, columns, filter };
 }
 
-/** How many tasks the board's Blocked column holds, with no epic filter. */
-export function blockedCount(all: Bead[]): number {
-  return buildBoard(all, null).columns.blocked.length;
+/** The label for a bead only its project's person can move: a login, a token, a decision. */
+export const NEEDS_YOU = "needs-you";
+
+/** What a project's status light reads from its beads: blocked and in-progress tasks as the
+ *  board shows them, and open beads (epics too) labelled `needs-you`. */
+export function lightCounts(all: Bead[]): { blocked: number; inProgress: number; needsYou: number } {
+  const { columns } = buildBoard(all, null);
+  const needsYou = all.filter((b) => b.status !== "closed" && b.labels.includes(NEEDS_YOU)).length;
+  return { blocked: columns.blocked.length, inProgress: columns.in_progress.length, needsYou };
 }
 
 /** Each priority's pill: filled in its colour, or outlined (Someday) when `color` is null. */

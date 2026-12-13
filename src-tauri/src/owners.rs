@@ -1,0 +1,494 @@
+//! The human each agent belongs to, kept in Yoke's `owners.json`. Kitchen has
+//! no owner of its own, so Yoke records one the first time it sees a cook (or
+//! when its Add agent hires one) and never recomputes it: who is signed in
+//! later doesn't change whose agent an existing cook is.
+//!
+//! Owner is whose agent it is (whose login and Mac it runs on). Who asked for
+//! a piece of work is a different fact, carried by the chat message's author.
+
+use crate::auth::{AuthError, Person};
+use crate::bridge::{KitchenBridge, KitchenStatus, Result};
+use crate::store::{read_json, write_json, Store};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const FILE: &str = "owners.json";
+
+/// A person as an owner: their Yoke account, or with no sign-in, this Mac's
+/// account (`user_id` unset).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Who {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
+}
+
+/// How an owner was recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum How {
+    /// Yoke's Add agent hired the cook while this person used Yoke.
+    Hired,
+    /// The cook was already in the kitchen when Yoke first saw it.
+    FirstSeen,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Owner {
+    #[serde(flatten)]
+    pub who: Who,
+    pub how: How,
+    /// Unix seconds when it was recorded.
+    pub since: u64,
+}
+
+/// Project id → cook name → owner, for the cooks there now; and each
+/// project's earlier owners, kept as the audit trail of whose agent did what.
+/// Nothing in the app reads `past` yet: it is for a person reading the file.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Owners {
+    #[serde(default)]
+    pub projects: BTreeMap<String, BTreeMap<String, Owner>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub past: BTreeMap<String, Vec<Past>>,
+}
+
+/// An owner record that no longer names a current cook: the cook was
+/// retired, its name was hired again, or its project was removed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Past {
+    pub cook: String,
+    #[serde(flatten)]
+    pub owner: Owner,
+    /// Unix seconds when it stopped being current.
+    pub until: u64,
+}
+
+/// What the window shows for an agent's owner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OwnerView {
+    pub name: String,
+    /// True when the name is this Mac's account, not a Yoke sign-in.
+    pub this_mac: bool,
+}
+
+impl From<&Owner> for OwnerView {
+    fn from(o: &Owner) -> Self {
+        OwnerView {
+            name: o.who.name.clone(),
+            this_mac: o.who.user_id.is_none(),
+        }
+    }
+}
+
+pub fn load(store: &Store) -> Result<Owners> {
+    Ok(read_json(&store.dir().join(FILE))?.unwrap_or_default())
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Give every agent in `st` its owner, recording one for each cook seen here
+/// for the first time. `who` is asked at most once, only when a cook is new,
+/// and never while the store is locked (it may ask Clerk over the network);
+/// `None` (the person can't be told right now) leaves new cooks without an
+/// owner until a later call.
+pub fn stamp(
+    store: &Store,
+    project: &str,
+    st: &mut KitchenStatus,
+    who: impl FnOnce() -> Option<Who>,
+) -> Result<()> {
+    let unknown = |all: &Owners| {
+        let known = all.projects.get(project);
+        st.agents
+            .iter()
+            .any(|a| known.is_none_or(|k| !k.contains_key(&a.name)))
+    };
+    // `write_json` writes a temp file and renames it, so an unlocked read sees
+    // a whole file.
+    let mut all = load(store)?;
+    if unknown(&all) {
+        if let Some(who) = who() {
+            let _g = store.lock();
+            // Another call may have recorded some of them meanwhile: theirs stand.
+            // A cook retired while `who` was asked still gets an owner here; it
+            // lasts only until a cook of that name is hired or retired again.
+            all = load(store)?;
+            let names = all.projects.entry(project.to_string()).or_default();
+            let since = now();
+            for a in &st.agents {
+                names.entry(a.name.clone()).or_insert_with(|| Owner {
+                    who: who.clone(),
+                    how: How::FirstSeen,
+                    since,
+                });
+            }
+            write_json(&store.dir().join(FILE), &all)?;
+        }
+    }
+    if let Some(names) = all.projects.get(project) {
+        for a in &mut st.agents {
+            a.owner = names.get(&a.name).map(OwnerView::from);
+        }
+    }
+    Ok(())
+}
+
+/// Record `who` as the owner of `cook`, just hired by Yoke's Add agent. A
+/// name hired again is a new agent: any earlier owner moves to the past, and
+/// with the person unknown (`None`) the cook has no owner until it is next seen.
+pub fn hired(store: &Store, project: &str, cook: &str, who: Option<Who>) -> Result<()> {
+    edit(store, |all| {
+        archive(all, project, cook);
+        if let Some(who) = who {
+            all.projects.entry(project.to_string()).or_default().insert(
+                cook.to_string(),
+                Owner {
+                    who,
+                    how: How::Hired,
+                    since: now(),
+                },
+            );
+        }
+    })
+}
+
+/// Move a retired cook's owner to the past, so a later cook given its name
+/// doesn't inherit it and what the retired one did still traces to a person.
+pub fn retired(store: &Store, project: &str, cook: &str) -> Result<()> {
+    edit(store, |all| archive(all, project, cook))
+}
+
+/// A removed project's owners move to the past.
+pub fn forget_project(store: &Store, project: &str) -> Result<()> {
+    edit(store, |all| {
+        let cooks: Vec<String> = all
+            .projects
+            .get(project)
+            .map(|n| n.keys().cloned().collect())
+            .unwrap_or_default();
+        for cook in cooks {
+            archive(all, project, &cook);
+        }
+    })
+}
+
+fn archive(all: &mut Owners, project: &str, cook: &str) {
+    let Some(names) = all.projects.get_mut(project) else {
+        return;
+    };
+    if let Some(owner) = names.remove(cook) {
+        all.past.entry(project.to_string()).or_default().push(Past {
+            cook: cook.to_string(),
+            owner,
+            until: now(),
+        });
+    }
+    if names.is_empty() {
+        all.projects.remove(project);
+    }
+}
+
+fn edit(store: &Store, change: impl FnOnce(&mut Owners)) -> Result<()> {
+    let _g = store.lock();
+    let mut all = load(store)?;
+    let before = all.clone();
+    change(&mut all);
+    if all != before {
+        write_json(&store.dir().join(FILE), &all)?;
+    }
+    Ok(())
+}
+
+/// Who uses Yoke now, as an owner: the signed-in person, or with no sign-in
+/// (or none set up in this build) this Mac's account. `None` when sign-in
+/// can't be read right now, so a passing fault never records the wrong owner.
+pub fn current(b: &KitchenBridge) -> Option<Who> {
+    from_sign_in(crate::auth::person(), &b.host_author().name)
+}
+
+fn from_sign_in(
+    signed_in: std::result::Result<Option<Person>, AuthError>,
+    mac: &str,
+) -> Option<Who> {
+    match signed_in {
+        Ok(Some(p)) => {
+            let name = [p.name.trim(), p.email.trim()]
+                .into_iter()
+                .find(|n| !n.is_empty())
+                .unwrap_or(mac.trim());
+            (!name.is_empty()).then(|| Who {
+                name: name.to_string(),
+                user_id: Some(p.user_id),
+            })
+        }
+        Ok(None) | Err(AuthError::SignedOut | AuthError::NotConfigured(_)) => {
+            let mac = mac.trim();
+            (!mac.is_empty()).then(|| Who {
+                name: mac.to_string(),
+                user_id: None,
+            })
+        }
+        Err(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::AgentState;
+    use std::cell::Cell;
+
+    fn store() -> (tempfile::TempDir, Store) {
+        let d = tempfile::tempdir().unwrap();
+        let s = Store::new(d.path().to_path_buf());
+        (d, s)
+    }
+
+    fn status(names: &[&str]) -> KitchenStatus {
+        KitchenStatus {
+            kitchen_id: "k".into(),
+            agents: names
+                .iter()
+                .map(|n| AgentState {
+                    name: (*n).into(),
+                    ..AgentState::default()
+                })
+                .collect(),
+        }
+    }
+
+    fn signed_in(name: &str) -> Who {
+        Who {
+            name: name.into(),
+            user_id: Some(format!("user_{name}")),
+        }
+    }
+
+    fn mac(name: &str) -> Who {
+        Who {
+            name: name.into(),
+            user_id: None,
+        }
+    }
+
+    fn owners(st: &KitchenStatus) -> Vec<Option<OwnerView>> {
+        st.agents.iter().map(|a| a.owner.clone()).collect()
+    }
+
+    #[test]
+    fn first_seen_cooks_get_the_person_and_keep_them_across_a_reload() {
+        let (_d, s) = store();
+        let mut st = status(&["sous", "eng1"]);
+        stamp(&s, "p", &mut st, || Some(signed_in("DROdio"))).unwrap();
+        let view = Some(OwnerView {
+            name: "DROdio".into(),
+            this_mac: false,
+        });
+        assert_eq!(owners(&st), vec![view.clone(), view.clone()]);
+
+        // A fresh store on the same folder: what a restart sees.
+        let again = Store::new(s.dir().to_path_buf());
+        let mut st = status(&["sous", "eng1"]);
+        stamp(&again, "p", &mut st, || {
+            panic!("nobody new: no need to ask")
+        })
+        .unwrap();
+        assert_eq!(owners(&st), vec![view.clone(), view]);
+        let rec = &load(&again).unwrap().projects["p"]["eng1"];
+        assert_eq!(rec.how, How::FirstSeen);
+        assert_eq!(rec.who.user_id.as_deref(), Some("user_DROdio"));
+    }
+
+    #[test]
+    fn a_later_sign_in_as_someone_else_does_not_change_an_existing_owner() {
+        let (_d, s) = store();
+        stamp(&s, "p", &mut status(&["eng1"]), || {
+            Some(signed_in("DROdio"))
+        })
+        .unwrap();
+        let mut st = status(&["eng1", "eng2"]);
+        stamp(&s, "p", &mut st, || Some(signed_in("Pat"))).unwrap();
+        let names: Vec<_> = owners(&st).into_iter().map(|o| o.unwrap().name).collect();
+        assert_eq!(names, ["DROdio", "Pat"]);
+    }
+
+    #[test]
+    fn without_a_sign_in_the_owner_is_this_macs_account() {
+        let (_d, s) = store();
+        let mut st = status(&["eng1"]);
+        stamp(&s, "p", &mut st, || Some(mac("Dan Rodio"))).unwrap();
+        assert_eq!(
+            owners(&st),
+            vec![Some(OwnerView {
+                name: "Dan Rodio".into(),
+                this_mac: true
+            })]
+        );
+    }
+
+    #[test]
+    fn when_the_person_cant_be_told_nothing_is_recorded_and_the_next_call_tries_again() {
+        let (_d, s) = store();
+        let mut st = status(&["eng1"]);
+        stamp(&s, "p", &mut st, || None).unwrap();
+        assert_eq!(owners(&st), vec![None]);
+        assert!(load(&s).unwrap().projects.is_empty());
+        let asked = Cell::new(0);
+        stamp(&s, "p", &mut st, || {
+            asked.set(asked.get() + 1);
+            Some(signed_in("DROdio"))
+        })
+        .unwrap();
+        assert_eq!(asked.get(), 1);
+        assert_eq!(st.agents[0].owner.as_ref().unwrap().name, "DROdio");
+    }
+
+    #[test]
+    fn projects_keep_separate_owners_and_a_removed_projects_go_to_the_past() {
+        let (_d, s) = store();
+        stamp(&s, "a", &mut status(&["eng1"]), || {
+            Some(signed_in("DROdio"))
+        })
+        .unwrap();
+        stamp(&s, "b", &mut status(&["eng1"]), || Some(signed_in("Pat"))).unwrap();
+        forget_project(&s, "a").unwrap();
+        let all = load(&s).unwrap();
+        assert!(!all.projects.contains_key("a"));
+        assert_eq!(all.projects["b"]["eng1"].who.name, "Pat");
+        // Removed, the project's agents still trace to their person.
+        assert_eq!(all.past["a"][0].cook, "eng1");
+        assert_eq!(all.past["a"][0].owner.who.name, "DROdio");
+    }
+
+    #[test]
+    fn a_cook_hired_in_yoke_is_recorded_as_hired_and_replaces_an_old_owner_of_the_name() {
+        let (_d, s) = store();
+        stamp(&s, "p", &mut status(&["eng1"]), || {
+            Some(signed_in("DROdio"))
+        })
+        .unwrap();
+        hired(&s, "p", "eng1", Some(signed_in("Pat"))).unwrap();
+        let rec = &load(&s).unwrap().projects["p"]["eng1"];
+        assert_eq!((rec.who.name.as_str(), rec.how), ("Pat", How::Hired));
+        let mut st = status(&["eng1"]);
+        stamp(&s, "p", &mut st, || panic!("known cook")).unwrap();
+        assert_eq!(st.agents[0].owner.as_ref().unwrap().name, "Pat");
+    }
+
+    #[test]
+    fn a_hire_by_an_unknown_person_or_a_retire_leaves_no_old_owner_for_the_name() {
+        let (_d, s) = store();
+        stamp(&s, "p", &mut status(&["eng1", "eng2"]), || {
+            Some(signed_in("DROdio"))
+        })
+        .unwrap();
+        hired(&s, "p", "eng1", None).unwrap();
+        retired(&s, "p", "eng2").unwrap();
+        let mut st = status(&["eng1", "eng2"]);
+        stamp(&s, "p", &mut st, || None).unwrap();
+        assert_eq!(owners(&st), vec![None, None]);
+        // Once the person can be told again, the cooks get them as first seen.
+        stamp(&s, "p", &mut st, || Some(signed_in("Pat"))).unwrap();
+        assert_eq!(load(&s).unwrap().projects["p"]["eng1"].how, How::FirstSeen);
+        retired(&s, "p", "eng1").unwrap();
+        retired(&s, "p", "eng2").unwrap();
+        assert!(load(&s).unwrap().projects.is_empty());
+    }
+
+    #[test]
+    fn a_retired_or_replaced_cook_keeps_its_owner_in_the_past() {
+        let (_d, s) = store();
+        stamp(&s, "p", &mut status(&["eng1", "eng2"]), || {
+            Some(signed_in("DROdio"))
+        })
+        .unwrap();
+        retired(&s, "p", "eng1").unwrap();
+        hired(&s, "p", "eng2", Some(signed_in("Pat"))).unwrap();
+        hired(&s, "p", "eng2", None).unwrap();
+        // Retiring a name with no owner now adds nothing.
+        retired(&s, "p", "eng1").unwrap();
+        let all = Store::new(s.dir().to_path_buf());
+        let past: Vec<_> = load(&all).unwrap().past["p"]
+            .iter()
+            .map(|p| (p.cook.clone(), p.owner.who.name.clone(), p.owner.how))
+            .collect();
+        assert_eq!(
+            past,
+            [
+                ("eng1".to_string(), "DROdio".to_string(), How::FirstSeen),
+                ("eng2".to_string(), "DROdio".to_string(), How::FirstSeen),
+                ("eng2".to_string(), "Pat".to_string(), How::Hired),
+            ]
+        );
+        assert!(load(&all).unwrap().projects.is_empty());
+    }
+
+    #[test]
+    fn the_person_is_asked_without_the_store_locked() {
+        let (_d, s) = store();
+        stamp(&s, "p", &mut status(&["eng1"]), || {
+            assert!(!s.is_locked(), "the store was locked while asking who");
+            Some(signed_in("DROdio"))
+        })
+        .unwrap();
+    }
+
+    fn person(name: &str, email: &str) -> Person {
+        Person {
+            user_id: "user_1".into(),
+            name: name.into(),
+            email: email.into(),
+            org: None,
+        }
+    }
+
+    #[test]
+    fn the_owner_is_the_signed_in_person_else_this_macs_account_else_unknown_for_now() {
+        let got = from_sign_in(Ok(Some(person("DROdio", "d@x"))), "Dan Rodio");
+        assert_eq!(got, Some(signed_in_as("DROdio", "user_1")));
+        let got = from_sign_in(Ok(Some(person(" ", "d@x"))), "Dan Rodio");
+        assert_eq!(got, Some(signed_in_as("d@x", "user_1")));
+        assert_eq!(from_sign_in(Ok(None), "Dan Rodio"), Some(mac("Dan Rodio")));
+        assert_eq!(
+            from_sign_in(Err(AuthError::SignedOut), "Dan Rodio"),
+            Some(mac("Dan Rodio"))
+        );
+        assert_eq!(
+            from_sign_in(
+                Err(AuthError::NotConfigured("no issuer".into())),
+                "Dan Rodio"
+            ),
+            Some(mac("Dan Rodio"))
+        );
+        // Clerk unreachable: don't guess, try again on the next read.
+        assert_eq!(
+            from_sign_in(Err(AuthError::Failed("offline".into())), "Dan Rodio"),
+            None
+        );
+        assert_eq!(from_sign_in(Ok(None), "  "), None);
+    }
+
+    fn signed_in_as(name: &str, id: &str) -> Who {
+        Who {
+            name: name.into(),
+            user_id: Some(id.into()),
+        }
+    }
+
+    #[test]
+    fn the_file_is_plain_json_a_person_can_read() {
+        let (_d, s) = store();
+        stamp(&s, "p", &mut status(&["eng1"]), || Some(mac("Dan Rodio"))).unwrap();
+        let text = std::fs::read_to_string(s.dir().join(FILE)).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["projects"]["p"]["eng1"]["name"], "Dan Rodio");
+        assert_eq!(v["projects"]["p"]["eng1"]["how"], "first_seen");
+        assert!(v["projects"]["p"]["eng1"].get("user_id").is_none());
+    }
+}

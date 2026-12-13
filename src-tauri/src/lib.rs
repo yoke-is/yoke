@@ -19,6 +19,7 @@ pub mod guest;
 pub mod instructions;
 pub mod kitchens;
 pub mod links;
+pub mod owners;
 pub mod preamble;
 pub mod quote;
 pub mod relay;
@@ -28,6 +29,7 @@ pub mod room;
 pub mod rooms;
 pub mod seal;
 pub mod setup;
+pub mod sparkle;
 pub mod store;
 pub mod team;
 pub mod terminal;
@@ -74,6 +76,7 @@ const HOST_ONLY: &[&str] = &[
     "give_own_team",
     "last_project_action",
     "undo_project_action",
+    "dismiss_project_action",
     "bead_show",
     "bead_set_priority",
     "bead_write",
@@ -116,6 +119,10 @@ const HOST_ONLY: &[&str] = &[
     "account_remove",
     "account_meter_on",
     "account_accept",
+    // Sending a chat to Sparkle and its key are the host's choice.
+    "memory_read",
+    "set_sparkle",
+    "set_sparkle_key",
     "account_signin_start",
     "account_signin_poll",
     "account_signin_code",
@@ -454,8 +461,14 @@ async fn remove_project(
     let r = Arc::clone(r.inner());
     blocking(&b, move |b| {
         b.store().remove_project(&id)?;
+        // Its chat stops going to Sparkle, and what was kept from it goes too.
+        let _ = b.set_sparkle(&id, false);
+        sparkle::forget(b.store().dir(), &id);
         // The project is gone either way; stale names only take a little space.
         let _ = agents::forget_project(b.store(), &id);
+        if let Err(e) = owners::forget_project(b.store(), &id) {
+            eprintln!("yoke: couldn't move the removed project's owners to the past: {e}");
+        }
         // Its room goes with it: guests are removed and the key is forgotten.
         // The relay may be slow or away, so not while the window waits; an
         // unfinished close is finished at the next launch.
@@ -487,10 +500,9 @@ async fn kitchen_status(
         );
     }
     blocking(&b, move |b| {
-        Ok(
-            serde_json::to_value(b.status(&b.store().get_project(&id)?)?)
-                .map_err(std::io::Error::other)?,
-        )
+        let mut st = b.status(&b.store().get_project(&id)?)?;
+        owners::stamp(b.store(), &id, &mut st, || owners::current(b))?;
+        Ok(serde_json::to_value(st).map_err(std::io::Error::other)?)
     })
     .await
 }
@@ -545,6 +557,12 @@ async fn last_project_action(b: State<'_, Bridge>, id: String) -> R<Option<store
 #[tauri::command]
 async fn undo_project_action(b: State<'_, Bridge>, action: String) -> R<store::ProjectAction> {
     blocking(&b, move |b| Ok(team::undo(b, &action)?)).await
+}
+
+/// Close an action's Undo for good; the action stays in the log.
+#[tauri::command]
+async fn dismiss_project_action(b: State<'_, Bridge>, action: String) -> R<()> {
+    blocking(&b, move |b| Ok(team::dismiss(b, &action)?)).await
 }
 
 /// Start the sous in `folder` and add it as a project.
@@ -814,6 +832,14 @@ struct SettingsView {
     replacements_moved: Option<String>,
     /// What new agents start with.
     instructions: String,
+    sparkle: SparkleView,
+}
+
+/// Which projects send their chat to Sparkle, and whether a key is saved (never the key).
+#[derive(Serialize)]
+struct SparkleView {
+    projects: Vec<String>,
+    has_key: bool,
 }
 
 #[tauri::command]
@@ -829,6 +855,10 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             replacements: table,
             replacements_moved: moved.map(|p| p.display().to_string()),
             instructions: instructions::default_text(b.store())?,
+            sparkle: SparkleView {
+                projects: c.sparkle_projects,
+                has_key: sparkle::has_key(),
+            },
         })
     })
     .await
@@ -850,6 +880,66 @@ async fn set_replacements(
 #[tauri::command]
 async fn set_auto_update(b: State<'_, Bridge>, on: bool) -> R<bool> {
     blocking(&b, move |b| Ok(b.set_auto_update(on)?)).await
+}
+
+#[tauri::command]
+async fn set_sparkle(b: State<'_, Bridge>, id: String, on: bool) -> R<Vec<String>> {
+    blocking(&b, move |b| {
+        let projects = b.set_sparkle(&id, on)?;
+        if !on {
+            sparkle::forget(b.store().dir(), &id);
+        }
+        Ok(projects)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_sparkle_key(key: String) -> R<()> {
+    let r = tauri::async_runtime::spawn_blocking(move || sparkle::set_key(&key))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
+    from_room(r)
+}
+
+/// The Memory view's moments for project `id`: nothing is sent unless the project is opted in.
+#[tauri::command]
+async fn memory_read(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    id: String,
+) -> R<sparkle::MemoryState> {
+    let t = Arc::clone(t.inner());
+    blocking(&b, move |b| {
+        if !b.config().sparkle_projects.contains(&id) {
+            return Ok(sparkle::MemoryState::Off);
+        }
+        let key = match sparkle::key() {
+            Ok(Some(k)) => k,
+            Ok(None) => return Ok(sparkle::MemoryState::NoKey),
+            Err(message) => return Ok(sparkle::MemoryState::Error { message }),
+        };
+        let p = b.store().get_project(&id)?;
+        let events = t.load(&id)?;
+        let host = b.host_author().name;
+        Ok(
+            match sparkle::read(
+                &sparkle::Http::new(key),
+                b.store().dir(),
+                &id,
+                &p.name,
+                &events,
+                &host,
+                sparkle::WAIT,
+                &|| b.config().sparkle_projects.contains(&id),
+            ) {
+                Ok(moments) => sparkle::MemoryState::Ready { moments },
+                Err(message) => sparkle::MemoryState::Error { message },
+            },
+        )
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1159,12 +1249,12 @@ async fn agent_type(
 #[tauri::command]
 async fn agent_retire(b: State<'_, Bridge>, id: String, cook: String, warned: bool) -> R<()> {
     blocking(&b, move |b| {
-        Ok(agents::clock_out(
-            b,
-            &b.store().get_project(&id)?,
-            &cook,
-            warned,
-        )?)
+        agents::clock_out(b, &b.store().get_project(&id)?, &cook, warned)?;
+        // The cook is gone either way: a failed owner write mustn't say it isn't.
+        if let Err(e) = owners::retired(b.store(), &id, &cook) {
+            eprintln!("yoke: couldn't move {cook}'s owner to the past: {e}");
+        }
+        Ok(())
     })
     .await
 }
@@ -1180,14 +1270,21 @@ async fn agent_hire(
     account: Option<String>,
 ) -> R<agents::Hire> {
     blocking(&b, move |b| {
-        Ok(agents::hire(
+        let hire = agents::hire(
             b,
             &b.store().get_project(&id)?,
             &name,
             &folder,
             &backend,
             account.as_deref(),
-        )?)
+        )?;
+        // The cook is hired either way: a failed owner write mustn't say it wasn't.
+        if hire == agents::Hire::Hired {
+            if let Err(e) = owners::hired(b.store(), &id, &name, owners::current(b)) {
+                eprintln!("yoke: couldn't record {name}'s owner: {e}");
+            }
+        }
+        Ok(hire)
     })
     .await
 }
@@ -1438,6 +1535,7 @@ pub fn run() {
             give_own_team,
             last_project_action,
             undo_project_action,
+            dismiss_project_action,
             chat_history,
             chat_send,
             chat_poll,
@@ -1456,6 +1554,9 @@ pub fn run() {
             set_guidelines,
             set_replacements,
             set_bot_alias,
+            set_sparkle,
+            set_sparkle_key,
+            memory_read,
             grok_status,
             grok_save_key,
             grok_add,

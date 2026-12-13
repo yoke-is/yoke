@@ -22,6 +22,8 @@ afterEach(() => {
   app.state.projects = [...initial];
   app.state.status.clear();
   chat.blocked.clear();
+  chat.needsYou.clear();
+  chat.inProgress.clear();
 });
 
 describe("status lights", () => {
@@ -55,7 +57,29 @@ describe("status lights", () => {
     // A board that can no longer be read doesn't keep claiming blocked tasks.
     answer(Array.from({ length: 20 }, () => () => Promise.resolve(busy)), () => Promise.reject({ kind: "failed", message: "bd broke" }));
     await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY);
-    expect([lightOf(p)?.color, chat.blocked.has("p")]).toEqual(["green", false]);
+    expect([lightOf(p)?.color, chat.blocked.has("p"), chat.needsYou.has("p"), chat.inProgress.has("p")]).toEqual(["green", false, false, false]);
+  });
+
+  it("goes amber for a task that needs the person, and green or gray from the project's own tasks, read every few rounds", async () => {
+    vi.useFakeTimers();
+    const p = app.state.projects[0] as never;
+    app.state.status.set("p", busy);
+    const task = (id: string, status: string, labels: string[] = []) => ({ id, title: id, description: "", status, issue_type: "task", priority: 2, assignee: null, labels, parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
+    let beads: unknown[] = [];
+    answer(Array.from({ length: 40 }, () => () => Promise.resolve(busy)), () => beads);
+    startLights();
+    await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY);
+    // Its kitchen's agent is busy, but nothing of this project's is in progress.
+    expect(lightOf(p)).toEqual({ color: "gray", why: "Nothing is in progress; 1 agent is working" });
+    beads = [task("w", "in_progress")];
+    await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY);
+    expect(lightOf(p)).toEqual({ color: "green", why: "1 task is in progress; 1 agent is working" });
+    beads = [task("w", "in_progress"), task("t", "open", ["needs-you"])];
+    await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY);
+    expect(lightOf(p)).toEqual({ color: "amber", why: "1 item needs you; 1 agent is working" });
+    beads = [task("w", "in_progress"), task("t", "open", ["needs-you"]), task("b", "blocked")];
+    await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY);
+    expect(lightOf(p)?.color).toBe("red");
   });
 
   it("says a kitchen's agents are shared when another project uses the same kitchen", () => {

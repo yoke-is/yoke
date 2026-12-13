@@ -94,6 +94,9 @@ pub struct Config {
     /// Off switch for automatic update checks (on by default).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_auto_update: bool,
+    /// Projects whose chat may be sent to Sparkle for the Memory view (off unless listed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sparkle_projects: Vec<String>,
 }
 
 /// What Yoke did to a project on the person's behalf, kept so it can be undone.
@@ -122,6 +125,9 @@ pub struct ProjectAction {
     pub after: KitchenRef,
     #[serde(default)]
     pub undone: bool,
+    /// The person closed its Undo with Done; it stays in the log.
+    #[serde(default)]
+    pub dismissed: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -166,6 +172,15 @@ impl Store {
     /// Hold this across a load-change-save of `projects.json`.
     pub fn lock(&self) -> MutexGuard<'_, ()> {
         self.lock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether some caller holds [`Store::lock`] now.
+    #[cfg(test)]
+    pub(crate) fn is_locked(&self) -> bool {
+        matches!(
+            self.lock.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        )
     }
 
     /// `~/Library/Application Support/is.yoke.app` (`.dev` in a dev build).
@@ -377,6 +392,18 @@ impl Store {
         Ok(out)
     }
 
+    /// Close action `id`'s Undo: it stays in the log, but isn't offered again.
+    pub fn dismiss(&self, id: &str) -> io::Result<()> {
+        let _g = self.lock();
+        let mut actions = self.actions()?;
+        let a = actions
+            .iter_mut()
+            .find(|a| a.id == id)
+            .ok_or_else(|| not_found(id))?;
+        a.dismissed = true;
+        write_json(&self.path("project-actions.json"), &ActionsFile { actions })
+    }
+
     /// Hand an undo back: action `id` can be undone again.
     pub fn reopen(&self, id: &str) -> io::Result<()> {
         let _g = self.lock();
@@ -494,6 +521,7 @@ mod tests {
                 name: "new".into(),
             },
             undone: false,
+            dismissed: false,
         };
         store.log_action(&a).unwrap();
         // Another store on the same folder reads it back: it's on disk.
