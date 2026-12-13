@@ -21,7 +21,7 @@ describe("bead pills in a reply", () => {
     ] as never);
     const el = chatView(p as never);
     const pills = [...el.querySelectorAll<HTMLButtonElement>(".bead-pill")];
-    expect(pills.map((b) => b.textContent)).toEqual(["yoke-1v8.4", "yoke-1v8"]);
+    expect(pills.map((b) => b.textContent)).toEqual(["task-1v8.4", "task-1v8"]);
     expect(pills[0].querySelector(".dot")?.classList).toContain("col-in_progress");
     expect(el.textContent).toContain("yoke-zzz isn't a bead.");
     pills[0].click();
@@ -36,7 +36,7 @@ describe("bead pills in a reply", () => {
     chat.beadIds.set("p", new Set(["yoke-1v8"]));
     chat.threads.set("p", [{ type: "sent", id: "m3", at: 1, text: "re: yoke-1v8 can @AD land this? yoke-zzz too", to: "p", label: "Concierge" }] as never);
     const bubble = chatView(p as never).querySelector('[data-msg="m3"] .bubble')!;
-    expect([...bubble.querySelectorAll(".bead-pill")].map((b) => b.textContent)).toEqual(["yoke-1v8"]);
+    expect([...bubble.querySelectorAll(".bead-pill")].map((b) => b.textContent)).toEqual(["task-1v8"]);
     expect(bubble.textContent).toContain("yoke-zzz too");
     openBead.mockClear();
     bubble.querySelector<HTMLButtonElement>(".bead-pill")!.click();
@@ -56,7 +56,7 @@ describe("bead pills in a reply", () => {
     expect(pill.textContent).toBe("deploys-no-approval");
     // A key that is a bead id stays a memory pill; the same id on its own is still a bead pill.
     expect([...el.querySelectorAll("button.mem-pill")].map((b) => b.textContent)).toEqual(["deploys-no-approval", "yoke-1v8"]);
-    expect([...el.querySelectorAll(".bead-pill")].map((b) => b.textContent)).toContain("yoke-1v8");
+    expect([...el.querySelectorAll(".bead-pill")].map((b) => b.textContent)).toContain("task-1v8");
     expect(pill.querySelector("svg")).not.toBeNull();
     expect(el.textContent).toContain("deploys-no-approval.");
     pill.click();

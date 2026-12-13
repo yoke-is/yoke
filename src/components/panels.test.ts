@@ -86,7 +86,7 @@ describe("agents panel", () => {
       const el = await panel();
       const pill = row(el, "app").querySelector<HTMLButtonElement>(".acts .task-pill")!;
       // The narrow name row: no priority chiclet, the priority in the tooltip.
-      expect(pill.textContent).toBe("yoke-131");
+      expect(pill.textContent).toBe("task-131");
       expect(pill.querySelector(".prio")).toBeNull();
       expect(pill.querySelector(".dot")!.classList).toContain("col-in_progress");
       expect(pill.title).toBe("yoke-131: Build the panel\nIn progress · P1 High · open on the board");
@@ -96,7 +96,7 @@ describe("agents panel", () => {
       expect(app.setView).toHaveBeenCalledWith("board");
       expect(openBead).toHaveBeenCalledWith("yoke-131");
       // A ticket that names no bead: the bead claimed under the agent's name.
-      expect(row(el, "claimer").querySelector(".task-pill")!.textContent).toBe("yoke-9rp");
+      expect(row(el, "claimer").querySelector(".task-pill")!.textContent).toBe("task-9rp");
       expect(row(el, "claimer").querySelector(".now")!.textContent).toBe("Working on Answers: (1) yes");
       // Its ticket says nothing about that bead, so it isn't the pill's tooltip.
       expect(row(el, "claimer").querySelector<HTMLElement>(".task-pill")!.title).toBe("Blocked · open on the board");
