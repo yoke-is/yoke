@@ -43,7 +43,8 @@ it("refreshes pill status colors from the same task and live state as the agents
   const pill = chatView(project).querySelector<HTMLButtonElement>(".agent-pill")!;
   const live = app.state.status.get("p").agents[0];
   expect(pill.title).toBe(markColor("p", live).why);
-  expect(pill.getAttribute("aria-description")).toBe(pill.title);
+  expect(pill.title).not.toBe("");
+  expect(pill.getAttribute("aria-label")).toBe(`Live view of cx-g: ${pill.title}`);
   return pill.className;
  };
  expect(markColor("p", agent).color).toBe("green");
