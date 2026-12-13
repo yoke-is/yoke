@@ -105,6 +105,7 @@ describe("a refused token", () => {
       const logged = warn.mock.calls.map((c) => c.join(" ")).join("\n");
       expect(logged).not.toContain("\n");
       expect(logged, why).toContain(why);
+      expect(logged).not.toContain("Clerk's keys");
       if (jwt !== "not-a-jwt") expect(logged).toContain("sub");
       expect(logged).not.toContain(jwt.split(".")[1] ?? jwt);
       expect(logged).not.toContain("user_a");
