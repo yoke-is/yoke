@@ -346,7 +346,10 @@ impl Controller {
                 .unwrap_or_else(|e| e.into_inner())
                 .projects
                 .get(project)
-                .is_some_and(|r| r.pending.is_some() || r.retired.iter().any(|t| now < t.expires))
+                .is_some_and(|r| {
+                    (r.pending.is_some() && now < r.at.saturating_add(KEEP_LATE_REPLIES))
+                        || r.retired.iter().any(|t| now < t.expires)
+                })
     }
 }
 impl stop::Halt for Controller {
@@ -924,6 +927,7 @@ mod roundtrip_tests {
             project.into(),
             Review {
                 pending: Some(store::new_id()),
+                at: crate::chat::now_ms(),
                 ..Default::default()
             },
         );
@@ -954,6 +958,16 @@ mod roundtrip_tests {
         stop::Halt::halt(&controller);
         assert!(!controller.may_hand_off("concierge"));
         assert!(controller.may_hand_off("other"));
+        controller
+            .live
+            .state
+            .lock()
+            .unwrap()
+            .projects
+            .get_mut("concierge")
+            .unwrap()
+            .at = 0;
+        assert!(controller.may_hand_off("concierge"));
     }
 
     #[test]
