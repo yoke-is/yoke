@@ -160,8 +160,11 @@ function build(): Built {
   // The project shown, not `current`: the drawer belongs to the chat on screen.
   const terminal = terminalIcon(() => shown);
   const attach = attachIcons(() => shown);
+  // What's attached sits in the box above the words.
+  const strip = h("div", { class: "attach-slot" });
   const vc = createVoiceComposer({
     tools: [...attach, terminal],
+    above: strip,
     // Off the page (the Board, Settings), the chat it writes to can't be seen: no mic, no ⌘.
     onlyOnScreen: true,
     // Throwing hands the words back to the composer, which shows why.
@@ -262,9 +265,6 @@ function build(): Built {
   );
 
   const note = h("p", { class: "handoff note", hidden: "" });
-  // What's attached sits in the box above the words, and the box grows to hold it.
-  const strip = h("div", { class: "attach-slot" });
-  box.insertBefore(strip, box.querySelector(".vc-field"));
   const attachNote = h("div", { class: "attach-note-slot" });
   const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, vc.el)), note, vc, text, terminal, attach, strip, attachNote };
   return b;
