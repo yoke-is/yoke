@@ -68,6 +68,15 @@ pub struct Invite {
     pub secret: String,
 }
 
+/// The invite among the URLs macOS opened Yoke with: the first `yoke://join/…` link
+/// that reads as one. Anything else sent to the scheme is ignored.
+pub fn join_link_in<'a>(urls: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    urls.into_iter()
+        .map(str::trim)
+        .find(|u| u.starts_with("yoke://join/") && parse_link(u, "").is_ok())
+        .map(str::to_string)
+}
+
 /// Read `https://<relay>/join/<room>#k=<key>&i=<secret>`, or the `yoke://join/…`
 /// form the join page opens, which uses `default_relay`.
 pub fn parse_link(link: &str, default_relay: &str) -> Result<Invite, String> {
@@ -1037,6 +1046,27 @@ mod tests {
                 f
             })
             .collect()
+    }
+
+    #[test]
+    fn an_opened_url_counts_only_when_it_is_a_yoke_join_invite() {
+        let key = RoomKey::random().encode();
+        let good = format!("yoke://join/{ROOM}#k={key}&i=abc");
+        let web = format!("https://relay.test/join/{ROOM}#k={key}&i=abc");
+        assert_eq!(
+            join_link_in(["yoke://settings", web.as_str(), good.as_str()]),
+            Some(good.clone())
+        );
+        assert_eq!(join_link_in([format!(" {good}\n").as_str()]), Some(good));
+        for bad in [
+            format!("yoke://join/{ROOM}"),
+            format!("yoke://join/nothex#k={key}&i=abc"),
+            format!("yoke://other/{ROOM}#k={key}&i=abc"),
+            web,
+        ] {
+            assert_eq!(join_link_in([bad.as_str()]), None, "{bad}");
+        }
+        assert_eq!(join_link_in([]), None);
     }
 
     #[test]

@@ -14,6 +14,7 @@ import { selectionTagLine } from "./drag/tag";
 import { SETUP_PENDING, startSetup } from "./setup";
 import { AUTO_KEY } from "./voice/controller";
 import { shownName, signedIn, signedInPerson } from "./signin";
+import { toast } from "./components/toast";
 
 export function viewerOf(v: GuestView): Author {
   return { id: v.member, name: v.name, role: "guest" };
@@ -38,12 +39,34 @@ let busy = false;
 // Built once, so a render (the version label, an update check) keeps what was typed.
 let fields: { link: HTMLTextAreaElement } | null = null;
 
-/** First launch: host projects on this Mac, or join someone's room. */
-export function welcome(start: () => void): HTMLElement {
+function linkField(): HTMLTextAreaElement {
   fields ??= {
     link: h("textarea", { name: "link", rows: "3", placeholder: "https://…/join/…#k=…&i=…" }),
   };
-  const { link } = fields;
+  return fields.link;
+}
+
+/** An invite link Yoke was opened with goes in the Join form. Joining stays the person's click. */
+export async function takeJoinLink() {
+  const link = await call<string | null>("take_join_link").catch(() => null);
+  if (!link) return;
+  if (state.role === "host") return toast("This Yoke hosts projects; join a room from another Mac or user.");
+  if (state.role === "guest") return toast("Leave this room before joining another.");
+  linkField().value = link;
+  joinError = null;
+  render();
+}
+
+/** Pick up the invite Yoke was opened with, and any that arrives while it runs. */
+export async function watchJoinLinks() {
+  // Listening first, so a link that lands between the two isn't missed.
+  await listen("join-link", () => void takeJoinLink());
+  await takeJoinLink();
+}
+
+/** First launch: host projects on this Mac, or join someone's room. */
+export function welcome(start: () => void): HTMLElement {
+  const link = linkField();
   const join = h("button", { type: "submit", class: "btn primary" }, busy ? "Joining…" : "Join");
   join.disabled = busy;
   const form = h(

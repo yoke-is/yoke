@@ -198,12 +198,15 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
 function working(p: Project, t: Turn, target: Project | undefined, mine: boolean, name: string): HTMLElement {
   const st = target ? state.status.get(target.id) : undefined;
   const all = st && st !== "loading" && !("kind" in st) ? (st as KitchenStatus).agents : undefined;
+  // Only the host's own messages: the host's kitchen is the one told to drop it.
+  const cancel = mine && state.role === "host" ? withContext(iconButton(Trash2, "Cancel this message", () => void cancelMessage(p, t), "cancel"), controlContext(`Cancel this message to ${name}`, p)) : null;
+  if (cancel && isCancelling(t.id)) (cancel as HTMLButtonElement).disabled = true;
   if (t.cook) {
     // A cook works its tickets in turn: busy may be on something else, so this says only that.
     const cook = all?.find((a) => a.name === t.cook);
     const err = chat.pollError.get(t.id);
     const lead = !all ? `Waiting for ${name}` : !cook ? `${name} isn't in this project's kitchen any more` : cook.state === "busy" ? `Waiting for ${name}, who is busy` : `Waiting for ${name} to pick it up`;
-    return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null);
+    return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null, cancel);
   }
   const sous = all?.find((a) => a.role === "sous");
   // A guest sees what their message waits behind, when the thread shows it.
@@ -216,9 +219,6 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
         ? `Waiting for ${name} to pick it up`
         : `Waiting for ${name}`;
   const err = chat.pollError.get(t.id);
-  // Only the host's own messages: the host's kitchen is the one told to drop it.
-  const cancel = mine && state.role === "host" ? withContext(iconButton(Trash2, "Cancel this message", () => void cancelMessage(p, t), "cancel"), controlContext(`Cancel this message to ${name}`, p)) : null;
-  if (cancel && isCancelling(t.id)) (cancel as HTMLButtonElement).disabled = true;
   return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null, cancel);
 }
 
