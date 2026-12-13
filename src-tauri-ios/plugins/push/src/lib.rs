@@ -13,21 +13,38 @@ pub struct Registration {
     pub env: String,
 }
 
+/// Stable, non-secret IPC error codes. Only a permission decision is remembered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PushError {
+    Denied,
+    Retryable,
+}
+
 pub struct Push<R: Runtime> {
     #[cfg(target_os = "ios")]
     handle: tauri::plugin::PluginHandle<R>,
     _runtime: std::marker::PhantomData<fn() -> R>,
 }
 impl<R: Runtime> Push<R> {
-    pub async fn register(&self) -> Result<Registration, String> {
+    pub async fn register(&self) -> Result<Registration, PushError> {
         #[cfg(target_os = "ios")]
         {
-            self.handle.run_mobile_plugin_async("register", ()).await
-                .map_err(|_| "Notifications couldn't be registered. Check notification permissions and try again.".into())
+            self.handle
+                .run_mobile_plugin_async("register", ())
+                .await
+                .map_err(|error| match error {
+                    tauri::plugin::mobile::PluginInvokeError::InvokeRejected(rejected)
+                        if rejected.code.as_deref() == Some("denied") =>
+                    {
+                        PushError::Denied
+                    }
+                    _ => PushError::Retryable,
+                })
         }
         #[cfg(not(target_os = "ios"))]
         {
-            Err("Push registration is available only on iOS.".into())
+            Err(PushError::Retryable)
         }
     }
 }
