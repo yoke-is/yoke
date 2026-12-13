@@ -351,8 +351,8 @@ describe("the label filter", () => {
 });
 
 describe("plainLabels", () => {
-  it("leaves out the size labels the Size row shows, and keeps the rest in order", () => {
-    expect(plainLabels(bead("a", { labels: ["size:M", "ui", "size:S", "needs-you"] }))).toEqual(["ui", "needs-you"]);
+  it("leaves out the size label the Size row shows, and keeps the rest (a second size too) in order", () => {
+    expect(plainLabels(bead("a", { labels: ["ui", "size:M", "size:S", "needs-you"] }))).toEqual(["ui", "size:S", "needs-you"]);
     expect(plainLabels(bead("a", { labels: ["size:huge"] }))).toEqual(["size:huge"]);
   });
 });

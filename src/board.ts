@@ -325,11 +325,13 @@ class Board {
     return bead ? { bead, comments: [] } : { kind: "failed", message: "This task isn't in what the host has shared." };
   }
 
-  private async close() {
-    if (!(await this.closeCanvas())) return;
+  /** False when the canvas couldn't save, so the panel stays open. */
+  private async close(): Promise<boolean> {
+    if (!(await this.closeCanvas())) return false;
     this.detail = null;
     this.draft = "";
     this.render();
+    return true;
   }
 
   /** Open the card's canvas over the board's right side. */
@@ -951,9 +953,10 @@ class Board {
   /** A label in the panel: clicking it closes the panel onto the board filtered to that label. */
   private labelChip(label: string): HTMLElement {
     const chip = h("button", { type: "button", class: "label-chip", title: `Show every task labelled ${label}` }, label);
-    chip.addEventListener("click", () => {
+    chip.addEventListener("click", async () => {
+      if (!(await this.close())) return;
       this.labelFilter = label;
-      void this.close();
+      this.render();
     });
     return chip;
   }

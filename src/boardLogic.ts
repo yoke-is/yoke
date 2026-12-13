@@ -315,9 +315,10 @@ function sizeCode(label: string): string | null {
   return code && SIZES[code] ? code : null;
 }
 
-/** A bead's labels as the panel lists them: the size labels the Size row shows left out. */
+/** A bead's labels as the panel lists them: the size label the Size row shows left out. */
 export function plainLabels(b: Bead): string[] {
-  return b.labels.filter((l) => sizeCode(l) === null);
+  const shown = b.labels.findIndex((l) => sizeCode(l) !== null);
+  return b.labels.filter((_, i) => i !== shown);
 }
 
 /** Clicking an epic filters to it; clicking it again shows everything. */
