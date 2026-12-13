@@ -2,6 +2,7 @@
 
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import {
   cancel,
   checkPermissions,
@@ -12,13 +13,11 @@ import {
 import { afterFailure, failure, type Account } from "./accountLogic";
 import { shellView, type ShellState } from "./shell";
 import { scanAndPair, type PairedView } from "./pairingLogic";
-import type { Tab } from "./shellLogic";
+import type { Link, Tab } from "./shellLogic";
 import "./mobile.css";
 
 /** A pairing step is under way: a second tap waits for it. */
 let busy = false;
-/** Pairing changed since launch, so the launch-time read of it is stale. */
-let changed = false;
 
 const state: ShellState = {
   tab: "projects",
@@ -72,9 +71,8 @@ async function pairByScanning() {
     },
     pair: (link) => invoke<PairedView>("pair", { link }),
   });
-  if (r.kind === "paired") {
-    state.link = { kind: "paired", mac: r.mac };
-    changed = true;
+  if (r.kind === "paired" && state.link.kind === "unpaired") {
+    state.link = { kind: "connecting", mac: r.mac ?? "your Mac" };
   }
   if (r.kind === "error") state.pairError = r.message;
 }
@@ -90,7 +88,6 @@ async function unpair() {
     await invoke("unpair");
     state.link = { kind: "unpaired" };
     state.pairError = null;
-    changed = true;
   } catch (e) {
     state.pairError = typeof e === "string" ? e : "The pairing couldn't be forgotten. Try again.";
   } finally {
@@ -127,16 +124,22 @@ getVersion().then(
   },
   () => {},
 );
-invoke<PairedView | null>("paired").then(
-  (p) => {
-    if (p && !changed) state.link = { kind: "paired", mac: p.mac };
+// The app core says where the link stands, now and whenever it changes.
+listen<Link>("link", (e) => {
+  state.link = e.payload;
+  render();
+}).catch(() => {});
+invoke<Link | null>("link_state").then(
+  (l) => {
+    if (l) state.link = l;
     render();
   },
-  (e) => {
-    if (typeof e === "string" && !changed) state.pairError = e;
-    render();
-  },
+  () => {},
 );
+// iOS drops the connection in the background: coming back connects again and catches up.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") invoke("link_wake").catch(() => {});
+});
 const launchTurn = accountTurn;
 invoke<Account>("account_state").then(
   (a) => {

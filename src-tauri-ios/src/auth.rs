@@ -231,6 +231,11 @@ impl Auth {
         }
     }
 
+    /// Drop the access token held in memory, so the next one is fetched fresh.
+    pub fn forget_access(&mut self) {
+        self.access = None;
+    }
+
     /// Who is signed in, read once from `/oauth/userinfo`; `None` when signed out.
     pub fn person(&mut self) -> Result<Option<Person>, AuthError> {
         if self.person.is_some() {
