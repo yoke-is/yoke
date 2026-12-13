@@ -1,6 +1,6 @@
 {
   "tool": "built-in imagegen",
-  "reference": "teammates-graphite-v1.png from the earlier style study (style reference only)",
+  "reference": "Earlier two-teammate graphite style study, SHA256 07504ca5ff5325969d5cbe1608b89f9aa16ba85c506427f1be5c4d3e4f9f8728",
   "production_style": "soft portrait graphite on warm ivory paper",
   "scenes": [
     {
@@ -21,7 +21,8 @@
     }
   ],
   "alternate": {
-    "file": "dev/art/memory-crosshatch-option.png",
+    "file": "dev/art/memory-crosshatch-option.webp",
     "prompt": "Use case: style-transfer. Input image is the edit target. Produce Option B of this SAME Memory feature illustration, preserving its exact composition, woman's identity and pose, hands, open notebook, connected project-memory cards, magnifying glass, all relationships and 16:9 framing. Change only the pencil technique and paper treatment. Make an exceptionally fine, realistic graphite etching-like drawing on clean neutral white paper: crisp individually visible pencil strokes, precise fine crosshatching and stippling, more sharply modeled tonal contrast, bright erased highlights, detailed eyes and individual hair strands, with a lighter overall open-paper atmosphere. It should feel like a meticulous editorial pencil engraving, still convincingly hand drawn and portrait-realistic, never cartoon or vector. Remove the warm beige/sepia cast completely; pure neutral grayscale graphite and white. Fine detail, no broad smudging, no charcoal blocks, no ink outlines, no typography or logos. Do not add, remove, move or duplicate objects. This is a second high-fidelity pencil style option beside the soft blended graphite original."
-  }
+  },
+  "delivery": "WebP quality 92; original 1672x941 composition/resolution retained; no creative image changes"
 }
