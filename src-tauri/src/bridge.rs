@@ -486,14 +486,6 @@ impl KitchenBridge {
             && rest.first().map(String::as_str) == Some("open")
             && rest.iter().any(|arg| arg == "--resume")
         {
-            if full.iter().any(|arg| {
-                arg.chars()
-                    .any(|c| c < ' ' && !matches!(c, '\t' | '\n' | '\r'))
-            }) {
-                return Err(BridgeError::Invalid(
-                    "Resume arguments contain unsupported control characters".into(),
-                ));
-            }
             remote_resume_script(cwd, &full, timeout)
         } else {
             remote_script(cwd, &full)
@@ -1242,20 +1234,19 @@ fn remote_script(cwd: &str, argv: &[String]) -> String {
 /// when the account has no desktop session. AbandonProcessGroup lets the detached
 /// supervisor survive removal of this short-lived launcher.
 fn remote_resume_script(cwd: &str, argv: &[String], timeout: Duration) -> String {
-    // Leave time for reading results and removing this launcher's job before SSH expires.
-    let attempts = (timeout.as_millis().saturating_sub(2_000) / 100).max(1);
+    // Reserve SSH's eight-second connection budget plus time for result cleanup.
+    let seconds = timeout.as_secs().saturating_sub(10).max(1);
     let command = format!(
         "PATH=$(cat \"$1/path\"; printf .)\nPATH=${{PATH%.}}\nexport PATH\n(\n{}\n) >\"$1/stdout\" 2>\"$1/stderr\"\nprintf '%s\\n' \"$?\" >\"$1/result.tmp\"\nmv -f \"$1/result.tmp\" \"$1/result\"\n",
         remote_script(cwd, argv)
     );
-    let xml = command
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('\n', "&#10;")
-        .replace('\r', "&#13;");
+    let mut end = "YOKE_RESUME_SCRIPT".to_string();
+    while command.lines().any(|line| line == end) {
+        end.push('_');
+    }
     format!(
         r#"{{
+deadline=$(( $(date +%s) + {seconds} ))
 if [ "$(uname -s)" != Darwin ]; then
 {plain}
 fi
@@ -1274,22 +1265,23 @@ cleanup() {{
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 printf '%s' "$PATH" >"$dir/path"
+cat >"$dir/run.sh" <<'{end}'
+{command}
+{end}
 cat >"$dir/job.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>$label</string>
-<key>ProgramArguments</key><array><string>/bin/sh</string><string>-c</string><string>{xml}</string><string>yoke-resume</string><string>$dir</string></array>
+<key>ProgramArguments</key><array><string>/bin/sh</string><string>$dir/run.sh</string><string>$dir</string></array>
 <key>RunAtLoad</key><true/>
 <key>AbandonProcessGroup</key><true/>
 </dict></plist>
 EOF
-launchctl bootstrap "$domain" "$dir/job.plist" >&2 || exit 1
 loaded=true
-attempt=0
+launchctl bootstrap "$domain" "$dir/job.plist" >&2 || exit 1
 while [ ! -f "$dir/result" ]; do
-  attempt=$((attempt + 1))
-  if [ "$attempt" -ge {attempts} ]; then
+  if [ "$(date +%s)" -ge "$deadline" ]; then
     echo 'Resume took too long to confirm and may still finish. Check its status before retrying.' >&2
     exit 1
   fi
@@ -1302,10 +1294,6 @@ exit "$rc"
 }}
 "#,
         plain = remote_script(cwd, argv),
-        xml = xml
-            .replace('\\', "\\\\")
-            .replace('$', "\\$")
-            .replace('`', "\\`")
     )
 }
 
@@ -1836,14 +1824,6 @@ pub(crate) mod tests {
                 p.to_str().unwrap().to_string()
             };
             write("uname", "#!/bin/sh\necho Linux\n".into());
-            fs::write(
-                d.join(".profile"),
-                format!(
-                    "export PATH={}:/usr/bin:/bin\n",
-                    sh_quote(d.to_str().unwrap())
-                ),
-            )
-            .unwrap();
             let log = d.join("kitchen.log");
             let kitchen = write(
                 "kitchen",
@@ -1901,8 +1881,7 @@ while [ "$1" != "--" ]; do shift; done
 shift
 host="$1"
 if [ "$host" = down ]; then echo "ssh: connect to host down: timed out" >&2; exit 255; fi
-unset GUI_SESSION
-HOME={home} ZDOTDIR={home} SHELL=/bin/sh PATH={home}:/usr/bin:/bin exec /bin/sh -s
+HOME={home} exec /bin/sh -s
 "#,
                     home = sh_quote(d.to_str().unwrap())
                 ),
@@ -1961,7 +1940,7 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh PATH={home}:/usr/bin:/bin exec /bin/sh 
         let rig = Rig::new();
         let d = rig.dir.path();
         fs::write(d.join("uname"), "#!/bin/sh\necho Darwin\n").unwrap();
-        fs::write(d.join("launchctl"), r#"#!/usr/bin/python3
+        fs::write(d.join("launchctl"), r#"#!/usr/bin/env python3
 import os, pathlib, plistlib, subprocess, sys
 root = pathlib.Path(__file__).parent
 with (root / 'launchctl.log').open('a') as log:
@@ -2022,7 +2001,7 @@ esac
                     "kitchen".into(),
                     "open".into(),
                     "--kitchen-id".into(),
-                    "a <&> ' \" $id\nEOF\nnext".into(),
+                    "a <&> ' \" $id\nEOF\nYOKE_RESUME_SCRIPT\nYOKE_RESUME_SCRIPT_\nnext".into(),
                     "--resume".into(),
                     "--detach".into(),
                 ],
@@ -2031,7 +2010,8 @@ esac
             .unwrap();
         assert_eq!(out.code, Some(REMOTE_255));
         assert!(
-            out.stdout.contains("a <&> ' \" $id\nEOF\nnext\n"),
+            out.stdout
+                .contains("a <&> ' \" $id\nEOF\nYOKE_RESUME_SCRIPT\nYOKE_RESUME_SCRIPT_\nnext\n"),
             "{}",
             out.stdout
         );
@@ -2114,18 +2094,25 @@ esac
     }
 
     #[test]
-    fn remote_resume_preserves_missing_folder_and_rejects_invalid_plist_characters() {
+    fn remote_resume_preserves_missing_folder_and_arbitrary_argument_characters() {
         let rig = gui_rig();
         let argv = vec!["kitchen".into(), "open".into(), "--resume".into()];
         let missing = rig.dir.path().join("missing");
         assert!(
             matches!(rig.bridge.run("box", missing.to_str(), &argv, CALL_TIMEOUT), Err(BridgeError::Invalid(message)) if message.contains("folder not found"))
         );
+        let folder = rig.dir.path().join("dir <&> ' \u{1}");
+        fs::create_dir(&folder).unwrap();
+        let out = rig
+            .bridge
+            .run("box", folder.to_str(), &argv, CALL_TIMEOUT)
+            .unwrap();
+        assert_eq!(out.code, Some(REMOTE_255));
         let mut invalid = argv;
         invalid.push("bad\u{1}".into());
-        assert!(
-            matches!(rig.bridge.run("box", None, &invalid, CALL_TIMEOUT), Err(BridgeError::Invalid(message)) if message.contains("control characters"))
-        );
+        let out = rig.bridge.run("box", None, &invalid, CALL_TIMEOUT).unwrap();
+        assert_eq!(out.code, Some(REMOTE_255));
+        assert!(out.stdout.contains("bad\u{1}\n"));
     }
 
     #[test]
