@@ -26,3 +26,31 @@ function copy(text: string, label: string): HTMLButtonElement {
   b.classList.add("code-copy");
   return b;
 }
+
+const FENCE = /\n?```[^\n`]*\n([\s\S]*?)\n?```\n?/g;
+const INLINE = /`([^`\n]+)`/g;
+
+/** Plain text with its code drawn as chat draws it: a ```fenced``` block as a code block,
+ *  `inline` code as a chip, each with its copy button; the rest stays text. */
+export function codeRuns(raw: string): (HTMLElement | string)[] {
+  const text = raw.replace(/\r\n?/g, "\n");
+  const out: (HTMLElement | string)[] = [];
+  let at = 0;
+  for (const m of text.matchAll(FENCE)) {
+    out.push(...inlineRuns(text.slice(at, m.index)), codeBlock(m[1]));
+    at = m.index + m[0].length;
+  }
+  out.push(...inlineRuns(text.slice(at)));
+  return out.filter((x) => x !== "");
+}
+
+function inlineRuns(text: string): (HTMLElement | string)[] {
+  const out: (HTMLElement | string)[] = [];
+  let at = 0;
+  for (const m of text.matchAll(INLINE)) {
+    out.push(text.slice(at, m.index), codeChip(m[1]));
+    at = m.index + m[0].length;
+  }
+  out.push(text.slice(at));
+  return out;
+}
