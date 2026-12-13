@@ -199,7 +199,11 @@ fn inspect(remote: &impl Remote, target: &Target) -> Result<Check> {
             })
             .map(|s| s.to_string())
     };
-    if provider == "claude" && fields.contains_key("signin_url") && url.is_none() {
+    if phase == "signin"
+        && provider == "claude"
+        && fields.contains_key("signin_url")
+        && url.is_none()
+    {
         phase = "blocked";
         detail = "Claude's sign-in link couldn't be read. Cancel setup and try again.";
     }
@@ -247,7 +251,13 @@ fn install_artifact(remote: &impl Remote, target: &Target, name: &str, bytes: &[
         return Err(failed("Invalid worker artifact."));
     }
     let hash = format!("{:x}", Sha256::digest(bytes));
-    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+    let raw_encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+    // Short heredoc lines keep /bin/sh's parser fast for real release-sized executables.
+    let mut encoded = String::with_capacity(raw_encoded.len() + raw_encoded.len() / 76 + 1);
+    for line in raw_encoded.as_bytes().chunks(76) {
+        encoded.push_str(std::str::from_utf8(line).expect("base64 is ASCII"));
+        encoded.push('\n');
+    }
     let body = format!(
         r#"set -eu
 [ ! -L "$root" ] && [ ! -L "$root/bin" ] || exit 22
@@ -416,6 +426,27 @@ fn select_engine<'a>(
             )
         })
 }
+fn wait_for_engine(
+    mut list: impl FnMut() -> Result<Vec<crate::bridge::KitchenInfo>>,
+    target: &Target,
+    canonical: &str,
+    cancelled: impl Fn() -> bool,
+    pause: Duration,
+) -> Result<crate::bridge::KitchenInfo> {
+    for _ in 0..20 {
+        if cancelled() {
+            return Err(failed("Worker setup stopped."));
+        }
+        let engines = list()?;
+        if let Some(engine) = select_engine(&engines, target, canonical, None).filter(|k| k.running)
+        {
+            return Ok(engine.clone());
+        }
+        std::thread::sleep(pause);
+    }
+    Err(failed("The new supervisor hasn't confirmed it is running."))
+}
+
 fn valid_signin_code(code: &str) -> bool {
     !code.is_empty()
         && code.len() <= 4096
@@ -713,15 +744,13 @@ pub fn act(
                         "The swarm supervisor couldn't start. Existing swarms were kept.",
                     ));
                 }
-                b.list_kitchens(&target.host)?
-                    .into_iter()
-                    .filter(|k| k.running)
-                    .find(|k| {
-                        k.cwd
-                            .as_deref()
-                            .is_some_and(|cwd| cwd == check.folder || cwd == target.folder)
-                    })
-                    .ok_or_else(|| failed("The new supervisor hasn't confirmed it is running."))?
+                wait_for_engine(
+                    || b.list_kitchens(&target.host),
+                    &target,
+                    &check.folder,
+                    || stop.is_stopped() || cancel.load(Ordering::SeqCst),
+                    Duration::from_millis(500),
+                )?
             } else {
                 matching.unwrap().clone()
             };
@@ -1166,11 +1195,17 @@ mod tests {
                 if self.corrupt {
                     body = body.replace("IyEvYmluL3NoCg==", "YmFk");
                 }
-                let output = std::process::Command::new("/bin/sh")
-                    .args(["-c", &body])
+                use std::io::Write;
+                let mut child = std::process::Command::new("/bin/sh")
+                    .arg("-s")
                     .env_clear()
                     .env("HOME", &self.home)
-                    .output()?;
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()?;
+                child.stdin.take().unwrap().write_all(body.as_bytes())?;
+                let output = child.wait_with_output()?;
                 Ok(Output {
                     code: output.status.code(),
                     stdout: String::from_utf8_lossy(&output.stdout).into(),
@@ -1178,19 +1213,24 @@ mod tests {
                 })
             }
         }
-        for corrupt in [false, true] {
+        for (corrupt, large) in [(false, false), (true, false), (false, true)] {
             let dir = tempfile::tempdir().unwrap();
             let remote = Shell {
                 home: dir.path().into(),
                 corrupt,
             };
-            let result = install_artifact(&remote, &target(), "kitchen", b"#!/bin/sh\n");
+            let payload = if large {
+                vec![b'x'; 8 * 1024 * 1024]
+            } else {
+                b"#!/bin/sh\n".to_vec()
+            };
+            let result = install_artifact(&remote, &target(), "kitchen", &payload);
             let dest = dir.path().join(".local/share/yoke-worker/bin/kitchen");
             assert_eq!(result.is_ok(), !corrupt);
             assert_eq!(dest.exists(), !corrupt);
             if !corrupt {
                 install_artifact(&remote, &target(), "kitchen", b"replacement").unwrap();
-                assert_eq!(std::fs::read(&dest).unwrap(), b"#!/bin/sh\n");
+                assert_eq!(std::fs::read(&dest).unwrap(), payload);
             }
             let root = dest.parent().unwrap().parent().unwrap();
             assert!(!std::fs::read_dir(root).unwrap().any(|entry| entry
@@ -1220,7 +1260,7 @@ printf 'credential remains remote' > "$HOME/signed-in"
         .unwrap();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
         let root = dir.path().join(".local/share/yoke-worker");
-        let stale = root.join("auth.claude.stale");
+        let stale = root.join("auth.claude.stale1");
         std::fs::create_dir_all(&stale).unwrap();
         std::fs::write(stale.join(".yoke-owned"), "Yoke worker Claude sign-in\n").unwrap();
         std::fs::write(stale.join("pid"), "999999990\n").unwrap();
@@ -1287,6 +1327,70 @@ printf 'credential remains remote' > "$HOME/signed-in"
         assert!(!stale.exists());
         assert!(!root.join("claude-current").exists());
         assert_eq!(std::fs::read_to_string(keep.join("notes")).unwrap(), "keep");
+    }
+    #[test]
+    fn remote_signin_watchdog_terminates_its_own_child_group_without_an_ssh_disconnect() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("auth.pid");
+        let claude = dir.path().join("claude");
+        std::fs::write(
+            &claude,
+            "#!/bin/sh\nprintf '%s\\n' \"$$\" > \"$TEST_PID_FILE\"\nsleep 20\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let shell = include_str!("worker/supervisor-login.sh");
+        let js = shell
+            .split("<<'NODE'\n")
+            .nth(1)
+            .unwrap()
+            .split("\nNODE\n")
+            .next()
+            .unwrap()
+            .replace("const timeoutMs = 600000;", "const timeoutMs = 50;");
+        let mut child = std::process::Command::new("node")
+            .args(["-e", &js])
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    dir.path().display(),
+                    std::env::var("PATH").unwrap()
+                ),
+            )
+            .env("TEST_PID_FILE", &pid_file)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(4);
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() >= deadline {
+                if let Ok(pid) = std::fs::read_to_string(&pid_file)
+                    .unwrap_or_default()
+                    .trim()
+                    .parse::<i32>()
+                {
+                    // SAFETY: the PID was recorded by this test's own detached fake CLI.
+                    unsafe {
+                        libc::kill(-pid, libc::SIGKILL);
+                    }
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("remote watchdog did not end its fake login");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!child.wait_with_output().unwrap().status.success());
+        let pid = std::fs::read_to_string(pid_file)
+            .unwrap()
+            .trim()
+            .parse::<i32>()
+            .unwrap();
+        // SAFETY: signal zero only checks the fake CLI PID, which Node should have reaped.
+        assert_ne!(unsafe { libc::kill(pid, 0) }, 0);
     }
     #[test]
     fn supervisor_preparation_trusts_only_the_selected_project_in_its_private_profile() {
@@ -1395,6 +1499,41 @@ printf 'credential remains remote' > "$HOME/signed-in"
             select_engine(&engines, &t, "/canonical", None).unwrap().id,
             "canonical"
         );
+    }
+    #[test]
+    fn a_supervisor_may_register_after_open_returns_but_stop_ends_the_wait() {
+        let t = target();
+        let mut calls = 0;
+        let found = wait_for_engine(
+            || {
+                calls += 1;
+                Ok(if calls < 3 {
+                    vec![]
+                } else {
+                    vec![crate::bridge::KitchenInfo {
+                        id: "new".into(),
+                        name: "new".into(),
+                        cwd: Some(t.folder.clone()),
+                        running: true,
+                    }]
+                })
+            },
+            &t,
+            &t.folder,
+            || false,
+            Duration::ZERO,
+        )
+        .unwrap();
+        assert_eq!(found.id, "new");
+        assert_eq!(calls, 3);
+        assert!(wait_for_engine(
+            || panic!("cancelled setup must not poll"),
+            &t,
+            &t.folder,
+            || true,
+            Duration::ZERO
+        )
+        .is_err());
     }
     #[test]
     fn generated_scripts_are_valid_shell_without_executing_them() {

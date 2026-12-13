@@ -13,9 +13,9 @@ if (fs.existsSync(file) && fs.lstatSync(file).isSymbolicLink()) process.exit(22)
 const config = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
 if (!config || Array.isArray(config) || typeof config !== 'object') process.exit(22);
 config.hasCompletedOnboarding = true;
-config.projects ??= {};
-if (Array.isArray(config.projects) || typeof config.projects !== 'object') process.exit(22);
-config.projects[folder] ??= {};
+if (!Object.prototype.hasOwnProperty.call(config, "projects")) config.projects = {};
+if (!config.projects || Array.isArray(config.projects) || typeof config.projects !== 'object') process.exit(22);
+if (!Object.prototype.hasOwnProperty.call(config.projects, folder)) config.projects[folder] = {};
 config.projects[folder].hasTrustDialogAccepted = true;
 const tmp = file + '.yoke-' + process.pid;
 try {

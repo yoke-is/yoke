@@ -77,13 +77,13 @@ export function workerSetup(): HTMLElement {
     const previousProvider = current?.provider;
     let succeeded = false;
     try { const next = await call<WorkerCheck>("worker_setup", { target: signinCode ? {...target, signin_code: signinCode} : target, action: command.slice(7) }); if (mine !== generation) return; current = next; if (command === "worker_disconnect") attemptedStart = false; succeeded = true; error.textContent = ""; }
-    catch { if (mine !== generation) return; signing = false;
+    catch { if (mine !== generation) return; signing = false; awaitingExchange = false;
       if (command === "worker_start") { try { const recovered = await call<WorkerCheck>("worker_setup", {target,action:"status"}); if (mine !== generation) return; current = recovered; } catch { /* Keep the last confirmed facts. */ } }
       error.textContent = "This step didn't finish. Check the connection and try again; your files were kept."; }
     finally { if (mine === generation) { busy = false; paint(); } }
     if (previousProvider && current?.provider !== previousProvider) { signing = false; awaitingExchange = false; }
     if (command === "worker_login_code" && succeeded && current?.provider === "claude") { signing = true; awaitingExchange = true; deadline = Date.now() + 600_000; }
-    if (command === "worker_login" && succeeded) { signing = true; deadline = Date.now() + 600_000; }
+    if (command === "worker_login" && succeeded) { awaitingExchange = false; signing = true; deadline = Date.now() + 600_000; }
     if (succeeded && current?.phase === "ready" && ["worker_status", "worker_install"].includes(command)) { signing = false; void run("worker_start"); }
     else if (signing && current?.phase === "signin" && !(current.provider === "claude" && current.url && !awaitingExchange)) setTimeout(() => {
       if (mine !== generation) return;
