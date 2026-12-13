@@ -40,7 +40,8 @@ describe("an agent row's live preview", () => {
     // happy-dom lays nothing out: every element gets a visible box unless a test says otherwise.
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ top: 0, bottom: 600, left: 0, right: 300, width: 300, height: 600 } as DOMRect);
   });
-  afterEach(() => {
+  afterEach(async () => {
+    (await import("./agentPreview")).stopPreviews();
     vi.restoreAllMocks();
     el?.remove();
     Object.defineProperty(document, "hidden", { value: false, configurable: true });
@@ -98,6 +99,19 @@ describe("an agent row's live preview", () => {
     await pollPreviews();
     expect(peeks()).toEqual([]);
     expect(clear).toHaveBeenCalled();
+  });
+
+  it("stops its poll on request, so no read outlives the page; the next row drawn starts it again", async () => {
+    const set = vi.spyOn(window, "setInterval");
+    const clear = vi.spyOn(window, "clearInterval");
+    await panel();
+    const { agentPreview, stopPreviews, PREVIEW_MS } = await import("./agentPreview");
+    const polls = () => set.mock.calls.flatMap((c, i) => (c[1] === PREVIEW_MS ? [set.mock.results[i].value] : []));
+    expect(polls()).toHaveLength(1);
+    stopPreviews();
+    expect(clear).toHaveBeenCalledWith(polls()[0]);
+    agentPreview("p", "app");
+    expect(polls()).toHaveLength(2);
   });
 
   it("skips a row scrolled out of the window", async () => {
