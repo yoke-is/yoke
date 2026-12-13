@@ -11,6 +11,7 @@ import { roomFacts } from "../room";
 import { AGENT_TYPES, aliasFor, andList, deriveAlias, listCommand, listProblem, nextCookName, reachesPeople, type AgentType, type ChatList, type Hire, type HireBackend, type PlowChat } from "../addAgent";
 import { CONSOLE_URL, GROK_NAME, GROK_TARGET, type GrokKey } from "../grok";
 import { closeX } from "./closeX";
+import { openIn } from "./msgMenu";
 import { codeChip, withCode } from "./codeSnippet";
 import { startChatForm } from "./startChat";
 
@@ -133,6 +134,7 @@ function hireForm(p: Project, label: string, backend: HireBackend): HTMLElement 
     h("div", { class: "actions" }, add),
     out,
   );
+  if (backend === "codex") form.append(openAppRow("codex", "Or use Codex in its own app:", "Open the Codex app"));
   let busy = false;
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -247,7 +249,12 @@ function grokForm(): HTMLElement {
     }
   };
   void check();
-  return box;
+  return h("div", {}, box, openAppRow("grok", "Or use Grok in its own app:", "Open Grok Bot"));
+}
+
+/** A line under a tile's form that opens that agent's desktop app. */
+function openAppRow(app: "grok" | "codex", say: string, label: string): HTMLElement {
+  return h("p", { class: "help open-app" }, `${say} `, button(label, () => void openIn(app, null), "btn"));
 }
 
 type Bots = { aliases: Record<string, string>; plow_home: string | null };
