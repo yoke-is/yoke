@@ -408,6 +408,22 @@ describe("the host's card panel and moves", () => {
     await vi.waitFor(() => expect(drawer(el)!.querySelector<HTMLTextAreaElement>("textarea[name=comment]")!.value).toBe("half-typed"));
   });
 
+  it("gives an open card that only needs you the same instructions and Approve, headed Needs you", async () => {
+    const { el, writes, comments } = setup("open", { labels: ["needs-you"] });
+    comments.push({ author: "ops", text: "Unblock: approve the staging deploy.", created_at: null });
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    await openBead("yoke-5si.6");
+    await vi.waitFor(() => expect(drawer(el)!.querySelector(".unblock")).not.toBeNull());
+    const section = drawer(el)!.querySelector<HTMLElement>(".unblock")!;
+    expect(section.classList.contains("needs-you")).toBe(true);
+    expect(section.querySelector("h3")!.textContent).toBe("Needs you");
+    expect(section.textContent).not.toContain("Blocked");
+    expect(section.querySelector(".why")).toBeNull();
+    expect(drawer(el)!.querySelector<HTMLElement>(".drawer-head .chip")!.style.getPropertyValue("--dot")).toBe("var(--warn, #e07b00)");
+    section.querySelector<HTMLButtonElement>("button.approve")!.click();
+    await vi.waitFor(() => expect(writes).toEqual([{ kind: "comment", text: "Approved. Go ahead." }]));
+  });
+
   it("links a card waiting on another task to that task", async () => {
     const other = { ...task, id: "yoke-5si.7", title: "Other", status: "open" } as Bead;
     const { el } = setup("open", { dependencies: [{ depends_on_id: "yoke-5si.7", type: "blocks" }] }, [other]);
