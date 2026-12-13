@@ -3,14 +3,17 @@
 
 /** The spinner glyphs Claude Code and Codex lead their working line with. */
 const SPINNER = "·✢✳✶✻✽*◦•";
-/** A spinner, the activity, then its parenthesis: "✻ Booping… (36m 3s · ↓ 56.6k tokens · esc to interrupt)". */
-const WORKING = new RegExp(`^([${SPINNER}])\\s+(.+?)\\s+\\(([^()]*)\\)$`, "u");
-/** A running time ("6s", "36m 3s", "1h 2m"): only a working line's parenthesis has one. */
-const DURATION = /\b\d+[hms]\b/;
-const INTERRUPT = /^esc to interrupt$/i;
+/**
+ * A spinner, one word of activity ("Booping…", Codex's "Working"), then a parenthesis that opens
+ * with its running time or a key hint: "✻ Booping… (36m 3s · ↓ 56.6k tokens · esc to interrupt)".
+ * One word and the opening keep bulleted prose ("* Bump the timeout (default 10s)") out.
+ */
+const WORKING = new RegExp(`^([${SPINNER}]) (\\p{L}+(?:…|\\.\\.\\.)?) \\(((?:\\d+[hms]\\b|esc |ctrl\\+)[^()]*)\\)$`, "u");
+/** A key hint segment: "esc to interrupt", "ctrl+t to show todos", "shift+tab to cycle". */
+const HINT = /^(?:esc|ctrl\+\w|shift\+tab)\b.* to /i;
 
 /**
- * The lowest working line on an agent's screen, wherever it sits, without the interrupt hint;
+ * The lowest working line on an agent's screen, wherever it sits, without its key hints;
  * null when there is none (done, idle, or waiting on a prompt).
  */
 export function statusLine(screen: string[]): string | null {
@@ -18,10 +21,8 @@ export function statusLine(screen: string[]): string | null {
     const line = screen[i].replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
     const m = WORKING.exec(line);
     if (!m) continue;
-    const parts = m[3].split(/\s+[·•]\s+/);
-    if (!DURATION.test(m[3]) && !parts.some((x) => INTERRUPT.test(x))) continue;
-    const kept = parts.filter((x) => !INTERRUPT.test(x)).join(" · ");
-    return redact(`${m[1]} ${m[2]}${kept ? ` (${kept})` : ""}`);
+    const kept = m[3].split(/ [·•] /).filter((x) => !HINT.test(x)).map(redact).join(" · ");
+    return `${m[1]} ${redact(m[2])}${kept ? ` (${kept})` : ""}`;
   }
   return null;
 }

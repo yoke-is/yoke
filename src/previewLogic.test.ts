@@ -23,6 +23,9 @@ describe("an agent's status line", () => {
     // Codex's, with its own bullet and footer.
     expect(statusLine(["• Ran npx vitest", "", "◦ Working (6s • esc to interrupt)", "", "› ", "  ⏎ send   ⌃J newline   82% context left"])).toBe("◦ Working (6s)");
     expect(statusLine(["✶ Hatching… (esc to interrupt)"])).toBe("✶ Hatching…");
+    // Claude Code's other key hints go too.
+    expect(statusLine(["✻ Booping… (2m 1s · ↓ 3k tokens · esc to interrupt · ctrl+t to show todos)"])).toBe("✻ Booping… (2m 1s · ↓ 3k tokens)");
+    expect(statusLine(["✻ Booping… (esc to interrupt · ctrl+b to run in background)"])).toBe("✻ Booping…");
   });
 
   it("is found wherever it sits, the lowest one winning", () => {
@@ -35,10 +38,15 @@ describe("an agent's status line", () => {
     expect(statusLine([" Do you want to proceed?", " ❯ 1. Yes", "   2. No"])).toBeNull();
     expect(statusLine(["⏺ Bash(sleep 5)", "  ⎿  Running… (5s)", "• Ran tests (3 files)"])).toBeNull();
     expect(statusLine([])).toBeNull();
+    // Bulleted prose with a time in brackets is not a spinner line, and doesn't hide one above it.
+    expect(statusLine(["* Bump the timeout to 30s (default 10s)"])).toBeNull();
+    expect(statusLine(["• Waited for build (took 5m)"])).toBeNull();
+    expect(statusLine(["· Retry (default 10s)"])).toBeNull();
+    expect(statusLine(["✻ Booping… (12s · ↓ 1k tokens)", "* Bump the timeout to 30s (default 10s)"])).toBe("✻ Booping… (12s · ↓ 1k tokens)");
   });
 
   it("hides a secret on the line", () => {
-    expect(statusLine(["✻ Reading ghp_abcdefghijklmnopqrstuvwxyz0123… (2s)"])).toBe("✻ Reading •••… (2s)");
+    expect(statusLine(["✻ Booping… (2s · token=abc123secretvalue)"])).toBe("✻ Booping… (2s · token=•••)");
   });
 });
 
