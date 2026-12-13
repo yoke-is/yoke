@@ -5,6 +5,7 @@
 // its polling; main.ts mounts it.
 import "./board.css";
 import { riskOf } from "./riskLogic";
+import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
 import { keepingScroll } from "./scroll";
 import { taskTextRuns } from "./taskTextLogic";
 import { chiclet } from "./components/chiclet";
@@ -215,6 +216,7 @@ class Board {
 
   stop() {
     this.stopped = true;
+    stopTaskPanelResize(this.el);
     window.clearInterval(this.timer);
     // The board is going away: save what it can, and close the canvas whatever the answer.
     void this.closeCanvas(true);
@@ -643,6 +645,7 @@ class Board {
   }
 
   private renderContent() {
+    if (!this.detail) stopTaskPanelResize(this.el);
     this.onCards = this.workers();
     this.onCardsKey = workersKey(this.onCards);
     this.drawnStartReason = this.startReason();
@@ -713,7 +716,7 @@ class Board {
     }
     if (this.menu) nodes.push(this.priorityMenu(this.menu));
     if (this.rankMenu) nodes.push(this.rankChoices(this.rankMenu, model.epics));
-    if (this.detail) nodes.push(this.drawer(this.detail.id, this.room ? this.shared(this.detail.id) : this.detail.data));
+    if (this.detail) nodes.push(h("div", { class: "task-panel-shade", "aria-hidden": "true" }), this.drawer(this.detail.id, this.room ? this.shared(this.detail.id) : this.detail.data));
     if (this.blocking) nodes.push(this.reasonPrompt(this.blocking));
     if (this.note) {
       const n = this.note;
@@ -1216,7 +1219,7 @@ class Board {
     }
     const actions = h("span", { class: "drawer-actions" }, talk, close);
     const head = h("div", { class: "drawer-head" }, this.idChip(id, data), canvas ? this.tabs(id, "details") : "", actions);
-    const panel = h("aside", { class: "drawer", "aria-label": "Task details", "data-scroll-scope": `task:${this.project.id}:${id}` }, head, ...body);
+    const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, taskPanelResize(this.el), h("div", { class: "task-panel-content", "data-scroll-scope": `task:${this.project.id}:${id}` }, head, ...body));
     for (const text of panel.querySelectorAll<HTMLElement>(".desc, .comment p, .comment .text")) decorateMessageReferences(text, (id) => this.links.show(id));
     panel.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") this.close();

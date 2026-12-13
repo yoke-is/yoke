@@ -1,0 +1,74 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { boardView, openBead, stopBoard } from "./board";
+import { hostBoard, hostTask } from "./boardTestFixtures";
+
+beforeEach(() => {
+  const saved = new Map<string,string>();
+  vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string,v: string) => saved.set(k,v) });
+});
+
+afterEach(() => { stopBoard(); document.body.replaceChildren(); vi.unstubAllGlobals(); });
+
+async function open() {
+  const fixture = hostBoard();
+  await vi.waitFor(() => expect(fixture.el.querySelector('[data-bead]')).not.toBeNull());
+  await openBead(hostTask.id);
+  return fixture;
+}
+
+describe("task panel resizing", () => {
+  it("has a left resize edge and remembers a drag across a new Board instance", async () => {
+    const saved = new Map<string,string>();
+    vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string,v: string) => saved.set(k,v) });
+    const {el,call} = await open();
+    vi.spyOn(el,"getBoundingClientRect").mockReturnValue({width:1000} as DOMRect);
+    const handle=el.querySelector<HTMLElement>('[aria-label="Resize the task panel"]')!;
+    expect(handle).not.toBeNull();
+    expect(handle.getAttribute("role")).toBe("separator");
+    handle.dispatchEvent(new PointerEvent("pointerdown",{button:0,clientX:580,bubbles:true}));
+    window.dispatchEvent(new PointerEvent("pointermove",{clientX:400}));
+    window.dispatchEvent(new PointerEvent("pointerup"));
+    expect(el.style.getPropertyValue("--task-panel-w")).toBe("600px");
+    expect(el.querySelector('.task-panel-shade')).not.toBeNull();
+    stopBoard();
+    const fresh=boardView({id:"p1",name:"Yoke",folder:"/work/yoke",kitchen:{host:"local",name:"kitchen"}},call as never,false);
+    document.body.replaceChildren(fresh);
+    await openBead(hostTask.id);
+    expect(fresh.style.getPropertyValue("--task-panel-w")).toBe("600px");
+    fresh.querySelector<HTMLButtonElement>('.drawer button.close')!.click();
+    await vi.waitFor(() => expect(fresh.querySelector('.task-panel-shade')).toBeNull());
+  });
+
+  it("supports arrow keys, clamps widths, and ends a drag on cancel",async()=>{
+    const {el}=await open();
+    vi.spyOn(el,"getBoundingClientRect").mockReturnValue({width:1000} as DOMRect);
+    const handle=el.querySelector<HTMLElement>('[aria-label="Resize the task panel"]')!;
+    expect(handle).not.toBeNull();
+    handle.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowLeft",bubbles:true}));
+    expect(el.style.getPropertyValue("--task-panel-w")).toBe("436px");
+    handle.dispatchEvent(new PointerEvent("pointerdown",{button:0,clientX:500,bubbles:true}));
+    window.dispatchEvent(new PointerEvent("pointermove",{clientX:-2000}));
+    expect(el.style.getPropertyValue("--task-panel-w")).toBe("900px");
+    window.dispatchEvent(new PointerEvent("pointercancel"));
+    window.dispatchEvent(new PointerEvent("pointermove",{clientX:900}));
+    expect(el.style.getPropertyValue("--task-panel-w")).toBe("900px");
+    expect(document.body.classList.contains('resizing')).toBe(false);
+  });
+  it("shrinks from the visible width after the Board narrows", async () => {
+    const {el}=await open();
+    const rect=vi.spyOn(el,"getBoundingClientRect").mockReturnValue({width:1000} as DOMRect);
+    const handle=el.querySelector<HTMLElement>('[aria-label="Resize the task panel"]')!;
+    handle.dispatchEvent(new PointerEvent("pointerdown",{button:0,clientX:500,bubbles:true}));
+    window.dispatchEvent(new PointerEvent("pointermove",{clientX:-2000}));
+    window.dispatchEvent(new PointerEvent("pointerup"));
+    rect.mockReturnValue({width:800} as DOMRect);
+    handle.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowRight",bubbles:true}));
+    expect(el.style.getPropertyValue("--task-panel-w")).toBe("704px");
+    expect(handle.getAttribute("aria-valuenow")).toBe("704");
+    expect(handle.getAttribute("aria-valuemax")).toBe("720");
+    handle.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowLeft",bubbles:true}));
+    expect(el.style.getPropertyValue("--task-panel-w")).toBe("720px");
+  });
+
+});
