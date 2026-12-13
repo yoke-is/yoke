@@ -544,6 +544,11 @@ mod tests {
             unchecked: Some(Unchecked::Measure),
         };
         assert_eq!(json(&failed)["unchecked"], "measure");
+        let broken = VoiceMatch {
+            unchecked: Some(Unchecked::Model),
+            ..failed
+        };
+        assert_eq!(json(&broken)["unchecked"], "model");
     }
 
     #[test]

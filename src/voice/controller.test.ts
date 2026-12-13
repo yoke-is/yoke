@@ -745,12 +745,15 @@ describe("only the owner's voice (speaker check)", () => {
     expect(c.view().draft).toBe("");
     expect(c.view().countdown).toBeNull();
     expect(c.view().held).toEqual({ text: "Let's move all this stuff away from the door.", count: 1, unchecked: "model" });
+    expect(fb.logged.filter((l) => l.startsWith("held-unchecked"))).toEqual(['held-unchecked {"words":9}']);
     // Only the latest is described: a scored one after it shows as plainly not you.
     fb.emit({ type: "partial", text: "Did you feed the dog this morning?", voice: other });
     expect(c.view().held).toEqual({ text: "Did you feed the dog this morning?", count: 2 });
     c.dismissHeld();
+    expect(c.view().held).toBeNull();
     fb.emit({ type: "partial", text: "Let's move all this stuff away from the door.", voice: unchecked });
-    expect(fb.logged).toContain('held-unchecked {"words":9}');
+    expect(fb.logged.filter((l) => l.startsWith("held-unchecked"))).toHaveLength(2);
+    expect(c.view().held?.count).toBe(1);
     // It was me still moves it into the box, where it waits for Send.
     c.claimHeld();
     expect(c.view().draft).toBe("Let's move all this stuff away from the door.");
