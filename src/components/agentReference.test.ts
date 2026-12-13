@@ -31,3 +31,13 @@ it("keeps unknown, embedded, path and ambiguous names literal, and uses only the
   const out = agentReferences(p, text, ambiguous, { "ap-cook": "AP", other: "AP" }, vi.fn());
   expect(out.filter(x => typeof x !== "string").map(x => (x as HTMLElement).textContent)).toEqual(["AD"]);
 });
+
+it("matches literal names, ordinary roster words and punctuation without matching Unicode word neighbours", () => {
+  const extra = [...roster, { ...roster[0], name: "c++" }, { ...roster[0], name: "app" }];
+  const runs = agentReferences(p, "(cx-g), cx-g. écx-g cx-gé c++ app", extra, {}, vi.fn());
+  expect(runs.filter(x => typeof x !== "string").map(x => (x as HTMLElement).textContent)).toEqual(["cx-g", "cx-g", "c++", "app"]);
+});
+
+it("leaves aliases ambiguous with another agent's real name unlinked", () => {
+  expect(agentReferences(p, "cx-g", roster, { "ap-cook": "cx-g" }, vi.fn())).toEqual(["cx-g"]);
+});
