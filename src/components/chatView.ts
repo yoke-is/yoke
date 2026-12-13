@@ -245,10 +245,11 @@ function beadRuns(p: Project, text: string): (Node | string)[] {
  *  `mem:<key>` as memory pills that open it in the Memory view. */
 function paragraphs(p: Project, text: string): HTMLElement[] {
   return markdown(
-    text.replace(/(?:Saved as|added to memory)\s+(mem:([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?))/gi, (whole, ref: string, key: string) => savedMemory(p.id, key) ? `Memory saved ${ref}` : whole),
+    text,
     (t) =>
       // Memory keys first: a key may be a bead id (mem:srch-44), and then it's the key.
-      splitMemoryKeys(t).flatMap((m) =>
+      // Plain confirmation phrases only; Markdown code remains literal.
+      splitMemoryKeys(t.replace(/(?:Saved as|added to memory)\s+(mem:([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?))/gi, (whole, ref: string, key: string) => savedMemory(p.id, key) ? `Memory saved ${ref}` : whole)).flatMap((m) =>
         m.key ? [memoryChip(m.key, p.id)] : beadRuns(p, m.text),
       ),
     runAction(p),

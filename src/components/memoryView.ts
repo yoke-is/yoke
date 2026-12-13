@@ -140,7 +140,7 @@ async function write(p: Project, key: string, text: string, priority: number | n
 
 function revealFocus() {
   if (!focusKey) return;
-  const row = document.querySelector(`.memory [data-id="${CSS.escape(`mem:${focusKey}`)}"], .memory [data-id="${CSS.escape(focusKey)}"]`);
+  const row = document.querySelector(`.memory [data-id="${CSS.escape(`mem:${focusKey}`)}"]`);
   row?.scrollIntoView({ block: "nearest" });
   row?.querySelector<HTMLTextAreaElement>("textarea")?.focus();
 }
@@ -335,11 +335,17 @@ function timeline(items: Item[]): HTMLElement {
     const k = KIND[it.category];
     const row = h(
       "li",
-      { class: `mem-row ${it.category}${(picked === it.id || picked === `mem:${it.id}`) ? " on" : ""}`, "data-id": it.id },
+      { class: `mem-row ${it.category}${picked === it.id ? " on" : ""}`, "data-id": it.id },
       h("article", { class: "mem-card" },
         h("div", { class: "mem-card-head" }, h("time", {}, time(it.at)), h("span", { class: "mem-kind" }, icon(k.icon, 14), k.word)),
         h("p", { class: "mem-text" }, it.text),
-        it.category === "memory" ? memoryPill(it.id, () => { focusMemory(it.id); render(); revealFocus(); }) : null,
+        it.category === "memory" ? memoryPill(it.id, () => {
+          edit(null);
+          focusKey = null;
+          picked = it.id;
+          render();
+          document.querySelector(`.mem-timeline [data-id="${CSS.escape(it.id)}"]`)?.scrollIntoView({ block: "nearest" });
+        }) : null,
         ...it.beads.map((b) => h("span", { class: "mem-id" }, b)),
         credit(it, true),
       ),
