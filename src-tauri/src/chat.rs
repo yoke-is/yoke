@@ -147,22 +147,32 @@ pub struct Polled {
     pub errors: Vec<(String, String)>,
 }
 
-/// Image bytes belong to the local chat, never text-only integrations or shell arguments.
+/// Image bytes, including code examples, stay out of text-only exports and shell arguments.
 pub fn text_only(text: &str) -> String {
+    text_with_image_notice(text, "[Image attached]")
+}
+
+pub fn text_with_image_notice(text: &str, notice: &str) -> String {
+    static IMAGE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let image = IMAGE.get_or_init(|| {
+        regex::Regex::new(
+            r"^!\[[^\]\r\n]*\]\(data:image/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}\)$",
+        )
+        .unwrap()
+    });
     text.split_inclusive('\n')
         .map(|line| {
-            let trimmed = line.trim();
-            if trimmed.starts_with("![")
-                && trimmed.contains("](data:image/")
-                && trimmed.ends_with(')')
-            {
-                if line.ends_with('\n') {
-                    "[Image attached]\n"
+            if image.is_match(line.trim()) {
+                let ending = if line.ends_with("\r\n") {
+                    "\r\n"
+                } else if line.ends_with('\n') {
+                    "\n"
                 } else {
-                    "[Image attached]"
-                }
+                    ""
+                };
+                format!("{notice}{ending}")
             } else {
-                line
+                line.to_string()
             }
         })
         .collect()
@@ -670,6 +680,24 @@ mod tests {
             is_final,
             text: "ok".into(),
         }
+    }
+
+    #[test]
+    fn text_only_keeps_prose_and_line_endings_but_removes_image_bytes() {
+        let image = "![A](data:image/png;base64,aGVsbG8=)";
+        assert_eq!(text_only(image), "[Image attached]");
+        assert_eq!(
+            text_only(&format!("before\r\n{image}\r\nafter")),
+            "before\r\n[Image attached]\r\nafter"
+        );
+        let prose = format!("{image} see (note)");
+        assert_eq!(text_only(&prose), prose);
+        assert_eq!(text_only("plain\r\ntext"), "plain\r\ntext");
+        // Code examples also stay out of text-only exports so their image bytes cannot upload.
+        assert_eq!(
+            text_only(&format!("```\n{image}\n```")),
+            "```\n[Image attached]\n```"
+        );
     }
 
     #[test]
