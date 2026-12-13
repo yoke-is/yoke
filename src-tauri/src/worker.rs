@@ -680,13 +680,13 @@ pub fn act(
                 &target.host,
                 &script(&target, include_str!("worker/supervisor-stop.sh")),
                 Duration::from_secs(40),
-                &|| stop.is_stopped(),
+                &|| false,
             )
             .is_ok_and(|out| out.success());
         let detail = if signin_stopped {
             "Cancellation requested. Check this Mac to confirm setup stopped. Installed tools and project files were kept."
         } else {
-            "Cancellation requested, but Yoke couldn't confirm that a Claude sign-in on this Mac ended; one left running ends within 10 minutes. Check this Mac to confirm setup stopped. Installed tools and project files were kept."
+            "Cancellation requested, but Yoke couldn't confirm that a Claude sign-in on this Mac ended. Check this Mac to confirm setup stopped. Installed tools and project files were kept."
         };
         return Ok(connected(&b, &target, empty_check(&target, detail)));
     }
@@ -1686,18 +1686,21 @@ IFS= read -r code
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().to_path_buf();
         let root = fake_claude_worker(&home);
-        let spawn = || {
+        // Separate sessions may differ in zone and locale; identities must still match.
+        let spawn = |zone: &str| {
             std::process::Command::new("/bin/sh")
                 .args(["-c", &script(&target(), SUPERVISOR_LOGIN)])
                 .env_clear()
                 .env("HOME", &home)
                 .env("PATH", "/usr/bin:/bin")
+                .env("TZ", zone)
+                .env("LC_ALL", "fr_FR.UTF-8")
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .spawn()
                 .unwrap()
         };
-        let first = Arc::new(Mutex::new(spawn()));
+        let first = Arc::new(Mutex::new(spawn("Asia/Tokyo")));
         let first_pid = first.lock().unwrap().id() as i32;
         // Reap the surviving shell as soon as it exits, as sshd would.
         let reaper = {
@@ -1718,7 +1721,7 @@ IFS= read -r code
                 read_pid(&home.join("leader.0")),
                 read_pid(&home.join("helper.0")),
             );
-            second = Some(spawn());
+            second = Some(spawn("America/Los_Angeles"));
             wait_until("retried sign-in link", 15, || {
                 published_attempt(&root).is_some_and(|a| a != attempt)
                     && home.join("helper.1").exists()
