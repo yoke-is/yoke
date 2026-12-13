@@ -70,3 +70,42 @@ export function outcomeText(b: BackedUp): string {
       return `${b.path} wasn't backed up: ${o.message}`;
   }
 }
+
+export type RestoreOutcome =
+  | { kind: "restored"; sha256: string; replaced: boolean; excluded: string[] }
+  | { kind: "same" }
+  | { kind: "differs" }
+  | { kind: "failed"; message: string };
+
+export interface Restored {
+  path: string;
+  outcome: RestoreOutcome;
+}
+
+/** Rows a Restore button is offered on: a backup there is one of, on this Mac or not. */
+export function canRestore(row: EnvRow): boolean {
+  return row.state === "only_in_vault" || row.state === "changed" || row.state === "unknown";
+}
+
+/** Restoring this row would replace a file here, so it asks first. */
+export function restoreReplaces(row: EnvRow): boolean {
+  return row.state !== "only_in_vault";
+}
+
+/** What one restore did, as the person reads it. */
+export function restoreText(r: Restored): string {
+  const o = r.outcome;
+  switch (o.kind) {
+    case "restored": {
+      const kept = o.replaced ? ` The file it replaced is kept as ${r.path}.yoke-replaced.` : "";
+      const rule = o.excluded.length ? " Yoke added an ignore rule for it in the repository's info/exclude." : "";
+      return `Restored ${r.path} from 1Password.${kept}${rule}`;
+    }
+    case "same":
+      return `${r.path} already matches its backup.`;
+    case "differs":
+      return `${r.path} here differs from its backup.`;
+    case "failed":
+      return `${r.path} wasn't restored: ${o.message}`;
+  }
+}
