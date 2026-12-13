@@ -16,6 +16,7 @@ pub mod devserver;
 pub mod exec;
 pub mod grok;
 pub mod guest;
+pub mod instructions;
 pub mod kitchens;
 pub mod links;
 pub mod owners;
@@ -101,6 +102,10 @@ const HOST_ONLY: &[&str] = &[
     "agent_press",
     "agent_retire",
     "agent_hire",
+    "agent_instructions",
+    "agent_instructions_set",
+    "agent_instructions_reset",
+    "set_default_instructions",
     "agent_paste_image",
     "room_view",
     "room_create",
@@ -827,6 +832,8 @@ struct SettingsView {
     replacements: Vec<replacements::Replacement>,
     /// Set when `replacements.json` couldn't be read and was moved aside to this file.
     replacements_moved: Option<String>,
+    /// What new agents start with.
+    instructions: String,
     sparkle: SparkleView,
 }
 
@@ -849,6 +856,7 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             guidelines: b.store().guidelines_or_empty(),
             replacements: table,
             replacements_moved: moved.map(|p| p.display().to_string()),
+            instructions: instructions::default_text(b.store())?,
             sparkle: SparkleView {
                 projects: c.sparkle_projects,
                 has_key: sparkle::has_key(),
@@ -1316,6 +1324,54 @@ async fn agent_hire(
     .await
 }
 
+/// The instructions new agents start with.
+#[tauri::command]
+async fn set_default_instructions(b: State<'_, Bridge>, text: String) -> R<()> {
+    blocking(&b, move |b| {
+        Ok(instructions::set_default(b.store(), &text)?)
+    })
+    .await
+}
+
+/// An agent's own instructions, or the default to start from (its ⋯ menu).
+#[tauri::command]
+async fn agent_instructions(
+    b: State<'_, Bridge>,
+    id: String,
+    cook: String,
+) -> R<instructions::AgentInstructions> {
+    blocking(&b, move |b| {
+        Ok(instructions::get(b, &b.store().get_project(&id)?, &cook)?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn agent_instructions_set(
+    b: State<'_, Bridge>,
+    id: String,
+    cook: String,
+    text: String,
+) -> R<()> {
+    blocking(&b, move |b| {
+        Ok(instructions::set(
+            b,
+            &b.store().get_project(&id)?,
+            &cook,
+            &text,
+        )?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn agent_instructions_reset(b: State<'_, Bridge>, id: String, cook: String) -> R<()> {
+    blocking(&b, move |b| {
+        Ok(instructions::reset(b, &b.store().get_project(&id)?, &cook)?)
+    })
+    .await
+}
+
 /// Make a file the person picked readable by `id`'s agents; returns where they can read it.
 #[tauri::command]
 async fn chat_attach(b: State<'_, Bridge>, id: String, path: String) -> R<capture::Attachment> {
@@ -1578,6 +1634,10 @@ pub fn run() {
             agent_press,
             agent_retire,
             agent_hire,
+            agent_instructions,
+            agent_instructions_set,
+            agent_instructions_reset,
+            set_default_instructions,
             agent_paste_image,
             room_view,
             room_create,

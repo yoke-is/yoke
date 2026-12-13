@@ -32,6 +32,8 @@ interface SettingsData {
   replacements?: Replacement[];
   /** Where an unreadable replacements file was moved aside to. */
   replacements_moved?: string | null;
+  /** What new agents start with. */
+  instructions: string;
   sparkle?: { projects: string[]; has_key: boolean };
 }
 
@@ -98,6 +100,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
   const accounts = accountsSection(call);
   const yourVoice = voiceprintSection(call);
   const guidelines = h("textarea", { name: "guidelines", rows: "5", "aria-label": "Guidelines", placeholder: "For example: Lead with what needs me. Keep replies short." });
+  const instructions = h("textarea", { name: "instructions", rows: "8", "aria-label": "Instructions for new agents", spellcheck: "false" });
   const sparkleKey = h("input", { type: "password", name: "sparkle_key", "aria-label": "Sparkle API key", autocomplete: "off", spellcheck: "false" });
   let guidelinesLoaded = false;
   // The replacements table as edited; saved whole on each change.
@@ -137,6 +140,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
     drawReplacements();
     replacementRows.querySelector<HTMLInputElement>("tr:last-child input")?.focus();
   };
+  let instructionsLoaded = false;
   let homeLoaded = false;
   let toolsLoaded = false;
 
@@ -176,6 +180,10 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
     if (d && !guidelinesLoaded) {
       guidelines.value = d.guidelines;
       guidelinesLoaded = true;
+    }
+    if (d && !instructionsLoaded) {
+      instructions.value = d.instructions;
+      instructionsLoaded = true;
     }
     if (d && !homeLoaded) {
       home.value = d.bots.plow_home ?? "";
@@ -249,6 +257,18 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
         h("div", { class: "row" }, btn("Add replacement", addReplacement)),
       ),
       yourVoice,
+      h(
+        "section",
+        {},
+        h("h2", {}, "Agents"),
+        h(
+          "p",
+          { class: "help" },
+          "Every agent you add from now on starts with these. Agents you already have keep theirs: to change one, use the ⋯ beside it in the Agents panel.",
+        ),
+        instructions,
+        h("div", { class: "row" }, btn("Save", () => save(() => call("set_default_instructions", { text: instructions.value }), "Saved the instructions for new agents."))),
+      ),
       h(
         "section",
         {},
