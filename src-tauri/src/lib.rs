@@ -1582,9 +1582,11 @@ async fn memory_save(
 async fn memory_read(
     b: State<'_, Bridge>,
     t: State<'_, Arc<Threads>>,
+    s: State<'_, Arc<stop::Stop>>,
     id: String,
 ) -> R<sparkle::MemoryState> {
     let t = Arc::clone(t.inner());
+    let stopped = Arc::clone(s.inner());
     blocking(&b, move |b| {
         if !b.config().sparkle_projects.contains(&id) {
             return Ok(sparkle::MemoryState::Off);
@@ -1610,6 +1612,7 @@ async fn memory_read(
                 &host,
                 sparkle::WAIT,
                 &|| b.config().sparkle_projects.contains(&id),
+                &|| stopped.is_stopped(),
             ) {
                 Ok(moments) => {
                     // A read that found no memories may be one that can't: Sparkle has no built-in
