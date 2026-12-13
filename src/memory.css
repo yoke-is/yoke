@@ -142,3 +142,9 @@
   .memory .mem-history-head h2 { font-size: 12px; }
   .memory .mem-history-head button { padding: 3px 5px; font-size: 11px; }
 }
+
+.memory { position: relative; }
+.memory-panel .mem-edit { padding: 0; border: 0; background: transparent; }
+.memory-panel textarea { box-sizing: border-box; width: 100%; min-height: 140px; resize: vertical; }
+.memory-panel .row { flex-wrap: wrap; margin-top: 10px; }
+.memory-panel .mem-panel-links { margin-bottom: 14px; }

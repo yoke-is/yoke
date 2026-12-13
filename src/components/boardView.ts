@@ -10,7 +10,7 @@ import { taskStartReason } from "../taskStartLogic";
 import type { Project } from "../logic";
 import { beadMentions } from "../thread";
 import { showInChat } from "./chatView";
-import { focusMemory } from "./memoryView";
+import { focusMemory, savedMemory, savedTrail } from "./memoryView";
 import { referTo } from "./composer";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 
@@ -42,5 +42,9 @@ export function boardView(p: Project): HTMLElement {
     show: (key) => showInChat(p.id, key),
     refer: (id) => referTo(p, id),
     memory: state.role === "guest" ? undefined : (key) => { focusMemory(key); setView("memory"); },
+    memoryDetail: (key) => {
+      const m = state.role === "guest" ? undefined : savedMemory(p.id, key);
+      return { project: p.id, text: m?.text, trail: m && savedTrail(m) };
+    },
   }, () => workers(p), () => taskStartReason(state.status.get(p.id))));
 }

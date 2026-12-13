@@ -4,6 +4,7 @@
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
 import "./board.css";
+import { detailPanel } from "./components/detailPanel";
 import { riskOf } from "./riskLogic";
 import { keepingScroll } from "./scroll";
 import { taskTextRuns } from "./taskTextLogic";
@@ -58,7 +59,7 @@ import type { CanvasPanel, LivePanel } from "./canvas/panel";
 import type { CanvasAdapter } from "./canvas/adapter";
 import { splitBeadIds, type BeadMention } from "./thread";
 import { parseMarkdown, type Inline } from "./markdown";
-import { memoryReferences } from "./components/memoryReference";
+import { memoryReferences, type MemoryPillDetail } from "./components/memoryReference";
 import { decorateMessageReferences } from "./components/messageReference";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -74,6 +75,7 @@ export interface ChatLinks {
   /** Start a chat message about a bead ("re: <id> "), shown in the chat. */
   refer?: (id: string) => void;
   memory?: (key: string) => void;
+  memoryDetail?: (key: string) => MemoryPillDetail;
 }
 const NO_LINKS: ChatLinks = { mentions: () => [], show: () => {} };
 
@@ -975,7 +977,7 @@ class Board {
         else if (run.kind === "pr") void this.call("open_url", { url: run.url }).catch((err) => this.toast(`Couldn't open the link: ${asUiError(err).message}`));
       });
       return pill;
-    })));
+    }), (key) => this.links.memoryDetail?.(key) ?? { project: this.project.id }));
   }
 
   private card(b: Bead, byId: Map<string, Bead>): HTMLElement {
@@ -1209,11 +1211,8 @@ class Board {
     }
     const actions = h("span", { class: "drawer-actions" }, talk, close);
     const head = h("div", { class: "drawer-head" }, this.idChip(id, data), canvas ? this.tabs(id, "details") : "", actions);
-    const panel = h("aside", { class: "drawer", "aria-label": "Task details", "data-scroll-scope": `task:${this.project.id}:${id}` }, head, ...body);
+    const panel = detailPanel("Task details", `task:${this.project.id}:${id}`, head, body, () => this.close());
     for (const text of panel.querySelectorAll<HTMLElement>(".desc, .comment p, .comment .text")) decorateMessageReferences(text, (id) => this.links.show(id));
-    panel.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape") this.close();
-    });
     return panel;
   }
 
