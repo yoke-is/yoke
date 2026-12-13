@@ -72,7 +72,7 @@ trap 'rm -f "$1" "$t"' EXIT
 t="$2.tmp.$$"
 cat "$1" > "$t"
 h=$({ shasum -a 256 2>/dev/null || sha256sum; } < "$3" | cut -c1-64)
-[ -n "$h" ] || { echo "can't hash the scene: this Mac has neither shasum nor sha256sum" >&2; exit 5; }
+[ -n "$h" ] || { echo "can't hash the scene: it's unreadable, or there's no shasum or sha256sum" >&2; exit 5; }
 [ "$h" = "$4" ] || exit 4
 mv -f "$t" "$2""#;
 
@@ -485,6 +485,15 @@ esac
         save_picture(&rig.bridge, &p, "b-1", "c1", Some(PNG), &scene_sha("other")).unwrap();
         assert!(!dir.join("c1.png").exists());
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "no temp file left");
+        // A scene that can't be hashed is an error, not a changed scene.
+        use std::os::unix::fs::PermissionsExt;
+        let scene = dir.join("c1.excalidraw");
+        fs::set_permissions(&scene, fs::Permissions::from_mode(0o000)).unwrap();
+        let err = save_picture(&rig.bridge, &p, "b-1", "c1", Some(PNG), &scene_sha(SCENE));
+        fs::set_permissions(&scene, fs::Permissions::from_mode(0o644)).unwrap();
+        let err = err.unwrap_err().to_string();
+        assert!(err.contains("c1.excalidraw: Permission denied"), "{err}");
+        assert!(!dir.join("c1.png").exists());
     }
 
     #[test]
