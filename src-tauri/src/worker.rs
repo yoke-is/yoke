@@ -1033,6 +1033,38 @@ pub fn act(
                         clear_cleanup(&b, &target)?;
                         return Ok(empty_check(&target, "Setup disconnected before a worker connection was added. Installed tools and project files were kept."));
                     }
+                    if cleanup_detail(&b, &target).is_some() {
+                        let out = remote.run(
+                            &script(&target, "cd \"$folder\" || exit 1\npwd -P"),
+                            Duration::from_secs(30),
+                        )?;
+                        let canonical = out.stdout.trim_end_matches(['\r', '\n']);
+                        if !out.success()
+                            || canonical.len() > 8192
+                            || !canonical.starts_with('/')
+                            || canonical.chars().any(char::is_control)
+                        {
+                            return Err(failed("The project folder couldn't be checked. Cleanup attention was kept."));
+                        }
+                        let listed = b.list_kitchens(&target.host)?;
+                        let projects = b.store().load_projects()?.unwrap_or_default();
+                        let saved = projects.iter().find(|p| {
+                            p.kitchen.host == target.host
+                                && (p.folder == target.folder || p.folder == canonical)
+                        });
+                        if select_engine(
+                            &listed,
+                            &target,
+                            canonical,
+                            saved.map(|p| p.kitchen.name.as_str()),
+                        )
+                        .is_some_and(|k| k.running)
+                        {
+                            return Err(failed("A supervisor is running in that folder. Existing agents were kept; retry setup to reconnect before disconnecting."));
+                        }
+                        clear_cleanup(&b, &target)?;
+                        return Ok(empty_check(&target, "Setup disconnected. No running supervisor was found for this folder; installed tools and project files were kept."));
+                    }
                     return Err(failed("No worker connection is recorded for this folder."));
                 }
             };
@@ -2044,10 +2076,52 @@ esac
             t,
             Action::Disconnect,
         );
-        assert!(
-            result.is_err(),
-            "an older stopped engine must not hide a newer running one"
-        );
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("supervisor is still running"));
+    }
+    #[test]
+    fn cleanup_without_an_engine_id_can_be_disconnected_only_after_the_folder_is_clear() {
+        for live in [false, true] {
+            let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
+            let folder = dir.path().join("project");
+            std::fs::create_dir(&folder).unwrap();
+            let t = Target {
+                host: "box".into(),
+                folder: folder.display().to_string(),
+                name: "Worker".into(),
+                signin_code: None,
+            };
+            if live {
+                let kitchen = dir.path().join("kitchen");
+                let body = std::fs::read_to_string(&kitchen)
+                    .unwrap()
+                    .replace("/work/chef", &t.folder);
+                std::fs::write(kitchen, body).unwrap();
+            }
+            cleanup_note(&bridge, &t, None);
+            let bridge = Arc::new(bridge);
+            let result = act(
+                Arc::clone(&bridge),
+                Arc::new(crate::stop::Stop::load(dir.path())),
+                t.clone(),
+                Action::Disconnect,
+            );
+            if live {
+                let error = result.unwrap_err().to_string();
+                assert!(
+                    error.contains("supervisor is running in that folder"),
+                    "{error}"
+                );
+                assert!(cleanup_detail(&bridge, &t).is_some());
+            } else {
+                let check = result.unwrap();
+                assert!(check.detail.contains("disconnected"));
+                assert!(!check.cleanup_pending);
+                assert!(cleanup_detail(&bridge, &t).is_none());
+            }
+        }
     }
     #[test]
     fn cleanup_review_failed_cleanup_is_visible_in_setup() {
@@ -2068,6 +2142,19 @@ esac
         assert!(cleanup_detail(&rig.bridge, &t).is_some());
         clear_cleanup(&rig.bridge, &t).unwrap();
         assert!(cleanup_detail(&rig.bridge, &t).is_none());
+    }
+    #[test]
+    fn unreadable_cleanup_history_is_visible_and_never_silently_erased() {
+        let rig = crate::bridge::tests::Rig::new();
+        std::fs::create_dir_all(rig.bridge.store().dir()).unwrap();
+        let path = rig.bridge.store().dir().join("worker-cleanup.json");
+        let original = b"unreadable attention data kept for recovery";
+        std::fs::write(&path, original).unwrap();
+        assert!(cleanup_detail(&rig.bridge, &target())
+            .unwrap()
+            .contains("couldn't be read"));
+        assert!(clear_cleanup(&rig.bridge, &target()).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
     }
     #[test]
     fn installer_skips_working_tools_and_cleans_only_its_own_failed_download() {
