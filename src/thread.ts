@@ -428,6 +428,8 @@ export interface BeadMention {
   key: string;
   who: string;
   at: number;
+  /** The whole message, with protocol markers removed, for expansion. */
+  text: string;
   /** The words around the id as they read, Markdown markers gone. */
   snippet: string;
   /** The same words with their Markdown (bold, code, links), to draw. */
@@ -516,10 +518,10 @@ export function beadMentions(turns: Turn[], id: string): BeadMention[] {
   const out: BeadMention[] = [];
   for (const t of turns) {
     const sent = t.posted ? null : around(t.text);
-    if (sent) out.push({ key: t.id, who: authorName(t.author), at: t.at, ...sent });
+    if (sent) out.push({ key: t.id, who: authorName(t.author), at: t.at, text: t.text, ...sent });
     t.replies.forEach((r, n) => {
       const reply = r.note ? null : around(stripMarkers(r.text));
-      if (reply) out.push({ key: `${t.id}#${n}`, who: r.from || t.label, at: r.at, ...reply });
+      if (reply) out.push({ key: `${t.id}#${n}`, who: r.from || t.label, at: r.at, text: stripMarkers(r.text), ...reply });
     });
   }
   return out.sort((a, b) => b.at - a.at);

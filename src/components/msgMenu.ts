@@ -14,12 +14,13 @@ export const openIn = (app: DesktopApp, text: string | null) => openInApp(app, t
 
 export function msgMenu(text: () => string): HTMLElement {
   const item = (app: DesktopApp) => {
-    const b = button(`Open in ${MENU_NAME[app]}`, () => (close(), void openIn(app, text())), "item");
+    const b = button(`Draft in ${MENU_NAME[app]}`, () => (close(), void openIn(app, text())), "item");
     b.setAttribute("role", "menuitem");
+    b.title = "Prepares this message in the desktop app. Long messages go on your clipboard to paste there.";
     return b;
   };
   const summary = h("summary", { class: "more", "aria-label": "More", title: "More" }, icon(Ellipsis, 14));
-  const menu = h("details", { class: "msg-menu" }, summary, h("div", { class: "items", role: "menu" }, item("grok"), item("codex"))) as HTMLDetailsElement;
+  const menu = h("details", { class: "msg-menu" }, summary, h("div", { class: "items", role: "menu" }, item("grok"), item("codex"), h("p", { class: "draft-help", role: "none" }, "You send it in the other app. Claude desktop isn't available from this menu."))) as HTMLDetailsElement;
   const close = () => (menu.open = false);
   menu.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && menu.open) {

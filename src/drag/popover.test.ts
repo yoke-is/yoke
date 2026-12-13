@@ -22,6 +22,14 @@ vi.mock("../voice/composer", () => ({
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
 
 describe("selection popover", () => {
+  it("tells the person when the selection contains redactions", async () => {
+    const { openPopover } = await import("./popover");
+    app.state.projects = [p];
+    const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 }, "[Selected in Yoke]\n[REDACTED SECRET]", () => {});
+    expect(pop.el.textContent).toContain("This selection contains [REDACTED SECRET] markers");
+    await pop.close();
+  });
+
   it("counts its project's room-conversation answers while open, and hides the marker", async () => {
     const { chat } = await import("../chat");
     const { ROOM_MARKER } = await import("../thread");

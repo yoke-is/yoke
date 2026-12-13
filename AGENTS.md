@@ -95,6 +95,7 @@ A release is cut on a person's Mac with `scripts/release-local.sh --notes FILE` 
 - The docs page must say it covers the release being cut ("These docs cover the current release, vX.Y.Z"); a stale version there is a `docs-release` gap.
 - Changelog gaps only warn while changelog-sync's latest run on main failed, and block again once it succeeds. A commit changelog-sync judged not user-facing has no entry, so it needs a `changelog:SHA7` waiver.
 - The release notes (`--notes`) are plain language, with a "What's new" section; they also feed the in-app What's new and latest.json.
+- In What's new, each `###` section gets a banner, and a bullet ending in `<!-- demo:ID -->` gets that demo's thumbnail (ids in `src/components/whatsNewDemos.ts`; GitHub doesn't show the comment). A bullet for a feature with no demo yet gets none.
 
 ## Ending a task: the report
 Every task ends with a report in this shape:
