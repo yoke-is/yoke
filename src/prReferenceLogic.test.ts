@@ -29,7 +29,7 @@ it("does not reinterpret language versions or explicitly named issues and tasks 
 });
 
 it("keeps file-shaped paths literal regardless of directory", () => {
-  for (const text of ["lib/index.ts#12", "app/page.tsx#5", "styles/main.css#7", "public/index.html#3", "vercel/next.js#42"]) {
+  for (const text of ["lib/index.ts#12", "app/page.tsx#5", "styles/main.css#7", "public/index.html#3", "cmd/server.go#10", "app/main.py#3", "docs/README.MD#2", "vercel/next.js#42"]) {
     expect(prReferences(text).filter(r=>r.kind === "pr")).toEqual([]);
   }
   expect(prReferences("PR #12 and #14").filter(r=>r.kind === "pr").map(r=>r.number)).toEqual([12, 14]);
