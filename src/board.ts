@@ -114,6 +114,8 @@ class Board {
   /** Settles once every closed canvas has saved. */
   private closing: Promise<void> = Promise.resolve();
   private beads: Bead[] | undefined;
+  /** A card the invite link opened on (`b=`): opened with its first canvas once the host's list shows it. */
+  private landingCanvas: string | null = null;
   private error: UiError | null = null;
   private filter: string | null = null;
   /** A label picked in a task's panel: the lanes show only tasks carrying it, until cleared. */
@@ -211,6 +213,7 @@ class Board {
       this.beads = beads;
       this.error = null;
       if (changed) this.render();
+      this.land(beads);
       this.onBeads(beads);
       // The open card's thread: an agent answers there with `bd comment`.
       if (this.detail && !this.room && !this.renaming && !this.posting) void this.reload(this.detail.id);
@@ -236,6 +239,8 @@ class Board {
     if (this.canvas && this.canvas.bead !== id && !(await this.closeCanvas())) return;
     if (this.canvas?.bead !== id) this.opening = null;
     if (this.detail?.id !== id) this.mentionsOpen = false;
+    // Another card opened by hand: the invite's canvas doesn't open over it later.
+    if (this.landingCanvas !== id) this.landingCanvas = null;
     // A picture that couldn't be drawn last time is tried again.
     for (const [key, url] of [...this.previews]) if (url === "") this.previews.delete(key);
     // A guest asks the host again each time: a canvas may have been added since.
@@ -386,6 +391,8 @@ class Board {
           onSent: this.room ? undefined : (dir, picture) => this.sentCanvas(id, dir, picture),
           // A guest's Send goes through the host, like a message: Admit and Hold apply.
           askHost: this.room ? () => this.call("guest_canvas_ask", { id: this.project.id, bead: id, canvas: name }) : undefined,
+          // Invite people, from this card: its link opens on this card.
+          onShare: this.room ? undefined : () => void import("./components/dialogs").then((m) => m.openDialog("invite", this.project.id, id)),
           live,
         });
         this.canvas = panel;
@@ -416,6 +423,18 @@ class Board {
     return room ? (await import("./canvas/live")).hostPanel(this.project.id, this.call, bead, canvas) : null;
   }
 
+  /** The card an invite link names, once the beads first arrive; a card the host hasn't
+   *  shared leaves the guest on the board. */
+  private land(beads: Bead[]) {
+    const id = landing;
+    // A guest's first list can come before the host's snapshot: wait for one with tasks.
+    if (id === null || !beads.length) return;
+    landing = null;
+    if (!beads.some((b) => b.id === id)) return;
+    if (this.room) this.landingCanvas = id;
+    void this.open(id);
+  }
+
   /** A guest's view of a card's canvases: the host says which there are, and each opens shared live. */
   private hostCanvasesSection(bead: string): HTMLElement | null {
     const ids = this.hostCanvases.get(bead);
@@ -428,6 +447,10 @@ class Board {
           if (this.stopped || this.hostCanvases.get(bead) !== "asking") return;
           this.hostCanvases.set(bead, got);
           this.render();
+          if (this.landingCanvas === bead) {
+            this.landingCanvas = null;
+            if (got?.length) void this.openCanvas(bead, got[0]);
+          }
         });
     }
     if (ids === undefined || ids === "asking") return h("p", { class: "muted" }, "Asking the host for this task's canvases…");
@@ -1293,6 +1316,12 @@ function when(iso: string): string {
 }
 
 let current: Board | null = null;
+/** The card the next board to list its beads opens on: from an invite link's `b=`. */
+let landing: string | null = null;
+
+export function landOn(bead: string) {
+  landing = bead;
+}
 
 function mentionKeys(found: BeadMention[]): string {
   return JSON.stringify(found.map((m) => [m.key, m.snippet]));

@@ -361,7 +361,7 @@ fn remove(b: &KitchenBridge, project: &Project, rel: &str) -> Result<()> {
 
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
-fn check_png(png: &[u8]) -> Result<()> {
+pub(crate) fn check_png(png: &[u8]) -> Result<()> {
     if png.len() > MAX_SCENE {
         return Err(BridgeError::Invalid(format!(
             "this canvas's picture is over {} MB",
@@ -396,7 +396,7 @@ fn put(
 }
 
 /// A scene is an Excalidraw document: a JSON object with an `elements` array.
-fn check_scene(scene: &str) -> Result<()> {
+pub(crate) fn check_scene(scene: &str) -> Result<()> {
     let v: serde_json::Value = serde_json::from_str(scene)
         .map_err(|e| BridgeError::Invalid(format!("canvas scene isn't JSON: {e}")))?;
     if v.get("type").and_then(|t| t.as_str()) != Some("excalidraw")

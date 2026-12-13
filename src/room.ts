@@ -82,10 +82,11 @@ const act = (p: Project, act: string, args: Record<string, unknown> = {}) =>
     return v;
   });
 
-async function invite(p: Project) {
+async function invite(p: Project, bead?: string) {
   await run(p, async () => {
-    await navigator.clipboard.writeText(await call<string>("room_invite", { id: p.id }));
-    notes.set(p.id, "Invite link copied. It works once, within 7 days; you admit whoever opens it.");
+    await navigator.clipboard.writeText(await call<string>("room_invite", bead ? { id: p.id, bead } : { id: p.id }));
+    const opens = bead ? ` It opens on ${bead} and its canvases.` : "";
+    notes.set(p.id, `Invite link copied.${opens} It works once, within 7 days; you admit whoever opens it.`);
   });
 }
 
@@ -105,8 +106,9 @@ export function watchRelay(every = 60 * 60 * 1000, retry = 30_000) {
   void check();
 }
 
-/** A project's room: invite, members, Hold and held messages. */
-export function roomFacts(p: Project): HTMLElement {
+/** A project's room: invite, members, Hold and held messages. Opened from `bead`'s canvas,
+ *  the invite link opens on that card. */
+export function roomFacts(p: Project, bead?: string): HTMLElement {
   const r = rooms.get(p.id);
   if (r === undefined) void load(p.id);
   const note = notes.get(p.id);
@@ -140,7 +142,7 @@ export function roomFacts(p: Project): HTMLElement {
       "div",
       {},
       r.online ? "Open · " : "Connecting… · ",
-      tag(button("Copy invite link", () => signedIn("invite people", () => void invite(p)), "link"), "Copy a single-use invite link to this room"),
+      tag(button("Copy invite link", () => signedIn("invite people", () => void invite(p, bead)), "link"), "Copy a single-use invite link to this room"),
       " · ",
       button("Check for guests", () => act(p, "refresh"), "link"),
       " · ",

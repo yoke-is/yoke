@@ -133,6 +133,10 @@ export const adapter: CanvasAdapter = {
     requestAnimationFrame(() => void document.fonts.load("20px Excalifont").catch(() => {}));
     return {
       toPng: () => (api ? png(api.getSceneElements(), api.getAppState(), api.getFiles()) : Promise.reject(new Error("The canvas isn't ready yet."))),
+      toScene: () => {
+        if (!api) throw new Error("The canvas isn't ready yet.");
+        return serializeAsJSON(api.getSceneElements(), api.getAppState(), api.getFiles(), "local");
+      },
       destroy: () => {
         stopRemote?.();
         stopPeers?.();
