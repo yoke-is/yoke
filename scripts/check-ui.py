@@ -97,9 +97,14 @@ def main():
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command or args.timeout <= 0 or args.startup_timeout <= 0:
         parser.error("a check command and positive timeouts are required")
+    signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
     def interrupted(signum, _frame):
+        # Later stop signals must not interrupt the owned-child cleanup.
+        for item in signals:
+            signal.signal(item, signal.SIG_IGN)
         raise SystemExit(128 + signum)
-    previous = {signum: signal.signal(signum, interrupted) for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    previous = {item: signal.signal(item, interrupted) for item in signals
+                if signal.getsignal(item) != signal.SIG_IGN}
     try:
         return check(args.repo.resolve(), command, args.timeout, args.startup_timeout)
     finally:

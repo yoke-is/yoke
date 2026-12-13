@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("ui_check", Path(__file__).resolve().parents[1] / "check-ui.py")
 ui = importlib.util.module_from_spec(spec)
@@ -75,6 +76,10 @@ server.serve_forever()
         self.assertEqual(self.run_check("raise SystemExit(7)"), 7)
         self.assert_server_gone()
 
+    def test_checker_signal_exit_uses_shell_convention(self):
+        self.assertEqual(self.run_check("import os,signal; os.kill(os.getpid(), signal.SIGTERM)"), 128 + signal.SIGTERM)
+        self.assert_server_gone()
+
     def test_timeout_stops_checker_and_server(self):
         result = self.run_check('import os,time; from pathlib import Path; Path("checker.pid").write_text(str(os.getpid())); time.sleep(30)', timeout=0.2)
         self.assertEqual(result, 124)
@@ -130,6 +135,24 @@ server.serve_forever()
             if wrapper.poll() is None:
                 wrapper.kill()
             wrapper.communicate(timeout=3)
+
+    def test_second_stop_signal_cannot_interrupt_cleanup_and_nohup_is_preserved(self):
+        original = {item: signal.getsignal(item) for item in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+        def interrupted_check(*_args):
+            with self.assertRaises(SystemExit) as caught:
+                os.kill(os.getpid(), signal.SIGTERM)
+            self.assertEqual(caught.exception.code, 128 + signal.SIGTERM)
+            os.kill(os.getpid(), signal.SIGINT)
+            os.kill(os.getpid(), signal.SIGHUP)
+            return 143
+        try:
+            signal.signal(signal.SIGHUP, signal.SIG_IGN)
+            with patch.object(sys, "argv", ["check-ui.py", "--", "true"]), patch.object(ui, "check", side_effect=interrupted_check):
+                self.assertEqual(ui.main(), 143)
+            self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
+        finally:
+            for item, handler in original.items():
+                signal.signal(item, handler)
 
     def test_missing_check_or_nonpositive_deadlines_are_refused(self):
         with self.assertRaises(ValueError):
