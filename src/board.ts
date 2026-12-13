@@ -1196,7 +1196,7 @@ class Board {
     if (!plan) return null;
     const actions: HTMLElement[] = [];
     for (const id of plan.blockers) {
-      const open = h("button", { type: "button" }, `Open ${id}`);
+      const open = h("button", { type: "button" }, `Open ${beadLabel(id, isEpic(byId.get(id)!))}`);
       open.addEventListener("click", () => void this.open(id));
       actions.push(open);
     }
