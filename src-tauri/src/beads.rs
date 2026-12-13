@@ -1,8 +1,9 @@
 //! Read a project's beads with `bd`, in the project folder, on its kitchen's
 //! host (over ssh for a remote project). The board writes a card's priority, and
-//! through `write` a rename, a comment or a move; a bead's description is never edited.
+//! through `write` a rename, a comment, a move, a label or an epic's rank; a bead's description is never edited.
 
 use crate::bridge::{BridgeError, KitchenBridge, Result, CALL_TIMEOUT};
+use crate::said::{self, Said};
 use crate::store::Project;
 use serde::{Deserialize, Serialize};
 
@@ -43,6 +44,33 @@ pub struct Bead {
     pub updated_at: Option<String>,
     #[serde(default)]
     pub closed_at: Option<String>,
+    /// An epic's place in the Epics column, 1 at the top, from `metadata.rank`
+    /// (`bd update ID --set-metadata rank=N`); none until someone orders it.
+    #[serde(
+        default,
+        rename(deserialize = "metadata"),
+        deserialize_with = "rank_in_metadata"
+    )]
+    pub rank: Option<u32>,
+}
+
+/// `rank` out of a bead's metadata: an object, or (older bd) a JSON string
+/// holding one. Anything but a whole number from 1 up reads as unranked.
+fn rank_in_metadata<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<u32>, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    let v = match v {
+        serde_json::Value::String(s) => serde_json::from_str(&s).unwrap_or_default(),
+        v => v,
+    };
+    Ok(v.get("rank")
+        .and_then(|r| {
+            r.as_u64()
+                .or_else(|| r.as_str().and_then(|s| s.trim().parse().ok()))
+        })
+        .and_then(|r| u32::try_from(r).ok())
+        .filter(|r| *r >= 1))
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -94,13 +122,166 @@ pub fn set_priority(b: &KitchenBridge, project: &Project, id: &str, priority: u8
     Ok(())
 }
 
+/// A memory saved with `bd remember`, which every agent sees in `bd prime`. Its priority,
+/// when it has one, is the `[P0]`-`[P4]` that starts its text, and who it came from is the
+/// `(said by …)` that ends it (`said.rs`), so agents see both too.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SavedMemory {
+    pub key: String,
+    pub text: String,
+    pub priority: Option<u8>,
+    /// None for a memory saved without one (before Yoke wrote them, or by hand).
+    pub said: Option<Said>,
+}
+
+/// The project's saved memories, highest priority first, then by key.
+pub fn memories(b: &KitchenBridge, project: &Project) -> Result<Vec<SavedMemory>> {
+    parse_memories(&bd(b, project, &["memories", "--json"])?)
+}
+
+/// Save memory `key` (new or replacing its text) from Yoke's Memory view, as `host`. A memory
+/// keeps who it came from across edits; one that has nobody yet is credited to `host`, now.
+pub fn remember(
+    b: &KitchenBridge,
+    project: &Project,
+    key: &str,
+    text: &str,
+    priority: Option<u8>,
+    host: &str,
+    now: u64,
+) -> Result<()> {
+    let said = credit(&memories(b, project)?, key, host, now);
+    let args = remember_args(key, text, priority, &said, host)?;
+    bd(
+        b,
+        project,
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+    )
+    .map(|_| ())
+}
+
+/// Who memory `key` is credited to when saved: whoever it already names, else `host`, now.
+fn credit(saved: &[SavedMemory], key: &str, host: &str, now: u64) -> Said {
+    saved
+        .iter()
+        .find(|m| m.key == key)
+        .and_then(|m| m.said.clone())
+        .unwrap_or(Said {
+            by: host.to_string(),
+            at: now - now % 60_000,
+            message: None,
+        })
+}
+
+/// A memory key as Yoke writes and links them (`mem:<key>`): lowercase letters, digits and
+/// `-_.`, starting and ending with a letter or digit, as the chat's pills read them.
+pub fn is_memory_key(key: &str) -> bool {
+    let alnum = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
+    key.len() <= 100
+        && key.starts_with(alnum)
+        && key.ends_with(alnum)
+        && key.chars().all(|c| alnum(c) || "-_.".contains(c))
+}
+
+/// `text`'s leading `[Pn] ` as a priority, and the rest.
+pub fn split_priority(text: &str) -> (Option<u8>, &str) {
+    let b = text.as_bytes();
+    if b.len() >= 4 && b[0] == b'[' && b[1] == b'P' && (b'0'..=b'4').contains(&b[2]) && b[3] == b']'
+    {
+        return (Some(b[2] - b'0'), text[4..].trim_start());
+    }
+    (None, text)
+}
+
+fn remember_args(
+    key: &str,
+    text: &str,
+    priority: Option<u8>,
+    said: &Said,
+    actor: &str,
+) -> Result<Vec<String>> {
+    if !is_memory_key(key) {
+        return Err(BridgeError::Invalid(format!("not a memory key: {key:?}")));
+    }
+    // A priority or attribution typed into the text itself is replaced, not stacked.
+    let (_, body) = split_priority(text.trim());
+    let (body, _) = said::split(body);
+    let body = body.trim();
+    if body.is_empty() {
+        return Err(BridgeError::Invalid("a memory needs some text".into()));
+    }
+    let body = format!("{body}{}", said.trailer());
+    let text = match priority {
+        Some(p) if p <= 4 => format!("[P{p}] {body}"),
+        Some(p) => return Err(BridgeError::Invalid(format!("priority {p} is not 0-4"))),
+        None => body,
+    };
+    Ok(["remember", "--key", key, "--actor", actor, "--", &text]
+        .map(String::from)
+        .to_vec())
+}
+
+/// `bd memories --json`: an object of key → text (plus a `schema_version` number).
+fn parse_memories(stdout: &str) -> Result<Vec<SavedMemory>> {
+    // The object starts a line; a notice line before it may hold braces.
+    let start = if stdout.trim_start().starts_with('{') {
+        stdout.find('{')
+    } else {
+        stdout.find("\n{").map(|i| i + 1)
+    };
+    let Some(start) = start else {
+        return Ok(Vec::new());
+    };
+    let map: serde_json::Map<String, serde_json::Value> =
+        serde_json::Deserializer::from_str(&stdout[start..])
+            .into_iter()
+            .next()
+            .transpose()
+            .map_err(|e| BridgeError::Parse(format!("bd memories json: {e}")))?
+            .unwrap_or_default();
+    let mut out: Vec<SavedMemory> = map
+        .into_iter()
+        .filter_map(|(key, v)| {
+            let raw = v.as_str()?;
+            let (priority, text) = split_priority(raw);
+            let (text, said) = said::split(text);
+            Some(SavedMemory {
+                key,
+                text: text.to_string(),
+                priority,
+                said,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        a.priority
+            .unwrap_or(9)
+            .cmp(&b.priority.unwrap_or(9))
+            .then(a.key.cmp(&b.key))
+    });
+    Ok(out)
+}
+
 /// A change made from the board, recorded under the host's name.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Write {
-    Title { title: String },
-    Comment { text: String },
-    Status { status: String },
+    Title {
+        title: String,
+    },
+    Comment {
+        text: String,
+    },
+    Status {
+        status: String,
+    },
+    Label {
+        label: String,
+    },
+    /// An epic's rank; none takes it off (back to unranked).
+    Rank {
+        rank: Option<u32>,
+    },
 }
 
 /// Apply `w` to bead `id` as `actor`.
@@ -137,6 +318,19 @@ fn write_args(id: &str, w: &Write, actor: &str) -> Result<Vec<String>> {
         Write::Status { status } => {
             return Err(BridgeError::Invalid(format!("unknown status: {status:?}")))
         }
+        Write::Label { label } if is_label(label) => s(&["update", id, "--add-label", label]),
+        Write::Rank { rank: Some(0) } => {
+            return Err(BridgeError::Invalid("rank starts at 1".into()))
+        }
+        Write::Rank { rank: Some(n) } => {
+            vec![
+                "update".into(),
+                id.into(),
+                "--set-metadata".into(),
+                format!("rank={n}"),
+            ]
+        }
+        Write::Rank { rank: None } => s(&["update", id, "--unset-metadata", "rank"]),
         _ => return Err(BridgeError::Invalid("nothing to write".into())),
     };
     // Flags go before `--`, which ends them for a comment's text.
@@ -241,7 +435,7 @@ fn first_line(s: &str) -> &str {
 
 /// Bead ids are `prefix-hash[.n…]`; anything else (a leading `-` above all,
 /// which `bd` would read as a flag) is refused.
-fn check_bead_id(id: &str) -> Result<()> {
+pub(crate) fn check_bead_id(id: &str) -> Result<()> {
     let ok = !id.is_empty()
         && id.len() <= 80
         && !id.starts_with('-')
@@ -255,9 +449,149 @@ fn check_bead_id(id: &str) -> Result<()> {
     }
 }
 
+/// A label Yoke itself adds: lowercase words joined by hyphens.
+fn is_label(l: &str) -> bool {
+    !l.is_empty()
+        && !l.starts_with('-')
+        && l.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memories_read_with_their_priority_highest_first_and_skip_bds_own_fields() {
+        let out = "notice: something\n{\n  \"zeta\": \"[P0] never idle\",\n  \"alpha\": \"plain\",\n  \"mid\": \"[P2]keep [P1] inside\",\n  \"schema_version\": 1\n}\n";
+        let m = parse_memories(out).unwrap();
+        let got: Vec<(&str, &str, Option<u8>)> = m
+            .iter()
+            .map(|m| (m.key.as_str(), m.text.as_str(), m.priority))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("zeta", "never idle", Some(0)),
+                ("mid", "keep [P1] inside", Some(2)),
+                ("alpha", "plain", None)
+            ]
+        );
+        assert!(parse_memories("").unwrap().is_empty());
+    }
+
+    fn pat(message: Option<&str>) -> Said {
+        Said {
+            by: "Pat".into(),
+            // 2026-12-13 01:20 UTC.
+            at: 1_797_124_800_000,
+            message: message.map(String::from),
+        }
+    }
+
+    #[test]
+    fn a_memory_is_saved_with_its_priority_in_front_its_human_behind_and_text_that_cant_be_a_flag()
+    {
+        assert_eq!(
+            remember_args(
+                "deploys-no-approval",
+                " [P3] -deploy, verify ",
+                Some(1),
+                &pat(Some("01JX9")),
+                "Sam"
+            )
+            .unwrap(),
+            [
+                "remember",
+                "--key",
+                "deploys-no-approval",
+                "--actor",
+                "Sam",
+                "--",
+                "[P1] -deploy, verify (said by Pat, 2026-12-13 01:20 UTC, yoke message 01JX9)"
+            ]
+        );
+        // A trailer typed or pasted into the text is replaced by the memory's own, not stacked.
+        assert_eq!(
+            remember_args(
+                "k",
+                "plain (said by Eve, 2020-01-01 00:00 UTC)",
+                None,
+                &pat(None),
+                "Sam"
+            )
+            .unwrap()
+            .last()
+            .unwrap(),
+            "plain (said by Pat, 2026-12-13 01:20 UTC)"
+        );
+        let p = pat(None);
+        assert!(remember_args("Bad Key", "x", None, &p, "Sam").is_err());
+        assert!(remember_args("-k", "x", None, &p, "Sam").is_err());
+        // A key the chat couldn't show as a pill can't be saved either.
+        for bad in ["a-", "a.", "_a", &"a".repeat(101)] {
+            assert!(remember_args(bad, "x", None, &p, "Sam").is_err(), "{bad}");
+        }
+        assert!(remember_args("2026-plan.v2", "x", None, &p, "Sam").is_ok());
+        assert!(remember_args("k", "[P1] ", None, &p, "Sam").is_err());
+        assert!(
+            remember_args("k", "(said by Eve, 2020-01-01 00:00 UTC)", None, &p, "Sam").is_err()
+        );
+        assert!(remember_args("k", "x", Some(5), &p, "Sam").is_err());
+    }
+
+    #[test]
+    fn an_edit_keeps_the_human_a_memory_names_and_a_new_or_unnamed_one_is_the_hosts() {
+        let saved = vec![
+            SavedMemory {
+                key: "deploys".into(),
+                text: "x".into(),
+                priority: None,
+                said: Some(pat(Some("01JX9"))),
+            },
+            SavedMemory {
+                key: "old".into(),
+                text: "y".into(),
+                priority: None,
+                said: None,
+            },
+        ];
+        let now = 1_797_124_859_000;
+        assert_eq!(credit(&saved, "deploys", "Sam", now), pat(Some("01JX9")));
+        let sam = Said {
+            by: "Sam".into(),
+            at: 1_797_124_800_000,
+            message: None,
+        };
+        assert_eq!(credit(&saved, "old", "Sam", now), sam);
+        assert_eq!(credit(&saved, "new", "Sam", now), sam);
+    }
+
+    #[test]
+    fn a_memory_reads_with_who_it_came_from() {
+        let out = r#"{"deploys": "[P1] Deploy without waiting. (said by Pat, 2026-12-13 01:20 UTC, yoke message 01JX9)", "old": "No trailer"}"#;
+        let m = parse_memories(out).unwrap();
+        assert_eq!(
+            (m[0].text.as_str(), m[0].said.clone()),
+            ("Deploy without waiting.", Some(pat(Some("01JX9"))))
+        );
+        assert_eq!(
+            (m[1].text.as_str(), m[1].said.clone()),
+            ("No trailer", None)
+        );
+    }
+
+    #[test]
+    fn a_label_write_adds_one_lowercase_label() {
+        let w = |l: &str| Write::Label { label: l.into() };
+        assert_eq!(
+            write_args("b-1", &w("canvas"), "Pat").unwrap(),
+            ["update", "b-1", "--add-label", "canvas", "--actor", "Pat"]
+        );
+        for bad in ["", "-x", "Canvas", "a,b", "a b"] {
+            assert!(write_args("b-1", &w(bad), "Pat").is_err(), "{bad:?}");
+        }
+    }
 
     /// Trimmed from `bd list --json --all` (bd 1.2.2).
     const LIST: &str = r#"[
@@ -423,6 +757,43 @@ mod tests {
             "Pat"
         )
         .is_err());
+    }
+
+    #[test]
+    fn rank_comes_from_metadata() {
+        let list = r#"[
+          {"id":"a","issue_type":"epic","metadata":{"rank":2,"team":"x"}},
+          {"id":"b","issue_type":"epic","metadata":"{\"rank\":\"3\"}"},
+          {"id":"c","issue_type":"epic","metadata":{"team":"x"}},
+          {"id":"d","issue_type":"epic"},
+          {"id":"e","issue_type":"epic","metadata":{"rank":0}},
+          {"id":"f","issue_type":"epic","metadata":{"rank":1.5}},
+          {"id":"g","issue_type":"epic","metadata":null}
+        ]"#;
+        let ranks: Vec<_> = parse_list(list).unwrap().iter().map(|b| b.rank).collect();
+        assert_eq!(ranks, [Some(2), Some(3), None, None, None, None, None]);
+        // What the board and a guest's snapshot read is `rank`, not bd's whole metadata.
+        let out = serde_json::to_value(&parse_list(list).unwrap()[0]).unwrap();
+        assert_eq!(out["rank"], 2);
+        assert!(out.get("metadata").is_none());
+    }
+
+    #[test]
+    fn rank_writes_set_or_clear_the_metadata_key() {
+        let w = |rank| write_args("yoke-a1d", &Write::Rank { rank }, "Pat").map(|a| a.join(" "));
+        assert_eq!(
+            w(Some(3)).unwrap(),
+            "update yoke-a1d --set-metadata rank=3 --actor Pat"
+        );
+        assert_eq!(
+            w(None).unwrap(),
+            "update yoke-a1d --unset-metadata rank --actor Pat"
+        );
+        assert!(w(Some(0)).is_err());
+        let json: Write = serde_json::from_str(r#"{"kind":"rank","rank":4}"#).unwrap();
+        assert_eq!(json, Write::Rank { rank: Some(4) });
+        let clear: Write = serde_json::from_str(r#"{"kind":"rank","rank":null}"#).unwrap();
+        assert_eq!(clear, Write::Rank { rank: None });
     }
 
     #[test]

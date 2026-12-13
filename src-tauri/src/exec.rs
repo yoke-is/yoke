@@ -98,6 +98,15 @@ pub struct Spec<'a> {
 /// moment and then return what was read. An ssh ControlMaster forked by the
 /// child can hold the pipes open long after the command itself finished.
 pub fn run(spec: Spec) -> Result<Output, ExecError> {
+    run_until(spec, &|| false).map(|out| out.expect("never cancelled"))
+}
+
+/// How often `run_until` asks whether to give up.
+const CANCEL_POLL: Duration = Duration::from_millis(50);
+
+/// `run`, but `cancelled` is asked while the child runs, and once it says yes the child is
+/// killed and the answer is `Ok(None)`.
+pub fn run_until(spec: Spec, cancelled: &dyn Fn() -> bool) -> Result<Option<Output>, ExecError> {
     let mut cmd = Command::new(spec.program);
     cmd.args(spec.args)
         .current_dir(spec.cwd)
@@ -125,29 +134,39 @@ pub fn run(spec: Spec) -> Result<Output, ExecError> {
     let out_buf = drain(child.stdout.take().expect("stdout piped"));
     let err_buf = drain(child.stderr.take().expect("stderr piped"));
 
-    let status = match child.wait_timeout(spec.timeout) {
-        Ok(Some(status)) => status,
-        Ok(None) => {
+    let deadline = std::time::Instant::now() + spec.timeout;
+    let status = loop {
+        if cancelled() {
             let _ = child.kill();
             let _ = child.wait();
-            settle(&[&err_buf]);
-            return Err(ExecError::Timeout {
-                after: spec.timeout,
-                stderr: take(&err_buf.0),
-            });
+            return Ok(None);
         }
-        Err(e) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(ExecError::Spawn(e.to_string()));
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        match child.wait_timeout(left.min(CANCEL_POLL)) {
+            Ok(Some(status)) => break status,
+            Ok(None) if left > CANCEL_POLL => continue,
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                settle(&[&err_buf]);
+                return Err(ExecError::Timeout {
+                    after: spec.timeout,
+                    stderr: take(&err_buf.0),
+                });
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(ExecError::Spawn(e.to_string()));
+            }
         }
     };
     settle(&[&out_buf, &err_buf]);
-    Ok(Output {
+    Ok(Some(Output {
         code: status.code(),
         stdout: take(&out_buf.0),
         stderr: take(&err_buf.0),
-    })
+    }))
 }
 
 type Drained = (Arc<Mutex<Vec<u8>>>, Arc<Mutex<bool>>);
@@ -184,6 +203,48 @@ fn take(buf: &Arc<Mutex<Vec<u8>>>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cancelled_run_kills_the_child_and_answers_none() {
+        let args = vec!["-c".to_string(), "sleep 30".to_string()];
+        let start = std::time::Instant::now();
+        let got = run_until(
+            Spec {
+                program: "/bin/sh",
+                args: &args,
+                cwd: Path::new("/"),
+                path: "/usr/bin:/bin",
+                stdin: None,
+                timeout: Duration::from_secs(20),
+            },
+            &|| start.elapsed() > Duration::from_millis(200),
+        );
+        assert!(matches!(got, Ok(None)));
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "took {:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_run_nobody_cancels_finishes_with_its_output() {
+        let args = vec!["-c".to_string(), "echo hi".to_string()];
+        let got = run_until(
+            Spec {
+                program: "/bin/sh",
+                args: &args,
+                cwd: Path::new("/"),
+                path: "/usr/bin:/bin",
+                stdin: None,
+                timeout: Duration::from_secs(5),
+            },
+            &|| false,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(got.stdout, "hi\n");
+    }
 
     fn sh(script: &str, timeout: Duration) -> Result<Output, ExecError> {
         let args = vec!["-c".to_string(), script.to_string()];

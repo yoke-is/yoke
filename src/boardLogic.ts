@@ -19,6 +19,8 @@ export interface Bead {
   created_at: string | null;
   updated_at: string | null;
   closed_at: string | null;
+  /** An epic's place in the Epics column, 1 at the top (bd `metadata.rank`); unset until ordered. */
+  rank?: number | null;
 }
 
 export interface Comment {
@@ -81,6 +83,61 @@ export const STATUS_COLOR: Record<Column, string> = {
   done: "var(--ink, #15140f)",
 };
 
+/**
+ * A bead pill's dot: the four status colours an agent's mark and a project's square use. Red
+ * blocked, amber when it needs you (open and labelled needs-you), green in progress, gray not
+ * started. Done isn't one of the four: its dot is the board's done colour.
+ */
+export function pillDot(column: Column, needsYou = false): string {
+  if (column === "blocked") return STATUS_COLOR.blocked;
+  if (column === "done") return STATUS_COLOR.done;
+  if (needsYou) return NEEDS_YOU_COLOR;
+  return STATUS_COLOR[column];
+}
+
+/** Amber: waiting on the person, as an agent's mark and a project's square draw it. */
+export const NEEDS_YOU_COLOR = "var(--warn, #e07b00)";
+
+/** A bead's mark, as its pills and cards draw it: a task's dot or an epic's layered icon. */
+export interface BeadMark {
+  epic: boolean;
+  color: string;
+  /** The status in words, for its tooltip. */
+  words: string;
+}
+
+/** It's open and labelled needs-you: waiting on its person. */
+export function needsYou(b: Bead): boolean {
+  return b.status !== "closed" && b.labels.includes(NEEDS_YOU);
+}
+
+/**
+ * The colour and words of any bead's mark. A task's follow its own column (pillDot). An epic's
+ * follow its tasks too: red when it or a task is blocked, amber when it or an open task needs
+ * you, green on track (it or a task is under way, or some are done), gray not started, and the
+ * board's done colour once it's closed or all its tasks are.
+ */
+export function beadMark(b: Bead, all: Bead[], byId: Map<string, Bead>): BeadMark {
+  const column = columnOf(b, byId);
+  if (!isEpic(b)) {
+    const needs = needsYou(b);
+    return { epic: false, color: pillDot(column, needs), words: pillWords(column, needs) };
+  }
+  const s = summarizeEpic(b, all, byId);
+  const kids = all.filter((k) => k.parent === b.id);
+  const mark = (color: string, words: string) => ({ epic: true, color, words: `Epic, ${words}` });
+  if (column === "done" || (s.total > 0 && s.done === s.total)) return mark(STATUS_COLOR.done, "done");
+  if (column === "blocked" || s.blocked) return mark(STATUS_COLOR.blocked, s.blocked ? `${s.blocked} blocked` : "blocked");
+  if (needsYou(b) || kids.some(needsYou)) return mark(NEEDS_YOU_COLOR, "needs you");
+  if (column === "in_progress" || s.working || s.done) return mark(STATUS_COLOR.in_progress, "on track");
+  return mark(STATUS_COLOR.backlog, "not started");
+}
+
+/** The pill's tooltip words for its status. */
+export function pillWords(column: Column, needsYou = false): string {
+  return needsYou && column !== "blocked" && column !== "done" ? `${columnTitle(column)}, needs you` : columnTitle(column);
+}
+
 /** One group per column, in board order: a bar per child task in that column. */
 export interface StripGroup {
   column: Column;
@@ -96,6 +153,8 @@ export interface EpicSummary {
   /** A mini board: every column, even an empty one, so the picture keeps its shape. */
   strip: StripGroup[];
   line: string;
+  /** It holds an open P0 task: shown first and marked, its stored rank unchanged. */
+  p0: boolean;
 }
 
 export function isEpic(b: Bead): boolean {
@@ -103,10 +162,12 @@ export function isEpic(b: Bead): boolean {
 }
 
 export function summarizeEpic(epic: Bead, all: Bead[], byId: Map<string, Bead>): EpicSummary {
-  const cols = all.filter((b) => b.parent === epic.id).map((k) => columnOf(k, byId));
+  const kids = all.filter((b) => b.parent === epic.id);
+  const cols = kids.map((k) => columnOf(k, byId));
+  const p0 = kids.some((k) => k.priority === 0 && k.status !== "closed");
   const count = (c: Column) => cols.filter((x) => x === c).length;
   const s = { total: cols.length, done: count("done"), working: count("in_progress"), blocked: count("blocked") };
-  return { epic, ...s, strip: COLUMNS.map(({ key }) => ({ column: key, bars: count(key) })), line: epicLine(s) };
+  return { epic, ...s, strip: COLUMNS.map(({ key }) => ({ column: key, bars: count(key) })), line: epicLine(s), p0 };
 }
 
 /** "3 of 5 done, 1 blocked" · "Not started" · "No tasks yet" · "All 4 done". */
@@ -133,26 +194,70 @@ function byPriorityThenAge(a: Bead, b: Bead): number {
   return (a.created_at ?? "\uffff").localeCompare(b.created_at ?? "\uffff");
 }
 
+/** Open epics in rank order, top first: what #N counts and what a rank write renumbers.
+ *  The Concierge's work order (preamble) sorts epics the same way. */
+export function epicRankOrder(all: Bead[]): string[] {
+  return all
+    .filter((b) => isEpic(b) && b.status !== "closed")
+    .sort(byRankThenPriority)
+    .map((b) => b.id);
+}
+
+/** Ranked epics first, 1 up; the rest after them by priority, then age. */
+function byRankThenPriority(a: Bead, b: Bead): number {
+  const ra = a.rank ?? Infinity;
+  const rb = b.rank ?? Infinity;
+  if (ra !== rb) return ra - rb;
+  return byPriorityThenAge(a, b);
+}
+
+/** `ids` with `id` moved to index `to` (clamped); the others keep their order. */
+export function moveTo(ids: string[], id: string, to: number): string[] {
+  if (!ids.includes(id)) return ids;
+  const rest = ids.filter((x) => x !== id);
+  const at = Math.max(0, Math.min(rest.length, to));
+  return [...rest.slice(0, at), id, ...rest.slice(at)];
+}
+
+export interface RankWrite {
+  id: string;
+  /** null clears it: the epic is unranked again. */
+  rank: number | null;
+}
+
+/** The writes that make `order` the stored ranks 1..N: only epics whose rank changes. */
+export function rankWrites(order: string[], now: Map<string, number | null>): RankWrite[] {
+  return order.map((id, i) => ({ id, rank: i + 1 })).filter((w) => (now.get(w.id) ?? null) !== w.rank);
+}
+
+/** The writes that put back what `done` changed, from the ranks before it. */
+export function undoRankWrites(done: RankWrite[], before: Map<string, number | null>): RankWrite[] {
+  return done.map((w) => ({ id: w.id, rank: before.get(w.id) ?? null }));
+}
+
 function byRecentlyClosed(a: Bead, b: Bead): number {
   return (b.closed_at ?? b.updated_at ?? "").localeCompare(a.closed_at ?? a.updated_at ?? "");
 }
 
 /**
- * Epics down the left (open ones, plus a closed one while it is the filter),
+ * Epics down the left in rank order (open ones, plus a closed one while it is the filter),
  * non-epic beads in columns. With an epic filter, the columns hold only that
- * epic's children.
+ * epic's children; with a label too, only those of them carrying the label.
  */
-export function buildBoard(all: Bead[], filter: string | null): BoardModel {
+export function buildBoard(all: Bead[], filter: string | null, label: string | null = null): BoardModel {
   const byId = new Map(all.map((b) => [b.id, b]));
   if (filter && !byId.has(filter)) filter = null;
   const epics = all
     .filter((b) => isEpic(b) && (b.status !== "closed" || b.id === filter))
-    .sort(byPriorityThenAge)
+    .sort(byRankThenPriority)
     .map((e) => summarizeEpic(e, all, byId));
+  // An epic holding an open P0 shows first; each group keeps rank order.
+  epics.sort((a, b) => Number(b.p0) - Number(a.p0));
   const columns: Record<Column, Bead[]> = { backlog: [], blocked: [], in_progress: [], done: [] };
   for (const b of all) {
     if (isEpic(b)) continue;
     if (filter && b.parent !== filter) continue;
+    if (label !== null && !b.labels.includes(label)) continue;
     columns[columnOf(b, byId)].push(b);
   }
   columns.backlog.sort(byPriorityThenAge);
@@ -162,9 +267,15 @@ export function buildBoard(all: Bead[], filter: string | null): BoardModel {
   return { epics, columns, filter };
 }
 
-/** How many tasks the board's Blocked column holds, with no epic filter. */
-export function blockedCount(all: Bead[]): number {
-  return buildBoard(all, null).columns.blocked.length;
+/** The label for a bead only its project's person can move: a login, a token, a decision. */
+export const NEEDS_YOU = "needs-you";
+
+/** What a project's status light reads from its beads: blocked and in-progress tasks as the
+ *  board shows them, and open beads (epics too) labelled `needs-you`. */
+export function lightCounts(all: Bead[]): { blocked: number; inProgress: number; needsYou: number } {
+  const { columns } = buildBoard(all, null);
+  const needsYou = all.filter((b) => b.status !== "closed" && b.labels.includes(NEEDS_YOU)).length;
+  return { blocked: columns.blocked.length, inProgress: columns.in_progress.length, needsYou };
 }
 
 /** Each priority's pill: filled in its colour, or outlined (Someday) when `color` is null. */
@@ -172,9 +283,14 @@ export const PRIORITIES = [
   { p: 0, name: "Urgent", color: "var(--bad, #a61b1b)" },
   { p: 1, name: "High", color: "#7c3aed" },
   { p: 2, name: "Medium", color: "#2563eb" },
-  { p: 3, name: "Low", color: "#8c8a82" },
+  { p: 3, name: "Low", color: "#6f6d66" },
   { p: 4, name: "Someday", color: null },
 ] as const;
+
+/** "P1": the code a priority chiclet shows; null for no (or an out-of-range) priority. */
+export function priorityCode(p: number | null): string | null {
+  return PRIORITIES.some((x) => x.p === p) ? `P${p}` : null;
+}
 
 /** "P1 High"; null for a bead with no (or an out-of-range) priority. */
 export function priorityLabel(p: number | null): string | null {
@@ -187,10 +303,22 @@ const SIZES: Record<string, string> = { XS: "up to an hour", S: "up to a day", M
 /** The size an agent filed with a `size:` label, e.g. "M", with what it means; null if none. */
 export function sizeOf(b: Bead): { code: string; meaning: string } | null {
   for (const l of b.labels) {
-    const code = /^size:(\w+)$/i.exec(l)?.[1].toUpperCase();
-    if (code && SIZES[code]) return { code, meaning: SIZES[code] };
+    const code = sizeCode(l);
+    if (code) return { code, meaning: SIZES[code] };
   }
   return null;
+}
+
+/** "M" for a known `size:m` label; null for any other label. */
+function sizeCode(label: string): string | null {
+  const code = /^size:(\w+)$/i.exec(label)?.[1].toUpperCase();
+  return code && SIZES[code] ? code : null;
+}
+
+/** A bead's labels as the panel lists them: the size label the Size row shows left out. */
+export function plainLabels(b: Bead): string[] {
+  const shown = b.labels.findIndex((l) => sizeCode(l) !== null);
+  return b.labels.filter((_, i) => i !== shown);
 }
 
 /** Clicking an epic filters to it; clicking it again shows everything. */
@@ -224,6 +352,28 @@ export function beadIdsIn(text: string, known: Iterable<string>): string[] {
     if (ids.has(t) && !found.includes(t)) found.push(t);
   }
   return found;
+}
+
+// A chat message id is a ULID: 26 Crockford base-32 characters.
+const MESSAGE_ID = /\b[0-7][0-9A-HJKMNP-TV-Z]{25}\b/g;
+
+/**
+ * The chat messages beads cite, each mapped to the ids of the beads that cite it, in list order.
+ * A Concierge that files an ask records the message's id in the bead's description ("Yoke msg
+ * <id>"), so the chat can tie the ask to its beads even when the reply doesn't name them. Any
+ * message-id-shaped token counts, with or without that prefix ("Yoke msg A and B" cites both);
+ * the map is only ever read by real message ids.
+ */
+export function citedMessages(beads: Bead[]): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  for (const b of beads) {
+    for (const m of new Set((b.description ?? "").match(MESSAGE_ID) ?? [])) {
+      const ids = out.get(m);
+      if (ids) ids.push(b.id);
+      else out.set(m, [b.id]);
+    }
+  }
+  return out;
 }
 
 /** The bead status a drop on each column sets. */

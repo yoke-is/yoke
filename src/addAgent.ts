@@ -1,7 +1,9 @@
 // Add agent's logic, without DOM: the aliases it suggests and the words for
 // each state of the Plow chat list.
 
-import { KINDS } from "./agentLogic";
+import { KINDS, hasWork } from "./agentLogic";
+import type { AgentState } from "./logic";
+import type { DesktopApp } from "./openInApp";
 
 /** One Plow chat this Mac's agent line is in, as `list_plow_chats` names it. */
 export interface PlowChat {
@@ -69,41 +71,41 @@ export function aliasFor(c: PlowChat, taken: Iterable<string>): string {
   return deriveAlias(c.kind === "own_line" ? "me" : c.name, taken);
 }
 
-/** One plain sentence for a list with nothing to pick (a `command` is backquoted), saying what to do next; null when there are chats. */
-export function listProblem(list: ChatList | { state: "error"; message: string }): string | null {
+/** A list with nothing to pick: one plain sentence saying what to do next, and the command it
+ *  asks the person to run in Terminal, if any. Null when there are chats. */
+export function listProblem(list: ChatList | { state: "error"; message: string }): { text: string; command: string | null } | null {
+  const say = (text: string, command: string | null = null) => ({ text, command });
   switch (list.state) {
     case "ready":
-      if (!list.chats.length) return "Your Plow agent isn't in any chats yet: add it to a chat with the agent you want, such as Grok, then click Try again.";
-      return list.chats.some((c) => c.kind === "agent") ? null : "None of your Plow chats has another agent in it yet: add one, such as Grok, to a chat with your Plow agent, then click Try again.";
+      if (!list.chats.length) return say("Your Plow agent isn't in any chats yet: add it to a chat with the agent you want, such as Grok, then click Try again.");
+      return list.chats.some((c) => c.kind === "agent") ? null : say("None of your Plow chats has another agent in it yet: add one, such as Grok, to a chat with your Plow agent, then click Try again.");
     case "no_plow":
-      return "Plow isn't installed on this Mac: install it, run `plow setup` in Terminal, then click Try again.";
+      return say("Plow isn't installed on this Mac: install it, run this in Terminal, then click Try again.", "plow setup");
     case "signed_out":
-      return "Plow isn't signed in on this Mac: run `plow setup` in Terminal, or set Plow home in Settings to your agent's folder, then click Try again.";
+      return say("Plow isn't signed in on this Mac: run this in Terminal, or set Plow home in Settings to your agent's folder, then click Try again.", "plow setup");
     case "error":
-      // Its message is the backend's: a backquote there isn't a command to show as code.
-      return `Yoke couldn't load your Plow chats (${list.message.replace(/`/g, "'")}): click Try again, or enter a chat ID manually.`;
+      return say(`Yoke couldn't load your Plow chats (${list.message}): click Try again, or enter a chat ID manually.`);
   }
 }
 
 /** The runtimes Add agent can start a cook on, as kitchen's `--backend` names them. */
 export type HireBackend = "claude" | "codex";
 
-/** One tile in Add agent's grid: a cook Yoke starts, a Plow chat, or one not offered yet. */
+/** One tile in Add agent's grid: a cook Yoke starts, a Plow chat, an agent only its own app runs, or one not offered yet. */
 export interface AgentType {
   key: string;
   label: string;
-  /** Initials drawn in a circle, the same as the agent's mark once added: no product logos. */
+  /** Initials drawn in a circle on the tile. */
   glyph: string;
   blurb: string;
-  action: { kind: "hire"; backend: HireBackend } | { kind: "plow" } | { kind: "soon" };
+  action: { kind: "hire"; backend: HireBackend } | { kind: "plow" } | { kind: "app"; app: DesktopApp } | { kind: "soon" };
 }
 
 export const AGENT_TYPES: AgentType[] = [
   { key: "claude", label: "Claude", glyph: KINDS.claude.mono, blurb: "Works in this project", action: { kind: "hire", backend: "claude" } },
   { key: "codex", label: "Codex", glyph: KINDS.codex.mono, blurb: "Works in this project", action: { kind: "hire", backend: "codex" } },
   { key: "plow", label: "Plow agent", glyph: "Pl", blurb: "From your Plow chats", action: { kind: "plow" } },
-  { key: "grok", label: "Grok", glyph: KINDS.grok.mono, blurb: "Coming soon", action: { kind: "soon" } },
-  { key: "hermes", label: "Hermes", glyph: "He", blurb: "Coming soon", action: { kind: "soon" } },
+  { key: "grok", label: "Grok", glyph: KINDS.grok.mono, blurb: "In its own app for now", action: { kind: "app", app: "grok" } },
   { key: "muse", label: "Muse", glyph: "Mu", blurb: "Coming soon", action: { kind: "soon" } },
 ];
 
@@ -113,5 +115,144 @@ export function nextCookName(backend: HireBackend, taken: Iterable<string>): str
   for (let n = 1; ; n++) if (!used.has(`${backend}-${n}`)) return `${backend}-${n}`;
 }
 
-/** What `agent_hire` came to: started, or something to fix first (with the command to run, if any). */
-export type Hire = { state: "hired" } | { state: "problem"; message: string; command: string | null };
+/** What `agent_hire` came to: started, or something to fix first. The fix is a Host setup step Yoke
+ *  runs itself (`setup`), else `commands` to run in Terminal, one each. */
+export type Hire = { state: "hired" } | { state: "problem"; message: string; commands: string[]; setup: SetupFix | null };
+
+/** The Host setup steps Add agent can run in place of a command. */
+export type SetupFix = "claude" | "sign_in";
+
+/** The button for a hire problem's setup step, and what to say once it has run. */
+export function setupFixText(step: SetupFix): { label: string; busy: string; done: string } {
+  return step === "claude"
+    ? { label: "Install Claude Code", busy: "Installing Claude Code…", done: "Claude Code is installed. Click Add again." }
+    : { label: "Sign in to Claude…", busy: "Opening the sign-in…", done: "Sign in in the Terminal window that opened, then click Add again." };
+}
+
+/** Where an in-app sign-in stands, as `account_signin_poll` reports it. */
+export type Signin =
+  | { state: "idle" }
+  | { state: "starting"; provider: HireBackend }
+  | { state: "open"; provider: HireBackend; url: string; code: string | null }
+  | { state: "needs_name"; provider: HireBackend }
+  | { state: "saved"; account: { id: string; provider: HireBackend; label: string } }
+  | { state: "failed"; provider: HireBackend; message: string };
+
+/** What an account picker needs of an account (a subset of Settings' `AccountView`). */
+export interface PickableAccount {
+  id: string;
+  provider: string;
+  label: string;
+  dir: string;
+  email: string | null;
+  logged_in: boolean;
+  meter: { windows: { used_percent: number; resets_at: number }[] } | null;
+}
+
+/** One choice in Add agent's account picker. */
+export interface AccountChoice {
+  id: string;
+  text: string;
+  /** Why it can't be chosen now, or null. */
+  disabled: string | null;
+}
+
+/** The most-used live window of an account, in percent; null when nothing current is known. */
+export function usedPercent(a: PickableAccount, nowSec: number): number | null {
+  const live = (a.meter?.windows ?? []).filter((w) => w.resets_at > nowSec);
+  return live.length ? Math.max(...live.map((w) => w.used_percent)) : null;
+}
+
+/** The accounts a `backend` cook can be hired on: this Mac's login first, then the saved ones. */
+export function accountChoices(accounts: PickableAccount[], backend: HireBackend, nowSec: number): AccountChoice[] {
+  const mine = accounts.filter((a) => a.provider === backend);
+  const own = mine.find((a) => !a.dir);
+  const usage = (a: PickableAccount) => {
+    const used = usedPercent(a, nowSec);
+    return used === null ? "" : ` · ${Math.round(used)}% used`;
+  };
+  const choices: AccountChoice[] = [{ id: own?.id ?? `${backend}-default`, text: `${own?.label ?? `This Mac's ${backend === "claude" ? "Claude" : "Codex"} login`}${own ? usage(own) : ""}`, disabled: null }];
+  for (const a of mine) {
+    if (!a.dir) continue;
+    const who = a.email && a.email !== a.label ? ` (${a.email})` : "";
+    const disabled = !a.logged_in
+      ? "signed out"
+      : backend === "codex"
+        ? "not yet usable by agents"
+        : null;
+    choices.push({ id: a.id, text: `${a.label}${who}${usage(a)}`, disabled });
+  }
+  return choices;
+}
+
+/** How much one agent with work weighs against an account's usage, in percentage points. */
+export const BUSY_AGENT_POINTS = 10;
+
+/** Agents with work in progress or queued, counted by the account they run on: the saved
+ * account they were hired on, else this Mac's login for their kind (`claude-default`). Give it
+ * this Mac's kitchens only: a remote kitchen's agents use that machine's logins. Projects that
+ * share a kitchen list the same agents, and only the project that hired one knows its account,
+ * so each agent of a kitchen counts once, on the account any copy names. */
+export function busyByAccount(kitchens: { kitchen_id: string; agents: Pick<AgentState, "name" | "state" | "active" | "queued" | "backend" | "account">[] }[]): Record<string, number> {
+  const agents = new Map<string, { busy: boolean; account: string; backend: string }>();
+  for (const k of kitchens) {
+    for (const a of k.agents) {
+      const key = `${k.kitchen_id}/${a.name}`;
+      const seen = agents.get(key);
+      agents.set(key, {
+        busy: (seen?.busy ?? false) || hasWork(a),
+        account: seen?.account || a.account || "",
+        backend: seen?.backend || a.backend || "claude",
+      });
+    }
+  }
+  const busy: Record<string, number> = {};
+  for (const a of agents.values()) {
+    if (!a.busy) continue;
+    const id = a.account || `${a.backend}-default`;
+    busy[id] = (busy[id] ?? 0) + 1;
+  }
+  return busy;
+}
+
+/** The choice to start on: this Mac's login, unless its usage is known and a usable saved
+ * account has more headroom, counting usage plus `BUSY_AGENT_POINTS` for each agent with work
+ * on it (`busy`). A person still confirms it with Add. */
+export function preselect(choices: AccountChoice[], accounts: PickableAccount[], nowSec: number, busy: Record<string, number> = {}): string {
+  const used = (id: string) => {
+    const a = accounts.find((x) => x.id === id);
+    const u = a ? usedPercent(a, nowSec) : null;
+    return u === null ? null : u + (busy[id] ?? 0) * BUSY_AGENT_POINTS;
+  };
+  let best = choices[0].id;
+  let least = used(best);
+  if (least === null) return best;
+  for (const c of choices.slice(1)) {
+    const u = used(c.id);
+    if (!c.disabled && u !== null && u < least) [best, least] = [c.id, u];
+  }
+  return best;
+}
+
+/** The words for a sign-in in progress. */
+export function signinText(s: Signin): string {
+  const name = (p: HireBackend) => (p === "claude" ? "Claude" : "ChatGPT");
+  switch (s.state) {
+    case "idle":
+      return "";
+    case "starting":
+      return `Starting the ${name(s.provider)} sign-in…`;
+    case "open":
+      return s.provider === "claude"
+        ? "Sign in with the Claude account this agent should use. Open opens your default browser; to use another browser or profile, copy the link and paste it there. Yoke continues by itself once you approve."
+        : "Open the link, sign in with the ChatGPT account this agent should use, and enter the code below. To use another browser or profile, copy the link and paste it there.";
+    case "needs_name":
+      return "Signed in. Name this account, for example its email, so you can tell it apart later.";
+    case "saved":
+      return s.account.provider === "codex"
+        ? `Saved ${s.account.label}. Kitchen runs every Codex agent on this Mac's Codex login for now, so agents can use ${s.account.label} once kitchen supports a second Codex account.`
+        : `Saved ${s.account.label}. New agents can use it from now on.`;
+    case "failed":
+      return s.message;
+  }
+}

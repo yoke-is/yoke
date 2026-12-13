@@ -2,6 +2,8 @@
 // brief, and a screen that changes on every peek. `?live=real` shows
 // `dev/peek.local.json` instead (a real `yoke-live peek … --json`, not in git),
 // re-read on every peek; `?live=open:<cook>` opens that cook's live view.
+// Instructions: the default and each agent's own (localStorage); `?instructions=old` is a kitchen
+// that predates per-agent instructions, where only agents Yoke added can change theirs.
 
 const params = new URLSearchParams(location.search);
 const NAMES = "yoke-mock-agent-names";
@@ -10,15 +12,73 @@ let tick = 0;
 const typed: string[] = [];
 let pressFailed = false;
 
+const DEFAULT_KEY = "yoke-mock-default-instructions";
+const OWN_KEY = "yoke-mock-agent-instructions";
+const SEED = `Implement and research. Read the named spec section and Done-when clause, then
+choose the implementation. Do not expand a chunk with a writing-plans skill.
+A bugfix gets a regression test red on the unfixed behavior; other tests go where
+they add value. Comments explain code, never the ticket or spec that requested it.
+`;
+export const defaultInstructions = () => localStorage.getItem(DEFAULT_KEY) ?? SEED;
+export function setDefaultInstructions(text: string) {
+  if (!text.trim()) throw { kind: "invalid", message: "Write some instructions first: an agent can't start with none." };
+  localStorage.setItem(DEFAULT_KEY, text.trimEnd() + "\n");
+}
+// `app` starts with a long text of its own, so the dialog shows one that scrolls.
+const own = (): Record<string, string> =>
+  JSON.parse(localStorage.getItem(OWN_KEY) ?? "null") ?? {
+    app: Array.from({ length: 30 }, (_, i) => `${i + 1}. Run npm test and cargo test before reporting; paste the output.`).join("\n") + "\n",
+  };
+const saveOwn = (o: Record<string, string>) => localStorage.setItem(OWN_KEY, JSON.stringify(o));
+// The mock's Codex agents: `mock`, and any added as codex-N.
+const applies = (cook: string) =>
+  cook === "mock" || cook.startsWith("codex") ? "Applies when the agent is added again: Codex keeps the instructions it started with." : "Applies when the agent next starts.";
+const OLD = "This agent's kitchen can't change an agent's instructions after it starts. Update kitchen, or add the agent again from Yoke.";
+const locked = (cook: string) => params.get("instructions") === "old" && (cook === "app" || cook === "mock" || cook === "reviewer");
+
 async function realScreen(): Promise<unknown | null> {
   if (params.get("live") !== "real") return null;
   const r = await fetch(`/dev/peek.local.json?t=${Date.now()}`).catch(() => null);
   return r && r.ok && (r.headers.get("content-type") ?? "").includes("json") ? r.json() : null;
 }
 
-function fakeScreen(cook: string) {
+/** The end of each mock agent's screen: idle, busy, blocked, Codex's footer and a long line. */
+function screenTail(cook: string): string[] {
+  const spin = `(${tick * 2}s · ↓ ${tick * 37} tokens)`;
+  switch (cook) {
+    case "sous":
+      return ["⏺ Filed yoke-7k2.6 and asked app to pick it up after the board work.", "", "✻ Cooked for 42s · done 1:42 PM"];
+    case "mock":
+      return [
+        "• Ran npx vitest run src/components/boardView.test.ts src/boardLogic.test.ts src/components/agentsPanel.test.ts --reporter=verbose --bail=1",
+        `  └ ${tick % 2 ? "✓ 41 passed" : "running 41 tests"} in src/components/boardView.test.ts and two more files, 1.8 s of 2.4 s spent collecting`,
+        "",
+        `◦ Working (${tick * 2}s • esc to interrupt)`,
+        "",
+        "› ",
+        "  ⏎ send   ⌃J newline   ⌃T transcript   82% context left",
+      ];
+    case "ops":
+      return [
+        "⏺ Bash(curl -H 'Authorization: Bearer mock-not-a-real-token-0123456789' https://api.example.com/health)",
+        "",
+        " Do you want to proceed?",
+        " ❯ 1. Yes",
+        "   2. No, and tell Claude what to do differently (esc)",
+      ];
+    case "guest":
+      return ["⏺ Done with the ticket; the report is in.", "", "✻ Baked for 3m 2s · done 12:58 PM"];
+    case "reviewer":
+      return ["⏺ Chunk 1 has no Critical or Important findings.", "  Two Lows, both closed with a reason.", "", "✻ Brewed for 1m 9s · done 1:31 PM"];
+    default:
+      return [`  ⎿  step ${tick}: read src/file${tick % 9}.ts`, "", `✳ Choreographing… ${spin}`];
+  }
+}
+
+function fakeScreen(cook: string, full: boolean) {
   tick += 1;
-  const work = Array.from({ length: 80 }, (_, i) => `  ⎿  step ${i + 1}: read src/file${i}.ts`);
+  // The live view reads the whole scrollback; the rows' previews read only the screen.
+  const work = full ? Array.from({ length: 80 }, (_, i) => `  ⎿  step ${i + 1}: read src/file${i}.ts`) : [];
   return {
     agent: cook,
     state: "busy",
@@ -26,8 +86,7 @@ function fakeScreen(cook: string) {
       `⏺ ${cook} is working on the ticket`,
       ...work,
       ...typed.map((t) => `❯ ${t}`),
-      "",
-      `✳ Thinking… (${tick * 2}s · ↓ ${tick * 37} tokens)`,
+      ...screenTail(cook),
       "",
       `──────────── ${cook} ─`,
       "❯ ",
@@ -35,6 +94,16 @@ function fakeScreen(cook: string) {
     ],
   };
 }
+
+/** `?prompt=1`: the Concierge sits at a permission prompt until it is answered. */
+let promptAnswered = false;
+export const conciergeAtPrompt = () => params.has("prompt") && !promptAnswered;
+const PROMPT = {
+  agent: "sous",
+  question: "Do you want to proceed?",
+  subject: "Bash command\ngit push origin concierge-asks\nPush the branch for review\nDo you want to proceed?",
+  options: ["Yes", "Yes, and don't ask again for git push commands in this project", "No, and tell Claude what to do differently (esc)"],
+};
 
 export async function agentMock(cmd: string, a: Record<string, string>): Promise<unknown> {
   switch (cmd) {
@@ -54,10 +123,27 @@ export async function agentMock(cmd: string, a: Record<string, string>): Promise
         tickets: { "424d9c61": "yoke-7k2.4: Detect when speech starts and stops", a0ec9e61: "Write the mock data for the board", b17c0d2e: "yoke-7k2.5: Ask for microphone access on first use" },
         last_reports: { app: "Fixed the login page and added a test", reviewer: "Chunk 1 has no Critical or Important findings" },
       };
+    case "agent_instructions": {
+      // An older kitchen can't say what an agent it hired with a role started with.
+      const text = locked(a.cook) ? undefined : own()[a.cook];
+      return { text: text ?? defaultInstructions(), own: text !== undefined, applies: applies(a.cook), locked: locked(a.cook) ? OLD : null };
+    }
+    case "agent_instructions_set":
+    case "agent_instructions_reset": {
+      if (locked(a.cook)) throw { kind: "invalid", message: OLD };
+      const text = cmd === "agent_instructions_reset" ? defaultInstructions() : a.text;
+      if (!text.trim()) throw { kind: "invalid", message: "Write some instructions first: an agent can't start with none." };
+      const o = own();
+      o[a.cook] = text.trimEnd() + "\n";
+      saveOwn(o);
+      return null;
+    }
+    case "agent_attach_command":
+      return `/Users/me/.local/bin/kitchen attach --kitchen yoke -- ${a.cook}`;
     case "agent_paste_image":
       return `/var/folders/mock/T/yoke-paste-01MOCK.${a.ext}`;
     case "agent_peek":
-      return (await realScreen()) ?? fakeScreen(a.cook);
+      return (await realScreen()) ?? fakeScreen(a.cook, String(a.full) === "true");
     case "agent_type":
       if (!a.text.trim()) throw { kind: "invalid", message: "Nothing to type." };
       typed.push(a.text.trim());
@@ -66,6 +152,14 @@ export async function agentMock(cmd: string, a: Record<string, string>): Promise
       // REFUSEPRESS: kitchen refuses it (final, like real kitchen's --expect).
       if (a.text.includes("REFUSEPRESS")) return { sent: false, detail: "command failed: kitchen press: expected text not found", kind: "failed" };
       return a.text.includes("FAILPRESS") ? { sent: false, detail: "can't reach imac: ssh: connection closed", kind: "unreachable" } : { sent: true, detail: null, kind: null };
+    case "agent_prompts": {
+      const cooks = a.cooks as unknown as string[];
+      return conciergeAtPrompt() && cooks.includes("sous") ? [{ ...PROMPT, id: "pmock1", project: a.id }] : [];
+    }
+    case "agent_answer":
+      if (!conciergeAtPrompt() || a.ask !== "pmock1") return "gone";
+      promptAnswered = true;
+      return "pressed";
     case "agent_press":
       // `?pressfail=timeout|unreachable|failed` (anything else: unreachable): the first
       // Press Enter of the page fails that way; later ones work.

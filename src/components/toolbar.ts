@@ -2,14 +2,15 @@ import { selectedProject, setView, state } from "../app";
 import { controlContext, withContext, type View } from "../context";
 import { button, h } from "../dom";
 import { chat } from "../chat";
-import { agentTone, conciergeName, kindOf, stateWord } from "../agentLogic";
+import { conciergeName, kindOf } from "../agentLogic";
 import { kitchenLabel, type Project } from "../logic";
 import { openDialog } from "./dialogs";
-import { icon, iconButton } from "./icons";
+import { icon } from "./icons";
 import { kindIcon } from "./kindIcon";
-import { BotPlus, MessageSquare, SquareKanban, UserPlus } from "lucide";
+import { markColor } from "./agentColor";
+import { BotPlus, Brain, MessageSquare, SquareKanban, UserPlus } from "lucide";
 
-/** Shared by chat and board: the Concierge's mark + project, the Chat | Board icons, and the
+/** Shared by every view: the Concierge's mark + project, the Chat | Board | Memory icons, and the
  *  host's Invite people and Add agent. The Yoke logo stays in the sidebar. */
 export function toolbar(): HTMLElement {
   const p = selectedProject();
@@ -21,11 +22,20 @@ export function toolbar(): HTMLElement {
   const toggle = h("div", { class: "modes view-toggle", role: "group", "aria-label": "View" });
   const blocked = chat.blocked.get(p.id) ?? 0;
   const boardLabel = blocked ? `Board, ${blocked} blocked` : "Board";
-  for (const v of ["chat", "board"] as View[]) {
-    const b = withContext(
-      iconButton(v === "chat" ? MessageSquare : SquareKanban, v === "chat" ? "Chat" : boardLabel, () => setView(v), ""),
-      controlContext(v === "chat" ? `Show the chat with ${conciergeName(p)}` : `Show this project's task board${blocked ? ` (${blocked} blocked)` : ""}`, p),
-    );
+  // Memory sends the chat to Sparkle, which only the host can turn on.
+  const views: View[] = state.role === "guest" ? ["chat", "board"] : ["chat", "board", "memory"];
+  for (const v of views) {
+    const [glyph, word, label, says] =
+      v === "chat"
+        ? [MessageSquare, "Chat", "Chat", `Show the chat with ${conciergeName(p)}`]
+        : v === "board"
+          ? [SquareKanban, "Board", boardLabel, `Show this project's task board${blocked ? ` (${blocked} blocked)` : ""}`]
+          : [Brain, "Memory", "Memory", "Show what this project's chat decided, remembered and assigned"];
+    // Each tab names itself: an icon alone left Memory easy to miss.
+    const tab = button([icon(glyph), h("span", { class: "view-word" }, word)], () => setView(v), "");
+    tab.setAttribute("aria-label", label);
+    tab.setAttribute("title", label);
+    const b = withContext(tab, controlContext(says, p));
     if (v === "board" && blocked) b.append(h("span", { class: "badge", "aria-hidden": "true" }, blocked > 99 ? "99+" : String(blocked)));
     b.setAttribute("aria-pressed", String(state.view === v));
     toggle.append(b);
@@ -52,15 +62,16 @@ export function toolbar(): HTMLElement {
   );
 }
 
-/** The Concierge's own agent icon, coloured by its state as in the agents list; a plain dot until its status is known. */
+/** The Concierge's own agent icon, in the colour of its agents-panel row (its task bead included); a plain gray dot until its status is known. */
 function conciergeMark(p: Project): HTMLElement {
   const st = state.status.get(p.id);
   const sous = st && typeof st === "object" && "agents" in st ? st.agents.find((a) => a.role === "sous") : undefined;
   const kind = kindOf(sous?.backend);
   const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
-  const label = sous ? `${conciergeName(p)}, ${stateWord(sous)}` : conciergeName(p);
+  const shown = sous ? markColor(p.id, sous) : null;
+  const label = shown ? `${conciergeName(p)}, ${shown.why}` : conciergeName(p);
   mark.setAttribute("role", "img");
   mark.setAttribute("title", label);
   mark.setAttribute("aria-label", label);
-  return h("span", { class: `concierge-mark ${sous ? agentTone(sous) : "idle"}` }, mark);
+  return h("span", { class: `concierge-mark mark-${shown?.color ?? "gray"}` }, mark);
 }

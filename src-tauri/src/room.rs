@@ -859,7 +859,12 @@ impl Sous for AppSous<'_> {
     }
     fn agents(&self) -> Result<serde_json::Value, String> {
         let p = self.project()?;
-        let st = self.bridge.status(&p).map_err(|e| e.to_string())?;
+        let mut st = self.bridge.status(&p).map_err(|e| e.to_string())?;
+        // Guests see whose agent each one is: the host's record, never a guest's say.
+        crate::owners::stamp(self.bridge.store(), &p.id, &mut st, || {
+            crate::owners::current(self.bridge)
+        })
+        .map_err(|e| e.to_string())?;
         Ok(shared_agents(st, &p.chief))
     }
 }
@@ -1017,6 +1022,32 @@ pub(crate) mod tests {
         };
         assert_eq!(shared_agents(st(), " AD ")["chief"], "AD");
         assert_eq!(shared_agents(st(), "")["chief"], "");
+    }
+
+    #[test]
+    fn guests_see_whose_agent_each_one_is() {
+        let st = crate::bridge::KitchenStatus {
+            kitchen_id: "k".into(),
+            agents: vec![crate::bridge::AgentState {
+                name: "eng".into(),
+                owner: Some(crate::owners::OwnerView {
+                    name: "DROdio".into(),
+                    this_mac: false,
+                }),
+                ..Default::default()
+            }],
+        };
+        let v = shared_agents(st, "");
+        assert_eq!(v["agents"][0]["owner"]["name"], "DROdio");
+        assert_eq!(v["agents"][0]["owner"]["this_mac"], false);
+    }
+
+    #[test]
+    fn a_kitchen_owner_field_is_never_taken_as_the_owner() {
+        let a: crate::bridge::AgentState =
+            serde_json::from_value(serde_json::json!({"name": "eng", "owner": "someone else"}))
+                .unwrap();
+        assert_eq!(a.owner, None);
     }
 
     #[test]
