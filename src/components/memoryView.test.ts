@@ -61,6 +61,23 @@ afterEach(() => {
 });
 
 describe("the Memory view", () => {
+  it("labels saved and found memories with brain pills and opens a saved pill", async () => {
+    memory = { state: "ready", moments: [moment("crawl-cap", "memory", "A found memory", "person:Pat", 1000, "Pat"), moment("decision", "decision", "A decision", "person:Pat", 2000, "Pat")] };
+    const el = await drawn();
+    const pill = el.querySelector<HTMLButtonElement>('.mem-saved .mem-pill')!;
+    expect(pill.textContent).toBe("mem-crawl-cap");
+    expect(pill.querySelector("svg path")?.getAttribute("d")).toContain("M19.5 4.7832V7.6709");
+    expect(el.querySelector(".mem-timeline .mem-pill")?.textContent).toBe("mem-crawl-cap");
+    el.querySelector<HTMLButtonElement>(".mem-timeline .mem-pill")!.click();
+    expect(memoryView(p).querySelector('.mem-row[data-id="crawl-cap"]')?.classList.contains("on")).toBe(true);
+    expect(memoryView(p).querySelector(".mem-edit")).toBeNull();
+    expect(memoryView(p).querySelector('[data-id="decision"] .mem-pill')).toBeNull();
+    expect(memoryView(p).querySelector('.mem-saved [data-id="mem:crawl-cap"]')?.classList.contains("on")).toBe(false);
+    pill.click();
+    expect(memoryView(p).querySelector('.mem-edit[data-id="mem:crawl-cap"]')).not.toBeNull();
+    expect(memoryView(p).querySelector('.mem-timeline [data-id="crawl-cap"]')?.classList.contains("on")).toBe(false);
+  });
+
   it("explains the redaction of what is sent and its limits", async () => {
     memory = { state: "ready", moments: [] };
     const el = await drawn();
