@@ -133,41 +133,32 @@ describe("a guest's live canvas tab", () => {
     vi.useRealTimers();
   });
 
-  it.each([false, true])("on the host, a picture of a canvas the room saved is dropped once a newer save lands (room closed between: %s)", async (reopened) => {
+  it("on the host, a picture of a canvas the room saved names the scene it shows, so a stale one is refused", async () => {
     vi.resetModules();
     const live = await import("./live");
-    const pictures: string[] = [];
-    let incoming: Incoming[] = [];
-    const call = async (cmd: string, a: { png?: string } = {}) => {
+    const { sha256 } = await import("./panel");
+    const saved: string[] = [];
+    const pictures: { png: string; of: string }[] = [];
+    const incoming: Incoming[] = [];
+    const call = async (cmd: string, a: { png?: string; of?: string; scene?: string } = {}) => {
       if (cmd === "bead_show") return added;
       if (cmd === "canvas_load") return null;
       if (cmd === "room_canvas_take") return incoming.splice(0);
-      if (cmd === "canvas_picture") pictures.push(atob(a.png!));
+      if (cmd === "canvas_save") saved.push(a.scene!);
+      if (cmd === "canvas_picture") pictures.push({ png: atob(a.png!), of: a.of! });
       return null;
     };
-    // A guest that joins a room fresh: its first edit carries its whole canvas.
-    const joined = () => new CanvasRoom({ send: async (parts) => void incoming.push(...parts.map((p) => ({ ...p, from: "m1" }))) }, "guest").open("yoke-1/c1");
-    let c = await joined();
-    const draw = async (version: number) => {
-      c.edit([{ id: "x", version, versionNonce: 1, type: "rectangle", x: 0, y: 0, width: 1, height: 1 }], {});
-      await new Promise((r) => setTimeout(r, 300));
-      await live.hostTake("p1", call as never);
-      // The room saves a canvas no tab shows a second after its last edit.
-      await vi.waitFor(() => expect([...drawing.held.keys()].filter((k) => k.includes(`"id":"x","version":${version}`))).toHaveLength(1), { timeout: 3000 });
-    };
-    await draw(1);
-    if (reopened) {
-      live.hostClosed("p1");
-      c = await joined();
-    }
-    await draw(2);
-    // The first picture finishes last, after the second save.
-    const [first, second] = [...drawing.held.keys()];
-    drawing.held.get(second)!();
-    drawing.held.get(first)!();
+    const guest = new CanvasRoom({ send: async (parts) => void incoming.push(...parts.map((p) => ({ ...p, from: "m1" }))) }, "guest");
+    const c = await guest.open("yoke-1/c1");
+    c.edit([{ id: "x", version: 1, versionNonce: 1, type: "rectangle", x: 0, y: 0, width: 1, height: 1 }], {});
+    await new Promise((r) => setTimeout(r, 300));
+    await live.hostTake("p1", call as never);
+    // The room saves a canvas no tab shows a second after its last edit; then its picture is drawn.
+    await vi.waitFor(() => expect(drawing.held.size).toBe(1), { timeout: 3000 });
+    [...drawing.held.values()][0]();
     drawing.held.clear();
-    await new Promise((r) => setTimeout(r, 50));
-    expect(pictures).toHaveLength(1);
-    expect(pictures[0]).toContain('"id":"x","version":2');
+    await vi.waitFor(() => expect(pictures).toHaveLength(1));
+    expect(pictures[0].png).toBe(saved[0]);
+    expect(pictures[0].of).toBe(await sha256(saved[0]));
   }, 15_000);
 });

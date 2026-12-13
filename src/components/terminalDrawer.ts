@@ -27,6 +27,9 @@ interface Tab {
   host: HTMLElement;
   mounted: boolean;
   ended: boolean;
+  /** It was given an agent's attach line: once run, it shows that agent, not a shell, so no
+   *  later paste goes in. */
+  attach: boolean;
   /** Keystrokes go to the shell one after another, in the order typed. */
   writes: Promise<unknown>;
   /** When the shell last printed, and settles once its session is known (or failed). */
@@ -100,7 +103,7 @@ function newTab(p: Project): Tab {
   const host = h("div", { class: "term-host" });
   let markStarted = () => {};
   const started = new Promise<void>((r) => (markStarted = r));
-  const tab: Tab = { project: p.id, title: tabTitle(p, drawer.tabs), folder: startFolder(p), id: null, term, fit, host, mounted: false, ended: false, writes: Promise.resolve(), lastOutput: 0, started, markStarted };
+  const tab: Tab = { project: p.id, title: tabTitle(p, drawer.tabs), folder: startFolder(p), id: null, term, fit, host, mounted: false, ended: false, attach: false, writes: Promise.resolve(), lastOutput: 0, started, markStarted };
   term.onData((data) => {
     if (drawer.note) setNote("");
     if (tab.id === null || tab.ended) return;
@@ -198,26 +201,28 @@ async function atPrompt(tab: Tab) {
 
 /**
  * Put a code block's command at the prompt in `p`'s terminal, opening one if it has none, and
- * leave the keyboard there. Nothing presses Enter: the person runs it, or doesn't.
+ * leave the keyboard there. Nothing presses Enter: the person runs it, or doesn't. `ownTab` is for
+ * an agent's attach line: it always gets a new tab, kept for that agent.
  */
-export async function runInTerminal(p: Project, block: string): Promise<Paste> {
+export async function runInTerminal(p: Project, block: string, opts: { ownTab?: boolean } = {}): Promise<Paste> {
   // A second click while the first waits for the prompt would paste the command twice.
   if (running.has(p.id)) return { ok: false, why: "Already pasting." };
   running.add(p.id);
   try {
-    return await paste(p, block);
+    return await paste(p, block, opts.ownTab ?? false);
   } finally {
     running.delete(p.id);
   }
 }
 const running = new Set<string>();
 
-async function paste(p: Project, block: string): Promise<Paste> {
-  const live = (t: Tab | undefined) => t && t.project === p.id && !t.ended;
+async function paste(p: Project, block: string, ownTab: boolean): Promise<Paste> {
+  const live = (t: Tab | undefined) => t && t.project === p.id && !t.ended && !t.attach;
   const shown = drawer.tabs[drawer.active];
-  const tab = live(shown) ? shown! : drawer.tabs.filter((t) => live(t)).pop();
+  const tab = ownTab ? undefined : live(shown) ? shown! : drawer.tabs.filter((t) => live(t)).pop();
   if (tab) show(drawer.tabs.indexOf(tab));
   const target = tab ?? openNew(p);
+  target.attach ||= ownTab;
   await atPrompt(target);
   const i = drawer.tabs.indexOf(target);
   if (target.id === null || target.ended || i < 0) {

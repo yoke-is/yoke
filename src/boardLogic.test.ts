@@ -330,15 +330,25 @@ describe("a bead's mark", () => {
 
 describe("unblockPlan", () => {
   const c = (text: string, author = "ops") => ({ author, text, created_at: "2026-12-13T05:00:00Z" });
-  it("has nothing to say about a task that isn't blocked", () => {
+  it("has nothing to say about a task that isn't blocked and doesn't need you", () => {
     const t = bead("t", { status: "in_progress" });
     expect(unblockPlan(t, new Map([["t", t]]), [])).toBeNull();
+    const closed = bead("c", { status: "closed", labels: ["needs-you"] });
+    expect(unblockPlan(closed, new Map([["c", closed]]), [])).toBeNull();
+  });
+  it("speaks for an open task that only needs you, and offers Approve when asked", () => {
+    const t = bead("t", { status: "open", labels: ["needs-you"] });
+    expect(unblockPlan(t, new Map([["t", t]]), [c("Unblock: approve the staging deploy.")])).toEqual({
+      blocked: false, why: "It needs you", how: "approve the staging deploy.", blockers: [], approve: true,
+    });
+    expect(unblockPlan(t, new Map([["t", t]]), [])!.how).toBe("No one has said what it needs from you yet. Ask below: comments go to the Concierge too.");
+    expect(unblockPlan(t, new Map([["t", t]]), [], false)!.how).toBe("Comments stay on the host's Mac; ask the host what it needs.");
   });
   it("names open blockers and says to finish them first", () => {
     const a = bead("a", { status: "open" });
     const t = bead("t", { dependencies: [{ depends_on_id: "a", type: "blocks" }] });
     const plan = unblockPlan(t, new Map([["a", a], ["t", t]]), [])!;
-    expect(plan).toEqual({ why: "Waiting on a", how: "Finish a first, or remove the dependency if it no longer applies.", blockers: ["a"], approve: false });
+    expect(plan).toEqual({ blocked: true, why: "Waiting on a", how: "Finish a first, or remove the dependency if it no longer applies.", blockers: ["a"], approve: false });
   });
   it("takes the latest Unblock: comment and whether it asks for approval", () => {
     const t = bead("t", { status: "blocked", labels: ["needs-you"] });
@@ -347,7 +357,7 @@ describe("unblockPlan", () => {
       c("Tried it, failed.\nUnblock: approve the staging deploy.\n\nThanks, details below."),
       c("Still waiting."),
     ])!;
-    expect(plan).toEqual({ why: "Blocked; it needs you", how: "approve the staging deploy.", blockers: [], approve: true });
+    expect(plan).toEqual({ blocked: true, why: "Blocked; it needs you", how: "approve the staging deploy.", blockers: [], approve: true });
   });
   it("offers Approve only for instructions that start with approve, until someone approves", () => {
     const t = bead("t", { status: "blocked" });
@@ -377,7 +387,7 @@ describe("unblockPlan", () => {
   it("says when no one has explained it yet, and reads a lower-case unblock: too", () => {
     const t = bead("t", { labels: ["stalled"] });
     expect(unblockPlan(t, new Map([["t", t]]), [])!.how).toBe("No one has said how to unblock it yet. Ask below: comments go to the Concierge too.");
-    expect(unblockPlan(t, new Map([["t", t]]), [c("unblock: waiting on the vendor's reply")])).toEqual({ why: "Stalled", how: "waiting on the vendor's reply", blockers: [], approve: false });
+    expect(unblockPlan(t, new Map([["t", t]]), [c("unblock: waiting on the vendor's reply")])).toEqual({ blocked: true, why: "Stalled", how: "waiting on the vendor's reply", blockers: [], approve: false });
   });
 });
 

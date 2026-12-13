@@ -7,7 +7,7 @@ import { call, render, state, statusWriter } from "./app";
 import { statusLight, type Light } from "./agentLogic";
 import { chat, loadBeadIds } from "./chat";
 import { waitingOnYou } from "./thread";
-import { readPrompts, waitingNames } from "./agentPrompts";
+import { readPrompts, waitingAgents, waitingNames } from "./agentPrompts";
 import { isRemoteAgent, isUnreachable, type KitchenStatus, type Project, type UiError } from "./logic";
 
 export const LIGHT_MS = 15000;
@@ -20,6 +20,7 @@ const reading = new Set<string>();
 export function lightOf(p: Project): Light | null {
   const facts = {
     waiting: waitingNames(p),
+    waitingAgents: waitingAgents(p),
     blockedTasks: chat.blocked.get(p.id) ?? 0,
     needsYou: chat.needsYou.get(p.id) ?? 0,
     questions: waitingOnYou(chat.threads.get(p.id) ?? [], chat.viewer),
