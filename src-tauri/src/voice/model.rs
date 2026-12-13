@@ -289,7 +289,10 @@ fn clean_stale_staging(root: &Path) {
     }
 }
 
-fn with_retry(what: &str, mut attempt: impl FnMut() -> Result<(), String>) -> Result<(), String> {
+pub(crate) fn with_retry(
+    what: &str,
+    mut attempt: impl FnMut() -> Result<(), String>,
+) -> Result<(), String> {
     let mut last = String::new();
     for i in 1..=ATTEMPTS {
         match attempt() {
@@ -307,7 +310,7 @@ fn with_retry(what: &str, mut attempt: impl FnMut() -> Result<(), String>) -> Re
 }
 
 /// Stream `url` to `dest`, hashing as it goes, and accept it only if size and digest match.
-fn download(
+pub(crate) fn download(
     url: &str,
     dest: &Path,
     pin: Pinned,

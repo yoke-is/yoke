@@ -108,16 +108,21 @@ describe("Speak mode composer (yoke-07q)", () => {
   });
 
   it("a pause after typing counts down 3 s for a finished sentence, paused while typing goes on", async () => {
-    const { vc, emit } = await mount();
-    const text = vc.el.querySelector("textarea")!;
-    text.value = "Ship the memo.";
-    text.dispatchEvent(new Event("input"));
-    emit({ type: "speech-end" });
-    expect(vc.controller.view().countdown).toMatchObject({ paused: true });
-    // The composer runs on the real clock: 3 s, give or take a few milliseconds.
-    expect(Math.abs(vc.controller.view().countdown!.remainingMs - 3_000)).toBeLessThan(100);
-    text.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
-    expect(vc.controller.view().countdown).toMatchObject({ paused: true });
+    // The composer reads Date.now(); stopping the clock keeps a busy machine from eating into the 3 s.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const { vc, emit } = await mount();
+      const text = vc.el.querySelector("textarea")!;
+      text.value = "Ship the memo.";
+      text.dispatchEvent(new Event("input"));
+      emit({ type: "speech-end" });
+      expect(vc.controller.view().countdown).toMatchObject({ paused: true, remainingMs: 3_000 });
+      text.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
+      vi.setSystemTime(Date.now() + 1_000);
+      expect(vc.controller.view().countdown).toMatchObject({ paused: true, remainingMs: 3_000 });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows one countdown, in the bar, with no hint beside it", async () => {
@@ -235,24 +240,31 @@ describe("mode buttons carry the mic's state (amber live, red failed)", () => {
   });
 
   it("a click or double-click on Push to talk sends nothing, and only the main button holds", async () => {
-    const { vc, sent, emit } = await mount("ptt");
-    const ptt = vc.el.querySelector<HTMLButtonElement>('.vc-modes button[data-mode="ptt"]')!;
-    vc.controller.typed("Not yet.");
-    for (let i = 0; i < 2; i++) {
-      ptt.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, button: 0 }));
-      await flush();
-      ptt.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1 }));
-      ptt.click();
-      await flush();
-      emit({ type: "final", text: "" });
-      await flush();
-      await flush();
+    // A press shorter than the minimum hold is a click; a stopped clock keeps a busy machine
+    // from stretching this press past it.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const { vc, sent, emit } = await mount("ptt");
+      const ptt = vc.el.querySelector<HTMLButtonElement>('.vc-modes button[data-mode="ptt"]')!;
+      vc.controller.typed("Not yet.");
+      for (let i = 0; i < 2; i++) {
+        ptt.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, button: 0 }));
+        await flush();
+        ptt.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1 }));
+        ptt.click();
+        await flush();
+        emit({ type: "final", text: "" });
+        await flush();
+        await flush();
+      }
+      expect(sent).toEqual([]);
+      expect(vc.controller.view().draft).toBe("Not yet.");
+      ptt.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 2, button: 2 }));
+      expect(vc.controller.view().pttHeld).toBe(false);
+      vc.destroy();
+    } finally {
+      vi.useRealTimers();
     }
-    expect(sent).toEqual([]);
-    expect(vc.controller.view().draft).toBe("Not yet.");
-    ptt.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 2, button: 2 }));
-    expect(vc.controller.view().pttHeld).toBe(false);
-    vc.destroy();
   });
 
   it("in Push to talk, a failed hold stays red after release, and the next hold tries the mic again", async () => {

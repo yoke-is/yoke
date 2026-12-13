@@ -163,3 +163,34 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
   padding: 4px 8px; font: 500 12.5px/1.2 system-ui, sans-serif; color: var(--b-muted); cursor: pointer;
 }
 .board-view .bead-tabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--amber); }
+
+/* Epic rank: #N in the corner, a menu to pick another, and drag between epics. Square corners. */
+.board-view .epic { position: relative; }
+.board-view .epic[data-drag] { cursor: grab; }
+.board-view .epic .rank {
+  position: absolute; top: 8px; right: 9px; padding: 2px 5px; border-radius: 0;
+  font: 600 11px/1 system-ui, sans-serif; color: var(--ink); background: #f1f0ec;
+}
+.board-view .epic .rank[role="button"] { cursor: pointer; }
+.board-view .epic .rank[role="button"]:hover, .board-view .epic .rank:focus-visible { box-shadow: inset 0 0 0 1px var(--ink); }
+.board-view .epic.lifted { opacity: 0.35; }
+.board-view .epic.drop-before { box-shadow: 0 -3px 0 0 var(--amber), 0 0 0 1px var(--edge), 3px 3px 0 0 #fff, 3px 3px 0 1px var(--edge); }
+.board-view .epic.drop-after { box-shadow: 0 6px 0 0 var(--amber), 0 0 0 1px var(--edge), 3px 3px 0 0 #fff, 3px 3px 0 1px var(--edge); }
+.epic-ghost {
+  position: fixed; left: 0; top: 0; z-index: 50; pointer-events: none; text-align: left;
+  background: #fff; border-radius: 0; padding: 10px 12px; box-shadow: 0 0 0 1px #cfccc4, 0 8px 20px rgba(21, 20, 15, 0.16);
+}
+.epic-ghost .t { margin: 0; font-size: 13px; font-weight: 600; }
+.epic-ghost .kind, .epic-ghost .strip, .epic-ghost .s, .epic-ghost .rank { display: none; }
+.board-view .rank-menu {
+  position: absolute; z-index: 5; display: flex; flex-direction: column; width: 190px; max-height: 320px; overflow-y: auto; padding: 4px;
+  background: #fff; border-radius: 0; box-shadow: 0 0 0 1px var(--b-rule), 0 8px 24px rgba(21, 20, 15, 0.12);
+}
+.board-view .rank-menu button {
+  display: flex; align-items: baseline; gap: 8px; text-align: left; height: 28px; padding: 0 8px; line-height: 28px; border: 0; border-radius: 0;
+  background: transparent; font-size: 12.5px; color: var(--ink); cursor: pointer; min-width: 0;
+}
+.board-view .rank-menu button b { flex: none; width: 26px; font-weight: 600; }
+.board-view .rank-menu button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--b-muted); }
+.board-view .rank-menu button:hover, .board-view .rank-menu button:focus-visible { background: #f1f0ec; }
+.board-view .rank-menu button[aria-checked="true"] { box-shadow: inset 3px 0 0 var(--amber); }
