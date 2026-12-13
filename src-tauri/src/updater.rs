@@ -82,9 +82,22 @@ pub async fn update_check<R: Runtime>(
     })
     .await
     .map_err(|e| e.to_string())?;
-    Ok(checked.unwrap_or_else(|| Outcome::Error {
-        message: "Everything was stopped, so the check was cancelled.".into(),
-    }))
+    Ok(match checked {
+        Ran::Done(outcome) => outcome,
+        Ran::Stopped => Outcome::Error {
+            message: "Everything was stopped, so the check was cancelled.".into(),
+        },
+        Ran::Failed(message) => Outcome::Error { message },
+    })
+}
+
+/// How `unless_stopped` ended.
+#[derive(Debug, PartialEq)]
+enum Ran<T> {
+    Done(T),
+    Stopped,
+    /// The work panicked; never confused with a stop.
+    Failed(String),
 }
 
 /// Run `work` until it finishes, or until `stopped()` (checked every tenth of a second), when
@@ -92,16 +105,19 @@ pub async fn update_check<R: Runtime>(
 fn unless_stopped<T: Send + 'static>(
     work: impl std::future::Future<Output = T> + Send + 'static,
     stopped: impl Fn() -> bool,
-) -> Option<T> {
+) -> Ran<T> {
     // one-shot: one update check, aborted on the stop
     let task = tauri::async_runtime::spawn(work);
     loop {
         if task.inner().is_finished() {
-            return tauri::async_runtime::block_on(task).ok();
+            return match tauri::async_runtime::block_on(task) {
+                Ok(t) => Ran::Done(t),
+                Err(e) => Ran::Failed(format!("the update check failed: {e}")),
+            };
         }
         if stopped() {
             task.abort();
-            return None;
+            return Ran::Stopped;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -128,8 +144,10 @@ pub fn spawn_checks<R: Runtime>(
             }
             let a = app.clone();
             let checking = async move { check(&a, a.state::<Staged>().inner()).await };
-            let Some(outcome) = unless_stopped(checking, &stopped) else {
-                continue;
+            let outcome = match unless_stopped(checking, &stopped) {
+                Ran::Done(outcome) => outcome,
+                Ran::Stopped => continue,
+                Ran::Failed(message) => Outcome::Error { message },
             };
             due.checked(SystemTime::now(), matches!(outcome, Outcome::Error { .. }));
             if let Outcome::Ready { .. } = outcome {
@@ -401,7 +419,7 @@ mod tests {
         };
         assert_eq!(
             unless_stopped(never, || stopped.load(Ordering::SeqCst)),
-            None
+            Ran::Stopped
         );
         assert!(
             at.elapsed() < Duration::from_millis(600),
@@ -420,7 +438,13 @@ mod tests {
 
     #[test]
     fn a_check_that_finishes_gives_its_outcome() {
-        assert_eq!(unless_stopped(async { 7 }, || false), Some(7));
+        assert_eq!(unless_stopped(async { 7 }, || false), Ran::Done(7));
+    }
+
+    #[test]
+    fn a_check_that_fails_is_a_failure_not_a_stop() {
+        let ran = unless_stopped(async { panic!("broken release") }, || false);
+        assert!(matches!(ran, Ran::Failed(_)), "{ran:?}");
     }
 
     #[test]

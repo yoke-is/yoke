@@ -82,6 +82,8 @@ pub struct Rooms {
     /// Set by the global stop: rooms keep their place in `live` (the window still reads
     /// them) but no connection runs until Resume.
     halted: AtomicBool,
+    /// Each room's connection thread, so Resume waits for a halted one to end first.
+    loops: Mutex<HashMap<String, std::thread::JoinHandle<()>>>,
 }
 
 /// A room as the host's window shows it: no token, no key.
@@ -105,6 +107,7 @@ impl Rooms {
             canvas_notify: OnceLock::new(),
             creating: Mutex::new(()),
             halted: AtomicBool::new(false),
+            loops: Mutex::new(HashMap::new()),
         }
     }
 
@@ -188,7 +191,8 @@ impl Rooms {
             );
         };
         if !halted {
-            crate::stop::spawn("room", run);
+            let t = crate::stop::spawn("room", run);
+            self.loops.lock().unwrap().insert(key.clone(), t);
         }
         if let Some(old) = all.insert(key, live) {
             old.stop.store(true, Ordering::Relaxed);
@@ -396,8 +400,13 @@ impl crate::stop::Halt for Rooms {
         }
     }
 
-    /// Connect the saved rooms again, as at launch.
+    /// Connect the saved rooms again, as at launch, once the halted connections have ended,
+    /// so two never run for one room.
     fn resume(&self) {
+        let ended: Vec<_> = self.loops.lock().unwrap().drain().map(|(_, t)| t).collect();
+        for t in ended {
+            let _ = t.join();
+        }
         self.halted.store(false, Ordering::SeqCst);
         self.connect_saved();
     }

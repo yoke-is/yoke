@@ -93,7 +93,7 @@ pub fn capture_stderr() {
         TERMINAL.store(original, std::sync::atomic::Ordering::Relaxed);
         let mut reader = std::fs::File::from_raw_fd(fds[0]);
         let mut out = std::fs::File::from_raw_fd(original);
-        // one-shot: copies Yoke's own stderr into its log
+        // process-lifetime: copies Yoke's own stderr into its log; plumbing, not work
         std::thread::spawn(move || {
             let mut lines = LineSplitter::default();
             let mut buf = [0u8; 4096];

@@ -365,11 +365,12 @@ impl Stop {
 /// Start a long-running loop on its own thread. Every loop starts here (a test refuses other
 /// spawns that aren't marked one-shot), so each one is owned by a piece that implements `Halt`
 /// and ends the loop within a tick of the stop.
-pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
+/// The handle lets a piece wait for a halted loop to end before it starts the next one.
+pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
         .name(format!("yoke-{name}"))
         .spawn(f)
-        .expect("the system couldn't start a thread");
+        .expect("the system couldn't start a thread")
 }
 
 pub fn refused(cmd: &str) -> Option<&'static str> {
@@ -397,8 +398,9 @@ fn now() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    /// Every thread or task outside `spawn` is either a loop moved to `spawn` or marked
-    /// `// one-shot: <reason>` on its line or the line above, so a new loop can't skip the stop.
+    /// Every thread or task outside `spawn` is marked, on its line or the line above, as
+    /// `// one-shot: <reason>` (finite work) or `// process-lifetime: <reason>` (Yoke's own
+    /// plumbing, not work), so a new loop can't skip the stop.
     #[test]
     fn every_spawn_is_a_governed_loop_or_marked_one_shot() {
         fn files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
@@ -419,7 +421,9 @@ mod tests {
         let spawns = [
             "thread::spawn",
             "thread::Builder",
+            "thread::scope",
             "tokio::spawn",
+            "task::spawn",
             "async_runtime::spawn",
         ];
         let mut unmarked = Vec::new();
@@ -438,7 +442,8 @@ mod tests {
                 if !spawns.iter().any(|s| code.contains(s)) {
                     continue;
                 }
-                let marked = |l: &str| l.contains("// one-shot: ");
+                let marked =
+                    |l: &str| l.contains("// one-shot: ") || l.contains("// process-lifetime: ");
                 let is_helper = f.ends_with("stop.rs") && code.contains("thread::Builder::new()");
                 if !(marked(l) || i > 0 && marked(lines[i - 1]) || is_helper) {
                     unmarked.push(format!("{}:{}", f.display(), i + 1));
