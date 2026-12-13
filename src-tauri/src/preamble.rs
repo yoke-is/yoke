@@ -104,10 +104,17 @@ pub fn is_help(text: &str) -> bool {
 /// JSON values means one of them failed.
 pub const WORK_ORDER: &str = r#"{ bd list --type epic --limit 0 --json; bd ready --unassigned --exclude-label retro --limit 0 --json; } | jq -rs 'if length != 2 then error("a bd command failed: run the two bd commands on their own to see why") else . end | (.[0] | map(select(.status != "closed")) | sort_by(.metadata.rank // 1e9, .priority // 9, .created_at // "~") | to_entries | map({key: .value.id, value: .key}) | from_entries) as $at | .[1] | map(select(.issue_type != "epic")) | sort_by(.priority // 9, ($at[.parent // ""] // 1e9), .created_at // "~") | .[] | "\(.id)  P\(.priority // "?")  \(.title)"'"#;
 
+/// Reads `sysctl -n vm.loadavg hw.ncpu`; anything short of both lines is no room.
+macro_rules! awk {
+    () => {
+        "NR == 1 { load = $2 } NR == 2 { ok = load < $1 } END { exit !ok }"
+    };
+}
+#[cfg(test)]
+const LOAD_AWK: &str = awk!();
 /// Succeeds while this Mac has room for one more task: its 1-minute load average is
 /// below its core count.
-pub const LOAD_OK: &str =
-    "sysctl -n vm.loadavg hw.ncpu | awk 'NR == 1 { load = $2 } NR == 2 { exit !(load < $1) }'";
+pub const LOAD_OK: &str = concat!("sysctl -n vm.loadavg hw.ncpu | awk '", awk!(), "'");
 
 /// How the host's guidelines (`Store::guidelines`) sit in the preamble.
 const GUIDELINES: &str =
@@ -360,9 +367,8 @@ mod tests {
     /// The load check's comparison, fed `sysctl -n vm.loadavg hw.ncpu` lines.
     fn load_ok(sysctl: &str) -> Option<i32> {
         use std::io::Write;
-        let (_, cmp) = LOAD_OK.split_once("| ").expect("sysctl | awk");
-        let mut child = std::process::Command::new("sh")
-            .args(["-c", cmp])
+        let mut child = std::process::Command::new("awk")
+            .arg(LOAD_AWK)
             .stdin(std::process::Stdio::piped())
             .spawn()
             .unwrap();
@@ -375,6 +381,9 @@ mod tests {
         assert_eq!(load_ok("{ 3.10 2.00 1.50 }\n8\n"), Some(0));
         assert_eq!(load_ok("{ 8.40 7.90 6.00 }\n8\n"), Some(1));
         assert_eq!(load_ok("{ 8.00 8.00 8.00 }\n8\n"), Some(1));
+        // Missing or short sysctl output means no room, never a free start.
+        assert_eq!(load_ok(""), Some(1));
+        assert_eq!(load_ok("{ 1.00 1.00 1.00 }\n"), Some(1));
     }
 
     #[cfg(target_os = "macos")]
