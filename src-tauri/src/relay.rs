@@ -45,7 +45,8 @@ pub fn trusted(relay: &str, base: &str) -> bool {
 }
 
 /// Room protocol versions this app speaks; the relay names its own in `GET /api/health`.
-const PROTOCOLS: &[u64] = &[1];
+/// 2 is Clerk sign-in on every route; 1 (a host token) is what Yoke 0.1.7 and earlier speak.
+const PROTOCOLS: &[u64] = &[2];
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Whether the relay can serve this app's rooms, so room controls show only when they can work:
@@ -583,7 +584,7 @@ mod tests {
     fn answers_on_a_healthy_relay_of_a_supported_protocol() {
         let (base, rx) = reply_once(json_reply(
             "200 OK",
-            r#"{"service":"yoke-relay","protocol":1}"#,
+            r#"{"service":"yoke-relay","protocol":2}"#,
         ));
         assert!(answers(&base));
         assert_eq!(rx.recv().unwrap(), "GET /api/health HTTP/1.1");
@@ -593,7 +594,7 @@ mod tests {
     fn a_trailing_slash_on_the_base_still_finds_the_health_path() {
         let (base, rx) = reply_once(json_reply(
             "200 OK",
-            r#"{"service":"yoke-relay","protocol":1}"#,
+            r#"{"service":"yoke-relay","protocol":2}"#,
         ));
         assert!(answers(&format!("{base}/")));
         assert_eq!(rx.recv().unwrap(), "GET /api/health HTTP/1.1");
@@ -610,7 +611,7 @@ mod tests {
         ] {
             let (base, _rx) = reply_once(json_reply(
                 status,
-                r#"{"service":"yoke-relay","protocol":1}"#,
+                r#"{"service":"yoke-relay","protocol":2}"#,
             ));
             assert!(!answers(&base), "{status}");
         }
@@ -624,13 +625,23 @@ mod tests {
             "{}",
             r#"{"error":"not_found"}"#,
             r#"{"service":"yoke-relay"}"#,
-            r#"{"service":"yoke-relay","protocol":"1"}"#,
-            r#"{"service":"something-else","protocol":1}"#,
-            r#"{"protocol":1}"#,
+            r#"{"service":"yoke-relay","protocol":"2"}"#,
+            r#"{"service":"something-else","protocol":2}"#,
+            r#"{"protocol":2}"#,
         ] {
             let (base, _rx) = reply_once(json_reply("200 OK", body));
             assert!(!answers(&base), "{body:?}");
         }
+    }
+
+    #[test]
+    fn a_relay_of_the_protocol_before_sign_in_is_unavailable() {
+        // Protocol 1 took a host token; this app signs in with Clerk (protocol 2).
+        let (base, _rx) = reply_once(json_reply(
+            "200 OK",
+            r#"{"service":"yoke-relay","protocol":1}"#,
+        ));
+        assert!(!answers(&base));
     }
 
     #[test]
@@ -646,7 +657,7 @@ mod tests {
     fn a_redirect_is_unavailable_even_to_a_healthy_relay() {
         let (healthy_base, _h) = reply_once(json_reply(
             "200 OK",
-            r#"{"service":"yoke-relay","protocol":1}"#,
+            r#"{"service":"yoke-relay","protocol":2}"#,
         ));
         let (base, _rx) = reply_once(format!(
             "HTTP/1.1 302 Found\r\nlocation: {healthy_base}/api/health\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
