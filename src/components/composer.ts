@@ -15,6 +15,9 @@ import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import { handover } from "../drag/handover";
 import { attachIcons, attachmentChips, attachmentNote, dropAttachments, messageFor, sentWith, syncAttachIcons } from "./attachments";
 import { syncTerminalIcon, terminalIcon } from "./terminalDrawer";
+import { beadChip } from "./chatView";
+import { iconButton } from "./icons";
+import { X } from "lucide";
 
 /** An autocomplete row; `insert` null means "open Settings" (an unset-up bot). */
 interface Choice {
@@ -49,6 +52,8 @@ interface Built {
   text: HTMLTextAreaElement;
   terminal: HTMLButtonElement;
   attach: HTMLButtonElement[];
+  /** Holds the task the shown project's next message is about, as a pill, inside the box. */
+  ref: HTMLElement;
   /** Holds what's attached to the shown project's next message, inside the message box. */
   strip: HTMLElement;
   /** Holds why attaching failed, or the Screen Recording card, above the box. */
@@ -61,6 +66,8 @@ let current: Project | null = null;
 let shown: Project | null = null;
 let switching = false;
 const drafts = new Map<string, string>();
+/** The task each project's next message is about: sent as "re: <id> " ahead of the words. */
+const refs = new Map<string, string>();
 export function composer(p: Project): HTMLElement {
   if (mic.parked) return h("div", { class: "composer-wrap" }, h("div", { class: "col" }, h("p", { class: "handoff note" }, "Writing in the selection’s chat…")));
   built ??= build();
@@ -68,6 +75,7 @@ export function composer(p: Project): HTMLElement {
   syncTerminalIcon(built.terminal, p);
   syncAttachIcons(built.attach);
   built.strip.replaceChildren(...[attachmentChips(p)].filter((x) => x !== null));
+  showRef(built);
   built.attachNote.replaceChildren(...[attachmentNote(p)].filter((x) => x !== null));
   built.vc.refresh();
   if (!current) take(built, p);
@@ -80,6 +88,29 @@ function take(b: Built, p: Project) {
   current = p;
   setDraft(b, drafts.get(p.id) ?? "");
   label(b, p);
+  showRef(b);
+}
+
+/** The pill for the task the message is about, over the words of the project it writes to. */
+function showRef(b: Built) {
+  const p = current;
+  const id = p && refs.get(p.id);
+  if (!p || !id) {
+    b.ref.replaceChildren();
+    return;
+  }
+  const remove = iconButton(X, `Don't write about ${id}`, () => {
+    refs.delete(p.id);
+    showRef(b);
+    b.text.focus();
+  }, "attach-x");
+  b.ref.replaceChildren(h("div", { class: "ref-strip" }, h("span", { class: "ref-chip" }, h("span", { class: "ref-re" }, "re:"), beadChip(id, p.id), remove)));
+}
+
+/** The message as sent: the task it's about, if any, ahead of the words. */
+function withRef(project: string, text: string): string {
+  const id = refs.get(project);
+  return id ? `re: ${id} ${text}` : text;
 }
 
 /** Who the box writes to, by the Concierge's name as it is now. */
@@ -149,25 +180,28 @@ export function composerShown() {
 /** Forget drafts of projects that are gone. */
 export function dropComposers(keep: Set<string>) {
   for (const id of drafts.keys()) if (!keep.has(id)) drafts.delete(id);
+  for (const id of refs.keys()) if (!keep.has(id)) refs.delete(id);
   dropAttachments(keep);
 }
 
 /**
- * Write about a task: `p`'s draft starts "re: <id> " (once; a draft already
- * starting so is kept), then the chat shows with the caret right after it.
+ * Write about a task: `p`'s next message is about `id`, shown as a pill over the draft
+ * (it replaces the task an earlier click picked), then the chat shows with the caret at
+ * the start of the words.
  */
 export function referTo(p: Project, id: string) {
-  const words = `re: ${id} `;
   const live = built && current?.id === p.id ? built : null;
   const before = live ? live.text.value : (drafts.get(p.id) ?? "");
-  // A reference to another of the project's tasks at the start gives way to this one.
+  // "re: <one of the project's tasks> " typed at the start gives way to the pill.
   const earlier = /^re: (\S+) /.exec(before);
   const task = earlier && (earlier[1] === id || chat.beadIds.get(p.id)?.has(earlier[1]));
-  const rest = task ? before.slice(earlier[0].length) : before;
-  const text = words + rest.trimStart();
-  if (live) setDraft(live, text);
-  else drafts.set(p.id, text);
-  aim = { project: p.id, at: words.length };
+  const text = (task ? before.slice(earlier[0].length) : before).trimStart();
+  refs.set(p.id, id);
+  if (live) {
+    setDraft(live, text);
+    showRef(live);
+  } else drafts.set(p.id, text);
+  aim = { project: p.id, at: 0 };
   setView("chat");
   // The box may still be moving over from another project; that switch aims it when done.
   if (built) aimBox(built);
@@ -198,9 +232,10 @@ function build(): Built {
   const attach = attachIcons(() => shown);
   // What's attached sits in the box above the words.
   const strip = h("div", { class: "attach-slot" });
+  const ref = h("div", { class: "ref-slot" });
   const vc = createVoiceComposer({
     tools: [...attach, terminal],
-    above: strip,
+    above: h("div", { class: "above-slot" }, ref, strip),
     // A drawing or screenshot alone is a message.
     canSendEmpty: () => !!current && messageFor(current.id, "").sent.length > 0,
     // Off the page (the Board, Settings), the chat it writes to can't be seen: no mic, no ⌘.
@@ -212,7 +247,7 @@ function build(): Built {
       // The controller sends one at a time.
       let ok = false;
       let failed: { error: unknown } | null = null;
-      const outgoing = messageFor(p.id, text);
+      const outgoing = messageFor(p.id, withRef(p.id, text));
       try {
         ok = await sendMessage(p, outgoing.message);
       } catch (error) {
@@ -220,6 +255,8 @@ function build(): Built {
       }
       if (ok) {
         sentWith(p.id, outgoing);
+        refs.delete(p.id);
+        if (current?.id === p.id && built) showRef(built);
         render();
         return;
       }
@@ -297,6 +334,11 @@ function build(): Built {
         accept(choices[0]);
       } else if (e.key === "Escape") {
         hide();
+      } else if (e.key === "Backspace" && text.selectionStart === 0 && text.selectionEnd === 0 && current && refs.has(current.id)) {
+        // Backspace at the very start takes the pill away, as if it were the first word.
+        e.preventDefault();
+        refs.delete(current.id);
+        showRef(b);
       }
     },
     true,
@@ -304,6 +346,6 @@ function build(): Built {
 
   const note = h("p", { class: "handoff note", hidden: "" });
   const attachNote = h("div", { class: "attach-note-slot" });
-  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, vc.el)), note, vc, text, terminal, attach, strip, attachNote };
+  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, vc.el)), note, vc, text, terminal, attach, ref, strip, attachNote };
   return b;
 }
