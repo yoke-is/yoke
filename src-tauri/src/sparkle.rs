@@ -586,14 +586,14 @@ pub fn read(
     ) {
         Ok(got) => got,
         Err(e) => {
-            // A conversation Sparkle no longer has takes no more lines: the next ones open
-            // another, with the lines just sent to it.
+            // A missing stream cannot undo an acknowledged upload. Only future lines
+            // open another conversation; replaying these could meter them again.
             if e == GONE {
                 cache.open = None;
-                cache.turn_ids.retain(|id| !new.iter().any(|t| &t.id == id));
                 keep(&cache)?;
             }
-            // Catching up is extra: what was kept still serves. Lines just sent wait for the next read.
+            // Catch-up failures can still serve saved moments. A new upload's stream
+            // failure is reported while its acknowledgement remains checkpointed.
             if new.is_empty() {
                 return Ok(Read {
                     moments: cache.moments,
@@ -1196,7 +1196,7 @@ mod tests {
     }
 
     #[test]
-    fn lines_sent_to_a_conversation_sparkle_then_lost_go_again_and_other_failures_keep_it() {
+    fn acknowledged_lines_stay_checkpointed_when_the_stream_is_lost() {
         let dir = tempfile::tempdir().unwrap();
         let api = fake();
         let mut events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
@@ -1208,15 +1208,24 @@ mod tests {
         events.push(sent("m3", 12, "And the notes", Author::default(), None));
         api.follow_fails.set(Some(GONE));
         assert!(go(&api, dir.path(), &events).is_err());
-        api.follow_fails.set(None);
-        go(&api, dir.path(), &events).unwrap();
-        let added = api.added.borrow();
-        assert_eq!(added[3].0, "cnv_2");
-        assert_eq!(api_ids(&added[3].1), ["sent-m3"]);
-    }
+        assert_eq!(api.sent_ids(), [["sent-m1"], ["sent-m2"], ["sent-m3"]]);
+        assert!(kept(dir.path()).get("open").is_none());
+        drop(api);
 
-    fn api_ids(turns: &[Turn]) -> Vec<&str> {
-        turns.iter().map(|t| t.id.as_str()).collect()
+        // A fresh client reads only the checkpoint left on disk.
+        let api = fake();
+        let resumed = go(&api, dir.path(), &events).unwrap();
+        assert!(!resumed.reading);
+        assert_eq!(resumed.moments.len(), 1);
+        assert!(
+            api.sent_ids().is_empty(),
+            "acknowledged turns must not be metered again"
+        );
+        assert_eq!(*api.opened.borrow(), 0);
+        events.push(sent("m4", 15, "A new decision", Author::default(), None));
+        go(&api, dir.path(), &events).unwrap();
+        assert_eq!(*api.opened.borrow(), 1);
+        assert_eq!(api.sent_ids(), [["sent-m4"]]);
     }
 
     #[test]
