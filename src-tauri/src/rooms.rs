@@ -340,10 +340,16 @@ fn org_of(p: Option<crate::auth::Person>) -> Result<String, String> {
         None => Err("Sign in first to open a room.".into()),
         Some(p) => match p.org.filter(|o| !o.is_empty()) {
             Some(org) => Ok(org),
-            None => Err(format!(
-                "You're signed in, but not on a team yet. Ask the team's owner to add {} to the team, then sign out, sign in again and pick the team.",
-                p.email
-            )),
+            None => {
+                let who = if p.email.is_empty() {
+                    "the email you signed in with".to_string()
+                } else {
+                    p.email
+                };
+                Err(format!(
+                    "You're signed in, but not on a team yet. Ask the team's owner to add {who} to the team, then sign out, sign in again and pick the team."
+                ))
+            }
         },
     }
 }
@@ -373,6 +379,10 @@ mod tests {
             assert!(e.contains("ada@example.com"), "{e}");
             assert!(e.contains("sign in again"), "{e}");
         }
+        let mut no_email = person(None);
+        no_email.email.clear();
+        let e = org_of(Some(no_email)).unwrap_err();
+        assert!(e.contains("add the email you signed in with"), "{e}");
         assert!(org_of(None).unwrap_err().contains("Sign in first"));
     }
 
