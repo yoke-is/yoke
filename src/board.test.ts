@@ -526,6 +526,16 @@ describe("the host's card panel and moves", () => {
     expect(writes.length).toBe(2);
   });
 
+  it("names the status by its column alone, bd's word for it only in the tooltip", async () => {
+    const { el } = setup("open");
+    await vi.waitFor(() => expect(card(el)).not.toBeNull());
+    await openBead("yoke-5si.6");
+    await vi.waitFor(() => expect(drawer(el)!.querySelector("dl")).not.toBeNull());
+    const status = [...drawer(el)!.querySelectorAll("dt")].find((dt) => dt.textContent === "Status")!.nextElementSibling as HTMLElement;
+    expect(status.textContent).toBe("Backlog");
+    expect(status.title).toBe("bd status: open");
+  });
+
   it("shows Size on its own row and each other label as a chip that filters the board until cleared", async () => {
     const other = { ...task, id: "yoke-9", title: "Site copy", labels: ["site"] };
     const { el } = setup("open", { labels: ["size:S", "ui", "needs-you"] }, [other]);
