@@ -3,37 +3,36 @@
 ## Problem
 Each project's secrets sit in `.env` files that exist on one Mac only. If that Mac is lost or a
 folder gets wiped, the keys are lost with it, and a new machine or a fresh checkout has to be
-filled in by hand. Sparkle solved this with a 1Password pane. DROdio asked for the same thing
-in Yoke.
+filled in by hand. Sparkle solved this with a 1Password pane. DROdio asked for the same thing in
+Yoke.
 
 ## What Sparkle built (checked against its source)
 - It backs up and restores `.env*` files through **one vault the person chooses**. Agents never
   call 1Password themselves.
-- It uses only the `op` CLI v2 with the 1Password desktop app's biometric integration
-  (Touch ID). It uses no SDK, no Connect server and no service account.
+- It uses only the `op` CLI v2 with the 1Password desktop app's biometric integration (Touch
+  ID). It uses no SDK, no Connect server and no service account.
 - A setup chain names the missing step: CLI missing, then the desktop integration is off, then
   more than one account is signed in, then no vault is chosen. Once ready, it shows a table of
   every `.env*` file with its state (backed up, changed since, never backed up, only in the
   vault) and Back up N / Restore N buttons.
 - **Contents never pass through the app.** `op document create/edit/get` reads and writes the
-  file on disk, and the app handles paths only. The only exception is a streamed SHA-256,
-  which is how "changed since" is known.
+  file on disk, and the app handles paths only. The only exception is a streamed SHA-256, which
+  is how "changed since" is known.
 - **Restore is safe.** It downloads to a temp file beside the target and then renames it, with
   0600 permissions. Overwriting a file that differs needs an explicit choice. A vault item's
   title is untrusted, so it is checked to stay inside the project. A file is written only once
   git ignores it.
-- Errors redact home paths and never quote `op`'s output for a command that can return a
-  secret.
+- Errors redact home paths and never quote `op`'s output for a command that can return a secret.
 
 ## What Yoke already has
-- `grok.rs` reads an xAI key from the 1Password item `xAI API key (Yoke)` in a vault named
-  Yoke, through `op item get`. It finds `op` at the Homebrew or installer path and uses a fixed
+- `grok.rs` reads an xAI key from the 1Password item `xAI API key (Yoke)` in a vault named Yoke,
+  through `op item get`. It finds `op` at the Homebrew or installer path and uses a fixed
   timeout. The Keychain comes first.
 - `HOST_ONLY` in `lib.rs` lists the commands a room guest may never run. A test checks every
   command is in exactly one of `HOST_ONLY` and `GUEST_SAFE`.
-- Kitchen cooks inherit the kitchen's environment and read `.env` from their folder. Cooks
-  that need a vault use a vault-scoped service-account wrapper such as `yoke-op`. Yoke doesn't
-  manage that wrapper.
+- Kitchen cooks inherit the kitchen's environment and read `.env` from their folder. Cooks that
+  need a vault use a vault-scoped service-account wrapper such as `yoke-op`. Yoke doesn't manage
+  that wrapper.
 
 ## Design (v1)
 v1 covers the host's Mac and local projects only.
@@ -44,17 +43,18 @@ no Sparkle code needs porting approval or attribution.
 ### 1. `src-tauri/src/onepassword.rs`
 - **Readiness** has five states: `cli_missing`, `integration_off`, `account_ambiguous`,
   `waiting` and `ready`. The probe is one `op account list --format json`, so each check costs
-  at most one Touch ID prompt, and the account list comes with the same answer. `waiting`
-  is a call that is still running, perhaps on a Touch ID prompt: "Approve the
-  request in 1Password". A call that hit the limit is killed and shown as "1Password didn't
-  answer in time" with Check again. Neither is ever shown as integration off. Integration off is recognised from `op`'s error text, and the strings are
-  pinned by fixtures captured from the `op` versions in use. Anything not recognised shows as
-  "1Password didn't answer" with Check again, never as a guessed state.
+  at most one Touch ID prompt, and the account list comes with the same answer. `waiting` is a
+  call that is still running, perhaps on a Touch ID prompt: "Approve the request in 1Password".
+  A call that hit the limit is killed and shown as "1Password didn't answer in time" with Check
+  again. Neither is ever shown as integration off. Integration off is recognised from `op`'s
+  error text, and the strings are pinned by fixtures captured from the `op` versions in use.
+  Anything not recognised shows as "1Password didn't answer" with Check again, never as a
+  guessed state.
 - **One chokepoint runs every call** (`run_op`). It adds `--account <user_uuid>`, sets a fixed
-  `PATH` and builds each argv in a small `*_argv` function. Its limit is 60 s, to leave time
-  for a Touch ID prompt. It honours the global stop: stopping kills the running `op` and refuses
-  new calls until the stop clears. `op_path` moves here from `grok.rs`, and Grok calls it here.
-  That move is the first PR.
+  `PATH` and builds each argv in a small `*_argv` function. Its limit is 60 s, to leave time for
+  a Touch ID prompt. It honours the global stop: stopping kills the running `op` and refuses new
+  calls until the stop clears. `op_path` moves here from `grok.rs`, and Grok calls it here. That
+  move is the first PR.
 - **Calls:**
   - `op vault list`
   - `op item list --vault V --tags yoke-env --format json`
@@ -63,49 +63,50 @@ no Sparkle code needs porting approval or attribution.
   - `op document get --out-file <tmp>`
   - `op item delete --archive` (only to undo a first backup, see below)
 - **Changed since.** The plan is to store the file's SHA-256 on the item. Before any other code,
-  check with a real `op` that a Document item takes a custom field through `op item edit`. If
-  it doesn't, the hash goes in the item's notes (`yoke-sha256: <hex>`). Either way the state is
+  check with a real `op` that a Document item takes a custom field through `op item edit`. If it
+  doesn't, the hash goes in the item's notes (`yoke-sha256: <hex>`). Either way the state is
   "unknown" rather than guessed when no hash can be read.
-- **Titles and the project key.** An item's title is `<project key>/<path in project>` for people
-  to read. The project key is Yoke's project id, one segment that survives a rename, also kept
-  in a `yoke-project:<key>` tag. The path is read from a `yoke_path` field, never parsed from the
-  title, and a restore applies the scan's rules to it (`.env` or `.env.*`, at most one folder
-  deep, not in the skip list, relative). So an item can't name `.git/config`, `.envrc` or an
-  absolute path. The display name sits only in the item's notes. Rows are the union
-  of files on disk and items with the project's tag, joined on the path in the project. An item with no file is a vault-only row, which is the main case on a new Mac. If two items
-  share a project and path (a retried create, or two Macs at once), that row says "Two backups
-  in 1Password: keep one there", and backup and restore are refused for it until one is gone.
+- **Titles and the project key.** An item's title is `<project key>/<path in project>` for
+  people to read. The project key is Yoke's project id, one segment that survives a rename, also
+  kept in a `yoke-project:<key>` tag. The path is read from a `yoke_path` field, never parsed
+  from the title, and a restore applies the scan's rules to it (`.env` or `.env.*`, at most one
+  folder deep, not in the skip list, relative). So an item can't name `.git/config`, `.envrc` or
+  an absolute path. The display name sits only in the item's notes. Rows are the union of files
+  on disk and items with the project's tag, joined on the path in the project. An item with no
+  file is a vault-only row, which is the main case on a new Mac. If two items share a project
+  and path (a retried create, or two Macs at once), that row says "Two backups in 1Password:
+  keep one there", and backup and restore are refused for it until one is gone.
 - **Scan:** `.env` and `.env.*` in the project folder and one level of subfolders. It skips
   `node_modules`, `.git`, `target` and `dist`, `.env.example`, `.env.sample`, `.env.template`,
-  and Yoke's own side files (below). It lists only files git ignores. A tracked `.env` is
-  listed with "tracked by git: not backed up" and is never backed up or restored over. In a folder that isn't a git repository, backup works and each row says "not protected by an
-  ignore rule". Restore is refused there ("Restoring needs the project to be a git
-  repository"), because the ignore rule is what stops a restored secret from being committed.
+  and Yoke's own side files (below). It lists only files git ignores. A tracked `.env` is listed
+  with "tracked by git: not backed up" and is never backed up or restored over. In a folder that
+  isn't a git repository, backup works and each row says "not protected by an ignore rule".
+  Restore is refused there ("Restoring needs the project to be a git repository"), because the
+  ignore rule is what stops a restored secret from being committed.
 - **Restore.** The rename can't leave the project, and a restored file is never left
   committable:
-  1. The path in the project must be relative, with no `..` and no component that is a
-     symlink once resolved against the project's canonical root. A symlinked target is
-     refused, and so is a target that git tracks.
+  1. The path in the project must be relative, with no `..` and no component that is a symlink
+     once resolved against the project's canonical root. A symlinked target is refused, and so
+     is a target that git tracks. So is a git dir on another volume than the target's folder
+     (`EXDEV` later), checked here before anything is written.
   2. The ignore rule goes in first. If `git check-ignore` says the target isn't ignored, Yoke
-     adds a rule for the target and for its side files to the file that
-     `git rev-parse --git-path info/exclude` names, which is correct in worktrees. That edit is
-     logged.
-  3. Before touching anything, check that the git dir and the target's folder are on the same
-     volume. If they aren't (`EXDEV`, for a git dir on another disk), refuse with that step
-     named. Nothing has been moved or downloaded at that point. Then download into a fresh 0700 directory inside the project's git dir
-     (`git rev-parse --git-path yoke-restore/<random>`), never beside the target. Nothing in
-     there matches the scan, and nothing there can be committed. The directory is removed on
-     success or failure.
+     adds a rule for the target and for its side files to the file that `git rev-parse
+     --git-path info/exclude` names, which is correct in worktrees. That edit is logged.
+  3. Download into a fresh 0700 directory inside the project's git dir (`git rev-parse
+     --git-path yoke-restore/<random>`), never beside the target. Nothing in there matches the
+     scan, and nothing there can be committed. The directory is removed on success or failure.
   4. A target with different content needs `overwrite: true`. The old file is moved to
      `<target>.yoke-replaced` and set to 0600; the rule from step 2 already covers it. If a
-     `.yoke-replaced` copy already exists, the restore is refused ("Undo or remove the earlier
-     replaced copy first"), so an earlier Undo is never lost.
-  5. Rename into place and `chmod 0600`. The directory from step 3 is 0700, so the file is
-     never readable by others on the way. The download is set to 0600 inside that directory before it is renamed, so it
-     is 0600 from its first moment in the project. If the rename still fails, the old file is
-     moved back from `.yoke-replaced` before the error is shown, and the download is deleted.
-- **Errors** name the step and the file's path in the project. They carry no home path and
-  never contain `op`'s stdout for `document get` or `item get`.
+     `.yoke-replaced` copy already exists, the restore is refused ("Undo the earlier restore, or
+     delete its replaced copy, first"), so an earlier Undo is never lost.
+  5. Rename into place and `chmod 0600`. The directory from step 3 is 0700, so the file is never
+     readable by others on the way. The download is set to 0600 inside that directory before it
+     is renamed, so it is 0600 from its first moment in the project. If the rename still fails,
+     the old file is moved back from `.yoke-replaced` and the download is deleted. If moving it
+     back fails too, the error says where the old file is (`.env.yoke-replaced`) and that
+     renaming it back restores it.
+- **Errors** name the step and the file's path in the project. They carry no home path and never
+  contain `op`'s stdout for `document get` or `item get`.
 - **Settings:** `account_id` and `vault_id` are machine-wide in Yoke's store and never per
   project, so a repository can't redirect where secrets go. Nothing is chosen automatically:
   with no vault set, nothing is written.
@@ -124,52 +125,54 @@ no Sparkle code needs porting approval or attribution.
 project, the action and the outcome. Contents and absolute paths are never logged. Each action
 also has an Undo in the section's history:
 - Choosing an account or vault: undo restores the previous choice.
-- A first backup: Yoke keeps the item id and the hash it stored. Undo is offered only while the item's own version number (`op item get`) is still the one
-  Yoke created, so an item changed since, by anyone, is never removed. Undo
-  archives it (`op item delete --archive`) after a confirm naming it.
+- A first backup: Yoke keeps the item id and the hash it stored. Undo is offered only while the
+  item's own version number (`op item get`) is still the one Yoke recorded after its last write
+  (the hash),  so an item changed since, by anyone, is never removed. Undo archives it (`op item
+  delete --archive`) after a confirm naming it.
 - A backup over an existing item: undo restores the previous version from the item's history
   (`op document get --version` if the installed `op` supports it). Otherwise the undo is shown
   as "Open in 1Password to restore the earlier version", and the spec's first PR checks which
   one applies.
 - A restore: undo puts back `<target>.yoke-replaced`, or deletes a file that didn't exist
   before, only while the restored file still has the hash it was restored with. If the person
-  edited it since, Undo says so and leaves both files alone.
+  edited it since, Undo says so and leaves both files alone, and the row offers "Delete the
+  replaced copy" so later restores aren't blocked.
 - An `info/exclude` rule Yoke added: undo removes exactly the lines it added.
 
 **What leaves the Mac.** A backup sends a `.env` file's contents to the person's 1Password
-account. That is a new kind of data leaving the Mac. The implementation PR adds a
-"1Password backup" entry to AGENTS.md's "What leaves the Mac" list and to the yoke.is privacy
-page, and it is built only once DROdio approves it (the question below). Nothing is sent before
-the person picks a vault and presses Back up.
+account. That is a new kind of data leaving the Mac. The implementation PR adds a "1Password
+backup" entry to AGENTS.md's "What leaves the Mac" list and to the yoke.is privacy page, and it
+is built only once DROdio approves it (the question below). Nothing is sent before the person
+picks a vault and presses Back up.
 
-**Native check (flagged, not settled).** 1Password's own developer tools (`op run`,
-`op inject`, and its newer Environments feature) provide secrets to processes and may already
-cover part of this, such as giving a project its `.env` on a new Mac. This spec didn't verify
-what Environments does today. Before PR 2, someone checks it against this design. If it covers
+**Native check (flagged, not settled).** 1Password's own developer tools (`op run`, `op inject`,
+and its newer Environments feature) provide secrets to processes and may already cover part of
+this, such as giving a project its `.env` on a new Mac. This spec didn't verify what
+Environments does today. Before PR 2, someone checks it against this design. If it covers
 restore on a new Mac, v1 shrinks to backing up into it, or to pointing the person at it.
 
 ### 3. UI: a 1Password section in Settings
 - It is hidden in a guest's window.
-- It walks the chain one step at a time: "Install the 1Password CLI" (a link, since Yoke
-  doesn't install it), "Turn on Integrate with 1Password CLI in the 1Password app" with a
-  Check again button, then an account picker (only when more than one account is signed in),
-  then a vault picker.
-- Once ready, each local project gets a row with its `.env` files and their states, plus Back
-  up and Restore buttons. Restoring over a different file asks first, naming the file.
+- It walks the chain one step at a time: "Install the 1Password CLI" (a link, since Yoke doesn't
+  install it), "Turn on Integrate with 1Password CLI in the 1Password app" with a Check again
+  button, then an account picker (only when more than one account is signed in), then a vault
+  picker.
+- Once ready, each local project gets a row with its `.env` files and their states, plus Back up
+  and Restore buttons. Restoring over a different file asks first, naming the file.
 - A remote (SSH) project's row says "Back up from the Mac that runs this project." v1 doesn't
   run `op` over SSH.
 
 ### 4. Not in v1
-- Seeding kitchen worktrees. Cooks read the project folder's `.env`, or copy it as they
-  already do.
-- Agents reading a vault. They keep using a vault-scoped service-account wrapper the person
-  sets up. Yoke never holds a 1Password admin credential.
+- Seeding kitchen worktrees. Cooks read the project folder's `.env`, or copy it as they already
+  do.
+- Agents reading a vault. They keep using a vault-scoped service-account wrapper the person sets
+  up. Yoke never holds a 1Password admin credential.
 - Installing the CLI from Yoke.
 
 ## Plan: five PRs, each landable the same day
 1. Move `op_path` and the `op` runner into `onepassword.rs` with the global stop. Grok uses it.
-   Check the two `op` assumptions (hash on a Document item, earlier versions) and write down
-   the answers.
+   Check the two `op` assumptions (hash on a Document item, earlier versions) and write down the
+   answers.
 2. Readiness, account and vault choice, the Settings section's setup chain, and mock handlers
    for the commands.
 3. Scan, `env_list` and backup, with its log and undo.
@@ -177,12 +180,12 @@ restore on a new Mac, v1 shrinks to backing up into it, or to pointing the perso
 5. Docs: "What leaves the Mac", yoke.is privacy and docs pages, and a mock-page screenshot of
    each state.
 
-The three checks (a hash field on a Document item, earlier document versions through `op`,
-and what 1Password Environments covers) are their own beads that block PRs 2 and 3. Their
-answers are written as an addendum at the end of this spec.
+The three checks (a hash field on a Document item, earlier document versions through `op`, and
+what 1Password Environments covers) are their own beads that block PRs 2 and 3. Their answers
+are written as an addendum at the end of this spec.
 
-The estimate is about 800 Rust production lines and 550 test lines (with a fake `op` on
-`PATH`), and about 300 lines of TypeScript and 150 of tests.
+The estimate is about 800 Rust production lines and 550 test lines (with a fake `op` on `PATH`),
+and about 300 lines of TypeScript and 150 of tests.
 
 ## Tests that pin the promises
 - A fake `op` records its argv, and no argv carries file contents.
@@ -192,14 +195,14 @@ The estimate is about 800 Rust production lines and 550 test lines (with a fake 
   nothing is written outside the project.
 - Restore over a differing file without `overwrite` changes nothing. With it, the file keeps a
   `.yoke-replaced` copy, and Undo puts it back.
-- A backup whose hash call times out after the document was written shows "changed", not
-  "backed up".
+- A backup whose hash call times out after the document was written shows "changed", not "backed
+  up".
 - A second overwrite while a `.yoke-replaced` copy exists is refused, and a cross-volume rename
   is refused with the download removed.
 - Restore refuses an item whose `yoke_path` is `.git/hooks/x`, `.envrc` or an absolute path.
 - Undo of a first backup is not offered once the item's hash has changed.
-- The temp download lands under the git dir in a 0700 folder and is gone after success and
-  after a failure.
+- The temp download lands under the git dir in a 0700 folder and is gone after success and after
+  a failure.
 - A restored `.env` that git doesn't ignore gets its rule in `info/exclude` (in a worktree, the
   common dir's) before the file exists, and Undo removes just those lines.
 - The readiness states: no CLI, integration off (fixtures from real `op` versions), two
@@ -212,8 +215,8 @@ The estimate is about 800 Rust production lines and 550 test lines (with a fake 
 
 ## Open question for DROdio
 "Get it working in Yoke" can mean two things:
-1. Back up and restore `.env` files to a vault you choose (what Sparkle built, and this
-   design). This sends their contents to your 1Password account, so it needs your OK as a
-   new kind of data leaving the Mac. Recommended.
-2. Agents read secrets straight from a vault. That needs a service account per vault, which
-   only you can create in 1Password, and it would be its own design.
+1. Back up and restore `.env` files to a vault you choose (what Sparkle built, and this design).
+   This sends their contents to your 1Password account, so it needs your OK as a new kind of
+   data leaving the Mac. Recommended.
+2. Agents read secrets straight from a vault. That needs a service account per vault, which only
+   you can create in 1Password, and it would be its own design.
