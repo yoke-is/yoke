@@ -138,6 +138,30 @@ describe("Your phone", () => {
     expect(el.querySelector("img.phone-qr")).not.toBeNull();
   });
 
+  it("shows an unpair that failed even when the list didn't change", async () => {
+    const { call } = fake([{ ...PHONE, id: "bad" }]);
+    const el = mount(call);
+    await flush();
+    el.querySelector<HTMLButtonElement>(".phone-list button")!.click();
+    await flush();
+    expect(el.textContent).toContain("No such phone.");
+  });
+
+  it("checks the list once at a time", async () => {
+    let answer: (v: unknown) => void = () => {};
+    const call = vi.fn((cmd: string) => {
+      if (cmd === "phone_pair") return Promise.resolve({ link: LINK, svg: SVG });
+      return new Promise((r) => (answer = r));
+    });
+    const el = mount(call);
+    answer([]);
+    await flush();
+    pairButton(el).click();
+    await flush();
+    await vi.advanceTimersByTimeAsync(WATCH_MS * 3);
+    expect(call.mock.calls.filter(([c]) => c === "phone_devices").length).toBe(2);
+  });
+
   it("says why pairing failed", async () => {
     const call = vi.fn(async (cmd: string) => {
       if (cmd === "phone_devices") return [];
