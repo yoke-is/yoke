@@ -14,6 +14,26 @@ export function hasCanvas(issueType: string): boolean {
   return issueType === "epic" || issueType === "task";
 }
 
+/** Where a bead's canvas `canvas` is kept in the project (the backend's canvas::canvas_path). */
+export function canvasPath(bead: string, canvas: string): string {
+  return `.yoke/canvas/${bead}/${canvas}.excalidraw`;
+}
+
+const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** The canvases attached to `bead`: each one a comment names, in the order they were attached. */
+export function attachedCanvases(bead: string, comments: readonly { text: string }[]): string[] {
+  const named = new RegExp(`\\.yoke/canvas/${escape(bead)}/([a-z0-9][a-z0-9-]{0,39})\\.excalidraw`, "g");
+  const found: string[] = [];
+  for (const c of comments) for (const m of c.text.matchAll(named)) if (!found.includes(m[1])) found.push(m[1]);
+  return found;
+}
+
+/** A new canvas's id: sorts by when it was made, and is a valid canvas id. */
+export function newCanvasId(now = Date.now(), random = Math.random): string {
+  return `${now.toString(36)}-${Math.floor(random() * 36 ** 4).toString(36).padStart(4, "0")}`;
+}
+
 /** The error kind a retry of the same scene can't fix: the scene itself was refused. */
 const REFUSED = "invalid";
 

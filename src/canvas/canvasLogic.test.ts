@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { hasCanvas, SaveQueue, type SaveState } from "./canvasLogic";
+import { hasCanvas, SaveQueue, type SaveState, attachedCanvases, canvasPath, newCanvasId } from "./canvasLogic";
 
 const scene = (text: string, empty = false) => ({ text, empty });
 
@@ -208,5 +208,32 @@ describe("hasCanvas", () => {
     expect(hasCanvas("task")).toBe(true);
     expect(hasCanvas("bug")).toBe(false);
     expect(hasCanvas("")).toBe(false);
+  });
+});
+
+describe("a bead's canvases", () => {
+  it("are the ones its comments name, each once, in the order they were added", () => {
+    const comments = [
+      { text: "Canvas: .yoke/canvas/t-1/canvas.excalidraw (drawn in Yoke; opens in Excalidraw)." },
+      { text: "Canvas: .yoke/canvas/t-1/mf3k2a-0z1q.excalidraw (drawn in Yoke; opens in Excalidraw). A picture of it sits beside it at .yoke/canvas/t-1/mf3k2a-0z1q.png when Yoke could draw one." },
+      { text: "See .yoke/canvas/t-1/canvas.excalidraw again, and .yoke/canvas/t-12/other.excalidraw on another bead." },
+      { text: "A dot in the id is no canvas: .yoke/canvas/t-1/a.b.excalidraw" },
+    ];
+    expect(attachedCanvases("t-1", comments)).toEqual(["canvas", "mf3k2a-0z1q"]);
+    expect(attachedCanvases("t-12", comments)).toEqual(["other"]);
+    expect(attachedCanvases("t-2", comments)).toEqual([]);
+  });
+
+  it("takes a bead id's dots literally", () => {
+    expect(attachedCanvases("yoke-1.2", [{ text: ".yoke/canvas/yoke-1x2/c.excalidraw" }])).toEqual([]);
+    expect(attachedCanvases("yoke-1.2", [{ text: ".yoke/canvas/yoke-1.2/c.excalidraw" }])).toEqual(["c"]);
+  });
+
+  it("each live at a path the backend accepts, and a new one's id sorts by when it was made", () => {
+    expect(canvasPath("t-1", "c1")).toBe(".yoke/canvas/t-1/c1.excalidraw");
+    const id = newCanvasId(1_700_000_000_000, () => 0.5);
+    expect(id).toMatch(/^[a-z0-9][a-z0-9-]{0,39}$/);
+    expect(newCanvasId(1_700_000_000_000, () => 0)).toMatch(/-0000$/);
+    expect(newCanvasId(1_700_000_000_000, () => 0.999999) < newCanvasId(1_700_000_000_001, () => 0)).toBe(true);
   });
 });

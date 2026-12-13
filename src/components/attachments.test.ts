@@ -102,6 +102,7 @@ describe("composer attachments", () => {
           onChange = change;
           return { destroy, toPng: async () => png };
         },
+        preview: async () => png,
       }));
       const base = call.getMockImplementation()!;
       call.mockImplementation(async (cmd: string, a: { path?: string; png?: string }) => {
