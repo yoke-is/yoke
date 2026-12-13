@@ -331,8 +331,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
 pub trait Halt: Send + Sync {
     fn halt(&self);
     /// Before `resume`, outside the lock a new stop takes: wait for halted loops to end, so a
-    /// resumed piece never runs beside its old loop.
-    fn settle(&self) {}
+    /// resumed piece never runs beside its old loop. Required, so no piece skips it.
+    fn settle(&self);
     fn resume(&self);
 }
 
@@ -364,6 +364,8 @@ pub fn wait_ended(
             let _ = t.join();
         } else {
             eprintln!("stop: a halted connection hasn't ended yet; resuming beside it");
+            // Kept, so the next Resume waits for it again.
+            keep(loops, t);
             ended = false;
         }
     }
@@ -436,9 +438,40 @@ fn now() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    /// Every thread or task outside `spawn` is marked, on its line or the line above, as
-    /// `// one-shot: <reason>` (finite work) or `// process-lifetime: <reason>` (Yoke's own
-    /// plumbing, not work), so a new loop can't skip the stop.
+    #[test]
+    fn a_governed_piece_halts_on_the_stop_and_settles_before_it_resumes() {
+        use std::sync::Arc;
+        #[derive(Default)]
+        struct Piece(Mutex<Vec<&'static str>>);
+        impl Halt for Piece {
+            fn halt(&self) {
+                self.0.lock().unwrap().push("halt");
+            }
+            fn settle(&self) {
+                self.0.lock().unwrap().push("settle");
+            }
+            fn resume(&self) {
+                self.0.lock().unwrap().push("resume");
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        let s = Arc::new(Stop::load(d.path()));
+        s.stop("key");
+        let p = Arc::new(Piece::default());
+        s.govern(Arc::clone(&p) as Arc<dyn Halt>);
+        assert_eq!(
+            *p.0.lock().unwrap(),
+            ["halt"],
+            "a launch while stopped halts it at once"
+        );
+        s.resume().unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while p.0.lock().unwrap().len() < 3 && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(*p.0.lock().unwrap(), ["halt", "settle", "resume"]);
+    }
+
     #[test]
     fn resume_waits_for_halted_loops_to_end_but_not_forever() {
         let loops = Mutex::new(Vec::new());
@@ -465,8 +498,14 @@ mod tests {
             "a stuck loop"
         );
         assert!(at.elapsed() < std::time::Duration::from_secs(2), "bounded");
+        assert_eq!(
+            loops.lock().unwrap().len(),
+            1,
+            "a stuck loop is kept for the next wait"
+        );
         drop(release);
-        assert!(loops.lock().unwrap().is_empty(), "handed over, not kept");
+        assert!(wait_ended(&loops, std::time::Duration::from_secs(5)));
+        assert!(loops.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -481,6 +520,9 @@ mod tests {
         assert_eq!(loops.lock().unwrap().len(), 1);
     }
 
+    /// Every thread or task outside `spawn` is marked, on its line or the line above, as
+    /// `// one-shot: <reason>` (finite work) or `// process-lifetime: <reason>` (Yoke's own
+    /// plumbing, not work), so a new loop can't skip the stop.
     #[test]
     fn every_spawn_is_a_governed_loop_or_marked_one_shot() {
         fn files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {

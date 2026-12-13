@@ -1120,12 +1120,12 @@ impl crate::stop::Halt for Guest {
         }
     }
 
-    /// Reconnect the joined room from its saved file, as at launch; a room left meanwhile is gone.
     /// Waits for the halted connection to end, so the outbox is never sent twice.
     fn settle(&self) {
         crate::stop::wait_ended(&self.loops, crate::stop::SETTLE_LIMIT);
     }
 
+    /// Reconnect the joined room from its saved file, as at launch; a room left meanwhile is gone.
     fn resume(&self) {
         self.halted.store(false, Ordering::SeqCst);
         let halted = self

@@ -589,6 +589,9 @@ impl crate::stop::Halt for VoiceState {
         }
     }
 
+    /// Nothing to wait for: the session was closed in `halt`.
+    fn settle(&self) {}
+
     /// Voice stays off until the person turns it on.
     fn resume(&self) {}
 }
