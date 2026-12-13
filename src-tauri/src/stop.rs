@@ -1765,6 +1765,25 @@ mod tests {
     }
 
     #[test]
+    fn a_panic_while_the_saved_stop_is_held_doesnt_break_the_stop() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Arc::new(Stop::load(d.path()));
+        s.stop("key");
+        let held = Arc::clone(&s);
+        let _ = std::thread::spawn(move || {
+            let _g = held.saved();
+            panic!("broken while held");
+        })
+        .join();
+        assert!(s.saved.is_poisoned());
+        assert!(s.state().stopped);
+        assert!(!s.suspended(&kref("local", "yoke")));
+        s.stop("button");
+        assert!(!s.resume(&[]).unwrap().stopped);
+        assert!(s.stop("key").stopped);
+    }
+
+    #[test]
     fn a_kitchen_yoke_couldnt_find_is_unreachable_not_stopped() {
         let fake = Arc::new(Fake::with(
             &[("local", "")],
