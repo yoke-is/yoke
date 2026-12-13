@@ -370,6 +370,8 @@ impl Control {
             "yoke://pair/{}#k={}&r={}",
             self.rec.room, self.rec.key, self.rec.relay
         );
+        // The phone keeps at most 64 characters of the name.
+        let mac: String = mac.trim().chars().take(64).collect();
         if !mac.trim().is_empty() {
             link.push_str("&n=");
             link.push_str(&percent_encode(mac.trim()));
@@ -1224,10 +1226,12 @@ impl Controls {
                 }
             },
         };
+        // Read before taking the control room: scutil is a process call.
+        let mac = computer_name();
         let link = ctl
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .pair_link(&computer_name());
+            .pair_link(&mac);
         Ok(Pairing {
             svg: qr_svg(&link)?,
             link,
@@ -2353,6 +2357,8 @@ mod tests {
             link.ends_with("&n=Dan%E2%80%99s%20MacBook%20%26%20Co%20%232%3D~"),
             "{link}"
         );
+        let long = c.pair_link(&"\u{e9}".repeat(70));
+        assert_eq!(long.split("&n=").nth(1).unwrap(), "%C3%A9".repeat(64));
     }
 
     #[test]
