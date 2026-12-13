@@ -32,7 +32,8 @@ const INLINE = /`([^`\n]+)`/g;
 
 /** Plain text with its code drawn as chat draws it: a ```fenced``` block as a code block,
  *  `inline` code as a chip, each with its copy button; the rest stays text. */
-export function codeRuns(text: string): (HTMLElement | string)[] {
+export function codeRuns(raw: string): (HTMLElement | string)[] {
+  const text = raw.replace(/\r\n?/g, "\n");
   const out: (HTMLElement | string)[] = [];
   let at = 0;
   for (const m of text.matchAll(FENCE)) {
