@@ -142,6 +142,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     const extra = Math.max(0, ghost.scrollHeight - text.scrollHeight);
     if (extra) text.style.paddingBottom = ghost.style.paddingBottom = `calc(6px + ${extra}px)`;
     text.style.height = `${Math.min(text.scrollHeight, 200)}px`;
+    field.dataset.scrollManaged = String(Boolean(liveEl.textContent));
     if (liveEl.textContent) text.scrollTop = text.scrollHeight;
     ghost.scrollTop = text.scrollTop;
   };

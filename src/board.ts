@@ -4,6 +4,7 @@
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
 import "./board.css";
+import { keepingScroll } from "./scroll";
 import { taskTextRuns } from "./taskTextLogic";
 import { chiclet } from "./components/chiclet";
 import { markIcon } from "./components/beadMark";
@@ -56,6 +57,7 @@ import type { CanvasPanel, LivePanel } from "./canvas/panel";
 import type { CanvasAdapter } from "./canvas/adapter";
 import { splitBeadIds, type BeadMention } from "./thread";
 import { parseMarkdown, type Inline } from "./markdown";
+import { memoryReferences } from "./components/memoryReference";
 import { decorateMessageReferences } from "./components/messageReference";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -70,6 +72,7 @@ export interface ChatLinks {
   show: (key: string) => void;
   /** Start a chat message about a bead ("re: <id> "), shown in the chat. */
   refer?: (id: string) => void;
+  memory?: (key: string) => void;
 }
 const NO_LINKS: ChatLinks = { mentions: () => [], show: () => {} };
 
@@ -184,6 +187,7 @@ class Board {
     private readonly workers: () => ReadonlyMap<string, Worker[]> = () => new Map(),
     private readonly startReason: () => string | null = () => null,
   ) {
+    this.el.dataset.scrollScope = `board:${project.id}`;
     this.el.append(this.content);
     this.el.addEventListener("click", (ev) => {
       if (this.menu && !(ev.target as Element).closest?.(".prio-menu, .prio")) this.closeMenu();
@@ -628,19 +632,19 @@ class Board {
   }
 
   render() {
+    keepingScroll(this.el, () => this.renderContent());
+  }
+
+  private renderContent() {
     this.onCards = this.workers();
     this.onCardsKey = workersKey(this.onCards);
     this.drawnStartReason = this.startReason();
-    const scrollers = () => this.el.querySelectorAll<HTMLElement>(".epics, .lane-cards");
-    const scroll = [...scrollers()].map((l) => l.scrollTop);
-    const drawerScroll = this.el.querySelector<HTMLElement>(".drawer")?.scrollTop ?? 0;
     const active = document.activeElement;
     const focusedClose = active instanceof HTMLElement && this.el.contains(active) && active.matches(".drawer button.close");
     // A field being typed in is drawn anew: put the caret back where it was.
     const field = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? active : null;
     const keep = field && this.el.contains(field) ? { name: field.name, value: field.value, at: field.selectionStart } : null;
     this.content.replaceChildren(...this.body());
-    scrollers().forEach((l, i) => (l.scrollTop = scroll[i] ?? 0));
     const again = keep && this.el.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[name="${keep.name}"]`);
     if (again && keep) {
       again.value = keep.value;
@@ -649,7 +653,6 @@ class Board {
     }
     const drawer = this.el.querySelector<HTMLElement>(".drawer");
     if (drawer) {
-      drawer.scrollTop = drawerScroll;
       const close = drawer.querySelector<HTMLElement>("button.close");
       if (this.focusDrawer || (focusedClose && !again)) close?.focus({ preventScroll: true });
       this.focusDrawer = false;
@@ -957,7 +960,7 @@ class Board {
   private references(text: string): (HTMLElement | string)[] {
     const beads = this.beads ?? [];
     const byId = new Map(beads.map((b) => [b.id, b]));
-    return codeRuns(text, (plain) => taskTextRuns(plain, new Set(byId.keys())).map((run) => {
+    return codeRuns(text, (plain) => memoryReferences(plain, this.links.memory, (part) => taskTextRuns(part, new Set(byId.keys())).map((run) => {
       if (run.kind === "text") return run.text;
       if (run.kind === "code") return codeChip(run.text);
       const mark = run.kind === "bead" ? beadMark(byId.get(run.text)!, beads, byId) : null;
@@ -970,7 +973,7 @@ class Board {
         else if (run.kind === "pr") void this.call("open_url", { url: run.url }).catch((err) => this.toast(`Couldn't open the link: ${asUiError(err).message}`));
       });
       return pill;
-    }));
+    })));
   }
 
   private card(b: Bead, byId: Map<string, Bead>): HTMLElement {
@@ -1195,7 +1198,7 @@ class Board {
     }
     const actions = h("span", { class: "drawer-actions" }, talk, close);
     const head = h("div", { class: "drawer-head" }, this.idChip(id, data), canvas ? this.tabs(id, "details") : "", actions);
-    const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, head, ...body);
+    const panel = h("aside", { class: "drawer", "aria-label": "Task details", "data-scroll-scope": `task:${this.project.id}:${id}` }, head, ...body);
     for (const text of panel.querySelectorAll<HTMLElement>(".desc, .comment p, .comment .text")) decorateMessageReferences(text, (id) => this.links.show(id));
     panel.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") this.close();
@@ -1224,7 +1227,7 @@ class Board {
     if (!plan) return null;
     const actions: HTMLElement[] = [];
     for (const id of plan.blockers) {
-      const open = h("button", { type: "button" }, `Open ${id}`);
+      const open = h("button", { type: "button" }, `Open ${beadLabel(id, isEpic(byId.get(id)!))}`);
       open.addEventListener("click", () => void this.open(id));
       actions.push(open);
     }

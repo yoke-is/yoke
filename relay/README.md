@@ -175,3 +175,66 @@ future `yjs` client must exchange full state after every `hello`.
 A socket also closes with 4002 when its access token's `exp` passes (reconnect
 with a fresh token), and with 4004 when its cached membership expires and Clerk
 says the person has left the org.
+
+### Memory provisioning (not deployed)
+
+The relay's `SPARKLE_PARTNER_KEY` Worker secret must be a Sparkle partner key
+with owner role and explicit `partner_member:manage` scope. It is never returned
+to an app. Do not provision a real partner account or deploy this integration
+until the account's payer and owner have been decided.
+
+Every `/api/memory/*` request requires a Clerk OAuth bearer token. The verified
+subject selects the member; the caller cannot select another user or the cap.
+`SPARKLE_MONTHLY_MINUTES` defaults to 300; a configured value must be a nonnegative
+integer. `SPARKLE_API_URL` defaults to `https://api.sparkle.ai/public/v1`.
+
+- `POST /api/memory/keys` with `{ "device": "<stable-device-id>" }` PUTs the
+  member, then mints a key using `Idempotency-Key: <Clerk-subject>:<device-id>`.
+  Device IDs contain 1–128 ASCII letters, digits, hyphens or underscores.
+  The response is `{ "raw_key": "…", "key_id": "…" }`, with `Cache-Control:
+  no-store`. The relay neither stores nor logs it. The app must save it in
+  Keychain and call this route only when that person's device key is absent.
+  Retries use Sparkle's 24-hour idempotency window; no `revoke_others` is sent.
+- `DELETE /api/memory/keys/<key_id>` revokes the member's device key. An already
+  revoked key is treated as removed. Other device keys are left alone.
+- `DELETE /api/memory/keys` revokes all the member's keys.
+- `DELETE /api/memory/member` revokes and purges the member in Sparkle. This is
+  the Sparkle cleanup endpoint; it does not delete the Clerk account.
+
+The desktop sign-in, Keychain and deletion lifecycle integration is separate;
+these endpoints alone do not enable Memory in the app. API contract:
+[sparklecomputer/sparkle#30](https://github.com/sparklecomputer/sparkle/pull/30).
+
+### Credit accounts (not deployed)
+
+`GET /api/credits` requires a valid Clerk OAuth bearer token. The verified subject
+selects one `CreditAccount` Durable Object across devices and organizations. The
+first authenticated access provisions a single 100-credit signup grant. The relay
+has no signup webhook; this is lazy provisioning, not a Clerk account-created
+handler. Existing users receive the same once-only grant on first access. It is
+never renewed monthly. No deployment or migration has been run for this change.
+
+The response is `{ balance_units, units_per_credit, entries, next_before }`, with
+`Cache-Control: no-store`. One credit is 1,000,000 integer units ($0.01); a balance
+of 100,000,000 units is 100 credits. Each entry records its sequence, unique
+operation ID, signed delta, balance after that entry, feature and UTC timestamp.
+Entries are newest first, 100 per page. Pass `?before=<next_before>` for older
+entries; null ends pagination. The balance always reflects current usage, not the
+historical page. Client-supplied user IDs have no effect. Public write methods are
+refused; nobody can refill or pick a debit amount through this HTTP endpoint.
+
+Trusted relay code can call `env.CREDITS.get(env.CREDITS.idFromName(subject))`
+`.debit({ operation, amount_units, feature })`. Use the verified payer's subject,
+an immutable server-generated usage ID (1–128 ASCII alphanumerics or `_.:-`), a
+positive safe integer amount, and a short feature code. Do not accept these facts
+from a client as proof of usage. The call atomically creates the grant if absent,
+checks the balance, and appends a debit. Insufficient funds append nothing. Reusing
+an operation with the same amount and feature returns the original receipt;
+conflicting reuse fails. Callers must distinguish a retry receipt's historical
+balance from the current account balance. Never put prompts, tokens or raw usage
+payloads in audit fields. Refills, refunds, UI integration and Sparkle usage
+measurement are separate work; this ledger does not enable or bill Memory yet.
+
+The `CREDITS` binding and `v2-credits` SQLite Durable Object migration are declared
+for staging and production. Apply only through the normal reviewed deployment;
+there is no HTTP admin route or client-visible service credential.

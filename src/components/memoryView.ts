@@ -8,9 +8,13 @@ import type { Bead } from "../boardLogic";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { chatKey, creditLine, memoryItems, missingNote, savedItems, type Category, type Filter, type Item, type MemoryState, type SavedMemory } from "../memoryLogic";
-import { threadTurns } from "../chat";
+import { memoryLinks } from "../memoryLinksLogic";
+import { beadChip } from "./beadChip";
+import { messagePill } from "./messageReference";
+import { chat, noteBeads, threadTurns } from "../chat";
 import type { Turn } from "../thread";
 import { icon, MemoryIcon, type Icon } from "./icons";
+import { memoryPill } from "./memoryReference";
 import { showInChat } from "./chatView";
 
 const KIND: Record<Category, { icon: Icon; word: string }> = {
@@ -85,6 +89,7 @@ async function load(p: Project, redraw = true) {
     beads: beads.status === "fulfilled" ? beads.value : [],
     saved: saved.status === "fulfilled" ? saved.value : (saved.reason as UiError),
   });
+  if (beads.status === "fulfilled") noteBeads(p.id, beads.value);
   if (saved.status === "fulfilled") forPills.set(p.id, { list: saved.value, read: Date.now() });
   render();
   revealFocus();
@@ -139,7 +144,7 @@ async function write(p: Project, key: string, text: string, priority: number | n
 
 function revealFocus() {
   if (!focusKey) return;
-  const row = document.querySelector(`.mem-saved [data-id="${CSS.escape(`mem:${focusKey}`)}"]`);
+  const row = document.querySelector(`.memory [data-id="${CSS.escape(`mem:${focusKey}`)}"]`);
   row?.scrollIntoView({ block: "nearest" });
   row?.querySelector<HTMLTextAreaElement>("textarea")?.focus();
 }
@@ -207,14 +212,14 @@ function savedList(p: Project, got: Loaded, items: Item[]): HTMLElement {
   else if (!items.length) list.append(h("li", { class: "mem-empty" }, filter === "all" ? "None yet. Ask in the chat to remember something, and it's saved here." : filter === "people" ? "None from people yet." : "None that agents saved unasked."));
   if (got.stale) list.append(h("li", { class: "mem-empty" }, got.stale));
   for (const why of got.failed?.values() ?? []) list.append(h("li", { class: "mem-empty mem-error" }, why));
-  if (focusKey && Array.isArray(raw) && !raw.some((m) => m.key === focusKey)) list.append(h("li", { class: "mem-empty" }, `Nothing is saved as mem:${focusKey} in this project.`));
+  if (focusKey && Array.isArray(raw) && !raw.some((m) => m.key === focusKey) && !(got.memory !== "loading" && got.memory.state === "ready" && got.memory.moments.some((m) => m.id === focusKey))) list.append(h("li", { class: "mem-empty" }, `Nothing is saved as mem:${focusKey} in this project.`));
   for (const it of items) list.append(it.key === editing ? editor(p, it) : savedRow(it));
   return list;
 }
 
 function savedRow(it: Item): HTMLElement {
   const edit_ = button(
-    [h("span", { class: "mem-pri" }, it.priority === null || it.priority === undefined ? "–" : `P${it.priority}`), h("span", { class: "mem-text" }, it.text), h("span", { class: "mem-id" }, `mem:${it.key}`)],
+    [h("span", { class: "mem-pri" }, it.priority === null || it.priority === undefined ? "–" : `P${it.priority}`), h("span", { class: "mem-text" }, it.text)],
     () => {
       edit(it.key!);
       focusKey = it.key!;
@@ -225,7 +230,7 @@ function savedRow(it: Item): HTMLElement {
     "mem-open",
   );
   edit_.title = "Edit this memory";
-  return h("li", { class: `mem-row saved${picked === it.id ? " on" : ""}`, "data-id": it.id }, edit_, credit(it, true));
+  return h("li", { class: `mem-row saved${picked === it.id ? " on" : ""}`, "data-id": it.id }, edit_, memoryPill(it.key!, () => { edit(it.key!); focusKey = it.key!; picked = it.id; render(); revealFocus(); }), credit(it, true));
 }
 
 function editor(p: Project, it: Item): HTMLElement {
@@ -239,7 +244,7 @@ function editor(p: Project, it: Item): HTMLElement {
   return h(
     "li",
     { class: "mem-edit on", "data-id": it.id },
-    h("div", { class: "mem-edit-head" }, h("span", { class: "mem-id" }, `mem:${it.key}`), credit(it, true)),
+    h("div", { class: "mem-edit-head" }, memoryPill(it.key!), credit(it, true)),
     text,
     h(
       "div",
@@ -314,9 +319,18 @@ function credit(it: Item, link = false): HTMLElement {
   const at = link && it.origin === "saved" && it.at ? h("span", { class: "mem-when" }, when(it.at)) : null;
   const key = link ? chatKey(here.turns, it.message, it.origin === "found" ? it.messageAt : undefined) : null;
   const project = here.project;
-  const jump = key ? button("In chat", () => showInChat(project, key), "mem-link") : null;
-  if (jump) jump.title = "Show the message this came from";
-  return h("span", { class: "mem-credit" }, origin, who, at, jump);
+  const jump = key ? messagePill(key, (key) => showInChat(project, key)) : null;
+  jump?.classList.add("mem-link");
+  return h("span", { class: "mem-credit" }, origin, who, at, jump, ...(link ? sourcePills(it, key) : []));
+}
+
+function sourcePills(it: Item, primary: string | null): HTMLElement[] {
+  const project = here.project;
+  const links = memoryLinks(it, loaded.get(project)?.beads ?? [], here.turns, chat.threads.get(project) ?? []);
+  return [
+    ...links.beads.map((id) => beadChip(id, project, { priority: false })),
+    ...links.chats.filter((key) => key !== primary).map((key) => messagePill(key, (key) => showInChat(project, key))),
+  ];
 }
 
 const day = (ms: number) => new Date(ms).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
@@ -338,7 +352,13 @@ function timeline(items: Item[]): HTMLElement {
       h("article", { class: "mem-card" },
         h("div", { class: "mem-card-head" }, h("time", {}, time(it.at)), h("span", { class: "mem-kind" }, icon(k.icon, 14), k.word)),
         h("p", { class: "mem-text" }, it.text),
-        ...it.beads.map((b) => h("span", { class: "mem-id" }, b)),
+        it.category === "memory" ? memoryPill(it.id, () => {
+          edit(null);
+          focusKey = null;
+          picked = it.id;
+          render();
+          document.querySelector(`.mem-timeline [data-id="${CSS.escape(it.id)}"]`)?.scrollIntoView({ block: "nearest" });
+        }) : null,
         credit(it, true),
       ),
     );

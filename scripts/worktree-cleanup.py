@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+"""Remove generated output only from proven-retired, inactive worktrees; dry-run by default."""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import time
+import tempfile
+
+DAY = 24 * 60 * 60
+ARTIFACTS = ("src-tauri/target", "node_modules")
+
+
+def run(args, cwd):
+    return subprocess.run(args, cwd=cwd, env={**{key: value for key, value in os.environ.items() if not key.startswith("GIT_")}, "GIT_OPTIONAL_LOCKS": "0"},
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                          timeout=30, check=True).stdout
+
+
+def worktrees(text):
+    rows = []
+    for field in text.split("\0"):
+        if field.startswith("worktree "):
+            rows.append({"path": field[9:], "head": None, "branch": None, "locked": False, "main": not rows})
+        elif rows and (field == "locked" or field.startswith("locked ")):
+            rows[-1]["locked"] = True
+        elif rows and field.startswith("HEAD "):
+            rows[-1]["head"] = field[5:]
+        elif rows and field.startswith("branch refs/heads/"):
+            rows[-1]["branch"] = field[len("branch refs/heads/"):]
+    return rows
+
+
+def process_rows(text):
+    rows = {}
+    for line in text.splitlines():
+        fields = line.strip().split(None, 4)
+        if len(fields) != 5:
+            raise ValueError("unreadable process table")
+        pid, parent, uid = map(int, fields[:3])
+        if uid != os.getuid() and not fields[3].startswith("Z") and Path(fields[4]).name in ("claude", "codex", "kitchen"):
+            raise RuntimeError("another user has a live cook; process visibility is insufficient")
+        if uid == os.getuid() and not fields[3].startswith("Z"):
+            rows[pid] = parent
+    return rows
+
+
+def process_paths(text):
+    rows = {}
+    pid = descriptor = None
+    cwd = set()
+    for line in text.splitlines():
+        if line.startswith("p"):
+            pid = int(line[1:])
+            rows.setdefault(pid, [])
+            descriptor = None
+        elif line.startswith("f"):
+            descriptor = line[1:]
+        elif line.startswith("n") and pid is not None and line[1:].startswith("/"):
+            rows[pid].append(line[1:])
+            if descriptor == "cwd":
+                cwd.add(pid)
+    return rows, cwd
+
+
+def under(path, parent):
+    return path == parent or path.startswith(parent + os.sep)
+
+
+class Reader:
+    def __init__(self, root, repo, github_repo, retired=()):
+        self.root, self.repo, self.github_repo = root, repo, github_repo
+        self.retired = {}
+        for binding in retired:
+            name, separator, issue = str(binding).rpartition("=")
+            if not separator or not name or not re.fullmatch(r"[\w.-]+", issue):
+                raise ValueError("retired worktree requires PATH=ISSUE")
+            path = str((root / name).resolve())
+            if path in self.retired and self.retired[path] != issue:
+                raise ValueError("conflicting retirement task bindings")
+            self.retired[path] = issue
+        self._quarantine = None
+
+    def snapshot(self):
+        issues = json.loads(run(["bd", "list", "--all", "--limit", "0", "--json"], self.root))
+        kitchen = json.loads(run(["kitchen", "status", "--metadata"], self.root))
+        prs = json.loads(run(["gh", "pr", "list", "--repo", self.github_repo, "--state", "merged",
+                             "--limit", "1000", "--json", "number,headRefName,headRefOid,mergedAt"], self.root))
+        if not isinstance(issues, list) or not isinstance(kitchen, dict) or not isinstance(kitchen.get("tickets"), list) or not isinstance(prs, list):
+            raise ValueError("ownership metadata is unavailable")
+        if any(not isinstance(row, dict) or not isinstance(row.get("id"), str) for row in issues):
+            raise ValueError("issue identities are unavailable")
+        if any(not isinstance(row, dict) for row in kitchen["tickets"] + prs):
+            raise ValueError("ticket or PR metadata is unreadable")
+        tickets = set()
+        for ticket in kitchen["tickets"]:
+            if ticket.get("state") not in ("completed", "interrupted"):
+                token = ticket.get("id")
+                if not isinstance(token, str) or not token:
+                    raise ValueError("active ticket identity is unavailable")
+                tickets.add(token)
+        before = process_rows(run(["ps", "-ax", "-o", "pid=,ppid=,uid=,stat=,comm="], self.root))
+        result = subprocess.run(["lsof", "-nP", "-a", "-u", str(os.getuid()), "-Fpfn"],
+                                cwd=self.root, capture_output=True, text=True, timeout=30)
+        if result.returncode or result.stderr.strip():
+            raise RuntimeError("process-file visibility is incomplete")
+        paths, visible = process_paths(result.stdout)
+        after = process_rows(run(["ps", "-ax", "-o", "pid=,ppid=,uid=,stat=,comm="], self.root))
+        missing = (before.keys() & after.keys()) - visible - {os.getpid()}
+        if missing:
+            raise RuntimeError(f"working files unavailable for {len(missing)} persistent processes")
+        return {"worktrees": worktrees(run(["git", "-C", str(self.repo), "worktree", "list", "--porcelain", "-z"], self.root)),
+                "issues": {row["id"]: row for row in issues}, "prs": prs, "tickets": tickets,
+                "paths": [path for pid, items in paths.items() if pid != os.getpid() for path in items]}
+
+    def checkout(self, path):
+        status_args = ["git", "-C", str(path), "status", "--porcelain=v1", "--untracked-files=all"]
+        if self._quarantine is not None:
+            relative = self._quarantine.relative_to(path)
+            if not relative.name.startswith(".yoke-cleanup-"):
+                raise ValueError("invalid owned quarantine")
+            # The claimed artifact was ignored before its temporary rename. Exclude exactly
+            # that verified owned path, never another untracked file or a general wildcard.
+            status_args += ["--", ".", ":(exclude)" + relative.as_posix()]
+        if run(status_args, self.root):
+            return None
+        files = run(["git", "-C", str(path), "ls-files", "-z"], self.root).split("\0")
+        if any(name == artifact or name.startswith(artifact + "/") for name in files for artifact in ARTIFACTS):
+            raise ValueError("artifact contains tracked files")
+        gitdir = Path(run(["git", "-C", str(path), "rev-parse", "--absolute-git-dir"], self.root).strip())
+        latest = 0
+        for item in [path / name for name in files if name] + [gitdir / "index", gitdir / "HEAD"]:
+            info = item.lstat()
+            latest = max(latest, info.st_mtime, info.st_ctime)
+        return latest
+
+
+def reason(reader, snapshot, tree, now, idle_seconds):
+    path = Path(tree["path"])
+    try:
+        relative = path.relative_to(reader.root)
+    except ValueError:
+        return "outside managed root"
+    if not relative.parts or relative.parts[0] == ".build-cache" or path.is_symlink() or path.resolve() != path:
+        return "main, shared cache, or indirect path"
+    if tree.get("main"):
+        return "main checkout"
+    if (path / ".git").is_symlink():
+        return "indirect Git metadata"
+    if tree.get("locked"):
+        return "locked worktree"
+    if not isinstance(tree.get("head"), str) or not re.fullmatch(r"[0-9a-f]{40}", tree["head"]):
+        return "unreadable checkout commit"
+    if not (path / ".git").is_file():
+        return "not a linked worktree"
+    if any(under(item, str(path)) for item in snapshot["paths"]):
+        return "live process cwd or open file"
+    tokens = re.findall(r"(?:^|-)([0-9a-f]{8,})(?=-|$)", path.name)
+    if any(ticket.startswith(token) or token.startswith(ticket) for token in tokens for ticket in snapshot["tickets"]):
+        return "active or queued ticket"
+    matches = [key for key in snapshot["issues"] if path.name == key or path.name.startswith(key + "-")]
+    owners = [max(matches, key=len)] if matches else []
+    bound = reader.retired.get(str(path))
+    if bound is not None:
+        owners.append(bound)
+    if not owners:
+        return "unmapped ownership; explicit retirement task binding required"
+    # An explicit legacy binding supplements the path-derived owner. Both must remain
+    # closed at every recheck, including after the artifact has been quarantined.
+    for owner in owners:
+        issue = snapshot["issues"].get(owner)
+        if issue is None:
+            return "bound retirement task metadata unavailable"
+        if issue.get("status") != "closed" or issue.get("issue_type") == "epic":
+            return "work is not a closed task"
+    if not any(pr.get("mergedAt") and pr.get("headRefOid") == tree["head"] and
+               (tree["branch"] is None or pr.get("headRefName") == tree["branch"]) for pr in snapshot["prs"]):
+        return "checkout does not match a merged PR"
+    latest = reader.checkout(path)
+    if latest is None:
+        return "dirty checkout"
+    if now - latest < idle_seconds:
+        return "checkout used within idle window"
+    return None
+
+
+def artifact_info(path):
+    """No symlink traversal, even for package-manager links inside a dependency tree."""
+    root = path.lstat()
+    if not stat.S_ISDIR(root.st_mode) or path.is_symlink():
+        raise ValueError("artifact root is not a real directory")
+    latest, size = max(root.st_mtime, root.st_ctime), 0
+    def walk(folder):
+        nonlocal latest, size
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                info = entry.stat(follow_symlinks=False)
+                latest = max(latest, info.st_mtime, info.st_ctime)
+                if stat.S_ISDIR(info.st_mode):
+                    walk(entry.path)
+                else:
+                    size += info.st_size
+    walk(path)
+    return {"inode": (root.st_dev, root.st_ino), "latest": latest, "logical_bytes": size}
+
+
+def direct_artifact(tree, name):
+    path = Path(tree["path"])
+    for part in Path(name).parts:
+        path /= part
+        if path.is_symlink():
+            raise ValueError("indirect artifact path")
+    return path
+
+
+@contextlib.contextmanager
+def anchored(parent):
+    old = os.open(".", os.O_RDONLY)
+    expected = parent.stat()
+    fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        actual = os.fstat(fd)
+        if (actual.st_dev, actual.st_ino) != (expected.st_dev, expected.st_ino):
+            raise ValueError("artifact parent changed")
+        os.fchdir(fd)
+        yield
+    finally:
+        os.fchdir(old)
+        os.close(fd)
+        os.close(old)
+
+
+def remove_artifact(path, expected, still_retired):
+    if not shutil.rmtree.avoids_symlink_attacks:
+        raise RuntimeError("this Python cannot safely remove directory trees")
+    with anchored(path.parent):
+        info = os.lstat(path.name)
+        if (info.st_dev, info.st_ino) != tuple(expected):
+            raise ValueError("artifact changed since inspection")
+        quarantine = Path(tempfile.mkdtemp(prefix=".yoke-cleanup-", dir=".")).name
+        claimed = False
+        try:
+            os.rename(path.name, quarantine)
+            claimed = True
+            info = os.lstat(quarantine)
+            if (info.st_dev, info.st_ino) != tuple(expected) or stat.S_ISLNK(info.st_mode):
+                raise ValueError("artifact replaced during claim")
+            if not still_retired(path.parent / quarantine):
+                raise ValueError("worktree became active; artifact restored")
+            shutil.rmtree(quarantine)
+        finally:
+            if os.path.lexists(quarantine):
+                if not claimed:
+                    os.rmdir(quarantine)
+                elif os.path.lexists(path.name):
+                    raise RuntimeError(f"concurrent replacement; retained {path.parent / quarantine}")
+                else:
+                    os.rename(quarantine, path.name)
+
+
+def clean(reader, apply=False, idle_seconds=2 * DAY, now=None):
+    now = time.time() if now is None else now
+    if idle_seconds < 2 * DAY:
+        raise ValueError("the inactivity window must be at least two days")
+    snapshot = reader.snapshot()
+    report = {"mode": "apply" if apply else "dry-run", "inactivity_days": {"src-tauri/target": 0, "node_modules": idle_seconds / DAY}, "items": []}
+    for tree in snapshot["worktrees"]:
+        path = Path(tree["path"])
+        try:
+            blocked = reason(reader, snapshot, tree, now, 0)
+            if blocked:
+                report["items"].append({"worktree": str(path), "action": "skip", "reason": blocked})
+                continue
+            for name in ARTIFACTS:
+                item = {"worktree": str(path), "artifact": name, "action": "skip"}
+                deleting = False
+                try:
+                    artifact = direct_artifact(tree, name)
+                    if not artifact.exists() and not artifact.is_symlink():
+                        continue
+                    info = artifact_info(artifact)
+                    inactivity = idle_seconds if name == "node_modules" else 0
+                    source_reason = reason(reader, snapshot, tree, now, inactivity)
+                    if source_reason:
+                        item["reason"] = source_reason
+                    elif now - info["latest"] < inactivity:
+                        item["reason"] = "artifact used within idle window"
+                    elif not apply:
+                        item.update(action="would-remove", logical_bytes=info["logical_bytes"])
+                    else:
+                        fresh = reader.snapshot()
+                        current = next((row for row in fresh["worktrees"] if row["path"] == str(path)), None)
+                        if not current or current != tree or reason(reader, fresh, current, time.time(), inactivity):
+                            raise ValueError("ownership or live activity changed")
+                        again = artifact_info(artifact)
+                        if (again["inode"] != info["inode"] or again["latest"] != info["latest"] or
+                                again["logical_bytes"] != info["logical_bytes"] or time.time() - again["latest"] < inactivity):
+                            raise ValueError("artifact changed since inspection")
+                        def retired(quarantine):
+                            reader._quarantine = quarantine
+                            try:
+                                latest = reader.snapshot()
+                                row = next((row for row in latest["worktrees"] if row["path"] == str(path)), None)
+                                return row == tree and not reason(reader, latest, row, time.time(), inactivity)
+                            finally:
+                                reader._quarantine = None
+                        deleting = True
+                        remove_artifact(artifact, info["inode"], retired)
+                        item.update(action="removed", logical_bytes=again["logical_bytes"])
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                    item["reason"] = str(error)
+                    if deleting and not isinstance(error, ValueError):
+                        item["action"] = "error"
+                report["items"].append(item)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            report["items"].append({"worktree": str(path), "action": "skip", "reason": str(error)})
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, required=True, help="managed worktree parent; also the Beads/Kitchen context")
+    parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parent.parent)
+    parser.add_argument("--github-repo", default="yoke-is/yoke")
+    parser.add_argument("--retired-worktree", metavar="PATH=ISSUE", action="append", default=[],
+                        help="bind an exact legacy worktree to its task; the task must remain closed at every recheck")
+    parser.add_argument("--apply", action="store_true", help="remove only artifacts that still pass every guard")
+    args = parser.parse_args()
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", args.github_repo):
+        parser.error("invalid GitHub repository")
+    try:
+        report = clean(Reader(args.root.resolve(), args.repo.resolve(), args.github_repo, args.retired_worktree), args.apply)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        print(json.dumps({"mode": "refused", "reason": str(error)}))
+        return 1
+    print(json.dumps(report, indent=2))
+    return 1 if any(row["action"] == "error" for row in report["items"]) else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

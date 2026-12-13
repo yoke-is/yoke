@@ -1,14 +1,16 @@
+import { CreditAccount, credits, type CreditEnv } from "./credits";
+import { memory, type SparkleEnv } from "./sparkle";
 import { joinResponse } from "./join";
 import { ClerkUnavailable, membership, verifyToken, type ClerkEnv } from "./clerk";
 import { Room, randomHex } from "./room";
 
-export { Room };
+export { Room, CreditAccount };
 
 interface RateLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
-export interface Env extends ClerkEnv {
+export interface Env extends ClerkEnv, SparkleEnv, CreditEnv {
   ROOMS: DurableObjectNamespace<Room>;
   ROOMS_RL?: RateLimiter;
   AUTH_TIMEOUT_MS?: string;
@@ -82,6 +84,10 @@ export default {
 
     const o = pathname.match(/^\/api\/orgs\/(org_\w+)$/);
     if (o) return request.method === "GET" ? orgName(request, env, o[1]) : json({ error: "method_not_allowed" }, 405);
+
+    if (pathname === "/api/credits") return credits(request, env);
+
+    if (pathname.startsWith("/api/memory/")) return memory(request, env, pathname.slice("/api/memory".length));
 
     // Every other room route belongs to that room's Durable Object, which checks its own tokens.
     const m = pathname.match(/^\/api\/rooms\/([0-9a-f]{32})(\/.*)$/);
