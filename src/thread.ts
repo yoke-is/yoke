@@ -4,6 +4,7 @@ import { conciergeName } from "./agentLogic";
 import { beadIdsIn, beadTokens } from "./boardLogic";
 import { routeBot, type BotSettings } from "./bots";
 import type { Project } from "./logic";
+import { parseMarkdown, type Inline } from "./markdown";
 
 /** Who sent a message. Lines recorded before authors existed are the host's. */
 export interface Author {
@@ -427,20 +428,83 @@ export interface BeadMention {
   key: string;
   who: string;
   at: number;
+  /** The words around the id as they read, Markdown markers gone. */
   snippet: string;
+  /** The same words with their Markdown (bold, code, links), to draw. */
+  parts: Inline[];
 }
 
 const SNIPPET = 110;
 
+/** The message's Markdown as one line of inline runs: blocks and list items joined by a space,
+ *  a code block as inline code, runs of whitespace as one space. */
+function oneLine(text: string): Inline[] {
+  const runs: Inline[][] = parseMarkdown(text).flatMap((b) =>
+    b.kind === "p" ? [b.inline] : b.kind === "code" ? [[{ kind: "code", text: b.text } as Inline]] : b.items,
+  );
+  let space = true;
+  const squash = (x: Inline): Inline | null => {
+    if (x.kind === "text" || x.kind === "code") {
+      let t = x.text.replace(/\s+/g, " ");
+      if (space && t.startsWith(" ")) t = t.slice(1);
+      if (!t) return null;
+      space = t.endsWith(" ");
+      return { ...x, text: t };
+    }
+    const children = x.children.map(squash).filter((c): c is Inline => c !== null);
+    return children.length ? { ...x, children } : null;
+  };
+  const out: Inline[] = [];
+  runs.forEach((run, n) => {
+    if (n > 0 && !space) {
+      out.push({ kind: "text", text: " " });
+      space = true;
+    }
+    for (const x of run) {
+      const y = squash(x);
+      if (y) out.push(y);
+    }
+  });
+  return out;
+}
+
+/** The text `xs` reads as. */
+export function inlineText(xs: Inline[]): string {
+  return xs.map((x) => (x.kind === "text" || x.kind === "code" ? x.text : inlineText(x.children))).join("");
+}
+
+/** The part of `xs` between plain-text offsets `from` and `to`, its formatting kept. */
+function sliceInline(xs: Inline[], from: number, to: number): Inline[] {
+  let at = 0;
+  const cut = (x: Inline): Inline | null => {
+    if (x.kind === "text" || x.kind === "code") {
+      const start = at;
+      at += x.text.length;
+      const a = Math.max(from, start);
+      const b = Math.min(to, at);
+      return b > a ? { ...x, text: x.text.slice(a - start, b - start) } : null;
+    }
+    const children = x.children.map(cut).filter((c): c is Inline => c !== null);
+    return children.length ? { ...x, children } : null;
+  };
+  return xs.map(cut).filter((c): c is Inline => c !== null);
+}
+
 /** The words around the first whole `id` in `text`, on one line: up to SNIPPET characters, the id near the front. */
-function snippetAround(text: string, id: string): string {
-  const flat = text.replace(/\s+/g, " ").trim();
+function snippetAround(text: string, id: string): Pick<BeadMention, "snippet" | "parts"> {
+  const line = oneLine(text);
+  const flat = inlineText(line).trimEnd();
   const runs = splitBeadIds(flat, new Set([id]));
   const first = runs.findIndex((r) => r.bead);
   const at = first < 0 ? 0 : runs.slice(0, first).reduce((n, r) => n + r.text.length, 0);
   const start = Math.max(0, at - 40);
-  const cut = flat.slice(start, start + SNIPPET);
-  return `${start > 0 ? "…" : ""}${cut}${start + SNIPPET < flat.length ? "…" : ""}`;
+  const end = Math.min(flat.length, start + SNIPPET);
+  const parts: Inline[] = [
+    ...(start > 0 ? [{ kind: "text", text: "…" } as Inline] : []),
+    ...sliceInline(line, start, end),
+    ...(end < flat.length ? [{ kind: "text", text: "…" } as Inline] : []),
+  ];
+  return { snippet: inlineText(parts), parts };
 }
 
 /** Every message and reply in `turns` that names `id` as a whole bead id, newest first. Status lines don't count. */
@@ -449,10 +513,10 @@ export function beadMentions(turns: Turn[], id: string): BeadMention[] {
   const names = (text: string) => splitBeadIds(text, known).some((r) => r.bead);
   const out: BeadMention[] = [];
   for (const t of turns) {
-    if (!t.posted && names(t.text)) out.push({ key: t.id, who: authorName(t.author), at: t.at, snippet: snippetAround(t.text, id) });
+    if (!t.posted && names(t.text)) out.push({ key: t.id, who: authorName(t.author), at: t.at, ...snippetAround(t.text, id) });
     t.replies.forEach((r, n) => {
       const text = stripMarkers(r.text);
-      if (!r.note && names(text)) out.push({ key: `${t.id}#${n}`, who: r.from || t.label, at: r.at, snippet: snippetAround(text, id) });
+      if (!r.note && names(text)) out.push({ key: `${t.id}#${n}`, who: r.from || t.label, at: r.at, ...snippetAround(text, id) });
     });
   }
   return out.sort((a, b) => b.at - a.at);

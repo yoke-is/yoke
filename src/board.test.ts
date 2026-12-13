@@ -573,13 +573,16 @@ describe("a card's chat button", () => {
   });
 });
 
+/** A mention's words with no Markdown in them. */
+const said = (text: string) => ({ snippet: text, parts: [{ kind: "text" as const, text }] });
+
 describe("a card's 'Mentioned in chat' list", () => {
   const two = [beads[0], { ...beads[0], id: "demo-9", title: "Another" }];
   const mentions = (id: string) =>
     id === "demo-1"
       ? [
-          { key: "m2#0", who: "AD", at: Date.UTC(2026, 11, 12, 18), snippet: "Filed demo-1 for the blue button." },
-          { key: "m1", who: "Sam", at: Date.UTC(2026, 11, 12, 17), snippet: "is demo-1 done?" },
+          { key: "m2#0", who: "AD", at: Date.UTC(2026, 11, 12, 18), ...said("Filed demo-1 for the blue button.") },
+          { key: "m1", who: "Sam", at: Date.UTC(2026, 11, 12, 17), ...said("is demo-1 done?") },
         ]
       : [];
 
@@ -587,7 +590,7 @@ describe("a card's 'Mentioned in chat' list", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       const proj: Project = { id: "mh", name: "Yoke", folder: "/work/yoke", kitchen: { host: "local", name: "kitchen" } };
-      const found = [{ key: "m1", who: "Sam", at: Date.UTC(2026, 11, 12, 17), snippet: "is demo-1 done?" }];
+      const found = [{ key: "m1", who: "Sam", at: Date.UTC(2026, 11, 12, 17), ...said("is demo-1 done?") }];
       const links = { mentions: (id: string) => (id === "demo-1" ? [...found] : []), show: vi.fn() };
       const call = vi.fn(async (cmd: string) => {
         if (cmd === "beads_list") return [beads[0]];
@@ -601,7 +604,7 @@ describe("a card's 'Mentioned in chat' list", () => {
       await vi.waitFor(() => expect(el.querySelector(".drawer .mentions-toggle")?.textContent).toBe("Mentioned in chat (1)"));
       el.querySelector<HTMLButtonElement>(".drawer .mentions-toggle")!.click();
       // A reply naming the card arrives; the app re-renders and asks for the board again.
-      found.unshift({ key: "m2#0", who: "AD", at: Date.UTC(2026, 11, 12, 18), snippet: "Filed demo-1." });
+      found.unshift({ key: "m2#0", who: "AD", at: Date.UTC(2026, 11, 12, 18), ...said("Filed demo-1.") });
       expect(boardView(proj, call as never, false, undefined, undefined, links)).toBe(el);
       await vi.advanceTimersByTimeAsync(9000);
       const toggle = el.querySelector<HTMLButtonElement>(".drawer .mentions-toggle")!;
@@ -615,7 +618,7 @@ describe("a card's 'Mentioned in chat' list", () => {
       expect(el.querySelector(".drawer")).toBe(panel);
       // Focus on a message stays on that message through the next redraw.
       el.querySelector<HTMLElement>('.drawer .mentions-list [data-msg="m1"]')!.focus();
-      found.unshift({ key: "m3", who: "Sam", at: Date.UTC(2026, 11, 12, 19), snippet: "demo-1 again" });
+      found.unshift({ key: "m3", who: "Sam", at: Date.UTC(2026, 11, 12, 19), ...said("demo-1 again") });
       boardView(proj, call as never, false, undefined, undefined, links);
       expect(el.querySelector(".drawer .mentions-toggle")!.textContent).toBe("Mentioned in chat (3)");
       expect((document.activeElement as HTMLElement).dataset.msg).toBe("m1");
@@ -653,6 +656,24 @@ describe("a card's 'Mentioned in chat' list", () => {
     expect(el.querySelector(".drawer .mentions-none")?.textContent).toBe("Not mentioned in chat.");
     await openBead("demo-1");
     expect(el.querySelector(".drawer .mentions-list")).toBeNull();
+  });
+
+  it("draws each message's Markdown, not its markers, and the board's ids as pills inside the row", async () => {
+    const { beadMentions } = await import("./thread");
+    const said = beadMentions([{ id: "m1", at: 1, text: "**Filed:** demo-1 and demo-9, run `npm test`; demo-404 isn't one.", label: "AD", author: { kind: "host", id: "h", name: "Sam", role: "host" }, replies: [] } as never], "demo-1");
+    const el = boardView(room, vi.fn(async () => two) as never, true, undefined, undefined, { mentions: () => said, show: vi.fn() });
+    await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
+    await openBead("demo-1");
+    el.querySelector<HTMLButtonElement>(".drawer .mentions-toggle")!.click();
+    const snippet = el.querySelector(".drawer .mentions-list .snippet")!;
+    expect(snippet.textContent).toBe("Filed: demo-1 and demo-9, run npm test; demo-404 isn't one.");
+    expect(snippet.querySelector("strong")?.textContent).toBe("Filed:");
+    expect(snippet.querySelector("code")?.textContent).toBe("npm test");
+    const pills = [...snippet.querySelectorAll(".bead-pill")];
+    expect(pills.map((p) => p.textContent)).toEqual(["demo-1", "demo-9"]);
+    expect(pills[0].querySelector(".dot")).not.toBeNull();
+    // The row is the one button: nothing clickable inside it.
+    expect(snippet.querySelector("button, a")).toBeNull();
   });
 });
 

@@ -339,6 +339,19 @@ describe("beadMentions", () => {
     expect(beadMentions(turns(events), "yoke-zzz")).toEqual([]);
   });
 
+  it("reads the message's Markdown: no ** or backticks in the snippet, even where it cuts a bold run", () => {
+    const md = "**Done:** shipped yoke-7k2 with `npm test` green.\n\n- see [the PR](https://github.com/x/y/pull/1)\n- next: yoke-7k2.4";
+    const [m] = beadMentions(turns([ev({ type: "sent", id: "m7", at: 1, text: md, to: "p", label: "AD", author: me })]), "yoke-7k2");
+    expect(m.snippet).toBe("Done: shipped yoke-7k2 with npm test green. see the PR next: yoke-7k2.4");
+    expect(m.parts[0]).toEqual({ kind: "strong", children: [{ kind: "text", text: "Done:" }] });
+    expect(m.parts).toContainEqual({ kind: "code", text: "npm test" });
+    const long = `**${"bold words ".repeat(12)}and yoke-7k2 in bold** then plain`;
+    const [cut] = beadMentions(turns([ev({ type: "sent", id: "m6", at: 1, text: long, to: "p", label: "AD", author: me })]), "yoke-7k2");
+    expect(cut.snippet).not.toContain("*");
+    expect(cut.snippet).toMatch(/^….*and yoke-7k2 in bold then plain$/);
+    expect(cut.parts[1]).toMatchObject({ kind: "strong" });
+  });
+
   it("keeps the id in view in a long message, and skips status lines", () => {
     const long = `${"x ".repeat(100)}see yoke-7k2 here`;
     const t = turns([ev({ type: "sent", id: "m9", at: 1, text: long, to: "p", label: "AD", author: me })]);
