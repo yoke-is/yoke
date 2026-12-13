@@ -3,7 +3,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const app = {
-  call: vi.fn(async () => null),
+  call: vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> =>
+    cmd === "chat_send" ? { type: "sent", id: "m1", at: Date.now(), text: a!.text, to: "p", label: "AD" } : null,
+  ),
   render: vi.fn(),
   refreshProject: vi.fn(),
   setView: vi.fn(),
@@ -15,6 +17,9 @@ const app = {
   state: { role: "host", projects: [p], selected: "p" as string | null, status: new Map<string, unknown>(), beads: new Map(), mode: { kind: "view" }, view: "board" },
 };
 vi.mock("../app", () => app);
+const flush = async () => {
+  for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+};
 const store = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k), clear: () => store.clear() });
 
@@ -26,7 +31,9 @@ async function load() {
   // Showing the chat draws it, as main.ts does.
   app.setView.mockImplementation(() => void document.body.replaceChildren(chatView(p as never)));
   const box = () => document.querySelector<HTMLTextAreaElement>(".composer-wrap textarea")!;
-  return { chatView, referTo, box };
+  /** The task the message is about, as its pill over the words shows it. */
+  const pill = () => document.querySelector(".composer-wrap .vc-box .ref-chip .bead-pill")?.textContent ?? null;
+  return { chatView, referTo, box, pill };
 }
 
 describe("writing about a task from its card", () => {
@@ -37,7 +44,7 @@ describe("writing about a task from its card", () => {
     document.body.replaceChildren();
   });
 
-  it("puts 're: <id> ' ahead of the draft and shows the chat with the caret after it, once", async () => {
+  it("shows the task as a pill over the draft, not as words in it, with the caret at the start of the words", async () => {
     const m = await load();
     document.body.replaceChildren(m.chatView(p as never));
     m.box().value = "half a thought";
@@ -45,12 +52,38 @@ describe("writing about a task from its card", () => {
     document.body.replaceChildren();
     m.referTo(p as never, "yoke-96ij.5");
     expect(app.setView).toHaveBeenCalledWith("chat");
-    expect(m.box().value).toBe("re: yoke-96ij.5 half a thought");
+    expect(m.box().value).toBe("half a thought");
+    expect(m.pill()).toBe("yoke-96ij.5");
     expect(document.activeElement).toBe(m.box());
-    expect(m.box().selectionStart).toBe("re: yoke-96ij.5 ".length);
-    expect(m.box().selectionEnd).toBe("re: yoke-96ij.5 ".length);
+    expect(m.box().selectionStart).toBe(0);
+    expect(m.box().selectionEnd).toBe(0);
     m.referTo(p as never, "yoke-96ij.5");
-    expect(m.box().value).toBe("re: yoke-96ij.5 half a thought");
+    expect(m.box().value).toBe("half a thought");
+    expect(document.querySelectorAll(".composer-wrap .ref-chip")).toHaveLength(1);
+  });
+
+  it("sends 're: <id> ' ahead of the words, then the pill is gone", async () => {
+    const m = await load();
+    m.referTo(p as never, "yoke-1v8");
+    m.box().value = "can this land today?";
+    m.box().dispatchEvent(new Event("input"));
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await flush();
+    expect(app.call).toHaveBeenCalledWith("chat_send", expect.objectContaining({ id: "p", text: "re: yoke-1v8 can this land today?" }));
+    expect(m.pill()).toBeNull();
+  });
+
+  it("the pill's × or Backspace at the start of the words takes it away; the words stay", async () => {
+    const m = await load();
+    m.referTo(p as never, "yoke-1v8");
+    document.querySelector<HTMLButtonElement>(".ref-chip .attach-x")!.click();
+    expect(m.pill()).toBeNull();
+    m.referTo(p as never, "yoke-1v8");
+    m.box().value = "words";
+    m.box().setSelectionRange(0, 0);
+    m.box().dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true }));
+    expect(m.pill()).toBeNull();
+    expect(m.box().value).toBe("words");
   });
 
   it("aims the caret once the composer has moved over from another project, replacing an earlier reference", async () => {
@@ -65,10 +98,11 @@ describe("writing about a task from its card", () => {
       document.body.replaceChildren();
       m.referTo(p as never, "yoke-1v8");
       m.referTo(p as never, "yoke-96ij.5");
-      await vi.waitFor(() => expect(m.box().value).toBe("re: yoke-96ij.5 "));
+      await vi.waitFor(() => expect(m.pill()).toBe("yoke-96ij.5"));
+      expect(m.box().value).toBe("");
       await vi.waitFor(() => expect(document.activeElement).toBe(m.box()));
       expect(m.box().disabled).toBe(false);
-      expect(m.box().selectionStart).toBe("re: yoke-96ij.5 ".length);
+      expect(m.box().selectionStart).toBe(0);
     } finally {
       app.state.projects = [p];
     }
@@ -87,7 +121,7 @@ describe("writing about a task from its card", () => {
       const rename = document.createElement("input");
       document.body.replaceChildren(m.chatView(p as never), rename);
       rename.focus();
-      await vi.waitFor(() => expect(m.box().value).toBe("re: yoke-1v8 "));
+      await vi.waitFor(() => expect(m.pill()).toBe("yoke-1v8"));
       await vi.waitFor(() => expect(m.box().disabled).toBe(false));
       expect(document.activeElement).toBe(rename);
     } finally {
@@ -95,23 +129,25 @@ describe("writing about a task from its card", () => {
     }
   });
 
-  it("replaces an earlier reference only when it names one of the project's tasks", async () => {
+  it("a typed 're: <task> ' at the start gives way to the pill only when it names one of the project's tasks", async () => {
     const { chat } = await import("../chat");
     const m = await load();
     chat.beadIds.set("p", new Set(["my-proj-ab12"]));
     m.referTo(p as never, "my-proj-ab12");
     m.box().value = "re: my-proj-ab12 check this";
     m.referTo(p as never, "yoke-1v8");
-    expect(m.box().value).toBe("re: yoke-1v8 check this");
+    expect(m.box().value).toBe("check this");
+    expect(m.pill()).toBe("yoke-1v8");
     m.box().value = "re: foo-bar is what I meant";
     m.referTo(p as never, "yoke-1v8");
-    expect(m.box().value).toBe("re: yoke-1v8 re: foo-bar is what I meant");
+    expect(m.box().value).toBe("re: foo-bar is what I meant");
   });
 
   it("starts the project's draft when the chat hasn't been drawn yet", async () => {
     const m = await load();
     m.referTo(p as never, "yoke-1v8");
-    expect(m.box().value).toBe("re: yoke-1v8 ");
+    expect(m.pill()).toBe("yoke-1v8");
+    expect(m.box().value).toBe("");
     expect(document.activeElement).toBe(m.box());
   });
 });
