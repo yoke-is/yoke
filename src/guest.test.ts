@@ -128,3 +128,20 @@ describe("an invite link Yoke was opened with", () => {
     expect(app.render).not.toHaveBeenCalled();
   });
 });
+
+describe("watching for invite links", () => {
+  it("takes the link Yoke was opened with only once it is listening for the next", async () => {
+    const { listen } = await import("@tauri-apps/api/event");
+    const { watchJoinLinks } = await import("./guest");
+    let listening!: () => void;
+    vi.mocked(listen).mockImplementationOnce(() => new Promise((ok) => (listening = () => ok(() => {}))));
+    app.call.mockReset();
+    app.call.mockResolvedValue(null);
+    const watched = watchJoinLinks();
+    await Promise.resolve();
+    expect(app.call).not.toHaveBeenCalled();
+    listening();
+    await watched;
+    expect(app.call.mock.calls.map((c) => c[0])).toEqual(["take_join_link"]);
+  });
+});

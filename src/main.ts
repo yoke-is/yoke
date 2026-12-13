@@ -118,7 +118,7 @@ async function boot() {
   });
   if (state.role === "fresh") render();
   else start();
-  watchJoinLinks();
+  void watchJoinLinks();
   // A host that quit partway through setup gets the checklist again.
   if (state.role === "host") void resumeSetup();
   void startUpdates();
