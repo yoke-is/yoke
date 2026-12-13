@@ -19,6 +19,8 @@ const slow = params.has("slow");
 // Chat: a progress note after 2 s and the answer after 5 s; `?silent=1` never answers.
 const silent = params.has("silent");
 let shots = 0;
+/** The last drawing the Canvas saved, as base64 PNG. */
+let drawn: string | null = null;
 // `?grok=1`: a configured @grok alias. Bot replies are canned, like a stub plow.
 const BOTS_KEY = "yoke-mock-bots";
 const GUIDELINES_KEY = "yoke-mock-guidelines";
@@ -791,9 +793,6 @@ function saveSignin(label: string) {
 }
 
 await import("../src/main");
-
-/** The last drawing the Canvas saved, as base64 PNG. */
-let drawn: string | null = null;
 
 /** A stand-in for sips' thumbnail: a little window-like picture. */
 function mockThumb(): string {

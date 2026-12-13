@@ -239,7 +239,7 @@ pub fn take_screenshot() -> Result<Shot> {
 }
 
 /// The most a drawing from the composer's canvas may be.
-const MAX_DRAWING: usize = 20 << 20;
+pub const MAX_DRAWING: usize = 20 << 20;
 
 /// Keep a drawing from the composer's canvas (PNG bytes) beside the screenshots, and give back its path.
 pub fn save_drawing(png: &[u8]) -> Result<PathBuf> {
@@ -257,7 +257,10 @@ fn save_drawing_in(png: &[u8], dir: &Path) -> Result<PathBuf> {
         )));
     }
     let path = dir.join(format!("Drawing-{}.png", ulid::Ulid::new()));
-    fs::write(&path, png)?;
+    if let Err(e) = fs::write(&path, png) {
+        let _ = fs::remove_file(&path);
+        return Err(e.into());
+    }
     Ok(path)
 }
 
