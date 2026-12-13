@@ -307,6 +307,54 @@ struct AppMode {
     room: Option<guest::GuestView>,
 }
 
+/// ⌃⌥⌘. from anywhere, and Stop Everything in the app menu. Both only stop: pressing either
+/// while stopped changes nothing. A key macOS refuses is noted for Settings; the menu item, the
+/// toolbar button and ⌘. in the window still work.
+fn stop_key_and_menu(app: &tauri::App, stop: &Arc<stop::Stop>) {
+    use tauri::menu::{Menu, MenuItem, MenuItemKind, PredefinedMenuItem};
+    use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+    let s = Arc::clone(stop);
+    let key = app
+        .global_shortcut()
+        .on_shortcut(stop::GLOBAL_KEY, move |_, _, e| {
+            if e.state == ShortcutState::Pressed {
+                s.stop("key");
+            }
+        });
+    if let Err(e) = &key {
+        eprintln!("stop: macOS refused ⌃⌥⌘. ({e}); the menu item and the Stop button still work");
+    }
+    stop.set_global_key(key.is_ok());
+    let menu = (|| {
+        let menu = Menu::default(app.handle())?;
+        let item = MenuItem::with_id(
+            app,
+            stop::MENU_ID,
+            "Stop Everything",
+            true,
+            // The same key as the global one; muda reads this string as the plugin does.
+            Some(stop::GLOBAL_KEY),
+        )?;
+        // Tauri's default macOS app menu is About, a separator, then Services: Stop goes after
+        // About's separator, with its own.
+        if let Some(MenuItemKind::Submenu(first)) = menu.items()?.into_iter().next() {
+            first.insert(&item, 2)?;
+            first.insert(&PredefinedMenuItem::separator(app)?, 3)?;
+        }
+        app.set_menu(menu)?;
+        tauri::Result::Ok(())
+    })();
+    if let Err(e) = menu {
+        eprintln!("stop: couldn't add Stop Everything to the menu: {e}");
+    }
+    let s = Arc::clone(stop);
+    app.on_menu_event(move |_, e| {
+        if e.id() == stop::MENU_ID {
+            s.stop("menu");
+        }
+    });
+}
+
 /// While stopped, nothing new starts; reading, settings and Resume still work.
 fn stopped_refusal(stopped: bool, cmd: &str) -> Option<UiError> {
     let what = stop::refused(cmd).filter(|_| stopped)?;
@@ -2405,6 +2453,7 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_deep_link::init())
         .manage(JoinLink::default())
         .manage(bridge)
@@ -2432,6 +2481,7 @@ pub fn run() {
                 move || !b.config().no_auto_update,
                 move || held.is_stopped(),
             );
+            stop_key_and_menu(app, &stop);
             // Before anything connects, so a launch while stopped connects nothing.
             stop.govern(Arc::clone(&started) as Arc<dyn stop::Halt>);
             stop.govern(Arc::clone(&paired) as Arc<dyn stop::Halt>);
