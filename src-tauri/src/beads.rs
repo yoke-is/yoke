@@ -1,6 +1,6 @@
 //! Read a project's beads with `bd`, in the project folder, on its kitchen's
 //! host (over ssh for a remote project). The board writes a card's priority, and
-//! through `write` a rename, a comment, a move or a label; a bead's description is never edited.
+//! through `write` a rename, a comment, a move, a label or an epic's rank; a bead's description is never edited.
 
 use crate::bridge::{BridgeError, KitchenBridge, Result, CALL_TIMEOUT};
 use crate::store::Project;
@@ -43,6 +43,33 @@ pub struct Bead {
     pub updated_at: Option<String>,
     #[serde(default)]
     pub closed_at: Option<String>,
+    /// An epic's place in the Epics column, 1 at the top, from `metadata.rank`
+    /// (`bd update ID --set-metadata rank=N`); none until someone orders it.
+    #[serde(
+        default,
+        rename(deserialize = "metadata"),
+        deserialize_with = "rank_in_metadata"
+    )]
+    pub rank: Option<u32>,
+}
+
+/// `rank` out of a bead's metadata: an object, or (older bd) a JSON string
+/// holding one. Anything but a whole number from 1 up reads as unranked.
+fn rank_in_metadata<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<u32>, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    let v = match v {
+        serde_json::Value::String(s) => serde_json::from_str(&s).unwrap_or_default(),
+        v => v,
+    };
+    Ok(v.get("rank")
+        .and_then(|r| {
+            r.as_u64()
+                .or_else(|| r.as_str().and_then(|s| s.trim().parse().ok()))
+        })
+        .and_then(|r| u32::try_from(r).ok())
+        .filter(|r| *r >= 1))
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -98,10 +125,22 @@ pub fn set_priority(b: &KitchenBridge, project: &Project, id: &str, priority: u8
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Write {
-    Title { title: String },
-    Comment { text: String },
-    Status { status: String },
-    Label { label: String },
+    Title {
+        title: String,
+    },
+    Comment {
+        text: String,
+    },
+    Status {
+        status: String,
+    },
+    Label {
+        label: String,
+    },
+    /// An epic's rank; none takes it off (back to unranked).
+    Rank {
+        rank: Option<u32>,
+    },
 }
 
 /// Apply `w` to bead `id` as `actor`.
@@ -139,6 +178,18 @@ fn write_args(id: &str, w: &Write, actor: &str) -> Result<Vec<String>> {
             return Err(BridgeError::Invalid(format!("unknown status: {status:?}")))
         }
         Write::Label { label } if is_label(label) => s(&["update", id, "--add-label", label]),
+        Write::Rank { rank: Some(0) } => {
+            return Err(BridgeError::Invalid("rank starts at 1".into()))
+        }
+        Write::Rank { rank: Some(n) } => {
+            vec![
+                "update".into(),
+                id.into(),
+                "--set-metadata".into(),
+                format!("rank={n}"),
+            ]
+        }
+        Write::Rank { rank: None } => s(&["update", id, "--unset-metadata", "rank"]),
         _ => return Err(BridgeError::Invalid("nothing to write".into())),
     };
     // Flags go before `--`, which ends them for a comment's text.
@@ -445,6 +496,43 @@ mod tests {
             "Pat"
         )
         .is_err());
+    }
+
+    #[test]
+    fn rank_comes_from_metadata() {
+        let list = r#"[
+          {"id":"a","issue_type":"epic","metadata":{"rank":2,"team":"x"}},
+          {"id":"b","issue_type":"epic","metadata":"{\"rank\":\"3\"}"},
+          {"id":"c","issue_type":"epic","metadata":{"team":"x"}},
+          {"id":"d","issue_type":"epic"},
+          {"id":"e","issue_type":"epic","metadata":{"rank":0}},
+          {"id":"f","issue_type":"epic","metadata":{"rank":1.5}},
+          {"id":"g","issue_type":"epic","metadata":null}
+        ]"#;
+        let ranks: Vec<_> = parse_list(list).unwrap().iter().map(|b| b.rank).collect();
+        assert_eq!(ranks, [Some(2), Some(3), None, None, None, None, None]);
+        // What the board and a guest's snapshot read is `rank`, not bd's whole metadata.
+        let out = serde_json::to_value(&parse_list(list).unwrap()[0]).unwrap();
+        assert_eq!(out["rank"], 2);
+        assert!(out.get("metadata").is_none());
+    }
+
+    #[test]
+    fn rank_writes_set_or_clear_the_metadata_key() {
+        let w = |rank| write_args("yoke-a1d", &Write::Rank { rank }, "Pat").map(|a| a.join(" "));
+        assert_eq!(
+            w(Some(3)).unwrap(),
+            "update yoke-a1d --set-metadata rank=3 --actor Pat"
+        );
+        assert_eq!(
+            w(None).unwrap(),
+            "update yoke-a1d --unset-metadata rank --actor Pat"
+        );
+        assert!(w(Some(0)).is_err());
+        let json: Write = serde_json::from_str(r#"{"kind":"rank","rank":4}"#).unwrap();
+        assert_eq!(json, Write::Rank { rank: Some(4) });
+        let clear: Write = serde_json::from_str(r#"{"kind":"rank","rank":null}"#).unwrap();
+        assert_eq!(clear, Write::Rank { rank: None });
     }
 
     #[test]
