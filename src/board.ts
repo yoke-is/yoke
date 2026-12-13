@@ -302,14 +302,15 @@ class Board {
   }
 
   /** Post a comment on the bead and send it to the Concierge for the agent that holds it. */
-  async comment(b: Bead, text: string) {
+  /** `keepDraft`: a one-click comment leaves what the person is typing alone. */
+  async comment(b: Bead, text: string, keepDraft = false) {
     if (!text.trim() || this.posting) return;
     this.posting = true;
     this.render();
     const actor = await this.write(b.id, { kind: "comment", text });
     this.posting = false;
     if (actor !== null) {
-      this.draft = "";
+      if (!keepDraft) this.draft = "";
       if (!(await this.tell(commentTicket(b, actor, text)))) this.toast("Posted, but couldn't tell the Concierge.");
       await this.reload(b.id);
     }
@@ -944,7 +945,7 @@ class Board {
 
   /** A blocked card says why, and how to get it moving, above its description. */
   private unblockSection(b: Bead, byId: Map<string, Bead>, comments: BeadDetail["comments"]): HTMLElement | null {
-    const plan = unblockPlan(b, byId, comments);
+    const plan = unblockPlan(b, byId, comments, !this.room);
     if (!plan) return null;
     const actions: HTMLElement[] = [];
     for (const id of plan.blockers) {
@@ -955,12 +956,7 @@ class Board {
     if (plan.approve && !this.room) {
       const approve = h("button", { type: "button", class: "approve", title: "Posts \"Approved. Go ahead.\" here; the Concierge is told too" }, "Approve");
       approve.disabled = this.posting;
-      approve.addEventListener("click", async () => {
-        const draft = this.draft;
-        await this.comment(b, "Approved. Go ahead.");
-        this.draft = draft;
-        this.render();
-      });
+      approve.addEventListener("click", () => void this.comment(b, "Approved. Go ahead.", true));
       actions.push(approve);
     }
     return h(

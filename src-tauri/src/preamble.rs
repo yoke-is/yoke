@@ -275,7 +275,7 @@ mod tests {
         let t = render("01J", "P", &host("Pat"), "x");
         // boardLogic.ts unblockPlan reads a comment that starts with this.
         assert!(t.contains(r#"comment on it with "Unblock: ""#));
-        assert!(t.contains(r#"say "approve" in"#));
+        assert!(t.contains(r#""Unblock: approve" and Yoke offers an Approve button"#));
     }
 
     #[test]
