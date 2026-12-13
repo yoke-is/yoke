@@ -10,7 +10,8 @@ export interface WorkerCheck {
   demo?: boolean;
 }
 export function workerProblem(t: WorkerTarget): string | null {
-  if (!/^[A-Za-z0-9_][A-Za-z0-9_.@-]{0,252}$/.test(t.host) || ["local", "localhost", "127.0.0.1"].includes(t.host.split("@").at(-1)!)) return "Enter the other Mac's SSH address.";
+  const address = t.host.split("@").at(-1)!.toLowerCase();
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.@-]{0,252}$/.test(t.host) || ["local", "localhost", "0.0.0.0", "127.1"].includes(address) || address.startsWith("127.")) return "Enter the other Mac's SSH address.";
   if (!t.folder.startsWith("/") || /[\r\n\0]/.test(t.folder)) return "Use the full project folder path on that Mac, starting with /.";
   if (!t.name.trim()) return "Name this swarm.";
   return null;

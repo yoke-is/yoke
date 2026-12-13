@@ -786,6 +786,7 @@ async fn worker_setup(
 ) -> R<worker::Check> {
     let bridge = Arc::clone(b.inner());
     let stop = Arc::clone(s.inner());
+    // one-shot: a bounded worker action; its SSH child observes cancellation and Stop.
     tauri::async_runtime::spawn_blocking(move || {
         worker::act(bridge, stop, target, action).map_err(UiError::from)
     })

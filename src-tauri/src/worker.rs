@@ -21,14 +21,20 @@ pub struct Target {
 impl Target {
     fn validate(&self) -> Result<()> {
         let host = self.host.as_bytes();
+        let address = self
+            .host
+            .rsplit('@')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
         if host.is_empty()
             || host.len() > 253
             || !host[0].is_ascii_alphanumeric()
             || !host
                 .iter()
                 .all(|c| c.is_ascii_alphanumeric() || b"_.@-".contains(c))
-            || ["local", "localhost", "127.0.0.1"]
-                .contains(&self.host.rsplit('@').next().unwrap_or_default())
+            || ["local", "localhost", "0.0.0.0", "127.1"].contains(&address.as_str())
+            || address.starts_with("127.")
             || !self.folder.starts_with('/')
             || self.folder.contains(['\n', '\r', '\0'])
             || self.name.trim().is_empty()
@@ -77,6 +83,7 @@ pub enum Action {
     Start,
     Cancel,
     Disconnect,
+    Cleanup,
 }
 
 trait Remote {
@@ -265,7 +272,39 @@ fn connected(b: &KitchenBridge, target: &Target, mut check: Check) -> Check {
         check.detail =
             "This folder needs an existing running swarm engine on the worker Mac.".into();
     }
+    if let Ok(all) = load(b) {
+        check.project = all
+            .iter()
+            .find(|c| c.host == target.host && c.folder == target.folder)
+            .map(|c| c.project.clone());
+    }
     check
+}
+
+fn log_action(b: &KitchenBridge, target: &Target, action: Action) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let label = match action {
+        Action::Install => "install tools",
+        Action::Login => "device sign-in",
+        Action::Start => "start worker",
+        Action::Disconnect => "disconnect worker",
+        Action::Cleanup => "clean owned downloads",
+        Action::Cancel => "cancel setup",
+        _ => return Ok(()),
+    };
+    std::fs::create_dir_all(b.store().dir())?;
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(b.store().dir().join("worker-actions.jsonl"))?;
+    let event = serde_json::json!({"at":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis(),"requested":label,"host":target.host,"folder":target.folder});
+    let mut bytes =
+        serde_json::to_vec(&event).map_err(|_| failed("Couldn't record worker setup."))?;
+    bytes.push(b'\n');
+    file.write_all(&bytes)?;
+    Ok(())
 }
 
 pub fn act(
@@ -275,6 +314,10 @@ pub fn act(
     action: Action,
 ) -> Result<Check> {
     target.validate()?;
+    let audit = log_action(&b, &target, action);
+    if !matches!(action, Action::Cancel) {
+        audit?;
+    }
     let key = target.key();
     if matches!(action, Action::Cancel) {
         if let Some(flag) = jobs().lock().unwrap().get(&key) {
@@ -295,16 +338,24 @@ pub fn act(
             "Yoke is stopped. Resume before setting up a worker.",
         ));
     }
-    let cancel = {
+    let (cancel, fresh) = {
         let mut all = jobs().lock().unwrap();
-        let flag = all
-            .entry(key.clone())
-            .or_insert_with(|| Arc::new(AtomicBool::new(false)));
-        if matches!(action, Action::Check) && flag.load(Ordering::SeqCst) {
-            *flag = Arc::new(AtomicBool::new(false));
+        let fresh = !all.contains_key(&key)
+            || matches!(action, Action::Check)
+                && all.get(&key).is_some_and(|f| f.load(Ordering::SeqCst));
+        if fresh {
+            all.insert(key.clone(), Arc::new(AtomicBool::new(false)));
         }
-        Arc::clone(flag)
+        (Arc::clone(all.get(&key).unwrap()), fresh)
     };
+    if fresh {
+        let flag = Arc::clone(&cancel);
+        stop.subscribe(move |stopped| {
+            if stopped {
+                flag.store(true, Ordering::SeqCst);
+            }
+        });
+    }
     let remote = BridgeRemote {
         bridge: &b,
         host: &target.host,
@@ -312,6 +363,28 @@ pub fn act(
         cancel: Arc::clone(&cancel),
     };
     match action {
+        Action::Cleanup => {
+            {
+                let mut hosts = INSTALLING.lock().unwrap();
+                if hosts.contains(&target.host) {
+                    return Err(failed("Setup is still using its downloads on this Mac."));
+                }
+                hosts.push(target.host.clone());
+            }
+            let _guard = InstallGuard(target.host.clone());
+            if !remote
+                .run(
+                    &script(&target, include_str!("worker/cleanup.sh")),
+                    Duration::from_secs(30),
+                )?
+                .success()
+            {
+                return Err(failed(
+                    "Old setup downloads couldn't be cleaned. Your files were kept.",
+                ));
+            }
+            inspect(&remote, &target)
+        }
         Action::Install => {
             {
                 let mut hosts = INSTALLING.lock().unwrap();
@@ -344,6 +417,7 @@ pub fn act(
             let bridge = Arc::clone(&b);
             let host = target.host.clone();
             let body = script(&target, include_str!("worker/login.sh"));
+            // one-shot: one cancellable device-auth attempt; never restarted on Resume.
             std::thread::spawn(move || {
                 let _ = bridge.worker_script(&host, &body, Duration::from_secs(600), &|| {
                     stop.is_stopped() || cancel.load(Ordering::SeqCst)
@@ -360,9 +434,36 @@ pub fn act(
             }
             let engine = engine_for(&b, &target)?;
             let mut all = load(&b)?;
+            let owned_before = all
+                .iter()
+                .any(|c| c.host == target.host && c.folder == target.folder);
+            let projects = b.store().load_projects()?.unwrap_or_default();
+            all.retain(|c| {
+                c.host != target.host
+                    || c.folder != target.folder
+                    || projects.iter().any(|p| p.id == c.project)
+            });
             let existing = all
                 .iter()
                 .position(|c| c.host == target.host && c.folder == target.folder);
+            if !owned_before {
+                let text = b.kitchen_call(&target.host, &engine.id, &["status"])?;
+                let status: serde_json::Value = serde_json::from_str(&text)
+                    .map_err(|_| failed("Couldn't read existing workers."))?;
+                if status
+                    .get("agents")
+                    .and_then(|a| a.as_array())
+                    .is_some_and(|a| {
+                        a.iter().any(|a| {
+                            a.get("name").and_then(|n| n.as_str()) == Some(target.cook().as_str())
+                        })
+                    })
+                {
+                    return Err(failed(
+                        "That worker name is already in use. Existing agents were kept.",
+                    ));
+                }
+            }
             let project = if let Some(i) = existing {
                 b.store().get_project(&all[i].project)?
             } else {
@@ -407,13 +508,30 @@ pub fn act(
                     return Err(failed("Worker couldn't start. Its connection is recorded; retry or disconnect it."));
                 }
             }
-            let status = b.status(&project)?;
-            if !status.agents.iter().any(|a| {
-                a.name == cook
-                    && a.backend.as_deref() == Some("codex")
-                    && a.state != "blocked"
-                    && a.state != "stopped"
-            }) {
+            let mut confirmed = false;
+            for _ in 0..20 {
+                if stop.is_stopped() || cancel.load(Ordering::SeqCst) {
+                    return Err(failed("Worker setup stopped."));
+                }
+                let status = b.status(&project)?;
+                if status.agents.iter().any(|a| {
+                    a.name == cook
+                        && a.backend.as_deref() == Some("codex")
+                        && matches!(a.state.as_str(), "idle" | "busy")
+                }) {
+                    confirmed = true;
+                    break;
+                }
+                if status
+                    .agents
+                    .iter()
+                    .any(|a| a.name == cook && a.state == "blocked")
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            if !confirmed {
                 return Err(failed("The worker hasn't confirmed it is running. Check its live screen before continuing."));
             }
             check.phase = "running";
@@ -434,15 +552,33 @@ pub fn act(
                 sh_quote(&c.kitchen),
                 sh_quote(&c.cook)
             );
-            if !remote
-                .run(&script(&target, &body), Duration::from_secs(30))?
-                .success()
+            let status: serde_json::Value =
+                serde_json::from_str(&b.kitchen_call(&c.host, &c.kitchen, &["status"])?).map_err(
+                    |_| failed("Couldn't confirm worker state. Its connection was kept."),
+                )?;
+            let agents = status
+                .get("agents")
+                .and_then(|a| a.as_array())
+                .ok_or_else(|| failed("Couldn't confirm worker state. Its connection was kept."))?;
+            let present = agents
+                .iter()
+                .any(|a| a.get("name").and_then(|n| n.as_str()) == Some(c.cook.as_str()));
+            if present
+                && !remote
+                    .run(&script(&target, &body), Duration::from_secs(30))?
+                    .success()
             {
                 return Err(failed(
                     "The worker didn't confirm it stopped. Its connection was kept.",
                 ));
             }
-            if c.created_project {
+            if c.created_project
+                && b.store()
+                    .load_projects()?
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|p| p.id == c.project)
+            {
                 b.store().remove_project(&c.project)?;
             }
             all.remove(i);
@@ -552,6 +688,9 @@ mod tests {
             "local",
             "localhost",
             "127.0.0.1",
+            "user@LocalHost",
+            "127.1",
+            "0.0.0.0",
             "-oProxyCommand=touch x",
             "host;evil",
         ] {
@@ -596,6 +735,7 @@ mod tests {
             include_str!("worker/probe.sh"),
             include_str!("worker/install.sh"),
             include_str!("worker/login.sh"),
+            include_str!("worker/cleanup.sh"),
         ] {
             let mut child = Command::new("/bin/sh")
                 .arg("-n")
@@ -727,7 +867,11 @@ mod tests {
             };
             let result = std::process::Command::new("/bin/sh")
                 .arg("-c")
-                .arg(script(&target, include_str!("worker/install.sh")))
+                .arg(script(&target, include_str!("worker/install.sh")).replacen(
+                    "export PATH=\"",
+                    &format!("export PATH=\"{}:", bin.display()),
+                    1,
+                ))
                 .env_clear()
                 .env("HOME", temp.path())
                 .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
@@ -751,5 +895,40 @@ mod tests {
                 1
             );
         }
+    }
+    #[test]
+    fn cleanup_removes_only_old_marked_scratch_and_keeps_links_and_personal_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join(".local/share/yoke-worker");
+        std::fs::create_dir_all(&root).unwrap();
+        let old = root.join("download.old");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join(".yoke-owned"), "Yoke worker download scratch\n").unwrap();
+        std::fs::File::open(&old)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(std::time::SystemTime::now() - Duration::from_secs(3 * 86400)),
+            )
+            .unwrap();
+        let keep = root.join("download.personal");
+        std::fs::create_dir(&keep).unwrap();
+        std::fs::write(keep.join("notes"), "keep").unwrap();
+        std::os::unix::fs::symlink(&keep, root.join("download.link")).unwrap();
+        let t = Target {
+            host: "fake".into(),
+            folder: "/tmp/fake".into(),
+            name: "Fake".into(),
+        };
+        assert!(std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(script(&t, include_str!("worker/cleanup.sh")))
+            .env("HOME", temp.path())
+            .status()
+            .unwrap()
+            .success());
+        assert!(!old.exists());
+        assert_eq!(std::fs::read_to_string(keep.join("notes")).unwrap(), "keep");
+        assert!(root.join("download.link").is_symlink());
     }
 }

@@ -23,3 +23,17 @@ it('keeps cancellation visible when an earlier request finishes late',async()=>{
  app.call.mockResolvedValueOnce({phase:'blocked',free_gb:0,tools:[],detail:'Cancelled'});click(view,'Cancel setup');await flush();
  finish({phase:'ready',free_gb:40,tools:[],detail:'Ready'});await flush();expect(view.textContent).toContain('Cancelled');expect(view.textContent).not.toContain('Start worker agents');
 });
+it('offers disconnect after a partial start and never invents disk facts on disconnect',async()=>{
+ const view=await form();app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[{id:'Codex',ready:true}],detail:'Ready'});click(view,'Check this Mac');await flush();
+ app.call.mockRejectedValueOnce(new Error('start confirmation failed'));
+ app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[],detail:'Check worker',project:'owned-project'});
+ click(view,'Start worker agents');await flush();expect(view.textContent).toContain('Disconnect worker');
+ app.call.mockResolvedValueOnce({phase:'blocked',free_gb:0,tools:[],detail:'Disconnected'});click(view,'Disconnect worker');await flush();
+ expect(view.textContent).toContain('Disconnected');expect(view.textContent).not.toContain('0.0 GB');
+});
+it('does not start polling after a rejected sign-in request',async()=>{
+ const view=await form();app.call.mockResolvedValueOnce({phase:'signin',free_gb:40,tools:[],detail:'Sign in'});click(view,'Check this Mac');await flush();
+ const timer=vi.spyOn(globalThis,'setTimeout');
+ app.call.mockRejectedValueOnce(new Error('sign-in failed'));click(view,'Sign in to Codex');await flush();
+ expect(timer.mock.calls.some(([,ms])=>ms===2000)).toBe(false);timer.mockRestore();
+});
