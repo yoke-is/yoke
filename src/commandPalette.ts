@@ -66,6 +66,21 @@ export function openCommandPalette() {
   input.addEventListener("input", () => { current.selected = 0; draw(current, false); });
   el.addEventListener("click", (e) => { if (e.target === el) closeCommandPalette(); });
   document.body.append(el); draw(current); input.focus();
+  if (state.role === "host") {
+    const setting = (section: string, keywords: string) => {
+      if (palette !== current) return;
+      current.entries.push({ id: `setting:${section}`, label: section, detail: "Setting", keywords, target: { kind: "setting", section } });
+      draw(current);
+    };
+    void call<{ bots?: { aliases?: Record<string, unknown> } }>("get_settings", {}).then((data) => {
+      if (Object.keys(data?.bots?.aliases ?? {}).length) setting("Try a bot", "plow send test message");
+    }).catch(() => {});
+    void call<{ available: boolean }>("voice_status", {}).then(async (status) => {
+      if (!status || typeof status.available !== "boolean" || palette !== current) return;
+      await call("voice_voiceprint", {});
+      setting("Your voice", "voiceprint speaker record sample");
+    }).catch(() => {});
+  }
   for (const p of state.projects) void call<Bead[]>("beads_list", { id: p.id }).then((tasks) => {
     if (palette !== current) return;
     current.entries.push(...tasks.map((task): PaletteEntry => ({ id: `task:${p.id}:${task.id}`, label: task.title, detail: `${beadLabel(task.id, task.issue_type === "epic")} · ${p.name} · ${task.status.replaceAll("_", " ")}`, keywords: `${task.id} ${task.assignee ?? ""}`, target: { kind: "task", project: p.id, task: task.id } })));
