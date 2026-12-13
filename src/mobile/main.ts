@@ -137,7 +137,7 @@ async function stop(does: StopAction) {
   state.stop = { kind: "sending" };
   render();
   try {
-    state.stop = { kind: "sent", id: await invoke<string>("stop_mac"), out: false };
+    state.stop = { kind: "sent", id: await invoke<string>("stop_mac"), phase: "queued" };
   } catch (e) {
     state.stop = { kind: "error", message: typeof e === "string" ? e : "The stop couldn't be sent. Try again." };
   }

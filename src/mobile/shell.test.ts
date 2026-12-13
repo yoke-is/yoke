@@ -59,13 +59,13 @@ describe("the phone's Stop in the header", () => {
 
   it("offers Don't send while the stop is still on the phone", () => {
     const act = actions();
-    const el = shellView(state({ link, stop: { kind: "sent", id: "c1", out: false } }), act);
+    const el = shellView(state({ link, stop: { kind: "sent", id: "c1", phase: "queued" } }), act);
     tap(el, "Don't send");
     expect(act.stop).toHaveBeenCalledWith("withdraw");
   });
 
   it("shows what the Mac answered, and no Stop while one is on its way", () => {
-    const el = shellView(state({ link, stop: { kind: "sent", id: "c1", out: true } }), actions());
+    const el = shellView(state({ link, stop: { kind: "sent", id: "c1", phase: "sent" } }), actions());
     expect(el.querySelector(".stop-bar")!.textContent).toBe("Stop sent. imac stops as soon as it reads it.");
     expect(el.querySelectorAll("button.stop-button")).toHaveLength(0);
     const done = shellView(state({ link, stop: { kind: "stopped" } }), actions());

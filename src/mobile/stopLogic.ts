@@ -8,18 +8,21 @@ export type Stop =
   | { kind: "confirm" }
   /** Handed to the app core; its id isn't back yet. */
   | { kind: "sending" }
-  /** Queued (`out: false`, still on the phone) or with the relay (`out: true`). */
-  | { kind: "sent"; id: string; out: boolean }
+  /** On its way: still on the phone, being written to the relay, or written to it. */
+  | { kind: "sent"; id: string; phase: Phase }
   | { kind: "stopped" }
   | { kind: "not_stopped" }
   /** The app couldn't queue it. */
   | { kind: "error"; message: string };
 
 /** Where the core says a command is (`command_state`, and the `control-command` event). */
+export type Phase = "queued" | "leaving" | "sent";
+
 export type CommandState =
-  | { state: "queued" }
-  | { state: "sent" }
+  | { state: Phase }
   | { state: "acked"; ack: { status: string; error?: string } };
+
+const PHASES: Phase[] = ["queued", "leaving", "sent"];
 
 export type StopAction = "ask" | "send" | "cancel" | "withdraw";
 
@@ -35,9 +38,10 @@ export function canStop(link: Link): link is Extract<Link, { mac: string }> {
 export function afterState(stop: Stop, id: string, c: CommandState | null): Stop {
   if (stop.kind !== "sent" || id !== stop.id) return stop;
   if (!c) return { kind: "idle" };
-  // Once out it never comes back: an older read saying queued is stale.
-  if (c.state === "queued") return stop;
-  if (c.state === "sent") return { ...stop, out: true };
+  if (c.state !== "acked") {
+    // A command only moves forward: an older read answered after a newer event is stale.
+    return PHASES.indexOf(c.state) > PHASES.indexOf(stop.phase) ? { ...stop, phase: c.state } : stop;
+  }
   // Already handled: the Mac stopped on an earlier copy of this same command.
   const ok = c.ack.status === "done" || c.ack.status === "already_handled";
   return { kind: ok ? "stopped" : "not_stopped" };
@@ -76,13 +80,17 @@ export function stopView(stop: Stop, link: Link): StopView | null {
     case "sending":
       return { line: "Sending the stop…", actions: [], danger: false };
     case "sent":
-      return stop.out
-        ? { line: `Stop sent. ${mac} stops as soon as it reads it.`, actions: [], danger: false }
-        : {
-            line: `Stop is queued. It goes to ${mac} once this phone reaches it.`,
-            actions: [{ label: "Don't send", does: "withdraw" }],
-            danger: false,
-          };
+      if (stop.phase === "sent") {
+        return { line: `Stop sent. ${mac} stops as soon as it reads it.`, actions: [], danger: false };
+      }
+      if (stop.phase === "leaving") {
+        return { line: `Stop is on its way to ${mac}.`, actions: [], danger: false };
+      }
+      return {
+        line: `Stop is queued. It goes to ${mac} once this phone reaches it.`,
+        actions: [{ label: "Don't send", does: "withdraw" }],
+        danger: false,
+      };
     case "stopped":
       return { line: `${mac} stopped everything. Start it again on the Mac.`, actions: again, danger: false };
     case "not_stopped":

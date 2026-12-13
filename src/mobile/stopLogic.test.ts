@@ -3,8 +3,9 @@ import { afterLink, afterState, stopView, type Stop } from "./stopLogic";
 import type { Link } from "./shellLogic";
 
 const connected: Link = { kind: "connected", mac: "imac" };
-const queued: Stop = { kind: "sent", id: "c1", out: false };
-const out: Stop = { kind: "sent", id: "c1", out: true };
+const queued: Stop = { kind: "sent", id: "c1", phase: "queued" };
+const leaving: Stop = { kind: "sent", id: "c1", phase: "leaving" };
+const out: Stop = { kind: "sent", id: "c1", phase: "sent" };
 const acked = (status: string) => ({ state: "acked" as const, ack: { status } });
 
 describe("the phone's Stop", () => {
@@ -38,8 +39,12 @@ describe("the phone's Stop", () => {
     expect(o.line).toBe("Stop sent. imac stops as soon as it reads it.");
     expect(o.actions).toEqual([]);
     expect(afterState(queued, "c1", { state: "sent" })).toEqual(out);
+    // Being written: no withdrawing, and not yet called sent.
+    expect(afterState(queued, "c1", { state: "leaving" })).toEqual(leaving);
+    expect(stopView(leaving, connected)).toEqual({ line: "Stop is on its way to imac.", actions: [], danger: false });
     // A read from before it left, answered after the event that says it did.
     expect(afterState(out, "c1", { state: "queued" })).toBe(out);
+    expect(afterState(out, "c1", { state: "leaving" })).toBe(out);
   });
 
   it("says stopped only once the Mac acks this stop", () => {
