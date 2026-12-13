@@ -163,6 +163,24 @@ describe("the rail", () => {
     expect(r.el.querySelector(".rail-line i.hot")).toBeNull();
   });
 
+  it.each(["scroll", "blur", "Escape", "click-away", "card-click", "pointerleave"])("dismisses a hover preview on %s", (event) => {
+    const rail = mount();
+    pointer(rail, "pointermove", 100);
+    const card = rail.querySelector<HTMLElement>(".rail-card")!;
+    expect(card.hidden).toBe(false);
+    if (event === "scroll") thread.dispatchEvent(new Event("scroll"));
+    if (event === "blur") window.dispatchEvent(new Event("blur"));
+    if (event === "Escape") document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    if (event === "click-away") document.body.click();
+    if (event === "card-click") card.click();
+    if (event === "pointerleave") {
+      pointer(rail, "pointerdown", 100);
+      rail.dispatchEvent(new PointerEvent("pointerleave"));
+    }
+    expect(card.hidden).toBe(true);
+    expect(rail.querySelector(".hot")).toBeNull();
+  });
+
   it("jumps to the prompt nearest a click", () => {
     const rail = mount();
     pointer(rail, "pointerdown", 105);
