@@ -38,13 +38,15 @@ export async function verifyToken(token: unknown, env: ClerkEnv): Promise<{ user
   if (typeof token !== "string" || !token || !env.CLERK_ISSUER || !env.CLERK_AUDIENCE) return null;
   try {
     const k = await key(env);
+    // Clerk names the OAuth app in client_id; aud appears only when the client asks for a resource.
     const { payload } = await jwtVerify(token, k as CryptoKey, {
       issuer: env.CLERK_ISSUER,
-      audience: env.CLERK_AUDIENCE,
       typ: "at+jwt",
       algorithms: ["RS256"],
-      requiredClaims: ["sub", "exp"],
+      requiredClaims: ["sub", "exp", "client_id"],
     });
+    if (payload.client_id !== env.CLERK_AUDIENCE) return null;
+    if (payload.aud !== undefined && ![payload.aud].flat().includes(env.CLERK_AUDIENCE)) return null;
     return /^user_\w+$/.test(payload.sub!) ? { user: payload.sub!, exp: payload.exp! * 1000 } : null;
   } catch {
     return null;

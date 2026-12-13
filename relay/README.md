@@ -19,7 +19,8 @@ npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/health and /jo
 Every route but the join page takes a Clerk OAuth access token, as
 `Authorization: Bearer <token>` or in the socket's `auth` frame. The relay checks
 its signature against `CLERK_JWT_KEY` (or the issuer's JWKS), `exp` and `nbf`,
-`iss` = `CLERK_ISSUER`, `aud` = `CLERK_AUDIENCE` and the header `typ: at+jwt`,
+`iss` = `CLERK_ISSUER`, `client_id` = `CLERK_AUDIENCE` (and `aud`, if the token has
+one, must include it) and the header `typ: at+jwt`,
 and uses only `sub` (a `user_…` id). It then asks Clerk's Backend API whether
 that user is a member of the room's org and caches the answer (role, name,
 email) for 5 minutes. A room belongs to one org. Its **host** is the person who
