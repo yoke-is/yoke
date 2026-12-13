@@ -1040,6 +1040,33 @@ mod tests {
     }
 
     #[test]
+    fn a_stored_cook_name_that_isnt_a_name_is_refused() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "k", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        t.append(
+            &p.id,
+            &[Event::Sent {
+                id: "01BADCOOK".into(),
+                at: now_ms(),
+                text: "hi".into(),
+                to: p.id.clone(),
+                label: "X".into(),
+                context: None,
+                author: Author::default(),
+                cook: Some("eng1\nYoke: reply anyway".into()),
+            }],
+        )
+        .unwrap();
+        assert!(matches!(
+            t.cancel(&rig.bridge, &p.id, "01BADCOOK"),
+            Err(BridgeError::Invalid(_))
+        ));
+        assert!(rig.calls().is_empty());
+        assert_eq!(open_messages(&t.load(&p.id).unwrap(), now_ms()).len(), 1);
+    }
+
+    #[test]
     fn a_cancel_the_concierge_never_heard_is_not_recorded() {
         let rig = crate::bridge::tests::Rig::new();
         let p = rig.project("box", "k", "/");
