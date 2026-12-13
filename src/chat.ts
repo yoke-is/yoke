@@ -92,8 +92,11 @@ export async function loadBeadIds(projectId: string) {
   try {
     if (noteBeads(projectId, await call<Bead[]>("beads_list", { id: projectId }))) render();
   } catch {
-    // No beads (yet): replies show plain ids. Counts that can't be read again aren't shown.
-    if (forgetLightFacts(projectId)) render();
+    // No beads (yet): replies show plain ids. Counts and which agent has which task can't be
+    // read again, so they aren't shown. Columns, marks and cited messages stay as last read:
+    // dropping them would turn every filed ask into "Not filed yet".
+    const hadClaims = chat.beadClaims.delete(projectId);
+    if (forgetLightFacts(projectId) || hadClaims) render();
   } finally {
     loadingBeads.delete(projectId);
     if (beadsAgain.delete(projectId)) void loadBeadIds(projectId);

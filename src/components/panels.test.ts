@@ -162,26 +162,34 @@ describe("agents panel", () => {
     chat.beadColumns.set("p", new Map([["yoke-1", "in_progress"], ["yoke-3", "in_progress"], ["yoke-4", "blocked"]]));
     chat.beadClaims.set("p", new Map([["stuck", "yoke-4"]]));
     chat.beadNeedsYou.set("p", new Set(["yoke-3"]));
-    const el = await panel();
-    const color = (name: string) => [...row(el, name).classList].find((c) => c.startsWith("mark-"));
-    expect([color("Concierge"), color("app"), color("asker"), color("stuck"), color("ops")]).toEqual(["mark-gray", "mark-green", "mark-amber", "mark-red", "mark-red"]);
-    expect(row(el, "asker").querySelector(".kind")!.getAttribute("title")).toBe("working, its task needs you");
-    expect(row(el, "stuck").querySelector(".kind")!.getAttribute("title")).toBe("idle, its task is blocked");
-    // A question the Concierge asked in the thread waits on the person's answer.
-    const ask = "<!-- yoke:needs-answer -->\nWhich account should I bill?";
-    chat.threads.set("p", [{ type: "posted", id: "o1", at: 1, file: "o1.md", text: ask }]);
-    const asked = await panel();
-    expect(row(asked, "Concierge").classList.contains("mark-amber")).toBe(true);
-    expect(row(asked, "Concierge").querySelector(".kind")!.getAttribute("title")).toBe("idle, waiting on your answer");
-    // A cook's answer to a message sent to it: that cook's row, not the Concierge's.
-    chat.threads.set("p", [{ type: "sent", id: "m1", at: 1, text: "q", to: "p", label: "app", cook: "app" }, { type: "reply", id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: ask }]);
-    const cookAsked = await panel();
-    expect([row(cookAsked, "app").classList.contains("mark-amber"), row(cookAsked, "Concierge").classList.contains("mark-amber")]).toEqual([true, false]);
-    chat.threads.delete("p");
-    const lv = await import("./liveView");
-    lv.openLive(p as never, "stuck");
-    expect(lv.liveOverlay()!.querySelector(".live-name")!.className).toBe("live-name idle mark-red");
-    lv.closeLive();
+    // The panel reads the board again; it answers with the same beads, so a read that failed
+    // (and dropped the claims above) can't be what the colours come from.
+    const bead = (id: string, assignee: string | null, labels: string[]) => ({ id, title: id, description: "", status: "in_progress", issue_type: "task", priority: 2, assignee, labels, parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
+    call.mockImplementation(async (cmd) => (cmd === "beads_list" ? [bead("yoke-1", null, []), bead("yoke-3", null, ["needs-you"]), bead("yoke-4", "stuck", ["blocked"])] : null));
+    try {
+      const el = await panel();
+      const color = (name: string) => [...row(el, name).classList].find((c) => c.startsWith("mark-"));
+      expect([color("Concierge"), color("app"), color("asker"), color("stuck"), color("ops")]).toEqual(["mark-gray", "mark-green", "mark-amber", "mark-red", "mark-red"]);
+      expect(row(el, "asker").querySelector(".kind")!.getAttribute("title")).toBe("working, its task needs you");
+      expect(row(el, "stuck").querySelector(".kind")!.getAttribute("title")).toBe("idle, its task is blocked");
+      // A question the Concierge asked in the thread waits on the person's answer.
+      const ask = "<!-- yoke:needs-answer -->\nWhich account should I bill?";
+      chat.threads.set("p", [{ type: "posted", id: "o1", at: 1, file: "o1.md", text: ask }]);
+      const asked = await panel();
+      expect(row(asked, "Concierge").classList.contains("mark-amber")).toBe(true);
+      expect(row(asked, "Concierge").querySelector(".kind")!.getAttribute("title")).toBe("idle, waiting on your answer");
+      // A cook's answer to a message sent to it: that cook's row, not the Concierge's.
+      chat.threads.set("p", [{ type: "sent", id: "m1", at: 1, text: "q", to: "p", label: "app", cook: "app" }, { type: "reply", id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: ask }]);
+      const cookAsked = await panel();
+      expect([row(cookAsked, "app").classList.contains("mark-amber"), row(cookAsked, "Concierge").classList.contains("mark-amber")]).toEqual([true, false]);
+      chat.threads.delete("p");
+      const lv = await import("./liveView");
+      lv.openLive(p as never, "stuck");
+      expect(lv.liveOverlay()!.querySelector(".live-name")!.className).toBe("live-name idle mark-red");
+      lv.closeLive();
+    } finally {
+      call.mockImplementation(async () => null);
+    }
   });
 
   it("counts a change in which beads need you as news", async () => {
