@@ -28,6 +28,8 @@ it("clicking a PR opens its panel and closing returns focus to that dot",()=>{
 it("target adapters answer per commit and a simulated app release does not imply user updates",()=>{
  expect(sampleTargets().map(a=>a.isCommitLive('f04ba21'))).toEqual([false,true,true]);
  expect(sampleTargets().map(a=>a.isCommitLive('unseen'))).toEqual([null,null,null]);
+ for(const r of HOOLI_PRS.filter(r=>r.station==='Live'))expect(sampleTargets().every(a=>a.isCommitLive(r.commit)===true)).toBe(true);
+ expect(sampleTargets(true).every(a=>a.isCommitLive('f04ba21')===true)).toBe(true);
  const view=deployMock();view.querySelector<HTMLButtonElement>('.deploy-release')!.click();
  expect(view.textContent).toContain('0 / 920 users updated');
  expect(view.querySelector('[data-target="app"]')?.textContent).toContain('PR #124: live');
@@ -79,4 +81,14 @@ it("table PR details use the same panel and restore focus to the table row contr
   view.querySelector<HTMLButtonElement>('.deploy-close')!.click();
   expect(document.activeElement).toBe(view.querySelector('[data-detail-pr="124"]'));
  }finally{view.remove();}
+});
+it("explains the unavailable Release action in visible text",()=>{
+ const view=deployMock();
+ view.querySelector<HTMLButtonElement>('.deploy-advance')!.click();
+ expect(view.querySelector<HTMLButtonElement>('.deploy-release')!.disabled).toBe(false);
+ view.querySelector<HTMLButtonElement>('.deploy-release')!.click();
+ const reason=view.querySelector('.deploy-release-reason');
+ expect(reason?.textContent).toContain('Release is unavailable');
+ expect(reason?.textContent).toContain('table below');
+ expect(view.querySelector('.deploy-release')?.getAttribute('aria-describedby')).toBe(reason?.id);
 });
