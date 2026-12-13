@@ -35,6 +35,7 @@ impl Capture {
     ) -> Result<Capture, String> {
         let (ready_tx, ready_rx) = mpsc::channel::<Result<String, String>>();
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
+        // one-shot: captures one voice session, which the stop ends
         let thread = std::thread::Builder::new()
             .name("yoke-voice-capture".into())
             .spawn(move || run(out, shape, on_error, ready_tx, stop_rx))

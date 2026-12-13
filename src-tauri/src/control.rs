@@ -1005,6 +1005,8 @@ pub struct Controls {
     live: Mutex<Option<Running>>,
     /// Held while the room is being made, so two clicks make one room.
     creating: Mutex<()>,
+    /// Set by the global stop: no connection runs until Resume. The pairing is kept.
+    halted: AtomicBool,
 }
 
 impl Controls {
@@ -1015,14 +1017,17 @@ impl Controls {
             threads,
             live: Mutex::new(None),
             creating: Mutex::new(()),
+            halted: AtomicBool::new(false),
         }
     }
 
+    /// The control room while its connection runs; not while halted.
     fn running(&self) -> Option<Arc<Mutex<Control>>> {
         self.live
             .lock()
             .unwrap()
             .as_ref()
+            .filter(|(_, stop)| !stop.load(Ordering::Relaxed))
             .map(|(c, _)| Arc::clone(c))
     }
 
@@ -1035,16 +1040,22 @@ impl Controls {
             bridge: Arc::clone(&self.bridge),
             threads: Arc::clone(&self.threads),
         };
-        std::thread::spawn(move || {
-            run(
-                &run_ctl,
-                &host,
-                &crate::relay::clerk_token(),
-                &url,
-                &run_stop,
-            )
-        });
-        if let Some((_, old)) = self.live.lock().unwrap().replace((Arc::clone(&ctl), stop)) {
+        let mut live = self.live.lock().unwrap();
+        // Under the lock `halt` takes, so a start racing the stop stays stopped.
+        let halted = self.halted.load(Ordering::SeqCst);
+        stop.store(halted, Ordering::Relaxed);
+        if !halted {
+            crate::stop::spawn("control-room", move || {
+                run(
+                    &run_ctl,
+                    &host,
+                    &crate::relay::clerk_token(),
+                    &url,
+                    &run_stop,
+                )
+            });
+        }
+        if let Some((_, old)) = live.replace((Arc::clone(&ctl), stop)) {
             old.store(true, Ordering::Relaxed);
         }
         ctl
@@ -1127,6 +1138,22 @@ impl Controls {
         }
         let (relay, room) = self.room()?;
         api::unpair(&relay, &room, id, &crate::relay::clerk_token())
+    }
+}
+
+impl crate::stop::Halt for Controls {
+    /// The phone's connection ends within a tick; its pairing is kept.
+    fn halt(&self) {
+        let live = self.live.lock().unwrap();
+        self.halted.store(true, Ordering::SeqCst);
+        if let Some((_, stop)) = live.as_ref() {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn resume(&self) {
+        self.halted.store(false, Ordering::SeqCst);
+        self.start_saved();
     }
 }
 
@@ -1275,6 +1302,40 @@ fn pump(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_stop_disconnects_the_phone_and_keeps_its_pairing() {
+        use crate::stop::Halt;
+        let d = tempfile::tempdir().unwrap();
+        let bridge = Arc::new(KitchenBridge::open_unresolved(crate::store::Store::new(
+            d.path().to_path_buf(),
+        )));
+        let cs = Controls::new(
+            d.path().to_path_buf(),
+            bridge,
+            Arc::new(Threads::new(d.path())),
+        );
+        let rec = || Record {
+            // Nothing listens here, so the test reaches no relay.
+            relay: "http://127.0.0.1:9".into(),
+            room: "r".into(),
+            key: RoomKey::random().encode(),
+            last_seq: 0,
+            done: VecDeque::new(),
+            announced: Vec::new(),
+            seen: BTreeMap::new(),
+        };
+        cs.start(Control::new(d.path(), rec()).unwrap());
+        assert!(cs.running().is_some());
+        cs.halt();
+        assert!(cs.running().is_none(), "disconnected");
+        cs.start(Control::new(d.path(), rec()).unwrap());
+        assert!(
+            cs.running().is_none(),
+            "a start while stopped doesn't connect"
+        );
+        cs.halt();
+    }
     use crate::chat::Author;
     use std::cell::RefCell;
 

@@ -5,16 +5,24 @@ import { button, h } from "./dom";
 import { icon } from "./components/icons";
 import type { UiError } from "./logic";
 import { isStopKey, stopLine, stopSince, stopTitle, type StopState } from "./stopLogic";
+import { stopped } from "./stopSignal";
 
 /** The global stop as the window knows it: null until the core has answered. `error` is a
  *  failed stop or resume, kept until the next one or Dismiss; `readError` lasts only until a
  *  read works. */
 export const stop = { state: null as StopState | null, error: "", readError: "" };
 
+/** Take the core's answer; tell the window's own pieces when everything has just stopped. */
+function take(next: StopState) {
+  const was = stop.state?.stopped ?? false;
+  stop.state = next;
+  if (next.stopped && !was) stopped();
+}
+
 /** Read the stop's state again: a failed stop's or resume's message stays on the bar. */
 export async function loadStop() {
   try {
-    stop.state = await call<StopState>("stop_state");
+    take(await call<StopState>("stop_state"));
     stop.readError = "";
   } catch (e) {
     stop.readError = `Couldn't read whether everything is stopped: ${(e as UiError).message}`;
@@ -42,7 +50,7 @@ export function watchStop() {
 export async function stopAll(by: "key" | "button") {
   stop.error = "";
   try {
-    stop.state = await call<StopState>("stop_all", { by });
+    take(await call<StopState>("stop_all", { by }));
     stop.error = "";
   } catch (e) {
     stop.error = `Couldn't stop: ${(e as UiError).message}`;
@@ -53,7 +61,7 @@ export async function stopAll(by: "key" | "button") {
 async function resumeAll() {
   stop.error = "";
   try {
-    stop.state = await call<StopState>("resume_all");
+    take(await call<StopState>("resume_all"));
     stop.error = "";
   } catch (e) {
     stop.error = (e as UiError).message;

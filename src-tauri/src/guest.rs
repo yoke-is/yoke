@@ -941,6 +941,8 @@ pub struct Guest {
     live: Mutex<Option<Live>>,
     notify: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     canvas_notify: Mutex<Option<crate::room::CanvasNotify>>,
+    /// Set by the global stop: disconnected, not left; the room, its key and the outbox stay.
+    halted: AtomicBool,
 }
 
 impl Guest {
@@ -952,6 +954,7 @@ impl Guest {
             live: Mutex::new(None),
             notify: Mutex::new(None),
             canvas_notify: Mutex::new(None),
+            halted: AtomicBool::new(false),
         }
     }
 
@@ -979,6 +982,10 @@ impl Guest {
     pub fn start(&self, notify: Arc<dyn Fn() + Send + Sync>, canvas: crate::room::CanvasNotify) {
         *self.notify.lock().unwrap() = Some(notify);
         *self.canvas_notify.lock().unwrap() = Some(canvas);
+        self.connect_saved();
+    }
+
+    fn connect_saved(&self) {
         match GuestRoom::load(&self.dir) {
             // Checked here too, not only at join: a saved file names its own relay.
             Ok(Some(r)) if !crate::relay::trusted(&r.j.relay, &crate::relay::base()) => {
@@ -1006,14 +1013,23 @@ impl Guest {
         let notify = self.notify.lock().unwrap().clone();
         let (r2, s2) = (Arc::clone(&room), Arc::clone(&stop));
         let token = crate::relay::clerk_token();
-        std::thread::spawn(move || {
-            run(&r2, &token, &url, &s2, &|| {
-                if let Some(n) = &notify {
-                    n();
-                }
-            })
-        });
-        *self.live.lock().unwrap() = Some((room, stop));
+        let mut live = self.live.lock().unwrap();
+        // Under the lock `halt` takes, so a connection starting as the stop lands stays stopped.
+        let halted = self.halted.load(Ordering::SeqCst);
+        stop.store(halted, Ordering::Relaxed);
+        if !halted {
+            crate::stop::spawn("guest", move || {
+                run(&r2, &token, &url, &s2, &|| {
+                    if let Some(n) = &notify {
+                        n();
+                    }
+                })
+            });
+        }
+        if let Some((_, old)) = live.replace((room, stop)) {
+            old.store(true, Ordering::Relaxed);
+        }
+        drop(live);
         *self.mode.lock().unwrap() = Mode::Guest;
     }
 
@@ -1088,6 +1104,30 @@ impl Guest {
             n();
         }
         Ok(())
+    }
+}
+
+impl crate::stop::Halt for Guest {
+    fn halt(&self) {
+        let live = self.live.lock().unwrap();
+        self.halted.store(true, Ordering::SeqCst);
+        if let Some((_, stop)) = live.as_ref() {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Reconnect the joined room from its saved file, as at launch; a room left meanwhile is gone.
+    fn resume(&self) {
+        self.halted.store(false, Ordering::SeqCst);
+        let halted = self
+            .live
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|(_, stop)| stop.load(Ordering::Relaxed));
+        if halted {
+            self.connect_saved();
+        }
     }
 }
 
@@ -2070,6 +2110,33 @@ mod tests {
         let err = crate::relay::create(&base, &tok, "org_1").unwrap_err();
         t.join().unwrap();
         assert!(err.contains("email you signed in with"), "{err}");
+    }
+
+    #[test]
+    fn the_stop_disconnects_the_guest_without_leaving() {
+        use crate::stop::Halt;
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut room) = pair(d.path());
+        // Nothing listens here, so the test reaches no relay.
+        room.j.relay = "http://127.0.0.1:9".into();
+        let g = Guest::new(d.path().join("guest"));
+        g.connect(room);
+        let stop = |g: &Guest| {
+            let live = g.live.lock().unwrap();
+            live.as_ref().map(|(_, s)| s.load(Ordering::Relaxed))
+        };
+        assert_eq!(stop(&g), Some(false));
+        g.halt();
+        assert_eq!(stop(&g), Some(true), "disconnected");
+        assert!(g.view().is_some(), "not left: the room is still read");
+        assert!(
+            d.path().join("guest").join(FILE).exists(),
+            "its key and outbox are kept"
+        );
+        // A connection made while stopped doesn't run.
+        let (_, again) = pair(&d.path().join("second"));
+        g.connect(again);
+        assert_eq!(stop(&g), Some(true));
     }
 
     #[test]

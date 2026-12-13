@@ -146,6 +146,7 @@ fn voice_status(state: State<'_, Arc<VoiceState>>) -> VoiceStatus {
 /// Download (first run) and load the speech model, so the first hold doesn't wait for it.
 #[tauri::command]
 async fn voice_prepare(app: AppHandle) -> Result<(), UiError> {
+    // one-shot: loads the speech model once
     tauri::async_runtime::spawn_blocking(move || {
         let progress = progress_emitter(app);
         engine::prepare(&model::default_root(), &progress)
@@ -166,6 +167,7 @@ async fn voice_start(
 ) -> Result<String, UiError> {
     let state = Arc::clone(state.inner());
     let judge = judge.unwrap_or(false);
+    // one-shot: opens the mic for one voice session, which the stop ends
     tauri::async_runtime::spawn_blocking(move || start(app, &state, judge))
         .await
         .map_err(|e| err("failed", e.to_string()))?
@@ -237,6 +239,7 @@ fn start(app: AppHandle, state: &VoiceState, judge: bool) -> Result<String, UiEr
     )
     .map_err(|m| err("no-mic", m))?;
     let (done_tx, done_rx) = mpsc::channel::<String>();
+    // one-shot: transcribes one voice session, which the stop ends
     std::thread::Builder::new()
         .name("yoke-voice-pipeline".into())
         .spawn(move || {
@@ -271,6 +274,7 @@ fn start(app: AppHandle, state: &VoiceState, judge: bool) -> Result<String, UiEr
 #[tauri::command]
 async fn voice_stop(state: State<'_, Arc<VoiceState>>) -> Result<String, UiError> {
     let state = Arc::clone(state.inner());
+    // one-shot: closes the mic
     tauri::async_runtime::spawn_blocking(move || stop(&state))
         .await
         .map_err(|e| err("failed", e.to_string()))?
@@ -399,6 +403,7 @@ fn voice_voiceprint() -> Option<VoiceprintInfo> {
 /// Record the owner reading aloud until there is enough speech, then save their voiceprint.
 #[tauri::command]
 async fn voice_enroll() -> Result<VoiceprintInfo, UiError> {
+    // one-shot: records one voiceprint reading, which ends on its own
     tauri::async_runtime::spawn_blocking(enroll)
         .await
         .map_err(|e| err("failed", e.to_string()))?
@@ -567,6 +572,25 @@ pub fn watch_lock_and_sleep(app: AppHandle) {
         false,
         "unlock",
     );
+}
+
+impl crate::stop::Halt for VoiceState {
+    /// The mic closes now. Words not yet transcribed are dropped, so nothing is sent; this
+    /// doesn't wait for the last words, as `stop` does.
+    fn halt(&self) {
+        let taken = {
+            let mut slot = self.session.lock().unwrap_or_else(|e| e.into_inner());
+            self.generation.fetch_add(1, Ordering::SeqCst);
+            slot.take()
+        };
+        if let Some(session) = taken {
+            session.live.store(false, Ordering::SeqCst);
+            session.capture.stop();
+        }
+    }
+
+    /// Voice stays off until the person turns it on.
+    fn resume(&self) {}
 }
 
 pub fn state() -> Arc<VoiceState> {

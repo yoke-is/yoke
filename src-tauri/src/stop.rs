@@ -13,14 +13,7 @@ pub const FILE: &str = "stopped.json";
 
 /// What keeps running while stopped, as the bar names it. Terminals are the person's own and
 /// always keep running; the rest leave this list as each one learns to halt on the stop.
-pub const STILL_RUNNING: &[&str] = &[
-    "Agents and their schedules",
-    "Rooms and the guest connection already open",
-    "The phone connection",
-    "Voice already listening",
-    "Update downloads",
-    "Terminals",
-];
+pub const STILL_RUNNING: &[&str] = &["Agents and their schedules", "Terminals"];
 
 /// What saved the stop: the window's key or button, or (later) the menu or the phone.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -52,6 +45,8 @@ pub struct Stop {
     flag: AtomicBool,
     unsaved: AtomicBool,
     listeners: Mutex<Vec<Listener>>,
+    /// Held while a governed piece halts or resumes.
+    turning: Mutex<()>,
 }
 
 impl Stop {
@@ -85,6 +80,7 @@ impl Stop {
             dir: dir.to_path_buf(),
             flag: AtomicBool::new(saved.is_some()),
             unsaved: AtomicBool::new(false),
+            turning: Mutex::new(()),
             saved: Mutex::new(saved),
             listeners: Mutex::new(Vec::new()),
         }
@@ -204,6 +200,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("account_signin_name", "sign in an account"),
     ("bd_init", "set up beads"),
     ("phone_pair", "pair a phone"),
+    ("room_act", "manage a room"),
     ("env_restore", "restore from 1Password"),
 ];
 
@@ -299,7 +296,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "set_default_instructions",
     "agent_attach_command",
     "room_view",
-    "room_act",
     "app_mode",
     "choose_host",
     "setup_status",
@@ -330,6 +326,52 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "env_delete_replaced",
 ];
 
+/// A piece that halts on the stop and starts again on Resume, keeping everything it holds:
+/// rooms, keys, members, the outbox and pairings stay.
+pub trait Halt: Send + Sync {
+    fn halt(&self);
+    fn resume(&self);
+}
+
+impl Stop {
+    /// Halt `piece` now if stopped, and on every stop after; start it again on Resume, off the
+    /// caller's thread (reconnecting can take a while). A halt and a resume of pieces never
+    /// overlap, and a resume that finds the Mac stopped again does nothing.
+    pub fn govern(self: &std::sync::Arc<Self>, piece: std::sync::Arc<dyn Halt>) {
+        let (p, stop) = (std::sync::Arc::clone(&piece), std::sync::Arc::clone(self));
+        // Subscribed first, so a stop between the two can't be missed; halting twice is harmless.
+        self.subscribe(move |stopped| {
+            if stopped {
+                let _turn = stop.turning.lock().unwrap_or_else(|e| e.into_inner());
+                p.halt();
+                return;
+            }
+            let (p, stop) = (std::sync::Arc::clone(&p), std::sync::Arc::clone(&stop));
+            // one-shot: starts one piece again on Resume
+            std::thread::spawn(move || {
+                let _turn = stop.turning.lock().unwrap_or_else(|e| e.into_inner());
+                if !stop.is_stopped() {
+                    p.resume();
+                }
+            });
+        });
+        if self.is_stopped() {
+            let _turn = self.turning.lock().unwrap_or_else(|e| e.into_inner());
+            piece.halt();
+        }
+    }
+}
+
+/// Start a long-running loop on its own thread. Every loop starts here (a test refuses other
+/// spawns that aren't marked one-shot), so each one is owned by a piece that implements `Halt`
+/// and ends the loop within a tick of the stop.
+pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .name(format!("yoke-{name}"))
+        .spawn(f)
+        .expect("the system couldn't start a thread");
+}
+
 pub fn refused(cmd: &str) -> Option<&'static str> {
     REFUSED
         .iter()
@@ -355,6 +397,61 @@ fn now() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    /// Every thread or task outside `spawn` is either a loop moved to `spawn` or marked
+    /// `// one-shot: <reason>` on its line or the line above, so a new loop can't skip the stop.
+    #[test]
+    fn every_spawn_is_a_governed_loop_or_marked_one_shot() {
+        fn files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    files(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let mut all = Vec::new();
+        files(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut all,
+        );
+        let spawns = [
+            "thread::spawn",
+            "thread::Builder",
+            "tokio::spawn",
+            "async_runtime::spawn",
+        ];
+        let mut unmarked = Vec::new();
+        for f in all {
+            let text = std::fs::read_to_string(&f).unwrap();
+            let lines: Vec<&str> = text.lines().collect();
+            // Tests start threads for stand-in servers; they run nothing in the app.
+            let end = (1..lines.len())
+                .find(|&i| {
+                    lines[i - 1].trim() == "#[cfg(test)]"
+                        && lines[i].trim_start().starts_with("mod ")
+                })
+                .map_or(lines.len(), |i| i - 1);
+            for (i, l) in lines[..end].iter().enumerate() {
+                let code = l.split("//").next().unwrap();
+                if !spawns.iter().any(|s| code.contains(s)) {
+                    continue;
+                }
+                let marked = |l: &str| l.contains("// one-shot: ");
+                let is_helper = f.ends_with("stop.rs") && code.contains("thread::Builder::new()");
+                if !(marked(l) || i > 0 && marked(lines[i - 1]) || is_helper) {
+                    unmarked.push(format!("{}:{}", f.display(), i + 1));
+                }
+            }
+        }
+        assert!(
+            unmarked.is_empty(),
+            "start loops with stop::spawn, or mark one-shot work `// one-shot: <reason>`:\n{}",
+            unmarked.join("\n")
+        );
+    }
+
     use super::*;
     use std::sync::Arc;
 

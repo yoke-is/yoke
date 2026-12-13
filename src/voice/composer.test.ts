@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { VoiceBackend, VoiceEvent } from "./backend";
 import { createVoiceComposer } from "./composer";
+import { stopped } from "../stopSignal";
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
@@ -123,6 +124,34 @@ describe("Speak mode composer (yoke-07q)", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("a stop turns voice off and drops a pending countdown send, keeping the draft", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const { vc, sent, emit, box } = await mount();
+      const text = vc.el.querySelector("textarea")!;
+      text.value = "Ship the memo.";
+      text.dispatchEvent(new Event("input"));
+      emit({ type: "speech-end" });
+      expect(vc.controller.view().countdown).not.toBeNull();
+      stopped();
+      expect(vc.controller.view().mode).toBe("send");
+      expect(vc.controller.view().countdown).toBeNull();
+      vi.setSystemTime(Date.now() + 10_000);
+      vc.controller.tick();
+      await flush();
+      expect(sent).toEqual([]);
+      expect(box()).toBe("Ship the memo.");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a destroyed composer no longer hears the stop", async () => {
+    const { vc } = await mount();
+    vc.destroy();
+    expect(() => stopped()).not.toThrow();
   });
 
   it("shows one countdown, in the bar, with no hint beside it", async () => {
