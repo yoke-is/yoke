@@ -342,6 +342,7 @@ describe("unblockPlan", () => {
       blocked: false, why: "It needs you", how: "approve the staging deploy.", blockers: [], approve: true,
     });
     expect(unblockPlan(t, new Map([["t", t]]), [])!.how).toBe("No one has said what it needs from you yet. Ask below: comments go to the Concierge too.");
+    expect(unblockPlan(t, new Map([["t", t]]), [], false)!.how).toBe("Comments stay on the host's Mac; ask the host what it needs.");
   });
   it("names open blockers and says to finish them first", () => {
     const a = bead("a", { status: "open" });

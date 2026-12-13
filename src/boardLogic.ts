@@ -114,7 +114,7 @@ export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[
     ? `Finish ${blockers.join(", ")} first, or remove the dependency if it no longer applies.`
     : commentsShown
       ? `No one has said ${blocked ? "how to unblock it" : "what it needs from you"} yet. Ask below: comments go to the Concierge too.`
-      : "Comments stay on the host's Mac; ask the host how to unblock it.";
+      : `Comments stay on the host's Mac; ask the host ${blocked ? "how to unblock it" : "what it needs"}.`;
   return { blocked, why, how, blockers, approve: false };
 }
 

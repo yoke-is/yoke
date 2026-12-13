@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { boardView, openBead, POLL_MS, stopBoard } from "./board";
-import type { Bead } from "./boardLogic";
+import { NEEDS_YOU_COLOR, type Bead } from "./boardLogic";
 import type { Project } from "./logic";
 
 // A guest's room: no folder, beads from the host's snapshot.
@@ -419,7 +419,7 @@ describe("the host's card panel and moves", () => {
     expect(section.querySelector("h3")!.textContent).toBe("Needs you");
     expect(section.textContent).not.toContain("Blocked");
     expect(section.querySelector(".why")).toBeNull();
-    expect(drawer(el)!.querySelector<HTMLElement>(".drawer-head .chip")!.style.getPropertyValue("--dot")).toBe("var(--warn, #e07b00)");
+    expect(drawer(el)!.querySelector<HTMLElement>(".drawer-head .chip")!.style.getPropertyValue("--dot")).toBe(NEEDS_YOU_COLOR);
     section.querySelector<HTMLButtonElement>("button.approve")!.click();
     await vi.waitFor(() => expect(writes).toEqual([{ kind: "comment", text: "Approved. Go ahead." }]));
   });
