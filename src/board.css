@@ -91,6 +91,9 @@
 .board-view .drawer dd { margin: 0; }
 .board-view .drawer .unblock { border: 1.5px solid var(--bad, #a61b1b); border-radius: 8px; padding: 10px 12px; margin: 0 0 14px; font-size: 13px; line-height: 1.45; }
 .board-view .drawer .unblock h3 { margin: 0 0 4px; color: var(--bad, #a61b1b); }
+/* Needs you is amber like its dot; amber is never text, so the heading stays ink. */
+.board-view .drawer .unblock.needs-you { border-color: var(--warn, #e07b00); }
+.board-view .drawer .unblock.needs-you h3 { color: var(--ink, #15140F); }
 .board-view .drawer .unblock p { margin: 0 0 6px; }
 .board-view .drawer .unblock .how { white-space: pre-wrap; }
 .board-view .drawer .unblock-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }

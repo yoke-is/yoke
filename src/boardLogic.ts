@@ -77,6 +77,8 @@ export function blockedWhy(b: Bead, byId: Map<string, Bead>): string {
 
 /** What a blocked task's details say about it: why it's blocked and how to get it moving. */
 export interface UnblockPlan {
+  /** False for a task that isn't blocked but needs you (open and labelled needs-you). */
+  blocked: boolean;
   why: string;
   how: string;
   /** Open tasks it waits on, each a link to its card. */
@@ -85,7 +87,7 @@ export interface UnblockPlan {
   approve: boolean;
 }
 
-/** Agents write "Unblock: <what to do>" on a blocked task; the latest one is its instructions,
+/** Agents write "Unblock: <what to do>" on a blocked task or one that needs the person; the latest one is its instructions,
  *  up to the first blank line. */
 const UNBLOCK = /^[ \t]*unblock[ \t]*:[ \t]*\n?((?:.+\n?)+)/im;
 
@@ -94,9 +96,10 @@ export const APPROVED = "Approved. Go ahead.";
 
 /** `commentsShown`: false for a guest, whose snapshot carries no comments and who can't comment. */
 export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[], commentsShown = true): UnblockPlan | null {
-  if (columnOf(b, byId) !== "blocked") return null;
+  const blocked = columnOf(b, byId) === "blocked";
+  if (!blocked && !needsYou(b)) return null;
   const blockers = openBlockers(b, byId);
-  const why = needsYou(b) ? `${blockedWhy(b, byId)}; it needs you` : blockedWhy(b, byId);
+  const why = !blocked ? "It needs you" : needsYou(b) ? `${blockedWhy(b, byId)}; it needs you` : blockedWhy(b, byId);
   const texts = comments.map((c) => c.text.replace(/\r\n?/g, "\n"));
   let at = texts.length - 1;
   while (at >= 0 && !UNBLOCK.test(texts[at])) at--;
@@ -105,14 +108,14 @@ export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[
     // Only instructions that start with the word "approve" ask the person for a one-click
     // approval, and only until the button's own approval follows them.
     const approved = texts.slice(at + 1).some((t) => t.trim() === APPROVED);
-    return { why, how, blockers, approve: /^approve(\s|$)/i.test(how) && !approved };
+    return { blocked, why, how, blockers, approve: /^approve(\s|$)/i.test(how) && !approved };
   }
   const how = blockers.length
     ? `Finish ${blockers.join(", ")} first, or remove the dependency if it no longer applies.`
     : commentsShown
-      ? "No one has said how to unblock it yet. Ask below: comments go to the Concierge too."
-      : "Comments stay on the host's Mac; ask the host how to unblock it.";
-  return { why, how, blockers, approve: false };
+      ? `No one has said ${blocked ? "how to unblock it" : "what it needs from you"} yet. Ask below: comments go to the Concierge too.`
+      : `Comments stay on the host's Mac; ask the host ${blocked ? "how to unblock it" : "what it needs"}.`;
+  return { blocked, why, how, blockers, approve: false };
 }
 
 /** Each column's colour: a task card's status dot and an epic's strip share it. */
