@@ -944,7 +944,7 @@ pub struct Guest {
     /// Set by the global stop: disconnected, not left; the room, its key and the outbox stay.
     halted: AtomicBool,
     /// The connection thread, so Resume waits for a halted one to end first.
-    loop_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    loops: Mutex<Vec<std::thread::JoinHandle<()>>>,
 }
 
 impl Guest {
@@ -957,7 +957,7 @@ impl Guest {
             notify: Mutex::new(None),
             canvas_notify: Mutex::new(None),
             halted: AtomicBool::new(false),
-            loop_thread: Mutex::new(None),
+            loops: Mutex::new(Vec::new()),
         }
     }
 
@@ -1028,7 +1028,7 @@ impl Guest {
                     }
                 })
             });
-            *self.loop_thread.lock().unwrap() = Some(t);
+            crate::stop::keep(&self.loops, t);
         }
         if let Some((_, old)) = live.replace((room, stop)) {
             old.store(true, Ordering::Relaxed);
@@ -1121,11 +1121,12 @@ impl crate::stop::Halt for Guest {
     }
 
     /// Reconnect the joined room from its saved file, as at launch; a room left meanwhile is gone.
+    /// Waits for the halted connection to end, so the outbox is never sent twice.
+    fn settle(&self) {
+        crate::stop::wait_ended(&self.loops, crate::stop::SETTLE_LIMIT);
+    }
+
     fn resume(&self) {
-        // The halted connection ends first, so the outbox is never sent twice.
-        if let Some(t) = self.loop_thread.lock().unwrap().take() {
-            let _ = t.join();
-        }
         self.halted.store(false, Ordering::SeqCst);
         let halted = self
             .live
