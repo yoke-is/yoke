@@ -35,12 +35,34 @@ fn found(p: PathBuf) -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
+/// The `claude` Add agent's check last found on the login shell's PATH, for an install
+/// outside [`TOOL_DIRS`] (npm's global prefix, mise, asdf, volta, bun).
+static FOUND_CLAUDE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Keep `path` for the sign-in step when it is an absolute path to a file named `claude`.
+pub fn remember_claude(path: &Path) {
+    if let Some(p) = claude_path(path) {
+        *FOUND_CLAUDE.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
+    }
+}
+
+fn claude_path(path: &Path) -> Option<PathBuf> {
+    (path.is_absolute() && path.file_name() == Some("claude".as_ref()) && path.is_file())
+        .then(|| path.to_path_buf())
+}
+
 fn claude() -> Option<PathBuf> {
-    found(bin_dir().join("claude")).or_else(|| {
-        TOOL_DIRS
-            .iter()
-            .find_map(|d| found(Path::new(d).join("claude")))
-    })
+    let kept = FOUND_CLAUDE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    claude_in(&bin_dir(), TOOL_DIRS, kept)
+}
+
+fn claude_in(bin: &Path, dirs: &[&str], kept: Option<PathBuf>) -> Option<PathBuf> {
+    found(bin.join("claude"))
+        .or_else(|| dirs.iter().find_map(|d| found(Path::new(d).join("claude"))))
+        .or_else(|| kept.and_then(found))
 }
 
 fn tmux() -> Option<PathBuf> {
@@ -598,6 +620,32 @@ fn tempfile_dir() -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn sign_in_finds_the_claude_add_agent_found_outside_the_usual_folders() {
+        let d = tempfile::tempdir().unwrap();
+        let elsewhere = d.path().join("npm-global/bin");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let empty = d.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert_eq!(claude_in(&empty, &[], None), None);
+        // Only a file named claude, given as an absolute path, is kept.
+        let other = elsewhere.join("node");
+        std::fs::write(&other, "").unwrap();
+        assert_eq!(claude_path(&other), None);
+        assert_eq!(claude_path(Path::new("npm-global/bin/claude")), None);
+        let claude = elsewhere.join("claude");
+        std::fs::write(&claude, "").unwrap();
+        let kept = claude_path(&claude);
+        assert_eq!(kept, Some(claude.clone()));
+        assert_eq!(claude_in(&empty, &[], kept.clone()), Some(claude.clone()));
+        // An install in Yoke's own folder still comes first.
+        let own = d.path().join("own");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(own.join("claude"), "").unwrap();
+        assert_eq!(claude_in(&own, &[], kept), Some(own.join("claude")));
+    }
+
     use super::*;
 
     // kitchen v0.1.0-32's own SHA256SUMS and signature.

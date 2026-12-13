@@ -244,6 +244,7 @@ const HIRE_CHECK: &str = r#"[ -d "$2" ] || exit 10
 p=$(command -v "$1" 2>/dev/null)
 case "$p" in /*) ;; *) p=$("${SHELL:-/bin/zsh}" -lc "command -v $1" 2>/dev/null </dev/null | grep '^/' | tail -n 1) ;; esac
 case "$p" in /*) ;; *) exit 11 ;; esac
+printf 'runtime=%s\n' "$p"
 [ -n "$3" ] && exit 0
 case "$1" in
   codex) s=$("$p" login status 2>&1 </dev/null) ;;
@@ -353,6 +354,12 @@ fn hire_in(
         if account.is_some() { "account" } else { "''" }
     );
     let out = b.run_script(&k.host, &script)?;
+    if out.code == Some(SIGNED_OUT) && project.is_local() && backend == "claude" {
+        // Host setup's sign-in runs the same claude the check found, wherever it is installed.
+        if let Some(found) = out.stdout.lines().find_map(|l| l.strip_prefix("runtime=")) {
+            crate::setup::remember_claude(Path::new(found));
+        }
+    }
     if let Some(p) = check_problem(out.code, backend, folder, &place, project.is_local()) {
         return Ok(p);
     }
@@ -1562,6 +1569,34 @@ mod tests {
         ));
         assert!(hire_t(&rig, &local, "eng1", &folder, "claude", Some("nope")).is_err());
         assert_eq!(rig.calls().iter().filter(|c| c[0] == "hire").count(), 0);
+    }
+
+    #[test]
+    fn hire_check_prints_a_signed_out_claude_found_only_on_the_login_shell_path() {
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join("npm-global/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let claude = bin.join("claude");
+        std::fs::write(&claude, "#!/bin/sh\necho 'Not logged in'\nexit 1\n").unwrap();
+        std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        // The login shell's profile is the only place that puts it on the PATH.
+        std::fs::write(
+            home.path().join(".profile"),
+            format!("PATH={}:$PATH\n", bin.display()),
+        )
+        .unwrap();
+        let out = std::process::Command::new("/bin/sh")
+            .env("SHELL", "/bin/sh")
+            .env("HOME", home.path())
+            .env("PATH", "/usr/bin:/bin")
+            .args(["-c", HIRE_CHECK, "check", "claude", "/", ""])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(SIGNED_OUT));
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        let runtime = stdout.lines().find_map(|l| l.strip_prefix("runtime="));
+        assert_eq!(runtime, Some(claude.to_str().unwrap()));
     }
 
     #[test]
