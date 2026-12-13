@@ -9,6 +9,7 @@ import { markIcon } from "./components/beadMark";
 import { epicBoard } from "./components/epicBoard";
 import { ChevronDown, ChevronRight, MessageSquare, Send, Undo2, X } from "lucide";
 import {
+  beadLabel,
   COLUMNS,
   PRIORITIES,
   DROP_STATUS,
@@ -44,6 +45,7 @@ import {
   APPROVED,
 } from "./boardLogic";
 import { icon } from "./components/icons";
+import { codeRuns } from "./components/codeSnippet";
 import { isDrag } from "./drag/selection";
 import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
 import { isUnreachable, type Project, type UiError } from "./logic";
@@ -969,7 +971,7 @@ class Board {
       h(
         "div",
         { class: "s" },
-        h("span", { class: "chip", style: `--dot: ${pillDot(column, needs)}`, title: pillWords(column, needs) }, b.id),
+        h("span", { class: "chip", style: `--dot: ${pillDot(column, needs)}`, title: pillWords(column, needs) }, beadLabel(b.id, isEpic(b))),
         this.pill(b),
         ...this.assignee(b),
         size ? h("span", { class: "size", title: `Size ${size.code}: ${size.meaning}` }, size.code) : null,
@@ -1136,7 +1138,7 @@ class Board {
           labels.length ? h("dd", { class: "labels" }, ...labels.map((l) => this.labelChip(l))) : null,
         ),
         this.unblockSection(known, byId, data.comments),
-        b.description ? h("div", { class: "desc" }, b.description) : h("p", { class: "muted" }, "No description."),
+        b.description ? h("div", { class: "desc" }, ...codeRuns(b.description)) : h("p", { class: "muted" }, "No description."),
         this.mentionsSection(b.id),
         // An epic's tasks as a mini board, a bar per task that opens it.
         isEpic(known) ? epicBoard(summarizeEpic(known, this.beads ?? [], byId).strip, (task) => void this.open(task), true) : null,
@@ -1144,7 +1146,7 @@ class Board {
         // The host's snapshot carries no comments: say so rather than count none.
         this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : h("h3", {}, `Comments (${data.comments.length})`),
         ...data.comments.map((c) =>
-          h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("p", {}, c.text)),
+          h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("div", { class: "text" }, ...codeRuns(c.text))),
         ),
         this.room ? null : this.commentBox(b),
       ].filter((n): n is HTMLElement => n !== null);
@@ -1168,15 +1170,16 @@ class Board {
 
   /** The card's id with the same status dot as its card on the board. */
   private idChip(id: string, data: BeadDetail | UiError | null): HTMLElement {
-    if (!data || "kind" in data) return h("span", { class: "chip" }, id);
+    if (!data || "kind" in data) return h("span", { class: "chip" }, beadLabel(id));
     const byId = new Map((this.beads ?? []).map((x) => [x.id, x]));
     const known = byId.get(data.bead.id) ?? data.bead;
     const column = columnOf(known, byId);
     const needs = needsYou(known);
-    return h("span", { class: "chip", style: `--dot: ${pillDot(column, needs)}`, title: pillWords(column, needs) }, id);
+    return h("span", { class: "chip", style: `--dot: ${pillDot(column, needs)}`, title: pillWords(column, needs) }, beadLabel(id, isEpic(known)));
   }
 
-  /** A blocked card, or one that needs you, says why and how to get it moving, above its description. */
+  /** A blocked card, or one that needs you, says why and how to get it moving, above its description.
+   *  Its text may hold a code block, so it sits in divs, not paragraphs. */
   private unblockSection(b: Bead, byId: Map<string, Bead>, comments: BeadDetail["comments"]): HTMLElement | null {
     const plan = unblockPlan(b, byId, comments, !this.room);
     if (!plan) return null;
@@ -1197,8 +1200,8 @@ class Board {
       { class: plan.blocked ? "unblock" : "unblock needs-you", "aria-label": plan.blocked ? "Why it's blocked" : "What it needs from you" },
       h("h3", {}, plan.blocked ? "Blocked" : "Needs you"),
       // "Needs you" is already the whole reason; a blocked card says what blocks it.
-      plan.blocked ? h("p", { class: "why" }, plan.why) : null,
-      h("p", { class: "how" }, h("b", {}, "To unblock: "), plan.how),
+      plan.blocked ? h("div", { class: "why" }, ...codeRuns(plan.why)) : null,
+      h("div", { class: "how" }, h("b", {}, "To unblock: "), ...codeRuns(plan.how)),
       actions.length ? h("div", { class: "unblock-actions" }, ...actions) : null,
     );
   }
@@ -1279,7 +1282,7 @@ class Board {
           return splitBeadIds(x.text, known).map((r) => {
             if (!r.bead) return r.text;
             const mark = beadMark(byId.get(r.text)!, beads, byId);
-            return h("span", { class: "bead-pill", title: mark.words }, markIcon(mark), r.text);
+            return h("span", { class: "bead-pill", title: mark.words }, markIcon(mark), beadLabel(r.text, mark.epic));
           });
         case "code":
           return [h("code", {}, x.text)];
