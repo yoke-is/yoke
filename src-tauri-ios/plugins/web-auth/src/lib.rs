@@ -47,7 +47,11 @@ impl<R: Runtime> WebAuth<R> {
                 .run_mobile_plugin::<Redirect>("authenticate", args)
             {
                 Ok(r) => Ok(r.url),
-                Err(e) if e.to_string().contains("cancelled") => Err(WebAuthError::Cancelled),
+                Err(tauri::plugin::mobile::PluginInvokeError::InvokeRejected(r))
+                    if r.code.as_deref() == Some("cancelled") =>
+                {
+                    Err(WebAuthError::Cancelled)
+                }
                 Err(e) => Err(WebAuthError::Failed(e.to_string())),
             }
         }

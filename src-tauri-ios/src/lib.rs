@@ -58,8 +58,11 @@ fn unpair(s: tauri::State<'_, Pairing>) -> Result<(), String> {
     store::forget(s.0.as_ref())
 }
 
-/// The sign-in session; `None` when this build has no Clerk settings.
-struct Session(Mutex<Option<Auth>>);
+/// The sign-in session; `None` when this build has no Clerk settings. Shared, so the
+/// Clerk calls can run on a blocking thread; the lock keeps refreshes one at a time,
+/// since each one replaces the refresh token.
+#[derive(Clone)]
+struct Session(std::sync::Arc<Mutex<Option<Auth>>>);
 
 /// What Settings shows about signing in.
 #[derive(Debug, PartialEq, Serialize)]
@@ -94,10 +97,21 @@ fn with<T>(s: &Session, f: impl FnOnce(&mut Auth) -> Result<T, AuthError>) -> Re
     f(guard.as_mut().ok_or(AuthError::NotConfigured)?)
 }
 
+/// `with`, on a blocking thread: the Clerk and Keychain calls wait on the network.
+async fn off_thread<T: Send + 'static>(
+    s: &Session,
+    f: impl FnOnce(&mut Auth) -> Result<T, AuthError> + Send + 'static,
+) -> Result<T, AuthError> {
+    let s = s.clone();
+    tauri::async_runtime::spawn_blocking(move || with(&s, f))
+        .await
+        .map_err(|_| AuthError::Failed("try again".into()))?
+}
+
 // Async so the Keychain and Clerk calls run off the main thread.
 #[tauri::command]
 async fn account_state(session: tauri::State<'_, Session>) -> Result<Account, ()> {
-    Ok(account(with(&session, Auth::person)))
+    Ok(account(off_thread(&session, Auth::person).await))
 }
 
 /// Shows Clerk's page in the sign-in sheet and finishes the sign-in from its redirect.
@@ -115,21 +129,23 @@ async fn sign_in(
     .await
     .map_err(|_| AuthError::Failed("the sign-in sheet stopped".into()).to_string())?;
     let finished = match redirect {
-        Ok(r) => with(&session, |a| a.finish(&attempt, &r)),
+        Ok(r) => off_thread(&session, move |a| a.finish(&attempt, &r)).await,
         Err(WebAuthError::Cancelled) => Err(AuthError::Cancelled),
         Err(WebAuthError::Failed(why)) => Err(AuthError::Failed(why)),
     };
     match finished {
         Ok(person) => Ok(Account::SignedIn { person }),
         // The person closed the sheet: no error to show, just how things stand.
-        Err(AuthError::Cancelled) => Ok(account(with(&session, Auth::person))),
+        Err(AuthError::Cancelled) => Ok(account(off_thread(&session, Auth::person).await)),
         Err(e) => Err(e.to_string()),
     }
 }
 
 #[tauri::command]
 async fn sign_out(session: tauri::State<'_, Session>) -> Result<Account, String> {
-    with(&session, Auth::sign_out).map_err(|e| e.to_string())?;
+    off_thread(&session, Auth::sign_out)
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(Account::SignedOut)
 }
 
@@ -141,7 +157,7 @@ pub fn run() {
     let auth = Config::built_in().map(|cfg| Auth::new(cfg, auth::keychain()));
     builder
         .plugin(tauri_plugin_yoke_web_auth::init())
-        .manage(Session(Mutex::new(auth)))
+        .manage(Session(std::sync::Arc::new(Mutex::new(auth))))
         .manage(Pairing(Box::new(store::Keychain {
             service: "is.yoke.ios",
             account: "pairing",

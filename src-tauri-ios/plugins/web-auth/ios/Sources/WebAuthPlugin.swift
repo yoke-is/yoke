@@ -20,13 +20,18 @@ class WebAuthPlugin: Plugin, ASWebAuthenticationPresentationContextProviding {
       return
     }
     DispatchQueue.main.async {
+      if self.session != nil {
+        invoke.reject("a sign-in sheet is already open", code: "busy")
+        return
+      }
       let session = ASWebAuthenticationSession(url: url, callbackURLScheme: args.callbackScheme) {
         [weak self] callback, error in
+        // Only one sheet is ever open (checked above), so this one is the session.
         self?.session = nil
         if let callback = callback {
           invoke.resolve(["url": callback.absoluteString])
         } else if let e = error as? ASWebAuthenticationSessionError, e.code == .canceledLogin {
-          invoke.reject("cancelled")
+          invoke.reject("the sign-in sheet was closed", code: "cancelled")
         } else {
           invoke.reject(error?.localizedDescription ?? "the sign-in sheet closed without an answer")
         }
