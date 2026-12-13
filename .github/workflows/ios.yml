@@ -1,0 +1,89 @@
+name: iOS
+
+# Yoke for iPhone (src-tauri-ios/, src/mobile/): build it for the simulator, unsigned, launch it
+# there and keep a screenshot. Signing and TestFlight upload come later, with the team's keys.
+# Not part of ci-gate on purpose: a slow or flaky simulator must not hold up the merge queue
+# for the desktop app. A red run here still shows on the PR.
+on:
+  pull_request:
+    paths:
+      - "src-tauri-ios/**"
+      - "src/mobile/**"
+      - "src/dom.ts"
+      - "mobile.html"
+      - "vite.mobile.config.ts"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/ios.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  simulator:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      # Two Tauri apps live in this repo: point the CLI (and the Xcode build's call back into it) at the phone's.
+      TAURI_APP_PATH: ${{ github.workspace }}/src-tauri-ios
+      TAURI_FRONTEND_PATH: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          targets: aarch64-apple-ios-sim, aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri-ios
+      - run: npm ci
+      # Built first: the Rust build embeds it (tauri::generate_context! reads dist-mobile/).
+      - name: Phone page
+        run: npm run build:mobile
+      - name: Rust format and clippy
+        working-directory: src-tauri-ios
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+      - name: Xcode project
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          npx tauri ios init --ci --skip-targets-install
+      # The Xcode project's Rust build phase calls back into the running Tauri CLI, so the build
+      # goes through it rather than straight to xcodebuild.
+      - name: Build for the simulator, unsigned
+        run: |
+          npx tauri ios build --target aarch64-sim --debug --no-sign --ci
+          # Every .app this project's build left (gen/apple is named yoke-ios), then the simulator one.
+          apps=$(find src-tauri-ios/gen/apple ~/Library/Developer/Xcode/DerivedData/yoke-ios-* -name '*.app' -type d -prune 2>/dev/null || true)
+          echo "$apps"
+          app=$( (grep -i -E 'iphonesimulator|-sim' <<<"$apps" || grep -v -i 'iphoneos' <<<"$apps" || true) | head -1)
+          test -n "$app" || { echo "the build left no simulator .app"; exit 1; }
+          echo "APP=$app" >> "$GITHUB_ENV"
+      - name: Launch on a simulator and take a screenshot
+        run: |
+          udid=$(xcrun simctl list devices available -j | node -e 'const j=JSON.parse(require("fs").readFileSync(0,"utf8")); const d=Object.values(j.devices).flat().find((x)=>/^iPhone \d+$/.test(x.name)) ?? Object.values(j.devices).flat().find((x)=>x.name.startsWith("iPhone")); console.log(d.udid)')
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl install "$udid" "$APP"
+          xcrun simctl launch "$udid" is.yoke.ios
+          sleep 20
+          mkdir -p evidence/ios
+          xcrun simctl io "$udid" screenshot evidence/ios/simulator-shell.png
+          # Still running 20 s after launch: it didn't crash on start.
+          xcrun simctl spawn "$udid" launchctl list | grep -q is.yoke.ios
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-simulator
+          path: evidence/ios/
+          if-no-files-found: ignore
