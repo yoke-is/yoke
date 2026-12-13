@@ -1,0 +1,315 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as Y from "yjs";
+import { Assembler, BATCH_MS, CANVAS_TOO_BIG, CanvasRoom, SharedCanvas as Shared, MAX_BYTES, merge, PART_CHARS, split, TOO_BIG, type El, type Incoming, type Part, type SharedCanvas } from "./canvasSync";
+
+const el = (id: string, version: number, extra: Record<string, unknown> = {}): El => ({ id, version, versionNonce: 1, type: "rectangle", x: 0, y: 0, width: 10, height: 10, ...extra });
+
+/** A host and guests joined by an in-memory relay: the host's parts reach every guest, a guest's reach the host. */
+function room(file: string | null = null) {
+  const loads: string[] = [];
+  const saves: { bead: string; text: string }[] = [];
+  const problems: string[] = [];
+  const guests: CanvasRoom[] = [];
+  const online = new Set<CanvasRoom>();
+  const host = new CanvasRoom(
+    { send: async (parts) => void queueMicrotask(() => guests.filter((g) => online.has(g)).forEach((g) => void g.receive(structuredClone(parts)))) },
+    "host",
+    async (bead) => (loads.push(bead), file),
+    async (bead, text) => void saves.push({ bead, text }),
+    (m) => problems.push(m),
+  );
+  const join = (name: string, hostOnline = true) => {
+    const g: CanvasRoom = new CanvasRoom(
+      {
+        send: async (parts: Part[]) => {
+          if (!online.has(g)) throw new Error("not connected");
+          queueMicrotask(() => void host.receive(parts.map((p): Incoming => ({ ...structuredClone(p), from: name }))));
+        },
+      },
+      "guest",
+      async () => {
+        throw new Error("a guest never reads a canvas file");
+      },
+      async () => {
+        throw new Error("a guest never writes a canvas file");
+      },
+      (m) => problems.push(m),
+      hostOnline,
+    );
+    guests.push(g);
+    online.add(g);
+    return g;
+  };
+  return { host, join, loads, saves, problems, online };
+}
+
+/** A view of a canvas, as the editor keeps one: it draws others' edits and writes back its own winners. */
+function view(c: SharedCanvas) {
+  let shown: El[] = [...c.elements.values()];
+  c.onRemote((els) => {
+    const m = merge(shown, els);
+    shown = m.elements;
+    if (m.writeBack.length) c.edit(m.writeBack, {});
+  });
+  return {
+    draw(e: El) {
+      shown = [...shown.filter((x) => x.id !== e.id), e];
+      c.edit([e], {});
+    },
+    get: (id: string) => shown.find((e) => e.id === id),
+  };
+}
+
+const settle = async () => {
+  for (let i = 0; i < 20; i++) await vi.advanceTimersByTimeAsync(BATCH_MS);
+};
+
+describe("live canvas", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("converges after concurrent edits to the same and to different elements", async () => {
+    const r = room();
+    const [a, b] = [r.join("m1"), r.join("m2")];
+    const [ca, cb] = [await a.open("yoke-1"), await b.open("yoke-1")];
+    await settle();
+    const [va, vb] = [view(ca), view(cb)];
+    // At once: both move each of two rectangles (one each way, so whichever
+    // peer Yjs prefers, one of them holds the lower version), and each draws its own.
+    va.draw(el("box", 3, { x: 10 }));
+    vb.draw(el("box", 5, { x: 99 }));
+    va.draw(el("box2", 5, { x: 50 }));
+    vb.draw(el("box2", 3, { x: 0 }));
+    va.draw(el("a-only", 1));
+    vb.draw(el("b-only", 1));
+    await settle();
+    for (const v of [va, vb]) {
+      expect(v.get("box")).toMatchObject({ version: 5, x: 99 });
+      expect(v.get("box2")).toMatchObject({ version: 5, x: 50 });
+      expect(v.get("a-only")).toBeTruthy();
+      expect(v.get("b-only")).toBeTruthy();
+    }
+    const host = await r.host.open("yoke-1");
+    expect(host.elements.get("box")).toMatchObject({ version: 5 });
+    expect(host.elements.get("box2")).toMatchObject({ version: 5 });
+    expect([...host.elements.keys()].sort()).toEqual([...ca.elements.keys()].sort());
+  });
+
+  it("brings a late joiner up to date through sync1 and sync2", async () => {
+    const r = room();
+    const a = r.join("m1");
+    view(await a.open("yoke-1")).draw(el("first", 1));
+    await settle();
+    const late = r.join("m2");
+    const c = await late.open("yoke-1");
+    await settle();
+    expect(c.elements.get("first")).toMatchObject({ version: 1 });
+  });
+
+  it("only the host reads the file, once, and a guest writes none", async () => {
+    const file = JSON.stringify({ type: "excalidraw", elements: [el("from-file", 2)], appState: { viewBackgroundColor: "#fafafa" }, files: {} });
+    const r = room(file);
+    const [a, b] = [r.join("m1"), r.join("m2")];
+    const [ca, cb] = [await a.open("yoke-1"), await b.open("yoke-1")];
+    await settle();
+    expect(r.loads).toEqual(["yoke-1"]);
+    expect(ca.elements.get("from-file")).toBeTruthy();
+    expect(cb.elements.size).toBe(1);
+    expect(r.problems).toEqual([]);
+  });
+
+  it("the host writes the file of a canvas no tab shows, keeping its background, and leaves a shown one to its tab", async () => {
+    const r = room(JSON.stringify({ type: "excalidraw", elements: [], appState: { viewBackgroundColor: "#fafafa" }, files: {} }));
+    const g = r.join("m1");
+    const c = await g.open("yoke-1");
+    await settle();
+    view(c).draw(el("x", 1));
+    await settle();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(r.saves).toHaveLength(1);
+    const saved = JSON.parse(r.saves[0].text);
+    expect(saved).toMatchObject({ type: "excalidraw", appState: { viewBackgroundColor: "#fafafa" } });
+    expect(saved.elements.map((e: El) => e.id)).toEqual(["x"]);
+
+    r.host.show("yoke-1", true);
+    view(c).draw(el("y", 1));
+    await settle();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(r.saves).toHaveLength(1);
+  });
+
+  it("holds a guest's edits while the host is away and syncs them when it's back", async () => {
+    const r = room();
+    const g = r.join("m1");
+    const c = await g.open("yoke-1");
+    await settle();
+    g.setHostOnline(false);
+    r.online.delete(g);
+    view(c).draw(el("offline", 1));
+    await settle();
+    expect((await r.host.open("yoke-1")).elements.has("offline")).toBe(false);
+    expect(r.problems).toEqual([]);
+    r.online.add(g);
+    g.setHostOnline(true);
+    await settle();
+    expect((await r.host.open("yoke-1")).elements.get("offline")).toMatchObject({ version: 1 });
+  });
+
+  it("a canvas opened while the host is away fills in once the host is back", async () => {
+    const r = room(JSON.stringify({ type: "excalidraw", elements: [el("h", 1)], files: {} }));
+    const g = r.join("m1", false);
+    r.online.delete(g);
+    const c = await g.open("yoke-1");
+    await settle();
+    expect(c.elements.size).toBe(0);
+    r.online.add(g);
+    g.setHostOnline(true);
+    await settle();
+    expect(c.elements.get("h")).toMatchObject({ version: 1 });
+  });
+
+  it("drops a part it can't read on its own, keeping the rest of the batch", async () => {
+    const r = room();
+    const g = r.join("m1");
+    const c = await g.open("yoke-1");
+    await settle();
+    const other = new Shared();
+    other.edit([el("good", 1)], {});
+    const good = split("yoke-1", "update", Y.encodeStateAsUpdate(other.doc))!;
+    const bad: Part = { doc: "yoke-1", op: "update", id: "bad", part: 0, parts: 1, data: "A" };
+    const junk: Part = { doc: "yoke-1", op: "sync1", id: "junk", part: 0, parts: 1, data: "AAAA" };
+    await r.host.receive([bad, junk, ...good].map((p) => ({ ...p, from: "m1" })));
+    await settle();
+    expect((await r.host.open("yoke-1")).elements.has("good")).toBe(true);
+    expect(c.elements.has("good")).toBe(true);
+  });
+
+  it("ignores elements another peer stored malformed or under another id", async () => {
+    const r = room();
+    const g = r.join("m1");
+    const c = await g.open("yoke-1");
+    await settle();
+    const drawn: El[] = [];
+    c.onRemote((els) => drawn.push(...els));
+    const evil = new Y.Doc();
+    evil.transact(() => {
+      const m = evil.getMap("elements");
+      m.set("n", null);
+      m.set("s", "text");
+      m.set("x", { id: "x" });
+      m.set("typeless", { id: "typeless", version: 1, versionNonce: 1, x: 0, y: 0, width: 1, height: 1 });
+      m.set("nowhere", { ...el("nowhere", 1), x: "far" });
+      m.set("forged", el("real", 99));
+      m.set("ok", el("ok", 1));
+    });
+    Y.applyUpdate((await r.host.open("yoke-1")).doc, Y.encodeStateAsUpdate(evil), "remote");
+    await settle();
+    expect(drawn.map((e) => e.id)).toEqual(["ok"]);
+    expect(c.scene().elements.map((e) => e.id)).toEqual(["ok"]);
+    expect(c.empty()).toBe(false);
+    expect(() => c.text()).not.toThrow();
+  });
+
+  it("logs a part it can't read once per canvas and sender, naming both", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const r = room();
+    const bad = (id: string): Part => ({ doc: "yoke-1", op: "update", id, part: 0, parts: 1, data: "A" });
+    await r.host.receive([bad("b1"), bad("b2")].map((p) => ({ ...p, from: "m7" })));
+    await r.host.receive([{ ...bad("b3"), from: "m8" }]);
+    expect(warn.mock.calls.map((c) => c[0])).toEqual([
+      "yoke: a canvas part for yoke-1 from m7 couldn't be read and was dropped",
+      "yoke: a canvas part for yoke-1 from m8 couldn't be read and was dropped",
+    ]);
+    warn.mockRestore();
+  });
+
+  it("hands the editor copies, so what it changes in place never touches the document", async () => {
+    const r = room();
+    const g = r.join("m1");
+    const c = await g.open("yoke-1");
+    await settle();
+    let got: El[] = [];
+    c.onRemote((els) => (got = els));
+    (await r.host.open("yoke-1")).edit([el("z", 1, { index: "a0", groupIds: [] })], {});
+    await settle();
+    got[0].index = "zz";
+    (got[0].groupIds as string[]).push("g9");
+    expect(c.elements.get("z")).toMatchObject({ index: "a0", groupIds: [] });
+  });
+
+  it("says a whole canvas is too big, not a change, when a late joiner can't be sent it", async () => {
+    const r = room();
+    const a = r.join("m1");
+    const ca = await a.open("yoke-1");
+    await settle();
+    // Several pasted images under the cap each, over it together.
+    for (let i = 0; i < 3; i++) {
+      ca.edit([], { [`f${i}`]: { id: `f${i}`, dataURL: "x".repeat(MAX_BYTES / 2) } });
+      await settle();
+    }
+    expect(r.problems).toEqual([]);
+    await r.join("m2").open("yoke-1");
+    await settle();
+    expect(r.problems).toContain(CANVAS_TOO_BIG);
+  });
+
+  it("refuses a change over 1 MB, saying so", async () => {
+    const r = room();
+    const g = r.join("m1");
+    const c = await g.open("yoke-1");
+    await settle();
+    c.edit([], { big: { id: "big", dataURL: "x".repeat(MAX_BYTES + 10) } });
+    await settle();
+    expect(r.problems).toEqual([TOO_BIG]);
+    expect((await r.host.open("yoke-1")).files.has("big")).toBe(false);
+  });
+});
+
+describe("parts", () => {
+  it("split a message into frame-sized parts and put it back together", () => {
+    const data = new Uint8Array(300_000).map((_, i) => i % 251);
+    const parts = split("yoke-1", "update", data)!;
+    expect(parts.length).toBe(Math.ceil(Math.ceil(data.length / 3) * 4 / PART_CHARS));
+    expect(parts.every((p) => p.data.length <= PART_CHARS && p.parts === parts.length)).toBe(true);
+    const a = new Assembler();
+    const got = parts.map((p) => a.add(p, "m1"));
+    expect(got.slice(0, -1).every((m) => m === null)).toBe(true);
+    expect(got.at(-1)!.data).toEqual(data);
+    expect(split("yoke-1", "update", new Uint8Array(MAX_BYTES + 1))).toBeNull();
+  });
+
+  it("start a message over when its first part comes again", () => {
+    const data = new Uint8Array(300_000).map((_, i) => i % 5);
+    const parts = split("yoke-1", "update", data)!;
+    const a = new Assembler();
+    a.add(parts[0], "m1");
+    a.add(parts[1], "m1");
+    // A reconnect replays the message from the start.
+    expect(a.add(parts[0], "m1")).toBeNull();
+    expect(a.add(parts[1], "m1")).toBeNull();
+    expect(a.add(parts[2], "m1")!.data).toEqual(data);
+  });
+
+  it("drop a message whose part went missing, and take it whole when it comes again", () => {
+    const data = new Uint8Array(300_000).map((_, i) => i % 7);
+    const parts = split("yoke-1", "update", data)!;
+    expect(parts).toHaveLength(3);
+    const a = new Assembler();
+    expect(a.add(parts[0], "m1")).toBeNull();
+    expect(a.add(parts[2], "m1")).toBeNull();
+    expect(a.add(parts[0], "m1")).toBeNull();
+    expect(a.add(parts[1], "m1")).toBeNull();
+    expect(a.add(parts[2], "m1")!.data).toEqual(data);
+  });
+});
+
+describe("merge", () => {
+  it("takes what wins and sends back the view's own winners", () => {
+    const view = [el("a", 2), el("b", 7)];
+    const m = merge(view, [el("a", 3), el("b", 4), el("c", 1)]);
+    expect(m.elements.map((e) => [e.id, e.version])).toEqual([["a", 3], ["b", 7], ["c", 1]]);
+    expect(m.writeBack.map((e) => e.id)).toEqual(["b"]);
+    // On a tie the lower nonce wins, as in Excalidraw.
+    expect(merge([{ ...el("a", 2), versionNonce: 9 }], [{ ...el("a", 2), versionNonce: 3 }]).elements[0].versionNonce).toBe(3);
+  });
+});

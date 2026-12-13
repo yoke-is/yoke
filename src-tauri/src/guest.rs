@@ -8,6 +8,7 @@
 //! Every unacked message is sent again on each new connection; the host dedupes
 //! by message id (D15).
 
+use crate::canvas_room::Part;
 use crate::chat::Event;
 use crate::room::{Ack, Frame, HOST};
 use crate::seal::{valid_id, RoomKey};
@@ -263,6 +264,14 @@ pub struct GuestRoom {
     problem: Option<String>,
     /// Left: nothing more is saved, so the key and token stay forgotten.
     closed: bool,
+    /// Canvas parts from the host, until the window takes them.
+    canvas_in: Vec<Part>,
+    /// Canvas parts from the window, until the socket sends them.
+    canvas_out: Vec<Frame>,
+    /// Connected again since the window last took canvas parts: what was
+    /// edited or lost meanwhile needs a sync.
+    canvas_resync: bool,
+    on_canvas: Option<crate::room::CanvasNotify>,
 }
 
 fn now_ms() -> u64 {
@@ -343,6 +352,10 @@ impl GuestRoom {
             host_seen: None,
             problem: None,
             closed: false,
+            canvas_in: Vec::new(),
+            canvas_out: Vec::new(),
+            canvas_resync: false,
+            on_canvas: None,
         })
     }
 
@@ -459,6 +472,13 @@ impl GuestRoom {
     /// True when this admits us now, so what the relay refused before goes again.
     pub fn hello(&mut self, admitted: bool, host: Option<&str>) -> bool {
         self.connected = true;
+        // Before Admit the relay refuses canvas parts; the hello that admits us syncs.
+        if admitted {
+            self.canvas_resync = true;
+            if let Some(n) = &self.on_canvas {
+                n();
+            }
+        }
         let now_in = admitted && !self.j.admitted;
         let host = host.map(str::to_string).or_else(|| self.j.host.clone());
         if self.j.admitted != admitted || self.j.host != host {
@@ -486,6 +506,8 @@ impl GuestRoom {
 
     pub fn disconnected(&mut self) {
         self.connected = false;
+        // Not sent in bulk later: the sync after the reconnect brings what they carried.
+        self.canvas_out.clear();
     }
 
     pub fn removed(&mut self) {
@@ -561,6 +583,15 @@ impl GuestRoom {
                     .map(|(_, v)| v)
                     .or(self.j.agents.take())
             }
+            "yjs" => match crate::canvas_room::open(&self.key, &self.j.room, &body) {
+                Ok(p) => {
+                    crate::canvas_room::push(&mut self.canvas_in, p);
+                    if let Some(n) = &self.on_canvas {
+                        n();
+                    }
+                }
+                Err(e) => eprintln!("yoke: a canvas change from the host was refused: {e}"),
+            },
             "ack" => {
                 #[derive(Deserialize)]
                 struct Acked {
@@ -586,6 +617,39 @@ impl GuestRoom {
         }
         self.prune();
         self.persist();
+    }
+
+    /// Canvas parts from the host since the last call, and whether the
+    /// connection came back meanwhile.
+    pub fn take_canvas(&mut self) -> CanvasTake {
+        CanvasTake {
+            parts: std::mem::take(&mut self.canvas_in),
+            resync: std::mem::take(&mut self.canvas_resync),
+        }
+    }
+
+    /// Seal canvas parts for the socket to send. Ok means sent or dropped:
+    /// none are kept while disconnected or past the connection, because the
+    /// sync each admitted connection asks for (`resync`) brings what they
+    /// carried. Err only for parts that can't be sent at all.
+    pub fn queue_canvas(&mut self, parts: &[Part]) -> Result<(), String> {
+        if self.j.removed {
+            return Err("The host removed you from this room.".into());
+        }
+        let frames = parts
+            .iter()
+            .map(|p| crate::canvas_room::seal(&self.key, &self.j.room, p))
+            .collect::<Result<Vec<_>, _>>()?;
+        if self.connected {
+            for f in frames {
+                crate::canvas_room::push(&mut self.canvas_out, f);
+            }
+        }
+        Ok(())
+    }
+
+    fn take_canvas_out(&mut self) -> Vec<Frame> {
+        std::mem::take(&mut self.canvas_out)
     }
 
     /// Drop sent messages once the thread shows them.
@@ -794,9 +858,10 @@ fn session(
                             }
                             changed();
                         } else {
-                            let presence = f.kind == "presence";
+                            // Presence changes nothing shown; a canvas part wakes only the canvas.
+                            let quiet = matches!(f.kind.as_str(), "presence" | "yjs");
                             lock().on_frame(f, Instant::now());
-                            if !presence {
+                            if !quiet {
                                 changed();
                             }
                         }
@@ -844,8 +909,26 @@ fn session(
                 }
                 sent.insert(id);
             }
+            for f in lock().take_canvas_out() {
+                if ws
+                    .send(Message::text(
+                        serde_json::to_string(&f).expect("serializable"),
+                    ))
+                    .is_err()
+                {
+                    return greeted;
+                }
+            }
         }
     }
+}
+
+/// What a guest's window takes in for its canvases.
+#[derive(Debug, Default, PartialEq, Serialize)]
+pub struct CanvasTake {
+    pub parts: Vec<Part>,
+    /// The connection came back: every open canvas should sync with the host.
+    pub resync: bool,
 }
 
 /// A connected room and the flag that stops its connection.
@@ -857,6 +940,7 @@ pub struct Guest {
     mode: Mutex<Mode>,
     live: Mutex<Option<Live>>,
     notify: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    canvas_notify: Mutex<Option<crate::room::CanvasNotify>>,
 }
 
 impl Guest {
@@ -867,6 +951,7 @@ impl Guest {
             mode: Mutex::new(mode),
             live: Mutex::new(None),
             notify: Mutex::new(None),
+            canvas_notify: Mutex::new(None),
         }
     }
 
@@ -891,8 +976,9 @@ impl Guest {
     }
 
     /// Connect the saved room, if there is one; `notify` is told of changes.
-    pub fn start(&self, notify: Arc<dyn Fn() + Send + Sync>) {
+    pub fn start(&self, notify: Arc<dyn Fn() + Send + Sync>, canvas: crate::room::CanvasNotify) {
         *self.notify.lock().unwrap() = Some(notify);
+        *self.canvas_notify.lock().unwrap() = Some(canvas);
         match GuestRoom::load(&self.dir) {
             // Checked here too, not only at join: a saved file names its own relay.
             Ok(Some(r)) if !crate::relay::trusted(&r.j.relay, &crate::relay::base()) => {
@@ -904,7 +990,7 @@ impl Guest {
         }
     }
 
-    fn connect(&self, r: GuestRoom) {
+    fn connect(&self, mut r: GuestRoom) {
         let url = format!(
             "{}/api/rooms/{}/ws",
             r.j.relay
@@ -912,6 +998,9 @@ impl Guest {
                 .replacen("http://", "ws://", 1),
             r.j.room
         );
+        if let Some(n) = self.canvas_notify.lock().unwrap().clone() {
+            r.on_canvas = Some(n);
+        }
         let room = Arc::new(Mutex::new(r));
         let stop = Arc::new(AtomicBool::new(false));
         let notify = self.notify.lock().unwrap().clone();
@@ -982,6 +1071,15 @@ impl Guest {
 
     pub fn projects(&self) -> Vec<Project> {
         self.with("", |r| r.project()).into_iter().collect()
+    }
+
+    /// Canvas parts from the host since the last call.
+    pub fn take_canvas(&self) -> CanvasTake {
+        self.with("", |r| r.take_canvas()).unwrap_or_default()
+    }
+
+    pub fn send_canvas(&self, parts: &[Part]) -> Result<(), String> {
+        self.with("", |r| r.queue_canvas(parts))?
     }
 
     pub fn send(&self, id: &str, text: &str, context: Option<&str>) -> Result<(), String> {
@@ -1110,6 +1208,122 @@ mod tests {
         ] {
             assert!(parse_link(&bad, "https://d.test").is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn canvas_parts_cross_the_room_sealed_for_admitted_guests_and_the_projects_beads_only() {
+        use crate::canvas_room::tests::part;
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        g.hello(true, None);
+        let sous = FakeSous::default();
+        *sous.beads.borrow_mut() = serde_json::json!([{"id": "yoke-1", "status": "open"}]);
+        let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let w = Arc::clone(&woken);
+        h.set_canvas_notify(Arc::new(move || {
+            w.fetch_add(1, Ordering::SeqCst);
+        }));
+        let mut seq = 0;
+        let from_guest = |g: &mut GuestRoom, p, seq: &mut u64| {
+            g.queue_canvas(&[p]).unwrap();
+            relayed(g.take_canvas_out(), "m1", seq).remove(0)
+        };
+
+        // Admitted, but the board hasn't been read: no bead is known to be the project's.
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        let f = from_guest(&mut g, part("yoke-1", "AAEC"), &mut seq);
+        h.on_frame(f, &sous, &sam());
+        assert!(h.take_canvas().is_empty());
+
+        h.tick(&sous, true);
+        // A member the host hasn't admitted: dropped.
+        let f = from_guest(&mut g, part("yoke-1", "AAEC"), &mut seq);
+        let mut stranger = f.clone();
+        stranger.from = Some("m2".into());
+        h.on_frame(stranger, &sous, &sam());
+        assert!(h.take_canvas().is_empty(), "not admitted");
+        let f = from_guest(&mut g, part("yoke-1", "AAEC"), &mut seq);
+        assert!(!f.body.as_deref().unwrap().contains("AAEC"), "sealed");
+        h.on_frame(f.clone(), &sous, &sam());
+        let got = h.take_canvas();
+        assert_eq!(got.len(), 1);
+        assert_eq!(
+            (got[0].from.as_str(), got[0].part.doc.as_str()),
+            ("m1", "yoke-1/c1")
+        );
+        assert_eq!(woken.load(Ordering::SeqCst), 1);
+        // The relay's backlog replays it after a reconnect: taken once.
+        h.on_frame(f, &sous, &sam());
+        assert!(h.take_canvas().is_empty());
+
+        let f = from_guest(&mut g, part("other-9", "AAEC"), &mut seq);
+        h.on_frame(f, &sous, &sam());
+        assert!(h.take_canvas().is_empty(), "a bead outside the project");
+        let mut ask = part("other-9", "");
+        ask.op = "list".into();
+        ask.doc = "other-9".into();
+        let f = from_guest(&mut g, ask.clone(), &mut seq);
+        h.on_frame(f, &sous, &sam());
+        assert!(h.take_canvas().is_empty(), "nor a list of its canvases");
+        ask.doc = "yoke-1".into();
+        let f = from_guest(&mut g, ask, &mut seq);
+        h.on_frame(f, &sous, &sam());
+        assert_eq!(h.take_canvas()[0].part.op, "list");
+
+        // The host's parts reach the guest; another guest's never do.
+        let p = part("yoke-1", "AQID");
+        let out = h.canvas_frame(&p).unwrap();
+        assert!(
+            g.take_canvas().resync,
+            "connected: the window syncs its canvases"
+        );
+        g.on_frame(
+            relayed(vec![out.clone()], "m2", &mut seq).remove(0),
+            Instant::now(),
+        );
+        assert!(g.take_canvas().parts.is_empty());
+        g.on_frame(relayed(vec![out], HOST, &mut seq).remove(0), Instant::now());
+        assert_eq!(
+            g.take_canvas(),
+            CanvasTake {
+                parts: vec![p],
+                resync: false
+            }
+        );
+    }
+
+    #[test]
+    fn a_canvas_part_over_the_limits_is_never_sealed() {
+        use crate::canvas_room::tests::part;
+        let d = tempfile::tempdir().unwrap();
+        let (h, mut g) = pair(d.path());
+        g.hello(true, None);
+        let mut big = part("yoke-1", "AAEC");
+        big.parts = crate::canvas_room::PARTS_MAX + 1;
+        assert!(g
+            .queue_canvas(&[part("yoke-1", "AAEC"), big.clone()])
+            .is_err());
+        assert!(
+            g.take_canvas_out().is_empty(),
+            "none of a refused batch is sent"
+        );
+        assert!(h.canvas_frame(&big).is_err());
+        assert!(h.canvas_frame(&part("../etc", "AAEC")).is_err());
+        // Queued, then the connection dropped: not sent in bulk on the next one.
+        g.queue_canvas(&[part("yoke-1", "AAEC")]).unwrap();
+        g.disconnected();
+        assert!(g.take_canvas_out().is_empty());
+        // Edited while disconnected: nothing piles up; the reconnect asks for a sync.
+        g.take_canvas();
+        g.queue_canvas(&[part("yoke-1", "AAEC")]).unwrap();
+        assert!(g.take_canvas_out().is_empty());
+        g.hello(false, None);
+        assert!(
+            !g.take_canvas().resync,
+            "not admitted: the relay would refuse a sync"
+        );
+        g.hello(true, None);
+        assert!(g.take_canvas().resync);
     }
 
     #[test]
@@ -1704,7 +1918,7 @@ mod tests {
             &crate::relay::base()
         ));
         let g = Guest::new(d.path().join("guest"));
-        g.start(Arc::new(|| {}));
+        g.start(Arc::new(|| {}), Arc::new(|| {}));
         assert!(g.view().is_none(), "no connection, so no token sent");
     }
 
@@ -1863,7 +2077,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join(FILE), "{torn").unwrap();
         let g = Guest::new(d.path().to_path_buf());
-        g.start(Arc::new(|| {}));
+        g.start(Arc::new(|| {}), Arc::new(|| {}));
         assert!(g.view().is_none());
         g.choose_host().unwrap();
         assert_eq!((g.mode(), launch_mode(d.path())), (Mode::Host, Mode::Host));

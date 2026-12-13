@@ -47,7 +47,7 @@ import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
 import { isUnreachable, type Project, type UiError } from "./logic";
 import { attachedCanvases, canvasPath, hasCanvas, newCanvasId } from "./canvas/canvasLogic";
 import { workerLine, type Worker } from "./ownerLogic";
-import type { CanvasPanel } from "./canvas/panel";
+import type { CanvasPanel, LivePanel } from "./canvas/panel";
 import type { CanvasAdapter } from "./canvas/adapter";
 import type { BeadMention } from "./thread";
 
@@ -102,6 +102,8 @@ class Board {
   private canvas: CanvasPanel | null = null;
   /** Pictures of attached canvases by `bead/canvas`: an object URL, or "" when there's none to show. */
   private readonly previews = new Map<string, string>();
+  /** On a guest's Mac: the canvases the host says each card has; "asking" until it answers, null if it didn't. */
+  private readonly hostCanvases = new Map<string, string[] | null | "asking">();
   private readonly previewing = new Set<string>();
   /** Bumped per `bead/canvas` when its picture goes stale, so a load already under way for it is dropped. */
   private readonly previewGen = new Map<string, number>();
@@ -236,6 +238,8 @@ class Board {
     if (this.detail?.id !== id) this.mentionsOpen = false;
     // A picture that couldn't be drawn last time is tried again.
     for (const [key, url] of [...this.previews]) if (url === "") this.previews.delete(key);
+    // A guest asks the host again each time: a canvas may have been added since.
+    this.hostCanvases.delete(id);
     this.detail = { id, data: null };
     this.focusDrawer = true;
     // A guest's card is drawn from the snapshot as it is at each render.
@@ -353,8 +357,10 @@ class Board {
   }
 
   /** Open one of the card's canvases over the board's right side: `canvas`, one
-   *  already added to it, or with none a new, blank one. */
+   *  already added to it, or with none a new, blank one (never on a guest's Mac,
+   *  which can't add one). */
   private async openCanvas(id: string, canvas?: string) {
+    if (this.room && canvas === undefined) return;
     if (this.opening || (this.canvas?.bead === id && (canvas === undefined || this.canvas.canvas === canvas))) return;
     if (this.canvas && !(await this.closeCanvas())) return;
     const close = h("button", { type: "button", class: "close", "aria-label": "Close", title: "Close" }, icon(X, 15));
@@ -364,16 +370,20 @@ class Board {
     const name = canvas ?? newCanvasId();
     const opening = (this.opening = {});
     // A canvas just closed may still be saving: its file is read once that save lands.
-    Promise.all([import("./canvas/panel"), this.closing])
-      .then(([{ CanvasPanel }]) => {
+    Promise.all([import("./canvas/panel"), this.closing, canvas === undefined ? null : this.liveCanvas(id, canvas)])
+      .then(([{ CanvasPanel }, , live]) => {
         if (this.opening !== opening || this.stopped) return;
         this.opening = null;
         const panel = new CanvasPanel(id, this.project.id, this.call, head, {
           canvas: name,
           attached: canvas !== undefined,
           kind,
-          onAttached: () => void this.attachedCanvas(id, name),
+          onAttached: () =>
+            void this.attachedCanvas(id, name)
+              .then(() => this.goLive(id, name))
+              .catch(() => {}),
           onDiscard: () => void this.closeCanvas(true),
+          live,
         });
         this.canvas = panel;
         this.el.append(panel.el);
@@ -384,6 +394,48 @@ class Board {
         this.opening = null;
         this.toast(`Couldn't open the canvas: ${asUiError(e).message}`);
       });
+  }
+
+  /** A canvas just added while this project has a room opens again shared live, so
+   *  guests' edits and this tab's never race to its file. */
+  private async goLive(bead: string, canvas: string) {
+    if (this.room) return;
+    (await import("./canvas/live")).forgetAdded(this.project.id, bead);
+    if (this.canvas?.bead !== bead || this.canvas.canvas !== canvas) return;
+    if (!(await this.call<unknown>("room_view", { id: this.project.id }).catch(() => null))) return;
+    if (this.canvas?.canvas === canvas && (await this.closeCanvas())) await this.openCanvas(bead, canvas);
+  }
+
+  /** In a room an added canvas is shared live: a guest's always, the host's when this project has a room open. */
+  private async liveCanvas(bead: string, canvas: string): Promise<LivePanel | null> {
+    if (this.room) return (await import("./canvas/live")).guestPanel(this.call, bead, canvas);
+    const room = await this.call<unknown>("room_view", { id: this.project.id }).catch(() => null);
+    return room ? (await import("./canvas/live")).hostPanel(this.project.id, this.call, bead, canvas) : null;
+  }
+
+  /** A guest's view of a card's canvases: the host says which there are, and each opens shared live. */
+  private hostCanvasesSection(bead: string): HTMLElement | null {
+    const ids = this.hostCanvases.get(bead);
+    if (ids === undefined) {
+      this.hostCanvases.set(bead, "asking");
+      void import("./canvas/live")
+        .then((m) => m.guestCanvases(this.call, bead))
+        .catch(() => null)
+        .then((got) => {
+          if (this.stopped || this.hostCanvases.get(bead) !== "asking") return;
+          this.hostCanvases.set(bead, got);
+          this.render();
+        });
+    }
+    if (ids === undefined || ids === "asking") return h("p", { class: "muted" }, "Asking the host for this task's canvases…");
+    if (ids === null) return h("p", { class: "muted" }, "The host didn't say which canvases this task has. Open it again to ask again.");
+    if (!ids.length) return null;
+    const buttons = ids.map((canvas, i) => {
+      const b = h("button", { type: "button", class: "canvas-thumb", "data-canvas": canvas }, `Canvas ${i + 1}`);
+      b.addEventListener("click", () => void this.openCanvas(bead, canvas));
+      return b;
+    });
+    return h("section", { class: "canvases" }, h("h3", {}, `Canvases (${ids.length})`), h("div", { class: "canvas-thumbs" }, ...buttons));
   }
 
   /** Back to the card's details. The canvas saves first; if it can't, it stays open
@@ -1032,7 +1084,7 @@ class Board {
         this.unblockSection(known, byId, data.comments),
         b.description ? h("div", { class: "desc" }, b.description) : h("p", { class: "muted" }, "No description."),
         this.mentionsSection(b.id),
-        this.room ? null : this.canvasesSection(b.id, data.comments),
+        this.room ? (hasCanvas(b.issue_type) ? this.hostCanvasesSection(b.id) : null) : this.canvasesSection(b.id, data.comments),
         // The host's snapshot carries no comments: say so rather than count none.
         this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : h("h3", {}, `Comments (${data.comments.length})`),
         ...data.comments.map((c) =>

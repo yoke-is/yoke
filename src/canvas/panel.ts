@@ -1,8 +1,9 @@
 // A canvas open beside the board. A new one starts blank and is kept only once
 // it is added to its task (or epic); one already added loads from the project
 // folder. Once added, each edit is saved back, with a picture of it for agents.
+// In a room, an added canvas is also shared live (see live.ts).
 import "./canvas.css";
-import { loadAdapter, type CanvasAdapter, type CanvasEditor } from "./adapter";
+import { loadAdapter, type CanvasAdapter, type CanvasEditor, type CanvasLink } from "./adapter";
 import { SaveQueue, type SaveState } from "./canvasLogic";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -20,7 +21,20 @@ function message(e: unknown): string {
   return e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e);
 }
 
+/** A canvas shared with a room (see live.ts). */
+export interface LivePanel {
+  /** The scene to draw first, as file text, or null for a blank canvas. */
+  initial(): Promise<string | null>;
+  link: CanvasLink;
+  /** False on a guest's Mac: the host keeps the file, so this tab saves nothing. */
+  saves: boolean;
+  /** `f` hears what went wrong sharing it; returns a function that stops it. */
+  problems(f: (message: string) => void): () => void;
+  close(): void;
+}
+
 const SAVED = "Saved in the project folder.";
+const SHARED = "Shared live with the room. The host's Mac keeps the file.";
 /** A picture for agents: at most this many px on its longer side, which keeps it well under the backend's cap. */
 const PICTURE_PX = 2400;
 /** A picture that takes longer is skipped: the canvas is kept without one. */
@@ -38,6 +52,8 @@ export interface CanvasOptions {
   onAttached?: () => void;
   /** "Close without saving" (or "without adding") was pressed. */
   onDiscard?: () => void;
+  /** Shared with a room: drawn from, and edited into, the room's live canvas. Only an added canvas is. */
+  live?: LivePanel | null;
 }
 
 export class CanvasPanel {
@@ -59,6 +75,9 @@ export class CanvasPanel {
   /** The newest scene of a canvas not added yet. */
   private draft: { text: string; empty: boolean } | null = null;
   private adding = false;
+  private readonly live: LivePanel | null;
+  /** Stops hearing the room's problems. */
+  private readonly unheard: () => void;
   private closed = false;
   private closing: Promise<boolean> | null = null;
   /** Close even if the last save fails: set even while an earlier close is still saving. */
@@ -80,7 +99,9 @@ export class CanvasPanel {
   ) {
     this.canvas = opts.canvas;
     this.attached = opts.attached;
-    this.status.textContent = this.attached ? SAVED : NEW;
+    this.live = opts.live ?? null;
+    this.status.textContent = this.live && !this.live.saves ? SHARED : this.attached ? SAVED : NEW;
+    this.unheard = this.live?.problems((m) => this.say(m)) ?? (() => {});
     this.add = h("button", { type: "button", class: "add-canvas", disabled: "" }, `Add to ${opts.kind}`);
     this.add.hidden = this.attached;
     this.add.addEventListener("click", () => void this.attach());
@@ -99,12 +120,16 @@ export class CanvasPanel {
   async start() {
     this.host.append(h("p", { class: "canvas-note" }, "Opening the canvas…"));
     try {
-      const scene = this.attached ? this.call<string | null>("canvas_load", { id: this.projectId, bead: this.bead, canvas: this.canvas }) : null;
+      const scene = this.live
+        ? this.live.initial()
+        : this.attached
+          ? this.call<string | null>("canvas_load", { id: this.projectId, bead: this.bead, canvas: this.canvas })
+          : null;
       const [adapter, initial] = await Promise.all([this.adapter(), scene]);
       if (this.closed) return;
       this.host.replaceChildren();
       this.lib = adapter;
-      this.editor = adapter.mount(this.host, initial, (s) => this.edited(s));
+      this.editor = adapter.mount(this.host, initial, (s) => this.edited(s), this.live?.link);
     } catch (e) {
       if (this.closed) return;
       this.host.replaceChildren(h("p", { class: "canvas-note error" }, `Couldn't open this canvas: ${message(e)}`));
@@ -140,6 +165,8 @@ export class CanvasPanel {
       document.removeEventListener("visibilitychange", this.hidden);
       this.editor?.destroy();
       this.editor = null;
+      this.unheard();
+      this.live?.close();
       this.el.remove();
       return true;
     })();
@@ -147,6 +174,8 @@ export class CanvasPanel {
   }
 
   private edited(s: { text: string; empty: boolean }) {
+    // A guest's edit reaches the host's file through the room.
+    if (this.live && !this.live.saves) return;
     if (this.attached) return this.queue.push(s);
     this.draft = s;
     this.add.disabled = s.empty || this.adding;
@@ -206,26 +235,34 @@ export class CanvasPanel {
     return { id: this.projectId, bead: this.bead, canvas: this.canvas };
   }
 
-  /** A PNG of `scene`, base64, or null when it can't be drawn in time. */
   private async png(scene: string): Promise<string | null> {
-    const lib = this.lib;
-    if (!lib) return null;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<null>((r) => (timer = setTimeout(() => r(null), PICTURE_MS)));
-    try {
-      const drawn = lib.preview(scene, PICTURE_PX).then(base64);
-      return await Promise.race([drawn, late]);
-    } catch {
-      return null;
-    } finally {
-      clearTimeout(timer);
-    }
+    return this.lib ? picture(this.lib, scene) : null;
+  }
+
+  /** A problem sharing the canvas, in words already. */
+  private say(message: string) {
+    this.status.textContent = message;
+    this.status.classList.add("error");
   }
 
   private show(s: SaveState) {
     this.status.textContent = s.kind === "saving" ? "Saving…" : s.kind === "saved" ? SAVED : `Couldn't save: ${s.message}`;
     this.status.classList.toggle("error", s.kind === "failed");
     if (s.kind === "saved") this.discard.hidden = true;
+  }
+}
+
+/** A PNG of `scene` for agents, base64, or null when it can't be drawn in time. */
+export async function picture(lib: CanvasAdapter, scene: string): Promise<string | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((r) => (timer = setTimeout(() => r(null), PICTURE_MS)));
+  try {
+    const drawn = lib.preview(scene, PICTURE_PX).then(base64);
+    return await Promise.race([drawn, late]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
