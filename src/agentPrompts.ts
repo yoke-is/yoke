@@ -80,6 +80,11 @@ export function waitingNames(p: Project): string[] {
     .map((x) => agentName(p, { name: x.agent, role: role(x.agent) }, agents.aliases[p.id]));
 }
 
+/** The kitchen names of the project's agents waiting at a prompt (the same list as `waitingNames`). */
+export function waitingAgents(p: Project): string[] {
+  return (prompts.open.get(p.id) ?? []).map((x) => x.agent);
+}
+
 /** Press option `n` (1-based) of `ask`, if that same prompt is still on screen. */
 export async function answerPrompt(p: Project, ask: AgentPrompt, n: number) {
   if (prompts.sending.has(ask.id)) return;
