@@ -84,20 +84,20 @@ function closeWhatsNew() {
 
 // The dialog as built for these notes. A render (a voice countdown, a poll) takes it out of the
 // page and puts it back, and the browser resets the scroll of a box taken out.
-let shown: { notes: WhatsNew; el: HTMLElement } | null = null;
+let built: { notes: WhatsNew; el: HTMLElement } | null = null;
 
 /** "What's new in Yoke vX", closed by its X, Escape or a click outside. */
 export function whatsNewModal(): HTMLElement | null {
   const w = updates.whatsNew;
-  if (!w) return (shown = null);
-  if (shown?.notes === w) {
+  if (!w) return (built = null);
+  if (built?.notes === w) {
     // Still in the page while the render builds: read where the reader is, and put it back
     // once the render (which attaches what this returns in the same task) has run.
-    if (shown.el.isConnected) {
-      const scrolled = [shown.el, ...shown.el.querySelectorAll("*")].filter((b) => b.scrollTop > 0).map((b) => [b, b.scrollTop] as const);
+    if (built.el.isConnected) {
+      const scrolled = [built.el, ...built.el.querySelectorAll("*")].filter((b) => b.scrollTop > 0).map((b) => [b, b.scrollTop] as const);
       queueMicrotask(() => scrolled.forEach(([b, top]) => (b.scrollTop = top)));
     }
-    return shown.el;
+    return built.el;
   }
   const scrim = h(
     "div",
@@ -111,7 +111,7 @@ export function whatsNewModal(): HTMLElement | null {
     ),
   );
   scrim.addEventListener("click", (e) => e.target === scrim && closeWhatsNew());
-  shown = { notes: w, el: scrim };
+  built = { notes: w, el: scrim };
   return scrim;
 }
 
