@@ -549,7 +549,12 @@ impl GuestRoom {
     ) -> Option<(String, T)> {
         match self.key.open(Sender::Host, kind, &self.j.room, body) {
             Ok((id, plain)) => match serde_json::from_slice(&plain) {
-                Ok(v) => Some((id, v)),
+                Ok(v) => {
+                    if self.problem.as_deref() == Some(crate::seal::UPDATE_REQUIRED) {
+                        self.problem = None;
+                    }
+                    Some((id, v))
+                }
                 Err(e) => {
                     eprintln!("yoke: an unreadable {kind} from the host: {e}");
                     None
@@ -581,6 +586,16 @@ impl GuestRoom {
             return;
         }
         let body = f.body.clone().unwrap_or_default();
+        if matches!(
+            f.kind.as_str(),
+            "presence" | "event" | "beads" | "agents" | "yjs" | "ack"
+        ) && matches!(
+            crate::seal::check_version(&body),
+            Err(crate::seal::SealError::Version)
+        ) {
+            self.problem = Some(crate::seal::UPDATE_REQUIRED.into());
+            return;
+        }
         match f.kind.as_str() {
             "presence" => {
                 if let Some((id, v)) = self.open_body::<serde_json::Value>("presence", &body) {
@@ -1290,6 +1305,28 @@ mod tests {
                 f
             })
             .collect()
+    }
+
+    #[test]
+    fn legacy_frame_requests_an_update_without_consuming_its_sequence() {
+        let d = tempfile::tempdir().unwrap();
+        let (h, mut g) = pair(d.path());
+        g.on_frame(
+            Frame {
+                kind: "event".into(),
+                from: Some(HOST.into()),
+                seq: Some(10),
+                body: Some(format!("e1.{}", "AA".repeat(40))),
+                ..Default::default()
+            },
+            Instant::now(),
+        );
+        assert_eq!(g.j.last_seq, 0);
+        assert!(g.problem.as_deref().unwrap().contains("Update Yoke"));
+        let mut beat = h.presence();
+        beat.from = Some(HOST.into());
+        g.on_frame(beat, Instant::now());
+        assert!(g.problem.is_none(), "a matching host can recover");
     }
 
     #[test]
