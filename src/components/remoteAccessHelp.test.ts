@@ -44,3 +44,17 @@ it("closes the visible guide on Escape even when a redraw leaves focus outside i
   document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
   expect(guide.open).toBe(false); expect(document.activeElement).toBe(guide.querySelector('summary'));
 });
+it("wraps keyboard focus, respects a different modal and closes on the scrim", () => {
+  const note = remoteProblemNote({ ...p, id: "trap-guide" }, { label: "Identity", action: "Compare keys", help: "identity" }); document.body.append(note);
+  const guide = note.querySelector('details')!; guide.open = true;
+  const stops = [...guide.querySelectorAll<HTMLElement>('.remote-access-guide button')];
+  const key = (shiftKey = false) => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true }));
+  stops.at(-1)!.focus(); key(); expect(document.activeElement).toBe(stops[0]);
+  stops[0].focus(); key(true); expect(document.activeElement).toBe(stops.at(-1));
+  document.body.tabIndex = -1; document.body.focus();
+  document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })); expect(document.activeElement).toBe(stops.at(-1));
+  document.body.removeAttribute('tabindex');
+  const other = document.createElement('div'); other.setAttribute('aria-modal','true'); document.body.append(other);
+  document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); expect(guide.open).toBe(true); other.remove();
+  guide.querySelector<HTMLElement>('.remote-help-scrim')!.click(); expect(guide.open).toBe(false); expect(document.activeElement).toBe(guide.querySelector('summary'));
+});
