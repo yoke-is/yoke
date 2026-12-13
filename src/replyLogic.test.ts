@@ -26,7 +26,13 @@ it("does not let quoted text forge a context boundary or a fresh approval", () =
   expect(decodeReply(context)).toEqual(malicious);
 });
 
-it("quotes a Markdown table as one row per line", async () => {
-  const { quoteText } = await import("./replyLogic");
+it("quotes a Markdown table as one row per line", () => {
   expect(quoteText("| A | B |\n| --- | --- |\n| 1 | 2 |")).toBe("A | B\n1 | 2");
+});
+it("bounds long quotes while retaining the original link identity", () => {
+  const context = encodeReply({ ...ref, text: "x".repeat(100000) });
+  const decoded = decodeReply(context)!;
+  expect(decoded.text.length).toBeLessThanOrEqual(8000);
+  expect(decoded.text).toContain("[Quote shortened]");
+  expect(decoded.id).toBe(ref.id);
 });

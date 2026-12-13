@@ -1,6 +1,6 @@
 // Match the folded thread's display anchors back to durable source events.
 import { authorName, turns, type ChatEvent, type ReplyPart } from "./thread";
-import { quoteText, type ReplyReference } from "./replyLogic";
+import { quoteText, compactQuote, type ReplyReference } from "./replyLogic";
 
 type Row = ReplyReference & { anchor: string };
 const same = (event: ChatEvent, part: ReplyPart): boolean => {
@@ -10,8 +10,16 @@ const same = (event: ChatEvent, part: ReplyPart): boolean => {
   return event.type === "bot" && event.role === "bot" && event.from === part.from;
 };
 
-/** Runs on selection or navigation, not once for every message during a redraw. */
+const cached = new WeakMap<ChatEvent[], Row[]>();
+const fingerprint = (text: string): string => {
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
+  return `${text.length}:${hash >>> 0}`;
+};
+/** Thread updates replace the event array; share its folded source index across rendered quotes. */
 function rows(events: ChatEvent[]): Row[] {
+  const found = cached.get(events);
+  if (found) return found;
   const byId = new Map<string, { event: ChatEvent; index: number }[]>();
   const seen = new Set<string>();
   events.forEach((event, index) => {
@@ -32,17 +40,18 @@ function rows(events: ChatEvent[]): Row[] {
       if (part.note) return;
       const at = candidates.findIndex(({ event }) => same(event, part));
       if (at < 0) return;
-      const { event, index } = candidates.splice(at, 1)[0];
-      const source = event.type === "reply" ? `reply|${event.id}|${event.file}` : event.type === "posted" ? `posted|${event.id}` : `bot|${event.id}|${index}`;
+      const { event } = candidates.splice(at, 1)[0];
+      const source = event.type === "reply" ? `reply|${event.id}|${event.file}` : event.type === "posted" ? `posted|${event.id}` : `bot|${event.id}|${event.at}|${JSON.stringify("from" in event ? event.from : "")}|${fingerprint(part.text)}`;
       result.push({ id: turn.id, source, from: part.from || turn.label || "Concierge", text: part.text, anchor: `${turn.id}#${n}` });
     });
   }
+  cached.set(events, result);
   return result;
 }
 
 export function sourceAt(events: ChatEvent[], anchor: string): ReplyReference | null {
   const row = rows(events).find((item) => item.anchor === anchor);
-  return row ? { id: row.id, source: row.source, from: row.from, text: quoteText(row.text) } : null;
+  return row ? { id: row.id, source: row.source, from: row.from, text: compactQuote(quoteText(row.text)) } : null;
 }
 
 export function sourceAnchor(events: ChatEvent[], ref: ReplyReference): string | null {

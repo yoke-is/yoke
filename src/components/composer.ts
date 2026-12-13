@@ -334,7 +334,10 @@ function build(): Built {
         return;
       }
       if (failed) throw failed.error;
-      const message = chat.sendError.get(p.id) ?? SEND_FAILED;
+      const problem = chat.sendError.get(p.id) ?? SEND_FAILED;
+      const message = reply && problem.startsWith("A selection goes to a Concierge")
+        ? "Quoted replies go to a Concierge or project agent. Remove the quote to message a Plow bot."
+        : problem;
       // The composer's banner says it; don't say it twice.
       chat.sendError.delete(p.id);
       render();
