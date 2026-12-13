@@ -2,6 +2,7 @@ import "./agentReference.css";
 import { agentName, kindOf } from "../agentLogic";
 import { button } from "../dom";
 import type { AgentState, Project } from "../logic";
+import { markColor } from "./agentColor";
 import { kindIcon } from "./kindIcon";
 
 /** Resolve prose names against this project's current roster, never a global alias list. */
@@ -32,7 +33,9 @@ export function agentReferences(
     if (index > start) runs.push(text.slice(start, index));
     const agent = names.get(match[0])!;
     const kind = kindOf(agent.backend);
-    const pill = button([kind ? kindIcon(kind) : null, match[0]], () => open(p, agent.name), "chip agent-pill");
+    const { color, why } = markColor(p.id, agent);
+    const pill = button([kind ? kindIcon(kind) : null, match[0]], () => open(p, agent.name), `chip agent-pill mark-${color}`);
+    pill.title = why;
     pill.setAttribute("aria-label", `Live view of ${match[0]}`);
     runs.push(pill);
     start = index + match[0].length;
