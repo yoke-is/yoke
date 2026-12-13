@@ -19,6 +19,8 @@ export interface Person {
   org: string | null;
   /** That organization's name, when Clerk gave one. */
   org_name: string | null;
+  /** Managed-only account actions are offered only after the service is available. */
+  memory_managed?: boolean;
 }
 
 /** Undefined until the first read; null when signed out. */
@@ -185,8 +187,8 @@ export function personChip(): HTMLElement | null {
           p.org ? button("Manage team", () => void call("auth_manage_team").catch(() => {}), "link") : null,
           accountError ? h("p", { class: "error", role: "alert" }, accountError) : null,
           button("Sign out", () => void signOut(), "link"),
-          button("Remove this device", () => { menuOpen = false; accountAction = "remove"; accountOwner = p.user_id; render(); }, "link"),
-          button("Delete account", () => { menuOpen = false; accountAction = "delete"; accountOwner = p.user_id; render(); }, "link"),
+          p.memory_managed ? button("Remove this device", () => { menuOpen = false; accountAction = "remove"; accountOwner = p.user_id; render(); }, "link") : null,
+          p.memory_managed ? button("Delete account", () => { menuOpen = false; accountAction = "delete"; accountOwner = p.user_id; render(); }, "link") : null,
         )
       : null,
     chip,

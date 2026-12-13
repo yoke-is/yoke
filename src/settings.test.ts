@@ -354,3 +354,30 @@ it("shows a person-scoped managed key without manual replacement controls", asyn
   try { await flush(); expect(el.textContent).toContain("Saved in Keychain for your account on this device"); expect(el.querySelector('input[name="sparkle_key"]')).toBeNull(); expect(el.querySelector('button.replace-sparkle-key')).toBeNull(); }
   finally { el.remove(); }
 });
+
+it("keeps manual Memory key entry working without provisioning UI when the relay is unconfigured", async () => {
+  let hasKey = false;
+  const call = vi.fn(async (cmd: string, a?: Record<string, unknown>) => {
+    if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "", sparkle: { projects: ["p1"], has_key: hasKey, managed: false } };
+    if (cmd === "accounts_list") return [];
+    if (cmd === "set_sparkle_key") hasKey = !!a?.key;
+    return null;
+  });
+  const { closeSettings, settingsView } = await import("./settings");
+  closeSettings(); const el = settingsView(call as never, () => {}); document.body.append(el);
+  try {
+    await flush();
+    const key = el.querySelector<HTMLInputElement>('input[name="sparkle_key"]')!;
+    expect(key).not.toBeNull();
+    expect(el.textContent).not.toContain("Memory setup is pending");
+    expect(el.textContent).not.toContain("Set up Memory");
+    key.value = "spk_test_manual_fixture"; key.dispatchEvent(new Event("input"));
+    [...key.parentElement!.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Save")!.click();
+    await flush();
+    expect(call).toHaveBeenCalledWith("set_sparkle_key", { key: "spk_test_manual_fixture" });
+    expect(el.textContent).toContain("Saved in Keychain");
+    expect(el.querySelector(".error")).toBeNull();
+    for (let i=0; i<5; i++) { settingsView(call as never, () => {}); await flush(); }
+    expect(call.mock.calls.some(([cmd]) => cmd === "memory_setup")).toBe(false);
+  } finally { el.remove(); }
+});
