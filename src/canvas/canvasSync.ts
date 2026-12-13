@@ -111,7 +111,7 @@ function nonce(): number {
 }
 
 /** The SHA-256 of `text`'s UTF-8 bytes, in lowercase hex, as `canvas_stamp` gives a file's. */
-async function sha256(text: string): Promise<string> {
+export async function sha256(text: string): Promise<string> {
   const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
@@ -297,6 +297,8 @@ export class CanvasRoom {
     private readonly list: (bead: string) => Promise<string[]> = async () => [],
     /** Host only: the SHA-256 of a canvas's file now, or null with none. Given, the room checks every CHECK_MS. */
     private readonly stamp?: (doc: string) => Promise<string | null>,
+    /** How a scene's text is hashed to compare with `stamp`. */
+    private readonly hash: (text: string) => Promise<string> = sha256,
   ) {
     if (role === "host" && stamp) this.checker = setInterval(() => void this.check(), CHECK_MS);
   }
@@ -335,7 +337,7 @@ export class CanvasRoom {
     if (this.role === "host") {
       entry.ready = this.load(doc).then(async (text) => {
         canvas.seed(text);
-        entry.known = text === null ? null : await sha256(text);
+        entry.known = text === null ? null : await this.hash(text);
         return canvas;
       });
       entry.ready.catch(() => this.docs.delete(doc));
@@ -451,7 +453,7 @@ export class CanvasRoom {
         e.writing++;
         try {
           await this.save(doc, s.text, s.empty);
-          e.known = await sha256(s.text);
+          e.known = await this.hash(s.text);
         } finally {
           e.writing--;
           e.saved++;
