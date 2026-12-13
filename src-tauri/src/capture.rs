@@ -27,6 +27,9 @@ pub struct Attachment {
     /// A small PNG of an image, as a data URL, for the composer to show; none for other files.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thumb: Option<String>,
+    /// A readable PNG stored with the chat message, independent of the picked file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
 }
 
 /// The longest side of a thumbnail in pixels: sharp at the composer's size on a Retina screen.
@@ -44,6 +47,10 @@ fn thumbnail(file: &Path) -> Option<String> {
 
 /// `thumbnail`, made in `dir` and deleted from it once read.
 fn thumbnail_in(file: &Path, dir: &Path) -> Option<String> {
+    image_in(file, dir, THUMB_PX, THUMB_MAX)
+}
+
+fn image_in(file: &Path, dir: &Path, pixels: u32, max_bytes: usize) -> Option<String> {
     use base64::Engine;
     let ext = file.extension()?.to_str()?.to_ascii_lowercase();
     if !IMAGE_EXTS.contains(&ext.as_str()) {
@@ -52,7 +59,7 @@ fn thumbnail_in(file: &Path, dir: &Path) -> Option<String> {
     let out = dir.join(format!("{}.png", ulid::Ulid::new()));
     let args = [
         "-Z".to_string(),
-        THUMB_PX.to_string(),
+        pixels.to_string(),
         "-s".into(),
         "format".into(),
         "png".into(),
@@ -71,7 +78,7 @@ fn thumbnail_in(file: &Path, dir: &Path) -> Option<String> {
     let bytes = fs::read(&out).ok();
     let _ = fs::remove_file(&out);
     let bytes = bytes
-        .filter(|b| ran.is_ok_and(|r| r.success()) && !b.is_empty() && b.len() <= THUMB_MAX)?;
+        .filter(|b| ran.is_ok_and(|r| r.success()) && !b.is_empty() && b.len() <= max_bytes)?;
     Some(format!(
         "data:image/png;base64,{}",
         base64::engine::general_purpose::STANDARD.encode(bytes)
@@ -129,6 +136,7 @@ pub fn attach(b: &KitchenBridge, project: &Project, file: &Path) -> Result<Attac
             path: resolved.to_string_lossy().into_owned(),
             name,
             thumb: thumbnail(&resolved),
+            image: image_in(&resolved, &private_dir("yoke-images")?, 1600, 4 << 20),
         });
     }
     let too_big = || {
@@ -159,6 +167,7 @@ pub fn attach(b: &KitchenBridge, project: &Project, file: &Path) -> Result<Attac
         path,
         name,
         thumb: thumbnail(&resolved),
+        image: image_in(&resolved, &private_dir("yoke-images")?, 1600, 4 << 20),
     })
 }
 
@@ -465,6 +474,12 @@ mod tests {
         let png = d.path().join("dot.png");
         // A 1x1 PNG.
         fs::write(&png, b64.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==").unwrap()).unwrap();
+        let attachment = attach(&rig.bridge, &p, &png).unwrap();
+        let saved = serde_json::to_value(&attachment).unwrap();
+        assert!(saved["image"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,"));
         let thumb = attach(&rig.bridge, &p, &png)
             .unwrap()
             .thumb
