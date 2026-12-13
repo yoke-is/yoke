@@ -24,7 +24,8 @@ in kitchens Yoke doesn't own the processes of.
   it too. The key only ever stops: pressing it while stopped does nothing new (D4), so a
   double press or key repeat can't resume. No confirmation: stopping is the safe direction,
   and Resume undoes it. If macOS refuses the shortcut (another app holds it), Settings says
-  so and the menu item and button still work.
+  so and the menu item and button still work. Settings describes the key as stopping every
+  agent, schedule and connection, and names the one exception: the person's own terminals.
 - **D2 Stop means, per piece:**
   - Agents: `kitchen suspend` for every kitchen behind this person's own projects in
     `projects.json`, on this Mac or on their own ssh hosts, including kitchens Yoke didn't
@@ -40,16 +41,21 @@ in kitchens Yoke doesn't own the processes of.
   - Voice: listening stops and a pending countdown send is dropped, not sent.
   - Grok: an in-flight call is cancelled and its partial reply discarded.
   - Terminals: left running. They are the person's own shells, and closing them would
-    lose state Resume can't bring back. The bar says "Terminals keep running".
+    lose state Resume can't bring back. The bar says "Terminals keep running". This is the
+    one accepted exception to AGENTS.md's "one key stops everything", and the spec PR asks
+    for that wording to change with it.
   - Updater: a download in progress is cancelled. A ready update stays ready.
   - Reading keeps working: the window still shows projects, chat, board and agents.
 - **D3 Order and speed.** In-process pieces stop first, at once (set flags, no waiting).
   Then every kitchen is suspended in parallel, each with a 20 s timeout. The key returns
   immediately; results arrive as each kitchen answers.
 - **D4 Stopped is a state.** It is saved in `stopped.json` in the app's data folder: when,
-  how (key, menu, phone), and per kitchen its state before the first stop and its result.
-  A relaunch stays stopped; an unreadable `stopped.json` counts as stopped (fail closed),
-  with Resume offered. Stopping while stopped is idempotent: it retries only the kitchens
+  how (key, menu, phone), and per kitchen `{before, result}`: `before` is `running` or
+  `suspended`, written once at the first stop; `result` is `suspended`, `running` or
+  `unreachable`.
+  A relaunch stays stopped. An unreadable `stopped.json` counts as stopped (fail closed):
+  it is kept as `stopped.json.unreadable`, and Resume lists the project kitchens that are
+  suspended now and reopens the ones the person ticks. Stopping while stopped is idempotent: it retries only the kitchens
   not yet suspended and merges their results, never dropping or rewriting an entry, so a
   kitchen this stop suspended is always resumed.
   While stopped, anything that starts work is refused with "Everything is stopped. Resume
@@ -60,8 +66,10 @@ in kitchens Yoke doesn't own the processes of.
   unreachable. Each kitchen shows a line: suspended, still running (with Retry), or
   couldn't be reached (with Retry). Agents in a suspended kitchen read "Stopped", their own
   word, with the gray dot; agents in a kitchen that is still running keep their live state.
-- **D6 Resume.** Only from the Mac, with the bar's Resume button, and only once every
-  kitchen has answered or timed out.
+- **D6 Resume.** Only from the Mac, with the bar's Resume button, enabled once every
+  kitchen has answered or hit its 20 s timeout (a timeout counts as an answer). It reopens
+  only kitchens with `before = running` and `result = suspended`; a kitchen that failed to
+  stop is left alone.
   `kitchen open --resume` runs for exactly the kitchens this stop suspended, and the
   connections reconnect. Voice stays off until the person turns it on. A kitchen that was
   already suspended before the stop stays suspended.
@@ -70,7 +78,8 @@ in kitchens Yoke doesn't own the processes of.
 - **D8 From the phone.** The control room accepts a `stop` op from the paired phone (same
   once-only handling as other ops). It records the op and sends the `done` ack before it
   disconnects. It reconnects on Resume, so a phone retrying the same id then gets
-  `already_handled`. The phone can't resume.
+  `already_handled`. Retrying an unacked stop is always safe, so the phone shows "Sent,
+  waiting for the Mac" until an ack arrives. The phone can't resume.
 
 ## Out of scope
 - Stopping processes Yoke didn't start, and the person's terminals.
@@ -81,8 +90,9 @@ in kitchens Yoke doesn't own the processes of.
 ### Global constraints
 - Stopping never deletes anything: no `kitchen close`, no room close, no unpairing.
 - Every long-running loop starts through one helper, `stop::spawn`, which hands it the
-  shared `Stop`. A test fails on a `thread::spawn` in `src-tauri/src` outside that helper
-  and a short allowlist of one-shot threads, so a new loop can't skip it.
+  shared `Stop`. A test fails on `thread::spawn`, `thread::Builder`, `tokio::spawn` or
+  `async_runtime::spawn` in `src-tauri/src` outside that helper, unless the line carries a
+  `// one-shot: <reason>` comment, so a new loop can't skip it.
 - Never run `kitchen suspend` against a real kitchen in tests: a fake bridge records calls.
 
 ### Chunk 1: the stopped state and everything in-process
@@ -100,7 +110,8 @@ in kitchens Yoke doesn't own the processes of.
 - **Interfaces:** `bridge.suspend(kitchen)`, `bridge.resume(kitchen)` over local and ssh.
 - **Done when:** with a fake bridge, stop suspends every project's kitchen once, in parallel,
   records which ones; a second stop after one kitchen failed retries only that one; resume
-  opens exactly the kitchens the stop suspended. One manual run on a throwaway kitchen
+  opens exactly the kitchens with `before = running, result = suspended`, never one that
+  was suspended before the stop. One manual run on a throwaway kitchen
   (not one serving a project) shows a schedule silent while suspended and back after resume.
 
 ### Chunk 3: the phone
