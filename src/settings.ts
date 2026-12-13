@@ -162,11 +162,6 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
   const yourVoice = voiceprintSection(call);
   const guidelines = h("textarea", { name: "guidelines", rows: "5", "aria-label": "Guidelines", placeholder: "For example: Lead with what needs me. Keep replies short." });
   const instructions = h("textarea", { name: "instructions", rows: "8", "aria-label": "Instructions for new agents", spellcheck: "false" });
-  const sparkleKey = h("input", { type: "password", name: "sparkle_key", "aria-label": "Sparkle API key", autocomplete: "off", spellcheck: "false" });
-  let replacingSparkleKey = false;
-  const focusSparkleKey = () => {
-    (el.querySelector<HTMLInputElement>('input[name="sparkle_key"]') ?? el.querySelector<HTMLButtonElement>("button.replace-sparkle-key"))?.focus({ preventScroll: true });
-  };
   const riskNames = { low: "Low", medium: "Medium", high: "High", very_high: "Very high" } as const;
   const riskInputs = Object.entries(riskNames).map(([key, name]) => ({ key: key as keyof typeof riskNames, name, input: h("textarea", { name: `risk-${key}`, rows: "3", maxlength: "8000", "aria-label": `${name} risk definition` }) }));
   const mergeThreshold = h("select", { "aria-label": "Ask before merging at" }, ...Object.entries(riskNames).map(([key, name]) => h("option", { value: key.replace("_", "-") }, name)));
@@ -377,46 +372,12 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
       });
       return h("label", { class: "check" }, box, `Send ${p.name}'s chat to Sparkle`);
     });
-    sparkleKey.placeholder = "spk_live_…";
-    const saveKey = async (key: string, done: string) => {
-      // WebKit may blur to the body before a clicked button's handler runs.
-      const beganOnBody = document.activeElement === document.body;
-      let restoreFocus = false;
-      await save(async () => {
-        await call("set_sparkle_key", { key });
-        sparkleKey.value = "";
-        replacingSparkleKey = false;
-      }, done, () => {
-        // Capture focus after both calls settle, immediately before rebuilding the controls.
-        restoreFocus = keyControl.contains(document.activeElement) || (beganOnBody && document.activeElement === document.body);
-      });
-      if (restoreFocus && el.isConnected && document.activeElement === document.body) focusSparkleKey();
-    };
-    const saveSparkleKey = btn("Save", () => {
-      const key = sparkleKey.value.trim();
-      if (key) void saveKey(key, "Saved the Sparkle key in your Keychain.");
-    });
-    saveSparkleKey.disabled = !sparkleKey.value.trim();
-    sparkleKey.oninput = () => (saveSparkleKey.disabled = !sparkleKey.value.trim());
-    const keyControl = d?.sparkle?.has_key && !replacingSparkleKey
-      ? h("div", { class: "field" }, "Sparkle API key", h("div", { class: "row" },
-          h("span", { role: "status", "aria-label": "Sparkle API key status" }, "Saved in Keychain"),
-          btn("Replace", () => {
-            replacingSparkleKey = true;
-            sparkleKey.value = "";
-            draw();
-            sparkleKey.focus();
-          }, "replace-sparkle-key"),
-          btn("Remove", () => void saveKey("", "Removed the Sparkle key.")),
+    const keyControl = d?.sparkle?.has_key
+      ? h("div", { class: "field" }, "Legacy Sparkle key", h("div", { class: "row" },
+          h("span", { role: "status", "aria-label": "Sparkle API key status" }, "Saved in Keychain; Memory uses credits"),
+          btn("Remove", () => void save(() => call("set_sparkle_key", { key: "" }), "Removed the legacy Sparkle key.")),
         ))
-      : h("label", { class: "field" }, "Sparkle API key", h("span", { class: "row" }, sparkleKey, saveSparkleKey,
-          d?.sparkle?.has_key ? btn("Cancel", () => {
-            replacingSparkleKey = false;
-            sparkleKey.value = "";
-            draw();
-            focusSparkleKey();
-          }) : null,
-        ));
+      : null;
 
     const parts: (Node | null)[] = [
       h("header", { class: "settings-head" }, h("h1", {}, "Settings"), btn("Done", () => close())),
@@ -482,7 +443,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
         "section",
         {},
         h("h2", {}, "Memory"),
-        h("p", { class: "help" }, "Memory sends a project's chat to Sparkle (sparkle.ai), which finds the decisions, memories and actions in it. Nothing is sent unless you turn a project on here. Sparkle keeps what it's sent, in your Sparkle account."),
+        h("p", { class: "help" }, "Memory sends a project's chat to Sparkle (sparkle.ai), which finds the decisions, memories and actions in it. Nothing is sent unless you turn a project on here, AI Enabled is on, and credits are available. Memory costs 3 credits per minute of Sparkle's measured chat use. Sparkle keeps what it's sent in your Yoke-managed Sparkle account."),
         ...sendBoxes,
         keyControl,
       ),
