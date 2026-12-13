@@ -26,7 +26,7 @@ describe("selection popover", () => {
     const { openPopover } = await import("./popover");
     app.state.projects = [p];
     const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 }, "[Selected in Yoke]\n[REDACTED SECRET]", () => {});
-    expect(pop.el.textContent).toContain("Secret-looking strings were replaced");
+    expect(pop.el.textContent).toContain("This selection contains [REDACTED SECRET] markers");
     await pop.close();
   });
 

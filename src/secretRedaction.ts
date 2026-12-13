@@ -7,8 +7,10 @@ const PREFIXES = ["sk-ant-", "sk-", "spk_", "ghp_", "gho_", "ghu_", "ghs_", "ghr
 export function redactSecrets(text: string): string {
   return text.replace(/[A-Za-z0-9_+\/=\-]+/g, (word) => {
     if (PREFIXES.some((p) => {
-      const at = word.indexOf(p);
-      return at >= 0 && word.length - at - p.length >= 8;
+      for (let at = word.indexOf(p); at >= 0; at = word.indexOf(p, at + 1)) {
+        if ((at === 0 || !/[A-Za-z0-9]/.test(word[at - 1])) && word.length - at - p.length >= (p === "AKIA" || p === "ASIA" ? 16 : 8)) return true;
+      }
+      return false;
     })) return SECRET_MARKER;
     if (word.length < 32) return word;
     const counts = new Map<string, number>();
