@@ -242,6 +242,12 @@ Proceed with the deploy?
             prompt(&lines(old)).unwrap().anchor,
             "Proceed with the deploy?"
         );
+        // A closed box, then the prompt's own open one: the new box's command.
+        let again = old.replace("Proceed with the deploy?\n❯ 1. Yes\n  2. No", s);
+        assert_eq!(
+            prompt(&lines(&again)).unwrap().anchor,
+            "git push origin main"
+        );
     }
 
     #[test]

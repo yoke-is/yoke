@@ -14,8 +14,8 @@ export const prompts = {
   sending: new Set<string>(),
   /** What answering a project's last prompt said, when it wasn't simply pressed. */
   note: new Map<string, string>(),
-  /** When each prompt was answered, by id. */
-  answered: new Map<string, number>(),
+  /** Each prompt just answered, by id: when, and on which project's agent. */
+  answered: new Map<string, { at: number; project: string; agent: string }>(),
 };
 
 /** Bumped by each read and each answer: a read that comes back after either is stale. */
@@ -50,9 +50,12 @@ export async function readPrompts(p: Project, st: KitchenStatus) {
   }
   if (seq.get(p.id) !== mine) return;
   const now = Date.now();
-  // A hold ends after its time, or once a read no longer shows that prompt: if the
-  // same prompt comes back after that, it is asking again.
-  for (const [id, at] of prompts.answered) if (now - at > ANSWERED_MS || !found.some((x) => x.id === id)) prompts.answered.delete(id);
+  // A hold ends after its time, or once a read of that agent no longer shows the
+  // prompt: if the same prompt comes back after that, it is asking again.
+  for (const [id, h] of prompts.answered) {
+    const seen = h.project === p.id && cooks.includes(h.agent);
+    if (now - h.at > ANSWERED_MS || (seen && !found.some((x) => x.id === id))) prompts.answered.delete(id);
+  }
   found = found.filter((x) => !prompts.answered.has(x.id));
   const was = prompts.open.get(p.id) ?? [];
   if (found.length) prompts.open.set(p.id, found);
@@ -87,7 +90,7 @@ export async function answerPrompt(p: Project, ask: AgentPrompt, n: number) {
   try {
     const r = await call<"pressed" | "gone">("agent_answer", { id: p.id, cook: ask.agent, ask: ask.id, option: n });
     bump(p.id);
-    if (r === "pressed") prompts.answered.set(ask.id, Date.now());
+    if (r === "pressed") prompts.answered.set(ask.id, { at: Date.now(), project: p.id, agent: ask.agent });
     if (r === "gone") prompts.note.set(p.id, "That question was already answered or changed, so nothing was pressed.");
     const left = (prompts.open.get(p.id) ?? []).filter((x) => x.id !== ask.id);
     if (left.length) prompts.open.set(p.id, left);
