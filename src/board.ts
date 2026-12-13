@@ -6,12 +6,14 @@
 import "./board.css";
 import { chiclet } from "./components/chiclet";
 import { markIcon } from "./components/beadMark";
+import { epicBoard } from "./components/epicBoard";
 import { ChevronDown, ChevronRight, MessageSquare, Send, Undo2, X } from "lucide";
 import {
   COLUMNS,
   PRIORITIES,
   DROP_STATUS,
-  STATUS_COLOR,
+  isEpic,
+  summarizeEpic,
   blockedWhy,
   buildBoard,
   columnOf,
@@ -755,17 +757,7 @@ class Board {
       // The epic's layered icon in its status colour, as its pills in chat draw it.
       h("p", { class: "kind", title: mark.words }, markIcon(mark), "Epic", s.p0 ? h("span", { class: "p0-inside", title: "It holds an open P0 task, so it shows first. Its rank is unchanged." }, "P0 inside") : null),
       h("p", { class: "t" }, s.epic.title),
-      h(
-        "div",
-        { class: "strip", "aria-hidden": "true" },
-        ...s.strip.map((g) =>
-          h(
-            "span",
-            { class: `g g-${g.column}`, style: `flex-grow: ${Math.max(g.bars, 1)}` },
-            ...(g.bars ? Array.from({ length: g.bars }, () => h("i", { style: `background: ${STATUS_COLOR[g.column]}` })) : [h("i", { class: "empty" })]),
-          ),
-        ),
-      ),
+      epicBoard(s.strip, (id) => void this.open(id)),
       h("p", { class: "s" }, s.line, h("span", { class: "n" }, ` · ${s.done}/${s.total}`)),
     );
     b.addEventListener("click", () => {
@@ -1117,6 +1109,8 @@ class Board {
         this.unblockSection(known, byId, data.comments),
         b.description ? h("div", { class: "desc" }, b.description) : h("p", { class: "muted" }, "No description."),
         this.mentionsSection(b.id),
+        // An epic's tasks as a mini board, a bar per task that opens it.
+        isEpic(known) ? epicBoard(summarizeEpic(known, this.beads ?? [], byId).strip, (task) => void this.open(task), true) : null,
         this.room ? (hasCanvas(b.issue_type) ? this.hostCanvasesSection(b.id) : null) : this.canvasesSection(b.id, data.comments),
         // The host's snapshot carries no comments: say so rather than count none.
         this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : h("h3", {}, `Comments (${data.comments.length})`),
