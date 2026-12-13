@@ -193,9 +193,12 @@ impl Threads {
             name: request.from,
             project: source.id.clone(),
         };
+        let at = now_ms();
         let event = Event::AgentChat {
             id: id.clone(),
-            at: now_ms(),
+            at,
+            ts: Some(at),
+            project: Some(source.id.clone()),
             from: from.clone(),
             to,
             text: request.text.clone(),
@@ -282,16 +285,21 @@ pub(super) fn replies(events: &[Event], id: &str, replies: &[Reply]) -> Option<V
         replies
             .iter()
             .filter(|reply| !seen.contains(&reply.file))
-            .map(|reply| Event::AgentChat {
-                id: crate::store::new_id(),
-                at: now_ms(),
-                from: to.clone(),
-                to: from.clone(),
-                text: reply.text.clone(),
-                file: Some(reply.file.clone()),
-                reply_to: Some(id.into()),
-                is_final: reply.is_final,
-                request_hash: None,
+            .map(|reply| {
+                let at = now_ms();
+                Event::AgentChat {
+                    id: crate::store::new_id(),
+                    at,
+                    ts: Some(at),
+                    project: Some(from.project.clone()),
+                    from: to.clone(),
+                    to: from.clone(),
+                    text: reply.text.clone(),
+                    file: Some(reply.file.clone()),
+                    reply_to: Some(id.into()),
+                    is_final: reply.is_final,
+                    request_hash: None,
+                }
             })
             .collect(),
     )

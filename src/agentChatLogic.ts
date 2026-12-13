@@ -5,6 +5,9 @@ export interface AgentChat {
   type: "agent_chat";
   id: string;
   at: number;
+  /** Transport aliases; older local records are normalized by the core. */
+  ts?: number;
+  project?: string;
   from: { name: string; project: string };
   to: { name: string; project: string };
   text: string;
