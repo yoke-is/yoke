@@ -24,7 +24,7 @@ pub enum Role {
     Host,
     Guest,
     /// Internal only: an inbound author cannot claim scheduled-review authority.
-    #[serde(skip_deserializing)]
+    #[serde(skip)]
     Automatic,
 }
 
