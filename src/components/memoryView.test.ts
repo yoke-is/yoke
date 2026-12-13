@@ -16,6 +16,8 @@ let saved: { key: string; text: string; priority: number | null; said: Said }[] 
 ];
 const setView = vi.fn();
 const setMode = vi.fn();
+const openBead = vi.fn();
+vi.mock("../board", () => ({ openBead }));
 vi.mock("../app", () => ({
   call: vi.fn(async (cmd: string, a?: Record<string, unknown>) => {
     calls.push([cmd, a]);
@@ -31,7 +33,7 @@ vi.mock("../app", () => ({
       saved = saved.map((m) => (m.key === a?.key ? { ...m, text: String(a?.text), priority: (a?.priority as number | null) ?? null } : m));
       return null;
     }
-    if (cmd === "beads_list") return [{ id: "srch-44", title: "Raise the crawl rate", issue_type: "task", parent: null, description: "", status: "open", priority: 2, assignee: null, labels: [], dependencies: [], created_at: null, updated_at: null, closed_at: null }];
+    if (cmd === "beads_list") return [{ id: "srch-44", title: "Raise the crawl rate", issue_type: "task", parent: "srch-41", description: "", status: "open", priority: 2, assignee: null, labels: [], dependencies: [], created_at: null, updated_at: null, closed_at: null }, { id: "srch-41", title: "Fresher results", issue_type: "epic", parent: null, description: "", status: "open", priority: 2, assignee: null, labels: [], dependencies: [], created_at: null, updated_at: null, closed_at: null }];
     return null;
   }),
   render: vi.fn(),
@@ -61,6 +63,28 @@ afterEach(() => {
 });
 
 describe("the Memory view", () => {
+  it("shows a saved memory's task and source chat as pills that jump across tabs", async () => {
+    const { chat } = await import("../chat");
+    chat.threads.set("p1", [{ type: "sent", id: "m1", at: 1000, text: "Cap srch-44", to: "p1", label: "AD" }] as never);
+    try {
+      const el = await drawn();
+      const row = el.querySelector('[data-id="mem:crawl-cap"]')!;
+      const task = row.querySelector<HTMLButtonElement>(".bead-pill")!;
+      expect(task.textContent).toContain("task-44");
+      task.click();
+      expect(setView).toHaveBeenLastCalledWith("board");
+      expect(openBead).toHaveBeenCalledWith("srch-44");
+      const epic = [...row.querySelectorAll<HTMLButtonElement>(".bead-pill")].find((pill) => pill.textContent?.includes("epic-41"))!;
+      expect(epic).toBeDefined();
+      epic.click();
+      expect(openBead).toHaveBeenLastCalledWith("srch-41");
+      const message = row.querySelector<HTMLButtonElement>(".msg-pill")!;
+      expect(message.textContent).toBe("msg-m1");
+      message.click();
+      expect(setView).toHaveBeenLastCalledWith("chat");
+    } finally { chat.threads.delete("p1"); }
+  });
+
   it("explains the redaction of what is sent and its limits", async () => {
     memory = { state: "ready", moments: [] };
     const el = await drawn();
