@@ -63,6 +63,36 @@ describe("Settings > 1Password > projects' .env files", () => {
     calls.length = 0;
   });
 
+  it("drops a check and a backup's Undo that were asked of the vault chosen before a change", async () => {
+    const base = call.getMockImplementation()!;
+    const held: (() => void)[] = [];
+    const hold = <T,>(v: Promise<T>) => new Promise<T>((r) => held.push(() => void v.then(r)));
+    try {
+      call.mockImplementation((cmd, args) => (cmd === "env_list" ? hold(base(cmd, args)) : base(cmd, args)));
+      const el = envBackupsSection(call as never);
+      button(el, "Check .env files")!.click();
+      await flush();
+      el.vaultChanged("Private");
+      held.shift()!();
+      await flush();
+      expect(el.querySelector('li[data-path=".env"]')).toBeNull();
+
+      call.mockImplementation(base);
+      button(el, "Check .env files")!.click();
+      await flush();
+      call.mockImplementation((cmd, args) => (cmd === "env_backup" ? hold(base(cmd, args)) : base(cmd, args)));
+      button(el, "Back up .env")!.click();
+      await flush();
+      el.vaultChanged("Private");
+      held.shift()!();
+      await flush();
+      expect(el.textContent).toContain("Backed up .env");
+      expect(button(el, "Undo the backup of .env")).toBeUndefined();
+    } finally {
+      call.mockImplementation(base);
+    }
+  });
+
   it("asks nothing of a remote project and says where to back it up", () => {
     const el = envBackupsSection(call as never);
     expect(el.textContent).toContain("Back up from the Mac that runs this project.");

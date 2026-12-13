@@ -4,7 +4,7 @@
 import { state } from "./app";
 import { accountLabel, CLI_URL, opStep, type OpChoice, type OpStatus, type OpStep, type OpVault } from "./onePasswordLogic";
 import type { Call } from "./settings";
-import { envBackupsSection } from "./envBackups";
+import { envBackupsSection, type EnvSection } from "./envBackups";
 
 /** After this long a check is probably waiting on a Touch ID prompt, so say so. */
 export const WAITING_MS = 1500;
@@ -45,7 +45,7 @@ export function onePasswordSection(call: Call): HTMLElement | null {
   const accountSelect = h("select", { name: "op_account", "aria-label": "1Password account" });
   const vaultSelect = h("select", { name: "op_vault", "aria-label": "Vault" });
   /** Kept across redraws, so a project's rows and history survive them. */
-  let envs: HTMLElement | null = null;
+  let envs: EnvSection | null = null;
 
   /** `p`, saying to approve the request in 1Password while it takes longer than WAITING_MS. */
   async function watched<T>(p: Promise<T>): Promise<T> {
@@ -106,6 +106,7 @@ export function onePasswordSection(call: Call): HTMLElement | null {
   async function choose(choice: OpChoice | null, done: string) {
     try {
       const before = await call<OpChoice | null>("op_choose", { choice });
+      envs?.vaultChanged(before?.vault.name ?? null);
       undo = { before };
       note = done;
       leaveVaults();
@@ -122,7 +123,9 @@ export function onePasswordSection(call: Call): HTMLElement | null {
     const was = undo;
     if (!was) return;
     try {
+      const from = status?.choice?.vault.name ?? null;
       await call("op_choose", { choice: was.before });
+      envs?.vaultChanged(from);
       note = was.before ? `Backups go to ${was.before.vault.name} again.` : "No vault is chosen now.";
       undo = null;
       leaveVaults();
