@@ -28,7 +28,8 @@ export function statusLine(screen: string[]): string | null {
     const m = WORKING.exec(line);
     if (!m) continue;
     const parts = m[2].split(/ [·•] /);
-    if (!opens(parts[0])) continue;
+    // Codex's bare "Working" always carries its interrupt hint; "• Working (30s timeout)" is prose.
+    if (!opens(parts[0]) || (m[1].endsWith(" Working") && !parts.some((x) => HINT.test(x)))) continue;
     const kept = parts.filter((x) => !HINT.test(x)).map(redact).join(" · ");
     return `${redact(m[1])}${kept ? ` (${kept})` : ""}`;
   }
