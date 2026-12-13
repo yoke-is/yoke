@@ -26,7 +26,8 @@ interface Scene {
 
 const one = (s: string) => s.replace(/\s+/g, " ").trim();
 const a = (type: string) => `${/^[aeiou]/.test(type) ? "an" : "a"} ${type}`;
-/** Top to bottom, then left to right: the order a person reads a board in. */
+/** Top to bottom, then left to right: the order a person reads a board in. Strictly by y
+ *  first, so of two notes on one row the one placed a little higher comes first. */
 const byPlace = (p: El, q: El) => (p.y ?? 0) - (q.y ?? 0) || (p.x ?? 0) - (q.x ?? 0);
 
 /** Whether the scene's file text has anything drawn on it. */
