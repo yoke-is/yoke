@@ -176,6 +176,8 @@ describe("a card's Canvas tab", () => {
     expect(canvas).toMatch(/^[a-z0-9][a-z0-9-]*$/);
     expect(first).toEqual({ id: "p1", bead: "t-1", canvas, scene: "drawn", empty: false, linked: false });
     await vi.waitFor(() => expect(pictures()).toEqual([btoa("drawn")]));
+    // The picture names the scene it shows, hashed as the backend hashes a saved scene.
+    expect(call.mock.calls.find((c) => c[0] === "canvas_picture")![1]).toMatchObject({ of: "8b6df8c11847ada8266bad5b8737f94c208c411a3ebe18e27aad31bfb7eb8767" });
     expect(el.querySelector(".canvas-status")?.textContent).toBe("Saved in the project folder.");
     await vi.waitFor(() => expect(tell).toHaveBeenCalledTimes(1));
     expect(tell.mock.calls[0][0]).toContain(`Pat commented on`);

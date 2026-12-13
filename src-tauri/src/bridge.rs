@@ -194,6 +194,9 @@ pub struct KitchenBridge {
     /// This Mac only joins a room as a guest: it runs no tools and never looks
     /// for them (spec D2).
     guest: AtomicBool,
+    /// Held across each canvas write: the SHA-256 of the scene this app last saved
+    /// to each canvas, so a late picture of an older scene isn't written.
+    canvas_scenes: Mutex<std::collections::HashMap<String, String>>,
 }
 
 impl KitchenBridge {
@@ -236,7 +239,14 @@ impl KitchenBridge {
             persist,
             last_lookup: Mutex::new(None),
             guest: AtomicBool::new(false),
+            canvas_scenes: Mutex::new(std::collections::HashMap::new()),
         }
+    }
+
+    pub(crate) fn canvas_scenes(
+        &self,
+    ) -> std::sync::MutexGuard<'_, std::collections::HashMap<String, String>> {
+        self.canvas_scenes.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn save_config(&self, c: &Config) -> std::io::Result<()> {
