@@ -86,9 +86,9 @@ describe("agents panel", () => {
       chat.beadPriority.set("p", new Map([["yoke-131", 1]]));
       const el = await panel();
       const pill = row(el, "app").querySelector<HTMLButtonElement>(".acts .task-pill")!;
-      // The narrow name row: no priority chiclet, the priority in the tooltip.
-      expect(pill.textContent).toBe("task-131");
-      expect(pill.querySelector(".prio")).toBeNull();
+      // The name row keeps the same priority badge as other task pills.
+      expect(pill.textContent).toBe("P1task-131");
+      expect(pill.querySelector(".prio")?.textContent).toBe("P1");
       expect(pill.querySelector(".dot")!.classList).toContain("col-in_progress");
       expect(pill.title).toBe("yoke-131: Build the panel\nyoke-131 · In progress · P1 High · open on the board");
       // The pill replaces "Working on"; the ticket's words stay.

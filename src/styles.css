@@ -474,3 +474,10 @@ button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--sid
 .memory .mem-pill { font: 500 12px/1.6 ui-monospace, "SF Mono", monospace; padding: 0 7px; border-radius: 6px; background: var(--side); box-shadow: inset 0 0 0 1px var(--rule); margin: 4px 6px 4px 0; }
 .memory button.mem-pill { cursor: pointer; }
 .memory button.mem-pill:hover { background: var(--side-sel); }
+
+/* Leave room around the priority and size badge on every task reference. */
+.bead-pill, .agent .task-pill, .memory .bead-pill,
+.board-view .drawer .mentions-list .bead-pill,
+.msg .bead-pill, .filed .bead-pill, .ref-chip .bead-pill {
+  display: inline-flex; align-items: center; gap: 5px; padding-top: 3px; padding-bottom: 3px;
+}

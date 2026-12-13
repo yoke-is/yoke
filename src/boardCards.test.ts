@@ -99,7 +99,7 @@ describe("priority and size on a card", () => {
   const host: Project = { ...room, id: "h1", folder: "/work/p" };
   const task = (id: string, over: Partial<Bead> = {}) => ({ ...beads[0], id, title: id, ...over });
 
-  it("shows a chiclet per priority reading just P0…P4, in its colour, right after the id chip", async () => {
+  it("shows a chiclet per priority reading just P0…P4, in its colour, inside the id chip", async () => {
     const all = [0, 1, 2, 3, 4, null].map((p) => task(`p-${p}`, { priority: p }));
     const el = boardView(room, vi.fn(async () => all) as never, true);
     await vi.waitFor(() => expect(el.querySelectorAll(".card")).toHaveLength(6));
@@ -116,8 +116,8 @@ describe("priority and size on a card", () => {
     expect(pills[5].getAttribute("aria-label")).toBe("Priority: none");
     // A guest's chiclet is a labelled image, so readers announce the name, not just "P1".
     expect(pills[1].getAttribute("role")).toBe("img");
-    // Status dot and bead id first, then the chiclet.
-    expect(pills[1].previousElementSibling?.className).toBe("chip");
+    // The badge stays inside the id chip.
+    expect(pills[1].parentElement?.className).toBe("chip");
     // A guest sees the chiclet but can't change it.
     expect(pills[0].getAttribute("tabindex")).toBeNull();
   });
@@ -133,8 +133,8 @@ describe("priority and size on a card", () => {
   it("shows the size code from a size: label, and nothing without one", async () => {
     const el = boardView(room, vi.fn(async () => [task("a", { labels: ["size:M"] }), task("b")]) as never, true);
     await vi.waitFor(() => expect(el.querySelectorAll(".card")).toHaveLength(2));
-    const a = el.querySelector('[data-bead-id="a"] .size')!;
-    expect([a.textContent, a.getAttribute("title")]).toEqual(["M", "Size M: up to a week"]);
+    const a = el.querySelector('[data-bead-id="a"] .chip .prio')!;
+    expect(a.textContent).toBe("P1 · M");
     expect(el.querySelector('[data-bead-id="b"] .size')).toBeNull();
   });
 

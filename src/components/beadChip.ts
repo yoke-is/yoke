@@ -1,5 +1,5 @@
 // A bead's pill, the same wherever it shows (a chat message, the composer, an agent's row):
-// its status dot, its priority chiclet and its id; a click opens its card on the Board.
+// its status mark, its priority and size badge and its id; a click opens its card on the Board.
 
 import { setView } from "../app";
 import { openBead } from "../board";
@@ -10,9 +10,8 @@ import { button } from "../dom";
 import { markIcon } from "./beadMark";
 import { chiclet } from "./chiclet";
 
-/** A bead as a pill: its status dot, its priority chiclet (unless `priority` is false, where
- *  space is short) and its id; a click opens its card on the Board. */
-export function beadChip(id: string, project: string, { priority: showPriority = true } = {}): HTMLElement {
+/** A bead’s status, priority, known size and id; a click opens its card on the Board. */
+export function beadChip(id: string, project: string): HTMLElement {
   const open = () => {
     setView("board");
     void openBead(id);
@@ -24,7 +23,8 @@ export function beadChip(id: string, project: string, { priority: showPriority =
   const priority = chat.beadPriority.get(project);
   const dot = markIcon(mark, column);
   // Before the project's beads are read there's no priority to show.
-  const prio = showPriority && priority?.has(id) ? chiclet(priority.get(id) ?? null) : null;
+  const size = chat.beadSize.get(project)?.get(id);
+  const prio = priority?.has(id) ? chiclet(priority.get(id) ?? null, size) : null;
   const kids: (HTMLElement | SVGElement | string)[] = [dot];
   if (prio) {
     prio.setAttribute("aria-hidden", "true");
@@ -33,6 +33,6 @@ export function beadChip(id: string, project: string, { priority: showPriority =
   kids.push(beadLabel(id, chat.beadMarks.get(project)?.get(id)?.epic));
   const pill = button(kids, open, "chip bead-pill");
   const name = priority?.has(id) ? (priorityLabel(priority.get(id) ?? null) ?? "No priority") : null;
-  pill.title = `${id}${mark ? ` · ${mark.words}${name ? ` · ${name}` : ""}` : ""} · open on the board`;
+  pill.title = `${id}${mark ? ` · ${mark.words}${name ? ` · ${name}` : ""}${size ? ` · Size ${size}` : ""}` : ""} · open on the board`;
   return withContext(pill, controlContext(`Open bead ${id} on the board`));
 }

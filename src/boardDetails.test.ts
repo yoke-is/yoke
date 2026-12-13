@@ -22,7 +22,7 @@ describe("unblock dependency button labels", () => {
     expect(open.textContent).toBe(`Open ${kind}-2`);
     open.click();
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_show", { id: "r1", bead: "demo-2" }));
-    await vi.waitFor(() => expect(el.querySelector(".drawer-head .chip")?.textContent).toBe(`${kind}-2`));
+    await vi.waitFor(() => expect(el.querySelector(".drawer-head .chip")?.textContent).toBe(`P1${kind}-2`));
   });
 });
 
@@ -154,10 +154,10 @@ describe("the host's card panel and moves", () => {
     await vi.waitFor(() => expect(card(el)).not.toBeNull());
     await openBead("yoke-5si.6");
     await vi.waitFor(() => expect(drawer(el)!.querySelector(".unblock")).not.toBeNull());
-    expect(drawer(el)!.querySelector(".unblock")!.textContent).toContain("Finish task-5si.7 first");
+    expect(drawer(el)!.querySelector(".unblock")!.textContent).toContain("Finish P1task-5si.7 first");
     const open = [...drawer(el)!.querySelectorAll<HTMLButtonElement>(".unblock-actions button")].find((b) => b.textContent === "Open task-5si.7")!;
     open.click();
-    await vi.waitFor(() => expect(drawer(el)!.querySelector(".drawer-head .chip")!.textContent).toBe("task-5si.7"));
+    await vi.waitFor(() => expect(drawer(el)!.querySelector(".drawer-head .chip")!.textContent).toBe("P1task-5si.7"));
   });
 
   it("posts a comment sent while a rename is still saving", async () => {
