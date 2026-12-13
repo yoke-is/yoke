@@ -10,6 +10,7 @@ const out = resolve(process.argv[2] || 'artifacts/screenshots');
 const source = execFileSync('git', ['rev-parse', 'HEAD'], {encoding:'utf8'}).trim();
 const dirty = Boolean(execFileSync('git', ['status', '--porcelain'], {encoding:'utf8'}).trim());
 const config = JSON.parse(await readFile('src-tauri/tauri.conf.json', 'utf8'));
+if (typeof config.app.security.csp !== 'string') throw Error('Capture requires a string app CSP');
 const {version} = JSON.parse(await readFile('package.json', 'utf8'));
 await mkdir(out, {recursive:true});
 const browser = await chromium.launch({headless:true, ...(process.env.CHROME ? {executablePath:process.env.CHROME} : {})});

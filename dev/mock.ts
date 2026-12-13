@@ -693,10 +693,10 @@ mockIPC(async (cmd, args) => {
     case "report_preview":
       // The shape src-tauri/src/report.rs builds; the log lines are already redacted there.
       return {
-        version: "0.1.0",
+        version,
         os: "macos 15.1 aarch64",
         diagnostics: [
-          "Yoke 0.1.0", "macos 15.1 aarch64", "", "Recent log (4 lines, secrets removed):",
+          `Yoke ${version}`, "macos 15.1 aarch64", "", "Recent log (4 lines, secrets removed):",
           "yoke: kitchen status for ~/Plow/agents/yoke: ok",
           "yoke: relay connect failed: Authorization: «redacted»",
           "yoke: bot send via https://pat:«redacted»@relay.example/c/1",
