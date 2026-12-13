@@ -24,12 +24,17 @@ interface Choice {
   insert: string | null;
   name: string;
   detail: string;
+  bead?: string;
 }
 
 /** `leading`: the mention starts the message, the only place a cook's name routes to the cook. */
 function choicesFor(query: string, leading: boolean): Choice[] {
-  // A guest's messages all go to the room's sous; @-bots are the host's (D9).
-  if (state.role === "guest") return [];
+  const q = query.toLowerCase();
+  const tasks: Choice[] = (q ? [...(chat.beadIds.get(current?.id ?? "") ?? [])] : [])
+    .filter((id) => id.toLowerCase().startsWith(q) || id.slice(id.lastIndexOf("-") + 1).toLowerCase().startsWith(q))
+    .map((id) => ({ insert: "", bead: id, name: `@${id}`, detail: chat.beadMarks.get(current?.id ?? "")?.get(id)?.epic ? "Epic" : "Task" }));
+  // Guests can reference the host's shared tasks; agent/bot routing stays host-only.
+  if (state.role === "guest") return tasks;
   // Only this project's Concierge, by the one name it shows everywhere, and the remote agents.
   const remote = state.projects.filter((x) => x.id !== current?.id && isRemoteAgent(x));
   const here = [current, ...remote].flatMap((x) => (x ? mentionables([x]).slice(0, 1) : []));
@@ -41,7 +46,7 @@ function choicesFor(query: string, leading: boolean): Choice[] {
   const bots = botSuggestions(query, chat.bots).map((s) =>
     s.kind === "alias" ? { insert: s.insert, name: `@${s.alias}`, detail: "Plow chat" } : { insert: null, name: "@grok", detail: s.label },
   );
-  return [...kitchens, ...cooks, ...bots];
+  return [...kitchens, ...cooks, ...bots, ...tasks];
 }
 
 interface Built {
@@ -68,6 +73,8 @@ let switching = false;
 const drafts = new Map<string, string>();
 /** The task each project's next message is about: sent as "re: <id> " ahead of the words. */
 const refs = new Map<string, string>();
+/** Task mentions selected for each draft. */
+const taskMentions = new Map<string, string[]>();
 export function composer(p: Project): HTMLElement {
   if (mic.parked) return h("div", { class: "composer-wrap" }, h("div", { class: "col" }, h("p", { class: "handoff note" }, "Writing in the selection’s chat…")));
   built ??= build();
@@ -95,7 +102,7 @@ function take(b: Built, p: Project) {
 function showRef(b: Built) {
   const p = current;
   const id = p && refs.get(p.id);
-  if (!p || !id) {
+  if (!p) {
     b.ref.replaceChildren();
     return;
   }
@@ -104,7 +111,16 @@ function showRef(b: Built) {
     showRef(b);
     b.text.focus();
   }, "attach-x");
-  b.ref.replaceChildren(h("div", { class: "ref-strip" }, h("span", { class: "ref-chip" }, h("span", { class: "ref-re" }, "re:"), beadChip(id, p.id), remove)));
+  const mentions = (taskMentions.get(p.id) ?? []).map((task) => h("span", { class: "ref-chip" }, beadChip(task, p.id), iconButton(X, `Remove mention of ${task}`, () => {
+    taskMentions.set(p.id, (taskMentions.get(p.id) ?? []).filter((x) => x !== task));
+    showRef(b);
+    setDraft(b, b.text.value);
+    b.text.focus();
+  }, "attach-x")));
+  b.ref.replaceChildren(
+    ...(id ? [h("div", { class: "ref-strip" }, h("span", { class: "ref-chip" }, h("span", { class: "ref-re" }, "re:"), beadChip(id, p.id), remove))] : []),
+    ...(mentions.length ? [h("div", { class: "ref-strip task-mentions", style: "flex-wrap: wrap; gap: 8px" }, ...mentions)] : []),
+  );
 }
 
 /** The message as sent: the task it's about, if any, ahead of the words. */
@@ -180,6 +196,7 @@ export function composerShown() {
 export function dropComposers(keep: Set<string>) {
   for (const id of drafts.keys()) if (!keep.has(id)) drafts.delete(id);
   for (const id of refs.keys()) if (!keep.has(id)) refs.delete(id);
+  for (const id of taskMentions.keys()) if (!keep.has(id)) taskMentions.delete(id);
   dropAttachments(keep);
 }
 
@@ -236,7 +253,7 @@ function build(): Built {
     tools: [...attach, terminal],
     above: h("div", { class: "above-slot" }, ref, strip),
     // A drawing or screenshot alone is a message.
-    canSendEmpty: () => !!current && messageFor(current.id, "").sent.length > 0,
+    canSendEmpty: () => !!current && (messageFor(current.id, "").sent.length > 0 || !!taskMentions.get(current.id)?.length),
     // Off the page (the Board, Settings), the chat it writes to can't be seen: no mic, no ⌘.
     onlyOnScreen: true,
     // Throwing hands the words back to the composer, which shows why.
@@ -248,7 +265,10 @@ function build(): Built {
       let failed: { error: unknown } | null = null;
       // A task picked while this is on its way is the next message's.
       const about = refs.get(p.id);
-      const outgoing = messageFor(p.id, withRef(about, text));
+      const mentions = taskMentions.get(p.id);
+      // References are context, never leading @names that could route to an agent.
+      const references = [...new Set([...(about ? [about] : []), ...(mentions ?? [])])];
+      const outgoing = messageFor(p.id, references.reduceRight((words, id) => withRef(id, words), text));
       try {
         ok = await sendMessage(p, outgoing.message);
       } catch (error) {
@@ -257,6 +277,11 @@ function build(): Built {
       if (ok) {
         sentWith(p.id, outgoing);
         if (refs.get(p.id) === about) refs.delete(p.id);
+        if (mentions) {
+          const remaining = (taskMentions.get(p.id) ?? []).filter((id) => !mentions.includes(id));
+          if (remaining.length) taskMentions.set(p.id, remaining);
+          else taskMentions.delete(p.id);
+        }
         if (current?.id === p.id && built) showRef(built);
         render();
         return;
@@ -288,12 +313,14 @@ function build(): Built {
   const list = h("ul", { class: "mentions", role: "listbox", hidden: "" });
   box.prepend(list);
   let choices: Choice[] = [];
+  let selected = 0;
 
   function hide() {
     choices = [];
     list.hidden = true;
   }
   function suggest() {
+    selected = 0;
     const at = mentionAt(text.value, text.selectionStart ?? text.value.length);
     choices = at ? choicesFor(at.query, !text.value.slice(0, at.start).trim()) : [];
     list.replaceChildren(
@@ -307,6 +334,14 @@ function build(): Built {
       }),
     );
     list.hidden = choices.length === 0;
+    markChoice();
+  }
+  function markChoice() {
+    [...list.children].forEach((li, i) => {
+      li.setAttribute("aria-selected", String(i === selected));
+      (li as HTMLElement).style.background = i === selected ? "var(--side)" : "transparent";
+    });
+    list.children[selected]?.scrollIntoView?.({ block: "nearest" });
   }
   function accept(c: Choice) {
     hide();
@@ -317,6 +352,10 @@ function build(): Built {
     const caret = text.selectionStart ?? text.value.length;
     const at = mentionAt(text.value, caret);
     if (!at) return;
+    if (c.bead && current) {
+      taskMentions.set(current.id, [...new Set([...(taskMentions.get(current.id) ?? []), c.bead])]);
+      showRef(b);
+    }
     setDraft(b, text.value.slice(0, at.start) + c.insert + text.value.slice(caret));
     text.selectionStart = text.selectionEnd = at.start + c.insert.length;
     text.focus();
@@ -329,10 +368,15 @@ function build(): Built {
     "keydown",
     (e) => {
       if (e.target !== text || e.isComposing) return;
-      if (choices.length && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey))) {
+      if (choices.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
         e.preventDefault();
         e.stopPropagation();
-        accept(choices[0]);
+        selected = (selected + (e.key === "ArrowDown" ? 1 : choices.length - 1)) % choices.length;
+        markChoice();
+      } else if (choices.length && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey))) {
+        e.preventDefault();
+        e.stopPropagation();
+        accept(choices[selected]);
       } else if (e.key === "Escape") {
         hide();
       } else if (e.key === "Backspace" && text.selectionStart === 0 && text.selectionEnd === 0 && current && refs.has(current.id)) {
