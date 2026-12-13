@@ -18,7 +18,14 @@ it("puts the main swarm above every helper without dropping shared-host projects
   expect(app.select).toHaveBeenCalledWith("p2");
 });
 it("opens setup steps from the dashed Add a swarm card and connects through Add project", () => {
-  swarmTree([]).querySelector<HTMLButtonElement>(".swarm-add")!.click();
+  const first = swarmTree([]);
+  const toggle = first.querySelector<HTMLButtonElement>(".swarm-add")!;
+  toggle.click();
+  expect(first.querySelector<HTMLElement>("#swarm-setup")!.hidden).toBe(false);
+  toggle.click();
+  expect(first.querySelector<HTMLElement>("#swarm-setup")!.hidden).toBe(true);
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  toggle.click();
   const tree = swarmTree([]);
   const steps = tree.querySelector<HTMLElement>("#swarm-setup")!;
   expect(steps.hidden).toBe(false);
