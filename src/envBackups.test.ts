@@ -86,8 +86,12 @@ describe("Settings > 1Password > projects' .env files", () => {
       el.vaultChanged("Private");
       held.shift()!();
       await flush();
-      expect(el.textContent).toContain("Backed up .env");
+      expect(el.textContent).toContain("In the earlier vault: Backed up .env");
       expect(button(el, "Undo the backup of .env")).toBeUndefined();
+      // A second change keeps one marker, about all the earlier vaults.
+      el.vaultChanged("Backups");
+      expect(el.textContent).toContain("The notes below are about earlier vaults.");
+      expect(el.textContent!.match(/The vault changed/g)).toHaveLength(1);
     } finally {
       call.mockImplementation(base);
     }

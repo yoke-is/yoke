@@ -39,6 +39,8 @@ type Asking =
 interface Note {
   text: string;
   action: Action | null;
+  /** The line that marks the notes under it as an earlier vault's. */
+  divider?: true;
 }
 
 interface ProjectState {
@@ -66,6 +68,7 @@ export function envBackupsSection(call: Call): EnvSection {
 
   async function work(p: Project, busy: string, act: () => Promise<void>) {
     const s = of(p.id);
+    const v = vault;
     s.busy = busy;
     s.error = "";
     s.asking = null;
@@ -73,7 +76,7 @@ export function envBackupsSection(call: Call): EnvSection {
     try {
       await act();
     } catch (e) {
-      s.error = msg(e);
+      s.error = v === vault ? msg(e) : `In the earlier vault: ${msg(e)}`;
     } finally {
       s.busy = "";
       draw();
@@ -108,7 +111,11 @@ export function envBackupsSection(call: Call): EnvSection {
         // Undo archives in the chosen vault, so a backup made before a change keeps none.
         note(
           p,
-          done.map((b) => ({ text: outcomeText(b), action: b.outcome.kind === "created" && v === vault ? { kind: "undo_backup", path: b.path, item: b.outcome.item, version: b.outcome.version } : null })),
+          done.map((b) =>
+            v === vault
+              ? { text: outcomeText(b), action: b.outcome.kind === "created" ? { kind: "undo_backup", path: b.path, item: b.outcome.item, version: b.outcome.version } : null }
+              : { text: `In the earlier vault: ${outcomeText(b)}`, action: null },
+          ),
         );
       } finally {
         await refresh(p);
@@ -262,9 +269,11 @@ export function envBackupsSection(call: Call): EnvSection {
       s.list = null;
       s.error = "";
       s.asking = null;
-      const earlier = s.notes.map((n) => (n.action?.kind === "undo_backup" ? { ...n, action: null } : n));
-      // The notes stay as history, marked as the earlier vault's.
-      s.notes = earlier.length && from ? [{ text: `The vault changed. The notes below are about ${from}.`, action: null }, ...earlier] : earlier;
+      const earlier = s.notes.filter((n) => !n.divider).map((n) => (n.action?.kind === "undo_backup" ? { ...n, action: null } : n));
+      // The notes stay as history, marked as the earlier vaults'.
+      // After more than one change, the notes may be about any of the earlier vaults.
+      const text = vault > 1 || !from ? "The vault changed. The notes below are about earlier vaults." : `The vault changed. The notes below are about ${from}.`;
+      s.notes = earlier.length ? [{ text, action: null, divider: true }, ...earlier] : earlier;
     }
     draw();
   }
