@@ -8,7 +8,7 @@
 //! Every unacked message is sent again on each new connection; the host dedupes
 //! by message id (D15).
 
-use crate::canvas_room::Part;
+use crate::canvas_room::{Cursor, Part, Seen};
 use crate::chat::Event;
 use crate::room::{Ack, Frame, HOST};
 use crate::seal::{valid_id, RoomKey};
@@ -272,6 +272,10 @@ pub struct GuestRoom {
     /// edited or lost meanwhile needs a sync.
     canvas_resync: bool,
     on_canvas: Option<crate::room::CanvasNotify>,
+    /// Others' newest cursors, as the host passed them on, until the window takes them.
+    cursors_in: Vec<Seen>,
+    /// This window's newest cursor, until the socket sends it.
+    cursor_out: Option<Frame>,
 }
 
 fn now_ms() -> u64 {
@@ -356,6 +360,8 @@ impl GuestRoom {
             canvas_out: Vec::new(),
             canvas_resync: false,
             on_canvas: None,
+            cursors_in: Vec::new(),
+            cursor_out: None,
         })
     }
 
@@ -508,6 +514,7 @@ impl GuestRoom {
         self.connected = false;
         // Not sent in bulk later: the sync after the reconnect brings what they carried.
         self.canvas_out.clear();
+        self.cursor_out = None;
     }
 
     pub fn removed(&mut self) {
@@ -556,11 +563,11 @@ impl GuestRoom {
         let body = f.body.clone().unwrap_or_default();
         match f.kind.as_str() {
             "presence" => {
-                if self
-                    .open_body::<serde_json::Value>("presence", &body)
-                    .is_some()
-                {
+                if let Some((id, v)) = self.open_body::<serde_json::Value>("presence", &body) {
                     self.host_seen = Some(now);
+                    if id == crate::canvas_room::CURSOR_ID {
+                        self.on_cursor(v);
+                    }
                 }
                 return;
             }
@@ -619,13 +626,46 @@ impl GuestRoom {
         self.persist();
     }
 
-    /// Canvas parts from the host since the last call, and whether the
-    /// connection came back meanwhile.
+    /// Someone's cursor, as the host passed it on; our own comes back too and is dropped.
+    fn on_cursor(&mut self, v: serde_json::Value) {
+        let Ok(seen) = serde_json::from_value::<Seen>(v) else {
+            return;
+        };
+        if seen.from == self.j.member || seen.cursor.check().is_err() {
+            return;
+        }
+        self.cursors_in.retain(|c| c.from != seen.from);
+        // A bounded list: one cursor per member, and a room has few.
+        if self.cursors_in.len() >= crate::canvas_room::INBOX_MAX {
+            self.cursors_in.remove(0);
+        }
+        self.cursors_in.push(seen);
+        if let Some(n) = &self.on_canvas {
+            n();
+        }
+    }
+
+    /// Canvas parts and others' newest cursors from the host since the last
+    /// call, and whether the connection came back meanwhile.
     pub fn take_canvas(&mut self) -> CanvasTake {
         CanvasTake {
             parts: std::mem::take(&mut self.canvas_in),
             resync: std::mem::take(&mut self.canvas_resync),
+            cursors: std::mem::take(&mut self.cursors_in),
         }
+    }
+
+    /// Seal this window's cursor for the socket. Only the newest is kept, and
+    /// none while disconnected or before the host admits us (the relay would refuse it).
+    pub fn queue_cursor(&mut self, c: &Cursor) -> Result<(), String> {
+        if self.j.removed {
+            return Err("The host removed you from this room.".into());
+        }
+        c.check()?;
+        if self.connected && self.j.admitted {
+            self.cursor_out = Some(crate::canvas_room::seal_cursor(&self.key, &self.j.room, c));
+        }
+        Ok(())
     }
 
     /// Seal canvas parts for the socket to send. Ok means sent or dropped:
@@ -649,7 +689,9 @@ impl GuestRoom {
     }
 
     fn take_canvas_out(&mut self) -> Vec<Frame> {
-        std::mem::take(&mut self.canvas_out)
+        let mut out = std::mem::take(&mut self.canvas_out);
+        out.extend(self.cursor_out.take());
+        out
     }
 
     /// Drop sent messages once the thread shows them.
@@ -929,6 +971,8 @@ pub struct CanvasTake {
     pub parts: Vec<Part>,
     /// The connection came back: every open canvas should sync with the host.
     pub resync: bool,
+    /// Others' newest cursors.
+    pub cursors: Vec<Seen>,
 }
 
 /// A connected room and the flag that stops its connection.
@@ -1082,6 +1126,10 @@ impl Guest {
         self.with("", |r| r.queue_canvas(parts))?
     }
 
+    pub fn send_cursor(&self, c: &Cursor) -> Result<(), String> {
+        self.with("", |r| r.queue_cursor(c))?
+    }
+
     pub fn send(&self, id: &str, text: &str, context: Option<&str>) -> Result<(), String> {
         self.with(id, |r| r.queue(text, context))??;
         if let Some(n) = self.notify.lock().unwrap().clone() {
@@ -1233,7 +1281,7 @@ mod tests {
         h.admit("m1", &sous, &sam()).1.unwrap();
         let f = from_guest(&mut g, part("yoke-1", "AAEC"), &mut seq);
         h.on_frame(f, &sous, &sam());
-        assert!(h.take_canvas().is_empty());
+        assert!(h.take_canvas().parts.is_empty());
 
         h.tick(&sous, true);
         // A member the host hasn't admitted: dropped.
@@ -1241,11 +1289,11 @@ mod tests {
         let mut stranger = f.clone();
         stranger.from = Some("m2".into());
         h.on_frame(stranger, &sous, &sam());
-        assert!(h.take_canvas().is_empty(), "not admitted");
+        assert!(h.take_canvas().parts.is_empty(), "not admitted");
         let f = from_guest(&mut g, part("yoke-1", "AAEC"), &mut seq);
         assert!(!f.body.as_deref().unwrap().contains("AAEC"), "sealed");
         h.on_frame(f.clone(), &sous, &sam());
-        let got = h.take_canvas();
+        let got = h.take_canvas().parts;
         assert_eq!(got.len(), 1);
         assert_eq!(
             (got[0].from.as_str(), got[0].part.doc.as_str()),
@@ -1254,21 +1302,27 @@ mod tests {
         assert_eq!(woken.load(Ordering::SeqCst), 1);
         // The relay's backlog replays it after a reconnect: taken once.
         h.on_frame(f, &sous, &sam());
-        assert!(h.take_canvas().is_empty());
+        assert!(h.take_canvas().parts.is_empty());
 
         let f = from_guest(&mut g, part("other-9", "AAEC"), &mut seq);
         h.on_frame(f, &sous, &sam());
-        assert!(h.take_canvas().is_empty(), "a bead outside the project");
+        assert!(
+            h.take_canvas().parts.is_empty(),
+            "a bead outside the project"
+        );
         let mut ask = part("other-9", "");
         ask.op = "list".into();
         ask.doc = "other-9".into();
         let f = from_guest(&mut g, ask.clone(), &mut seq);
         h.on_frame(f, &sous, &sam());
-        assert!(h.take_canvas().is_empty(), "nor a list of its canvases");
+        assert!(
+            h.take_canvas().parts.is_empty(),
+            "nor a list of its canvases"
+        );
         ask.doc = "yoke-1".into();
         let f = from_guest(&mut g, ask, &mut seq);
         h.on_frame(f, &sous, &sam());
-        assert_eq!(h.take_canvas()[0].part.op, "list");
+        assert_eq!(h.take_canvas().parts[0].part.op, "list");
 
         // The host's parts reach the guest; another guest's never do.
         let p = part("yoke-1", "AQID");
@@ -1287,9 +1341,124 @@ mod tests {
             g.take_canvas(),
             CanvasTake {
                 parts: vec![p],
-                resync: false
+                resync: false,
+                cursors: vec![]
             }
         );
+    }
+
+    #[test]
+    fn cursors_travel_only_as_presence_and_the_host_names_and_passes_them_on() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        g.hello(true, None);
+        let sous = FakeSous::default();
+        *sous.beads.borrow_mut() = serde_json::json!([{"id": "yoke-1", "status": "open"}]);
+        h.tick(&sous, true);
+        let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let w = Arc::clone(&woken);
+        h.set_canvas_notify(Arc::new(move || {
+            w.fetch_add(1, Ordering::SeqCst);
+        }));
+        let mut seq = 0;
+        let at = |doc: Option<&str>, x: f64| Cursor {
+            doc: doc.map(str::to_string),
+            x,
+            y: 2.0,
+            sel: vec!["el_1-A".into()],
+        };
+        let from_guest = |g: &mut GuestRoom, c: &Cursor, seq: &mut u64| {
+            g.queue_cursor(c).unwrap();
+            let mut out = relayed(g.take_canvas_out(), "m1", seq);
+            assert_eq!(out.len(), 1, "only the newest cursor goes");
+            out.remove(0)
+        };
+
+        // A member the host knows but hasn't admitted: neither kept nor passed on.
+        h.refresh(&sam()).unwrap();
+        assert!(h.room.members.iter().any(|m| m.id == "m1" && !m.admitted));
+        let f = from_guest(&mut g, &at(Some("yoke-1/c1"), 1.0), &mut seq);
+        assert_eq!(f.kind, "presence", "never a stored frame");
+        assert!(f.seq.is_none());
+        assert!(h.on_frame(f, &sous, &sam()).is_empty());
+        assert!(h.take_canvas().cursors.is_empty());
+
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        let f = from_guest(&mut g, &at(Some("yoke-1/c1"), 1.0), &mut seq);
+        assert!(!f.body.as_deref().unwrap().contains("yoke-1"), "sealed");
+        let out = h.on_frame(f.clone(), &sous, &sam());
+        let taken = h.take_canvas();
+        assert!(taken.parts.is_empty());
+        assert_eq!(
+            taken.cursors,
+            vec![Seen {
+                from: "m1".into(),
+                name: "Sam".into(),
+                cursor: at(Some("yoke-1/c1"), 1.0)
+            }]
+        );
+        assert_eq!(woken.load(Ordering::SeqCst), 1);
+        assert_eq!(out.len(), 1, "passed on to the room");
+        assert_eq!(out[0].kind, "presence");
+        // The guest hears its own cursor back and drops it; the host's liveness still counts.
+        g.on_frame(relayed(out, HOST, &mut seq).remove(0), Instant::now());
+        assert!(g.take_canvas().cursors.is_empty());
+
+        // Faster than ten a second: dropped, unless it says the guest left every canvas.
+        assert!(h.on_frame(f, &sous, &sam()).is_empty());
+        assert!(h.take_canvas().cursors.is_empty());
+        let f = from_guest(&mut g, &at(None, 0.0), &mut seq);
+        assert!(f.body.as_deref().unwrap().len() <= crate::room::LEFT_MAX);
+        assert_eq!(
+            h.on_frame(f.clone(), &sous, &sam()).len(),
+            1,
+            "a leave is never dropped"
+        );
+        assert_eq!(h.take_canvas().cursors[0].cursor.doc, None);
+        // But one leave after another, faster than ten a second, is.
+        assert!(h.on_frame(f, &sous, &sam()).is_empty());
+        let f = from_guest(&mut g, &at(None, 0.0), &mut seq);
+        assert!(h.on_frame(f, &sous, &sam()).is_empty());
+        std::thread::sleep(crate::canvas_room::CURSOR_GAP);
+        // On a bead outside the project: dropped.
+        let f = from_guest(&mut g, &at(Some("other-9/c1"), 1.0), &mut seq);
+        assert!(h.on_frame(f, &sous, &sam()).is_empty());
+        // Off every canvas: passed on, so the others take it down.
+        let f = from_guest(&mut g, &at(None, 0.0), &mut seq);
+        assert_eq!(h.on_frame(f, &sous, &sam()).len(), 1);
+        assert_eq!(h.take_canvas().cursors[0].cursor.doc, None);
+
+        // The host's own cursor reaches the guest, named; a guest's straight from the relay never does.
+        let mine = h.cursor_frame(&at(Some("yoke-1/c1"), 5.0)).unwrap();
+        g.on_frame(
+            relayed(vec![mine.clone()], "m2", &mut seq).remove(0),
+            Instant::now(),
+        );
+        assert!(g.take_canvas().cursors.is_empty());
+        g.on_frame(
+            relayed(vec![mine], HOST, &mut seq).remove(0),
+            Instant::now(),
+        );
+        let got = g.take_canvas().cursors;
+        assert_eq!(
+            (got[0].from.as_str(), got[0].name.as_str(), got[0].cursor.x),
+            (HOST, "Host", 5.0)
+        );
+
+        // Malformed: refused before sealing.
+        let mut bad = at(Some("yoke-1/c1"), f64::NAN);
+        assert!(g.queue_cursor(&bad).is_err());
+        assert!(h.cursor_frame(&bad).is_err());
+        bad.x = 0.0;
+        bad.sel = vec!["a b".into()];
+        assert!(g.queue_cursor(&bad).is_err());
+        bad.sel = vec![];
+        bad.doc = Some("../x/c1".into());
+        assert!(g.queue_cursor(&bad).is_err());
+        // Not sent while disconnected.
+        g.queue_cursor(&at(Some("yoke-1/c1"), 1.0)).unwrap();
+        g.disconnected();
+        assert!(g.take_canvas_out().is_empty());
     }
 
     #[test]

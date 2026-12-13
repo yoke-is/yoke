@@ -112,6 +112,88 @@ pub fn seal(
     })
 }
 
+/// Where someone's pointer is on a canvas and what they have selected. It travels
+/// in `presence` frames, which the relay never stores: only the newest counts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Cursor {
+    /// The canvas (`bead/canvas`) the pointer is over; none once it left every canvas.
+    pub doc: Option<String>,
+    #[serde(default)]
+    pub x: f64,
+    #[serde(default)]
+    pub y: f64,
+    /// The ids of the selected elements.
+    #[serde(default)]
+    pub sel: Vec<String>,
+}
+
+/// The sealed id of a cursor's `presence` frame; the host's liveness one is `host`.
+pub const CURSOR_ID: &str = "cursor";
+/// Selected elements a cursor may name.
+pub const SEL_MAX: usize = 500;
+/// The longest element id (Excalidraw's are 21 characters).
+const ELEMENT_ID_MAX: usize = 64;
+/// A member's cursors closer together than this are dropped: windows send at most 10 a second.
+pub const CURSOR_GAP: std::time::Duration = std::time::Duration::from_millis(50);
+
+impl Cursor {
+    /// The bead the pointer is over.
+    pub fn bead(&self) -> Option<&str> {
+        self.doc
+            .as_deref()
+            .map(|d| d.split_once('/').map_or(d, |(bead, _)| bead))
+    }
+
+    /// Refuses a cursor on no canvas, off any sane coordinate, or naming odd ids.
+    pub fn check(&self) -> Result<(), String> {
+        if let Some(doc) = &self.doc {
+            let (bead, canvas) = doc
+                .split_once('/')
+                .ok_or_else(|| format!("bad canvas id {doc:?}"))?;
+            crate::canvas::canvas_path(bead, canvas)
+                .map_err(|_| format!("bad canvas id {doc:?}"))?;
+        }
+        if !(self.x.is_finite() && self.y.is_finite()) {
+            return Err("a cursor off the canvas".into());
+        }
+        if self.sel.len() > SEL_MAX
+            || !self.sel.iter().all(|id| {
+                !id.is_empty()
+                    && id.len() <= ELEMENT_ID_MAX
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            })
+        {
+            return Err("a cursor's selection isn't element ids".into());
+        }
+        Ok(())
+    }
+}
+
+/// A cursor as the host passes it on: whose it is, by room member id and name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Seen {
+    pub from: String,
+    pub name: String,
+    pub cursor: Cursor,
+}
+
+/// Seals a cursor (a window's own) or a `Seen` (the host passing one on) as a `presence` frame.
+pub fn seal_cursor(
+    key: &crate::seal::RoomKey,
+    room: &str,
+    body: &impl Serialize,
+) -> crate::room::Frame {
+    let plain = serde_json::to_vec(body).expect("serializable");
+    crate::room::Frame {
+        v: 1,
+        kind: "presence".into(),
+        body: Some(key.seal("presence", room, CURSOR_ID, &plain)),
+        ..Default::default()
+    }
+}
+
 /// Adds to a bounded inbox, dropping the oldest past `INBOX_MAX`.
 pub fn push<T>(inbox: &mut Vec<T>, item: T) {
     if inbox.len() >= INBOX_MAX {
