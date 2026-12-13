@@ -218,6 +218,7 @@ const running = new Set<string>();
 
 /** Run only the host-built attach line in a fresh tab; code blocks remain paste-only. */
 export async function attachInTerminal(p: Project, command: string, name: string): Promise<Paste> {
+  if (/[\r\n]/.test(command)) return { ok: false, why: "The attach command must be one line." };
   if (running.has(p.id)) return { ok: false, why: "Already opening the terminal." };
   running.add(p.id);
   try {
@@ -234,11 +235,12 @@ async function paste(p: Project, block: string, ownTab: boolean, agent?: string)
   if (tab) show(drawer.tabs.indexOf(tab));
   const target = tab ?? openNew(p);
   target.attach ||= ownTab;
-  if (agent !== undefined) { target.title = agent; render(); }
+
   await atPrompt(target);
   const i = drawer.tabs.indexOf(target);
   if (target.id === null || target.ended || i < 0) {
     const why = "The terminal isn't running. Open it and try again.";
+    if (agent !== undefined && i >= 0) closeTab(i);
     setNote(`Not pasted. ${why}`);
     return { ok: false, why };
   }
@@ -252,10 +254,13 @@ async function paste(p: Project, block: string, ownTab: boolean, agent?: string)
         await call("terminal_write", { id: target.id, data: plan.text + "\r" });
       } catch {
         const why = "Couldn't attach to the agent. Try again.";
+        const failed = drawer.tabs.indexOf(target);
+        if (failed >= 0) closeTab(failed);
         setNote(why);
         return { ok: false, why };
       }
     } else target.term.paste(plan.text);
+    if (agent !== undefined) { target.title = agent; render(); }
     target.term.focus();
   }
   setNote(plan.ok ? agent !== undefined ? "" : "Pasted. Press Return to run it." : `Not pasted. ${plan.why}`);

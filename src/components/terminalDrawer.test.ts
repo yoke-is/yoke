@@ -320,6 +320,12 @@ describe("terminal drawer", () => {
         return original(...args);
       });
       expect(await td.attachInTerminal(here as never, "kitchen attach cx-d", "cx-d")).toEqual({ ok: false, why: "Couldn't attach to the agent. Try again." });
+      expect(document.querySelectorAll(".term-tab")).toHaveLength(0);
+    });
+
+    it("rejects multiline attach commands before opening a shell", async () => {
+      expect((await td.attachInTerminal(here as never, "kitchen attach cx-d\necho other", "cx-d")).ok).toBe(false);
+      expect(opened()).toHaveLength(0);
     });
 
     it("pastes several lines only when the shell takes them as one paste", async () => {
