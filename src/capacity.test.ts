@@ -30,3 +30,12 @@ it.each([0, null])("distinguishes measured zero from unavailable: %s", async age
   await vi.waitFor(() => expect(section.textContent).toContain(agents === null ? "This Mac: unavailable" : "This Mac: about 0 agents"));
   expect(section.querySelector("button")!.disabled).toBe(false);
 });
+
+it("does not turn an entirely unavailable fleet into a zero estimate", async () => {
+  const call = vi.fn().mockResolvedValue({ agents: 0, complete: false, hosts: [{ host: "offline", agents: null }] });
+  const section = capacitySection(call);
+  section.querySelector("button")!.click();
+  await vi.waitFor(() => expect(section.textContent).toContain("Capacity unavailable"));
+  expect(section.textContent).not.toContain("about 0 agents");
+  expect(section.textContent).toContain("offline: unavailable");
+});

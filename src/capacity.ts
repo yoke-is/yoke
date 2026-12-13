@@ -15,8 +15,10 @@ export function capacitySection(call: Call): HTMLElement {
     result.textContent = "Checking your Macs…";
     try {
       const estimate = await call<CapacityEstimate>("capacity_estimate");
+      const measured = estimate.complete || estimate.hosts.some(host => host.agents !== null);
+      const headline = measured ? `${estimate.complete ? "About" : "Known Macs: about"} ${estimate.agents} agents` : "Capacity unavailable";
       result.replaceChildren(
-        h("p", {}, `${estimate.complete ? "About" : "Known Macs: about"} ${estimate.agents} agents`),
+        h("p", {}, headline),
         ...estimate.hosts.map(host => h("p", {}, `${host.host === "local" ? "This Mac" : host.host}: ${host.agents === null ? "unavailable" : `about ${host.agents} agents`}`)),
       );
     } catch {
