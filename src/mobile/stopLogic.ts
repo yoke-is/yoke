@@ -35,7 +35,8 @@ export function canStop(link: Link): link is Extract<Link, { mac: string }> {
 export function afterState(stop: Stop, id: string, c: CommandState | null): Stop {
   if (stop.kind !== "sent" || id !== stop.id) return stop;
   if (!c) return { kind: "idle" };
-  if (c.state === "queued") return { ...stop, out: false };
+  // Once out it never comes back: an older read saying queued is stale.
+  if (c.state === "queued") return stop;
   if (c.state === "sent") return { ...stop, out: true };
   // Already handled: the Mac stopped on an earlier copy of this same command.
   const ok = c.ack.status === "done" || c.ack.status === "already_handled";
