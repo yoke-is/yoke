@@ -85,6 +85,7 @@ const HOST_ONLY: &[&str] = &[
     "bead_write",
     "canvas_load",
     "canvas_save",
+    "canvas_picture",
     "set_bot_alias",
     "remove_bot_alias",
     "rename_bot_alias",
@@ -858,11 +859,7 @@ async fn canvas_save(
     linked: bool,
 ) -> R<canvas::Saved> {
     blocking(&b, move |b| {
-        use base64::Engine;
-        let png = png
-            .map(|p| base64::engine::general_purpose::STANDARD.decode(p))
-            .transpose()
-            .map_err(|e| BridgeError::Invalid(format!("canvas picture isn't base64: {e}")))?;
+        let png = decode_png(png)?;
         let actor = b.host_author().name;
         Ok(canvas::save_named(
             b,
@@ -877,6 +874,35 @@ async fn canvas_save(
         )?)
     })
     .await
+}
+
+/// Replace a canvas's picture with `png` (base64), or remove it with none.
+#[tauri::command]
+async fn canvas_picture(
+    b: State<'_, Bridge>,
+    id: String,
+    bead: String,
+    canvas: String,
+    png: Option<String>,
+) -> R<()> {
+    blocking(&b, move |b| {
+        let png = decode_png(png)?;
+        Ok(canvas::save_picture(
+            b,
+            &b.store().get_project(&id)?,
+            &bead,
+            &canvas,
+            png.as_deref(),
+        )?)
+    })
+    .await
+}
+
+fn decode_png(png: Option<String>) -> Result<Option<Vec<u8>>, BridgeError> {
+    use base64::Engine;
+    png.map(|p| base64::engine::general_purpose::STANDARD.decode(p))
+        .transpose()
+        .map_err(|e| BridgeError::Invalid(format!("canvas picture isn't base64: {e}")))
 }
 
 /// What the Settings screen shows: bot aliases, Plow home, tool paths and the update check.
@@ -1671,6 +1697,7 @@ pub fn run() {
             bead_write,
             canvas_load,
             canvas_save,
+            canvas_picture,
             open_url,
             open_in_app,
             get_settings,

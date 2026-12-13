@@ -6,6 +6,10 @@ import type { CanvasScene } from "./canvas/adapter";
 const editor = vi.hoisted(() => ({
   mounts: [] as { initial: string | null; onChange: (s: CanvasScene) => void; destroyed: boolean }[],
   previews: [] as string[],
+  /** Pictures wait for this before they're drawn. */
+  drawn: Promise.resolve() as Promise<void>,
+  /** Thumbnails of scenes whose text starts with this fail. */
+  breaks: "",
 }));
 vi.mock("./canvas/adapter", () => ({
   loadAdapter: async () => ({
@@ -13,10 +17,12 @@ vi.mock("./canvas/adapter", () => ({
       const m = { initial, onChange, destroyed: false };
       editor.mounts.push(m);
       host.append(Object.assign(document.createElement("div"), { className: "fake-editor" }));
-      return { picture: async () => "UE5H", destroy: () => (m.destroyed = true) };
+      return { destroy: () => (m.destroyed = true) };
     },
-    preview: async (scene: string) => {
-      editor.previews.push(scene);
+    preview: async (scene: string, size?: number) => {
+      await editor.drawn;
+      if (editor.breaks && scene.startsWith(editor.breaks)) throw new Error("can't draw");
+      if (size) editor.previews.push(scene);
       return new Blob([scene], { type: "image/png" });
     },
   }),
@@ -56,6 +62,7 @@ const call = vi.fn(async (cmd: string, a: Record<string, unknown> = {}) => {
     (comments[a.bead as string] ??= []).push({ author: "Pat", text: `Canvas: .yoke/canvas/${key}.excalidraw (drawn in Yoke; opens in Excalidraw).`, created_at: null });
     return "linked";
   }
+  if (cmd === "canvas_picture") return null;
   throw new Error(`unexpected ${cmd}`);
 });
 const tell = vi.fn(async (_text: string) => true);
@@ -69,6 +76,8 @@ function added(id: string, canvas: string, scene = '{"type":"excalidraw","elemen
 beforeEach(() => {
   editor.mounts = [];
   editor.previews = [];
+  editor.drawn = Promise.resolve();
+  editor.breaks = "";
   scenes = {};
   comments = {};
   gate = Promise.resolve();
@@ -96,6 +105,7 @@ const tabs = (el: HTMLElement) => [...el.querySelectorAll(".drawer .bead-tabs [r
 const tab = (el: HTMLElement, name: string) =>
   [...el.querySelectorAll<HTMLElement>(".bead-tabs [role=tab]")].filter((t) => t.textContent === name).at(-1)!;
 const saves = () => call.mock.calls.filter((c) => c[0] === "canvas_save").map((c) => c[1] as Record<string, unknown>);
+const pictures = () => call.mock.calls.filter((c) => c[0] === "canvas_picture").map((c) => (c[1] as { png: string | null }).png);
 const addButton = (el: HTMLElement) => el.querySelector<HTMLButtonElement>(".canvas-panel .add-canvas")!;
 
 /** Open `canvas`, already added to `id`, from its picture above the comments. */
@@ -163,14 +173,15 @@ describe("a card's Canvas tab", () => {
     const [first] = saves();
     const canvas = first.canvas as string;
     expect(canvas).toMatch(/^[a-z0-9][a-z0-9-]*$/);
-    expect(first).toEqual({ id: "p1", bead: "t-1", canvas, scene: "drawn", png: "UE5H", empty: false, linked: false });
+    expect(first).toEqual({ id: "p1", bead: "t-1", canvas, scene: "drawn", png: btoa("drawn"), empty: false, linked: false });
     expect(el.querySelector(".canvas-status")?.textContent).toBe("Saved in the project folder.");
     await vi.waitFor(() => expect(tell).toHaveBeenCalledTimes(1));
     expect(tell.mock.calls[0][0]).toContain(`Pat commented on`);
     expect(tell.mock.calls[0][0]).toContain(`.yoke/canvas/t-1/${canvas}.excalidraw`);
     editor.mounts[0].onChange({ text: "more", empty: false });
     await vi.waitFor(() => expect(saves()).toHaveLength(2), { timeout: 3000 });
-    expect(saves()[1]).toEqual({ id: "p1", bead: "t-1", canvas, scene: "more", png: "UE5H", empty: false, linked: true });
+    expect(saves()[1]).toEqual({ id: "p1", bead: "t-1", canvas, scene: "more", empty: false, linked: true });
+    await vi.waitFor(() => expect(pictures()).toEqual([btoa("more")]));
   });
 
   it("keeps a drawing that isn't added from closing unasked; Close without adding drops it", async () => {
@@ -224,8 +235,47 @@ describe("a card's added canvases", () => {
     editor.mounts[0].onChange({ text: "edited", empty: false });
     tab(el, "Details").click();
     await vi.waitFor(() => expect(editor.mounts[0].destroyed).toBe(true));
-    expect(saves()).toEqual([{ id: "p1", bead: "t-1", canvas: "c1", scene: "edited", png: "UE5H", empty: false, linked: true }]);
+    expect(saves()).toEqual([{ id: "p1", bead: "t-1", canvas: "c1", scene: "edited", empty: false, linked: true }]);
+    await vi.waitFor(() => expect(pictures()).toEqual([btoa("edited")]));
     await vi.waitFor(() => expect(editor.previews).toContain("edited"));
+  });
+
+  it("saves the scene at once when the page goes away, though its picture is slow to draw", async () => {
+    added("t-1", "c1");
+    const el = await openCard("t-1");
+    await openAdded(el, "c1");
+    let draw = () => {};
+    editor.drawn = new Promise<void>((r) => (draw = r));
+    editor.mounts[0].onChange({ text: "drawn", empty: false });
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(saves()).toHaveLength(1));
+    expect(pictures()).toEqual([]);
+    draw();
+    await vi.waitFor(() => expect(pictures()).toEqual([btoa("drawn")]));
+  });
+
+  it("removes the picture of a canvas that is erased, or can't be drawn, so it never shows what was there", async () => {
+    added("t-1", "c1");
+    const el = await openCard("t-1");
+    await openAdded(el, "c1");
+    editor.mounts[0].onChange({ text: "{}", empty: true });
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(pictures()).toEqual([null]));
+    editor.breaks = "bad";
+    editor.mounts[0].onChange({ text: "bad scene", empty: false });
+    window.dispatchEvent(new Event("pagehide"));
+    await vi.waitFor(() => expect(pictures()).toEqual([null, null]));
+  });
+
+  it("tries a thumbnail that couldn't be drawn again when the card opens again", async () => {
+    added("t-1", "c1", "bad one");
+    editor.breaks = "bad";
+    const el = await openCard("t-1");
+    await vi.waitFor(() => expect(el.querySelector(".canvas-thumb")?.textContent).toBe("No picture"));
+    editor.breaks = "";
+    await openBead("e-1");
+    await openBead("t-1");
+    await vi.waitFor(() => expect(el.querySelector(".canvas-thumb img")).not.toBeNull());
   });
 
   it("keeps the same editor across board refreshes", async () => {

@@ -62,11 +62,6 @@ t="$2.tmp.$$"
 cat "$1" > "$t"
 mv -f "$t" "$2""#;
 
-/// The scene in `bead`'s first canvas file, or `None` when it has none yet.
-pub fn load(b: &KitchenBridge, project: &Project, bead: &str) -> Result<Option<String>> {
-    load_named(b, project, bead, FIRST)
-}
-
 /// The scene in `bead`'s canvas `canvas`, or `None` when it has no file yet.
 pub fn load_named(
     b: &KitchenBridge,
@@ -93,26 +88,13 @@ pub enum Saved {
     Updated,
 }
 
-/// Write `scene` to `bead`'s canvas file. `empty` says the scene has nothing
+/// Write `scene` to `bead`'s canvas `canvas`, with `png`, a picture of it,
+/// beside it when given. `empty` says the scene has nothing
 /// drawn: an empty canvas makes no file, but empties one that exists.
-/// `linked` says the board saw the `canvas` label on the bead. When it didn't,
+/// `linked` says the board saw a comment on the bead naming this canvas. When it didn't,
 /// the bead is read and whichever of the comment and the label is missing is
 /// written, after the file, so a link that failed is finished by a later save.
-pub fn save(
-    b: &KitchenBridge,
-    project: &Project,
-    bead: &str,
-    scene: &str,
-    empty: bool,
-    linked: bool,
-    actor: &str,
-) -> Result<Saved> {
-    save_named(b, project, bead, FIRST, scene, None, empty, linked, actor)
-}
-
-/// `save` for canvas `canvas`, with `png`, a picture of the scene, written
-/// beside it when given. `linked` says the board saw this canvas named on the
-/// bead; the linking comment names the picture too.
+/// The linking comment names the picture too, when there is one.
 #[allow(clippy::too_many_arguments)]
 pub fn save_named(
     b: &KitchenBridge,
@@ -135,11 +117,8 @@ pub fn save_named(
         )));
     }
     check_scene(scene)?;
-    if png.is_some_and(|p| p.len() > MAX_SCENE) {
-        return Err(BridgeError::Invalid(format!(
-            "this canvas's picture is over {} MB",
-            MAX_SCENE / (1024 * 1024)
-        )));
+    if let Some(png) = png {
+        check_png(png)?;
     }
     if empty && sh(b, project, r#"[ -f "$1" ]"#, &[&rel])?.code != Some(0) {
         return Ok(Saved::Skipped);
@@ -169,6 +148,47 @@ pub fn save_named(
         beads::write(b, project, bead, &label, actor)?;
     }
     Ok(Saved::Linked)
+}
+
+/// Replace canvas `canvas`'s picture with `png`, or remove it when there is
+/// none (an empty canvas, or one whose picture couldn't be drawn), so an agent
+/// never looks at a picture of what was there before.
+pub fn save_picture(
+    b: &KitchenBridge,
+    project: &Project,
+    bead: &str,
+    canvas: &str,
+    png: Option<&[u8]>,
+) -> Result<()> {
+    let picture = format!("{}.png", stem(bead, canvas)?);
+    match png {
+        Some(png) => {
+            check_png(png)?;
+            put(b, project, "png", png, &picture)
+        }
+        None => {
+            let out = sh(b, project, r#"rm -f "$1""#, &[&picture])?;
+            if !out.success() {
+                return Err(failed("removing", &picture, &out.stderr));
+            }
+            Ok(())
+        }
+    }
+}
+
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+fn check_png(png: &[u8]) -> Result<()> {
+    if png.len() > MAX_SCENE {
+        return Err(BridgeError::Invalid(format!(
+            "this canvas's picture is over {} MB",
+            MAX_SCENE / (1024 * 1024)
+        )));
+    }
+    if !png.starts_with(PNG_SIGNATURE) {
+        return Err(BridgeError::Invalid("canvas picture isn't a PNG".into()));
+    }
+    Ok(())
 }
 
 /// Write `bytes` to `rel` in the project folder, through a temp file.
@@ -312,7 +332,7 @@ esac
     fn a_bead_keeps_several_canvases_each_linked_by_its_own_comment_with_its_picture() {
         let (rig, folder) = rig_with_folder();
         let p = rig.project("local", "chef", &folder);
-        let png: &[u8] = b"\x89PNG fake";
+        let png: &[u8] = b"\x89PNG\r\n\x1a\nfake";
         for canvas in ["c1", "c2"] {
             let saved = save_named(
                 &rig.bridge,
@@ -348,7 +368,7 @@ esac
             load_named(&rig.bridge, &p, "b-1", "c2").unwrap().as_deref(),
             Some(other.as_str())
         );
-        assert_eq!(load(&rig.bridge, &p, "b-1").unwrap(), None);
+        assert_eq!(load_named(&rig.bridge, &p, "b-1", FIRST).unwrap(), None);
         let dir = rig.dir.path().join("proj/.yoke/canvas/b-1");
         assert_eq!(fs::read(dir.join("c2.png")).unwrap(), png);
         let w = bd_writes(&rig);
@@ -363,15 +383,91 @@ esac
     }
 
     #[test]
+    fn a_picture_is_replaced_or_removed_so_it_never_shows_an_older_scene() {
+        let (rig, folder) = rig_with_folder();
+        let p = rig.project("local", "chef", &folder);
+        let pic = rig.dir.path().join("proj/.yoke/canvas/b-1/c1.png");
+        let one: &[u8] = b"\x89PNG\r\n\x1a\none";
+        save_named(
+            &rig.bridge,
+            &p,
+            "b-1",
+            "c1",
+            SCENE,
+            Some(one),
+            false,
+            false,
+            "Pat",
+        )
+        .unwrap();
+        assert_eq!(fs::read(&pic).unwrap(), one);
+        save_picture(&rig.bridge, &p, "b-1", "c1", Some(b"\x89PNG\r\n\x1a\ntwo")).unwrap();
+        assert_eq!(fs::read(&pic).unwrap(), b"\x89PNG\r\n\x1a\ntwo");
+        save_picture(&rig.bridge, &p, "b-1", "c1", None).unwrap();
+        assert!(!pic.exists());
+        // Removing a picture that isn't there is fine.
+        save_picture(&rig.bridge, &p, "b-1", "c1", None).unwrap();
+    }
+
+    #[test]
+    fn a_picture_that_isnt_a_png_or_is_too_big_is_refused_before_anything_is_written() {
+        let (rig, folder) = rig_with_folder();
+        let p = rig.project("local", "chef", &folder);
+        let fake: &[u8] = b"GIF89a";
+        let err = save_named(
+            &rig.bridge,
+            &p,
+            "b-1",
+            "c1",
+            SCENE,
+            Some(fake),
+            false,
+            false,
+            "Pat",
+        );
+        assert!(err.unwrap_err().to_string().contains("isn't a PNG"));
+        let mut big = b"\x89PNG\r\n\x1a\n".to_vec();
+        big.resize(MAX_SCENE + 1, 0);
+        let err = save_picture(&rig.bridge, &p, "b-1", "c1", Some(&big)).unwrap_err();
+        assert!(err.to_string().contains("picture is over 20 MB"), "{err}");
+        assert!(!rig.dir.path().join("proj/.yoke").exists());
+        assert!(bd_writes(&rig).is_empty());
+    }
+
+    #[test]
+    fn a_load_of_a_bad_canvas_id_is_refused() {
+        let (rig, folder) = rig_with_folder();
+        let p = rig.project("local", "chef", &folder);
+        assert!(load_named(&rig.bridge, &p, "b-1", "../x").is_err());
+    }
+
+    #[test]
     fn save_then_load_round_trips_on_this_mac_and_over_ssh() {
         for host in ["local", "box"] {
             let (rig, folder) = rig_with_folder();
             let p = rig.project(host, "chef", &folder);
-            assert_eq!(load(&rig.bridge, &p, "b-1").unwrap(), None, "{host}");
-            let saved = save(&rig.bridge, &p, "b-1", SCENE, false, true, "Pat").unwrap();
+            assert_eq!(
+                load_named(&rig.bridge, &p, "b-1", FIRST).unwrap(),
+                None,
+                "{host}"
+            );
+            let saved = save_named(
+                &rig.bridge,
+                &p,
+                "b-1",
+                FIRST,
+                SCENE,
+                None,
+                false,
+                true,
+                "Pat",
+            )
+            .unwrap();
             assert_eq!(saved, Saved::Updated, "{host}");
             assert_eq!(
-                load(&rig.bridge, &p, "b-1").unwrap().as_deref(),
+                load_named(&rig.bridge, &p, "b-1", FIRST)
+                    .unwrap()
+                    .as_deref(),
                 Some(SCENE),
                 "{host}"
             );
@@ -384,11 +480,33 @@ esac
     fn an_unlinked_bead_gets_the_comment_and_the_label_and_a_linked_one_nothing() {
         let (rig, folder) = rig_with_folder();
         let p = rig.project("local", "chef", &folder);
-        let first = save(&rig.bridge, &p, "b-1", SCENE, false, false, "Pat").unwrap();
+        let first = save_named(
+            &rig.bridge,
+            &p,
+            "b-1",
+            FIRST,
+            SCENE,
+            None,
+            false,
+            false,
+            "Pat",
+        )
+        .unwrap();
         assert_eq!(first, Saved::Linked);
         let again = SCENE.replace("rectangle", "ellipse");
         assert_eq!(
-            save(&rig.bridge, &p, "b-1", &again, false, true, "Pat").unwrap(),
+            save_named(
+                &rig.bridge,
+                &p,
+                "b-1",
+                FIRST,
+                &again,
+                None,
+                false,
+                true,
+                "Pat"
+            )
+            .unwrap(),
             Saved::Updated
         );
         let w = bd_writes(&rig);
@@ -406,9 +524,31 @@ esac
         let (rig, folder) = rig_with_folder();
         let p = rig.project("local", "chef", &folder);
         fs::write(rig.dir.path().join("bd/fail-label"), "").unwrap();
-        assert!(save(&rig.bridge, &p, "b-1", SCENE, false, false, "Pat").is_err());
+        assert!(save_named(
+            &rig.bridge,
+            &p,
+            "b-1",
+            FIRST,
+            SCENE,
+            None,
+            false,
+            false,
+            "Pat"
+        )
+        .is_err());
         assert_eq!(
-            save(&rig.bridge, &p, "b-1", SCENE, false, false, "Pat").unwrap(),
+            save_named(
+                &rig.bridge,
+                &p,
+                "b-1",
+                FIRST,
+                SCENE,
+                None,
+                false,
+                false,
+                "Pat"
+            )
+            .unwrap(),
             Saved::Linked
         );
         let kinds: Vec<_> = bd_writes(&rig).iter().map(|w| w[0].clone()).collect();
@@ -421,8 +561,30 @@ esac
     fn a_bead_the_board_thought_unlinked_but_is_linked_gets_no_writes() {
         let (rig, folder) = rig_with_folder();
         let p = rig.project("local", "chef", &folder);
-        save(&rig.bridge, &p, "b-1", SCENE, false, false, "Pat").unwrap();
-        save(&rig.bridge, &p, "b-1", SCENE, false, false, "Pat").unwrap();
+        save_named(
+            &rig.bridge,
+            &p,
+            "b-1",
+            FIRST,
+            SCENE,
+            None,
+            false,
+            false,
+            "Pat",
+        )
+        .unwrap();
+        save_named(
+            &rig.bridge,
+            &p,
+            "b-1",
+            FIRST,
+            SCENE,
+            None,
+            false,
+            false,
+            "Pat",
+        )
+        .unwrap();
         assert_eq!(bd_writes(&rig).len(), 2);
     }
 
@@ -434,7 +596,18 @@ esac
         fs::create_dir_all(std::path::Path::new(&file).parent().unwrap()).unwrap();
         fs::write(&file, SCENE).unwrap();
         assert_eq!(
-            save(&rig.bridge, &p, "b-1", SCENE, false, false, "Pat").unwrap(),
+            save_named(
+                &rig.bridge,
+                &p,
+                "b-1",
+                FIRST,
+                SCENE,
+                None,
+                false,
+                false,
+                "Pat"
+            )
+            .unwrap(),
             Saved::Linked
         );
         assert_eq!(bd_writes(&rig).len(), 2);
@@ -448,7 +621,18 @@ esac
             r#"{{"type":"excalidraw","elements":[],"files":{{"f":"{}"}}}}"#,
             "a".repeat(MAX_SCENE)
         );
-        let err = save(&rig.bridge, &p, "b-1", &big, false, false, "Pat").unwrap_err();
+        let err = save_named(
+            &rig.bridge,
+            &p,
+            "b-1",
+            FIRST,
+            &big,
+            None,
+            false,
+            false,
+            "Pat",
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("is 20.0 MB; the most"), "{err}");
         assert!(!rig.dir.path().join("proj/.yoke").exists());
     }
@@ -459,18 +643,53 @@ esac
         let p = rig.project("local", "chef", &folder);
         let empty = r#"{"type":"excalidraw","elements":[]}"#;
         assert_eq!(
-            save(&rig.bridge, &p, "b-1", empty, true, false, "Pat").unwrap(),
+            save_named(
+                &rig.bridge,
+                &p,
+                "b-1",
+                FIRST,
+                empty,
+                None,
+                true,
+                false,
+                "Pat"
+            )
+            .unwrap(),
             Saved::Skipped
         );
         assert!(!rig.dir.path().join("proj/.yoke").exists());
         assert!(bd_writes(&rig).is_empty());
-        save(&rig.bridge, &p, "b-1", SCENE, false, false, "Pat").unwrap();
+        save_named(
+            &rig.bridge,
+            &p,
+            "b-1",
+            FIRST,
+            SCENE,
+            None,
+            false,
+            false,
+            "Pat",
+        )
+        .unwrap();
         assert_eq!(
-            save(&rig.bridge, &p, "b-1", empty, true, true, "Pat").unwrap(),
+            save_named(
+                &rig.bridge,
+                &p,
+                "b-1",
+                FIRST,
+                empty,
+                None,
+                true,
+                true,
+                "Pat"
+            )
+            .unwrap(),
             Saved::Updated
         );
         assert_eq!(
-            load(&rig.bridge, &p, "b-1").unwrap().as_deref(),
+            load_named(&rig.bridge, &p, "b-1", FIRST)
+                .unwrap()
+                .as_deref(),
             Some(empty)
         );
     }
@@ -479,7 +698,18 @@ esac
     fn a_save_leaves_no_temp_files_behind() {
         let (rig, folder) = rig_with_folder();
         let p = rig.project("local", "chef", &folder);
-        save(&rig.bridge, &p, "b-1", SCENE, false, false, "Pat").unwrap();
+        save_named(
+            &rig.bridge,
+            &p,
+            "b-1",
+            FIRST,
+            SCENE,
+            None,
+            false,
+            false,
+            "Pat",
+        )
+        .unwrap();
         let dir = rig.dir.path().join("proj/.yoke/canvas/b-1");
         let names: Vec<_> = fs::read_dir(&dir)
             .unwrap()
@@ -492,10 +722,24 @@ esac
     fn an_external_edit_is_what_the_next_load_returns() {
         let (rig, folder) = rig_with_folder();
         let p = rig.project("local", "chef", &folder);
-        save(&rig.bridge, &p, "b-1", SCENE, false, false, "Pat").unwrap();
+        save_named(
+            &rig.bridge,
+            &p,
+            "b-1",
+            FIRST,
+            SCENE,
+            None,
+            false,
+            false,
+            "Pat",
+        )
+        .unwrap();
         let edited = SCENE.replace("rectangle", "diamond");
         fs::write(format!("{folder}/{}", rel_path("b-1").unwrap()), &edited).unwrap();
-        assert_eq!(load(&rig.bridge, &p, "b-1").unwrap(), Some(edited));
+        assert_eq!(
+            load_named(&rig.bridge, &p, "b-1", FIRST).unwrap(),
+            Some(edited)
+        );
     }
 
     #[test]
@@ -504,7 +748,18 @@ esac
         let p = rig.project("local", "chef", &folder);
         for bad in ["not json", "{}", r#"{"type":"excalidraw"}"#, "[1]"] {
             assert!(
-                save(&rig.bridge, &p, "b-1", bad, false, false, "Pat").is_err(),
+                save_named(
+                    &rig.bridge,
+                    &p,
+                    "b-1",
+                    FIRST,
+                    bad,
+                    None,
+                    false,
+                    false,
+                    "Pat"
+                )
+                .is_err(),
                 "{bad}"
             );
         }

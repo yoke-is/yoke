@@ -8,7 +8,7 @@ import type { CanvasAdapter } from "./adapter";
 
 type Elements = Parameters<typeof serializeAsJSON>[0];
 type Files = Parameters<typeof serializeAsJSON>[2];
-type Api = { refresh(): void; getSceneElements(): Elements; getAppState(): Parameters<typeof serializeAsJSON>[1]; getFiles(): Files };
+type Api = { refresh(): void };
 
 /** A PNG of the scene on its own background, as the editor shows it. */
 function png(elements: Elements, appState: Partial<Parameters<typeof serializeAsJSON>[1]>, files: Files, maxWidthOrHeight?: number): Promise<Blob> {
@@ -16,12 +16,7 @@ function png(elements: Elements, appState: Partial<Parameters<typeof serializeAs
   return exportToBlob({ elements: drawn, appState: { ...appState, exportBackground: true, exportWithDarkMode: false }, files, mimeType: "image/png", maxWidthOrHeight, exportPadding: 16 });
 }
 
-async function base64(blob: Blob): Promise<string> {
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  let text = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(text);
-}
+
 
 /** What a save would change: element versions, image ids and the background. Cursor moves and selection leave it alone. */
 function editKey(elements: Elements, files: Files, background: string): string {
@@ -70,11 +65,6 @@ export const adapter: CanvasAdapter = {
     // Text is measured in the hand-drawn face as it is typed: have it ready before the first word, not after.
     requestAnimationFrame(() => void document.fonts.load("20px Excalifont").catch(() => {}));
     return {
-      picture: async () => {
-        const a = api;
-        if (!a || !a.getSceneElements().some((e) => !e.isDeleted)) return null;
-        return base64(await png(a.getSceneElements(), a.getAppState(), a.getFiles()));
-      },
       destroy: () => {
         resized.disconnect();
         host.removeEventListener("pointerenter", refresh);
