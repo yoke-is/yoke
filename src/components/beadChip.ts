@@ -12,8 +12,9 @@ import { chiclet } from "./chiclet";
 
 /** A bead as a pill: its status dot, its priority chiclet (unless `priority` is false, where
  *  space is short) and its id; a click opens its card on the Board. */
-export function beadChip(id: string, project: string, { priority: showPriority = true } = {}): HTMLElement {
+export function beadChip(id: string, project: string, { priority: showPriority = true, beforeOpen }: { priority?: boolean; beforeOpen?: () => void } = {}): HTMLElement {
   const open = () => {
+    beforeOpen?.();
     setView("board");
     void openBead(id);
   };
