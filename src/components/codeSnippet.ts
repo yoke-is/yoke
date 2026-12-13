@@ -15,9 +15,11 @@ export function codeText(text: string): HTMLElement {
   return h("span", { class: "code-chip" }, h("code", {}, text));
 }
 
-/** A code block and its copy button, kept outside the <pre> so it doesn't scroll away. */
-export function codeBlock(text: string): HTMLElement {
-  return h("div", { class: "code-block" }, h("pre", {}, h("code", {}, text)), copy(text, "Copy code"));
+/** A code block and its copy button (and `extra`, if given), kept outside the <pre> so they
+ *  don't scroll away. */
+export function codeBlock(text: string, extra: HTMLElement | null = null): HTMLElement {
+  const buttons = extra ? h("div", { class: "code-actions" }, copy(text, "Copy code"), extra) : copy(text, "Copy code");
+  return h("div", { class: "code-block" }, h("pre", {}, h("code", {}, text)), buttons);
 }
 
 /** Plain text with each `backquoted` run shown as a code chip. */

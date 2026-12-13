@@ -76,6 +76,9 @@ Voice input sits behind the cargo feature `voice` (off unless you pass `--featur
 Parakeet transcription via [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), all on this Mac.
 The first time you use it, Yoke downloads the published model files (about 480 MB) into
 `~/Library/Application Support/is.yoke.app/voice-models/` and checks their SHA-256.
+Settings > Your voice records a short sample so Speak holds speech in other voices: it downloads a
+30 MB speaker model (CAM++ from [3D-Speaker](https://github.com/modelscope/3D-Speaker), Apache-2.0)
+and keeps the voiceprint in `voiceprint.json` next to Yoke's other data.
 
 ```sh
 npx tauri build --features voice                         # Yoke.app with voice

@@ -15,6 +15,7 @@ import { kindIcon } from "./kindIcon";
 import { makeRemoteAgent, remoteGroup } from "./remoteAgents";
 import { liveCook, openLive } from "./liveView";
 import { trashButton } from "./trash";
+import { agentPreview, previewOf } from "./agentPreview";
 
 /** The brief tickets each project's bead ids were last read for, and when. */
 const beadsReadFor = new Map<string, { key: string; at: number }>();
@@ -58,7 +59,11 @@ function row(p: Project, a: AgentState): HTMLElement {
   // The ticket names the pill's bead: its line is the tooltip, and the row keeps its words after the id.
   const named = !!first && !!bead && leadingBead(first, new Set([bead])) === bead;
   const pill = bead ? taskPill(bead, chat.beadColumns.get(p.id)?.get(bead), named ? first : undefined) : null;
-  const line = heldLine(a) || (named ? ticketWords(first!, bead!) : workingLine(a, tickets));
+  // The host sees the agent's screen live; the ticket's words show until it's read, and a
+  // held agent's reason stays above it.
+  const preview = state.role === "guest" ? null : agentPreview(p.id, a.name);
+  const previewing = !!preview && previewOf(p.id, a.name).length > 0;
+  const line = heldLine(a) || (previewing ? "" : named ? ticketWords(first!, bead!) : workingLine(a, tickets));
   const open = liveCook();
   const watching = open?.project === p.id && open.cook === a.name;
   // Live view and Take control act with the host's own sign-ins (D9).
@@ -105,6 +110,7 @@ function row(p: Project, a: AgentState): HTMLElement {
     h("span", { class: "who" }, nameCell(p, a.name, shown, sous), r.role ? h("span", { class: "role" }, r.role) : null),
     h("span", { class: "acts" }, pill, live),
     line ? h("span", { class: "now" }, line) : null,
+    preview,
     hover,
     // Retire's question takes a line of its own.
     retire?.classList.contains("ask-del") ? retire : null,

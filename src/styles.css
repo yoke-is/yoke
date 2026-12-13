@@ -161,6 +161,10 @@ input, select { font: inherit; color: inherit; }
 .dialog .hire .actions { justify-content: flex-end; }
 .dialog .hire-status .notice { margin: 0; }
 .dialog .hire-status .code-chip code { font-size: 12px; }
+.dialog .key-link { display: flex; align-items: center; gap: 6px; }
+.dialog .key-link .code-chip code { font-size: 12px; }
+.dialog .key-link .btn { flex: none; white-space: nowrap; }
+.dialog .key-link .help { margin: 0; }
 .dialog .advanced { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 10px; }
 .dialog .advanced summary { cursor: pointer; color: var(--muted); font-size: 12px; font-weight: 600; }
 .dialog .advanced h3 { margin: 10px 0 0; font-size: 13px; font-weight: 600; }
@@ -224,7 +228,7 @@ input, select { font: inherit; color: inherit; }
 .code-chip { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; vertical-align: bottom; }
 .code-chip code { min-width: 0; border-radius: 4px; padding: 0 4px; overflow-wrap: anywhere; }
 .code-block { position: relative; display: flex; align-items: flex-start; gap: 4px; max-width: 62ch; margin: 0 0 8px; }
-.code-block pre { flex: 1; min-width: 0; margin: 0; padding: 10px 12px; border-radius: 8px; overflow-x: auto; }
+.code-block pre { flex: 1; min-width: 0; margin: 0; padding: 10px 12px; border-radius: 6px; overflow-x: auto; }
 .code-block pre code { white-space: pre; }
 .code-copy { position: relative; display: inline-flex; padding: 2px; border: 0; border-radius: 4px; background: none; color: var(--faint); cursor: pointer; }
 .code-copy:hover { color: var(--ink); background: var(--code-bg); }
@@ -365,6 +369,18 @@ button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--sid
 .vc-tool:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
 .vc-tool[aria-pressed="true"] { background: var(--side-sel); color: var(--ink); }
 .vc-tool[hidden] { display: none; }
+.attach-slot:empty { display: none; }
+.attach-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 6px; }
+.attach-chip { display: inline-flex; align-items: center; gap: 2px; max-width: 260px; padding: 2px 2px 2px 8px; border-radius: 6px; background: var(--side); box-shadow: inset 0 0 0 1px var(--rule); font-size: 12.5px; color: var(--ink); }
+.attach-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attach-x { width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; color: var(--muted); }
+.attach-x:hover { background: var(--side-sel); color: var(--ink); }
+.attach-x svg { width: 13px; height: 13px; }
+.attach-note { flex-basis: 100%; margin: 0; font-size: 13px; color: var(--muted); }
+.attach-note.error { color: var(--danger); }
+.attach-note.permission { padding: 10px 12px; border-radius: 6px; background: var(--white); box-shadow: inset 0 0 0 1px var(--rule), inset 3px 0 0 var(--amber); color: var(--ink); }
+.attach-note.permission p { margin: 0 0 8px; }
+.attach-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 
 /* Terminal drawer: under the composer, the person's own shell in tabs */
 .term-drawer { position: relative; flex: none; display: flex; flex-direction: column; border-top: 1px solid var(--rule); background: var(--white); min-height: 120px; }
@@ -384,3 +400,6 @@ button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--sid
 .term-body { flex: 1; min-height: 0; padding: 6px 4px 4px 12px; }
 .term-host { height: 100%; }
 .term-host[hidden] { display: none; }
+/* A command block's copy and Run in terminal buttons, one above the other */
+.code-actions { display: flex; flex-direction: column; gap: 2px; }
+.term-note { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }

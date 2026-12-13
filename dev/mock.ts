@@ -16,6 +16,7 @@ const unreachable = params.has("unreachable");
 const slow = params.has("slow");
 // Chat: a progress note after 2 s and the answer after 5 s; `?silent=1` never answers.
 const silent = params.has("silent");
+let shots = 0;
 // `?grok=1`: a configured @grok alias. Bot replies are canned, like a stub plow.
 const BOTS_KEY = "yoke-mock-bots";
 const GUIDELINES_KEY = "yoke-mock-guidelines";
@@ -41,6 +42,10 @@ const mockChats = [
 // the cook is hired and joins the mock's status.
 const hireMode = params.get("hire") ?? "hired";
 const hiredCooks: { name: string; backend: string }[] = [];
+// Grok (xAI API): `?grokkey=missing` (until a key is saved), `?grokkey=1password` or `?grokkey=error`;
+// `?grokask=badkey` makes xAI refuse the key. Answers are canned and echo how much context went.
+const grokKeyMode = params.get("grokkey") ?? "keychain";
+let grokKeySaved = false;
 // Updates: `?update=ready` (default), `?update=none` or `?update=error`; `?noauto=1` starts
 // with the launch check off. Checks take a second; "Restart to update" reloads at v0.2.0.
 const AUTO_KEY = "yoke-mock-auto-update";
@@ -68,6 +73,8 @@ const SAMPLE_BEADS = [
 /** Priorities changed from a card's pill, over whatever the beads say. */
 const priorities = new Map<string, number>();
 const comments = new Map<string, { author: string; text: string; created_at: string }[]>();
+/** Canvas scenes by bead, kept in localStorage so a reload keeps the drawing. */
+const CANVAS_KEY = "yoke-mock-canvas:";
 const bead = (b: Record<string, unknown>) => ({
   description: "", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...b,
 });
@@ -175,6 +182,8 @@ const find = (id: unknown) => load().find((p) => p.id === id);
 
 // `?voice=1`: a build with voice; the mic replays dev/voice-events.json (see dev/voice.ts).
 // `?voice=denied`: the mic fails to start, as when access was refused.
+// `?voice=notyou`: every judged segment scores as someone else's voice, so Speak holds it.
+const VOICEPRINT_KEY = "yoke-mock-voiceprint";
 const voice = params.has("voice");
 let voiceTimers: number[] = [];
 // The recording is one utterance: a mic reopened later hears silence.
@@ -189,7 +198,12 @@ mockIPC(async (cmd, args) => {
       case "voice_start":
         if (params.get("voice") === "denied") throw { kind: "mic-denied", message: "Microphone access was denied." };
         voiceTimers.forEach(clearTimeout);
-        voiceTimers = replayed ? [] : (voiceEvents as { t: number }[]).map((e) => window.setTimeout(() => void emit("voice://event", e), e.t));
+        voiceTimers = replayed
+          ? []
+          : (voiceEvents as { t: number; type: string }[]).map((e) => {
+              const ev = params.get("voice") === "notyou" && e.type === "partial" ? { ...e, voice: { score: 0.12, matched: false } } : e;
+              return window.setTimeout(() => void emit("voice://event", ev), e.t);
+            });
         replayed = true;
         return "MacBook Pro Microphone";
       case "voice_stop":
@@ -197,6 +211,17 @@ mockIPC(async (cmd, args) => {
         voiceTimers = [];
         void emit("voice://event", { type: "final", text: "" });
         return "";
+      case "voice_voiceprint":
+        return JSON.parse(localStorage.getItem(VOICEPRINT_KEY) ?? "null");
+      case "voice_enroll": {
+        await new Promise((r) => setTimeout(r, 3000));
+        const print = { enrolled_at: Math.floor(Date.now() / 1000) };
+        localStorage.setItem(VOICEPRINT_KEY, JSON.stringify(print));
+        return print;
+      }
+      case "voice_forget":
+        localStorage.removeItem(VOICEPRINT_KEY);
+        return null;
       default:
         return null;
     }
@@ -359,6 +384,18 @@ mockIPC(async (cmd, args) => {
     case "bead_set_priority":
       priorities.set(a.bead, Number(a.priority));
       return null;
+    case "canvas_load":
+      return localStorage.getItem(CANVAS_KEY + a.bead);
+    case "canvas_save": {
+      const had = localStorage.getItem(CANVAS_KEY + a.bead) !== null;
+      if (a.empty && !had) return "skipped";
+      localStorage.setItem(CANVAS_KEY + a.bead, String(a.scene));
+      if ((args as { linked?: boolean }).linked) return "updated";
+      const b = SAMPLE_BEADS.find((x) => x.id === a.bead) as Record<string, unknown> | undefined;
+      if (b) b.labels = [...((b.labels as string[] | undefined) ?? []), "canvas"];
+      comments.set(a.bead, [...(comments.get(a.bead) ?? []), { author: "You", text: `Canvas: .yoke/canvas/${a.bead}/canvas.excalidraw (drawn in Yoke; opens in Excalidraw).`, created_at: new Date().toISOString() }]);
+      return "linked";
+    }
     case "open_url":
       ((window as unknown as { __opened?: string[] }).__opened ??= []).push(String(a.url));
       return null;
@@ -505,6 +542,29 @@ mockIPC(async (cmd, args) => {
     case "bot_poll":
       botPolls += 1;
       return botPolls < 2 ? [] : [{ uid: "msg_4", body: "Hey! Grok here. What can I help with?", sender: { display_name: "Grok" }, created_at: null }];
+    case "grok_status":
+      await new Promise((r) => setTimeout(r, 300));
+      if (grokKeyMode === "error") throw { kind: "failed", message: "Keychain read failed (-25293)" };
+      if (grokKeyMode === "missing" && !grokKeySaved) return { state: "missing", console: "https://console.x.ai/team/default/api-keys", vault_item: "xAI API key (Yoke)" };
+      return { state: "ready", source: grokKeyMode === "1password" ? "1password" : "keychain" };
+    case "grok_save_key":
+      if (!/^\S{8,}$/.test(a.key.trim())) throw { kind: "invalid", message: "that doesn't look like an xAI API key: paste the whole key, with no spaces" };
+      grokKeySaved = true;
+      return { state: "ready", source: "keychain" };
+    case "grok_add": {
+      const b = bots();
+      if (a.alias in b.aliases) throw { kind: "invalid", message: `@${a.alias} is already taken` };
+      b.aliases[a.alias] = "xai";
+      saveBots(b);
+      return b;
+    }
+    case "grok_ask": {
+      await new Promise((r) => setTimeout(r, 1200));
+      if (params.get("grokask") === "badkey") throw { kind: "invalid", message: "xAI didn't accept the API key (401). Make a new one at console.x.ai, then save it with Add agent → Grok" };
+      const msgs = a.messages as unknown as { role: string; content: string }[];
+      const q = msgs[msgs.length - 1].content;
+      return { text: `Grok here. You asked: **${q}**\n\nI can see ${msgs.length - 2} earlier lines of this thread.`, model: "grok-4.7" };
+    }
     case "bd_init":
       await new Promise((r) => setTimeout(r, 9000));
       throw { kind: "failed", message: "bd init: mock has no remote folder" };
@@ -518,7 +578,20 @@ mockIPC(async (cmd, args) => {
       return { state: "hired" };
     }
     case "plugin:dialog|open":
+      if ((a.options as { directory?: boolean } | undefined)?.directory === false) return ["/Users/me/agents/yoke/notes/design review.pdf"];
       return "/Users/me/projects/new-thing";
+    // ?noscreen: Yoke hasn't been given Screen Recording yet.
+    case "screenshot_access":
+      return params.has("noscreen") && !localStorage.getItem("yoke.mock.screenGranted") ? "not_granted" : "granted";
+    case "screenshot_take":
+      localStorage.setItem("yoke.mock.screenGranted", "1");
+      return `/tmp/yoke-shots/Screenshot-${++shots}.png`;
+    case "screenshot_open_settings":
+      return null;
+    case "chat_attach": {
+      const path = String(a.path);
+      return { path, name: path.split("/").pop() };
+    }
     default:
       throw { kind: "failed", message: `mock: no handler for ${cmd}` };
   }
