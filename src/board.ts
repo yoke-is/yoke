@@ -58,11 +58,10 @@ import type { CanvasPanel, LivePanel } from "./canvas/panel";
 import type { CanvasAdapter } from "./canvas/adapter";
 import { inlineText, splitBeadIds, type BeadMention } from "./thread";
 import { parseMarkdown, type Inline } from "./markdown";
-import { messageImage } from "./components/messageImage";
-import { taskMedia, type ChatImage } from "./taskMediaLogic";
-import { messageReferences } from "./components/messageReference";
 import { memoryReferences } from "./components/memoryReference";
 import { decorateMessageReferences } from "./components/messageReference";
+import { taskMedia, type ChatImage } from "./taskMediaLogic";
+import { taskMediaGrid } from "./components/taskMedia";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 /** Sends a ticket to the project's Concierge. */
@@ -1308,12 +1307,7 @@ class Board {
   private mediaSection(data: BeadDetail): HTMLElement | null {
     const images = this.mediaFor(data);
     this.drawnMedia = images.map((image) => ({ ...image }));
-    if (!images.length) return null;
-    return h("section", { class: "task-media" }, h("h3", {}, "Media"), h("div", { class: "task-media-grid" }, ...images.map((b) => {
-      const preview = messageImage(b.src, b.alt);
-      if (b.alt) preview.append(h("span", { class: "media-caption" }, b.alt));
-      return preview;
-    })));
+    return taskMediaGrid(images);
   }
 
   /** The chat messages that name this card, newest first, behind a toggle; expand locally or jump to chat. */
@@ -1351,9 +1345,7 @@ class Board {
               full.hidden = !open;
               if (open) full.replaceChildren(...this.mentionBody(m.text));
             });
-            const images = parseMarkdown(m.text).filter((b) => b.kind === "image");
-            const media = images.length ? h("div", { class: "mention-media" }, ...images.map((b) => messageImage(b.src, b.alt))) : null;
-            return h("li", {}, media, h("div", { class: "who" }, h("b", {}, m.who), ` ${when(new Date(m.at).toISOString())}`, jump), item, full);
+            return h("li", {}, h("div", { class: "who" }, h("b", {}, m.who), ` ${when(new Date(m.at).toISOString())}`, jump), item, full);
           }),
         )
       : null;
@@ -1381,13 +1373,11 @@ class Board {
     const runs = (x: Inline): (Node | string)[] => {
       switch (x.kind) {
         case "text":
-          return messageReferences(x.text, () => {}, (text) => splitBeadIds(text, known).map((r) => {
+          return splitBeadIds(x.text, known).map((r) => {
             if (!r.bead) return r.text;
             const mark = beadMark(byId.get(r.text)!, beads, byId);
             return h("span", { class: "bead-pill", title: mark.words }, markIcon(mark), beadLabel(r.text, mark.epic));
-          })).map((node) => node instanceof HTMLButtonElement
-            ? h("span", { class: node.className, title: node.title }, ...Array.from(node.childNodes))
-            : node);
+          });
         case "code":
           return [h("code", {}, x.text)];
         case "strong":

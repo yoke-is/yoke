@@ -216,31 +216,3 @@ describe("a card's 'Mentioned in chat' list", () => {
     expect(snippet.querySelector("button, a")).toBeNull();
   });
 });
-
-it("shows the message's images above its mention and updates them when only chat changes", async () => {
-  const { beadMentions } = await import("./thread");
-  const picture = "data:image/png;base64,aGVsbG8=";
-  const turn = { id: "m1", at: 1, text: `**Choose** demo-1. Yoke msg 01M9MAJBPEPKKS6V7RJBGMYF46\n\n![A](${picture})`, label: "AD", author: { kind: "host", id: "h", name: "Sam", role: "host" }, replies: [] };
-  let found = beadMentions([turn as never], "demo-1");
-  const links = { mentions: () => found, show: vi.fn() };
-  const call = vi.fn(async () => beads) as never;
-  const el = boardView(room, call, true, undefined, undefined, links);
-  document.body.append(el);
-  try {
-    await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
-    await openBead("demo-1");
-    el.querySelector<HTMLButtonElement>(".mentions-toggle")!.click();
-    const entry = el.querySelector(".mentions-list li")!;
-    expect(entry.firstElementChild?.classList.contains("mention-media")).toBe(true);
-    expect(entry.querySelector("img")?.getAttribute("src")).toBe(picture);
-    expect(entry.querySelector("strong")?.textContent).toBe("Choose");
-    expect(entry.querySelector(".snippet .msg-pill")?.textContent).toBe("msg-BGMYF46");
-    expect(entry.querySelector(".mention-expand button")).toBeNull();
-    entry.querySelector<HTMLButtonElement>(".message-image")!.click();
-    expect(document.querySelector(".image-dialog img")?.getAttribute("src")).toBe(picture);
-    document.querySelector<HTMLButtonElement>(".image-dialog button")!.click();
-    found = beadMentions([{ ...turn, text: `**Choose** demo-1\n\n![B](${picture})` } as never], "demo-1");
-    boardView(room, call, true, undefined, undefined, links);
-    expect(el.querySelector(".mention-media img")?.getAttribute("alt")).toBe("B");
-  } finally { el.remove(); document.querySelector(".image-scrim")?.remove(); }
-});
