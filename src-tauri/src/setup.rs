@@ -248,7 +248,8 @@ pub fn open_named(b: &KitchenBridge, folder: &str, name: &str) -> BResult<Projec
         },
     )?;
     let beads = ensure_beads(b, &p);
-    // The add stands either way; a log that can't be written only loses its Undo.
+    // The add counts only once it is logged, so it can be undone. Without its log the
+    // project is forgotten again; the kitchen started for it and its beads stay.
     if let Err(e) = crate::team::log(
         b,
         &p.id,
@@ -263,6 +264,13 @@ pub fn open_named(b: &KitchenBridge, folder: &str, name: &str) -> BResult<Projec
         p.kitchen.clone(),
     ) {
         eprintln!("yoke: logging the add of {}: {e}", p.name);
+        if let Err(r) = b.store().remove_project(&p.id) {
+            eprintln!("yoke: forgetting {} after its log failed: {r}", p.name);
+        }
+        return Err(crate::bridge::BridgeError::Invalid(format!(
+            "{} wasn't added: Yoke couldn't record the add, so it couldn't be undone. Try again.",
+            p.name
+        )));
     }
     Ok(p)
 }

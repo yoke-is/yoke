@@ -122,6 +122,9 @@ pub struct ProjectAction {
     pub after: KitchenRef,
     #[serde(default)]
     pub undone: bool,
+    /// The person closed its Undo with Done; it stays in the log.
+    #[serde(default)]
+    pub dismissed: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -386,6 +389,18 @@ impl Store {
         Ok(out)
     }
 
+    /// Close action `id`'s Undo: it stays in the log, but isn't offered again.
+    pub fn dismiss(&self, id: &str) -> io::Result<()> {
+        let _g = self.lock();
+        let mut actions = self.actions()?;
+        let a = actions
+            .iter_mut()
+            .find(|a| a.id == id)
+            .ok_or_else(|| not_found(id))?;
+        a.dismissed = true;
+        write_json(&self.path("project-actions.json"), &ActionsFile { actions })
+    }
+
     /// Hand an undo back: action `id` can be undone again.
     pub fn reopen(&self, id: &str) -> io::Result<()> {
         let _g = self.lock();
@@ -503,6 +518,7 @@ mod tests {
                 name: "new".into(),
             },
             undone: false,
+            dismissed: false,
         };
         store.log_action(&a).unwrap();
         // Another store on the same folder reads it back: it's on disk.
