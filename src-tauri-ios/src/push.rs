@@ -114,11 +114,19 @@ impl Push {
     }
     /// The body of a claimed run: repeats `work` while more runs were asked for.
     pub fn drain(&self, mut work: impl FnMut()) {
+        // A run that panics still releases its claim, or no retry would ever start again.
+        struct Release<'a>(&'a AtomicBool);
+        impl Drop for Release<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, SeqCst);
+            }
+        }
         loop {
+            let release = Release(&self.running);
             while self.again.swap(false, SeqCst) {
                 work();
             }
-            self.running.store(false, SeqCst);
+            drop(release);
             // A claim that arrived between the last check and the release saw a run
             // still going; take it over rather than leave it unserved.
             if !self.again.load(SeqCst) || self.running.swap(true, SeqCst) {
@@ -159,6 +167,7 @@ impl Push {
             }
         }
         self.keep(&queue)?;
+        // Every unsaved entry was merged into `queue`, which the Keychain now holds.
         unsaved.clear();
         Ok(())
     }
@@ -870,6 +879,17 @@ mod tests {
         });
         assert_eq!(runs, 2);
         assert!(push.claim(), "a finished run releases its claim");
+    }
+
+    #[test]
+    fn a_run_that_panics_releases_its_claim() {
+        let push = Push::new(Arc::new(Memory::default()), Arc::new(Memory::default()));
+        assert!(push.claim());
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            push.drain(|| panic!("retry failed"))
+        }));
+        assert!(panicked.is_err());
+        assert!(push.claim());
     }
 
     #[test]
