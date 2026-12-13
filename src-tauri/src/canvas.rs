@@ -429,6 +429,15 @@ esac
     }
 
     #[test]
+    fn a_failed_check_for_the_file_is_an_error_not_a_missing_file() {
+        let (rig, folder) = rig_with_folder();
+        let p = rig.project("down", "chef", &folder);
+        let erased = save_named(&rig.bridge, &p, "b-1", "c1", "{}", true, true, "Pat");
+        assert!(erased.is_err(), "{erased:?}");
+        assert!(save_picture(&rig.bridge, &p, "b-1", "c1", Some(PNG)).is_err());
+    }
+
+    #[test]
     fn a_load_of_a_bad_canvas_id_is_refused() {
         let (rig, folder) = rig_with_folder();
         let p = rig.project("local", "chef", &folder);
