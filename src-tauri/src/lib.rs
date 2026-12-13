@@ -558,6 +558,7 @@ fn with_memory<T>(
 }
 
 /// Local settings and cancellation checks do not need the provisioning token.
+/// Callers use only local Account methods; provisioning belongs in with_memory.
 fn with_memory_local<T>(
     b: &KitchenBridge,
     f: impl FnOnce(&memory_account::Account<'_>) -> Result<T, String>,
@@ -575,7 +576,9 @@ fn with_memory_local<T>(
 }
 
 fn memory_person() -> Result<Option<auth::Person>, auth::AuthError> {
-    match auth::local_person() {
+    // Resolve a saved session on first use rather than showing manual-key state
+    // before its identity is known. A known profile does not refresh its token.
+    match auth::person() {
         Err(auth::AuthError::NotConfigured(_)) | Err(auth::AuthError::SignedOut) => Ok(None),
         other => other,
     }
