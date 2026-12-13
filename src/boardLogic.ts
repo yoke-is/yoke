@@ -83,6 +83,23 @@ export const STATUS_COLOR: Record<Column, string> = {
   done: "var(--ink, #15140f)",
 };
 
+/**
+ * A bead pill's dot: the four status colours an agent's mark and a project's square use. Red
+ * blocked, amber when it needs you (open and labelled needs-you), green in progress, gray not
+ * started. Done isn't one of the four: its dot is the board's done colour.
+ */
+export function pillDot(column: Column, needsYou = false): string {
+  if (column === "blocked") return STATUS_COLOR.blocked;
+  if (column === "done") return STATUS_COLOR.done;
+  if (needsYou) return "var(--warn, #e07b00)";
+  return STATUS_COLOR[column];
+}
+
+/** The pill's tooltip words for its status. */
+export function pillWords(column: Column, needsYou = false): string {
+  return needsYou && column !== "blocked" && column !== "done" ? `${columnTitle(column)}, needs you` : columnTitle(column);
+}
+
 /** One group per column, in board order: a bar per child task in that column. */
 export interface StripGroup {
   column: Column;

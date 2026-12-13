@@ -4,6 +4,7 @@
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
 import "./board.css";
+import { chiclet } from "./components/chiclet";
 import { ChevronDown, ChevronRight, Layers, Send, Undo2, X } from "lucide";
 import {
   COLUMNS,
@@ -19,7 +20,6 @@ import {
   moveTicket,
   moveTo,
   isNoBeads,
-  priorityCode,
   rankWrites,
   undoRankWrites,
   priorityLabel,
@@ -1080,8 +1080,3 @@ function workersKey(m: ReadonlyMap<string, Worker[]>): string {
   return JSON.stringify([...m]);
 }
 
-/** "P0" … "P4" in its priority's colour (P4 outlined); "P–" when a bead has none. */
-function chiclet(p: number | null): HTMLElement {
-  const color = PRIORITIES.find((x) => x.p === p)?.color;
-  return h("span", { class: `prio${color === null ? " outline" : ""}`, style: color ? `--pc: ${color}` : "" }, priorityCode(p) ?? "P–");
-}
