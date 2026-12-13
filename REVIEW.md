@@ -9,9 +9,11 @@ citation everywhere else.
 
 Yoke is a Mac app where a team of people, some of them not technical, works with a swarm
 of coding agents. It shows what is being built, what needs a person and what just
-landed. A leaked implementation detail (a terminal, a branch name, a raw error) on a
-user-facing surface is a defect against that premise, not a style nit: judge copy by
-"would a non-technical teammate know what to do next?".
+landed. A leaked implementation detail (a branch name, a raw error) on a user-facing
+surface is a defect against that premise, not a style nit: judge copy by "would a
+non-technical teammate know what to do next?". So is an agent reading or typing into the
+person's terminal, or agent work that needs the person to open one; the person's own
+terminal drawer is fine.
 
 ## Light by design
 
