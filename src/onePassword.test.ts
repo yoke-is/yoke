@@ -20,11 +20,14 @@ type Saved = { account: string; vault: { id: string; name: string } } | null;
 let saved: Saved = null;
 let statusDelay = 0;
 let vaultsFail = false;
+/** Only account `a` is signed in. */
+let oneAccount = false;
 const calls: [string, unknown][] = [];
 const call = vi.fn(async (cmd: string, args?: Record<string, unknown>): Promise<unknown> => {
   calls.push([cmd, args]);
   if (cmd === "op_status") {
     if (statusDelay) await new Promise((r) => setTimeout(r, statusDelay));
+    if (oneAccount) return { state: "ready", account: a, choice: saved, accounts: [a], chosen_account_missing: false };
     if (saved) return { state: "ready", account: [a, b].find((x) => x.user_uuid === saved!.account), choice: saved, accounts: [a, b], chosen_account_missing: false };
     return { state: "account_ambiguous", accounts: [a, b], choice: null, chosen_account_missing: false };
   }
@@ -48,6 +51,7 @@ describe("Settings > 1Password", () => {
     saved = null;
     statusDelay = 0;
     vaultsFail = false;
+    oneAccount = false;
     calls.length = 0;
     app.state.role = "host";
   });
@@ -170,6 +174,26 @@ describe("Settings > 1Password", () => {
     button(el, "Use this vault").click();
     await flush();
     expect(saved).toEqual({ account: "BBB", vault: { id: "v2", name: "Backups" } });
+  });
+
+  it("lists the vaults once for a first save with one account", async () => {
+    oneAccount = true;
+    const el = onePasswordSection(call as never)!;
+    await flush();
+    button(el, "Use this vault").click();
+    await flush();
+    expect(saved?.vault.id).toBe("v1");
+    expect(el.querySelector(".op-ready")).not.toBeNull();
+    expect(calls.filter(([c]) => c === "op_vaults")).toHaveLength(1);
+  });
+
+  it("Change preselects the saved account", async () => {
+    saved = { account: "BBB", vault: { id: "v1", name: "Private" } };
+    const el = onePasswordSection(call as never)!;
+    await flush();
+    button(el, "Change").click();
+    await flush();
+    expect(el.querySelector<HTMLSelectElement>('select[name="op_account"]')!.value).toBe("BBB");
   });
 
   it("drops an older check's answer that arrives after a newer one", async () => {

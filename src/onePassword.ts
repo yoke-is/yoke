@@ -78,14 +78,16 @@ export function onePasswordSection(call: Call): HTMLElement | null {
 
   async function loadVaults(account: string) {
     if (vaults?.account === account) return;
-    vaults = { account, list: "loading" };
+    const mine = { account, list: "loading" as const };
+    vaults = mine;
     let list: OpVault[] | "failed";
     try {
       list = await watched(call<OpVault[]>("op_vaults", { account }));
     } catch {
       list = "failed";
     }
-    if (vaults?.account === account) vaults = { account, list };
+    if (vaults !== mine) return;
+    vaults = { account, list };
     draw();
   }
 
@@ -102,6 +104,9 @@ export function onePasswordSection(call: Call): HTMLElement | null {
       undo = { before };
       note = done;
       leaveVaults();
+      // The old status would draw the vault step again (and list the vaults again) until the
+      // new one arrives.
+      status = null;
     } catch (e) {
       note = msg(e);
     }
@@ -116,6 +121,7 @@ export function onePasswordSection(call: Call): HTMLElement | null {
       note = was.before ? `Backups go to ${was.before.vault.name} again.` : "No vault is chosen now.";
       undo = null;
       leaveVaults();
+      status = null;
     } catch (e) {
       note = msg(e);
     }
@@ -141,7 +147,9 @@ export function onePasswordSection(call: Call): HTMLElement | null {
       case "account": {
         const keep = accountSelect.value;
         accountSelect.replaceChildren(...step.accounts.map((a) => h("option", { value: a.user_uuid }, accountLabel(a))));
+        const saved = status?.choice?.account;
         if (step.accounts.some((a) => a.user_uuid === keep)) accountSelect.value = keep;
+        else if (saved && step.accounts.some((a) => a.user_uuid === saved)) accountSelect.value = saved;
         return [
           h("p", {}, "More than one 1Password account is signed in. Which one should keep the backups?"),
           h(

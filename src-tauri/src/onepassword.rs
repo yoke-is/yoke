@@ -342,17 +342,33 @@ pub fn vaults(out: &OpOutput) -> Result<Vec<Vault>, OpError> {
     })
 }
 
-/// A choice the person could have made in Settings: ids `op` could have written, and a vault
-/// name short and plain enough to show and log.
-pub fn check_choice(c: &Choice) -> Result<(), &'static str> {
+/// A choice the person could have made in Settings, cleaned to save: ids `op` could have
+/// written, and a vault name short and plain enough to show and log as it is.
+pub fn check_choice(c: Choice) -> Result<Choice, &'static str> {
     if !is_id(&c.account) || !is_id(&c.vault.id) {
         return Err("that isn't a 1Password account or vault");
     }
     let name = c.vault.name.trim();
-    if name.is_empty() || name.chars().count() > 200 || name.chars().any(char::is_control) {
+    if name.is_empty() || name.chars().count() > 200 || name.chars().any(hidden) {
         return Err("that vault's name can't be shown");
     }
-    Ok(())
+    Ok(Choice {
+        vault: Vault {
+            name: name.to_string(),
+            ..c.vault
+        },
+        ..c
+    })
+}
+
+/// A character that draws nothing or reorders what's around it, so a name holding one could
+/// read as another.
+fn hidden(ch: char) -> bool {
+    ch.is_control()
+        || matches!(ch,
+            '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}')
 }
 
 /// An account or vault id as `op` writes them: letters and digits only, so one can't be
@@ -603,16 +619,24 @@ mod tests {
 
     #[test]
     fn a_choice_needs_plain_ids_and_a_showable_vault_name() {
-        assert!(check_choice(&chosen("AAA")).is_ok());
-        assert!(check_choice(&chosen("--vault")).is_err());
+        assert_eq!(check_choice(chosen("AAA")), Ok(chosen("AAA")));
+        assert!(check_choice(chosen("--vault")).is_err());
         let mut odd = chosen("AAA");
-        for name in ["", "   ", "line\nbreak", &"n".repeat(201)] {
+        for name in [
+            "",
+            "   ",
+            "line\nbreak",
+            "Back\u{202E}spu",
+            "Ba\u{200B}ckups",
+            &"n".repeat(201),
+        ] {
             odd.vault.name = name.to_string();
-            assert!(check_choice(&odd).is_err(), "{name:?}");
+            assert!(check_choice(odd.clone()).is_err(), "{name:?}");
         }
+        odd.vault.name = "  Backups ".into();
+        assert_eq!(check_choice(odd.clone()).unwrap().vault.name, "Backups");
         odd.vault.id = "v 1".into();
-        odd.vault.name = "Fine".into();
-        assert!(check_choice(&odd).is_err());
+        assert!(check_choice(odd).is_err());
     }
 
     #[test]

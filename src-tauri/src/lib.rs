@@ -971,9 +971,10 @@ async fn op_choose(
     choice: Option<onepassword::Choice>,
 ) -> R<Option<onepassword::Choice>> {
     blocking(&b, move |b| {
-        if let Some(c) = &choice {
-            onepassword::check_choice(c).map_err(|e| BridgeError::Invalid(e.into()))?;
-        }
+        let choice = choice
+            .map(onepassword::check_choice)
+            .transpose()
+            .map_err(|e| BridgeError::Invalid(e.into()))?;
         let line = match &choice {
             Some(c) => format!("1password: .env backups go to vault {:?}", c.vault.name),
             None => "1password: no vault chosen for .env backups".to_string(),
