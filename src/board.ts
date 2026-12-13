@@ -49,7 +49,8 @@ import { attachedCanvases, canvasPath, hasCanvas, newCanvasId, sendTicket } from
 import { workerLine, type Worker } from "./ownerLogic";
 import type { CanvasPanel, LivePanel } from "./canvas/panel";
 import type { CanvasAdapter } from "./canvas/adapter";
-import type { BeadMention } from "./thread";
+import { splitBeadIds, type BeadMention } from "./thread";
+import type { Inline } from "./markdown";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 /** Sends a ticket to the project's Concierge. */
@@ -1207,13 +1208,39 @@ class Board {
           "ul",
           { class: "mentions-list" },
           ...found.map((m) => {
-            const item = h("button", { type: "button", title: "Show in chat", "data-msg": m.key }, h("span", { class: "who" }, h("b", {}, m.who), ` ${when(new Date(m.at).toISOString())}`), h("span", { class: "snippet" }, m.snippet));
+            const item = h("button", { type: "button", title: "Show in chat", "data-msg": m.key }, h("span", { class: "who" }, h("b", {}, m.who), ` ${when(new Date(m.at).toISOString())}`), h("span", { class: "snippet" }, ...this.snippetRuns(m.parts)));
             item.addEventListener("click", () => this.links.show(m.key));
             return h("li", {}, item);
           }),
         )
       : null;
     return h("section", { class: "mentions-in-chat" }, toggle, list);
+  }
+
+  /** A message's words as they read in the chat: bold, italic and code kept, the board's
+   *  bead ids as pills. Nothing in it is a control of its own: the whole row shows the message. */
+  private snippetRuns(xs: Inline[]): (Node | string)[] {
+    const beads = this.beads ?? [];
+    const byId = new Map(beads.map((b) => [b.id, b]));
+    const known = new Set(byId.keys());
+    const runs = (x: Inline): (Node | string)[] => {
+      switch (x.kind) {
+        case "text":
+          return splitBeadIds(x.text, known).map((r) => {
+            if (!r.bead) return r.text;
+            const mark = beadMark(byId.get(r.text)!, beads, byId);
+            return h("span", { class: "bead-pill", title: mark.words }, markIcon(mark), r.text);
+          });
+        case "code":
+          return [h("code", {}, x.text)];
+        case "strong":
+        case "em":
+          return [h(x.kind, {}, ...x.children.flatMap(runs))];
+        case "link":
+          return x.children.flatMap(runs);
+      }
+    };
+    return xs.flatMap(runs);
   }
 
   /** The chat may have changed: redraw the open panel if the messages naming its card did. */
