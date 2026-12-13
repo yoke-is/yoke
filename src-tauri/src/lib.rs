@@ -47,6 +47,7 @@ pub mod stop;
 pub mod store;
 pub mod team;
 pub mod terminal;
+pub mod unblocker;
 pub mod updater;
 #[cfg(feature = "voice")]
 pub mod voice;
@@ -2589,6 +2590,15 @@ pub fn run() {
                 move || held.is_stopped(),
             );
             stop_key_and_menu(app, &stop);
+            match unblocker::Controller::new(
+                Arc::clone(app.state::<Bridge>().inner()),
+                Arc::clone(app.state::<Arc<Threads>>().inner()),
+                Arc::clone(&joined),
+                Arc::clone(&stop),
+            ) {
+                Ok(reviews) => stop.govern(Arc::new(reviews)),
+                Err(e) => eprintln!("yoke: automatic unblock reviews disabled: {e}"),
+            }
             // Before anything connects, so a launch while stopped connects nothing.
             stop.govern(Arc::clone(&started) as Arc<dyn stop::Halt>);
             stop.govern(Arc::clone(&paired) as Arc<dyn stop::Halt>);
