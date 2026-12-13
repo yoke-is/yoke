@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { VoiceView } from "./controller";
-import { banner, barHeights, barState, countdownLabel, levelHeight } from "./present";
+import { banner, barHeights, barState, countdownLabel, heldLine, levelHeight } from "./present";
 
 const base: VoiceView = {
   mode: "speak",
@@ -22,6 +22,7 @@ const base: VoiceView = {
   draft: "",
   interim: "",
   pauseWontSend: false,
+  held: null,
   countdown: null,
 };
 
@@ -103,5 +104,13 @@ describe("countdownLabel", () => {
     expect(countdownLabel(1_200)).toBe("Sending in 2 s");
     expect(countdownLabel(2_000)).toBe("Sending in 2 s");
     expect(countdownLabel(10)).toBe("Sending in 1 s");
+  });
+});
+
+describe("heldLine", () => {
+  it("quotes the held words, and counts them when more than one is held", () => {
+    expect(heldLine(base)).toBeNull();
+    expect(heldLine({ ...base, held: { text: "Bye, five.", count: 1 } })).toBe("Held, not sent: “Bye, five.”");
+    expect(heldLine({ ...base, held: { text: "Bye, five.", count: 3 } })).toBe("3 held, not sent. Latest: “Bye, five.”");
   });
 });

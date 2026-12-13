@@ -482,7 +482,7 @@ describe("sidebar", () => {
     const { agentsPanel } = await import("./agentsPanel");
     const panel = agentsPanel(p as never);
     expect(panel.querySelectorAll(".agent")).toHaveLength(2);
-    expect(panel.querySelectorAll(".trash, .retire, .live-btn, button.name")).toHaveLength(0);
+    expect(panel.querySelectorAll(".trash, .retire, .peek, .preview, button.name")).toHaveLength(0);
   });
 
   it("removes a project from the trash can only after a confirmation", async () => {
