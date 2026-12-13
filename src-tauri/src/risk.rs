@@ -15,10 +15,10 @@ pub struct Definitions {
 impl Default for Definitions {
     fn default() -> Self {
         Self {
-            low: "Wording, styling, tests, docs, internal tooling, easy to undo, nobody else affected.".into(),
-            medium: "New or changed visible features and normal-path fixes, undone by the next release.".into(),
-            high: "Data formats and migrations, sign-in and security, billing logic, relay protocol, releases: harder to undo or affects others.".into(),
-            very_high: "Irreversible or outward: real money, live secrets or partner accounts, deleting someone's data, emailing or posting to users, legal/trademark.".into(),
+            low: "Docs, copy, tests, internal tools, UI that's easy to undo; no data, auth or billing.".into(),
+            medium: "Changes to what users see or how the product behaves, new endpoints with no auth or billing, dependency bumps, public privacy wording; reverts cleanly.".into(),
+            high: "Auth, API keys, billing and metering, storing or deleting user data, database migrations, public API contracts.".into(),
+            very_high: "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as DROdio with third parties.".into(),
         }
     }
 }
@@ -88,6 +88,18 @@ pub fn save(dir: &Path, definitions: &Definitions) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn default_ladder_uses_the_specific_risk_boundaries() {
+        let d = Definitions::default();
+        assert_eq!(
+            d.low,
+            "Docs, copy, tests, internal tools, UI that's easy to undo; no data, auth or billing."
+        );
+        assert_eq!(d.medium, "Changes to what users see or how the product behaves, new endpoints with no auth or billing, dependency bumps, public privacy wording; reverts cleanly.");
+        assert_eq!(d.high, "Auth, API keys, billing and metering, storing or deleting user data, database migrations, public API contracts.");
+        assert_eq!(d.very_high, "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as DROdio with third parties.");
+    }
+
     #[test]
     fn saved_definitions_survive_a_fresh_load_and_feed_the_preamble() {
         let dir = tempfile::tempdir().unwrap();
