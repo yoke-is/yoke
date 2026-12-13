@@ -1760,7 +1760,12 @@ async fn set_sessions(b: State<'_, Bridge>, id: String, on: bool) -> R<Vec<Strin
     blocking(&b, move |b| {
         b.store().get_project(&id)?;
         if memory_managed(b)? {
-            Ok(with_memory(b, |a| sessions::set_enabled(&a.root, &id, on))?)
+            Ok(with_memory(b, |a| {
+                if on {
+                    a.ensure()?;
+                }
+                sessions::set_enabled(&a.root, &id, on)
+            })?)
         } else {
             from_room(sessions::set_enabled(b.store().dir(), &id, on))
         }
@@ -1779,7 +1784,7 @@ async fn sessions_tick(
     let stopped = Arc::clone(s.inner());
     blocking(&b, move |b| {
         let mut out = BTreeMap::new();
-        let scope = session_scope(b)?;
+        let mut scope = session_scope(b)?;
         let projects = from_room(sessions::projects(&scope.root))?;
         if projects.is_empty() {
             return Ok(out);
@@ -1787,9 +1792,14 @@ async fn sessions_tick(
         let key = if let Some(user) = &scope.user {
             with_memory(b, |a| {
                 if a.user != user {
-                    return Ok(None);
+                    return Err("The Memory account changed. Try again.".into());
                 }
-                Ok(a.key()?.map(|k| k.raw_key))
+                a.session_read(scope.epoch.as_deref())
+                    .map(|(key, epoch)| (key.map(|k| k.raw_key), epoch))
+            })
+            .map(|(key, epoch)| {
+                scope.epoch = epoch;
+                key
             })?
         } else {
             from_room(sparkle::key())?
@@ -1931,26 +1941,14 @@ async fn memory_read(
     let t = Arc::clone(t.inner());
     blocking(&b, move |b| {
         let mut scope = session_scope(b)?;
-        let chat_on = if let Some(user) = &scope.user {
-            with_memory(b, |a| Ok(a.user == user && a.enabled(&id)?))?
-        } else {
-            b.config().sparkle_projects.contains(&id)
-        };
-        let session_on = sessions::projects(&scope.root)
-            .unwrap_or_default()
-            .contains(&id);
-        if !chat_on && !session_on {
-            return Ok(sparkle::MemoryState::Off);
-        }
-        let key = if let Some(user) = &scope.user {
+        let managed = if let Some(user) = &scope.user {
             match with_memory(b, |a| {
                 if a.user != user {
-                    return Ok(None);
+                    return Err("The Memory account changed. Open Memory again.".into());
                 }
-                a.ensure()?;
-                Ok(a.key()?.map(|k| k.raw_key))
+                a.reading(&id, scope.epoch.as_deref())
             }) {
-                Ok(key) => key,
+                Ok(read) => Some(read),
                 Err(e) => {
                     return Ok(sparkle::MemoryState::Error {
                         message: e.to_string(),
@@ -1958,19 +1956,31 @@ async fn memory_read(
                 }
             }
         } else {
+            None
+        };
+        let chat_on = managed
+            .as_ref()
+            .map_or_else(|| b.config().sparkle_projects.contains(&id), |r| r.chat_on);
+        let session_on = managed.as_ref().map_or_else(
+            || {
+                sessions::projects(&scope.root)
+                    .unwrap_or_default()
+                    .contains(&id)
+            },
+            |r| r.sessions_on,
+        );
+        if !chat_on && !session_on {
+            return Ok(sparkle::MemoryState::Off);
+        }
+        let key = if let Some(read) = managed {
+            scope.epoch = read.epoch;
+            read.key.map(|k| k.raw_key)
+        } else {
             match sparkle::key() {
                 Ok(key) => key,
                 Err(message) => return Ok(sparkle::MemoryState::Error { message }),
             }
         };
-        if let Some(user) = &scope.user {
-            scope.epoch = with_memory(b, |a| {
-                if a.user != user {
-                    return Ok(None);
-                }
-                a.session_epoch()
-            })?;
-        }
         let found = if session_on && (scope.user.is_none() || session_current(b, &scope)) {
             sessions::moments(&scope.root, &id)
         } else {

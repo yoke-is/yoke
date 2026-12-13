@@ -419,7 +419,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
         h(
           "p",
           { class: "help" },
-          "Agent sessions are separate and off by default. While Yoke is open, new terminal screen lines are checked every minute and sent live in batches of up to 100 reads, at most 600 reads per project per UTC day. Terminal-marked tool lines are left out; unmarked tool output and secrets wrapped across lines may get through. Moments name the agent and its owner. Unticking deletes the local session log; Sparkle keeps what it received.",
+          "Agent sessions are separate and off by default. Starting with the available terminal scrollback, new screen lines are checked every minute while Yoke is open and sent live in batches of up to 100 reads, at most 600 reads per project per UTC day. Terminal-marked tool lines are left out; unmarked tool output and secrets wrapped across lines may get through. Moments name the agent and its owner. Unticking deletes the local session log; Sparkle keeps what it received.",
         ),
         ...sessionBoxes,
         keyControl,
