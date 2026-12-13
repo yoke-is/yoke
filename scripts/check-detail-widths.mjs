@@ -23,7 +23,9 @@ try {
   results.push(['memory',await page.locator('.mem-map-detail').evaluate(e=>e.getBoundingClientRect().width)]);
   await page.screenshot({path:process.argv[2]+'-memory.png'});
   console.log(JSON.stringify(results));
-  assert(results.every(([,width])=>Math.abs(width-720)<2), 'Desktop details should occupy half the window');
+  const expected = await page.evaluate(() => innerWidth / 2);
+  for (const [view,width] of results) assert(Math.abs(width-expected)<2, `${view}: expected half-window width ${expected}, got ${width}`);
   await page.setViewportSize({width:700,height:900});
-  assert(await page.locator('.mem-map-detail').evaluate(e=>e.getBoundingClientRect().right<=innerWidth), 'Stacked mobile detail must fit');
+  await page.waitForFunction(() => { const pane = document.querySelector('.mem-map-detail'); return Math.abs(pane.getBoundingClientRect().width - pane.parentElement.getBoundingClientRect().width) < 2; });
+  assert(await page.locator('.mem-map-detail').evaluate(e=>e.getBoundingClientRect().right<=innerWidth), 'Stacked mobile detail must fill its container and fit');
 } finally { await browser.close(); }
