@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { accountView, failure, type Account } from "./accountLogic";
+import { accountView, afterFailure, failure, type Account } from "./accountLogic";
 
 const jane: Account = { kind: "signed_in", person: { sub: "user_1", name: "Jane Doe", email: "jane@example.com" } };
 
@@ -36,6 +36,18 @@ describe("what Settings says about signing in", () => {
     const v = accountView({ kind: "unknown", error: "Sign-in didn't finish: couldn't reach Clerk" }, null);
     expect(v.lines).toEqual(["Sign-in didn't finish: couldn't reach Clerk"]);
     expect(v.action?.does).toBe("sign_in");
+  });
+
+  it("shows one reason at a time when a sign-in fails", () => {
+    const unknown: Account = { kind: "unknown", error: "Couldn't reach Clerk" };
+    expect(afterFailure(unknown, "Sign-in didn't finish. Try again.")).toEqual({
+      account: { kind: "unknown", error: "Sign-in didn't finish. Try again." },
+      accountError: null,
+    });
+    expect(afterFailure(jane, "Sign-out didn't finish. Try again.")).toEqual({
+      account: jane,
+      accountError: "Sign-out didn't finish. Try again.",
+    });
   });
 
   it("turns a rejection into words, never an object dump", () => {

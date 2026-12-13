@@ -48,6 +48,19 @@ export function accountView(account: Account | null, pending: Pending): AccountV
   }
 }
 
+/**
+ * Where a failed sign-in or sign-out's reason goes: when Settings already shows why it
+ * couldn't tell, the newer reason takes that line, so only one reason shows.
+ */
+export function afterFailure(
+  account: Account | null,
+  error: string,
+): { account: Account | null; accountError: string | null } {
+  return account?.kind === "unknown"
+    ? { account: { kind: "unknown", error }, accountError: null }
+    : { account, accountError: error };
+}
+
 /** A command's rejection in words for the page: Rust's own message, else a plain retry line. */
 export function failure(e: unknown, fallback: string): string {
   return typeof e === "string" && e ? e : fallback;

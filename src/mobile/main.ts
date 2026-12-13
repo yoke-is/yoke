@@ -9,7 +9,7 @@ import {
   requestPermissions,
   scan,
 } from "@tauri-apps/plugin-barcode-scanner";
-import { failure, type Account } from "./accountLogic";
+import { afterFailure, failure, type Account } from "./accountLogic";
 import { shellView, type ShellState } from "./shell";
 import { scanAndPair, type PairedView } from "./pairingLogic";
 import type { Tab } from "./shellLogic";
@@ -108,10 +108,7 @@ async function accountCall(cmd: "sign_in" | "sign_out", fallback: string) {
   try {
     state.account = await invoke<Account>(cmd);
   } catch (e) {
-    const error = failure(e, fallback);
-    // Already showing why it couldn't tell: say the newer reason there, once.
-    if (state.account?.kind === "unknown") state.account = { kind: "unknown", error };
-    else state.accountError = error;
+    Object.assign(state, afterFailure(state.account, failure(e, fallback)));
   } finally {
     state.pending = null;
   }
