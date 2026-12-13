@@ -117,7 +117,7 @@ pub fn save_named(
         )));
     }
     check_scene(scene)?;
-    if empty && sh(b, project, r#"[ -f "$1" ]"#, &[&rel])?.code != Some(0) {
+    if empty && !exists(b, project, &rel)? {
         return Ok(Saved::Skipped);
     }
     let picture = format!("{stem}.png");
@@ -135,8 +135,10 @@ pub fn save_named(
     }
     let now = beads::show(b, project, bead)?;
     if !now.comments.iter().any(|c| c.text.contains(&rel)) {
-        let text =
-            format!("Canvas: {rel} (drawn in Yoke; opens in Excalidraw). Picture of it: {picture}");
+        let text = format!(
+            "Canvas: {rel} (drawn in Yoke; opens in Excalidraw). \
+             A picture of it sits beside it at {picture} when Yoke could draw one."
+        );
         beads::write(b, project, bead, &Write::Comment { text }, actor)?;
     }
     if !now.bead.labels.iter().any(|l| l == LABEL) {
@@ -165,17 +167,23 @@ pub fn save_picture(
     };
     check_png(png)?;
     let scene = format!("{stem}.excalidraw");
-    // `[ -f ]` answers 1 for a missing file; anything else is the call failing.
-    let out = sh(b, project, r#"[ -f "$1" ]"#, &[&scene])?;
-    if out.code != Some(0) && out.code != Some(1) {
-        return Err(failed("checking", &scene, &out.stderr));
-    }
-    if out.code == Some(1) {
+    if !exists(b, project, &scene)? {
         return Err(BridgeError::Invalid(
             "that canvas has no saved scene to picture".into(),
         ));
     }
     put(b, project, "png", png, &picture, None)
+}
+
+/// Whether `rel` is a file in the project folder. `[ -f ]` answers 1 for a
+/// missing file; any other failure is the call failing, not an answer.
+fn exists(b: &KitchenBridge, project: &Project, rel: &str) -> Result<bool> {
+    let out = sh(b, project, r#"[ -f "$1" ]"#, &[rel])?;
+    match out.code {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(failed("checking", rel, &out.stderr)),
+    }
 }
 
 fn remove(b: &KitchenBridge, project: &Project, rel: &str) -> Result<()> {
@@ -377,7 +385,7 @@ esac
         assert_eq!(
             w[0][5],
             "Canvas: .yoke/canvas/b-1/c1.excalidraw (drawn in Yoke; opens in Excalidraw). \
-             Picture of it: .yoke/canvas/b-1/c1.png"
+             A picture of it sits beside it at .yoke/canvas/b-1/c1.png when Yoke could draw one."
         );
         assert!(w[2][5].contains(".yoke/canvas/b-1/c2.excalidraw"), "{w:?}");
     }

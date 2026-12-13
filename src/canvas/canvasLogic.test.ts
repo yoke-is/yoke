@@ -215,7 +215,7 @@ describe("a bead's canvases", () => {
   it("are the ones its comments name, each once, in the order they were added", () => {
     const comments = [
       { text: "Canvas: .yoke/canvas/t-1/canvas.excalidraw (drawn in Yoke; opens in Excalidraw)." },
-      { text: "Canvas: .yoke/canvas/t-1/mf3k2a-0z1q.excalidraw (drawn in Yoke; opens in Excalidraw). Picture of it: .yoke/canvas/t-1/mf3k2a-0z1q.png" },
+      { text: "Canvas: .yoke/canvas/t-1/mf3k2a-0z1q.excalidraw (drawn in Yoke; opens in Excalidraw). A picture of it sits beside it at .yoke/canvas/t-1/mf3k2a-0z1q.png when Yoke could draw one." },
       { text: "See .yoke/canvas/t-1/canvas.excalidraw again, and .yoke/canvas/t-12/other.excalidraw on another bead." },
       { text: "A dot in the id is no canvas: .yoke/canvas/t-1/a.b.excalidraw" },
     ];
