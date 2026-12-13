@@ -163,6 +163,7 @@ impl Pipeline {
         let vad = VadSession::new(paths)?;
         let (tx, rx) = mpsc::channel::<Job>();
         let worker_sink = sink.clone();
+        // one-shot: decodes one voice session, which the stop ends
         let handle = std::thread::Builder::new()
             .name("yoke-voice-decode".into())
             .spawn(move || {

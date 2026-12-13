@@ -145,7 +145,7 @@ let mockStop: { stopped: boolean; at?: number; by?: string; running: string[]; s
   stopped: params.has("stopped"),
   at: params.has("stopped") ? Date.now() - 4 * 60_000 : undefined,
   by: params.has("stopped") ? "key" : undefined,
-  running: ["Agents and their schedules", "Rooms and the guest connection already open", "The phone connection", "Voice already listening", "Update downloads", "Terminals"],
+  running: ["Agents and their schedules", "Terminals"],
   saved: true,
 };
 const comments = new Map<string, { author: string; text: string; created_at: string }[]>([
