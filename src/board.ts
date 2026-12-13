@@ -5,6 +5,7 @@
 // its polling; main.ts mounts it.
 import "./board.css";
 import "./boardEpicPills.css";
+import { watchEpicPillOverflow } from "./epicPillOverflow";
 import { riskOf } from "./riskLogic";
 import { keepingScroll } from "./scroll";
 import { taskTextRuns } from "./taskTextLogic";
@@ -183,6 +184,7 @@ class Board {
   private onCards: ReadonlyMap<string, Worker[]> = new Map();
   private onCardsKey = "";
   private drawnStartReason: string | null = null;
+  private stopPillOverflow = () => {};
 
   constructor(
     readonly project: Project,
@@ -218,6 +220,7 @@ class Board {
 
   stop() {
     this.stopped = true;
+    this.stopPillOverflow();
     window.clearInterval(this.timer);
     // The board is going away: save what it can, and close the canvas whatever the answer.
     void this.closeCanvas(true);
@@ -654,7 +657,9 @@ class Board {
     // A field being typed in is drawn anew: put the caret back where it was.
     const field = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? active : null;
     const keep = field && this.el.contains(field) ? { name: field.name, value: field.value, at: field.selectionStart } : null;
+    this.stopPillOverflow();
     this.content.replaceChildren(...this.body());
+    this.stopPillOverflow = watchEpicPillOverflow(this.content);
     const again = keep && this.el.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[name="${keep.name}"]`);
     if (again && keep) {
       again.value = keep.value;
