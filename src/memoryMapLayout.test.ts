@@ -1,0 +1,76 @@
+import { expect, it } from "vitest";
+import { mapGraph, plexLayout, thoughtTitle, visit, goBack, type MemoryNavigation } from "./memoryMapLogic";
+import { savedItems } from "./memoryLogic";
+import type { Bead } from "./boardLogic";
+
+const saved = (key: string, text = key) => ({ key, text, priority: null, said: { by: "Pat", at: 1, message: null } });
+const many = () => mapGraph(savedItems(Array.from({ length: 41 }, (_, i) => saved(`rule-${i}`, `Always verify rule ${i}`)), new Set()), [], [], [], "Search");
+
+it("starts with a named project and preserves unclassified facts in Memories", () => {
+  const graph = mapGraph(savedItems([saved("prefer-short-copy"), saved("privacy-rule"), saved("news-age", "News changes within hours")], new Set()), [
+    { id: "open", title: "Open task", status: "open", issue_type: "task" },
+    { id: "closed", title: "Done task", status: "closed", issue_type: "task" },
+  ] as Bead[], [], [], "Search");
+  const layout = plexLayout(graph, { focus: "project", history: [], contextOnly: false });
+  expect(layout.nodes[0].node.title).toBe("Search");
+  expect(graph.nodes.get("item:mem:prefer-short-copy")?.group).toBe("preferences");
+  expect(graph.nodes.get("item:mem:privacy-rule")?.group).toBe("rules");
+  expect(graph.nodes.get("item:mem:news-age")?.group).toBe("knowledge");
+  expect(graph.nodes.get("bead:closed")?.group).toBeUndefined();
+  expect(layout.nodes.filter((n) => n.node.kind === "person").map((n) => n.node.title)).toEqual(["Pat"]);
+  expect(layout.nodes.some((n) => n.node.id === "bead:open")).toBe(true);
+  expect(layout.edges.every((e) => e.from === "project")).toBe(true);
+});
+
+it("makes every overflow thought reachable and retraces group and item visits", () => {
+  const graph = many();
+  const nav: MemoryNavigation = { focus: "project", history: [], contextOnly: false };
+  const overview = plexLayout(graph, nav);
+  expect(overview.more.find((m) => m.group === "group:rules")?.count).toBe(36);
+  visit(nav, "group:rules");
+  const first = plexLayout(graph, nav);
+  expect(first.pages).toBe(2);
+  expect(first.nodes.filter((n) => n.role === "leaf")).toHaveLength(24);
+  nav.pages = { "group:rules": 1 };
+  const second = plexLayout(graph, nav);
+  expect(second.page).toBe(1);
+  expect(second.nodes.filter((n) => n.role === "leaf")).toHaveLength(17);
+  const ids = new Set([...first.nodes, ...second.nodes].filter((n) => n.role === "leaf").map((n) => n.node.id));
+  expect(ids.size).toBe(41);
+  visit(nav, "item:mem:rule-40");
+  expect(plexLayout(graph, nav).nodes[0].node.id).toBe("item:mem:rule-40");
+  goBack(nav, graph);
+  expect(nav.focus).toBe("group:rules");
+  expect(plexLayout(graph, nav).page).toBe(1);
+  goBack(nav, graph);
+  expect(nav.focus).toBe("project");
+});
+
+it("clamps a stale page after data shrinks and keeps full text behind compact labels", () => {
+  const graph = many();
+  const layout = plexLayout(graph, { focus: "group:people", history: [], contextOnly: false, pages: { "group:people": 99 } });
+  expect(layout.page).toBe(0);
+  const node = graph.nodes.get("item:mem:rule-0")!;
+  node.item = undefined;
+  node.title = "A very long recorded thought with a lot of words that should not become a paragraph on the map";
+  expect(thoughtTitle(node).length).toBeLessThanOrEqual(56);
+  expect(thoughtTitle(node)).toMatch(/…$/);
+  expect(node.title).toContain("paragraph on the map");
+});
+
+it("keeps every group text color above WCAG AA on canvas and tag backgrounds", async () => {
+  const { readFileSync } = await import("node:fs");
+  const css = readFileSync(new URL("./memory.css", import.meta.url), "utf8");
+  const luminance = (hex: string) => {
+    const values = [1, 3, 5].map((i) => {
+      const v = parseInt(hex.slice(i, i + 2), 16) / 255;
+      return v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4;
+    });
+    return values[0] * .2126 + values[1] * .7152 + values[2] * .0722;
+  };
+  const colors = [...css.matchAll(/\.mem-tone-[\w]+ \{ --thought-color: (#[\da-f]{6}); --thought-tint: (#[\da-f]{6});/g)];
+  expect(colors).toHaveLength(6);
+  for (const [, ink, tint] of colors) for (const paper of ["#fafaf8", tint]) {
+    expect((luminance(paper) + .05) / (luminance(ink) + .05)).toBeGreaterThanOrEqual(4.5);
+  }
+});

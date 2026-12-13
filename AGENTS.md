@@ -76,7 +76,7 @@ Irreversible steps always ask: pushing to main, force-pushing, deleting data or 
 - One-time setup or sign-in may ask the person to run a command in Terminal only when Yoke can't do the step in-app, and then with a copy button and one command per block. Prefer an in-app button wherever possible.
 
 ## Design
-- Calm interface: still at rest, colour only for status, no emoji. Amber `#FFB200` is the only accent, for marks and fills, never text; ink is `#15140F`. Text meets WCAG 4.5:1 (`src/contrast.test.ts`).
+- Calm interface: still at rest, colour for status and Memory map groups, no emoji. Amber `#FFB200` is the primary accent, for marks and fills, never text; ink is `#15140F`. Memory map groups may use distinct accessible colors to convey their categories; navigation motion settles and respects reduced motion. Text meets WCAG 4.5:1 (`src/contrast.test.ts`).
 - No fully rounded pills: buttons, inputs, chips, badges and switches use a small 4-8px radius; only true circles (dots, avatars, a switch's knob) use 50% (`src/radius.test.ts`).
 - Voice in, text out. Voice runs on-device (Silero VAD + Parakeet via sherpa-onnx) behind the `voice` feature. Don't add spoken replies or a wake word.
 - When a feature is cut, delete it. No dead flags, no default-off code.

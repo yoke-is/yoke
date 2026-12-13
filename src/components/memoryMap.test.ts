@@ -16,7 +16,7 @@ it("exposes the focused thought and destination pill separately from refocus", (
   });
   document.body.append(pane);
   expect(pane.getAttribute("aria-hidden")).not.toBe("true");
-  expect(pane.querySelector('[aria-current="true"]')?.textContent).toContain("A complete saved thought");
+  expect(pane.querySelector('[aria-current="true"]')?.textContent).toContain("limit");
   const pill = [...pane.querySelectorAll("button")].find((b) => b.textContent === "mem-limit")!;
   pill.click();
   expect(destination).toHaveBeenCalledOnce();
@@ -45,5 +45,63 @@ it("distinguishes an unavailable recorded source from a memory with no source", 
   const nav = { focus: `item:${withSource.id}`, history: [] as string[], contextOnly: false };
   const pane = memoryMap(graph, nav, () => {}, () => {}, () => document.createElement("button"));
   document.body.append(pane);
-  expect(pane.querySelector('.mem-map-sources .mem-map-empty')?.textContent).toBe("Source message unavailable");
+  expect(pane.querySelector('.mem-map-detail .mem-map-empty')?.textContent).toBe("Source message unavailable");
+});
+
+it("draws only project-to-group curves without the stray item tick marks", async () => {
+  const graph = mapGraph(items, [], [], [], "Search");
+  const pane = memoryMap(graph, { focus: "project", history: [], contextOnly: false }, () => {}, () => {}, () => document.createElement("button"));
+  document.body.append(pane);
+  await vi.waitFor(() => expect(pane.querySelectorAll('.mem-project-lines path')).toHaveLength(6));
+  expect(pane.querySelector('.mem-project-twig')).toBeNull();
+  expect(pane.querySelectorAll('.mem-project-tag')).toHaveLength(6);
+  expect(pane.querySelector('.mem-project-plex p')).toBeNull();
+});
+
+it("opens overflow in its group and pages through every title", () => {
+  const graph = mapGraph(savedItems(Array.from({ length: 41 }, (_, i) => ({ key: `rule-${i}`, text: `Always check ${i}`, priority: null, said: null })), new Set()), [], [], []);
+  const nav = { focus: "project", history: [] as string[], contextOnly: false };
+  const select = vi.fn((id: string) => { nav.focus = id; });
+  const draw = () => memoryMap(graph, nav, select, () => {}, () => document.createElement("button"));
+  const overview = draw(); document.body.append(overview);
+  overview.querySelector<HTMLButtonElement>('.mem-plex-more')!.click();
+  expect(nav.focus).toBe("group:rules");
+  const group = draw(); document.body.replaceChildren(group);
+  expect(group.querySelectorAll('.mem-plex-leaf')).toHaveLength(24);
+  [...group.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === "Next titles")!.click();
+  const next = draw(); document.body.replaceChildren(next);
+  expect(next.querySelectorAll('.mem-plex-leaf')).toHaveLength(17);
+  expect(next.querySelector('.mem-plex-pagination')?.textContent).toContain("Page 2 of 2");
+  expect([...next.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === "Next titles")?.disabled).toBe(true);
+});
+
+it("animates changed focus from its old title position and respects reduced motion", async () => {
+  const animate = vi.fn(() => ({ cancel: vi.fn(), finished: Promise.resolve(), playState: "finished" } as unknown as Animation));
+  const html = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "animate");
+  const svg = Object.getOwnPropertyDescriptor(SVGElement.prototype, "animate");
+  const media = window.matchMedia;
+  try {
+    Object.defineProperty(HTMLElement.prototype, "animate", { configurable: true, value: animate });
+    Object.defineProperty(SVGElement.prototype, "animate", { configurable: true, value: animate });
+    window.matchMedia = vi.fn(() => ({ matches: false } as MediaQueryList));
+    const graph = mapGraph(items, [], [], [], "Search");
+    const nav = { focus: "project", history: [] as string[], contextOnly: false };
+    const draw = () => memoryMap(graph, nav, () => {}, () => {}, () => document.createElement("button"));
+    document.body.append(draw());
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    nav.focus = "group:knowledge";
+    document.body.replaceChildren(draw());
+    await vi.waitFor(() => expect(animate).toHaveBeenCalled());
+    expect(animate.mock.calls[0]).toBeDefined();
+    animate.mockClear();
+    window.matchMedia = vi.fn(() => ({ matches: true } as MediaQueryList));
+    nav.focus = "project";
+    document.body.replaceChildren(draw());
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(animate).not.toHaveBeenCalled();
+  } finally {
+    window.matchMedia = media;
+    if (html) Object.defineProperty(HTMLElement.prototype, "animate", html); else Reflect.deleteProperty(HTMLElement.prototype, "animate");
+    if (svg) Object.defineProperty(SVGElement.prototype, "animate", svg); else Reflect.deleteProperty(SVGElement.prototype, "animate");
+  }
 });
