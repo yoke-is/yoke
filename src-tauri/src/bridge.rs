@@ -329,6 +329,17 @@ impl KitchenBridge {
         Ok(on)
     }
 
+    /// Let a project's chat go to Sparkle for the Memory view, or stop it (from Settings).
+    pub fn set_sparkle(&self, project: &str, on: bool) -> Result<Vec<String>> {
+        let mut c = self.config.lock().unwrap();
+        c.sparkle_projects.retain(|p| p != project);
+        if on {
+            c.sparkle_projects.push(project.to_string());
+        }
+        self.save_config(&c)?;
+        Ok(c.sparkle_projects.clone())
+    }
+
     /// Point a tool on this Mac at `path` (from Settings), or clear it so it is
     /// looked up again. The path must be an executable file.
     pub fn set_tool(&self, name: &str, path: Option<&str>) -> Result<ToolPaths> {

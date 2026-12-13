@@ -55,6 +55,7 @@ Irreversible steps always ask: pushing to main, force-pushing, deleting data or 
 - **Sign-in:** Clerk, via OAuth with PKCE in the system browser (`src-tauri/src/auth.rs`). The refresh token lives in the macOS Keychain, the access token only in memory. Nothing prints a token, and no error carries one.
 - **Rooms:** the relay is a Cloudflare Worker with one Durable Object per room (`relay-staging.yoke.is` until it is reviewed for yoke.is; `YOKE_RELAY` overrides). It carries sealed frames only (`src-tauri/src/seal.rs`): the room key travels in the invite link's fragment and never reaches the relay. The relay never talks to kitchen.
 - **Report a problem:** a ticket to yoke.is/support, with diagnostics the person sees before sending.
+- **Memory:** a project's chat (its latest 300 lines, with who said each) goes to Sparkle's API (`api.sparkle.ai`) only for projects the host ticks in Settings, with the host's own Sparkle key from the Keychain (`src-tauri/src/sparkle.rs`). What comes back is kept in `memory/<project>.json`; unticking deletes that file. Sparkle keeps what it was sent.
 - **Updates:** the app checks this repo's GitHub releases (`latest.json`). The changelog is built in CI, not in the app.
 - No telemetry. A new hosted piece, or a new kind of data sent to an existing one, needs a person's approval first.
 
