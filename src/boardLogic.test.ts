@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { STATUS_COLOR, beadIdsIn, buildBoard, columnOf, epicLine, epicRankOrder, isNoBeads, moveTo, priorityCode, priorityLabel, rankWrites, sizeOf, toggleFilter, undoRankWrites, type Bead } from "./boardLogic";
+import { citedMessages } from "./boardLogic";
 
 function bead(id: string, over: Partial<Bead> = {}): Bead {
   return {
@@ -215,6 +216,23 @@ describe("epicLine", () => {
     expect(epicLine({ total: 4, done: 1, working: 0, blocked: 0 })).toBe("1 of 4 done");
     expect(epicLine({ total: 4, done: 0, working: 1, blocked: 0 })).toBe("0 of 4 done");
     expect(epicLine({ total: 4, done: 4, working: 0, blocked: 0 })).toBe("All 4 done");
+  });
+});
+
+describe("citedMessages", () => {
+  it("maps each chat message id a bead's description cites to the beads that cite it", () => {
+    const a = "01M9MAJBPEPKKS6V7RJBGMYF46";
+    const b = "01M9KKYA542DYAGQNWESGE13D7";
+    const cited = citedMessages([
+      bead("yoke-715", { description: `DROdio (Yoke msg ${a}): show how. Yoke msg ${a} again.` }),
+      bead("yoke-tqi", { description: `Source: DROdio's Yoke message ${a} and ${b}.` }),
+      bead("yoke-plain", { description: "Chief capture capture-dcesa882qma2bohfsin0, no message" }),
+      bead("yoke-none", { description: null as unknown as string }),
+    ]);
+    expect([...cited]).toEqual([
+      [a, ["yoke-715", "yoke-tqi"]],
+      [b, ["yoke-tqi"]],
+    ]);
   });
 });
 

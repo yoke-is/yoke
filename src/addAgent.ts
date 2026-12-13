@@ -103,7 +103,6 @@ export const AGENT_TYPES: AgentType[] = [
   { key: "codex", label: "Codex", glyph: KINDS.codex.mono, blurb: "Works in this project", action: { kind: "hire", backend: "codex" } },
   { key: "plow", label: "Plow agent", glyph: "Pl", blurb: "From your Plow chats", action: { kind: "plow" } },
   { key: "grok", label: "Grok", glyph: KINDS.grok.mono, blurb: "With your xAI API key", action: { kind: "grok" } },
-  { key: "hermes", label: "Hermes", glyph: "He", blurb: "Coming soon", action: { kind: "soon" } },
   { key: "muse", label: "Muse", glyph: "Mu", blurb: "Coming soon", action: { kind: "soon" } },
 ];
 
@@ -115,3 +114,99 @@ export function nextCookName(backend: HireBackend, taken: Iterable<string>): str
 
 /** What `agent_hire` came to: started, or something to fix first (with the command to run, if any). */
 export type Hire = { state: "hired" } | { state: "problem"; message: string; command: string | null };
+
+/** Where an in-app sign-in stands, as `account_signin_poll` reports it. */
+export type Signin =
+  | { state: "idle" }
+  | { state: "starting"; provider: HireBackend }
+  | { state: "open"; provider: HireBackend; url: string; code: string | null }
+  | { state: "needs_name"; provider: HireBackend }
+  | { state: "saved"; account: { id: string; provider: HireBackend; label: string } }
+  | { state: "failed"; provider: HireBackend; message: string };
+
+/** What an account picker needs of an account (a subset of Settings' `AccountView`). */
+export interface PickableAccount {
+  id: string;
+  provider: string;
+  label: string;
+  dir: string;
+  email: string | null;
+  logged_in: boolean;
+  meter: { windows: { used_percent: number; resets_at: number }[] } | null;
+}
+
+/** One choice in Add agent's account picker. */
+export interface AccountChoice {
+  id: string;
+  text: string;
+  /** Why it can't be chosen now, or null. */
+  disabled: string | null;
+}
+
+/** The most-used live window of an account, in percent; null when nothing current is known. */
+export function usedPercent(a: PickableAccount, nowSec: number): number | null {
+  const live = (a.meter?.windows ?? []).filter((w) => w.resets_at > nowSec);
+  return live.length ? Math.max(...live.map((w) => w.used_percent)) : null;
+}
+
+/** The accounts a `backend` cook can be hired on: this Mac's login first, then the saved ones. */
+export function accountChoices(accounts: PickableAccount[], backend: HireBackend, nowSec: number): AccountChoice[] {
+  const mine = accounts.filter((a) => a.provider === backend);
+  const own = mine.find((a) => !a.dir);
+  const usage = (a: PickableAccount) => {
+    const used = usedPercent(a, nowSec);
+    return used === null ? "" : ` · ${Math.round(used)}% used`;
+  };
+  const choices: AccountChoice[] = [{ id: own?.id ?? `${backend}-default`, text: `${own?.label ?? `This Mac's ${backend === "claude" ? "Claude" : "Codex"} login`}${own ? usage(own) : ""}`, disabled: null }];
+  for (const a of mine) {
+    if (!a.dir) continue;
+    const who = a.email && a.email !== a.label ? ` (${a.email})` : "";
+    const disabled = !a.logged_in
+      ? "signed out"
+      : backend === "codex"
+        ? "not yet usable by agents"
+        : null;
+    choices.push({ id: a.id, text: `${a.label}${who}${usage(a)}`, disabled });
+  }
+  return choices;
+}
+
+/** The choice to start on: this Mac's login, unless its usage is known and a usable saved
+ * account has more headroom. A person still confirms it with Add. */
+export function preselect(choices: AccountChoice[], accounts: PickableAccount[], nowSec: number): string {
+  const used = (id: string) => {
+    const a = accounts.find((x) => x.id === id);
+    return a ? usedPercent(a, nowSec) : null;
+  };
+  let best = choices[0].id;
+  let least = used(best);
+  if (least === null) return best;
+  for (const c of choices.slice(1)) {
+    const u = used(c.id);
+    if (!c.disabled && u !== null && u < least) [best, least] = [c.id, u];
+  }
+  return best;
+}
+
+/** The words for a sign-in in progress. */
+export function signinText(s: Signin): string {
+  const name = (p: HireBackend) => (p === "claude" ? "Claude" : "ChatGPT");
+  switch (s.state) {
+    case "idle":
+      return "";
+    case "starting":
+      return `Starting the ${name(s.provider)} sign-in…`;
+    case "open":
+      return s.provider === "claude"
+        ? "Sign in with the Claude account this agent should use. Open opens your default browser; to use another browser or profile, copy the link and paste it there. Yoke continues by itself once you approve."
+        : "Open the link, sign in with the ChatGPT account this agent should use, and enter the code below. To use another browser or profile, copy the link and paste it there.";
+    case "needs_name":
+      return "Signed in. Name this account, for example its email, so you can tell it apart later.";
+    case "saved":
+      return s.account.provider === "codex"
+        ? `Saved ${s.account.label}. Kitchen runs every Codex agent on this Mac's Codex login for now, so agents can use ${s.account.label} once kitchen supports a second Codex account.`
+        : `Saved ${s.account.label}. New agents can use it from now on.`;
+    case "failed":
+      return s.message;
+  }
+}
