@@ -65,14 +65,14 @@ async function resumeAll() {
  *  failed shows here too, so pressing Stop never does nothing. */
 export function stopBar(): HTMLElement | null {
   const s = stop.state;
-  const error = [stop.error, stop.readError].filter(Boolean).join(" ");
+  const errors = [stop.error, stop.readError].filter(Boolean);
   if (!s?.stopped) {
-    if (!error) return null;
+    if (!errors.length) return null;
     const dismiss = button("Dismiss", () => {
       stop.error = stop.readError = "";
       render();
     }, "stop-resume");
-    return h("div", { class: "stop-bar", role: "alert" }, h("strong", {}, error), h("span", { class: "spacer" }), dismiss);
+    return h("div", { class: "stop-bar", role: "alert" }, ...errors.map((e) => h("strong", { class: "stop-error" }, e)), h("span", { class: "spacer" }), dismiss);
   }
   return h(
     "div",
@@ -80,7 +80,7 @@ export function stopBar(): HTMLElement | null {
     h("strong", {}, stopTitle(s)),
     s.at ? h("span", { class: "stop-since" }, stopSince(s.at)) : null,
     h("span", { class: "stop-line" }, stopLine(s)),
-    error ? h("span", { class: "stop-error" }, error) : null,
+    ...errors.map((e) => h("span", { class: "stop-error" }, e)),
     h("span", { class: "spacer" }),
     button("Resume", () => void resumeAll(), "stop-resume"),
   );

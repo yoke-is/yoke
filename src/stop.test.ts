@@ -25,9 +25,8 @@ describe("the stop bar's errors", () => {
   it("shows a failed stop and a failed read together", () => {
     stop.error = "Couldn't stop: no reply";
     stop.readError = "Couldn't read whether everything is stopped: no reply";
-    const text = stopBar()!.textContent!;
-    expect(text).toContain("Couldn't stop: no reply");
-    expect(text).toContain("Couldn't read whether everything is stopped");
+    const shown = [...stopBar()!.querySelectorAll(".stop-error")].map((e) => e.textContent);
+    expect(shown).toEqual(["Couldn't stop: no reply", "Couldn't read whether everything is stopped: no reply"]);
   });
 
   it("drops a failed read once a read works", async () => {
