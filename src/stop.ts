@@ -3,9 +3,8 @@ import { OctagonX } from "lucide";
 import { call, render } from "./app";
 import { button, h } from "./dom";
 import { icon } from "./components/icons";
-import type { UiError } from "./logic";
-import type { KitchenRef } from "./logic";
-import { canResume, canRetry, isStopKey, kitchenLine, stopLine, stopSince, stopTitle, type StopState } from "./stopLogic";
+import type { KitchenRef, UiError } from "./logic";
+import { canResume, canRetry, isStopKey, kitchenLine, kitchensUnchecked, stopLine, stopSince, stopTitle, type StopState } from "./stopLogic";
 import { stopped } from "./stopSignal";
 
 /** The global stop as the window knows it: null until the core has answered. `error` is a
@@ -90,6 +89,7 @@ export async function stopAll(by: "key" | "button") {
 
 async function resumeAll() {
   stop.error = "";
+  stop.dismissedReopen = "";
   const reopen = (stop.suspended ?? []).filter((k) => stop.ticked.has(kitchenKey(k)));
   try {
     take(await call<StopState>("resume_all", { reopen }));
@@ -124,6 +124,8 @@ export function stopBar(): HTMLElement | null {
   const kitchens = (s.kitchens ?? []).map((k) =>
     h("li", {}, h("span", {}, kitchenLine(k)), canRetry(k) ? button("Retry", () => void stopAll("button"), "stop-retry") : null),
   );
+  const unchecked = kitchensUnchecked(s);
+  if (unchecked) kitchens.unshift(h("li", {}, h("span", {}, unchecked), button("Retry", () => void stopAll("button"), "stop-retry")));
   const picks = s.by === "unreadable" ? suspendedPicks() : null;
   return h(
     "div",

@@ -609,15 +609,13 @@ impl KitchenBridge {
     }
 
     /// Each kitchen a project uses, once; a project whose kitchen isn't known yet is looked
-    /// up, and kept by its empty name when that fails.
-    pub fn project_kitchens(&self) -> Vec<KitchenRef> {
-        let projects = match self.store.load_projects() {
-            Ok(p) => p.unwrap_or_default(),
-            Err(e) => {
-                eprintln!("yoke: couldn't read the projects to find their kitchens: {e}");
-                return Vec::new();
-            }
-        };
+    /// up, and kept by its empty name when that fails, so the stop shows it as not found.
+    pub fn project_kitchens(&self) -> std::result::Result<Vec<KitchenRef>, String> {
+        let projects = self
+            .store
+            .load_projects()
+            .map_err(|e| format!("Couldn't read the projects to find their kitchens: {e}"))?
+            .unwrap_or_default();
         let mut out: Vec<KitchenRef> = Vec::new();
         for p in &projects {
             let k = self.kitchen_of(p).unwrap_or_else(|_| p.kitchen.clone());
@@ -625,7 +623,7 @@ impl KitchenBridge {
                 out.push(k);
             }
         }
-        out
+        Ok(out)
     }
 
     /// The PATH Yoke gives the CLIs it runs on this Mac.
@@ -974,11 +972,8 @@ impl KitchenBridge {
     }
 }
 
-/// The preamble's view of `project` among `projects`. The first project is the
-/// concierge: its sous also learns the other projects that have their own kitchen on
-/// its machine, so it can hand their work on.
 impl crate::stop::Kitchens for KitchenBridge {
-    fn targets(&self) -> Vec<KitchenRef> {
+    fn targets(&self) -> std::result::Result<Vec<KitchenRef>, String> {
         self.project_kitchens()
     }
 
@@ -995,6 +990,9 @@ impl crate::stop::Kitchens for KitchenBridge {
     }
 }
 
+/// The preamble's view of `project` among `projects`. The first project is the
+/// concierge: its sous also learns the other projects that have their own kitchen on
+/// its machine, so it can hand their work on.
 pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
     // The stored copy may know a folder that `project` was loaded before discovering.
     let me = projects
@@ -1888,7 +1886,7 @@ HOME={home} exec /bin/sh -s
         rig.project("box", "chef", "/work/chef");
         // Not known yet: found as this host's running kitchen.
         rig.project(LOCAL, "", "/work/new");
-        let mut found = crate::stop::Kitchens::targets(&rig.bridge);
+        let mut found = crate::stop::Kitchens::targets(&rig.bridge).unwrap();
         found.sort_by(|a, b| (&a.host, &a.name).cmp(&(&b.host, &b.name)));
         let want: Vec<KitchenRef> = [("box", "chef"), (LOCAL, "chef")]
             .iter()
