@@ -16,23 +16,42 @@ export const prompts = {
   note: new Map<string, string>(),
 };
 
+/** Bumped by each read and each answer: a read that comes back after either is stale. */
+const seq = new Map<string, number>();
+const bump = (id: string) => {
+  const n = (seq.get(id) ?? 0) + 1;
+  seq.set(id, n);
+  return n;
+};
+/** Projects whose read is still out: a slow host skips its next read instead of stacking them. */
+const reading = new Set<string>();
+
 /** Read the prompts on the screens of `st`'s agents that may be at one. */
 export async function readPrompts(p: Project, st: KitchenStatus) {
-  if (state.role === "guest") return;
+  if (state.role === "guest" || reading.has(p.id)) return;
   const cooks = promptCandidates(st.agents);
+  const mine = bump(p.id);
   let found: AgentPrompt[] = [];
   if (cooks.length) {
+    reading.add(p.id);
     try {
       found = await call<AgentPrompt[]>("agent_prompts", { id: p.id, cooks });
     } catch {
       // Unreadable this time: keep what was shown; the next read tries again.
       return;
+    } finally {
+      reading.delete(p.id);
     }
   }
+  if (seq.get(p.id) !== mine) return;
   const was = prompts.open.get(p.id) ?? [];
   if (found.length) prompts.open.set(p.id, found);
   else prompts.open.delete(p.id);
-  if (ids(was) !== ids(found)) render();
+  if (ids(was) !== ids(found)) {
+    // What the last answer said was about prompts that have moved on.
+    prompts.note.delete(p.id);
+    render();
+  }
 }
 
 const ids = (ps: AgentPrompt[]) => ps.map((x) => x.id).join(" ");
@@ -52,10 +71,12 @@ export function waitingNames(p: Project): string[] {
 export async function answerPrompt(p: Project, ask: AgentPrompt, n: number) {
   if (prompts.sending.has(ask.id)) return;
   prompts.sending.add(ask.id);
+  bump(p.id);
   prompts.note.delete(p.id);
   render();
   try {
     const r = await call<"pressed" | "gone">("agent_answer", { id: p.id, cook: ask.agent, ask: ask.id, option: n });
+    bump(p.id);
     if (r === "gone") prompts.note.set(p.id, "That question was already answered or changed, so nothing was pressed.");
     const left = (prompts.open.get(p.id) ?? []).filter((x) => x.id !== ask.id);
     if (left.length) prompts.open.set(p.id, left);

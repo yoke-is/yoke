@@ -79,3 +79,32 @@ describe("an agent waiting at a prompt", () => {
     expect(prompts.open.has("p")).toBe(false);
   });
 });
+
+describe("reads racing answers", () => {
+  it("drops a read that started before an answer, so an answered card doesn't come back", async () => {
+    const { prompts, readPrompts, answerPrompt } = await import("../agentPrompts");
+    prompts.open.set("p", [ask]);
+    let late: (v: unknown) => void = () => {};
+    app.call.mockImplementation(async (cmd) => (cmd === "agent_prompts" ? new Promise((r) => (late = r)) : "pressed"));
+    const reading = readPrompts(p as never, busySous as never);
+    await answerPrompt(p as never, ask, 1);
+    expect(prompts.open.has("p")).toBe(false);
+    late([ask]);
+    await reading;
+    expect(prompts.open.has("p")).toBe(false);
+  });
+
+  it("starts no second read for a project while one is out, and clears an old note when the prompts change", async () => {
+    const { prompts, readPrompts } = await import("../agentPrompts");
+    prompts.note.set("p", "That question was already answered or changed, so nothing was pressed.");
+    let done: (v: unknown) => void = () => {};
+    app.call.mockImplementation(() => new Promise((r) => (done = r)));
+    const first = readPrompts(p as never, busySous as never);
+    await readPrompts(p as never, busySous as never);
+    expect(app.call).toHaveBeenCalledTimes(1);
+    done([ask]);
+    await first;
+    expect(prompts.open.get("p")).toEqual([ask]);
+    expect(prompts.note.has("p")).toBe(false);
+  });
+});
