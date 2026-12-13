@@ -1779,6 +1779,10 @@ mod tests {
         let s = stop_with(d.path(), &fake);
         s.stop("key");
         until("every kitchen answered", || s.state().settled);
+        assert_eq!(
+            result_of(&s, "site"),
+            (Some(Before::Running), Outcome::Running)
+        );
         let held = Arc::clone(&s);
         let _ = std::thread::spawn(move || {
             let _g = held.saved();
