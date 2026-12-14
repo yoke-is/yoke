@@ -1,7 +1,7 @@
 # Coding moments
 
 `src/memory/momentCatalog.json` is the catalog Memory reads for each moment
-kind's label and icon; Sparkle synchronization, once built, will read it too. Version 1 contains 101 definitions; 12 starters are
+kind's label; Sparkle synchronization, once built, will read it too. Version 1 contains 101 definitions; 12 starters are
 enabled and the rest are catalogued, switched off until Memory shows demand.
 Every entry has a complete rubric, at least three positive examples and two
 negative examples. Memory shows each enabled kind under its catalog label with
