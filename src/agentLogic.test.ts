@@ -124,11 +124,14 @@ describe("statusLight", () => {
     });
   });
 
-  it("is red when the project's board has blocked tasks, whatever its agents do", () => {
-    expect(statusLight([a("busy")], null, { blockedTasks: 3 })).toEqual({ color: "red", why: "3 tasks are blocked; 1 agent is working" });
-    expect(statusLight([a("idle")], null, { blockedTasks: 1 })).toEqual({ color: "red", why: "1 task is blocked; no agent is working" });
+  // DESIGN.md: red only when a person must act; a task waiting on another task is a wait.
+  it("is amber when the project's board has tasks blocked on something other than the person, whatever its agents do", () => {
+    expect(statusLight([a("busy")], null, { blockedTasks: 3 })).toEqual({ color: "amber", why: "3 tasks are blocked; 1 agent is working" });
+    expect(statusLight([a("idle")], null, { blockedTasks: 1 })).toEqual({ color: "amber", why: "1 task is blocked; no agent is working" });
     // Known before the kitchen answers, too.
-    expect(statusLight(null, null, { blockedTasks: 2 })).toEqual({ color: "red", why: "2 tasks are blocked" });
+    expect(statusLight(null, null, { blockedTasks: 2 })).toEqual({ color: "amber", why: "2 tasks are blocked" });
+    // A blocked task that waits on the person is red.
+    expect(statusLight([a("busy")], null, { blockedTasks: 2, blockedForYou: 1, needsYou: 1 })?.color).toBe("red");
     expect(statusLight([a("busy")], null, { blockedTasks: 0 })?.color).toBe("green");
   });
 
@@ -144,18 +147,18 @@ describe("statusLight", () => {
     expect(statusLight([a("busy")], null, { ...shared, blockedTasks: 2 })?.why).toBe("2 tasks are blocked; 1 agent is working in the yoke swarm, which this project shares with DROdio");
   });
 
-  it("is amber when a task needs the person, unless something is blocked", () => {
-    expect(statusLight([a("busy")], null, { needsYou: 1, inProgress: 2 })).toEqual({ color: "amber", why: "1 item needs you; 1 agent is working" });
+  it("is red when a task needs the person, over tasks blocked on something else", () => {
+    expect(statusLight([a("busy")], null, { needsYou: 1, inProgress: 2 })).toEqual({ color: "red", why: "1 item needs you; 1 agent is working" });
     expect(statusLight([a("idle")], null, { needsYou: 2, inProgress: 0 })?.why).toBe("2 items need you; no agent is working");
     expect(statusLight([a("busy")], null, { blockedTasks: 1, needsYou: 3 })?.color).toBe("red");
     expect(statusLight([a("busy", { reason: "permission prompt" })], null, { needsYou: 1 })?.color).toBe("red");
-    expect(statusLight(null, null, { needsYou: 1 })).toEqual({ color: "amber", why: "1 item needs you" });
+    expect(statusLight(null, null, { needsYou: 1 })).toEqual({ color: "red", why: "1 item needs you" });
   });
 
-  it("is amber when an agent's question waits on the person, beside any needs-you items", () => {
-    expect(statusLight([a("busy")], null, { questions: 1, inProgress: 1 })).toEqual({ color: "amber", why: "1 question waits on your answer; 1 agent is working" });
+  it("is red when an agent's question waits on the person, beside any needs-you items", () => {
+    expect(statusLight([a("busy")], null, { questions: 1, inProgress: 1 })).toEqual({ color: "red", why: "1 question waits on your answer; 1 agent is working" });
     expect(statusLight([a("idle")], null, { needsYou: 1, questions: 2 })?.why).toBe("1 item needs you; 2 questions wait on your answer; no agent is working");
-    expect(statusLight(null, null, { questions: 1 })).toEqual({ color: "amber", why: "1 question waits on your answer" });
+    expect(statusLight(null, null, { questions: 1 })).toEqual({ color: "red", why: "1 question waits on your answer" });
     expect(statusLight([a("busy")], null, { blockedTasks: 1, questions: 1 })?.color).toBe("red");
   });
 
@@ -367,17 +370,18 @@ describe("an agent's mark colour", () => {
     expect(agentColor(held)).toBe("red");
     // Kitchen can't run it: a person must act.
     expect(agentColor(stalled)).toBe("amber");
-    // Its task bead: blocked on the board is red; labelled needs-you is amber.
-    expect(agentColor(busy, { column: "blocked" })).toBe("red");
-    expect(agentColor(idle, { column: "blocked" })).toBe("red");
-    expect(agentColor(busy, { column: "in_progress", needsYou: true })).toBe("amber");
-    expect(agentColor(idle, { needsYou: true })).toBe("amber");
+    // Its task bead: labelled needs-you is red (its person must act); otherwise blocked is amber.
+    expect(agentColor(busy, { column: "blocked" })).toBe("amber");
+    expect(agentColor(idle, { column: "blocked" })).toBe("amber");
+    expect(agentColor(busy, { column: "in_progress", needsYou: true })).toBe("red");
+    expect(agentColor(idle, { needsYou: true })).toBe("red");
     expect(agentColor(held, { needsYou: true })).toBe("red");
-    expect(agentColor(stalled, { column: "blocked" })).toBe("red");
+    expect(agentColor(stalled, { column: "blocked" })).toBe("amber");
+    expect(agentColor(stalled, { needsYou: true })).toBe("red");
     expect(agentColor(busy, { column: "in_progress" })).toBe("green");
     // Its question in the thread waits on the person's answer.
-    expect(agentColor(busy, { asked: true })).toBe("amber");
-    expect(agentColor(idle, { asked: true })).toBe("amber");
+    expect(agentColor(busy, { asked: true })).toBe("red");
+    expect(agentColor(idle, { asked: true })).toBe("red");
     expect(agentColor(held, { asked: true })).toBe("red");
     expect(agentColor(busy, { asked: true, column: "blocked" })).toBe("red");
   });
@@ -388,11 +392,11 @@ describe("an agent's mark colour", () => {
     expect(colorWhy(held, { column: "blocked", needsYou: true })).toBe("blocked");
     expect(colorWhy(busy)).toBe("working");
     expect(colorWhy(idle, { asked: true, needsYou: true })).toBe("idle, waiting on your answer");
-    expect(colorWhy(idle, { asked: true, column: "blocked" })).toBe("idle, its task is blocked");
-    expect(colorWhy(stalled, { asked: true })).toBe("not taking tickets");
-    // Already amber from kitchen: a blocked task still turns it red and says so; needs-you adds nothing.
-    expect(colorWhy(stalled, { column: "blocked" })).toBe("not taking tickets, its task is blocked");
-    expect(colorWhy(stalled, { needsYou: true })).toBe("not taking tickets");
+    expect(colorWhy(idle, { asked: true, column: "blocked" })).toBe("idle, waiting on your answer");
+    expect(colorWhy(stalled, { asked: true })).toBe("not taking tickets, waiting on your answer");
+    // Already amber from kitchen: a blocked task adds nothing; needs-you turns it red and says so.
+    expect(colorWhy(stalled, { column: "blocked" })).toBe("not taking tickets");
+    expect(colorWhy(stalled, { needsYou: true })).toBe("not taking tickets, its task needs you");
   });
 });
 
