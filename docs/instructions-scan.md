@@ -8,8 +8,9 @@ It never calls a model API or applies a recommendation.
 `python3 scripts/instructions-scan.py status` lists vault metadata through
 `~/.local/bin/yoke-op`, looking for `Exa API key (Yoke)` in the `Yoke` vault.
 A missing item returns `missing-key` and
-“Add an Exa API key to turn on the weekly scan”. A vault error is an error,
-not evidence that the item is missing. No key values are returned.
+“The weekly scan needs an Exa API key in your Yoke vault.” A vault error is an error,
+not evidence that the item is missing. No key values are returned. On a Mac
+without `yoke-op`, Settings shows nothing about the scan: it has not been set up there.
 
 `research` checks metadata first, then reads the item once and uses its credential,
 password or API key field for Exa. Missing keys cause no search or output files.

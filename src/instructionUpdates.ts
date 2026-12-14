@@ -42,10 +42,11 @@ export function waitingLine(updates: InstructionUpdate[]): string {
  *  that changed the instructions for new agents, so the editor above can show the new text. */
 export function instructionUpdatesSection(call: Call, defaultChanged: () => void): HTMLElement {
   const el = h("div", { class: "instruction-updates" });
-  el.hidden = false;
+  el.hidden = true;
   let updates: InstructionUpdate[] = [];
   let status = "";
-  let scanMessage = "Checking weekly scan setup…";
+  // Empty until the host reports something to say; a Mac without the scan set up says nothing.
+  let scanMessage = "";
   let busy = false;
 
   const act = async (cmd: string, u: InstructionUpdate, done: string) => {
@@ -91,10 +92,10 @@ export function instructionUpdatesSection(call: Call, defaultChanged: () => void
   };
 
   function draw() {
-    el.hidden = false;
+    el.hidden = updates.length === 0 && !scanMessage && !status;
     el.replaceChildren(
       h("h3", {}, "Weekly instructions review"),
-      h("p", { class: "help", "data-scan-status": "" }, scanMessage),
+      scanMessage ? h("p", { class: "help", "data-scan-status": "" }, scanMessage) : h("span"),
       h("p", { class: "help" }, waitingLine(updates)),
       h("ol", {}, ...updates.map(row)),
       status ? h("p", { class: "notice", role: "status" }, status) : h("span"),
@@ -113,12 +114,9 @@ export function instructionUpdatesSection(call: Call, defaultChanged: () => void
     }
   })();
   void call<{ state: string; message: string }>("instruction_scan_status").then((scan) => {
-    scanMessage = typeof scan?.message === "string" ? scan.message : "Could not check the weekly scan. Check your Yoke vault connection.";
+    scanMessage = typeof scan?.message === "string" ? scan.message : "";
     draw();
-  }).catch(() => {
-    scanMessage = "Could not check the weekly scan. Check your Yoke vault connection.";
-    draw();
-  });
+  }).catch(() => {});
   draw();
   return el;
 }

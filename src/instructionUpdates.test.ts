@@ -20,23 +20,31 @@ const update = (n: number, over: Partial<InstructionUpdate> = {}): InstructionUp
 describe("Settings > Agents: recommended updates", () => {
   it("shows missing-key setup even before any recommendations exist", async () => {
     const call = vi.fn(async (cmd: string) => cmd === "instruction_scan_status"
-      ? { state: "missing-key", message: "Add an Exa API key to turn on the weekly scan" } : []);
+      ? { state: "missing-key", message: "The weekly scan needs an Exa API key in your Yoke vault." } : []);
     const el = instructionUpdatesSection(call as never, () => {});
     await flush();
     expect(el.hidden).toBe(false);
-    expect(el.textContent).toContain("Add an Exa API key to turn on the weekly scan");
+    expect(el.textContent).toContain("The weekly scan needs an Exa API key in your Yoke vault.");
     expect(call).toHaveBeenCalledWith("instruction_scan_status");
   });
 
-  it("keeps recommendations reviewable without a key and hides raw connection errors", async () => {
+  it("says nothing about the scan on a Mac where it isn't set up", async () => {
+    const call = vi.fn(async (cmd: string) => cmd === "instruction_scan_status" ? { state: "not-set-up", message: "" } : []);
+    const el = instructionUpdatesSection(call as never, () => {});
+    await flush();
+    expect(el.hidden).toBe(true);
+    expect(el.querySelector("[data-scan-status]")).toBeNull();
+  });
+
+  it("keeps recommendations reviewable when the scan status can't be read, without a vault error", async () => {
     const call = vi.fn(async (cmd: string) => {
       if (cmd === "instruction_scan_status") throw new Error("private vault detail");
       return [update(1)];
     });
     const el = instructionUpdatesSection(call as never, () => {});
     await flush();
-    expect(el.textContent).toContain("Check your Yoke vault connection");
-    expect(el.textContent).not.toContain("private vault detail");
+    expect(el.textContent).not.toContain("vault");
+    expect(el.querySelector("[data-scan-status]")).toBeNull();
     expect(button(el, "Accept update 1")).not.toBeNull();
   });
 
