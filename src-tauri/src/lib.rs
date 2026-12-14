@@ -26,6 +26,7 @@ pub mod envrestore;
 pub mod exec;
 pub mod guest;
 pub mod hired_on;
+pub mod instruction_scan;
 pub mod instruction_updates;
 pub mod instructions;
 pub mod kitchens;
@@ -167,6 +168,7 @@ const HOST_ONLY: &[&str] = &[
     "agent_instructions_set",
     "agent_instructions_reset",
     "set_default_instructions",
+    "instruction_scan_status",
     "instruction_updates",
     "instruction_update_accept",
     "instruction_update_skip",
@@ -2754,6 +2756,12 @@ async fn set_default_instructions(b: State<'_, Bridge>, text: String) -> R<()> {
     .await
 }
 
+/// Exa setup metadata only; never a credential value.
+#[tauri::command]
+async fn instruction_scan_status(b: State<'_, Bridge>) -> R<instruction_scan::Status> {
+    blocking(&b, |_| Ok(instruction_scan::status())).await
+}
+
 /// Recommended updates from the weekly instructions scan, for Settings → Agents.
 #[tauri::command]
 async fn instruction_updates(b: State<'_, Bridge>) -> R<Vec<instruction_updates::UpdateView>> {
@@ -3357,6 +3365,7 @@ pub fn run() {
             agent_instructions_set,
             agent_instructions_reset,
             set_default_instructions,
+            instruction_scan_status,
             instruction_updates,
             instruction_update_accept,
             instruction_update_skip,

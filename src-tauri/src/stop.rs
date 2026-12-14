@@ -1056,6 +1056,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "agent_instructions_set",
     "agent_instructions_reset",
     "set_default_instructions",
+    "instruction_scan_status",
     "instruction_updates",
     "instruction_update_accept",
     "instruction_update_skip",
