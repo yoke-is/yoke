@@ -6,7 +6,9 @@ import { authorName, type ChatEvent, type Turn } from "./thread";
 
 export interface Thought {
   id: string;
-  kind: Item["category"] | "task" | "epic" | "chat";
+  kind: Item["category"] | "task" | "epic" | "chat" | "project" | "group" | "person";
+  group?: string;
+  status?: string;
   label: string;
   title: string;
   credit: string;
@@ -18,21 +20,21 @@ export interface Thought {
 export interface MemoryGraph {
   nodes: Map<string, Thought>;
   items: Item[];
-  edges: { from: string; to: string; kind: "context" | "source" }[];
+  edges: { from: string; to: string; kind: "context" | "source" | "group" | "attribution" }[];
 }
 export interface MemoryNavigation {
   focus: string | null;
-  history: string[];
   contextOnly: boolean;
+  pages?: Record<string, number>;
 }
 
-export function mapGraph(items: Item[], beads: Bead[], turns: Turn[], events: ChatEvent[]): MemoryGraph {
+export function mapGraph(items: Item[], beads: Bead[], turns: Turn[], events: ChatEvent[], project = "Project"): MemoryGraph {
   const nodes = new Map<string, Thought>();
   const edges: MemoryGraph["edges"] = [];
   const byId = new Map(beads.map((b) => [b.id, b]));
   for (const b of beads) {
     const id = `bead:${b.id}`;
-    nodes.set(id, { id, kind: b.issue_type === "epic" ? "epic" : "task", label: beadLabel(b.id, b.issue_type === "epic"), title: b.title, credit: "Recorded task context", bead: b.id });
+    nodes.set(id, { id, kind: b.issue_type === "epic" ? "epic" : "task", label: beadLabel(b.id, b.issue_type === "epic"), title: b.title, credit: "Recorded task context", status: b.status === "closed" ? "closed" : b.labels?.includes("blocked") ? "blocked" : b.status, bead: b.id });
     if (b.parent && byId.has(b.parent)) edges.push({ from: `bead:${b.parent}`, to: id, kind: "context" });
   }
   for (const item of items) {
@@ -48,6 +50,28 @@ export function mapGraph(items: Item[], beads: Bead[], turns: Turn[], events: Ch
       edges.push({ from: chat, to: id, kind: "source" });
     }
   }
+  nodes.set("project", { id: "project", kind: "project", label: project, title: project, credit: "Project memory" });
+  for (const group of MEMORY_GROUPS) {
+    const id = `group:${group.key}`;
+    nodes.set(id, { id, kind: "group", group: group.key, label: group.title, title: group.title, credit: group.description });
+    edges.push({ from: "project", to: id, kind: "group" });
+  }
+  for (const node of [...nodes.values()]) {
+    const item = node.item;
+    const group = node.bead ? (node.status === "closed" ? "knowledge" : "work")
+      : item?.category === "decision" ? "decisions"
+      : item?.category === "action" ? "work"
+      : item ? memoryGroup(item) : null;
+    if (group) { node.group = group; edges.push({ from: `group:${group}`, to: node.id, kind: "group" }); }
+    if (item?.human) {
+      const id = `person:${item.human}`;
+      if (!nodes.has(id)) {
+        nodes.set(id, { id, kind: "person", group: "people", label: item.human, title: item.human, credit: "Named in memory attribution" });
+        edges.push({ from: "group:people", to: id, kind: "group" });
+      }
+      edges.push({ from: id, to: node.id, kind: "attribution" });
+    }
+  }
   const at = (item: Item) => Number.isFinite(item.at) ? item.at : 0;
   return { nodes, edges, items: [...items].sort((a, b) => at(b) - at(a) || a.id.localeCompare(b.id)) };
 }
@@ -60,14 +84,17 @@ export function neighborhood(graph: MemoryGraph, id: string | null) {
   const sources = new Set<string>();
   const related = new Set<string>();
   const incoming = graph.edges.filter((e) => e.to === id);
-  for (const edge of incoming) (edge.kind === "context" ? context : sources).add(edge.from);
+  for (const edge of incoming) {
+    if (edge.kind === "source") sources.add(edge.from);
+    if (edge.kind === "context") context.add(edge.from);
+  }
   // Iterate a set so multiple parents and malformed cycles stay finite.
   for (const parent of context) {
     for (const edge of graph.edges) if (edge.to === parent && edge.kind === "context" && edge.from !== id) context.add(edge.from);
   }
   if (focus.item) {
-    const shared = new Set(incoming.map((e) => e.from));
-    for (const edge of graph.edges) if (shared.has(edge.from) && edge.to !== id && graph.nodes.get(edge.to)?.item) related.add(edge.to);
+    const shared = new Set(incoming.filter((e) => e.kind === "context" || e.kind === "source").map((e) => e.from));
+    for (const edge of graph.edges) if ((edge.kind === "context" || edge.kind === "source") && shared.has(edge.from) && edge.to !== id && graph.nodes.get(edge.to)?.item) related.add(edge.to);
   } else {
     for (const edge of graph.edges) if (edge.from === id) related.add(edge.to);
     if (focus.message) {
@@ -75,19 +102,113 @@ export function neighborhood(graph: MemoryGraph, id: string | null) {
     }
   }
   const select = (ids: Set<string>) => [...ids].filter((key) => key !== id).map((key) => graph.nodes.get(key)!).filter(Boolean);
-  const visible = new Set([focus.id, ...context, ...sources, ...related]);
-  return { focus, context: select(context), sources: select(sources), related: select(related), visible, edges: graph.edges.filter((e) => visible.has(e.from) && visible.has(e.to)) };
+  const parents = incoming.filter((e) => e.kind === "group" || e.kind === "attribution").map((e) => graph.nodes.get(e.from)!).filter(Boolean);
+  const visible = new Set([focus.id, ...context, ...sources, ...related, ...parents.map((n) => n.id)]);
+  if (focus.kind === "project") for (const node of graph.nodes.values()) visible.add(node.id);
+  return { parents, focus, context: select(context), sources: select(sources), related: select(related), visible, edges: graph.edges.filter((e) => visible.has(e.from) && visible.has(e.to)) };
 }
 
 export function visit(nav: MemoryNavigation, id: string) {
-  if (nav.focus === id) return;
-  if (nav.focus) nav.history.push(nav.focus);
   nav.focus = id;
 }
 
-export function goBack(nav: MemoryNavigation, graph: MemoryGraph) {
-  while (nav.history.length) {
-    const id = nav.history.pop()!;
-    if (graph.nodes.has(id)) { nav.focus = id; return; }
+/** Compact labels preserve the recorded words; the detail always keeps the full text. */
+export function thoughtTitle(node: Thought): string {
+  const text = (node.item?.key ? node.item.key.replace(/[-_]+/g, " ") : node.title).replace(/\s+/g, " ").trim();
+  if (text.length <= 56) return text;
+  const cut = text.slice(0, 53);
+  return `${cut.slice(0, cut.lastIndexOf(" ") > 25 ? cut.lastIndexOf(" ") : cut.length)}…`;
+}
+
+export const MEMORY_GROUPS = [
+  { key: "rules", title: "Rules", description: "Rules and constraints, grouped by their recorded wording.", tag: "guides", x: 17, y: 14 },
+  { key: "decisions", title: "Decisions", description: "Decisions found in the project chat.", tag: "decides", x: 81, y: 14 },
+  { key: "preferences", title: "Preferences", description: "Preferences, grouped by their recorded wording.", tag: "prefers", x: 17, y: 61 },
+  { key: "people", title: "People", description: "People named in memory attribution.", tag: "defined by", x: 49, y: 66 },
+  { key: "work", title: "Work in flight", description: "Open work, including blocked or deferred tasks, and recorded chat actions. A chat action may already be complete.", tag: "working on", x: 81, y: 59 },
+  { key: "knowledge", title: "Memories", description: "Saved knowledge, facts found in chat, and completed tasks.", tag: "remembers", x: 49, y: 8 },
+] as const;
+
+/** Wording is a browsing hint, never a replacement for the original type or text. */
+function memoryGroup(item: Item): string {
+  const key = (item.key ?? "").replace(/[-_]/g, " ");
+  if (/^prefer(?:ence|ences)?\b/i.test(key) || /^(?:(?:I|we)\s+)?prefer\b/i.test(item.text.trim())) return "preferences";
+  if (/\b(rule|never|always|protect|test before)\b/i.test(key)
+    || /^(must|never|always|don't|do not|protect|test before)\b/i.test(item.text.trim())) return "rules";
+  return "knowledge";
+}
+
+export function groupMembers(graph: MemoryGraph, id: string): Thought[] {
+  const rank = (node: Thought) => id === "group:work" ? ({ blocked: 0, in_progress: 1, open: 2, deferred: 3 }[node.status ?? ""] ?? 4)
+    : id === "group:knowledge" && !node.item ? 1 : 0;
+  return graph.edges.filter((e) => e.from === id && e.kind === "group").map((e) => graph.nodes.get(e.to)!).filter(Boolean)
+    .sort((a, b) => rank(a) - rank(b) || (b.item?.at ?? 0) - (a.item?.at ?? 0) || a.title.localeCompare(b.title));
+}
+
+export interface PlacedThought { node: Thought; x: number; y: number; role: "focus" | "group" | "leaf"; count?: number }
+export interface PlexLayout {
+  nodes: PlacedThought[];
+  edges: { from: string; to: string; label: string; tone?: string }[];
+  more: { group: string; count: number; x: number; y: number }[];
+  page: number; pages: number;
+}
+
+/** Bounded views keep every thought reachable through a group or page. */
+export function plexLayout(graph: MemoryGraph, nav: MemoryNavigation): PlexLayout {
+  const focus = graph.nodes.get(nav.focus ?? "project") ?? graph.nodes.get("project")!;
+  const result: PlexLayout = { nodes: [{ node: focus, x: 49, y: 47, role: "focus" }], edges: [], more: [], page: 0, pages: 1 };
+  if (focus.kind === "project") {
+    for (const group of MEMORY_GROUPS) {
+      const node = graph.nodes.get(`group:${group.key}`)!;
+      const members = groupMembers(graph, node.id);
+      // The five principal groups remain visible even before they have records.
+      if (group.key === "knowledge" && !members.length) continue;
+      result.nodes.push({ node, x: group.x, y: group.y, role: "group", count: members.length });
+      result.edges.push({ from: focus.id, to: node.id, label: group.tag, tone: group.key });
+      members.slice(0, 5).forEach((child, i) => result.nodes.push({ node: child, x: group.x, y: group.y + 5 + i * 5, role: "leaf" }));
+      if (members.length > 5) result.more.push({ group: node.id, count: members.length - 5, x: group.x, y: group.y + 31 });
+    }
+    return result;
   }
+  const view = neighborhood(graph, focus.id)!;
+  const candidates = focus.kind === "group" ? groupMembers(graph, focus.id) : [...view.context, ...view.sources, ...view.parents, ...view.related];
+  const neighbors = [...new Map(candidates.filter((n) => n.id !== focus.id).map((n) => [n.id, n])).values()];
+  result.pages = Math.max(1, Math.ceil(neighbors.length / 24));
+  result.page = Math.max(0, Math.min(nav.pages?.[focus.id] ?? 0, result.pages - 1));
+  const shown = neighbors.slice(result.page * 24, (result.page + 1) * 24);
+  shown.forEach((node, i) => {
+    const row = Math.floor(i / 3), col = i % 3;
+    const y = [15, 24, 33, 61, 69, 77, 85, 93][row];
+    result.nodes.push({ node, x: [17, 49, 81][col], y, role: "leaf" });
+  });
+  const visible = new Set(result.nodes.map((n) => n.node.id));
+  for (const edge of graph.edges) {
+    if (!visible.has(edge.from) || !visible.has(edge.to)) continue;
+    result.edges.push({ ...edge, label: edge.kind === "source" ? "from chat" : edge.kind === "attribution" ? "defined by" : edge.kind === "group" ? "includes" : "task context", tone: graph.nodes.get(edge.to)?.group });
+  }
+  return result;
+}
+
+interface LinkBox { left: number; right: number; top: number; bottom: number }
+/** An upper link stays in the gutter; short vertical spans retain their ordinary curve. */
+export function routeUpperLink(a: LinkBox, b: LinkBox, boxes: LinkBox[], base: { x: number; y: number }) {
+  const corner = 12, tagClearance = 22, alignedClearance = 32, alignmentTolerance = 2;
+  const ax = (a.left + a.right) / 2, ay = (a.top + a.bottom) / 2;
+  const bx = (b.left + b.right) / 2, by = (b.top + b.bottom) / 2;
+  if (ay - by <= corner * 2) return null;
+  const column = boxes.filter((box) => Math.abs((box.left + box.right) / 2 - bx) < alignmentTolerance);
+  if (!column.length) return null;
+  const aligned = Math.abs(ax - bx) < alignmentTolerance;
+  const laneBeforeColumn = bx >= ax - alignmentTolerance;
+  const columnEdge = laneBeforeColumn ? Math.min(...column.map((box) => box.left)) : Math.max(...column.map((box) => box.right));
+  const sourceEdge = bx > ax + alignmentTolerance ? a.right : a.left;
+  if (!aligned && (laneBeforeColumn ? sourceEdge >= columnEdge : sourceEdge <= columnEdge)) return null;
+  const clearance = aligned ? alignedClearance : Math.min(alignedClearance, Math.abs(sourceEdge - columnEdge) / 2);
+  const lane = (laneBeforeColumn ? columnEdge - clearance : columnEdge + clearance) - base.x;
+  const endX = (laneBeforeColumn ? b.left : b.right) - base.x;
+  const startY = ay - base.y, endY = by - base.y;
+  return {
+    path: `M ${sourceEdge - base.x} ${startY} Q ${lane} ${startY}, ${lane} ${startY - corner} L ${lane} ${endY + corner} Q ${lane} ${endY}, ${endX} ${endY}`,
+    tagX: lane, tagY: (startY + endY) / 2 - tagClearance,
+  };
 }
