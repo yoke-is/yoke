@@ -329,7 +329,8 @@ export function waitingOnYou(events: ChatEvent[], viewer: Author): number {
 
 /**
  * The marked questions the viewer hasn't answered, newest first. The viewer's last message answers
- * every question before it, except that a message to one agent answers only that agent's questions.
+ * the Concierge's and bots' questions before it. An agent's question in agent chat stays open until
+ * the viewer writes to that agent.
  */
 export function waitingAsks(events: ChatEvent[], viewer: Author): ChatEvent[] {
   const asks: ChatEvent[] = [];
@@ -338,9 +339,8 @@ export function waitingAsks(events: ChatEvent[], viewer: Author): ChatEvent[] {
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
     if ((e.type === "sent" || (e.type === "bot" && e.role === "me")) && sameAuthor(e.author ?? HOST, viewer)) {
-      if (e.type !== "sent" || e.cook === undefined) break;
       wrote = true;
-      answeredAgents.add(e.cook);
+      if (e.type === "sent" && e.cook !== undefined) answeredAgents.add(e.cook);
       continue;
     }
     const open = e.type === "agent_chat" ? !answeredAgents.has(e.from.name) : !wrote && ((e.type === "reply" && e.is_final) || e.type === "posted" || (e.type === "bot" && e.role === "bot"));
