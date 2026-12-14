@@ -813,6 +813,7 @@ mockIPC(async (cmd, args) => {
         if (params.get("remote") === "login") throw { kind: "unreachable", message: "user@imac: Permission denied (publickey,password)." };
         if (params.get("remote") === "refused") throw { kind: "unreachable", message: "ssh: connect to host imac port 22: Connection refused" };
         if (params.get("remote") === "dns") throw { kind: "unreachable", message: "ssh: Could not resolve hostname imac" };
+        if (params.get("remote") === "identity") throw { kind: "unreachable", message: "imac: Yoke couldn't confirm that the Mac answering is the one this Mac knows as imac. If it is, connect once in Terminal with `ssh -o HostKeyAlias=imac imac.local` and accept its key, then try again." };
         if (params.get("remote") === "swarm-down") throw { kind: "failed", message: "kitchen daemon is not running" };
         throw { kind: "unreachable", message: "ssh: connect to host imac port 22: No route to host" };
       }
