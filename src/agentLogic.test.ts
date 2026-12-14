@@ -405,7 +405,7 @@ describe("inYokeWords", () => {
   });
 
   it("passes unknown text through unchanged", () => {
-    for (const text of ["Claude blocked, needs approval: Bash(rm -rf build)", "the cookbook is open", ""]) expect(inYokeWords(text)).toBe(text);
+    for (const text of ["Claude blocked, needs approval: Bash(rm -rf build)", "the cookbook is open", "released by the sous-chef", ""]) expect(inYokeWords(text)).toBe(text);
   });
 
   it("applies to the live view's last report", () => {
