@@ -116,8 +116,8 @@ async function main([mode, email, profile, prefix]) {
         const next = await getJson("https://api.clerk.com/v1/testing_tokens", { method: "POST", headers: { authorization: `Bearer ${secret}` } });
         if (!next.token) throw new Error(`testing token refused: ${next.errors?.[0]?.code ?? next.error ?? "no token"}`);
         const now = Date.now() / 1000;
-        // A missing or already-close expiry counts as a minute, so clock skew can't mint per request.
-        t = { token: next.token, expires_at: Number.isFinite(next.expires_at) && next.expires_at > now + 30 ? next.expires_at : now + 60 };
+        // A missing expiry counts as a minute; single-flight minting keeps skew from minting per request.
+        t = { token: next.token, expires_at: Number.isFinite(next.expires_at) ? next.expires_at : now + 60 };
         log("TESTING TOKEN minted");
         return t.token;
       };
@@ -129,13 +129,16 @@ async function main([mode, email, profile, prefix]) {
       await token();
       // Every Frontend API call carries the token, and the bot check is waived in the answers.
       await ctx.route(`${issuer}/v1/**`, async (route) => {
-        let res;
-        try {
-          res = await route.fetch({ url: withTestingToken(route.request().url(), await token()) });
-        } catch (e) {
+        let tok, res;
+        try { tok = await token(); } catch (e) {
           // Nothing was sent: let the request go as the page made it.
           log("TESTING TOKEN not added:", redact(e));
           return void (await route.continue().catch(() => {}));
+        }
+        try { res = await route.fetch({ url: withTestingToken(route.request().url(), tok) }); } catch (e) {
+          // It may have reached Clerk: fail it rather than send it twice.
+          log("TESTING TOKEN request failed:", redact(e));
+          return void (await route.abort().catch(() => {}));
         }
         // Sent once already: never resend; answer with Clerk's response, rewritten if possible.
         try {
