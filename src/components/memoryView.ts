@@ -8,7 +8,7 @@ import type { Bead } from "../boardLogic";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { chatKey, creditLine, memoryItems, passes, missingNote, savedItems, type Category, type Filter, type Item, type MemoryState, type MomentFeedback, type SavedMemory } from "../memoryLogic";
-import { mapGraph, neighborhood, visit, goBack, type MemoryGraph, type MemoryNavigation, type Thought } from "../memoryMapLogic";
+import { mapGraph, neighborhood, visit, type MemoryGraph, type MemoryNavigation, type Thought } from "../memoryMapLogic";
 import { memoryMap, disposeMemoryMap } from "./memoryMap";
 import { memoryLinks } from "../memoryLinksLogic";
 import { beadChip } from "./beadChip";
@@ -94,7 +94,7 @@ const navigation = new Map<string, MemoryNavigation>();
 const graphs = new Map<string, MemoryGraph>();
 const navFor = (project: string) => {
   let nav = navigation.get(project);
-  if (!nav) { nav = { focus: null, history: [], contextOnly: false }; navigation.set(project, nav); }
+  if (!nav) { nav = { focus: null, contextOnly: false }; navigation.set(project, nav); }
   return nav;
 };
 let saveError: string | null = null;
@@ -252,6 +252,15 @@ function explore(project: string, id: string, focus = true) {
   revealThought(id, focus);
 }
 
+/** Close the side panel: the map shows the whole project again, and focus returns to the title that was open. */
+function closePanel(project: string, nav: MemoryNavigation) {
+  const was = nav.focus;
+  if (!chooseThought(project, "project")) return;
+  render();
+  const title = was ? document.querySelector<HTMLButtonElement>(`.mem-map [data-node="${CSS.escape(was)}"]`) : null;
+  (title ?? document.querySelector<HTMLButtonElement>('.mem-map [aria-current="true"]'))?.focus({ preventScroll: true });
+}
+
 function destination(p: Project, node: Thought): HTMLElement {
   if (node.bead) return beadChip(node.bead, p.id);
   if (node.message) return messagePill(node.message, (key) => showInChat(p.id, key));
@@ -313,7 +322,7 @@ export function memoryView(p: Project): HTMLElement {
     h("header", { class: "mem-history-head" }, h("h2", {}, "Timeline"), scope, button("Newest", () => { const list = document.querySelector(".mem-timeline"); if (list) list.scrollTop = 0; })),
     savedNotes(got, saved, historyItems.length > 0),
     historyItems.length ? timeline(p, nav.contextOnly ? scoped : historyItems, nav.focus) : h("p", { class: "mem-note" }, emptyNote(m)));
-  const body = h("div", { class: "mem-body" }, memoryMap(graph, nav, (id) => explore(p.id, id), () => { goBack(nav, graph); requestedKey = null; focusKey = null; edit(null); render(); revealThought(nav.focus, true); }, (node) => destination(p, node)), history);
+  const body = h("div", { class: "mem-body" }, memoryMap(graph, nav, (id) => explore(p.id, id), () => closePanel(p.id, nav), (node) => destination(p, node)), history);
   return h("main", { class: "memory" }, head(), h("p", { class: "mem-redaction" }, "When chat is sent to Sparkle, secret-looking strings are replaced with [REDACTED SECRET]. This screen may miss secrets and may also hide ordinary hashes, identifiers or paths."), sparkleNote(p, m), agentsAsk(p, m), feedbackNotes(p, m), body);
 }
 
