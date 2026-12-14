@@ -1,4 +1,4 @@
-import { agentPreview, showsAgentChats, visibleChatEvents, type AgentChat } from "../agentChatLogic";
+import { agentChatMacs, agentPreview, showsAgentChats, visibleChatEvents, type AgentChat } from "../agentChatLogic";
 import { chatPreferencePerson } from "../agentChatPreference";
 import { agentReferences } from "./agentReference";
 import { agents } from "../agents";
@@ -126,7 +126,7 @@ function agentMessage(p: Project, e: AgentChat, needsYou: boolean): HTMLElement 
   const direction = () => e.observed && (e.activity === "hired" || e.activity === "clocked_out")
     ? h("span", { class: "agent-chat-direction" }, pill(e.to), h("span", {}, e.activity === "hired" ? "joined the roster" : "left the roster"))
     : h("span", { class: "agent-chat-direction" }, pill(e.from), h("span", {}, e.activity === "hired" ? "added" : e.activity === "clocked_out" ? "stopped" : "→"), pill(e.to));
-  const where = [...new Set([e.from.mac, e.to.mac].filter(Boolean))].join(" → ");
+  const where = agentChatMacs(e, state.projects);
   const header = () => h("div", { class: "who" }, h("span", {}, [where, time(e.at)].filter(Boolean).join(" · ")), copyButton(() => text, "Copy message"), msgMenu(() => text));
   if (needsYou) {
     return withContext(h("div", { class: "msg agent-needs-you", "data-msg": e.id },
