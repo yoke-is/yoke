@@ -9,7 +9,7 @@ import { initBeads, render, setView, state } from "../app";
 import { drewAllAfterPress, earlierLabel, listWindow, showEarlier, windowStart, type ListWindow } from "../listWindow";
 import { beadIdsIn } from "../boardLogic";
 import { beadChip } from "./beadChip";
-import { askAgain, cancelMessage, chat, inWindow, isCancelling, projectCooks, threadTurns } from "../chat";
+import { askAgain, cancelMessage, chat, inWindow, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
@@ -78,7 +78,7 @@ export function chatView(p: Project): HTMLElement {
   // A message asked for from elsewhere is drawn even when it is older than the window.
   // So is a Concierge question (a reply, post or bot line) still waiting on the person: its event
   // id is its turn's id. Waiting agent lines are placed separately (see `chatMessages`).
-  const wanted = waitingAsks(chat.threads.get(p.id) ?? [], chat.viewer).filter((e) => e.type !== "agent_chat").map((e) => e.id);
+  const wanted = waitingAsks(chat.threads.get(p.id) ?? [], chat.viewer, writableAgents(p)).filter((e) => e.type !== "agent_chat").map((e) => e.id);
   if (jump?.project === p.id) wanted.push(jump.key.split("#")[0]);
   const start = windowStart(s.win, turns.map((t) => t.id), wanted);
   s.earlier ??= button("", () => earlier(s), "link chat-earlier");
@@ -135,7 +135,7 @@ function chatMessages(p: Project, turns: Turn[], known: Mentionable[], prompts: 
   }
   // Routine agent traffic lives in the agent-to-agent chat log; only lines waiting on this viewer stay here.
   const stored = chat.threads.get(p.id) ?? [];
-  const asks = agentChatLog(projectChatEvents(stored, chat.viewer));
+  const asks = agentChatLog(projectChatEvents(stored, chat.viewer, writableAgents(p)));
   return interleaveByTime(rows, asks.map((e) => ({ at: e.at, node: agentMessage(p, e, true) }))).map((r) => r.node);
 }
 

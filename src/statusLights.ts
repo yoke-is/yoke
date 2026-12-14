@@ -5,7 +5,7 @@
 
 import { call, render, state, statusWriter } from "./app";
 import { statusLight, type Light } from "./agentLogic";
-import { chat, loadBeadIds } from "./chat";
+import { chat, loadBeadIds, writableAgents } from "./chat";
 import { waitingOnYou } from "./thread";
 import { readPrompts, waitingAgents, waitingNames } from "./agentPrompts";
 import { isRemote, isRemoteAgent, isUnreachable, type KitchenStatus, type Project, type UiError } from "./logic";
@@ -24,7 +24,7 @@ export function lightOf(p: Project): Light | null {
     waitingAgents: waitingAgents(p),
     blockedTasks: chat.blocked.get(p.id) ?? 0,
     needsYou: chat.needsYou.get(p.id) ?? 0,
-    questions: waitingOnYou(chat.threads.get(p.id) ?? [], chat.viewer),
+    questions: waitingOnYou(chat.threads.get(p.id) ?? [], chat.viewer, writableAgents(p)),
     inProgress: chat.inProgress.get(p.id),
     kitchen: p.kitchen.name,
     sharedWith: sharers(p),

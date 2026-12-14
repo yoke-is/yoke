@@ -179,7 +179,7 @@ it("clears red needs-you state when the viewer answers, leaving the line collaps
   const urgent = { type: "agent_chat" as const, id: "resolved", at: 50, from: { name: "AP", project: "remote" }, to: { name: "AD", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nReview this prompt` };
   chat.threads.set("p", [urgent]);
   expect(chatView(p as never).querySelector('.agent-needs-you')).not.toBeNull();
-  chat.threads.set("p", [urgent, { type: "sent", id: "answer", at: 0, to: "p", label: "AD", text: "Reviewed" }]);
+  chat.threads.set("p", [urgent, { type: "sent", id: "answer", at: 0, to: "p", label: "AP", cook: "AP", text: "Reviewed" }]);
   expect(chatView(p as never).querySelector('[data-msg="resolved"]')).toBeNull();
   const view = agentChatLogPanel(p as never);
   expect(view.querySelector('.agent-needs-you')).toBeNull();

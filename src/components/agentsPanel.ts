@@ -92,7 +92,7 @@ function row(p: Project, a: AgentState): HTMLElement {
   const owner = owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, state.role === "guest") }, owned) : null;
   const tone = agentTone(a);
   // The mark takes the project square's colours, its task bead's state included.
-  const { color, why } = markColor(p.id, a);
+  const { color, why } = markColor(p, a);
   const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
   mark.setAttribute("title", `${kind ? `${kind.label}, ` : ""}${why}`);
   // Retiring is the host's (D9) and never the Concierge's. An idle agent goes at once; a working
