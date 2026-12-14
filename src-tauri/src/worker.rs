@@ -2645,40 +2645,53 @@ esac
         );
     }
     #[test]
-    fn cleanup_names_a_saved_project_engine_running_from_another_folder() {
-        let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
-        let folder = dir.path().join("project");
-        std::fs::create_dir(&folder).unwrap();
-        let t = Target {
-            host: "box".into(),
-            folder: folder.display().to_string(),
-            name: "Worker".into(),
-            signin_code: None,
-        };
-        bridge
-            .store()
-            .add_project(
-                "Worker",
-                &t.folder,
-                KitchenRef {
-                    host: "box".into(),
-                    name: "chef".into(),
-                },
+    fn cleanup_names_a_saved_project_engine_by_what_its_folder_is_known_to_be() {
+        for known in [true, false] {
+            let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
+            if !known {
+                let kitchen = dir.path().join("kitchen");
+                let body = std::fs::read_to_string(&kitchen).unwrap();
+                assert!(body.contains(r#""cwd":"/work/chef","#));
+                std::fs::write(&kitchen, body.replace(r#""cwd":"/work/chef","#, "")).unwrap();
+            }
+            let folder = dir.path().join("project");
+            std::fs::create_dir(&folder).unwrap();
+            let t = Target {
+                host: "box".into(),
+                folder: folder.display().to_string(),
+                name: "Worker".into(),
+                signin_code: None,
+            };
+            bridge
+                .store()
+                .add_project(
+                    "Worker",
+                    &t.folder,
+                    KitchenRef {
+                        host: "box".into(),
+                        name: "chef".into(),
+                    },
+                )
+                .unwrap();
+            cleanup_note(&bridge, &t, None);
+            let bridge = Arc::new(bridge);
+            let error = act(
+                Arc::clone(&bridge),
+                Arc::new(crate::stop::Stop::load(dir.path())),
+                t.clone(),
+                Action::Disconnect,
             )
-            .unwrap();
-        cleanup_note(&bridge, &t, None);
-        let bridge = Arc::new(bridge);
-        let error = act(
-            Arc::clone(&bridge),
-            Arc::new(crate::stop::Stop::load(dir.path())),
-            t.clone(),
-            Action::Disconnect,
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(error.contains("saved for this project"), "{error}");
-        assert!(!error.contains("in that folder"), "{error}");
-        assert!(cleanup_detail(&bridge, &t).is_some());
+            .unwrap_err()
+            .to_string();
+            let expected = if known {
+                "running from another folder"
+            } else {
+                "still running on that Mac"
+            };
+            assert!(error.contains(expected), "{error}");
+            assert!(!error.contains("in that folder"), "{error}");
+            assert!(cleanup_detail(&bridge, &t).is_some());
+        }
     }
     #[test]
     fn cleanup_review_stale_history_must_not_hide_a_newer_running_engine() {
