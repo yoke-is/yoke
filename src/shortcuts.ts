@@ -6,6 +6,7 @@ import { isRemoteAgent } from "./logic";
 import { openDialog } from "./components/dialogs";
 import { confirmEmergencyStop } from "./components/emergencyStop";
 import { closeX } from "./components/closeX";
+import { closeCommandPalette } from "./commandPalette";
 import { stop, stopAll } from "./stop";
 import { ariaKeys, glyphs, sheetRows, shortcut, shortcutFor, stepProject } from "./shortcutsLogic";
 
@@ -36,6 +37,12 @@ function host(mode: Mode): boolean {
   return true;
 }
 
+/** Settings and the sheet replace the command palette: left open, it would cover what they show. */
+function replacePalette(): true {
+  closeCommandPalette(false);
+  return true;
+}
+
 function dialog(kind: "bots" | "invite"): boolean {
   const p = selectedProject();
   // Settings and Add project have no toolbar and draw no dialogs.
@@ -48,7 +55,7 @@ function dialog(kind: "bots" | "invite"): boolean {
  *  where the control isn't offered (a guest's missing Settings, Invite while the relay is down)
  *  it does nothing and the key goes on to whatever else wants it. */
 const ACTIONS: Record<string, () => boolean> = {
-  settings: () => host({ kind: "settings" }),
+  settings: () => host({ kind: "settings" }) && replacePalette(),
   swarms: () => host({ kind: "kitchens" }),
   "previous-project": () => step(-1),
   "next-project": () => step(1),
@@ -67,6 +74,7 @@ const ACTIONS: Record<string, () => boolean> = {
   },
   shortcuts: () => {
     sheetOpen = !sheetOpen;
+    if (sheetOpen) replacePalette();
     render();
     return true;
   },
