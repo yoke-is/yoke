@@ -32,22 +32,19 @@ jobs:
       macos: ${{ steps.classify.outputs.macos }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          # A PR checks out its merge commit; its first parent is the base branch.
-          fetch-depth: 2
       - name: Classifier tests
         run: |
           bash scripts/tests/needs-macos.test.sh
           bash scripts/tests/ci-triggers.test.sh
       - id: classify
         env:
-          GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+          # The base-branch commit a PR or merge group is compared with; the shallow clone lacks it.
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           case "$GITHUB_EVENT_NAME" in
-            pull_request) base=HEAD^1 ;;
-            merge_group)
-              git fetch --no-tags --depth=1 origin "$GROUP_BASE"
-              base=$GROUP_BASE
+            pull_request | merge_group)
+              git fetch --no-tags --depth=1 origin "$BASE"
+              base=$BASE
               ;;
             *) base= ;;
           esac

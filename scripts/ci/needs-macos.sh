@@ -8,8 +8,8 @@ set -euo pipefail
 macos='^(src-tauri/|scripts/|\.github/|\.cargo/)'
 # Cargo manifests anywhere, and the toolchain pin.
 macos+='|(^|/)Cargo\.(toml|lock)$|(^|/)rust-toolchain(\.toml)?$'
-# Read by the Rust build (include_str! in src-tauri/src/voice/timeline.rs).
-macos+='|^src/voice/voiceLog\.json$'
+# Read by the Rust build and tests through include_str! (needs-macos.test.sh finds every such file).
+macos+='|^src/voice/voiceLog\.json$|^AGENTS\.md$|^test-fixtures/'
 # The Tauri CLI comes from here; the release-script tests run it, and it must match the Rust crate.
 macos+='|^package(-lock)?\.json$'
 # The changelog scripts' tests (*.test.mjs) run in the web job's npm test, through vitest's default include.
