@@ -112,3 +112,12 @@ it("stages a fresh sketch revision when only its note changes during an attachme
   expect(saves).toBe(2);expect(at.messageFor(p.id,"").message).toContain("![Revised note]");
  }finally{at.resetAttachments();}
 });
+
+it("keeps sketch attachment host-only without describing a guest as stopped",async()=>{
+ const at=await import("./attachments");app.state.role="guest";call.mockClear();
+ try{
+  await at.draw(p as never);await flush();
+  expect(call.mock.calls.some(([cmd])=>cmd==="sketch_draft")).toBe(false);
+  expect(at.attachmentNote(p as never)?.textContent).toContain("Only the host");
+ }finally{app.state.role="host";at.resetAttachments();}
+});

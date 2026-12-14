@@ -42,3 +42,11 @@ it("serializes draft writes so an older response cannot overwrite newer strokes"
  await r.open();r.edit("first");await vi.advanceTimersByTimeAsync(200);r.edit("latest");await vi.advanceTimersByTimeAsync(200);
  expect(writes).toHaveLength(1);writes[0].finish();await flush();expect(writes).toHaveLength(2);writes[1].finish();await flush();expect(disk).toEqual({scene:scene("latest"),note:""});
 });
+
+it("acknowledges a staged sketch when Stop wins before draft cleanup",async()=>{
+ const r=rig();let running=true;r.io.running=()=>running;
+ r.io.attach=vi.fn(async()=>{running=false;stopped();});const root=await r.open();r.edit("first");
+ root.querySelector<HTMLButtonElement>(".primary")!.click();await flush();
+ expect(r.io.attach).toHaveBeenCalledTimes(1);expect(root.textContent).toContain("Sketch attached");expect(root.textContent).toContain("Stopped");
+ running=true;root.querySelector<HTMLButtonElement>(".primary")!.click();await flush();expect(r.io.attach).toHaveBeenCalledTimes(1);
+});

@@ -94,7 +94,7 @@ export function composer(p: Project): HTMLElement {
   built.strip.replaceChildren(...[attachmentChips(p)].filter((x) => x !== null));
   showRef(built);
   built.attachNote.replaceChildren(...[attachmentNote(p)].filter((x) => x !== null));
-  built.sketch.replaceChildren(...[inlineSketch(p.id)].filter((node): node is HTMLElement => node !== null));
+  built.sketch.replaceChildren(...[state.role === "host" ? inlineSketch(p.id) : null].filter((node): node is HTMLElement => node !== null));
   built.vc.refresh();
   if (!current) take(built, p);
   else if (current.id !== p.id && !switching) void switchTo(built);

@@ -80,9 +80,9 @@ class Sketch {
         if (this.disposed) return;
         try {
           await this.io.save(draft);
-          if (at === this.revision && !this.busy) this.status.textContent = "Draft kept on this Mac · not attached.";
+          if (at === this.revision && !this.busy && this.status.textContent === "Keeping draft on this Mac…") this.status.textContent = "Draft kept on this Mac · not attached.";
         } catch {
-          if (at === this.revision) this.status.textContent = "Couldn't keep this draft on disk. It is still here; try editing again after Resume.";
+          if (at === this.revision && this.status.textContent === "Keeping draft on this Mac…") this.status.textContent = "Couldn't keep this draft on disk. It is still here; try editing again after Resume.";
         }
       });
     };
@@ -120,7 +120,7 @@ class Sketch {
       this.status.textContent = "Attached the revision you chose. Your later edits remain a draft.";
     } catch {
       this.queue = this.queue.catch(() => {});
-      this.status.textContent = !this.io.running() ? connectionPauseReason("attaching") : this.attached?.scene === draft.scene && this.attached.note === draft.note
+      this.status.textContent = !this.io.running() ? (this.attached?.scene === draft.scene && this.attached.note === draft.note ? "Stopped. Sketch attached. Its saved draft remains here; Resume to finish." : connectionPauseReason("attaching")) : this.attached?.scene === draft.scene && this.attached.note === draft.note
         ? "Sketch attached. Couldn't clear its saved draft; retry to finish."
         : "Couldn't finish attaching. Your sketch remains here to retry.";
     } finally {

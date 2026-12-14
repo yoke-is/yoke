@@ -30,6 +30,6 @@ describe("page media references", () => {
 });
 
 it("rejects app protocol hosts with a DNS trailing dot",()=>{
- for(const host of ["tauri.localhost.","ipc.localhost.","yoke-preview.localhost."])
+ for(const host of ["tauri.localhost.","ipc.localhost.","yoke-preview.localhost.","tauri.localhost..","ipc.localhost..","yoke-preview.localhost.."])
    expect(pageUrl(`http://${host}/`)).toBeNull();
 });
