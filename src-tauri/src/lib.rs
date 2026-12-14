@@ -2446,9 +2446,7 @@ fn page_preview_open(
             message: "Resume before loading a page.".into(),
         });
     }
-    if g.mode() == guest::Mode::Guest {
-        page_preview::guest_may_open(&url)?;
-    }
+    page_preview::viewer_may_open(g.mode() == guest::Mode::Guest, &url)?;
     let own = window.url().map_err(|_| UiError {
         kind: "failed".into(),
         message: "Couldn't identify this window.".into(),
