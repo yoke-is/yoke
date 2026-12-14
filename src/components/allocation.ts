@@ -169,7 +169,7 @@ function draw(body: HTMLElement) {
     h(
       "p",
       { class: "alloc-pending" },
-      "Once you type how many agents your Macs can run, Yoke tells each project's Concierge to keep within about its share of them. 0% pauses a project.",
+      "Once you type how many agents your Macs can run, Yoke tells each project's Concierge to keep within about its share of them. A project with no ready work lends its share to the others until it has work again. 0% pauses a project.",
     ),
   );
 }

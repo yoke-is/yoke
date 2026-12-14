@@ -92,7 +92,31 @@ pub struct BeadDetail {
 /// Every bead in the project, closed ones included.
 pub fn list(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
     let out = bd(b, project, &["list", "--json", "--all", "--limit", "0"])?;
-    parse_list(&out)
+    let beads = parse_list(&out)?;
+    b.note_ready_work(&project.id, has_ready_work(&beads));
+    Ok(beads)
+}
+
+/// Whether an agent could pick up one of these beads now: an open, unassigned task (not an
+/// epic) that waits on no person (`needs-you`), isn't a retro lesson, and has no open
+/// blocker. This is the work order's `bd ready --unassigned --exclude-label retro`, minus
+/// tasks only a person can move.
+pub fn has_ready_work(beads: &[Bead]) -> bool {
+    let open: std::collections::HashSet<&str> = beads
+        .iter()
+        .filter(|b| b.status != "closed")
+        .map(|b| b.id.as_str())
+        .collect();
+    beads.iter().any(|b| {
+        b.status == "open"
+            && b.issue_type != "epic"
+            && b.assignee.as_deref().is_none_or(str::is_empty)
+            && !b.labels.iter().any(|l| l == "retro" || l == "needs-you")
+            && !b
+                .dependencies
+                .iter()
+                .any(|d| d.dep_type == "blocks" && open.contains(d.depends_on_id.as_str()))
+    })
 }
 
 /// One bead with its comments, for the card detail.
@@ -528,6 +552,69 @@ fn is_label(l: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn task(id: &str, status: &str) -> Bead {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "status": status, "issue_type": "task"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn ready_work_is_an_open_unassigned_unblocked_task_an_agent_can_take() {
+        assert!(has_ready_work(&[task("a", "open")]));
+        assert!(!has_ready_work(&[]));
+        for not_ready in [
+            task("a", "in_progress"),
+            task("a", "closed"),
+            task("a", "blocked"),
+            Bead {
+                issue_type: "epic".into(),
+                ..task("a", "open")
+            },
+            Bead {
+                assignee: Some("cl-1".into()),
+                ..task("a", "open")
+            },
+            Bead {
+                labels: vec!["needs-you".into()],
+                ..task("a", "open")
+            },
+            Bead {
+                labels: vec!["retro".into()],
+                ..task("a", "open")
+            },
+        ] {
+            assert!(
+                !has_ready_work(std::slice::from_ref(&not_ready)),
+                "{not_ready:?}"
+            );
+        }
+        let waits = |on: &str| Bead {
+            dependencies: vec![Dep {
+                depends_on_id: on.into(),
+                dep_type: "blocks".into(),
+            }],
+            ..task("a", "open")
+        };
+        assert!(!has_ready_work(&[waits("b"), task("b", "in_progress")]));
+        assert!(has_ready_work(&[waits("b"), task("b", "closed")]));
+        let child = Bead {
+            dependencies: vec![Dep {
+                depends_on_id: "e".into(),
+                dep_type: "parent-child".into(),
+            }],
+            ..task("a", "open")
+        };
+        let epic = Bead {
+            issue_type: "epic".into(),
+            ..task("e", "open")
+        };
+        assert!(
+            has_ready_work(&[child, epic]),
+            "an open parent epic blocks nothing"
+        );
+    }
 
     #[test]
     fn memories_read_with_their_priority_highest_first_and_skip_bds_own_fields() {
