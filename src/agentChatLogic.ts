@@ -14,16 +14,23 @@ export interface AgentChat {
   observed?: boolean;
 }
 
+type Hosts = { id: string; kitchen: { host: string } }[];
+const hostOf = (end: AgentChat["from"], projects: Hosts) => projects.find((p) => p.id === end.project)?.kitchen.host;
+
+/** The Mac one end of an exchange runs on: the name the record carries, else its project's host. */
+export function agentChatMac(end: AgentChat["from"], projects: Hosts): string | undefined {
+  const h = hostOf(end, projects);
+  return end.mac || (h === undefined ? undefined : h === LOCAL ? "this Mac" : h);
+}
+
 /** "this Mac → imac": where each end of an exchange runs, when they're on different Macs. Whether
  *  they differ comes from the hosts running their projects; a Mac the record names is only how it's
  *  shown. Without both hosts, only two recorded names can tell; otherwise no label, not a guess. */
-export function agentChatMacs(e: AgentChat, projects: { id: string; kitchen: { host: string } }[]): string {
-  const host = (end: AgentChat["from"]) => projects.find((p) => p.id === end.project)?.kitchen.host;
-  const [fromHost, toHost] = [host(e.from), host(e.to)];
+export function agentChatMacs(e: AgentChat, projects: Hosts): string {
+  const [fromHost, toHost] = [hostOf(e.from, projects), hostOf(e.to, projects)];
   const apart = fromHost !== undefined && toHost !== undefined ? fromHost !== toHost : !!e.from.mac && !!e.to.mac && e.from.mac !== e.to.mac;
-  if (!apart) return "";
-  const shown = (end: AgentChat["from"], h: string | undefined) => end.mac ?? (h === LOCAL ? "this Mac" : h);
-  return `${shown(e.from, fromHost)} → ${shown(e.to, toHost)}`;
+  const [from, to] = [agentChatMac(e.from, projects), agentChatMac(e.to, projects)];
+  return apart && from && to && from !== to ? `${from} → ${to}` : "";
 }
 
 /** Routine activity is opt-in; questions still waiting on this viewer remain visible. */

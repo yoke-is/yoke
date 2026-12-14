@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { agentChatMacs, saveAgentChats, showsAgentChats, visibleChatEvents, type AgentChat } from "./agentChatLogic";
+import { agentChatMac, agentChatMacs, saveAgentChats, showsAgentChats, visibleChatEvents, type AgentChat } from "./agentChatLogic";
 import { HOST, isMine, mergePolled, turns, type ChatEvent } from "./thread";
 import { itemsIn } from "./attention";
 
@@ -95,5 +95,11 @@ describe("agentChatMacs", () => {
     expect(agentChatMacs(chat({ name: "AD", project: "yoke", mac: "MacBook Pro" }, { name: "cook", project: "site" }), hosts)).toBe("");
     expect(agentChatMacs(chat({ name: "AD", project: "yoke", mac: "MacBook Pro" }, { name: "AP", project: "pool" }), hosts)).toBe("MacBook Pro → imac");
     expect(agentChatMacs(chat({ name: "AD", project: "gone", mac: "MacBook Pro" }, { name: "AP", project: "elsewhere", mac: "Pool House iMac" }), hosts)).toBe("MacBook Pro → Pool House iMac");
+  });
+  it("treats an empty recorded name as none, and never shows one name on both sides", () => {
+    expect(agentChatMacs(chat({ name: "AD", project: "yoke", mac: "" }, { name: "AP", project: "pool" }), hosts)).toBe("this Mac → imac");
+    expect(agentChatMacs(chat({ name: "AD", project: "yoke", mac: "Studio" }, { name: "AP", project: "pool", mac: "Studio" }), hosts)).toBe("");
+    expect(agentChatMac({ name: "AP", project: "pool" }, hosts)).toBe("imac");
+    expect(agentChatMac({ name: "x", project: "gone" }, hosts)).toBeUndefined();
   });
 });
