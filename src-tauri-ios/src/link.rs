@@ -101,6 +101,10 @@ pub enum View {
     Retired {
         mac: String,
     },
+    /// The Mac's owner deleted its control room (4005): this pairing no longer opens anything.
+    Deleted {
+        mac: String,
+    },
     Offline {
         mac: String,
     },
@@ -192,6 +196,8 @@ enum End {
     /// The person isn't in the Mac owner's organization any more.
     NotMember,
     Retired,
+    /// The Mac's owner deleted the room.
+    Deleted,
     /// Dropped or refused for a reason that may pass: try again later.
     Retry,
 }
@@ -201,6 +207,7 @@ fn ended(code: Option<u16>) -> End {
         Some(c @ (4001 | 4002)) => End::Token(c),
         Some(4003) => End::Retired,
         Some(4004) => End::NotMember,
+        Some(4005) => End::Deleted,
         _ => End::Retry,
     }
 }
@@ -656,6 +663,10 @@ pub fn run(
             }
             End::Retired => {
                 show(View::Retired { mac });
+                link.park(None);
+            }
+            End::Deleted => {
+                show(View::Deleted { mac });
                 link.park(None);
             }
             End::Token(_) | End::Retry => {
@@ -1635,6 +1646,23 @@ mod tests {
                 .any(|v| v == View::Removed { mac: mac() })
         );
         assert_eq!(*p.tokens.0.lock().unwrap(), [false], "no retry");
+        p.link.stop();
+    }
+
+    #[test]
+    fn a_deleted_room_says_so_and_stops_reconnecting() {
+        let (url, conns) = relay();
+        let p = Phone::start(&url, true);
+        let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();
+        close(&mut ws, 4005);
+        assert!(
+            std::iter::from_fn(|| p.views.recv_timeout(Duration::from_secs(5)).ok())
+                .any(|v| v == View::Deleted { mac: mac() })
+        );
+        assert!(
+            conns.recv_timeout(Duration::from_secs(2)).is_err(),
+            "a deleted room is final: no retry"
+        );
         p.link.stop();
     }
 
