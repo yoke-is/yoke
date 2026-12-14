@@ -90,6 +90,8 @@ pub struct Rooms {
 #[derive(Serialize)]
 pub struct RoomView {
     pub online: bool,
+    /// The host is no longer in the room's organization: the room stays offline until Yoke starts again.
+    pub cut_off: bool,
     pub hold: bool,
     pub members: Vec<Member>,
     pub held: Vec<Held>,
@@ -377,6 +379,7 @@ impl Rooms {
         }
         Some(RoomView {
             online: online.load(Ordering::Relaxed),
+            cut_off: h.is_cut_off(),
             hold: h.room.hold,
             members: h.room.members.clone(),
             held: h.room.held.clone(),

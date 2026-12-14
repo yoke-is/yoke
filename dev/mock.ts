@@ -258,7 +258,9 @@ function mockHost() {
   return host;
 }
 
-const guestView = () => ({ room: load()[0].id, member: "user_sam", name: "Sam", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] });
+// ?cutoff: the guest (mode=guest) or the host's first room is out of the host's organization.
+const cutOff = params.has("cutoff");
+const guestView = () => ({ room: load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, removed: cutOff, left_org: cutOff, problem: null, omitted_beads: 0, outbox: [] });
 const SHARED = "01SEEDSHARED";
 const sharedBeads = (): unknown[] => {
   const mode = params.get("drodio");
@@ -964,7 +966,7 @@ mockIPC(async (cmd, args) => {
     case "room_create": {
       if (params.get("quota") === "full")
         throw { kind: "failed", message: "You've reached 50 rooms. Delete a room you no longer use to make a new one." };
-      const r = { online: true, hold: false, members: [{ id: "m1", name: "Sam", admitted: false }], held: [] };
+      const r = { online: !cutOff, cut_off: cutOff, hold: false, members: [{ id: "m1", name: "Sam", admitted: false }], held: [] };
       rooms.set(a.id, r);
       return r;
     }
