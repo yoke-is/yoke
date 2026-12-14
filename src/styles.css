@@ -132,6 +132,14 @@ input, select { font: inherit; color: inherit; }
 .view-toggle button { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; }
 /* Inline after the tab's name: a corner badge would sit over the next tab. */
 .view-toggle .badge { min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 4px; background: var(--bad, #a61b1b); color: #fff; font: 600 10px/16px var(--text); text-align: center; pointer-events: none; }
+/* Amber is never text, so a waiting count is ink on amber. */
+.view-toggle .badge.waiting { background: var(--warn, #e07b00); color: var(--ink, #15140f); }
+.needs-you-review { display: flex; align-items: center; gap: 6px; }
+.needs-you-review button { padding: 4px 9px; border: 1px solid var(--rule); border-radius: 6px; background: transparent; font-size: 12px; white-space: nowrap; }
+.needs-you-review .review-needs-you { border-color: var(--bad, #a61b1b); color: var(--bad, #a61b1b); font-weight: 600; }
+.needs-you-review .review-step { display: inline-flex; padding: 3px 5px; }
+.needs-you-review button:disabled { opacity: .5; cursor: default; }
+.needs-you-review .review-position { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .bar-acts { display: inline-flex; gap: 4px; }
 .bar-act { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border-radius: var(--radius-control); color: var(--muted); font-weight: 500; white-space: nowrap; }
 .bar-act:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
