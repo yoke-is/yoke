@@ -130,7 +130,9 @@ refuses it. Alerts for one room replace each other on the phone
    with 4001. A guest's `device` is ignored.
    The token's user must be the host or a member who redeemed an invite, and
    still in the room's org. Close codes: 4001 no auth in time, a bad token, or
-   not in this room; 4004 not a member of the org; 4013 Clerk unreachable (retry); 4005 the host deleted the room (don't reconnect; also sent at once, before auth, to a socket that connects after the delete).
+   not in this room; 4003 the host removed this member; 4004 not a member of the org; 4013 Clerk unreachable (retry); 4005 the host deleted the room (also sent at once, before auth, to a socket that connects after the delete).
+   Final, so clients stop reconnecting and say why: 4003, 4004, 4005, and a 4001
+   "unauthorized" (a removed member's token now names no member).
 2. The relay answers `{"v":1,"type":"hello","member","role","admitted","host","seq"}`
    (`role` is `host`, `remote` or `guest`; `host` is the room creator's user id:
    the `from` of the host's frames),
@@ -204,7 +206,7 @@ SHA-256(`sign_pub`) in hex. Every route takes a Clerk access token.
 | `POST /api/mail/macs` `{name, sign_pub, box_pub, sig}` | 201 `{id}`. `sig` is the Ed25519 signature over `yoke-mac-v1\0<owner>\0<sign_pub>\0<box_pub>`, so a key enrolls only under the person its holder named. The same key again is `{id}` again; a removed key is 409 `mac_revoked`. At most 10 enrollments a day (429) and 20 Macs (409 `too_many_macs`) per owner |
 | `GET /api/mail/macs` | the caller's Macs, removed ones with their `revoked` time |
 | `GET /api/mail/macs/<id>` | `{id, owner, name, sign_pub, box_pub}` for the caller's own Mac, or another owner's when either of the two granted the other; 404 otherwise, so ids can't be probed |
-| `DELETE /api/mail/macs/<id>` | 204: the Mac is removed for good, its sockets close with 4003, its mailbox is wiped |
+| `DELETE /api/mail/macs/<id>` | 204: the Mac is removed for good, its sockets close with 4003, its mailbox is wiped, and a websocket that connects later closes with 4003 at once (final: don't reconnect) |
 | `POST /api/mail/grants` `{grantee, days?}` | 201: `grantee`'s Macs may mail the caller's for `days` (1-365, default 30). Grants are one way |
 | `GET /api/mail/grants`, `DELETE /api/mail/grants/<user>` | the caller's live grants; withdraw one |
 

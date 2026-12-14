@@ -20,6 +20,8 @@ describe("guest banner", () => {
     expect(guestBanner()?.textContent).toBe("The host deleted this room. Leave it to join another.");
     app.state.joined = view({ removed: true });
     expect(guestBanner()?.textContent).toBe("The host removed you from this room. Leave it to join another.");
+    app.state.joined = view({ removed: true, left_org: true });
+    expect(guestBanner()?.textContent).toBe("You're no longer in the host's organization, so this room is closed to you. Leave it to join another.");
   });
   it("tells a guest waiting for Admit so, not that the host is offline", () => {
     // Before Admit the relay forwards nothing from the host, presence included.

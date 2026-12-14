@@ -180,6 +180,8 @@ export function guestBanner(): HTMLElement | null {
   if (!v) return null;
   const why = v.deleted
     ? "The host deleted this room. Leave it to join another."
+    : v.left_org
+    ? "You're no longer in the host's organization, so this room is closed to you. Leave it to join another."
     : v.removed
       ? "The host removed you from this room. Leave it to join another."
       : v.problem

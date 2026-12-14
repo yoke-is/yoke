@@ -247,8 +247,19 @@ export class Mailbox extends DurableObject<MailEnv> {
   }
 
   async fetch(request: Request): Promise<Response> {
-    if (!this.meta("owner")) return error("no_mac", 404);
-    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return error("upgrade_required", 426);
+    const upgrade = request.headers.get("upgrade")?.toLowerCase() === "websocket";
+    if (!this.meta("owner")) {
+      // A Mac that was away when it was removed reconnects here: close its socket the way the
+      // removal closed open ones, so it stops retrying. Nothing is stored for the socket.
+      if (upgrade && this.meta("revoked")) {
+        const [client, server] = Object.values(new WebSocketPair());
+        server.accept();
+        server.close(4003, "revoked");
+        return new Response(null, { status: 101, webSocket: client });
+      }
+      return error("no_mac", 404);
+    }
+    if (!upgrade) return error("upgrade_required", 426);
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server);
     const nonce = crypto.randomUUID();
