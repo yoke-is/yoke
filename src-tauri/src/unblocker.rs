@@ -76,7 +76,8 @@ impl Review {
         };
         let pending = self.pending.is_some() && now < self.at.saturating_add(window);
         // Retired reviews aren't polled while inactive either: hold no longer than a review
-        // may run past the last check.
+        // may run past the next check that would have been made. Turning AI back on restores
+        // the full window, as for a pending review.
         let until = |r: &Retired| {
             if active {
                 r.expires
@@ -676,6 +677,32 @@ mod tests {
         assert!(unconfirmed.holds_handoffs("current", 2, false, 200));
         assert!(!unconfirmed.holds_handoffs("current", 2, false, 100 + PENDING_FOR));
         assert!(unconfirmed.holds_handoffs("current", 2, true, 100 + PENDING_FOR));
+        let scheduled = Review {
+            retired: vec![
+                Retired {
+                    id: "unconfirmed".into(),
+                    expires: 100 + KEEP_LATE_REPLIES,
+                    poll_at: 100 + REVIEW_AFTER,
+                    cancelled: false,
+                },
+                Retired {
+                    id: "cancelled".into(),
+                    expires: 100 + CANCELLED_GRACE,
+                    poll_at: 100 + MIN_REVIEW_INTERVAL,
+                    cancelled: true,
+                },
+            ],
+            ..Default::default()
+        };
+        let release = 100 + REVIEW_AFTER + PENDING_FOR;
+        assert!(scheduled.holds_handoffs("current", 2, false, release - 1));
+        assert!(!scheduled.holds_handoffs("current", 2, false, release));
+        let cancelled_only = Review {
+            retired: vec![scheduled.retired[1].clone()],
+            ..Default::default()
+        };
+        assert!(cancelled_only.holds_handoffs("current", 2, false, 100 + CANCELLED_GRACE - 1));
+        assert!(!cancelled_only.holds_handoffs("current", 2, false, 100 + CANCELLED_GRACE));
         assert!(review.holds_handoffs("current", 3, true, 200));
         // An unreadable policy is no policy at all.
         assert!(review.holds_handoffs("", 2, true, 200));
