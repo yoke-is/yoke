@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { ClerkUnavailable, membership, verifyToken, type ClerkEnv, type Person } from "./clerk";
+import { ClerkUnavailable, membership, profile, verifyToken, type ClerkEnv, type Person } from "./clerk";
 import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
 
@@ -65,6 +65,8 @@ interface Attachment {
   since?: number;
   /** When the socket's access token expires (ms). */
   exp?: number;
+  /** The relay closed this socket: whatever its client sends from now on is ignored. */
+  closed?: true;
 }
 
 interface RoomEnv extends ClerkEnv, PushEnv {
@@ -129,8 +131,8 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** Called once by the Worker when it creates the room for `owner`, a member of `org`. False if the room already exists. */
-  async init(org: string, owner: string, person: Person, kind: RoomKind, room: string): Promise<boolean> {
-    if (this.meta("owner")) return false;
+  async init(org: string, owner: string, person: Person, kind: RoomKind, room: string, projectGuests = false): Promise<boolean> {
+    if (this.meta("owner") || (projectGuests && kind !== "project")) return false;
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0);
@@ -142,6 +144,7 @@ export class Room extends DurableObject<RoomEnv> {
       CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, name TEXT NOT NULL, env TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL);
     `);
     this.setMeta("kind", kind);
+    if (projectGuests) this.setMeta("guest_scope", "project");
     this.setMeta("room", room);
     this.setMeta("org", org);
     this.setMeta("owner", owner);
@@ -159,11 +162,13 @@ export class Room extends DurableObject<RoomEnv> {
 
   /** The user's membership of the room's org: cached for MEMBER_TTL_MS, else asked of Clerk. Throws ClerkUnavailable. */
   private async person(user: string): Promise<Person | null> {
+    const guest = user !== this.meta("owner") && this.meta("guest_scope") === "project";
+    if (guest && !this.sql.exec("SELECT id FROM members WHERE id = ?", user).toArray().length) return null;
     const row = this.sql
       .exec<{ role: string; name: string; email: string; checked: number }>("SELECT role, name, email, checked FROM people WHERE id = ?", user)
       .toArray()[0];
     if (row?.role && row.checked > Date.now() - MEMBER_TTL_MS) return row;
-    const p = await membership(this.env, this.meta("org")!, user);
+    const p = guest ? await profile(this.env, user) : await membership(this.env, this.meta("org")!, user);
     this.remember(user, p);
     return p;
   }
@@ -250,8 +255,7 @@ export class Room extends DurableObject<RoomEnv> {
       // Every socket of theirs, including one already closing whose client withholds the close reply.
       for (const ws of this.ctx.getWebSockets()) {
         if ((ws.deserializeAttachment() as Attachment).member !== m[1]) continue;
-        ws.serializeAttachment({ deadline: 0 } satisfies Attachment);
-        ws.close(4003, "revoked");
+        shut(ws, 4003, "revoked");
       }
       return new Response(null, { status: 204 });
     }
@@ -264,8 +268,7 @@ export class Room extends DurableObject<RoomEnv> {
     const owner = this.meta("owner")!;
     await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).releaseRoom(this.meta("room")!);
     for (const ws of this.ctx.getWebSockets()) {
-      ws.serializeAttachment({ deadline: 0 } satisfies Attachment);
-      ws.close(CLOSE_DELETED, "room deleted");
+      shut(ws, CLOSE_DELETED, "room deleted");
     }
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
@@ -282,14 +285,26 @@ export class Room extends DurableObject<RoomEnv> {
       .toArray()[0];
     if (!invite || invite.used) return error("invite_used_or_unknown", 403);
     if (invite.expires <= Date.now()) return error("invite_expired", 410);
-    // The link alone is not enough: the redeemer must be signed in and in the room's org.
-    const caller = await this.caller(request);
+    let caller: { user: string; person: Person } | Response;
+    if (this.meta("guest_scope") === "project") {
+      const token = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], this.env);
+      if (!token) return error("unauthorized", 401);
+      try {
+        const person = await profile(this.env, token.user);
+        if (!person) return error("not_member", 403);
+        caller = { user: token.user, person };
+      } catch (e) {
+        if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
+        throw e;
+      }
+    } else caller = await this.caller(request);
     if (caller instanceof Response) return caller;
     const member = caller.user;
     if (member === this.meta("owner")) return error("is_host", 409);
     // Checked again: another redeem or a delete may have landed while Clerk was being asked.
     const won = this.sql.exec("UPDATE invites SET used = 1 WHERE id = ? AND used = 0 AND expires > ?", invite.id, Date.now()).rowsWritten;
     if (!won) return error("invite_used_or_unknown", 403);
+    this.remember(member, caller.person);
     const added = this.sql.exec(
       "INSERT INTO members (id, created) VALUES (?, ?) ON CONFLICT (id) DO NOTHING", member, Date.now(),
     ).rowsWritten;
@@ -403,10 +418,11 @@ export class Room extends DurableObject<RoomEnv> {
     const recheck = new Set<string>();
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment() as Attachment;
+      if (att.closed) continue;
       if (!att.member) {
-        if (att.deadline <= now) ws.close(4001, "auth timeout");
+        if (att.deadline <= now) shut(ws, 4001, "auth timeout");
       } else if (att.exp && att.exp <= now) {
-        ws.close(4002, "token expired");
+        shut(ws, 4002, "token expired");
       } else if (att.exp) recheck.add(att.member);
     }
     for (const user of recheck) {
@@ -417,7 +433,7 @@ export class Room extends DurableObject<RoomEnv> {
         if (e instanceof ClerkUnavailable) continue;
         throw e;
       }
-      for (const ws of this.sockets(user)) ws.close(4004, "not a member");
+      for (const ws of this.sockets(user)) shut(ws, 4004, "not a member");
     }
     await this.schedule();
   }
@@ -443,15 +459,16 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    if (ws.readyState !== WebSocket.OPEN) return;
+    // Not readyState: a client's own close leaves the frames it sent before it still to be read.
     const att = ws.deserializeAttachment() as Attachment;
+    if (att.closed) return;
     let msg: Record<string, unknown>;
     try {
       if (typeof message !== "string") throw new Error("binary");
       msg = JSON.parse(message);
       if (typeof msg !== "object" || msg === null) throw new Error("not an object");
     } catch {
-      ws.close(1007, "frames are JSON text");
+      shut(ws, 1007, "frames are JSON text");
       return;
     }
 
@@ -460,22 +477,22 @@ export class Room extends DurableObject<RoomEnv> {
       const owner = token?.user === this.meta("owner");
       const row = () =>
         this.sql.exec<{ admitted: number }>("SELECT admitted FROM members WHERE id = ?", token!.user).toArray()[0];
-      if (!token || (!owner && !row())) return ws.close(4001, "unauthorized");
+      if (!token || (!owner && !row())) return shut(ws, 4001, "unauthorized");
       // Checked here too, not only by refusing invites: a control room is its creator's alone.
-      if (!owner && this.meta("kind") === "control") return ws.close(4001, "unauthorized");
+      if (!owner && this.meta("kind") === "control") return shut(ws, 4001, "unauthorized");
       if (owner && msg.device !== undefined && msg.device !== "host" && msg.device !== "remote") {
-        return ws.close(4001, "unknown device");
+        return shut(ws, 4001, "unknown device");
       }
       try {
-        if (!(await this.person(token.user))) return ws.close(4004, "not a member");
+        if (!(await this.person(token.user))) return shut(ws, 4004, "not a member");
       } catch (e) {
-        if (e instanceof ClerkUnavailable) return ws.close(4013, "identity unavailable");
+        if (e instanceof ClerkUnavailable) return shut(ws, 4013, "identity unavailable");
         throw e;
       }
-      if (ws.readyState !== WebSocket.OPEN) return;
+      if ((ws.deserializeAttachment() as Attachment).closed) return;
       // Read again: a revoke or an admit may have landed while Clerk was being asked.
       const member = owner ? undefined : row();
-      if (!owner && !member) return ws.close(4001, "unauthorized");
+      if (!owner && !member) return shut(ws, 4001, "unauthorized");
       const since = Number(msg.since);
       Object.assign(att, {
         member: token.user,
@@ -569,6 +586,13 @@ export class Room extends DurableObject<RoomEnv> {
       // Already closed.
     }
   }
+}
+
+/** Closes a socket from the relay's side. Its identity goes with it, so a client that withholds its
+ *  close reply can neither send nor receive in the meantime. */
+function shut(ws: WebSocket, code: number, reason: string) {
+  ws.serializeAttachment({ deadline: 0, closed: true } satisfies Attachment);
+  ws.close(code, reason);
 }
 
 function post(ws: WebSocket, text: string) {

@@ -29,6 +29,11 @@ routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 # The join page embeds joinPage's source; esbuild's name-keeping helper doesn't exist in the browser.
 keep_names = false
 
+[[rules]]
+type = "Text"
+globs = ["**/sign-in-client.js", "**/*.html", "**/yoke-logo.svg"]
+fallthrough = true
+
 [[durable_objects.bindings]]
 name = "ROOMS"
 class_name = "Room"

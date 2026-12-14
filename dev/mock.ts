@@ -208,7 +208,7 @@ const bead = (b: Record<string, unknown>) => ({
   description: "", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...b,
 });
 
-const MOCK_PERSON = { user_id: "user_mock", name: "Ana Lee", email: "ana@example.com", org: "org_mock", org_name: "Hooli hackathon" };
+const MOCK_PERSON = { user_id: "user_mock", name: params.has("firstsignin") ? "DROdio" : "Ana Lee", email: "ana@example.com", org: "org_mock", org_name: params.has("firstsignin") ? "Yoke project" : "Hooli hackathon" };
 let person: typeof MOCK_PERSON | null = params.has("signedin") ? MOCK_PERSON : null;
 let inviteTaken = false;
 
@@ -670,7 +670,6 @@ mockIPC(async (cmd, args) => {
       if (a.expectedUser !== person?.user_id) throw { kind: "account", message: "A different account is signed in now. Close this and try again." };
       return (person = null);
     case "auth_cancel_sign_in":
-    case "auth_manage_team":
       return null;
     // `?stopped`: the window opens stopped, as after a relaunch.
     case "stop_state":
@@ -789,6 +788,12 @@ mockIPC(async (cmd, args) => {
     }
     case "last_project_action":
       return [...actions].reverse().find((x) => x.project === a.id && !x.undone && !x.dismissed) ?? null;
+    case "team_shared_choice": {
+      const p = load().find((x) => x.id === a.id);
+      const last = [...actions].reverse().find((x) => x.project === a.id);
+      const back = !!p && last?.kind === "own_team" && last.undone && last.before?.host === p.kitchen.host && last.before?.name === p.kitchen.name;
+      return back ? last : null;
+    }
     case "dismiss_project_action":
       actions.find((x) => x.id === a.action)!.dismissed = true;
       return null;

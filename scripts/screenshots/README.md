@@ -50,3 +50,18 @@ put `bash scripts/slot.sh --` before `node`. Inspect the output before publishin
 `publish.py` requires a clean capture and checkout whose manifest matches the current HEAD and refuses
 an existing branch without its ownership marker. Historical generated image
 commits remain on that branch; the source branch gets no recurring binary commits.
+
+## Release feature captures
+
+What's new can show a real capture of each feature beside its bullet. For a release, give each
+feature bullet a `<!-- demo:ID -->`, add a scene for that ID to `release-scenes.mjs`, and run
+from a clean checkout:
+
+```sh
+python3 scripts/check-ui.py -- node scripts/screenshots/release-features.mjs --version X.Y.Z
+```
+
+It reads `docs/releases/vX.Y.Z.md`, refuses bullets with no ID or no scene, and replaces
+`src/assets/whats-new/release/` with that release's images and `captures.json`. A capture shows
+only in the release it was taken for; other releases keep their animated demos. `--notes` and
+`--out` let you try it against a draft without touching the bundled folder.
