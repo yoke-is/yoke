@@ -183,3 +183,10 @@ it('closes the folder browser when an address is typed, and goes up from a folde
  app.call.mockRejectedValueOnce(new Error('ssh'));click(view,'Choose a folder');await flush();
  expect(view.textContent).not.toContain('folder exists');expect(view.textContent).not.toContain('Start from the home folder');
 });
+it('treats a typed relative folder as the home folder, with no way up from a failure',async()=>{
+ const view=await opened([]);address(view).value='fake-worker.local';
+ view.querySelector<HTMLInputElement>('input[placeholder="/Users/you/projects/app"]')!.value='projects';
+ app.call.mockRejectedValueOnce(new Error('ssh'));click(view,'Choose a folder');await flush();
+ expect(app.call.mock.calls.at(-1)?.[1]).toEqual({host:'fake-worker.local',path:''});
+ expect(view.textContent).not.toContain('Up one folder');
+});
