@@ -70,7 +70,7 @@ describe("report a problem", () => {
     const { mod, el } = await open();
     submit(el);
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("report_send", expect.anything()));
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(mod.escapeReport()).toBe(true);
     el.dispatchEvent(new MouseEvent("click"));
     expect(mod.reportModal()).toBe(el);
     finish("https://yoke.is/support/t/#abc");
@@ -111,9 +111,10 @@ describe("report a problem", () => {
     expect(el.querySelector<HTMLButtonElement>("button[type=submit]")!.disabled).toBe(false);
   });
 
-  it("Escape closes it", async () => {
+  it("Escape closes it, and takes the key only while it's open", async () => {
     const { mod } = await open();
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(mod.escapeReport()).toBe(true);
     expect(mod.reportModal()).toBeNull();
+    expect(mod.escapeReport()).toBe(false);
   });
 });

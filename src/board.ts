@@ -13,6 +13,7 @@ import { taskTextRuns } from "./taskTextLogic";
 import { chiclet } from "./components/chiclet";
 import { markIcon } from "./components/beadMark";
 import { epicBoard } from "./components/epicBoard";
+import { closesOnEscape } from "./components/sidePanel";
 import { ChevronDown, ChevronRight, GitPullRequest, MessageSquare, Send, Undo2, X } from "lucide";
 import {
   beadLabel,
@@ -22,10 +23,12 @@ import {
   isEpic,
   summarizeEpic,
   blockedWhy,
+  needsYou,
   buildBoard,
   columnOf,
   columnTitle,
   commentTicket,
+  newestComments,
   moveComment,
   moveTicket,
   moveTo,
@@ -62,7 +65,9 @@ import { messageImage } from "./components/messageImage";
 import { messageReferences } from "./components/messageReference";
 import { memoryReferences } from "./components/memoryReference";
 import { decorateMessageReferences } from "./components/messageReference";
-import { taskMedia, type ChatImage } from "./taskMediaLogic";
+import { taskMedia, type TaskMedia } from "./taskMediaLogic";
+import { pageSummary } from "./pageMediaLogic";
+import { connectionsRunning } from "./stopSignal";
 import { taskMediaGrid } from "./components/taskMedia";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -73,7 +78,7 @@ export const TOAST_MS = 8000;
 
 /** The chat messages that name a bead, and a way to show one in the chat. */
 export interface ChatLinks {
-  media?: (id: string, sources: string[]) => ChatImage[];
+  media?: (id: string, sources: string[]) => TaskMedia[];
   mentions: (id: string) => BeadMention[];
   show: (key: string) => void;
   /** Start a chat message about a bead ("re: <id> "), shown in the chat. */
@@ -157,7 +162,7 @@ class Board {
   private expandedMentions = new Set<string>();
   /** The mentions the open panel last drew, keyed, so a new one in the chat redraws it. */
   private drawnMentions: BeadMention[] = [];
-  private drawnMedia: ChatImage[] = [];
+  private drawnMedia: TaskMedia[] = [];
   /** The panel's half-typed comment, kept across re-renders. */
   private draft = "";
   private note: { text: string; undo?: () => void; timer?: number } | null = null;
@@ -202,7 +207,9 @@ class Board {
       if (this.rankMenu && !(ev.target as Element).closest?.(".rank-menu, .rank")) this.closeMenu();
     }, true);
     this.el.addEventListener("keydown", (ev) => {
-      if ((this.menu || this.rankMenu) && ev.key === "Escape") this.closeMenu();
+      if (!(this.menu || this.rankMenu) || ev.key !== "Escape") return;
+      ev.preventDefault();
+      this.closeMenu();
     });
     this.render();
   }
@@ -314,7 +321,7 @@ class Board {
     const from = columnOf(b, byId);
     if (from === to) return false;
     // A blocker or a blocked/stalled label keeps the card in Blocked whatever its status says.
-    if (columnOf({ ...b, status: DROP_STATUS[to] }, byId) !== to) {
+    if (columnOf({ ...b, status: DROP_STATUS[to], labels: to === "blocked" ? b.labels : b.labels.filter((l) => l !== "needs-you") }, byId) !== to) {
       this.toast(`Can't move ${b.id} to ${columnTitle(to)}: ${blockedWhy(b, byId)}.`);
       return false;
     }
@@ -758,7 +765,11 @@ class Board {
       e.preventDefault();
       go(true);
     });
-    form.addEventListener("keydown", (e) => e.key === "Escape" && go(false));
+    form.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      go(false);
+    });
     queueMicrotask(() => reason.isConnected && document.activeElement !== reason && reason.focus());
     return form;
   }
@@ -1169,7 +1180,7 @@ class Board {
       const on = this.onCards.get(b.id);
       const worked = on?.length ? workerLine(on) : null;
       const size = sizeOf(b);
-      const labels = plainLabels(b);
+      const labels = plainLabels(known);
       const risk = this.riskPill(b);
       body = [
         this.room ? h("h2", {}, b.title) : this.titleField(b),
@@ -1198,16 +1209,21 @@ class Board {
 
         this.mediaSection(data),
         this.mentionsSection(b.id),
-        // An epic's tasks as a mini board, a bar per task that opens it.
-        isEpic(known) ? epicBoard(summarizeEpic(known, this.beads ?? [], byId).strip, (task) => void this.open(task), true) : null,
+        // Each child as its task ID pill, under its status column.
+        isEpic(known) ? epicBoard(summarizeEpic(known, this.beads ?? [], byId).strip, (task) => void this.open(task), (id, open) => {
+          const child = byId.get(id)!;
+          const pill = this.identityPill(child, byId, { open });
+          pill.title = `${child.title}\n${pill.title}`;
+          return pill;
+        }) : null,
         this.room ? (hasCanvas(b.issue_type) ? this.hostCanvasesSection(b.id) : null) : this.canvasesSection(b.id, data.comments),
         // The host's snapshot carries no comments: say so rather than count none.
         this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : h("h3", {}, `Comments (${data.comments.length})`),
-        ...data.comments.map((c) =>
+        this.room ? null : this.commentBox(b),
+        ...newestComments(data.comments).map((c) =>
           h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("div", { class: "text" }, ...this.mediaProse(c.text))),
 
         ),
-        this.room ? null : this.commentBox(b),
       ].filter((n): n is HTMLElement => n !== null);
     }
     // A guest's canvas arrives with live rooms; until then only the host draws.
@@ -1222,9 +1238,7 @@ class Board {
     const head = h("div", { class: "drawer-head" }, this.idChip(id, data), canvas ? this.tabs(id, "details") : "", actions);
     const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, this.resize, h("div", { class: "task-panel-content", "data-scroll-scope": `task:${this.project.id}:${id}` }, head, ...body));
     for (const text of panel.querySelectorAll<HTMLElement>(".desc, .comment p, .comment .text")) decorateMessageReferences(text, (id) => this.links.show(id));
-    panel.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape") this.close();
-    });
+    closesOnEscape(panel, () => void this.close());
     return panel;
   }
 
@@ -1270,10 +1284,11 @@ class Board {
     }
     return h(
       "section",
-      { class: plan.blocked ? "unblock" : "unblock needs-you", "aria-label": plan.blocked ? "Why it's blocked" : "What it needs from you" },
-      h("h3", {}, plan.blocked ? "Blocked" : "Needs you"),
+      { class: needsYou(b) ? "unblock needs-you" : "unblock", "aria-label": needsYou(b) ? "What it needs from you" : "Why it's blocked" },
+      h("h3", {}, needsYou(b) ? "Needs you" : "Blocked"),
       // "Needs you" is already the whole reason; a blocked card says what blocks it.
       plan.blocked ? h("div", { class: "why" }, ...this.references(plan.why)) : null,
+      plan.needsExplanation ? h("p", { class: "muted" }, "This request uses internal terms. Ask the Concierge to explain the steps in plain words.") : null,
       h("div", { class: "how" }, h("b", {}, "To unblock: "), ...this.references(plan.how)),
       actions.length ? h("div", { class: "unblock-actions" }, ...actions) : null,
     );
@@ -1310,6 +1325,7 @@ class Board {
     return blocks.flatMap((b): HTMLElement[] => {
       if (b.kind === "image") return [];
       if (b.kind === "p") return [h("p", {}, ...inline(b.inline))];
+      if (b.kind === "code" && b.lang === "preview") return [];
       if (b.kind === "code") return [codeBlock(b.text)];
       if (b.kind === "table") return [markdownTable(b, inline)];
       const items = b.items.map((item) => h("li", {}, ...inline(item)));
@@ -1317,7 +1333,7 @@ class Board {
     });
   }
 
-  private mediaFor(data: BeadDetail): ChatImage[] {
+  private mediaFor(data: BeadDetail): TaskMedia[] {
     const sources = [data.bead.description ?? "", ...data.comments.map((c) => c.text)];
     return this.links.media?.(data.bead.id, sources)
       ?? taskMedia([], data.bead.id, [...sources, ...this.links.mentions(data.bead.id).map((m) => m.text)]);
@@ -1326,7 +1342,7 @@ class Board {
   private mediaSection(data: BeadDetail): HTMLElement | null {
     const images = this.mediaFor(data);
     this.drawnMedia = images.map((image) => ({ ...image }));
-    return taskMediaGrid(images);
+    return taskMediaGrid(images, { scope: `${this.project.id}:${data.bead.id}:task-media`, guest: this.room, running: () => connectionsRunning(), open: url => this.call("open_url", { url }), frame: url => this.call<string>("page_preview_open", { url }), show: key => this.links.show(key) });
   }
 
   /** The chat messages that name this card, newest first, behind a toggle; expand locally or jump to chat. */
@@ -1380,7 +1396,7 @@ class Board {
       if (block.kind === "table") return markdownTable(block, inline);
       if (block.kind === "image") return h("p", {}, block.alt);
       if (block.kind === "p") return h("p", {}, ...inline(block.inline));
-      if (block.kind === "code") return h("pre", {}, h("code", {}, block.text));
+      if (block.kind === "code") return h("pre", {}, h("code", {}, pageSummary(block) ?? block.text));
       const items = block.items.map((item) => h("li", {}, ...inline(item)));
       return block.kind === "ul" ? h("ul", {}, ...items) : h("ol", { start: String(block.start) }, ...items);
     });
@@ -1425,7 +1441,7 @@ class Board {
     if (!id || !this.el.querySelector(".drawer .mentions-in-chat, .drawer .mentions-none")) return;
     const data = this.room ? this.shared(id) : this.detail?.data;
     const media = data && !("kind" in data) ? this.mediaFor(data) : [];
-    const sameMedia = media.length === this.drawnMedia.length && media.every((image, i) => image.src === this.drawnMedia[i].src && image.alt === this.drawnMedia[i].alt);
+    const sameMedia = media.length === this.drawnMedia.length && media.every((image, i) => Object.keys(image).length === Object.keys(this.drawnMedia[i]).length && Object.entries(image).every(([key, value]) => key === "source" ? JSON.stringify(value) === JSON.stringify(this.drawnMedia[i].source) : value === this.drawnMedia[i][key as keyof TaskMedia]));
     if (sameMentions(this.links.mentions(id), this.drawnMentions) && sameMedia) return;
     const focused = document.activeElement as HTMLElement | null;
     const onToggle = focused?.classList.contains("mentions-toggle");

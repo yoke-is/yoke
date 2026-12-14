@@ -22,6 +22,11 @@ pub fn table() -> Vec<Shortcut> {
         .expect("src/shortcuts.json is checked by its tests")
 }
 
+/// The keys the table gives `id`, in the menu's syntax.
+pub fn accel(id: &str) -> Option<String> {
+    table().into_iter().find(|s| s.id == id).map(|s| s.accel)
+}
+
 /// The shortcut a menu item stands for, if it is one of ours.
 pub fn from_menu_id(id: &str) -> Option<&str> {
     id.strip_prefix(PREFIX)
@@ -105,8 +110,8 @@ mod tests {
     use muda::accelerator::{Accelerator, Modifiers};
 
     #[test]
-    fn every_menu_key_parses_and_uses_command_not_control() {
-        for s in table().into_iter().filter(|s| s.menu.is_some()) {
+    fn every_key_parses_and_uses_command_not_control() {
+        for s in table().into_iter().filter(|s| s.accel != "Escape") {
             let key: Accelerator = s
                 .accel
                 .parse()
@@ -138,6 +143,13 @@ mod tests {
                 s.menu
             );
         }
+    }
+
+    #[test]
+    fn the_settings_item_takes_its_key_from_the_table() {
+        assert_eq!(accel("settings").as_deref(), Some("Cmd+,"));
+        // CmdOrCtrl would bind Control off macOS; the app's keys are Command only.
+        assert!(!include_str!("lib.rs").contains("CmdOrCtrl"));
     }
 
     #[test]

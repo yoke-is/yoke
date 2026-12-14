@@ -74,7 +74,7 @@ either. The command-line checks below still act on the installed app's folder.
 
 Command-line checks (not in the app bundle) build with the `dev-tools` feature:
 `cd src-tauri && cargo build --features dev-tools`. Then, to check the swarm bridge end to end,
-`target/debug/yoke-roundtrip [--project NAME]` tickets each project's sous and prints the reply
+`target/debug/yoke-roundtrip [--project NAME]` tickets each project's lead agent and prints the reply
 it writes to `~/.yoke/replies/<message-id>.md`; `target/debug/yoke-chat --thread NAME [--to NAME] TEXT`
 sends through a project's chat thread and waits for the answer; and `target/debug/yoke-live`
 drives the agent live view (peek, brief, type).

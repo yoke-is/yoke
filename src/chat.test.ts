@@ -89,6 +89,43 @@ describe("startPolling", () => {
   });
 });
 
+describe("poll cursor", () => {
+  it("asks only for what followed the last poll, and leaves the thread alone when nothing did", async () => {
+    vi.resetModules();
+    vi.useFakeTimers();
+    try {
+      const app = await import("./app");
+      const { chat, startPolling } = await import("./chat");
+      (app.state as { projects: unknown[] }).projects = [{ id: "cur" }];
+      const post = (id: string) => ({ type: "posted" as const, id, at: 1, file: `${id}.md`, text: id });
+      const answers = [
+        { events: [post("a")], errors: [], cursor: 10, full: true },
+        { events: [post("b")], errors: [], cursor: 20, full: false },
+        { events: [], errors: [], cursor: 20, full: false },
+      ];
+      const sent: unknown[] = [];
+      vi.mocked(app.call).mockImplementation(((cmd: string, args: { since?: number }) => {
+        if (cmd !== "chat_outbox") return Promise.reject(new Error(cmd));
+        sent.push(args.since);
+        return Promise.resolve(answers.shift());
+      }) as never);
+      startPolling();
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(chat.threads.get("cur")?.map((e) => e.id)).toEqual(["a"]);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(chat.threads.get("cur")?.map((e) => e.id)).toEqual(["a", "b"]);
+      vi.mocked(app.render).mockClear();
+      const shown = chat.threads.get("cur");
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(sent).toEqual([undefined, 10, 20]);
+      expect(chat.threads.get("cur")).toBe(shown);
+      expect(app.render).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("noteBeads", () => {
   it("reports a change when only what the status light reads changes", async () => {
     const { chat, noteBeads } = await import("./chat");

@@ -62,6 +62,16 @@ it("shows an oversized-image notice without exposing its encoded payload", async
   expect(el.querySelector(".desc")?.textContent?.includes("Image too large to display.")).toBe(true);
 });
 
+it("removes an obsolete page snapshot on a chat-only refresh",async()=>{
+ let media: import("./taskMediaLogic").TaskMedia[]=[{kind:"page",id:"demo",src:"https://example.test/",alt:"Page",snapshot:"data:image/png;base64,YQ=="}];
+ const links={mentions:()=>[],show:vi.fn(),media:()=>media};const call=vi.fn(async()=>beads) as never;
+ const el=boardView(room,call,true,undefined,undefined,links);document.body.append(el);
+ await vi.waitFor(()=>expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());await openBead("demo-1");
+ expect(el.querySelector(".page-preview img")).not.toBeNull();
+ media=[{kind:"page",id:"demo",src:"https://example.test/",alt:"Page"}];boardView(room,call,true,undefined,undefined,links);
+ expect(el.querySelector(".page-preview img")).toBeNull();expect(el.querySelector(".page-preview")?.textContent).toContain("No snapshot supplied");
+});
+
 it("renders a Markdown table in a description that also carries pictures", async () => {
   const bead = { ...beads[0], description: "| Moment | Live |\n| --- | :---: |\n| Standup | yes |\n\n![A](data:image/png;base64,YQ==)" };
   const call = vi.fn(async (cmd: string) => cmd === "beads_list" ? [bead] : { bead, comments: [] }) as never;

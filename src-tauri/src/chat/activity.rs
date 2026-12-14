@@ -8,6 +8,10 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::TryLockError;
 
+/// Appended to a ticket or report whose source time is unknown; Yoke's words, not the agent's.
+pub(crate) const OBSERVED_NOTE: &str =
+    "\n\nSource time unavailable; the shown time is when Yoke first observed this record.";
+
 #[derive(Default, Deserialize, Serialize)]
 struct Checkpoint {
     kitchen: String,
@@ -82,9 +86,14 @@ fn key(project: &str, kitchen: &str, kind: &str, source: &str) -> String {
 impl Threads {
     /// Host-only local observation. A capture failure is visible and does not
     /// discard replies arriving through their normal channel.
-    pub fn poll_with_activity(&self, bridge: &KitchenBridge, thread: &str) -> Result<Polled> {
+    pub fn poll_with_activity(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        since: Option<u64>,
+    ) -> Result<Polled> {
         let capture = self.capture_activity(bridge, thread);
-        let mut result = self.poll(bridge, thread)?;
+        let mut result = self.poll_since(bridge, thread, since)?;
         if let Err(error) = capture {
             result.errors.push((
                 thread.into(),
@@ -190,7 +199,7 @@ impl Threads {
                 let text = if at.is_none()
                     && matches!(kind, AgentActivity::Ticket | AgentActivity::Report)
                 {
-                    format!("{text}\n\nSource time unavailable; the shown time is when Yoke first observed this record.")
+                    format!("{text}{OBSERVED_NOTE}")
                 } else {
                     text
                 };
@@ -210,6 +219,7 @@ impl Threads {
                     reply_to: None,
                     is_final: true,
                     request_hash: None,
+                    resend_of: None,
                     activity: Some(kind),
                     observed: matches!(kind, AgentActivity::Hired | AgentActivity::ClockedOut)
                         .then_some(true),
@@ -302,7 +312,7 @@ impl Threads {
                         .get(name)
                         .is_some_and(|new| new.execution == entry.execution)
                 {
-                    record(AgentActivity::ClockedOut, &entry.execution, "sous", name, "This agent execution left the project roster. Observed by Yoke; Kitchen does not retain the exact clock-out time.".into(), None);
+                    record(AgentActivity::ClockedOut, &entry.execution, "sous", name, "This agent execution left the project roster. Observed by Yoke; the swarm runtime does not retain the exact stop time.".into(), None);
                 }
             }
             for (name, entry) in &roster {
@@ -313,7 +323,7 @@ impl Threads {
                         .get(name)
                         .is_some_and(|old| old.execution == entry.execution && old.ready)
                 {
-                    record(AgentActivity::Hired, &entry.execution, "sous", name, "A new agent execution joined the project roster. Observed by Yoke; Kitchen does not retain the exact hire time.".into(), None);
+                    record(AgentActivity::Hired, &entry.execution, "sous", name, "A new agent execution joined the project roster. Observed by Yoke; the swarm runtime does not retain the exact start time.".into(), None);
                 }
             }
         }
@@ -442,6 +452,16 @@ mod tests {
                 ..
             }
         ));
+        for event in &events {
+            let Event::AgentChat { text, .. } = event else {
+                unreachable!()
+            };
+            assert_eq!(
+                crate::preamble::kitchen_words(text),
+                Vec::<String>::new(),
+                "{text}"
+            );
+        }
         let reopened = Threads::new(rig.bridge.store().dir());
         ingest(&reopened, &p, v.clone()).unwrap();
         assert_eq!(reopened.load(&p.id).unwrap(), events);
@@ -520,20 +540,20 @@ mod tests {
         let t = Threads::new(rig.bridge.store().dir());
         // The default rig returns compact status, not full history: reject it
         // rather than treating missing arrays as an empty roster.
-        let polled = t.poll_with_activity(&rig.bridge, &p.id).unwrap();
+        let polled = t.poll_with_activity(&rig.bridge, &p.id, None).unwrap();
         assert_eq!(polled.errors.len(), 1);
         assert!(polled.events.is_empty());
         let remote = rig.project("box", "remote", "/");
         let calls = rig.calls().len();
         assert!(t
-            .poll_with_activity(&rig.bridge, &remote.id)
+            .poll_with_activity(&rig.bridge, &remote.id, None)
             .unwrap()
             .errors
             .is_empty());
         assert_eq!(rig.calls().len(), calls);
         let unattached = rig.project(LOCAL, "", "/");
         assert!(t
-            .poll_with_activity(&rig.bridge, &unattached.id)
+            .poll_with_activity(&rig.bridge, &unattached.id, None)
             .unwrap()
             .errors
             .is_empty());
@@ -559,7 +579,7 @@ mod polling_tests {
         let rig = Rig::with_status(&value.to_string());
         let p = rig.project(LOCAL, "local", "/");
         let t = Threads::new(rig.bridge.store().dir());
-        let first = t.poll_with_activity(&rig.bridge, &p.id).unwrap();
+        let first = t.poll_with_activity(&rig.bridge, &p.id, None).unwrap();
         assert!(first.errors.is_empty());
         assert_eq!(first.events.len(), 1);
         let script = rig.dir.path().join("kitchen");
@@ -569,7 +589,9 @@ mod polling_tests {
         assert_ne!(expired, text);
         fs::write(&script, expired).unwrap();
         let reopened = Threads::new(rig.bridge.store().dir());
-        let again = reopened.poll_with_activity(&rig.bridge, &p.id).unwrap();
+        let again = reopened
+            .poll_with_activity(&rig.bridge, &p.id, None)
+            .unwrap();
         assert!(again.errors.is_empty());
         assert_eq!(again.events, first.events);
         let calls = rig.calls();
@@ -589,7 +611,7 @@ mod polling_tests {
         let p = rig.project(LOCAL, "local", "/");
         let p = rig.bridge.store().set_chief(&p.id, "AD").unwrap();
         let t = Threads::new(rig.bridge.store().dir());
-        let captured = t.poll_with_activity(&rig.bridge, &p.id).unwrap();
+        let captured = t.poll_with_activity(&rig.bridge, &p.id, None).unwrap();
         assert!(captured.errors.is_empty(), "{:?}", captured.errors);
         assert!(captured.events.iter().any(|event| matches!(
             event,
@@ -611,7 +633,7 @@ mod polling_tests {
         let reopened = Threads::new(rig.bridge.store().dir());
         assert_eq!(
             reopened
-                .poll_with_activity(&rig.bridge, &p.id)
+                .poll_with_activity(&rig.bridge, &p.id, None)
                 .unwrap()
                 .events,
             captured.events

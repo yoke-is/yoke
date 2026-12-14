@@ -89,6 +89,22 @@ describe("Here / Away", () => {
     expect(availability.choices).toEqual([{ id: "cht_me", name: "Just you" }]);
   });
 
+  it("redraws on a background read only when what it shows changed", async () => {
+    const { refreshAvailability } = await import("../availability");
+    app.render.mockClear();
+    call.mockResolvedValueOnce({ ...here });
+    await refreshAvailability();
+    expect(app.render).not.toHaveBeenCalled();
+    call.mockResolvedValueOnce({ ...here, pending: 1 });
+    await refreshAvailability();
+    expect(app.render).toHaveBeenCalledTimes(1);
+    call.mockRejectedValueOnce({ kind: "failed", message: "plow is down" });
+    await refreshAvailability();
+    call.mockRejectedValueOnce({ kind: "failed", message: "plow is down" });
+    await refreshAvailability();
+    expect(app.render).toHaveBeenCalledTimes(2);
+  });
+
   it("is the host's alone", () => {
     app.state.role = "guest";
     expect(availabilityControl()).toBeNull();

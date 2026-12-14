@@ -33,8 +33,10 @@ pub mod links;
 mod memory_credits;
 pub mod memory_store;
 pub mod moment_noise;
+pub mod nearby;
 pub mod onepassword;
 pub mod owners;
+pub mod page_preview;
 pub mod preamble;
 pub mod presence;
 mod presence_media;
@@ -50,6 +52,7 @@ pub mod seal;
 mod secrets;
 pub mod setup;
 pub mod shortcuts;
+pub mod sketch;
 pub mod sparkle;
 pub mod sparkle_live;
 pub mod stop;
@@ -80,6 +83,8 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 #[cfg(test)]
 const HOST_ONLY: &[&str] = &[
     "worker_setup",
+    "nearby_macs",
+    "worker_folders",
     "deploy_inspect",
     "presence_state",
     "presence_set",
@@ -104,7 +109,11 @@ const HOST_ONLY: &[&str] = &[
     "screenshot_take",
     "screenshot_open_settings",
     "drawing_save",
+    "sketch_draft",
     "chat_cancel",
+    // Reads an image out of the host's thread file; a guest's room sends its images inline.
+    "chat_image",
+    "chat_agent_action",
     // The terminal is the person's own shell on this Mac.
     "terminal_open",
     "terminal_write",
@@ -163,6 +172,8 @@ const HOST_ONLY: &[&str] = &[
     "room_view",
     "room_create",
     "room_invite",
+    "room_owned",
+    "room_delete",
     "room_act",
     "phone_pair",
     "phone_devices",
@@ -179,10 +190,13 @@ const HOST_ONLY: &[&str] = &[
     "memory_read",
     "memories_list",
     "memory_save",
+    "memory_forget",
+    "memory_restore",
     "memory_feedback",
     "memory_noise",
     "set_sparkle",
     "set_sparkle_key",
+    "allow_memory_agents",
     "ai_status",
     "set_ai_enabled",
     // 1Password is the host's own account and vaults.
@@ -248,6 +262,7 @@ const GUEST_SAFE: &[&str] = &[
     "set_badge",
     "notify",
     "open_url",
+    "page_preview_open",
     "open_in_app",
     "get_settings",
     "set_guidelines",
@@ -380,7 +395,13 @@ fn stop_key_and_menu(app: &tauri::App, stop: &Arc<stop::Stop>) {
             // The same key as the global one; muda reads this string as the plugin does.
             Some(stop::GLOBAL_KEY),
         )?;
-        let settings = MenuItem::with_id(app, "settings", "Settings…", true, Some("CmdOrCtrl+,"))?;
+        let settings = MenuItem::with_id(
+            app,
+            "settings",
+            "Settings…",
+            true,
+            shortcuts::accel("settings").as_deref(),
+        )?;
         // Keep Settings after About, followed by Stop and the standard Services group.
         if let Some(MenuItemKind::Submenu(first)) = menu.items()?.into_iter().next() {
             first.insert(&settings, 2)?;
@@ -577,7 +598,7 @@ async fn auth_delete_account(b: State<'_, Bridge>, expected_user: String) -> R<(
         auth::delete_account(
             &expected_user,
             |token| yoke_account::delete(&relay::base(), token),
-            |user| memory_store::clear(&store, user),
+            |user| memory_store::clear_deleted(&store, user),
         )
     })
     .await
@@ -872,6 +893,33 @@ async fn setup_install(b: State<'_, Bridge>, step: String) -> R<()> {
     .await
 }
 
+/// The folders inside `path` on a worker Mac, for picking its project folder.
+#[tauri::command]
+async fn worker_folders(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    host: String,
+    path: String,
+) -> R<worker::Folders> {
+    let bridge = Arc::clone(b.inner());
+    let stop = Arc::clone(s.inner());
+    // one-shot: one bounded SSH listing; the bridge's child observes Stop.
+    tauri::async_runtime::spawn_blocking(move || {
+        worker::folders(&bridge, stop, &host, &path).map_err(UiError::from)
+    })
+    .await
+    .map_err(|_| UiError {
+        kind: "failed".into(),
+        message: "Yoke couldn't list that Mac's folders.".into(),
+    })?
+}
+
+/// The person's other Macs on this network that accept SSH, for the worker picker.
+#[tauri::command]
+async fn nearby_macs(b: State<'_, Bridge>) -> R<Vec<nearby::NearbyMac>> {
+    blocking(&b, |_| Ok(nearby::find())).await
+}
+
 /// Inspect, prepare and connect a worker only at the host's explicit request.
 #[tauri::command]
 async fn worker_setup(
@@ -951,7 +999,19 @@ async fn chat_history(
         return from_room(g.with(&id, |r| r.thread()));
     }
     let t = Arc::clone(t.inner());
-    blocking(&b, move |_| Ok(t.load(&id)?)).await
+    blocking(&b, move |_| Ok(t.history(&id)?)).await
+}
+
+/// The data URL behind an image reference in the window's copy of a thread (`chat_history`
+/// sends images that way so the thread loads without their bytes).
+#[tauri::command]
+async fn chat_image(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    reference: String,
+) -> R<String> {
+    let t = Arc::clone(t.inner());
+    blocking(&b, move |_| Ok(t.image(&reference)?)).await
 }
 
 /// Send `text` in project `id`'s thread to project `to`'s chief of staff, or
@@ -1131,25 +1191,61 @@ async fn presence_retry(
     })
     .await
 }
-/// Collect replies to the thread's open messages; returns the whole thread.
+/// Host lifecycle controls for an outgoing agent request; peers cannot invoke them.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn chat_agent_action(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    g: GuestState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    message: String,
+    action: chat::AgentAction,
+    confirm: bool,
+    since: Option<u64>,
+) -> R<Polled> {
+    let host = g.mode() == guest::Mode::Host;
+    let t = Arc::clone(t.inner());
+    let s = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        Ok(t.agent_action_since(
+            b,
+            &id,
+            &message,
+            action,
+            host,
+            confirm,
+            &|| !s.is_stopped(),
+            since,
+        )?
+        .refer_images(&id))
+    })
+    .await
+}
+
+/// Collect replies to the thread's open messages; returns what was recorded after cursor
+/// `since` (the `cursor` a poll returned), or the whole thread without one.
 #[tauri::command]
 async fn chat_poll(
     b: State<'_, Bridge>,
     t: State<'_, Arc<Threads>>,
     g: GuestState<'_>,
     id: String,
+    since: Option<u64>,
 ) -> R<Polled> {
     if g.mode() != guest::Mode::Host {
-        return from_room(g.with(&id, |r| Polled {
-            events: r.thread(),
-            errors: Vec::new(),
-        }));
+        return from_room(g.with(&id, |r| Polled::whole(r.thread())));
     }
     let t = Arc::clone(t.inner());
-    blocking(&b, move |b| Ok(t.poll_with_activity(b, &id)?)).await
+    blocking(&b, move |b| {
+        Ok(t.poll_with_activity(b, &id, since)?.refer_images(&id))
+    })
+    .await
 }
 
-/// Post what the project's Concierge left in its outbox; returns the whole thread.
+/// Post what the project's Concierge left in its outbox; returns what was recorded after
+/// cursor `since`, or the whole thread without one.
 #[tauri::command]
 async fn chat_outbox(
     b: State<'_, Bridge>,
@@ -1157,19 +1253,17 @@ async fn chat_outbox(
     t: State<'_, Arc<Threads>>,
     g: GuestState<'_>,
     id: String,
+    since: Option<u64>,
 ) -> R<Polled> {
     if g.mode() != guest::Mode::Host {
-        return from_room(g.with(&id, |r| Polled {
-            events: r.thread(),
-            errors: Vec::new(),
-        }));
+        return from_room(g.with(&id, |r| Polled::whole(r.thread())));
     }
     let t = Arc::clone(t.inner());
     let s = Arc::clone(s.inner());
-    blocking(
-        &b,
-        move |b| Ok(t.outbox_while(b, &id, &|| !s.is_stopped())?),
-    )
+    blocking(&b, move |b| {
+        Ok(t.outbox_since(b, &id, &|| !s.is_stopped(), since)?
+            .refer_images(&id))
+    })
     .await
 }
 
@@ -1405,6 +1499,8 @@ struct SettingsView {
 #[derive(Serialize)]
 struct SparkleView {
     projects: Vec<String>,
+    /// Ticked projects whose agents' conversations may go too.
+    agent_projects: Vec<String>,
     has_key: bool,
 }
 
@@ -1431,6 +1527,7 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             instructions: instructions::default_text(b.store())?,
             sparkle: SparkleView {
                 projects: c.sparkle_projects,
+                agent_projects: c.sparkle_agent_projects,
                 has_key: sparkle::has_key(),
             },
         })
@@ -1835,6 +1932,36 @@ async fn memory_save(
     .await
 }
 
+/// Delete a saved memory under the host's name, returning it as it was for Undo.
+#[tauri::command]
+async fn memory_forget(b: State<'_, Bridge>, id: String, key: String) -> R<beads::SavedMemory> {
+    blocking(&b, move |b| {
+        let actor = b.host_author().name;
+        Ok(beads::forget(
+            b,
+            &b.store().get_project(&id)?,
+            &key,
+            &actor,
+        )?)
+    })
+    .await
+}
+
+/// Undo a delete: put the memory back as it was, unless its key was saved again since.
+#[tauri::command]
+async fn memory_restore(b: State<'_, Bridge>, id: String, memory: beads::SavedMemory) -> R<()> {
+    blocking(&b, move |b| {
+        let actor = b.host_author().name;
+        Ok(beads::restore(
+            b,
+            &b.store().get_project(&id)?,
+            &memory,
+            &actor,
+        )?)
+    })
+    .await
+}
+
 /// Local per-kind counts across the projects currently opted in.
 #[tauri::command]
 async fn memory_noise(b: State<'_, Bridge>) -> R<sparkle::Noise> {
@@ -1863,21 +1990,20 @@ async fn memory_feedback(
         let (dir, who) = memory_store::current(b.store().dir()).map_err(BridgeError::Invalid)?;
         // Held like a read's writes: a sign-out or Delete account can't clear this folder
         // while a dismiss is writing into it.
-        let mut done = Ok(Vec::new());
-        auth::while_user(&who, &mut || {
-            done = sparkle::feedback(
-                &dir,
-                &id,
-                &moment,
-                dismissed,
-                expected,
-                &b.host_author().name,
-                &|| b.config().sparkle_projects.contains(&id),
-            );
-            Ok(())
-        })
-        .map_err(|e| BridgeError::Invalid(e.to_string()))?;
-        Ok(done.map_err(BridgeError::Invalid)?)
+        let hold = |change: &mut dyn FnMut() -> Result<(), String>| {
+            auth::while_user(&who, change).map_err(|e| e.to_string())
+        };
+        Ok(sparkle::feedback_held(
+            &dir,
+            &id,
+            &moment,
+            dismissed,
+            expected,
+            &b.host_author().name,
+            &|| b.config().sparkle_projects.contains(&id),
+            &hold,
+        )
+        .map_err(BridgeError::Invalid)?)
     })
     .await
 }
@@ -1900,23 +2026,25 @@ async fn memory_read(
             Ok(found) => found,
             Err(message) => return Ok(sparkle::MemoryState::Error { message }),
         };
-        if let auth::LocalUser::Known(user) = &who {
-            let store = b.store().dir();
-            if let Err(e) = auth::while_user(&who, &mut || memory_store::adopt_legacy(store, user))
-            {
-                return Ok(sparkle::MemoryState::Error {
-                    message: e.to_string(),
-                });
+        let config = b.config();
+        if config.no_ai_enabled {
+            let mut state = sparkle::paused(&dir, &id, "AI Enabled is off on this Mac.");
+            if let sparkle::MemoryState::Ready { ask_agents, .. } = &mut state {
+                *ask_agents = config.sparkle_agents_pending(&id);
             }
-        }
-        if b.config().no_ai_enabled {
-            return Ok(sparkle::paused(&dir, &id, "AI Enabled is off on this Mac."));
+            return Ok(state);
         }
         let p = b.store().get_project(&id)?;
-        let events = t.load(&id)?;
+        let (events, ask_agents) = b.config().sparkle_events(&id, t.load(&id)?);
         let host = b.host_author().name;
+        let asking = |mut state: sparkle::MemoryState| {
+            if let sparkle::MemoryState::Ready { ask_agents: a, .. } = &mut state {
+                *a = ask_agents;
+            }
+            state
+        };
         let Some(seconds) = sparkle::needed_seconds(&dir, &id, &events, &host) else {
-            return Ok(sparkle::cached(&dir, &id));
+            return Ok(asking(sparkle::cached(&dir, &id)));
         };
         let enabled = || {
             let config = b.config();
@@ -1928,7 +2056,7 @@ async fn memory_read(
             sparkle::key,
         ) {
             Ok(credential) => credential,
-            Err(message) => return Ok(sparkle::paused(&dir, &id, &message)),
+            Err(message) => return Ok(asking(sparkle::paused(&dir, &id, &message))),
         };
         let key = matches!(credential, memory_credits::Credential::Own(_)).then_some("own");
         // A sign-out or account change mid-read must not write into, or delete from, the
@@ -1955,7 +2083,22 @@ async fn memory_read(
                 message: auth::READER_CHANGED.into(),
             });
         }
-        Ok(state)
+        Ok(asking(state))
+    })
+    .await
+}
+
+/// The host's one-time yes to sending a ticked project's agents' conversations to Sparkle.
+#[tauri::command]
+async fn allow_memory_agents(b: State<'_, Bridge>, id: String) -> R<()> {
+    blocking(&b, move |b| {
+        if !b.allow_sparkle_agents(&id)? {
+            return Err(BridgeError::Invalid("Memory is off for this project.".into()).into());
+        }
+        applog::write(&format!(
+            "Agents' conversations allowed to go to Sparkle for project {id}"
+        ));
+        Ok(())
     })
     .await
 }
@@ -1997,6 +2140,7 @@ fn memory_read_in(
                 reading,
                 notice: None,
                 key,
+                ask_agents: false,
             }
         }
         Err(message) => sparkle::paused(dir, id, &message),
@@ -2359,6 +2503,18 @@ async fn room_create(r: RoomsState<'_>, id: String) -> R<rooms::RoomView> {
     on_rooms(r, move |r| r.create(&id)).await
 }
 
+/// The signed-in person's project rooms on the relay, for Settings to list.
+#[tauri::command]
+async fn room_owned(r: RoomsState<'_>) -> R<rooms::OwnedRoomsView> {
+    on_rooms(r, |r| r.owned()).await
+}
+
+/// Delete one of the signed-in person's rooms on the relay for good, and forget it here.
+#[tauri::command]
+async fn room_delete(r: RoomsState<'_>, room: String) -> R<()> {
+    on_rooms(r, move |r| r.delete(&room)).await
+}
+
 /// A single-use invite link (it carries the room key: show it, never log it).
 #[tauri::command]
 async fn room_invite(r: RoomsState<'_>, id: String, bead: Option<String>) -> R<String> {
@@ -2709,7 +2865,7 @@ async fn screenshot_take() -> R<Option<String>> {
 
 /// Keep a drawing from the composer's canvas, sent as base64 PNG; its path, to attach like a screenshot.
 #[tauri::command]
-async fn drawing_save(png: String) -> R<String> {
+async fn drawing_save(b: State<'_, Bridge>, png: String, scene: Option<String>) -> R<String> {
     use base64::Engine;
     if capture::drawing_too_big(png.len()) {
         return Err(UiError {
@@ -2726,14 +2882,56 @@ async fn drawing_save(png: String) -> R<String> {
             kind: "invalid".into(),
             message: "That drawing couldn't be read.".into(),
         })?;
-    // one-shot: saves one drawing
-    let path = tauri::async_runtime::spawn_blocking(move || capture::save_drawing(&bytes))
-        .await
-        .map_err(|e| UiError {
-            kind: "failed".into(),
-            message: e.to_string(),
-        })??;
+    let root = b.store().dir().to_path_buf();
+    // one-shot: saves one picture and its optional editable scene
+    let path = tauri::async_runtime::spawn_blocking(move || match scene {
+        Some(scene) => sketch::save(&root, &bytes, &scene),
+        None => capture::save_drawing(&bytes),
+    })
+    .await
+    .map_err(|e| UiError {
+        kind: "failed".into(),
+        message: e.to_string(),
+    })??;
     Ok(path.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn page_preview_open(
+    window: tauri::WebviewWindow,
+    previews: State<'_, Arc<page_preview::Previews>>,
+    stop: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
+    url: String,
+) -> R<String> {
+    if stop.is_stopped() {
+        return Err(UiError {
+            kind: "stopped".into(),
+            message: "Resume before loading a page.".into(),
+        });
+    }
+    page_preview::viewer_may_open(g.mode() == guest::Mode::Guest, &url)?;
+    let own = window.url().map_err(|_| UiError {
+        kind: "failed".into(),
+        message: "Couldn't identify this window.".into(),
+    })?;
+    Ok(page_preview::frame_url(
+        &previews.open(&url, &own.origin().ascii_serialization())?,
+    ))
+}
+
+#[tauri::command]
+async fn sketch_draft(
+    b: State<'_, Bridge>,
+    id: String,
+    draft: Option<sketch::Draft>,
+    clear: bool,
+) -> R<Option<sketch::Draft>> {
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        Ok(sketch::draft(b.store().dir(), &project.id, draft, clear)?)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2861,6 +3059,9 @@ pub fn run() {
     let store = Store::new(Store::default_dir());
     let threads = Arc::new(Threads::new(store.dir()));
     let store_dir = store.dir().to_path_buf();
+    // Before any Memory read, so no cache made after the upgrade is mistaken for an earlier one.
+    // A failure is logged, tried again next launch, and reported by a later clear.
+    let _ = memory_store::drop_legacy(&store_dir);
     let presence = Arc::new(presence::Presence::new(store_dir.clone()));
     let bridge = Arc::new(KitchenBridge::open_unresolved(store));
     let guest = Arc::new(guest::Guest::new(store_dir.clone()));
@@ -2921,7 +3122,22 @@ pub fn run() {
     onepassword::follow(&stop, &onepassword::GATE);
     let gate = Arc::clone(&stop);
     let closing = Arc::clone(&terminals);
+    let previews = Arc::new(page_preview::Previews::default());
+    let stopping_previews = Arc::clone(&previews);
+    stop.subscribe(move |stopped| {
+        if stopped {
+            stopping_previews.clear();
+        }
+    });
     let builder = tauri::Builder::default()
+        .manage(previews)
+        .register_uri_scheme_protocol("yoke-preview", |context, request| {
+            use tauri::Manager;
+            let app = context.app_handle();
+            let previews = app.state::<Arc<page_preview::Previews>>();
+            let stopped = app.state::<Arc<stop::Stop>>().is_stopped();
+            previews.response(request.uri().path().trim_start_matches('/'), stopped)
+        })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -3027,12 +3243,15 @@ pub fn run() {
             bd_init,
             kitchens_overview,
             worker_setup,
+            nearby_macs,
+            worker_folders,
             team_offer,
             give_own_team,
             last_project_action,
             undo_project_action,
             dismiss_project_action,
             chat_history,
+            chat_image,
             chat_send,
             presence_state,
             presence_set,
@@ -3043,6 +3262,7 @@ pub fn run() {
             chat_outbox,
             chat_record,
             chat_cancel,
+            chat_agent_action,
             beads_list,
             bead_show,
             bead_set_priority,
@@ -3065,6 +3285,7 @@ pub fn run() {
             set_bot_alias,
             set_sparkle,
             set_sparkle_key,
+            allow_memory_agents,
             op_status,
             op_vaults,
             op_choose,
@@ -3077,6 +3298,8 @@ pub fn run() {
             memory_read,
             memories_list,
             memory_save,
+            memory_forget,
+            memory_restore,
             memory_feedback,
             memory_noise,
             remove_bot_alias,
@@ -3134,6 +3357,8 @@ pub fn run() {
             room_canvas_refuse,
             room_canvas_cursor,
             room_create,
+            room_owned,
+            room_delete,
             room_invite,
             room_act,
             app_mode,
@@ -3159,6 +3384,8 @@ pub fn run() {
             screenshot_request_access,
             screenshot_take,
             drawing_save,
+            sketch_draft,
+            page_preview_open,
             screenshot_open_settings,
         ]);
     let modes = Arc::clone(&modes_of);

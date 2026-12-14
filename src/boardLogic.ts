@@ -61,7 +61,7 @@ export function openBlockers(b: Bead, byId: Map<string, Bead>): string[] {
 /** Left = least done → right = most done. Closed wins; then any block; then status. */
 export function columnOf(b: Bead, byId: Map<string, Bead>): Column {
   if (b.status === "closed") return "done";
-  if (b.status === "blocked" || b.labels.some((l) => BLOCK_LABELS.includes(l)) || openBlockers(b, byId).length > 0) {
+  if (b.status === "blocked" || needsYou(b) || b.labels.some((l) => BLOCK_LABELS.includes(l)) || openBlockers(b, byId).length > 0) {
     return "blocked";
   }
   if (b.status === "in_progress") return "in_progress";
@@ -79,7 +79,7 @@ export function blockedWhy(b: Bead, byId: Map<string, Bead>): string {
 
 /** What a blocked task's details say about it: why it's blocked and how to get it moving. */
 export interface UnblockPlan {
-  /** False for a task that isn't blocked but needs you (open and labelled needs-you). */
+  /** The task is currently held in Blocked. */
   blocked: boolean;
   why: string;
   how: string;
@@ -87,6 +87,8 @@ export interface UnblockPlan {
   blockers: string[];
   /** The Unblock: comment asks the person to approve something. */
   approve: boolean;
+  /** The request contains internal terminology that may need explanation. */
+  needsExplanation?: boolean;
 }
 
 /** Agents write "Unblock: <what to do>" on a blocked task or one that needs the person; the latest one is its instructions,
@@ -99,18 +101,20 @@ export const APPROVED = "Approved. Go ahead.";
 /** `commentsShown`: false for a guest, whose snapshot carries no comments and who can't comment. */
 export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[], commentsShown = true): UnblockPlan | null {
   const blocked = columnOf(b, byId) === "blocked";
-  if (!blocked && !needsYou(b)) return null;
+  if (!blocked) return null;
   const blockers = openBlockers(b, byId);
-  const why = !blocked ? "It needs you" : needsYou(b) ? `${blockedWhy(b, byId)}; it needs you` : blockedWhy(b, byId);
+  const why = needsYou(b) ? `${blockedWhy(b, byId)}; it needs you` : blockedWhy(b, byId);
   const texts = comments.map((c) => c.text.replace(/\r\n?/g, "\n"));
   let at = texts.length - 1;
   while (at >= 0 && !UNBLOCK.test(texts[at])) at--;
   if (at >= 0) {
     const how = UNBLOCK.exec(texts[at])![1].trim();
+    const prose = how.replace(/```[\s\S]*?```|`[^`]*`/g, "");
+    const needsExplanation = /\borg_id\b|\bkid\b|\b(?:a|the|your) capture\b|\bcapture-/i.test(prose);
     // Only instructions that start with the word "approve" ask the person for a one-click
     // approval, and only until the button's own approval follows them.
     const approved = texts.slice(at + 1).some((t) => t.trim() === APPROVED);
-    return { blocked, why, how, blockers, approve: /^approve(\s|$)/i.test(how) && !approved };
+    return { blocked, why, how, blockers, approve: /^approve(\s|$)/i.test(how) && !approved, ...(needsExplanation ? { needsExplanation: true } : {}) };
   }
   const how = blockers.length
     ? `Finish ${blockers.join(", ")} first, or remove the dependency if it no longer applies.`
@@ -449,4 +453,13 @@ export function beadLabel(id: string, epic?: boolean): string {
   if (epic === undefined) return id;
   const suffix = id.slice(id.lastIndexOf("-") + 1);
   return `${epic ? "epic" : "task"}-${suffix}`;
+}
+
+/** Undated comments may be freshly posted; keep them first, in reverse arrival order. */
+export function newestComments(comments: readonly Comment[]): Comment[] {
+  const time = (c: Comment) => {
+    const parsed = Date.parse(c.created_at ?? "");
+    return Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY;
+  };
+  return [...comments].reverse().sort((a, b) => time(b) - time(a));
 }

@@ -1,0 +1,141 @@
+// Settings > Your rooms: the project rooms you opened on Yoke's relay, against the limit on how
+// many you may have, each with a Delete that ends it for everyone.
+import { button, h } from "./dom";
+import type { Call } from "./settings";
+
+export interface OwnedRoom {
+  room: string;
+  /** Milliseconds since the epoch. */
+  created: number;
+  /** The project on this Mac the room serves, if it is still here. */
+  project: string | null;
+  name: string | null;
+}
+
+export interface OwnedRooms {
+  rooms: OwnedRoom[];
+  quota: number;
+}
+
+const message = (e: unknown) =>
+  (e as { message?: string })?.message ?? String(e);
+
+/** What a room is called in the list: its project here, if this Mac has it open. */
+export function roomLabel(r: OwnedRoom): string {
+  if (r.name) return r.name;
+  return r.project ? "A project no longer on this Mac" : "Not open on this Mac";
+}
+
+/** "3 of 50 rooms", so the limit is plain before it is reached. */
+export function roomCount(rooms: number, quota: number): string {
+  return `${rooms} of ${quota} room${quota === 1 ? "" : "s"}`;
+}
+
+export function roomListSection(call: Call): HTMLElement {
+  const el = h("section", { class: "room-list" });
+  let rooms: OwnedRoom[] = [];
+  let quota = 0;
+  let loaded = false;
+  let listError = "";
+  let status = "";
+  /** The room whose Delete is waiting for a second press. */
+  let confirming: string | null = null;
+  let deleting: string | null = null;
+
+  const load = async () => {
+    try {
+      const r = await call<OwnedRooms>("room_owned");
+      rooms = Array.isArray(r?.rooms) ? r.rooms : [];
+      quota = typeof r?.quota === "number" ? r.quota : 0;
+      listError = "";
+      loaded = true;
+    } catch (e) {
+      listError = `Can't list your rooms: ${message(e)}`;
+    }
+    draw();
+  };
+
+  const remove = async (r: OwnedRoom) => {
+    if (deleting) return;
+    deleting = r.room;
+    confirming = null;
+    draw();
+    try {
+      await call("room_delete", { room: r.room });
+      rooms = rooms.filter((x) => x.room !== r.room);
+      const what = r.name ? `the room for ${r.name}` : "the room";
+      status = `Deleted ${what}. Its guests were disconnected and its links no longer work.`;
+    } catch (e) {
+      status = `Couldn't delete the room: ${message(e)}`;
+    }
+    deleting = null;
+    draw();
+    await load();
+  };
+
+  function row(r: OwnedRoom) {
+    const when = new Date(r.created).toLocaleDateString(undefined, {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+    });
+    const label = h(
+      "span",
+      { class: "room-name" },
+      roomLabel(r),
+      h("span", { class: "help" }, ` · opened ${when}`),
+    );
+    if (confirming === r.room) {
+      return h(
+        "li",
+        {},
+        label,
+        h(
+          "span",
+          { class: "row" },
+          h(
+            "span",
+            { class: "help" },
+            "Delete for good? Guests are disconnected and its links stop working.",
+          ),
+          button("Delete room", () => void remove(r), "danger"),
+          button("Cancel", () => {
+            confirming = null;
+            draw();
+          }),
+        ),
+      );
+    }
+    const b = button(deleting === r.room ? "Deleting…" : "Delete", () => {
+      confirming = r.room;
+      draw();
+    });
+    b.disabled = deleting !== null;
+    return h("li", {}, label, b);
+  }
+
+  function draw() {
+    const kids: (HTMLElement | null)[] = [
+      h("h2", {}, "Your rooms"),
+      h(
+        "p",
+        { class: "help" },
+        "Each project you invite people to has a room on Yoke's relay. Delete a room you no longer use: everyone in it is disconnected, and you can open a new one for its project.",
+      ),
+      status ? h("p", { class: "notice" }, status) : null,
+      listError ? h("p", { class: "notice" }, listError) : null,
+      loaded ? h("p", { class: "help" }, roomCount(rooms.length, quota)) : null,
+      loaded && rooms.length
+        ? h("ul", { class: "room-rows" }, ...rooms.map(row))
+        : null,
+      loaded && !rooms.length
+        ? h("p", { class: "help" }, "You haven't opened any rooms.")
+        : null,
+    ];
+    el.replaceChildren(...kids.filter((k): k is HTMLElement => k !== null));
+  }
+
+  draw();
+  void load();
+  return el;
+}

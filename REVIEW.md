@@ -19,8 +19,8 @@ command per block; flag such a step where an in-app button would do.
 
 ## Light by design
 
-- Yoke is a viewer and a messenger. Kitchen runs the agents, beads holds the work graph,
-  and the sous does the thinking. Code that starts running, nudging or reviving agents
+- Yoke is a viewer and a messenger. The swarm runtime runs the agents, beads holds the work
+  graph, and the lead agent does the thinking. Code that starts running, nudging or reviving agents
   itself, or that calls a model API, is in the wrong place.
 - Sized for a handful of people, not thousands. Flags, parallel modes and defensive
   handling for cases nobody has hit are a cost. A fix that removes lines beats one that

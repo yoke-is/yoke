@@ -272,7 +272,7 @@ describe("lightCounts", () => {
       bead("g", { status: "closed", labels: ["needs-you"] }),
     ];
     // b waits on c, so it is blocked, not in progress; the epic isn't a task; g is closed.
-    expect(lightCounts(beads)).toEqual({ blocked: 1, inProgress: 1, needsYou: 2 });
+    expect(lightCounts(beads)).toEqual({ blocked: 2, inProgress: 1, needsYou: 2 });
     expect(lightCounts([])).toEqual({ blocked: 0, inProgress: 0, needsYou: 0 });
   });
 });
@@ -304,11 +304,10 @@ describe("a bead's mark", () => {
   };
   const epic = bead("e", { issue_type: "epic" });
   const kid = (id: string, over: Partial<Bead> = {}) => bead(id, { parent: "e", ...over });
-  const AMBER = "var(--warn, #e07b00)";
 
   it("is a task's dot in its own status colour", () => {
     expect(mark(bead("t", { status: "in_progress" }))).toEqual([false, STATUS_COLOR.in_progress, "In progress"]);
-    expect(mark(bead("t", { labels: ["needs-you"] }))).toEqual([false, AMBER, "Backlog, needs you"]);
+    expect(mark(bead("t", { labels: ["needs-you"] }))).toEqual([false, STATUS_COLOR.blocked, "Blocked"]);
   });
 
   it("is an epic's icon coloured by it and its tasks: red > amber > green > gray, done apart", () => {
@@ -317,11 +316,11 @@ describe("a bead's mark", () => {
     expect(mark(epic, [kid("a", { status: "in_progress" }), kid("b")])).toEqual([true, STATUS_COLOR.in_progress, "Epic, on track"]);
     expect(mark(epic, [kid("a", { status: "closed" }), kid("b")])).toEqual([true, STATUS_COLOR.in_progress, "Epic, on track"]);
     expect(mark({ ...epic, status: "in_progress" })).toEqual([true, STATUS_COLOR.in_progress, "Epic, on track"]);
-    expect(mark(epic, [kid("a", { status: "in_progress" }), kid("b", { labels: ["needs-you"] })])).toEqual([true, AMBER, "Epic, needs you"]);
-    expect(mark({ ...epic, labels: ["needs-you"] })).toEqual([true, AMBER, "Epic, needs you"]);
+    expect(mark(epic, [kid("a", { status: "in_progress" }), kid("b", { labels: ["needs-you"] })])).toEqual([true, STATUS_COLOR.blocked, "Epic, 1 blocked"]);
+    expect(mark({ ...epic, labels: ["needs-you"] })).toEqual([true, STATUS_COLOR.blocked, "Epic, blocked"]);
     // A closed task's label waits on no one.
     expect(mark(epic, [kid("a", { status: "closed", labels: ["needs-you"] }), kid("b")])).toEqual([true, STATUS_COLOR.in_progress, "Epic, on track"]);
-    expect(mark(epic, [kid("a", { status: "blocked" }), kid("b", { labels: ["needs-you"] })])).toEqual([true, STATUS_COLOR.blocked, "Epic, 1 blocked"]);
+    expect(mark(epic, [kid("a", { status: "blocked" }), kid("b", { labels: ["needs-you"] })])).toEqual([true, STATUS_COLOR.blocked, "Epic, 2 blocked"]);
     expect(mark({ ...epic, status: "blocked" })).toEqual([true, STATUS_COLOR.blocked, "Epic, blocked"]);
     expect(mark({ ...epic, labels: ["needs-you"] }, [kid("a", { status: "blocked" })])).toEqual([true, STATUS_COLOR.blocked, "Epic, 1 blocked"]);
     // Every task done: done, even if the epic itself still reads blocked.
@@ -342,10 +341,10 @@ describe("unblockPlan", () => {
   it("speaks for an open task that only needs you, and offers Approve when asked", () => {
     const t = bead("t", { status: "open", labels: ["needs-you"] });
     expect(unblockPlan(t, new Map([["t", t]]), [c("Unblock: approve the staging deploy.")])).toEqual({
-      blocked: false, why: "It needs you", how: "approve the staging deploy.", blockers: [], approve: true,
+      blocked: true, why: "Blocked; it needs you", how: "approve the staging deploy.", blockers: [], approve: true,
     });
-    expect(unblockPlan(t, new Map([["t", t]]), [])!.how).toBe("No one has said what it needs from you yet. Ask below: comments go to the Concierge too.");
-    expect(unblockPlan(t, new Map([["t", t]]), [], false)!.how).toBe("Comments stay on the host's Mac; ask the host what it needs.");
+    expect(unblockPlan(t, new Map([["t", t]]), [])!.how).toBe("No one has said how to unblock it yet. Ask below: comments go to the Concierge too.");
+    expect(unblockPlan(t, new Map([["t", t]]), [], false)!.how).toBe("Comments stay on the host's Mac; ask the host how to unblock it.");
   });
   it("names open blockers and says to finish them first", () => {
     const a = bead("a", { status: "open" });
