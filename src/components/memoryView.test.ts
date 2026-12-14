@@ -10,6 +10,7 @@ let allowFails = false;
 let listFails = false;
 let holdSave: Promise<void> | null = null;
 let saveFails = false;
+let forgetFails = false;
 /** When set, each memory_save waits here until the test lets it finish. */
 let gated: (() => void)[] | null = null;
 type Said = { by: string; at: number; message: string | null } | null;
@@ -48,6 +49,18 @@ vi.mock("../app", () => ({
       saved = saved.map((m) => (m.key === a?.key ? { ...m, text: String(a?.text), priority: (a?.priority as number | null) ?? null } : m));
       return null;
     }
+    if (cmd === "memory_forget") {
+      if (forgetFails) throw { kind: "failed", message: "bd is locked" };
+      const was = saved.find((m) => m.key === a?.key)!;
+      saved = saved.filter((m) => m !== was);
+      return was;
+    }
+    if (cmd === "memory_restore") {
+      const m = a?.memory as (typeof saved)[number];
+      if (saved.some((x) => x.key === m.key)) throw { kind: "invalid", message: `mem:${m.key} was saved again after it was deleted` };
+      saved = [...saved, m];
+      return null;
+    }
     if (cmd === "beads_list") return [{ id: "srch-44", title: "Raise the crawl rate", issue_type: "task", parent: "srch-41", description: "", status: "open", priority: 2, assignee: null, labels: [], dependencies: [], created_at: null, updated_at: null, closed_at: null }, { id: "srch-41", title: "Fresher results", issue_type: "epic", parent: null, description: "", status: "open", priority: 2, assignee: null, labels: [], dependencies: [], created_at: null, updated_at: null, closed_at: null }];
     return null;
   }),
@@ -73,6 +86,7 @@ async function drawn(): Promise<HTMLElement> {
 
 afterEach(() => {
   resetMemory();
+  forgetFails = false;
   holdFeedback = null;
   feedbackFails = false;
   allowFails = false;
@@ -700,4 +714,44 @@ it("waits for pending feedback before reopening and keeps failed dismissals visi
   el = memoryView(p);
   expect(el.querySelector('[data-id="found-a"]')).toBeNull();
   expect(el.textContent).toContain("Dismissed finds (1)");
+});
+
+describe("editing and deleting a saved memory from its card", () => {
+  it("opens the editor from the card's Edit button", async () => {
+    memory = { state: "no_key" };
+    const el = await drawn();
+    el.querySelector<HTMLButtonElement>('[aria-label="Edit mem:never-idle"]')!.click();
+    expect(memoryView(p).querySelector('.mem-edit[data-id="mem:never-idle"] textarea')).not.toBeNull();
+  });
+
+  it("deletes from the card and Undo puts it back with the human it came from", async () => {
+    const before = saved;
+    memory = { state: "no_key" };
+    try {
+      const el = await drawn();
+      el.querySelector<HTMLButtonElement>('[aria-label="Delete mem:crawl-cap"]')!.click();
+      await flush(); await flush();
+      expect(calls).toContainEqual(["memory_forget", { id: "p1", key: "crawl-cap" }]);
+      let after = memoryView(p);
+      expect(after.querySelector('[data-id="mem:crawl-cap"]')).toBeNull();
+      expect(after.querySelector(".mem-deleted")?.textContent).toContain("Deleted mem:crawl-cap.");
+      [...after.querySelectorAll<HTMLButtonElement>(".mem-deleted button")].find((b) => b.textContent === "Undo")!.click();
+      await flush(); await flush();
+      expect(calls).toContainEqual(["memory_restore", { id: "p1", memory: before[0] }]);
+      after = memoryView(p);
+      expect(after.querySelector(".mem-deleted")).toBeNull();
+      expect(after.querySelector('[data-id="mem:crawl-cap"]')?.textContent).toContain("Lena Ortiz");
+    } finally { saved = before; }
+  });
+
+  it("says why a delete failed and keeps the memory", async () => {
+    memory = { state: "no_key" };
+    forgetFails = true;
+    const el = await drawn();
+    el.querySelector<HTMLButtonElement>('[aria-label="Delete mem:never-idle"]')!.click();
+    await flush();
+    const after = memoryView(p);
+    expect(after.querySelector('[role="alert"]')?.textContent).toBe("Couldn't delete mem:never-idle: bd is locked");
+    expect(after.querySelector('[data-id="mem:never-idle"]')).not.toBeNull();
+  });
 });
