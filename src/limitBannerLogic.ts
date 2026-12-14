@@ -50,14 +50,14 @@ export function limitBanner(accounts: AccountView[], nowSec: number): LimitBanne
     level === "info"
       ? `Agents keep working; at 100% they pause until it ${resets}.`
       : `Agents on it pause at 100% until it ${resets}.`;
-  const other = otherAccount(accounts, a, nowSec, level === "info" ? "move" : "stop");
+  const other = otherAccount(accounts, a, nowSec, level === "info" ? "hint" : "stop");
   return { level, text: `${head} ${next} ${other}` };
 }
 
 /** Where agents could go instead of `a`: a same-kind signed-in account with room, one whose
- * usage isn't known yet, or none, said as a soft hint (`move`) or as Yoke stopping (`stop`).
+ * usage isn't known yet, or none, said as a soft hint (`hint`) or as Yoke stopping (`stop`).
  * Accounts in `full` have cooks paused on a limit, so they have no room whatever they read. */
-function otherAccount(accounts: AccountView[], a: AccountView, nowSec: number, none: "move" | "stop", full: Set<string> = new Set()): string {
+function otherAccount(accounts: AccountView[], a: AccountView, nowSec: number, none: "hint" | "stop", full: Set<string> = new Set()): string {
   const kind = PROVIDER[a.provider];
   // One with no reading yet is unknown, not empty.
   const others = accounts.filter((o) => o.id !== a.id && o.provider === a.provider && o.logged_in && !full.has(o.id));
@@ -65,8 +65,8 @@ function otherAccount(accounts: AccountView[], a: AccountView, nowSec: number, n
   const unread = others.find((o) => !o.meter);
   if (roomy) return `“${roomy.label}” is also signed in and has room.`;
   if (unread) return `“${unread.label}” is also signed in; its usage isn't known yet.`;
-  return none === "move"
-    ? `There's no other ${kind} account to move to: add one in Settings → Accounts.`
+  return none === "hint"
+    ? `There's no other ${kind} account signed in: add one in Settings → Accounts.`
     : `There's no other ${kind} account with room, so Yoke will stop working soon. Add one in Settings → Accounts.`;
 }
 
@@ -94,7 +94,7 @@ export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec
   const label = a?.label ?? (c.account ? "an account" : `This Mac's ${PROVIDER[providerOf(c)]} login`);
   const same = hit.filter((x) => keyOf(x) === id).length;
   const waiting = same === 1 ? "1 agent on it is waiting" : `${same} agents on it are waiting`;
-  const head = `Yoke paused: “${label}” hit its limit. ${waiting} until it resets.`;
+  const head = `Agents paused: “${label}” hit its limit. ${waiting} until it resets.`;
   const others = hit.length > same ? ` ${hit.length - same} more paused on other accounts.` : "";
   return { level: "danger", text: `${head}${others}${a ? ` ${otherAccount(accounts, a, nowSec, "stop", new Set(hit.map(keyOf)))}` : ""}` };
 }
