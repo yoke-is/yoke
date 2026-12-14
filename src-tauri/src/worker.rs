@@ -307,6 +307,11 @@ impl Drop for InstallGuard {
     }
 }
 static JOBS: OnceLock<Jobs> = OnceLock::new();
+/// Each new Claude sign-in first retires any earlier attempt it can prove is its own.
+const SUPERVISOR_LOGIN: &str = concat!(
+    include_str!("worker/supervisor-stop.sh"),
+    include_str!("worker/supervisor-login.sh")
+);
 static LOGINS: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
 static LOGIN_ERRORS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
 fn jobs() -> &'static Jobs {
@@ -667,7 +672,24 @@ pub fn act(
         if let Some(flag) = jobs().lock().unwrap().get(&key) {
             flag.store(true, Ordering::SeqCst);
         }
-        return Ok(connected(&b, &target, empty_check(&target, "Cancellation requested. Check this Mac to confirm setup stopped. Installed tools and project files were kept.")));
+        // Dropping SSH can leave the remote shell and its sign-in running; end that
+        // attempt now so its link disappears and a retry starts at once. The budget
+        // covers the stop script's longest wait (25 s).
+        let signin_stopped = b
+            .worker_script(
+                &target.host,
+                &script(&target, include_str!("worker/supervisor-stop.sh")),
+                Duration::from_secs(40),
+                // The global Stop still wins; a sign-in it interrupts ends at its watchdog's limit.
+                &|| stop.is_stopped(),
+            )
+            .is_ok_and(|out| out.success());
+        let detail = if signin_stopped {
+            "Cancellation requested. Check this Mac to confirm setup stopped. Installed tools and project files were kept."
+        } else {
+            "Cancellation requested, but Yoke couldn't confirm that a Claude sign-in on this Mac ended. Check this Mac to confirm setup stopped. Installed tools and project files were kept."
+        };
+        return Ok(connected(&b, &target, empty_check(&target, detail)));
     }
     if stop.is_stopped() {
         return Err(failed(
@@ -765,7 +787,7 @@ pub fn act(
             let bridge = Arc::clone(&b);
             let host = target.host.clone();
             let body = if check.provider == "claude" {
-                script(&target, include_str!("worker/supervisor-login.sh"))
+                script(&target, SUPERVISOR_LOGIN)
             } else {
                 script(&target, include_str!("worker/login.sh"))
             };
@@ -1481,7 +1503,7 @@ printf 'credential remains remote' > "$HOME/signed-in"
         let keep = root.join("auth.claude.personal");
         std::fs::create_dir(&keep).unwrap();
         std::fs::write(keep.join("notes"), "keep").unwrap();
-        let body = script(&target(), include_str!("worker/supervisor-login.sh")).replacen(
+        let body = script(&target(), SUPERVISOR_LOGIN).replacen(
             "export PATH=\"",
             &format!("export PATH=\"{}:", bin.display()),
             1,
@@ -1540,6 +1562,336 @@ printf 'credential remains remote' > "$HOME/signed-in"
         assert!(!stale.exists());
         assert!(!root.join("claude-current").exists());
         assert_eq!(std::fs::read_to_string(keep.join("notes")).unwrap(), "keep");
+    }
+    /// Fake worker tools under `home`; each `claude auth login` records its PID and a
+    /// helper that ignores SIGTERM, so only a group drain that escalates can end it.
+    fn fake_claude_worker(home: &std::path::Path) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let root = home.join(".local/share/yoke-worker");
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let tool = |name: &str, body: &str| {
+            std::fs::write(bin.join(name), body).unwrap();
+            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+        };
+        tool(
+            "claude",
+            r#"#!/bin/sh
+case "$1 $2" in
+'--version ') exit 0 ;;
+'auth status') if [ -f "$HOME/signed-in" ]; then echo '{"loggedIn":true}'; else echo '{"loggedIn":false}'; fi; exit 0 ;;
+'auth login') ;;
+*) exit 1 ;;
+esac
+n=$(ls "$HOME" | grep -c '^leader\.')
+(trap '' TERM; exec sleep 60) &
+printf '%s\n' "$!" > "$HOME/helper.$n"
+printf '%s\n' "$$" > "$HOME/leader.$n"
+"$BROWSER" "https://claude.ai/oauth/authorize?fake=$n"
+IFS= read -r code
+[ "$code" = fake-once ] || exit 2
+: > "$HOME/signed-in"
+"#,
+        );
+        tool("codex", "#!/bin/sh\n[ \"$1\" = --version ]\n");
+        tool("rustc", "#!/bin/sh\nexit 0\n");
+        tool("kitchen", "#!/bin/sh\nexit 0\n");
+        tool("tmux", "#!/bin/sh\nexit 0\n");
+        let node = std::process::Command::new("/bin/sh")
+            .args(["-c", "command -v node"])
+            .output()
+            .unwrap();
+        let node = String::from_utf8(node.stdout).unwrap();
+        std::os::unix::fs::symlink(node.trim(), bin.join("node")).unwrap();
+        root
+    }
+    fn read_pid(path: &std::path::Path) -> i32 {
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+    fn alive(pid: i32) -> bool {
+        // SAFETY: signal zero only probes a PID this test's fake processes recorded.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+    fn wait_until(what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(secs);
+        while !ok() {
+            assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    /// The attempt the marker names, once its browser link is published.
+    fn published_attempt(root: &std::path::Path) -> Option<std::path::PathBuf> {
+        std::fs::read_to_string(root.join("claude-current"))
+            .ok()
+            .map(|s| std::path::PathBuf::from(s.trim()))
+            .filter(|p| p.join("url").exists())
+    }
+    /// End a sign-in shell through its own trap, which drains its auth group.
+    fn end_signin(child: &mut std::process::Child) {
+        if child.try_wait().unwrap().is_none() {
+            // SAFETY: the child is this test's own unreaped process.
+            unsafe {
+                libc::kill(child.id() as i32, libc::SIGTERM);
+            }
+        }
+        let _ = child.wait();
+    }
+    /// Last resort after a failed assertion; a passing test leaves nothing to kill.
+    fn kill_recorded(home: &std::path::Path) {
+        for entry in std::fs::read_dir(home).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("leader.") || name.starts_with("helper.") {
+                // SAFETY: these PIDs were written by this test's own fake CLI.
+                unsafe {
+                    libc::kill(read_pid(&entry.path()), libc::SIGKILL);
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn canceled_claude_signin_over_fake_ssh_stops_the_remote_attempt_and_retries_at_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
+        let home = dir.path().to_path_buf();
+        let root = fake_claude_worker(&home);
+        let folder = home.join("project");
+        std::fs::create_dir(&folder).unwrap();
+        // Like sshd without a terminal: dropping the connection leaves the remote shell running.
+        let ssh = format!(
+            "#!/bin/sh\nbody=$(cat)\nprintf '%s\\n' \"$body\" | HOME={home} /bin/sh -s &\nwait\n",
+            home = sh_quote(&home.display().to_string())
+        );
+        std::fs::write(home.join("ssh"), ssh).unwrap();
+        std::fs::set_permissions(home.join("ssh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bridge = Arc::new(bridge);
+        let stop = Arc::new(crate::stop::Stop::load(&home));
+        let target = Target {
+            host: "box".into(),
+            folder: folder.display().to_string(),
+            name: "Worker".into(),
+            signin_code: None,
+        };
+        let run = |action, target: &Target| {
+            act(
+                Arc::clone(&bridge),
+                Arc::clone(&stop),
+                target.clone(),
+                action,
+            )
+        };
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let check = run(Action::Login, &target).unwrap();
+            assert_eq!((check.phase, check.provider), ("signin", "claude"));
+            wait_until("first sign-in link", 10, || {
+                published_attempt(&root).is_some() && home.join("helper.0").exists()
+            });
+            let first = published_attempt(&root).unwrap();
+            let owner = read_pid(&first.join("pid"));
+            let (leader, helper) = (
+                read_pid(&home.join("leader.0")),
+                read_pid(&home.join("helper.0")),
+            );
+            run(Action::Cancel, &target).unwrap();
+            for pid in [owner, leader, helper] {
+                wait_until("canceled attempt's processes exit", 10, || !alive(pid));
+            }
+            assert!(!first.exists());
+            assert!(!root.join("claude-current").exists());
+            let check = run(Action::Check, &target).unwrap();
+            assert_eq!(check.phase, "signin");
+            assert!(check.url.is_none(), "a canceled attempt's link is gone");
+            run(Action::Login, &target).unwrap();
+            wait_until("retried sign-in link", 10, || {
+                published_attempt(&root).is_some_and(|a| a != first)
+                    && home.join("helper.1").exists()
+            });
+            let check = run(Action::Check, &target).unwrap();
+            assert!(check.url.unwrap().ends_with("fake=1"));
+            let helper = read_pid(&home.join("helper.1"));
+            let mut with_code = target.clone();
+            with_code.signin_code = Some("fake-once".into());
+            run(Action::LoginCode, &with_code).unwrap();
+            wait_until("retried sign-in finishes", 15, || {
+                !root.join("claude-current").exists()
+            });
+            assert!(home.join("signed-in").exists());
+            // The leader exited first; its helper ignored SIGTERM and was still drained.
+            wait_until("helper drained", 5, || !alive(helper));
+        }));
+        if let Err(panic) = result {
+            kill_recorded(&home);
+            std::panic::resume_unwind(panic);
+        }
+    }
+    #[test]
+    fn a_new_claude_signin_retires_a_surviving_attempt_and_drains_its_auth_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        let root = fake_claude_worker(&home);
+        // Separate sessions may differ in zone and locale; identities must still match.
+        let spawn = |zone: &str| {
+            std::process::Command::new("/bin/sh")
+                .args(["-c", &script(&target(), SUPERVISOR_LOGIN)])
+                .env_clear()
+                .env("HOME", &home)
+                .env("PATH", "/usr/bin:/bin")
+                .env("TZ", zone)
+                .env("LC_ALL", "fr_FR.UTF-8")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let first = Arc::new(Mutex::new(spawn("Asia/Tokyo")));
+        let first_pid = first.lock().unwrap().id() as i32;
+        // Reap the surviving shell as soon as it exits, as sshd would.
+        let reaper = {
+            let first = Arc::clone(&first);
+            std::thread::spawn(move || {
+                while first.lock().unwrap().try_wait().unwrap().is_none() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            })
+        };
+        let mut second = None;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            wait_until("first sign-in link", 10, || {
+                published_attempt(&root).is_some() && home.join("helper.0").exists()
+            });
+            let attempt = published_attempt(&root).unwrap();
+            let (leader, helper) = (
+                read_pid(&home.join("leader.0")),
+                read_pid(&home.join("helper.0")),
+            );
+            second = Some(spawn("America/Los_Angeles"));
+            wait_until("retried sign-in link", 15, || {
+                published_attempt(&root).is_some_and(|a| a != attempt)
+                    && home.join("helper.1").exists()
+            });
+            for pid in [first_pid, leader, helper] {
+                assert!(!alive(pid), "a retired attempt's process {pid} remains");
+            }
+            assert!(!attempt.exists());
+        }));
+        for child in second.iter_mut() {
+            end_signin(child);
+        }
+        {
+            // Holding the lock keeps the reaper from freeing the PID while it is signaled.
+            let mut first = first.lock().unwrap();
+            if first.try_wait().unwrap().is_none() {
+                let _ = first.kill();
+            }
+        }
+        let _ = reaper.join();
+        if let Err(panic) = result {
+            kill_recorded(&home);
+            std::panic::resume_unwind(panic);
+        }
+    }
+    #[test]
+    fn stopping_a_signin_drains_auth_helpers_that_outlived_their_leader_and_watchdog() {
+        use std::os::unix::process::CommandExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(".local/share/yoke-worker");
+        let attempt = root.join("auth.claude.orphan");
+        std::fs::create_dir_all(&attempt).unwrap();
+        std::fs::write(attempt.join(".yoke-owned"), "Yoke worker Claude sign-in\n").unwrap();
+        std::fs::write(attempt.join("pid"), "999999990\n").unwrap();
+        // A group leader that records itself as the auth group, leaves a helper that
+        // ignores SIGTERM, and exits; its watchdog is already gone.
+        let leader = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"printf '%s %s\n' "$$" "$(LC_ALL=C TZ=UTC ps -o lstart= -p $$ | sed 's/^ *//; s/ *$//')" > "$1/group"
+(trap '' TERM; exec sleep 60) &
+printf '%s\n' "$!" > "$1/helper""#,
+                "sh",
+            ])
+            .arg(&attempt)
+            .process_group(0)
+            .status()
+            .unwrap();
+        assert!(leader.success());
+        let helper = read_pid(&attempt.join("helper"));
+        std::fs::write(root.join("claude-current"), attempt.display().to_string()).unwrap();
+        let stopped = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                &script(&target(), include_str!("worker/supervisor-stop.sh")),
+            ])
+            .env_clear()
+            .env("HOME", dir.path())
+            .env("PATH", "/usr/bin:/bin")
+            .status()
+            .unwrap();
+        let result = std::panic::catch_unwind(|| {
+            assert!(stopped.success());
+            wait_until("orphaned helper drained", 5, || !alive(helper));
+            assert!(!attempt.exists());
+            assert!(!root.join("claude-current").exists());
+        });
+        if let Err(panic) = result {
+            // SAFETY: the helper PID was recorded by this test's own fixture.
+            unsafe {
+                libc::kill(helper, libc::SIGKILL);
+            }
+            std::panic::resume_unwind(panic);
+        }
+    }
+    #[test]
+    fn a_recycled_signin_pid_is_never_signaled() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        let root = fake_claude_worker(&home);
+        let mut unrelated = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = unrelated.id();
+        let stale = root.join("auth.claude.recyc1");
+        std::fs::create_dir_all(&stale).unwrap();
+        std::fs::write(stale.join(".yoke-owned"), "Yoke worker Claude sign-in\n").unwrap();
+        std::fs::write(stale.join("pid"), format!("{pid}\n")).unwrap();
+        // The PID now names an unrelated process: its start time does not match.
+        let identity = format!("{pid} Thu Jan  1 00:00:00 1970\n");
+        for file in ["owner", "watchdog", "group"] {
+            std::fs::write(stale.join(file), &identity).unwrap();
+        }
+        std::fs::write(root.join("claude-current"), stale.display().to_string()).unwrap();
+        let mut login = std::process::Command::new("/bin/sh")
+            .args(["-c", &script(&target(), SUPERVISOR_LOGIN)])
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", "/usr/bin:/bin")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            wait_until("sign-in proceeds past the recycled PID", 10, || {
+                published_attempt(&root).is_some_and(|a| a != stale)
+            });
+            assert!(unrelated.try_wait().unwrap().is_none());
+            assert!(!stale.exists());
+        }));
+        end_signin(&mut login);
+        let still_running = unrelated.try_wait().unwrap().is_none();
+        let _ = unrelated.kill();
+        let _ = unrelated.wait();
+        if let Err(panic) = result {
+            kill_recorded(&home);
+            std::panic::resume_unwind(panic);
+        }
+        assert!(still_running, "the unrelated process was signaled");
     }
     #[test]
     fn remote_signin_watchdog_terminates_its_own_child_group_without_an_ssh_disconnect() {
@@ -1765,7 +2117,8 @@ printf 'credential remains remote' > "$HOME/signed-in"
             include_str!("worker/probe.sh"),
             include_str!("worker/install.sh"),
             include_str!("worker/login.sh"),
-            include_str!("worker/supervisor-login.sh"),
+            SUPERVISOR_LOGIN,
+            include_str!("worker/supervisor-stop.sh"),
             include_str!("worker/supervisor-ready.sh"),
             include_str!("worker/cleanup.sh"),
         ] {
