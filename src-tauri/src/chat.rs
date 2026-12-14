@@ -158,8 +158,13 @@ pub fn text_with_image_notice(text: &str, notice: &str) -> String {
     static IMAGE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let image = IMAGE
         .get_or_init(|| regex::Regex::new(r"(?i)!\[[^\]\r\n]*\]\(data:image/[^()\s]+\)").unwrap());
+    static PREVIEW: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let preview = PREVIEW.get_or_init(|| regex::Regex::new(r"(?ms)^[ \t]*(?:```|~~~)[ \t]*preview[ \t]*\r?\n(.*?)(?:\r?\n[ \t]*(?:```|~~~)[^\r\n]*|\z)").unwrap());
+    let references = preview.replace_all(text, |capture: &regex::Captures<'_>| {
+        crate::page_preview::text_summary(&capture[1])
+    });
     image
-        .replace_all(text, regex::NoExpand(notice))
+        .replace_all(&references, regex::NoExpand(notice))
         .into_owned()
 }
 
@@ -758,6 +763,16 @@ mod tests {
             is_final,
             text: "ok".into(),
         }
+    }
+
+    #[test]
+    fn page_snapshot_bytes_never_enter_text_only_exports() {
+        let payload = r#"{"url":"https://example.test/work","title":"Review A","snapshot":"data:image\/png;base64,aGVsbG8="}"#;
+        let text = format!("Before\n\n```preview\n{payload}\n```\nAfter");
+        let exported = text_only(&text);
+        assert!(!exported.contains("aGVsbG8="), "{exported}");
+        assert!(exported.contains("https://example.test/work"), "{exported}");
+        assert!(exported.contains("Before") && exported.contains("After"));
     }
 
     #[test]

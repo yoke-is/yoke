@@ -14,6 +14,7 @@ import { completions, cookMentionables, mentionables, mentionAt } from "../threa
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import { handover } from "../drag/handover";
+import { inlineSketch, hasSketchDrafts } from "./inlineSketch";
 import { attachIcons, attachmentChips, attachmentNote, dropAttachments, messageFor, sentWith, syncAttachIcons } from "./attachments";
 import { syncTerminalIcon, terminalIcon } from "./terminalDrawer";
 import { beadChip } from "./beadChip";
@@ -67,6 +68,7 @@ interface Built {
   strip: HTMLElement;
   /** Holds why attaching failed, or the Screen Recording card, above the box. */
   attachNote: HTMLElement;
+  sketch: HTMLElement;
 }
 
 let built: Built | null = null;
@@ -80,7 +82,7 @@ const refs = new Map<string, string>();
 /** Task mentions selected for each draft. */
 const taskMentions = new Map<string, string[]>();
 export function hasComposerDrafts(): boolean {
-  return switching || !!built?.text.value.trim() || [...drafts].some(([id, text]) => (id !== current?.id || !built) && !!text.trim()) || [...taskMentions.values()].some(ids => ids.length > 0);
+  return hasSketchDrafts() || switching || !!built?.text.value.trim() || [...drafts].some(([id, text]) => (id !== current?.id || !built) && !!text.trim()) || [...taskMentions.values()].some(ids => ids.length > 0);
 }
 
 export function composer(p: Project): HTMLElement {
@@ -92,6 +94,7 @@ export function composer(p: Project): HTMLElement {
   built.strip.replaceChildren(...[attachmentChips(p)].filter((x) => x !== null));
   showRef(built);
   built.attachNote.replaceChildren(...[attachmentNote(p)].filter((x) => x !== null));
+  built.sketch.replaceChildren(...[inlineSketch(p.id)].filter((node): node is HTMLElement => node !== null));
   built.vc.refresh();
   if (!current) take(built, p);
   else if (current.id !== p.id && !switching) void switchTo(built);
@@ -399,6 +402,7 @@ function build(): Built {
 
   const note = h("p", { class: "handoff note", hidden: "" });
   const attachNote = h("div", { class: "attach-note-slot" });
-  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, vc.el)), note, vc, text, terminal, attach, ref, strip, attachNote };
+  const sketch = h("div", { class: "sketch-slot" });
+  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, sketch, vc.el)), note, vc, text, terminal, attach, ref, strip, attachNote, sketch };
   return b;
 }

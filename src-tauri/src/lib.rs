@@ -31,6 +31,7 @@ pub mod links;
 mod memory_credits;
 pub mod onepassword;
 pub mod owners;
+pub mod page_preview;
 pub mod preamble;
 pub mod quote;
 pub mod relay;
@@ -43,6 +44,7 @@ pub mod said;
 pub mod seal;
 mod secrets;
 pub mod setup;
+pub mod sketch;
 pub mod sparkle;
 pub mod sparkle_live;
 pub mod stop;
@@ -87,6 +89,7 @@ const HOST_ONLY: &[&str] = &[
     "screenshot_take",
     "screenshot_open_settings",
     "drawing_save",
+    "sketch_draft",
     "chat_cancel",
     // The terminal is the person's own shell on this Mac.
     "terminal_open",
@@ -226,6 +229,7 @@ const GUEST_SAFE: &[&str] = &[
     "set_badge",
     "notify",
     "open_url",
+    "page_preview_open",
     "open_in_app",
     "get_settings",
     "set_guidelines",
@@ -2397,7 +2401,7 @@ async fn screenshot_take() -> R<Option<String>> {
 
 /// Keep a drawing from the composer's canvas, sent as base64 PNG; its path, to attach like a screenshot.
 #[tauri::command]
-async fn drawing_save(png: String) -> R<String> {
+async fn drawing_save(b: State<'_, Bridge>, png: String, scene: Option<String>) -> R<String> {
     use base64::Engine;
     if capture::drawing_too_big(png.len()) {
         return Err(UiError {
@@ -2414,14 +2418,54 @@ async fn drawing_save(png: String) -> R<String> {
             kind: "invalid".into(),
             message: "That drawing couldn't be read.".into(),
         })?;
-    // one-shot: saves one drawing
-    let path = tauri::async_runtime::spawn_blocking(move || capture::save_drawing(&bytes))
-        .await
-        .map_err(|e| UiError {
-            kind: "failed".into(),
-            message: e.to_string(),
-        })??;
+    let root = b.store().dir().to_path_buf();
+    // one-shot: saves one picture and its optional editable scene
+    let path = tauri::async_runtime::spawn_blocking(move || match scene {
+        Some(scene) => sketch::save(&root, &bytes, &scene),
+        None => capture::save_drawing(&bytes),
+    })
+    .await
+    .map_err(|e| UiError {
+        kind: "failed".into(),
+        message: e.to_string(),
+    })??;
     Ok(path.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn page_preview_open(
+    window: tauri::WebviewWindow,
+    previews: State<'_, Arc<page_preview::Previews>>,
+    stop: State<'_, Arc<stop::Stop>>,
+    url: String,
+) -> R<String> {
+    if stop.is_stopped() {
+        return Err(UiError {
+            kind: "stopped".into(),
+            message: "Resume before loading a page.".into(),
+        });
+    }
+    let own = window.url().map_err(|_| UiError {
+        kind: "failed".into(),
+        message: "Couldn't identify this window.".into(),
+    })?;
+    Ok(page_preview::frame_url(
+        &previews.open(&url, &own.origin().ascii_serialization())?,
+    ))
+}
+
+#[tauri::command]
+async fn sketch_draft(
+    b: State<'_, Bridge>,
+    id: String,
+    draft: Option<sketch::Draft>,
+    clear: bool,
+) -> R<Option<sketch::Draft>> {
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        Ok(sketch::draft(b.store().dir(), &project.id, draft, clear)?)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2582,7 +2626,41 @@ pub fn run() {
     onepassword::follow(&stop, &onepassword::GATE);
     let gate = Arc::clone(&stop);
     let closing = Arc::clone(&terminals);
+    let previews = Arc::new(page_preview::Previews::default());
+    let stopping_previews = Arc::clone(&previews);
+    stop.subscribe(move |stopped| {
+        if stopped {
+            stopping_previews.clear();
+        }
+    });
     let builder = tauri::Builder::default()
+        .manage(previews)
+        .register_uri_scheme_protocol("yoke-preview", |context, request| {
+            use tauri::Manager;
+            let app = context.app_handle();
+            let previews = app.state::<Arc<page_preview::Previews>>();
+            let stopped = app.state::<Arc<stop::Stop>>().is_stopped();
+            let page = if stopped {
+                None
+            } else {
+                previews.take(request.uri().path().trim_start_matches('/'))
+            };
+            match page {
+                Some((html, policy)) => tauri::http::Response::builder()
+                    .header("Content-Type", "text/html; charset=utf-8")
+                    .header("Content-Security-Policy", policy)
+                    .header("Cache-Control", "no-store")
+                    .header("X-Content-Type-Options", "nosniff")
+                    .body(html.into_bytes())
+                    .expect("static response headers"),
+                None => tauri::http::Response::builder()
+                    .status(404)
+                    .header("Content-Type", "text/plain")
+                    .header("Content-Security-Policy", "default-src 'none'")
+                    .body(b"Preview expired or stopped. Load the page again.".to_vec())
+                    .expect("static response headers"),
+            }
+        })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -2805,6 +2883,8 @@ pub fn run() {
             screenshot_request_access,
             screenshot_take,
             drawing_save,
+            sketch_draft,
+            page_preview_open,
             screenshot_open_settings,
         ]);
     let modes = Arc::clone(&modes_of);
