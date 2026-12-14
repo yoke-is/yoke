@@ -169,6 +169,8 @@ const HOST_ONLY: &[&str] = &[
     "room_view",
     "room_create",
     "room_invite",
+    "room_owned",
+    "room_delete",
     "room_act",
     "phone_pair",
     "phone_devices",
@@ -2449,6 +2451,18 @@ async fn room_create(r: RoomsState<'_>, id: String) -> R<rooms::RoomView> {
     on_rooms(r, move |r| r.create(&id)).await
 }
 
+/// The signed-in person's project rooms on the relay, for Settings to list.
+#[tauri::command]
+async fn room_owned(r: RoomsState<'_>) -> R<rooms::OwnedRoomsView> {
+    on_rooms(r, |r| r.owned()).await
+}
+
+/// Delete one of the signed-in person's rooms on the relay for good, and forget it here.
+#[tauri::command]
+async fn room_delete(r: RoomsState<'_>, room: String) -> R<()> {
+    on_rooms(r, move |r| r.delete(&room)).await
+}
+
 /// A single-use invite link (it carries the room key: show it, never log it).
 #[tauri::command]
 async fn room_invite(r: RoomsState<'_>, id: String, bead: Option<String>) -> R<String> {
@@ -3289,6 +3303,8 @@ pub fn run() {
             room_canvas_refuse,
             room_canvas_cursor,
             room_create,
+            room_owned,
+            room_delete,
             room_invite,
             room_act,
             app_mode,
