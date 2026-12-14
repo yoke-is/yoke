@@ -1,5 +1,5 @@
 .detail-panel {
-  position: absolute; top: 0; right: 0; bottom: 0; width: min(420px, 90%); overflow-y: auto;
+  position: absolute; top: 0; right: 0; bottom: 0; width: min(max(420px, 50vw), 100%); overflow-y: auto;
   background: #fff; border-left: 1px solid var(--b-rule, var(--rule)); box-shadow: -8px 0 24px rgba(21, 20, 15, 0.08);
   padding: 14px 20px 24px; z-index: 4;
 }
