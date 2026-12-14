@@ -35,7 +35,7 @@ export function signinStep(c: WorkerCheck, mac: string, at: { exchanging: boolea
   const app = claude ? "Claude" : "Codex";
   const title = `Sign in to ${app} on ${mac}`;
   const who = claude
-    ? `The agent that runs the swarm on ${mac} works under your Claude account.`
+    ? `The agent that runs the swarm on ${mac} works under your Claude account; the worker agents' Codex sign-in comes next.`
     : `The worker agents on ${mac} work under your ChatGPT account, through Codex.`;
   if (!c.url) return { stage: "start", title, say: `${who} Yoke opens the sign-in page in your browser.` };
   if (at.timedOut && (!claude || at.exchanging)) return { stage: "timedOut", title, say: "Yoke stopped checking for your sign-in. If you finished signing in, keep checking; if not, start it again." };
