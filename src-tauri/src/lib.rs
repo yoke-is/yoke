@@ -1740,13 +1740,18 @@ async fn memory_read(
             let config = b.config();
             !config.no_ai_enabled && config.sparkle_projects.contains(&id)
         };
-        let http = match memory_credits::Funded::authorize(seconds, &enabled) {
-            Ok(http) => http,
+        let credential = match memory_credits::credential(
+            memory_credits::Funded::authorize(seconds, &enabled),
+            &enabled,
+            sparkle::key,
+        ) {
+            Ok(credential) => credential,
             Err(message) => return Ok(sparkle::paused(b.store().dir(), &id, &message)),
         };
+        let key = matches!(credential, memory_credits::Credential::Own(_)).then_some("own");
         Ok(
             match sparkle::read(
-                &http,
+                credential.api(),
                 b.store().dir(),
                 &id,
                 &p.name,
@@ -1766,7 +1771,7 @@ async fn memory_read(
                     let missing = if moments.iter().any(|m| m.kind == "memory") {
                         Vec::new()
                     } else {
-                        http.missing()
+                        credential.missing()
                     };
                     sparkle::MemoryState::Ready {
                         feedback,
@@ -1774,6 +1779,7 @@ async fn memory_read(
                         missing,
                         reading,
                         notice: None,
+                        key,
                     }
                 }
                 Err(message) => sparkle::paused(b.store().dir(), &id, &message),
