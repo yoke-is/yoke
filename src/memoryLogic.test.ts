@@ -184,6 +184,9 @@ describe("a moment kind Sparkle's organization doesn't define", () => {
     for (const name of ["memory", "coding_rule", "gotcha"]) expect(note).toContain(`"${name}"`);
     expect(note).not.toContain("Whoever manages");
     expect(note).not.toContain("only decisions and actions");
+    // Plain words: Sparkle's setup terms meant nothing to the person reading it.
+    expect(note).not.toContain("custom moments");
+    expect(note).not.toContain("organization");
   });
 });
 

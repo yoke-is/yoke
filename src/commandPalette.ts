@@ -1,0 +1,166 @@
+import "./commandPalette.css";
+import { call, select, selectedProject, setMode, setView, state } from "./app";
+import { agents } from "./agents";
+import { agentName, stateWord } from "./agentLogic";
+import { beadLabel, type Bead } from "./boardLogic";
+import { openBead } from "./board";
+import { h, button } from "./dom";
+import { PALETTE_SETTINGS, paletteMatches, type PaletteEntry } from "./commandPaletteLogic";
+import { openDialog } from "./components/dialogs";
+import { openLive } from "./components/liveView";
+import { openReport } from "./components/reportProblem";
+import { focusSettingsSection } from "./settings";
+
+interface Palette {
+  el: HTMLElement; input: HTMLInputElement; list: HTMLElement; status: HTMLElement;
+  entries: PaletteEntry[]; results: PaletteEntry[]; selected: number; returnTo: HTMLElement | null;
+  pending: Set<string>; failed: Map<string, string>;
+}
+let palette: Palette | null = null;
+const headings = { project: "Projects", task: "Tasks", agent: "Agents", setting: "Settings", action: "Actions" };
+
+function destinations(): PaletteEntry[] {
+  const entries: PaletteEntry[] = [];
+  for (const p of state.projects) {
+    entries.push({ id: `project:${p.id}`, label: p.name, detail: `Project · ${p.kitchen.host === "local" ? "This Mac" : p.kitchen.host}`, keywords: `${p.subtitle ?? ""} ${p.folder}`, target: { kind: "project", project: p.id } });
+    const st = state.status.get(p.id);
+    if (state.role === "host" && st && typeof st === "object" && "agents" in st) for (const a of st.agents) {
+      entries.push({ id: `agent:${p.id}:${a.name}`, label: agentName(p, a, agents.aliases[p.id]), detail: `${p.name} · ${stateWord(a)}`, keywords: `${a.name} ${a.backend ?? ""}`, target: { kind: "agent", project: p.id, agent: a.name } });
+    }
+  }
+  const action = (id: string, label: string, detail = "Action", keywords = "") => entries.push({ id: `action:${id}`, label, detail, keywords, target: { kind: "action", action: id } });
+  const p = selectedProject();
+  if (p) {
+    action("chat", "Open Chat", p.name); action("board", "Open Board", p.name, "tasks");
+    if (state.role === "host") action("memory", "Open Memory", p.name);
+    action("message", "Focus message box", p.name, "compose send chat");
+    if (state.role === "host") {
+      action("add-agent", "Add agent…", p.name);
+      if (state.relayUp) action("invite", "Invite people…", p.name);
+    }
+  }
+  if (state.role === "host") {
+    for (const [section, keywords] of PALETTE_SETTINGS) entries.push({ id: `setting:${section}`, label: section, detail: "Setting", keywords, target: { kind: "setting", section } });
+    action("settings", "Open Settings"); action("swarms", "Open Swarms"); action("add-project", "Add project…");
+  }
+  action("report", "Report a problem…", "Action", "help support");
+  return entries;
+}
+
+/** Stable element outside the app's redraw root, so polling cannot replace the search field. */
+export function openCommandPalette() {
+  if (state.role === "fresh" || state.setup) return;
+  if (palette) { closeCommandPalette(); return; }
+  // A palette never stacks over another modal, where Escape could close both.
+  if (document.querySelector('[aria-modal="true"]')) return;
+  const input = h("input", { role: "combobox", "aria-label": "Search commands", "aria-autocomplete": "list", "aria-expanded": "true", "aria-controls": "command-results", autocomplete: "off", spellcheck: "false", placeholder: "Jump to a project, task, agent or action…" });
+  const list = h("div", { id: "command-results", class: "command-results", role: "listbox", "aria-label": "Destinations" });
+  const status = h("p", { class: "command-status", role: "status" });
+  const close = button("esc", () => closeCommandPalette(), "command-close"); close.setAttribute("aria-label", "Close command palette");
+  const el = h("div", { class: "command-scrim" }, h("section", { class: "command-palette", role: "dialog", "aria-modal": "true", "aria-label": "Command palette" },
+    h("div", { class: "command-search" }, input, close), list, status,
+    h("footer", { class: "command-footer" }, h("span", {}, h("kbd", {}, "↑ ↓"), " navigate"), h("span", {}, h("kbd", {}, "↵"), " open"), h("span", {}, h("kbd", {}, "esc"), " close"))));
+  const current: Palette = { el, input, list, status, entries: destinations(), results: [], selected: 0, returnTo: document.activeElement instanceof HTMLElement ? document.activeElement : null, pending: new Set(state.projects.map((p) => p.id)), failed: new Map() };
+  palette = current;
+  input.addEventListener("input", () => { current.selected = 0; draw(current, false); });
+  el.addEventListener("click", (e) => { if (e.target === el) closeCommandPalette(); });
+  document.body.append(el); draw(current); input.focus();
+  if (state.role === "host") {
+    const setting = (section: string, keywords: string) => {
+      if (palette !== current) return;
+      current.entries.push({ id: `setting:${section}`, label: section, detail: "Setting", keywords, target: { kind: "setting", section } });
+      draw(current);
+    };
+    void call<{ bots?: { aliases?: Record<string, unknown> } }>("get_settings", {}).then((data) => {
+      if (Object.keys(data?.bots?.aliases ?? {}).length) setting("Try a bot", "plow send test message");
+    }).catch(() => {});
+    void call<{ available: boolean }>("voice_status", {}).then(async (status) => {
+      if (!status || palette !== current) return;
+      await call("voice_voiceprint", {});
+      setting("Your voice", "voiceprint speaker record sample");
+    }).catch(() => {});
+  }
+  for (const p of state.projects) void call<Bead[]>("beads_list", { id: p.id }).then((tasks) => {
+    if (palette !== current) return;
+    current.entries.push(...tasks.map((task): PaletteEntry => ({ id: `task:${p.id}:${task.id}`, label: task.title, detail: `${beadLabel(task.id, task.issue_type === "epic")} · ${p.name} · ${task.status.replaceAll("_", " ")}`, keywords: `${task.id} ${task.assignee ?? ""}`, target: { kind: "task", project: p.id, task: task.id } })));
+  }).catch(() => { if (palette === current) current.failed.set(p.id, p.name); }).finally(() => {
+    if (palette !== current) return;
+    current.pending.delete(p.id); draw(current);
+  });
+}
+
+export function closeCommandPalette(restore = true) {
+  const current = palette; if (!current) return;
+  palette = null; current.el.remove();
+  if (restore) {
+    const target = current.returnTo?.isConnected ? current.returnTo : document.querySelector<HTMLElement>(".command-launch");
+    target?.focus({ preventScroll: true });
+  }
+}
+
+function draw(current: Palette, keepSelection = true) {
+  const selectedId = keepSelection ? current.results[current.selected]?.id : undefined;
+  current.results = paletteMatches(current.entries, current.input.value);
+  current.selected = Math.max(0, current.results.findIndex((e) => e.id === selectedId));
+  current.list.replaceChildren();
+  let group = "";
+  let container = current.list;
+  for (const [index, entry] of current.results.entries()) {
+    const kind = entry.target.kind;
+    if (kind !== group) { container = h("div", { role: "group", "aria-label": headings[kind] }, h("h2", { role: "presentation" }, headings[kind])); current.list.append(container); group = kind; }
+    const row = button([h("span", { class: "command-option-label" }, entry.label), h("span", { class: "command-option-detail" }, entry.detail)], () => activate(entry), "command-option");
+    row.id = `command-result-${index}`; row.setAttribute("role", "option"); row.setAttribute("tabindex", "-1"); row.setAttribute("aria-selected", String(index === current.selected));
+    row.addEventListener("pointermove", () => { current.selected = index; highlight(current); });
+    container.append(row);
+  }
+  highlight(current);
+  current.status.textContent = [!current.results.length ? "No matching destinations." : "", current.pending.size ? "Loading tasks…" : "", current.failed.size ? `Tasks unavailable in ${[...current.failed.values()].join(", ")}.` : ""].filter(Boolean).join(" ");
+  current.status.hidden = !current.status.textContent;
+}
+function highlight(current: Palette) {
+  const rows = current.list.querySelectorAll<HTMLElement>(".command-option");
+  rows.forEach((row, index) => row.setAttribute("aria-selected", String(index === current.selected)));
+  const active = rows[current.selected];
+  if (active) current.input.setAttribute("aria-activedescendant", active.id);
+  else current.input.removeAttribute("aria-activedescendant");
+}
+function activate(entry: PaletteEntry) {
+  closeCommandPalette(false);
+  const t = entry.target;
+  if (t.kind === "project") { select(t.project); setView("chat"); }
+  else if (t.kind === "task") { select(t.project); setView("board"); void openBead(t.task); }
+  else if (t.kind === "agent") { const p = state.projects.find((p) => p.id === t.project); if (p) { select(p.id); setView("chat"); openLive(p, t.agent); } }
+  else if (t.kind === "setting") { setMode({ kind: "settings" }); focusSettingsSection(t.section); }
+  else {
+    const p = selectedProject();
+    if (["chat", "board", "memory"].includes(t.action)) { setMode({ kind: "view" }); setView(t.action as "chat" | "board" | "memory"); }
+    else if (t.action === "settings") setMode({ kind: "settings" });
+    else if (t.action === "swarms") setMode({ kind: "kitchens" });
+    else if (t.action === "add-project") setMode({ kind: "add" });
+    else if (t.action === "report") openReport();
+    else if (p && ["add-agent", "invite"].includes(t.action)) { setMode({ kind: "view" }); openDialog(t.action === "invite" ? "invite" : "bots", p.id); }
+    else if (p && t.action === "message") { setMode({ kind: "view" }); setView("chat"); document.querySelector<HTMLTextAreaElement>(".composer-wrap textarea")?.focus(); }
+  }
+}
+
+export function installCommandPalette() {
+  document.addEventListener("keydown", (e) => {
+    if (e.isComposing) return;
+    if (e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); e.stopImmediatePropagation(); openCommandPalette(); return; }
+    const current = palette; if (!current) return;
+    if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); closeCommandPalette(); }
+    else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault(); e.stopImmediatePropagation();
+      const n = current.results.length; if (n) current.selected = (current.selected + (e.key === "ArrowDown" ? 1 : n - 1)) % n;
+      highlight(current); current.list.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+    } else if (e.key === "Enter" && e.target === current.input) { e.preventDefault(); e.stopImmediatePropagation(); const entry = current.results[current.selected]; if (entry) activate(entry); }
+    else if (e.key === "Tab") {
+      e.preventDefault(); e.stopImmediatePropagation();
+      const close = current.el.querySelector<HTMLButtonElement>(".command-close")!;
+      (document.activeElement === current.input ? close : current.input).focus();
+    }
+  }, true);
+}
+export function commandPaletteButton() {
+  return button(["Search", h("kbd", {}, "⌘K")], () => openCommandPalette(), "add command-launch");
+}

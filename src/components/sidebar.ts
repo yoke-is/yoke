@@ -1,3 +1,4 @@
+import { commandPaletteButton } from "../commandPalette";
 import logoUrl from "../assets/yoke-logo.svg";
 import { loadProjects, removeProject, renameProject, select, setMode, state } from "../app";
 import { controlContext, projectContext, withContext } from "../context";
@@ -12,12 +13,13 @@ import { SwarmIcon } from "./swarmIcon";
 import { trashButton } from "./trash";
 import { versionLabel } from "./versionLabel";
 import { personChip } from "../signin";
+import { withShortcut } from "../shortcuts";
 
 export function sidebar(): HTMLElement {
   ensureLights();
   const list = h("ul", { class: "projects" });
   // Other Macs' agents are listed under Remote in the agents panel instead.
-  for (const p of state.projects.filter((x) => !isRemoteAgent(x))) {
+  for (const [i, p] of state.projects.filter((x) => !isRemoteAgent(x)).entries()) {
     const current = p.id === state.selected;
     const li = withContext(h("li", {}), projectContext(p, current));
     if (state.mode.kind === "rename" && state.mode.id === p.id) {
@@ -31,6 +33,7 @@ export function sidebar(): HTMLElement {
         mono.setAttribute("aria-label", `Status ${light.color}: ${light.why}`);
       }
       const row = button([mono, h("span", { class: "name" }, p.name), h("span", { class: "sub" }, subtitle(p))], () => select(p.id), "proj");
+      if (i < 9) withShortcut(row, `project-${i + 1}`);
       if (current) row.setAttribute("aria-current", "true");
       li.append(row);
       const badge = allocationBadge(p.id);
@@ -56,18 +59,19 @@ export function sidebar(): HTMLElement {
       { class: "side-head" },
       h("h2", {}, "Projects"),
       // Adding projects and Settings (bots, tool paths) are the host's (D9).
-      state.role === "guest" ? null : withContext(iconButton(Plus, "Add project", () => setMode({ kind: "add" }), "add-proj"), controlContext("Add a project to Yoke")),
+      state.role === "guest" ? null : withContext(withShortcut(iconButton(Plus, "Add project", () => setMode({ kind: "add" }), "add-proj"), "new-project"), controlContext("Add a project to Yoke")),
     ),
     state.loadError ? h("p", { class: "error" }, state.loadError.message) : null,
     list,
     h("div", { class: "grow" }),
     personChip(),
+    commandPaletteButton(),
     state.role === "guest"
       ? null
-      : withContext(button([icon(SwarmIcon), "Swarms"], () => setMode({ kind: "kitchens" }), "add"), controlContext("Open Swarms: every project's Concierge and agents")),
+      : withContext(withShortcut(button([icon(SwarmIcon), "Swarms"], () => setMode({ kind: "kitchens" }), "add"), "swarms"), controlContext("Open Swarms: every project's Concierge and agents")),
     state.role === "guest"
       ? null
-      : withContext(button([icon(Settings), "Settings"], () => setMode({ kind: "settings" }), "add"), controlContext("Open Settings: Plow, tool paths and updates")),
+      : withContext(withShortcut(button([icon(Settings), "Settings"], () => setMode({ kind: "settings" }), "add"), "settings"), controlContext("Open Settings: Plow, tool paths and updates")),
     versionLabel(),
   );
 }
