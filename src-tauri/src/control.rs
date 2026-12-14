@@ -604,6 +604,8 @@ impl Control {
         // only gets the message once it has resumed.
         if stopping && ack == Ack::Done && !self.rec.stop_ids.contains(&id) {
             self.rec.stop_ids.push(id.clone());
+            // An unsent report is from an earlier stop: this one's report replaces it.
+            self.rec.stop_report = None;
         }
         let remembered = if stopping && ack == Ack::Done {
             Ack::AlreadyHandled
@@ -1573,7 +1575,8 @@ fn session(
     })
 }
 
-/// Where a stop left the swarms, as the phone reads it.
+/// Where a stop left the swarms, as the phone reads it. Each swarm is `{"name", "host"}`, with
+/// no `host` for this Mac's own.
 fn stopped(st: &crate::stop::StopState) -> serde_json::Value {
     use crate::stop::Outcome;
     let with = |f: &dyn Fn(Outcome) -> bool| -> Vec<serde_json::Value> {
@@ -2333,25 +2336,37 @@ mod tests {
     /// answers only once `gate` is passed. Never runs `kitchen`.
     struct Swarms {
         targets: Vec<crate::store::KitchenRef>,
-        gate: Option<Arc<std::sync::Barrier>>,
+        gate: Option<Arc<Gate>>,
         /// The project list can't be read, so the pass checks nothing.
         broken: bool,
     }
 
-    /// Lets the slow kitchen's suspend finish when the test ends, even one that panicked first.
-    struct Release(Arc<std::sync::Barrier>, bool);
+    /// Holds the slow kitchen's suspend until opened; opening needs no waiter.
+    #[derive(Default)]
+    struct Gate {
+        open: Mutex<bool>,
+        changed: std::sync::Condvar,
+    }
 
-    impl Release {
-        fn now(&mut self) {
-            if !std::mem::replace(&mut self.1, true) {
-                self.0.wait();
+    impl Gate {
+        fn open(&self) {
+            *self.open.lock().unwrap() = true;
+            self.changed.notify_all();
+        }
+        fn wait(&self) {
+            let mut open = self.open.lock().unwrap();
+            while !*open {
+                open = self.changed.wait(open).unwrap();
             }
         }
     }
 
+    /// Opens the gate when the test ends, even one that panicked first.
+    struct Release(Arc<Gate>);
+
     impl Drop for Release {
         fn drop(&mut self) {
-            self.now();
+            self.0.open();
         }
     }
 
@@ -2397,7 +2412,7 @@ mod tests {
         }
     }
 
-    fn swarms(hosts: &[(&str, &str)], gate: Option<Arc<std::sync::Barrier>>) -> Arc<Swarms> {
+    fn swarms(hosts: &[(&str, &str)], gate: Option<Arc<Gate>>) -> Arc<Swarms> {
         Arc::new(Swarms {
             targets: hosts
                 .iter()
@@ -2503,8 +2518,8 @@ mod tests {
     #[test]
     fn a_swarm_still_stopping_when_the_wait_runs_out_is_reported_as_stopping() {
         let d = tempfile::tempdir().unwrap();
-        let gate = Arc::new(std::sync::Barrier::new(2));
-        let _release = Release(Arc::clone(&gate), false);
+        let gate = Arc::new(Gate::default());
+        let _release = Release(Arc::clone(&gate));
         let stop = Arc::new(crate::stop::Stop::load(d.path()));
         stop.set_kitchens(swarms(
             &[(crate::store::LOCAL, "a"), ("slow", "c")],
@@ -2526,8 +2541,8 @@ mod tests {
     }
 
     /// Like `relay_once`, but once an ack arrives it resets the socket, as a dropped
-    /// connection does, so the Mac's next send fails.
-    fn relay_reset_after_ack(l: &std::net::TcpListener, frame: Wire) -> Vec<Wire> {
+    /// connection does, so the Mac's next send fails; then it opens `gate`.
+    fn relay_reset_after_ack(l: &std::net::TcpListener, frame: Wire, gate: &Gate) -> Vec<Wire> {
         use std::os::fd::AsRawFd;
         let (tcp, _) = l.accept().unwrap();
         tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
@@ -2561,16 +2576,19 @@ mod tests {
         };
         assert_eq!(set, 0);
         drop(ws);
+        // Give the reset a moment to reach the Mac's side before its report can go.
+        std::thread::sleep(Duration::from_millis(100));
+        gate.open();
         got
     }
 
     #[test]
     fn a_report_lost_with_the_socket_reaches_the_phone_on_the_next_connection() {
         let d = tempfile::tempdir().unwrap();
-        let gate = Arc::new(std::sync::Barrier::new(2));
-        let mut release = Release(Arc::clone(&gate), false);
+        let gate = Arc::new(Gate::default());
+        let _release = Release(Arc::clone(&gate));
         let stop = Arc::new(crate::stop::Stop::load(d.path()));
-        // The slow swarm holds the report back until the relay has reset the socket.
+        // The slow swarm holds the stop, and so its report, until the relay has reset the socket.
         stop.set_kitchens(swarms(
             &[(crate::store::LOCAL, "a"), ("slow", "c")],
             Some(Arc::clone(&gate)),
@@ -2580,7 +2598,7 @@ mod tests {
         let host = StopHost {
             stop: Arc::clone(&stop),
             halt: Arc::clone(&halt),
-            wait: Duration::from_millis(800),
+            wait: STOP_REPORT_WAIT,
         };
         let token: crate::relay::Token = Arc::new(|| Ok("t".into()));
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2592,7 +2610,7 @@ mod tests {
             serde_json::json!({"op": "stop"}),
         );
         let got = std::thread::scope(|s| {
-            let relay = s.spawn(|| relay_reset_after_ack(&l, frame));
+            let relay = s.spawn(|| relay_reset_after_ack(&l, frame, &gate));
             run(&ctl, &host, &token, &url, &halt);
             relay.join().unwrap()
         });
@@ -2612,10 +2630,6 @@ mod tests {
         );
 
         // After Resume the phone retries the same id: it hears where the stop got.
-        release.now();
-        while !stop.state().settled {
-            std::thread::sleep(Duration::from_millis(20));
-        }
         stop.resume(&[]).unwrap();
         halt.store(false, Ordering::Relaxed);
         let retry = cmd(
@@ -2631,11 +2645,8 @@ mod tests {
         });
         let c = ctl.lock().unwrap();
         let r = report(&c, &got);
-        assert_eq!(r["settled"], false);
-        assert_eq!(
-            r["stopping"],
-            serde_json::json!([{"name": "c", "host": "slow"}])
-        );
+        assert_eq!(r["settled"], true);
+        assert_eq!(r["not_stopped"], serde_json::json!([]));
         assert!(c.rec.stop_report.is_none(), "sent, so forgotten");
         assert!(c.rec.stop_ids.is_empty());
     }
@@ -2677,8 +2688,17 @@ mod tests {
         // Not sent yet: the phone's retry of either id gets the report, not a bare ack.
         let again = c.on_frame(cmd(&c, 3, "s2", serde_json::json!({"op": "stop"})), &host);
         assert_eq!(report_ids(&c, &again), ["s2"]);
+        // A new stop drops the old outcome: a retry hears nothing stale before it runs.
+        let f = cmd(&c, 5, "s3", serde_json::json!({"op": "stop"}));
+        c.on_frame(f, &host);
+        assert!(c.unsent_reports().is_empty());
+        let again = c.on_frame(cmd(&c, 6, "s2", serde_json::json!({"op": "stop"})), &host);
+        assert_eq!(
+            acks(&c, &again),
+            [serde_json::json!({"status": "already_handled"})]
+        );
         c.reports_sent();
-        let again = c.on_frame(cmd(&c, 4, "s1", serde_json::json!({"op": "stop"})), &host);
+        let again = c.on_frame(cmd(&c, 7, "s1", serde_json::json!({"op": "stop"})), &host);
         assert_eq!(
             acks(&c, &again),
             [serde_json::json!({"status": "already_handled"})]
