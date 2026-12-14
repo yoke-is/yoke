@@ -59,10 +59,21 @@ impl Move {
     }
 }
 
-/// Kitchen's pause reasons for a plan, spend or rate limit.
+/// Kitchen's pause reasons for a plan, spend or rate limit: the CLI's error type
+/// leads the text ("rate_limit: …") or is quoted in it as JSON. Other errors
+/// that mention a limit ("exceed context limit") are not limits, and the
+/// banner (`limitBannerLogic.ts`) counts the same ones.
 pub fn is_limit_pause(reason: &str) -> bool {
-    let r = reason.to_ascii_lowercase();
-    r.contains("limit")
+    const TYPES: [&str; 2] = ["rate_limit", "billing_error"];
+    TYPES.iter().any(|t| {
+        let lead = reason.strip_prefix(t).is_some_and(|rest| {
+            !rest
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_')
+        });
+        lead || reason.contains(&format!("\"{t}\""))
+    })
 }
 
 fn account_of(c: &Cook) -> String {
@@ -729,6 +740,21 @@ mod tests {
     }
 
     const SPEND: &str = "rate_limit: You've hit your monthly spend limit";
+
+    #[test]
+    fn only_limit_errors_count_as_limit_pauses() {
+        assert!(is_limit_pause(SPEND));
+        assert!(is_limit_pause(
+            "billing_error: Your credit balance is too low"
+        ));
+        assert!(is_limit_pause(r#"{"kind":"rate_limit"}"#));
+        assert!(!is_limit_pause(
+            "invalid_request: input length and max_tokens exceed context limit"
+        ));
+        assert!(!is_limit_pause("server_error: rate limiter unavailable"));
+        assert!(!is_limit_pause("rate_limiter: down"));
+        assert!(!is_limit_pause("waiting for login"));
+    }
 
     #[test]
     fn moves_a_limit_paused_agent_to_the_roomiest_other_account() {
