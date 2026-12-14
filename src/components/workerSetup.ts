@@ -1,21 +1,55 @@
 import { call } from "../app";
 import { button, h } from "../dom";
-import { workerProblem, type WorkerTarget, type WorkerCheck } from "../workerSetupLogic";
+import { workerProblem, type NearbyMac, type WorkerTarget, type WorkerCheck } from "../workerSetupLogic";
 import "../workerSetup.css";
 
 /** The form stays attached to its own operation while the Swarms page refreshes. */
 let built: HTMLElement | null = null;
+let firstLook: (() => void) | null = null;
+/** Looks for the person's other Macs the first time the setup is opened, not on every page build. */
+export function workerSetupShown(): void { const run = firstLook; firstLook = null; run?.(); }
 export function workerSetup(): HTMLElement {
   if (built) return built;
   const field = (name: string, placeholder: string) => {
     const input = h("input", { placeholder, required: "", autocomplete: "off" }) as HTMLInputElement;
     return { input, label: h("label", {}, name, input) };
   };
-  const host = field("Mac SSH address", "you@worker-mac.local");
+  const host = field("Mac address", "you@worker-mac.local");
+  host.label.hidden = true;
   const folder = field("Project folder on that Mac", "/Users/you/projects/app");
   const name = field("Swarm name", "Worker swarm");
   const result = h("div", { class: "worker-result", "aria-live": "polite" });
-  const form = h("form", { class: "worker-form" }, host.label, folder.label, name.label);
+  const macs = h("div", { class: "worker-macs", role: "radiogroup", "aria-label": "Mac to set up" });
+  const finding = h("p", { class: "note", "aria-live": "polite" });
+  const typeInstead = button("Type its address instead", () => { host.label.hidden = false; typeInstead.hidden = true; host.input.focus(); }, "link");
+  const lookAgain = button("Look again", () => void look(), "link");
+  lookAgain.hidden = true;
+  const choose = (m: NearbyMac) => { host.input.value = m.host; if (!name.input.value.trim()) name.input.value = m.name; };
+  host.input.addEventListener("input", () => macs.querySelectorAll<HTMLInputElement>("input").forEach(r => r.checked = false));
+  let looking = 0;
+  async function look() {
+    const mine = ++looking;
+    finding.textContent = "Looking for Macs on this network…";
+    macs.replaceChildren();
+    lookAgain.hidden = true;
+    let found: NearbyMac[] = [];
+    try { const got = await call<NearbyMac[]>("nearby_macs"); if (Array.isArray(got)) found = got; } catch { /* Show the Remote Login help below. */ }
+    if (mine !== looking) return;
+    lookAgain.hidden = false;
+    finding.textContent = found.length
+      ? "Pick the Mac to set up."
+      : "No other Macs found. On the Mac you want to use, open System Settings, then General, then Sharing, and turn on Remote Login. Then look again.";
+    if (!found.length) { host.label.hidden = false; typeInstead.hidden = true; }
+    macs.replaceChildren(...found.map(m => {
+      const radio = h("input", { type: "radio", name: "worker-mac", value: m.host }) as HTMLInputElement;
+      radio.addEventListener("change", () => choose(m));
+      return h("label", { class: "worker-mac" }, radio, h("span", {}, m.name), h("small", {}, m.host));
+    }));
+    if (found.length === 1 && !host.input.value.trim()) { (macs.querySelector("input") as HTMLInputElement).checked = true; choose(found[0]); }
+    paint();
+  }
+  const picker = h("fieldset", { class: "worker-picker" }, h("legend", {}, "Which Mac?"), finding, macs, h("div", { class: "worker-picker-links" }, lookAgain, typeInstead), host.label);
+  const form = h("form", { class: "worker-form" }, picker, folder.label, name.label);
   let target: WorkerTarget;
   let current: WorkerCheck | null = null;
   let busy = false;
@@ -30,7 +64,8 @@ export function workerSetup(): HTMLElement {
   const error = h("p", { class: "worker-error", role: "alert" });
   const paint = () => {
     check.disabled = busy;
-    for (const input of [host.input, folder.input, name.input]) input.disabled = busy || !!current;
+    for (const input of [host.input, folder.input, name.input, ...macs.querySelectorAll<HTMLInputElement>("input")]) input.disabled = busy || !!current;
+    lookAgain.disabled = typeInstead.disabled = busy || !!current;
     cancel.hidden = !busy && !signing && (!current || current.phase === "running");
     if (!current) return;
     const c = current;
@@ -98,7 +133,8 @@ export function workerSetup(): HTMLElement {
   built = h("section", { class: "worker-setup", "aria-label": "Set up a worker Mac" },
     h("h3", {}, "Set up a worker Mac"),
     h("p", {}, "Yoke checks your other Mac, installs the tools it needs, and starts its agents. You only sign in."),
-    h("p", { class: "note" }, "Use a Mac already reachable over SSH. Only Yoke's setup downloads are cleaned up; your files stay put."),
+    h("p", { class: "note" }, "Only Yoke's setup downloads are cleaned up; your files stay put."),
     form, check, cancel, error, result);
+  firstLook = () => void look();
   return built;
 }

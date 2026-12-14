@@ -923,6 +923,8 @@ pub const REFUSED: &[(&str, &str)] = &[
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // Cancel remains available; worker::act refuses every other action while stopped.
     "worker_setup",
+    // A few seconds of local Bonjour browsing; it contacts no Mac and starts nothing.
+    "nearby_macs",
     "deploy_inspect",
     "stop_state",
     "stop_suspended_kitchens",
