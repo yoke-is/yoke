@@ -94,9 +94,13 @@ export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, select: (id
     prev.dataset.memoryFocus = "page:previous"; next.dataset.memoryFocus = "page:next";
     pagination.append(prev, h("span", { "aria-live": "polite" }, `Page ${layout.page + 1} of ${layout.pages}`), next);
   }
+  const panel = focus.kind === "project" ? null : sidePanel({ name: "memory", label: focus.kind === "group" ? `${focus.title} panel` : "Thought detail", kicker: kind(focus), title: thoughtTitle(focus), onClose: close }, detail);
+  // A redraw puts keyboard focus back on the panel's X or resize edge, as on any map control.
+  panel?.querySelector<HTMLElement>(".side-panel-close")?.setAttribute("data-memory-focus", "panel:close");
+  panel?.querySelector<HTMLElement>(".side-panel-resize")?.setAttribute("data-memory-focus", "panel:resize");
   const section = h("section", { class: "mem-map", "aria-label": "Memory map", "data-focus": focus.id, "data-project": graph.nodes.get("project")!.title }, header,
     h("div", { class: "mem-plex" }, h("div", { class: "mem-plex-viewport" }, map),
-      focus.kind === "project" ? null : sidePanel({ name: "memory", label: focus.kind === "group" ? `${focus.title} panel` : "Thought detail", kicker: kind(focus), title: thoughtTitle(focus), onClose: close }, detail)),
+      panel),
     h("footer", { class: "mem-map-legend" }, h("span", {}, "Explore any title to open it beside the map · Esc closes it"), pagination));
   const lines = () => {
     if (!map.isConnected) return;
