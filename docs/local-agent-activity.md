@@ -3,7 +3,9 @@
 The monitor button at the top right of the project bar opens the
 **Agent-to-agent chat log**, a side panel beside the current view that lists local
 agent tickets, reports, observed roster changes and agent messages as collapsed
-rows. Drag its inner edge to resize it; its X or Escape closes it. A report carrying
+rows. It draws the newest 200; Show earlier above them adds 200 more at a time, and
+while you are scrolled up new lines arrive below without moving what you are reading.
+Drag its inner edge to resize it; its X or Escape closes it. A report carrying
 `<!-- yoke:needs-answer -->` also stays in the project chat until the viewer answers
 it. Expanding a row shows its full original text. The swarm runtime's
 acknowledgment flag means the lead agent received the report, not that a person answered.
