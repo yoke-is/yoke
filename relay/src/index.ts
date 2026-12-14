@@ -1,6 +1,7 @@
 import { authLogo, signInPage, type SignInEnv } from "./sign-in";
 import { CreditAccount, credits, type CreditEnv } from "./credits";
 import { memory, type SparkleEnv } from "./sparkle";
+import { speech } from "./speech";
 import { deleteAccount } from "./account";
 import { joinResponse } from "./join";
 import { Directory, Mailbox, mail, type MailEnv } from "./mail";
@@ -135,6 +136,8 @@ export default {
     if (pathname.startsWith("/api/mail/")) return mail(request, env, pathname.slice("/api/mail".length));
 
     if (pathname.startsWith("/api/memory/")) return memory(request, env, pathname.slice("/api/memory".length));
+
+    if (pathname.startsWith("/api/speech/")) return speech(request, env, pathname.slice("/api/speech".length));
 
     // Every other room route belongs to that room's Durable Object, which checks its own tokens.
     const m = pathname.match(/^\/api\/rooms\/([0-9a-f]{32})(\/.*)$/);
