@@ -415,6 +415,19 @@ function agentRequests(id: string): AgentRequestState[] {
 }
 /** A poll's answer with the host's request controls, as `chat_poll` and `chat_agent_action` send it. */
 const agentSnapshot = (cmd: string, id: string, events: ChatEvent[], since?: unknown) => ({ ...polled(cmd, id, events, since), agent_requests: agentRequests(id) });
+// `?remote-recovery`: a fake remote permission recovery, with no network calls.
+if (params.has("remote-recovery") && !thread(seed[0].id).some((e) => e.id === "01RECOVERYDONE")) {
+  const at = Date.now() - 60_000;
+  const from = { name: "Yoke", project: seed[0].id };
+  const to = { name: "AP · Fake worker", project: seed[1].id };
+  record(seed[0].id, { type: "posted", id: "01RECOVERYPREVIEW", at, file: "remote-preview.md", text: "Browser preview · fake remote only. No Mac contacted." });
+  for (const [i, text] of [
+    "AP is waiting on a permission prompt on Fake worker. Checking the refusal option.",
+    "Sent Escape to decline the permission request. Yoke sent no approval key.",
+    "The permission prompt cleared after Escape.",
+    "Message queued for AP: Continue with the fake fixture; leave the protected file alone.",
+  ].entries()) record(seed[0].id, { type: "agent_chat", id: i === 3 ? "01RECOVERYDONE" : `01RECOVERY${i}`, at: at + (i + 1) * 1000, from, to, text });
+}
 
 // `?agentactivity`: routine activity is collapsible; a marked permission question stays visible.
 if (params.has("agentactivity") && !thread(seed[0].id).some((e) => e.id === "01ACTIVITYTICKET")) {
