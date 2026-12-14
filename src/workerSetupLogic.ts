@@ -1,3 +1,5 @@
+/** A Mac on this network that accepts SSH, as Bonjour names it. */
+export interface NearbyMac { name: string; host: string }
 export interface WorkerTarget { host: string; folder: string; name: string; signin_code?: string }
 export interface WorkerCheck {
   phase: "missing" | "signin" | "ready" | "running" | "blocked";

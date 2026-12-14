@@ -80,3 +80,28 @@ it('shows recovery actions when supervisor cleanup needs attention',async()=>{
  expect(app.call.mock.calls.at(-1)?.[1].action).toBe('start');
  expect(view.textContent).toContain('Worker running');
 });
+async function opened(macs:unknown){const {workerSetup,workerSetupShown}=await import('./workerSetup');app.call.mockImplementation(async(cmd:string)=>{if(cmd!=='nearby_macs')return undefined;if(macs instanceof Error)throw macs;return macs;});const view=workerSetup();document.body.append(view);workerSetupShown();await flush();return view;}
+const address=(view:HTMLElement)=>view.querySelector<HTMLInputElement>('input[placeholder="you@worker-mac.local"]')!;
+it('lists the Macs on this network by name and checks the one picked, named after it',async()=>{
+ const view=await opened([{name:'Pool House iMac',host:'Pool-House-iMac.local'},{name:'Studio Mac mini',host:'Studio-Mac-mini.local'}]);
+ expect([...view.querySelectorAll('.worker-mac span')].map(s=>s.textContent)).toEqual(['Pool House iMac','Studio Mac mini']);
+ expect(address(view).closest('label')!.hidden).toBe(true);
+ view.querySelectorAll<HTMLInputElement>('.worker-mac input')[1].click();
+ view.querySelectorAll('input')[3].value='/Users/fake/project';
+ app.call.mockResolvedValueOnce({phase:'missing',free_gb:42,tools:[],detail:'Missing tools'});click(view,'Check this Mac');await flush();
+ expect(app.call.mock.calls.at(-1)).toEqual(['worker_setup',{target:{host:'Studio-Mac-mini.local',folder:'/Users/fake/project',name:'Studio Mac mini'},action:'check'}]);
+});
+it('picks the only Mac found and looks only once, when setup is first opened',async()=>{
+ const view=await opened([{name:'Pool House iMac',host:'Pool-House-iMac.local'}]);
+ const {workerSetupShown}=await import('./workerSetup');workerSetupShown();await flush();
+ expect(app.call.mock.calls.filter(c=>c[0]==='nearby_macs')).toHaveLength(1);
+ expect(view.querySelector<HTMLInputElement>('.worker-mac input')!.checked).toBe(true);
+ expect(address(view).value).toBe('Pool-House-iMac.local');
+});
+it('explains Remote Login when no Mac answers and still lets the person type an address',async()=>{
+ const view=await opened(new Error('dns-sd failed'));
+ expect(view.textContent).toContain('turn on Remote Login');
+ expect(address(view).closest('label')!.hidden).toBe(false);
+ app.call.mockResolvedValueOnce([{name:'Pool House iMac',host:'Pool-House-iMac.local'}]);click(view,'Look again');await flush();
+ expect(view.querySelector('.worker-mac span')!.textContent).toBe('Pool House iMac');
+});
