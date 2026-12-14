@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
-import { agentChatLog, projectChatEvents, type AgentChat } from "./agentChatLogic";
+import { agentChatLog, interleaveByTime, projectChatEvents, type AgentChat } from "./agentChatLogic";
 import { HOST, isMine, mergePolled, turns, type ChatEvent } from "./thread";
 import { itemsIn } from "./attention";
 
@@ -68,4 +68,35 @@ it("keeps a second agent's question shown and counted after the viewer answers o
   expect(waitingOnYou(events, HOST)).toBe(1);
   // A message to the Concierge, addressed to no agent, still answers every question before it.
   expect(waitingOnYou([...events, { ...sent, id: "general", text: "Thanks both" }], HOST)).toBe(0);
+});
+
+describe("interleaveByTime", () => {
+  const spliced = (rows: { at: number; k: string }[], items: { at: number; k: string }[]) => {
+    const out = [...rows];
+    for (const e of items) {
+      const before = out.findIndex((r) => r.at > e.at);
+      out.splice(before < 0 ? out.length : before, 0, e);
+    }
+    return out;
+  };
+
+  it("puts each item before the first later row, as inserting them one by one would", () => {
+    let seed = 7;
+    const rand = () => (seed = (seed * 16807) % 2147483647) % 50;
+    for (let round = 0; round < 50; round++) {
+      // Reply rows follow their message, so row times are not always sorted.
+      const rows = Array.from({ length: rand() }, (_, i) => ({ at: rand(), k: `r${i}` }));
+      const items = Array.from({ length: rand() }, (_, i) => ({ at: rand(), k: `a${i}` })).sort((a, b) => a.at - b.at);
+      expect(interleaveByTime(rows, items).map((x) => x.k)).toEqual(spliced(rows, items).map((x) => x.k));
+    }
+  });
+
+  it("reads each row's time a bounded number of times, however many items there are", () => {
+    let reads = 0;
+    const row = (at: number) => ({ get at() { reads++; return at; } });
+    const rows = Array.from({ length: 2000 }, (_, i) => row(i * 2));
+    const items = Array.from({ length: 3000 }, (_, i) => ({ at: i }));
+    interleaveByTime(rows, items);
+    expect(reads).toBeLessThan(2 * (rows.length + items.length));
+  });
 });

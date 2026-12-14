@@ -2806,6 +2806,7 @@ fn page_preview_open(
     window: tauri::WebviewWindow,
     previews: State<'_, Arc<page_preview::Previews>>,
     stop: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
     url: String,
 ) -> R<String> {
     if stop.is_stopped() {
@@ -2814,6 +2815,7 @@ fn page_preview_open(
             message: "Resume before loading a page.".into(),
         });
     }
+    page_preview::viewer_may_open(g.mode() == guest::Mode::Guest, &url)?;
     let own = window.url().map_err(|_| UiError {
         kind: "failed".into(),
         message: "Couldn't identify this window.".into(),

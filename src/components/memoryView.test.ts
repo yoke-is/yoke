@@ -267,6 +267,8 @@ describe("the Memory view", () => {
     // An agent's answer to Marcus is his; only what an agent raised unasked is the agents'.
     expect([...agents.querySelectorAll(".mem-timeline .mem-row .mem-text")].map((t) => t.textContent)).toEqual(["Crawls stall on Fridays"]);
     expect(agents.querySelectorAll(".mem-history .mem-row.saved")).toHaveLength(0);
+    // The timeline shows an agent's find, so it never also says there are none.
+    expect(agents.querySelector(".mem-saved-notes .mem-empty")).toBeNull();
     [...agents.querySelectorAll(".mem-filter button")].find((b) => b.textContent === "People")!.dispatchEvent(new Event("click"));
     const people = memoryView(p);
     expect(people.querySelectorAll(".mem-timeline .mem-row:not(.saved)")).toHaveLength(3);
