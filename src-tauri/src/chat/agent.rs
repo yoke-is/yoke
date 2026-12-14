@@ -285,8 +285,8 @@ impl Threads {
         }
         if let Err(error) = transport.send(&target, &cook, &message) {
             eprintln!("yoke: agent request {id}: {error}");
-            crate::store::write_json(&self.dispatch_path(&id), &false)?;
             self.uncertain_note(&source.id, &id)?;
+            crate::store::write_json(&self.dispatch_path(&id), &false)?;
         } else {
             crate::store::write_json(&self.dispatch_path(&id), &true)?;
         }
@@ -790,6 +790,24 @@ mod tests {
         assert_eq!(
             reopened.outbox(&rig.bridge, &source.id).unwrap().events,
             first.events
+        );
+    }
+
+    #[test]
+    fn an_unconfirmed_attempt_explains_itself_even_if_its_outcome_cannot_be_saved() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = rig.project("box", "ad", "/");
+        let source = rig.bridge.store().set_chief(&source.id, "AD").unwrap();
+        let target = rig.project("down", "ap", "/");
+        rig.bridge.store().set_chief(&target.id, "AP").unwrap();
+        request(&rig, &source, "ask.md", "AD", "@AP hello");
+        let t = Threads::new(rig.bridge.store().dir());
+        fs::create_dir_all(&t.dir).unwrap();
+        // Outcomes can't be written under a file.
+        fs::write(t.dir.join("agent-dispatches"), "").unwrap();
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        assert!(
+            matches!(&t.load(&source.id).unwrap()[..], [Event::AgentChat { .. }, Event::Posted { text, .. }] if text.contains("could not confirm delivery"))
         );
     }
 
