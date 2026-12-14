@@ -29,6 +29,10 @@ npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
 npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/orgs/*, /api/health and /join/*
 ```
 
+The Clerk and APNs settings live in the Cloudflare dashboard. `keep_vars = true` in `wrangler.toml` keeps
+them through a deploy; without it a deploy would replace them with the file's (none) and switch room
+sign-in off.
+
 ## Identity (Clerk)
 
 Every route but the join page takes a Clerk OAuth access token, as
@@ -168,6 +172,9 @@ a held member may have at most 20 `send` frames waiting.
 The backlog keeps the last 500 frames or 24 hours, whichever is smaller, with
 `yjs` updates counted apart: the last 500 of them, so a burst of canvas edits
 can't push a guest's `send` out before the host replays it.
+Frames past the 24 hours are deleted by the room's alarm even when nobody
+connects again, and an expired invite is deleted 30 days after it expired
+(until then, redeeming it still answers 410).
 Revoking a member removes all their frames, including `yjs` updates. Replay can
 therefore miss updates, whether they expired or were removed by a revoke, so a
 future `yjs` client must exchange full state after every `hello`.

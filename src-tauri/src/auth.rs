@@ -883,7 +883,7 @@ mod tests {
             match path {
             "/oauth/token" if body.contains("grant_type=authorization_code") => (200, format!(r#"{{"access_token":"{at}","expires_in":86400,"refresh_token":"rt-1"}}"#)),
             "/oauth/token" => (200, format!(r#"{{"access_token":"{at}","expires_in":86400,"refresh_token":"rt-2"}}"#)),
-            "/oauth/userinfo" => (200, r#"{"sub":"user_1","given_name":"Jane","family_name":"Doe","email":"jane@hooli.com"}"#.into()),
+            "/oauth/userinfo" => (200, r#"{"sub":"user_1","given_name":"Jane","family_name":"Doe","email":"jane@example.com"}"#.into()),
             _ => (200, "{}".into()),
         }
         })
@@ -1069,7 +1069,7 @@ mod tests {
             Person {
                 user_id: "user_1".into(),
                 name: "Jane Doe".into(),
-                email: "jane@hooli.com".into(),
+                email: "jane@example.com".into(),
                 org: Some("org_9".into()),
                 org_name: None,
             }

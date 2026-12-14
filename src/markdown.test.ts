@@ -276,3 +276,15 @@ it("keeps image examples as code and replaces oversized images with a short noti
   expect(parseMarkdown(`\`\`\`\n${picture}\n\`\`\``)).toEqual([{ kind: "code", text: picture }]);
   expect(parseMarkdown(`![A](data:image/png;base64,${"a".repeat(6 * 1024 * 1024)})`)).toEqual([para(text("Image too large to display."))]);
 });
+
+describe("table blocks", () => {
+  it("accepts optional outer pipes, pads missing cells and leaves fenced examples alone", () => {
+    expect(parseMarkdown("Name | Value\n--- | :---:\nshort\nnext | one | ignored\n\nend")[0]).toEqual({
+      kind: "table", align: [null, "center"], header: [[text("Name")], [text("Value")]],
+      rows: [[[text("short")], []], [[text("next")], [text("one")]]],
+    });
+    expect(parseMarkdown("```md\n| A | B |\n| --- | --- |\n| a | b |\n```")[0].kind).toBe("code");
+    expect(parseMarkdown("a | b\n---\nx | y")[0].kind).toBe("p");
+    expect(parseMarkdown("a | b\n--- | --- | ---\nx | y")[0].kind).toBe("p");
+  });
+});

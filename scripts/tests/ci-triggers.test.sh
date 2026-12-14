@@ -49,23 +49,51 @@ if [ -z "$classify" ]; then
   echo "FAIL can't read the classify run block in .github/workflows/ci.yml"
   exit 1
 fi
-# The gh stub exercises the old changed-file classifier if it is reintroduced.
-# A Rust PR used to request the same macOS matrix twice (here and in its merge group).
-gh() { printf '%s\n' src-tauri/src/lib.rs; }
-export -f gh
+# git is a stub: `git diff` prints $CHANGED as the changed paths when it is asked for the names of
+# the changes between the fetched base commit and HEAD, and fails otherwise.
+git() {
+  case "$1" in
+    fetch) echo "$*" >> "$fetched" ;;
+    diff)
+      [ "$*" = "diff --name-only --no-renames base123 HEAD" ] || { echo "unexpected git $*" >&2; return 2; }
+      [ -n "$CHANGED" ] && tr ' ' '\n' <<<"$CHANGED"
+      return 0
+      ;;
+    *) echo "unexpected git $*" >&2; return 2 ;;
+  esac
+}
+export -f git
 output=$(mktemp)
-trap 'rm -f "$output"' EXIT
-for event in pull_request merge_group workflow_dispatch schedule; do
+fetched=$(mktemp)
+export fetched
+trap 'rm -f "$output" "$fetched"' EXIT
+classify_case() { # event, changed paths, want
   : > "$output"
-  if [ "$event" = pull_request ]; then want=false; else want=true; fi
-  if GITHUB_REPOSITORY=yoke-is/yoke PR=1 GITHUB_EVENT_NAME="$event" GITHUB_OUTPUT="$output" bash -eu -c "$classify" &&
-      grep -qx "macos=$want" "$output"; then
-    echo "ok   $event macos=$want"
+  : > "$fetched"
+  if BASE=base123 CHANGED="$2" GITHUB_EVENT_NAME="$1" GITHUB_OUTPUT="$output" \
+      bash -eu -c "$classify" > /dev/null && grep -qx "macos=$3" "$output"; then
+    echo "ok   $1 [$2] macos=$3"
   else
-    echo "FAIL $event must set macos=$want"
+    echo "FAIL $1 [$2] must set macos=$3"
+    fail=1
+  fi
+}
+# A PR or merge group runs the macOS legs only when it changes something they check, compared
+# with the base commit, which the shallow clone has to fetch first.
+for event in pull_request merge_group; do
+  classify_case $event src-tauri/src/lib.rs true
+  classify_case $event "src/main.ts src-tauri/Cargo.lock" true
+  classify_case $event "src/main.ts docs/ci.md" false
+  if grep -qx 'fetch --no-tags --depth=1 origin base123' "$fetched"; then
+    echo "ok   $event fetches its base commit"
+  else
+    echo "FAIL $event must fetch its base commit before diffing"
     fail=1
   fi
 done
+# Main runs seed caches, so they always run the macOS legs.
+classify_case workflow_dispatch src/main.ts true
+classify_case schedule "" true
 
 # ci.yml names each release-script test, so one added to scripts/tests/ without a line there would
 # never run. Every test file must have its own `bash <file>` line (present, not proven to run).
