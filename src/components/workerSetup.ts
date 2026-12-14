@@ -86,8 +86,11 @@ export function workerSetup(): HTMLElement {
     } catch {
       if (mine !== browsing) return;
       browser.replaceChildren(
-        h("p", {}, "Yoke couldn't open that folder. Check that the Mac is on with Remote Login turned on and that the folder exists there, or type the folder's path."),
+        h("p", {}, path
+          ? "Yoke couldn't open that folder. Check that the Mac is on with Remote Login turned on and that the folder exists there, or type the folder's path."
+          : "Yoke couldn't open folders on that Mac. Check that it's on with Remote Login turned on, or type the folder's path."),
         button("Try again", () => void openFolder(path), "link"),
+        ...(path && parentFolder(path) ? [button("Up one folder", () => void openFolder(parentFolder(path)!), "link")] : []),
         ...(path ? [button("Start from the home folder", () => void openFolder(""), "link")] : []),
         button("Close", closeBrowser, "link"));
     }
