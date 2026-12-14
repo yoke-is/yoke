@@ -1,4 +1,5 @@
 // Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the toolbar's Add agent.
+import { capacitySection } from "./capacity";
 import { aiSettings } from "./aiSettings";
 import "./settings.css";
 import { AUTONOMY_LEVELS, autonomyState, autonomyOverrides, type RiskCode, type RiskSettings } from "./autonomyLogic";
@@ -14,6 +15,7 @@ import { state } from "./app";
 import { voiceprintSection } from "./voiceprint";
 import { instructionUpdatesSection } from "./instructionUpdates";
 import { stop } from "./stop";
+import { momentNoise } from "./momentNoise";
 import { stopNote } from "./stopLogic";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -70,6 +72,15 @@ let view: HTMLElement | null = null;
 let removeScrollListener: (() => void) | null = null;
 let disposeAi: (() => void) | null = null;
 
+let requestedSection: string | null = null;
+let revealSection: (() => void) | null = null;
+
+/** Select a Settings section, including one whose integration is still loading. */
+export function focusSettingsSection(label: string) {
+  requestedSection = label;
+  revealSection?.();
+}
+
 /** The Settings screen; built once while open so typing survives re-renders. */
 export function settingsView(call: Call, onClose: () => void): HTMLElement {
   if (view) return view;
@@ -78,6 +89,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
   const nav = h("nav", { class: "settings-nav", "aria-label": "Settings sections" });
   const content = h("div", { class: "settings-content" });
   let currentSection = "Autonomy";
+  let settingsLoaded = false;
   let sections: HTMLElement[] = [];
   const updateNav = () => {
     const next = [...content.children].filter((part): part is HTMLElement => part instanceof HTMLElement && part.tagName === "SECTION" && !part.hidden && !!part.querySelector("h2"));
@@ -95,6 +107,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
       return button;
     }));
     highlight(currentSection);
+    revealSection?.();
   };
   const highlight = (label: string) => {
     currentSection = label;
@@ -102,6 +115,21 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
       if (button.textContent === label) button.setAttribute("aria-current", "location");
       else button.removeAttribute("aria-current");
     }
+  };
+  revealSection = () => {
+    if (!settingsLoaded) return;
+    const target = sections.find((part) => part.querySelector("h2")?.textContent === requestedSection);
+    if (!target) return;
+    const label = requestedSection!;
+    queueMicrotask(() => {
+      if (!target.isConnected || requestedSection !== label) return;
+      requestedSection = null;
+      target.scrollIntoView({ block: "start" });
+      highlight(label);
+      const focus = target.querySelector<HTMLElement>("input:not([disabled]), textarea:not([disabled]), button:not([disabled]), select:not([disabled])") ?? target;
+      if (focus === target) target.setAttribute("tabindex", "-1");
+      focus.focus({ preventScroll: true });
+    });
   };
   const onScroll = (event: Event) => {
     const scroller = event.target;
@@ -132,6 +160,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
     } catch (e) {
       status = `Can't load settings: ${msg(e)}`;
     }
+    settingsLoaded = true;
     beforeDraw?.();
     draw();
   };
@@ -157,6 +186,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
   const ai = aiSettings(call);
   disposeAi = ai.dispose;
   const accounts = accountsSection(call);
+  const capacity = capacitySection(call);
   const phone = phoneSection(call);
   const onePassword = onePasswordSection(call);
   const yourVoice = voiceprintSection(call);
@@ -383,6 +413,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
       h("header", { class: "settings-head" }, h("h1", {}, "Settings"), btn("Done", () => close())),
       status ? h("p", { class: "notice" }, status) : null,
       autonomySection,
+      ai.element,
       h(
         "section",
         {},
@@ -408,7 +439,6 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
         }, "save-risk-levels")),
       ),
       accounts,
-      ai.element,
       phone,
       h(
         "section",
@@ -422,6 +452,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
         replacementTable,
         h("div", { class: "row" }, btn("Add replacement", addReplacement)),
       ),
+      capacity,
       yourVoice,
       h(
         "section",
@@ -446,6 +477,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
         h("p", { class: "help" }, "Memory sends a project's chat to Sparkle (sparkle.ai), which finds the decisions, memories and actions in it. Nothing is sent unless you turn a project on here, AI Enabled is on, and credits are available. Memory costs 3 credits per minute of Sparkle's measured chat use. Sparkle keeps what it's sent in your Yoke-managed Sparkle account."),
         ...sendBoxes,
         keyControl,
+        momentNoise(call, state.projects),
       ),
       onePassword,
       h("section", {},
@@ -543,6 +575,8 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
 
 /** Drop the cached screen (e.g. when navigating away). */
 export function closeSettings() {
+  requestedSection = null;
+  revealSection = null;
   disposeAi?.();
   disposeAi = null;
   removeScrollListener?.();

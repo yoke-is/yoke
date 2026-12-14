@@ -8,7 +8,7 @@ import { statusLight, type Light } from "./agentLogic";
 import { chat, loadBeadIds } from "./chat";
 import { waitingOnYou } from "./thread";
 import { readPrompts, waitingAgents, waitingNames } from "./agentPrompts";
-import { isRemoteAgent, isUnreachable, type KitchenStatus, type Project, type UiError } from "./logic";
+import { isRemote, isRemoteAgent, isUnreachable, type KitchenStatus, type Project, type UiError } from "./logic";
 
 export const LIGHT_MS = 15000;
 /** Beads change more slowly than agents and cost a `bd list` each: read them every fourth time. */
@@ -53,9 +53,9 @@ async function readAll() {
           publish(st);
           void readPrompts(p, st);
         } catch (e) {
-          // A failed read shows only where nothing better is known, or where the host is gone.
+          // Remote failures must replace stale activity, including a stopped swarm.
           const had = state.status.get(p.id);
-          if (!had || had === "loading" || "kind" in had || isUnreachable(e as UiError)) state.status.set(p.id, e as UiError);
+          if (isRemote(p.kitchen.host) || !had || had === "loading" || "kind" in had || isUnreachable(e as UiError)) publish(e as UiError);
         } finally {
           reading.delete(p.id);
         }

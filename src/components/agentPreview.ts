@@ -45,6 +45,13 @@ export function agentPreview(project: string, cook: string): HTMLElement {
   return el;
 }
 
+/** Stops the poll now, instead of at its next tick; the next row drawn starts it again. Code
+ * that drops the page (a test's DOM teardown) calls this, since a tick after that finds no page. */
+export function stopPreviews() {
+  window.clearInterval(timer);
+  timer = 0;
+}
+
 function paint(el: HTMLElement, lines: string[]) {
   el.replaceChildren(...lines.map((l) => h("span", { class: "line" }, l)));
   el.hidden = lines.length === 0;
@@ -62,10 +69,7 @@ function onScreen(el: HTMLElement): boolean {
 /** One round: read the previews on screen, oldest first; stop when no panel shows one. */
 export async function pollPreviews() {
   const all = [...document.querySelectorAll<HTMLElement>(".preview[data-cook]")];
-  if (!all.length) {
-    window.clearInterval(timer);
-    timer = 0;
-  }
+  if (!all.length) stopPreviews();
   // Forget agents no panel draws now (retired, or another project's).
   const drawn = new Set(all.map((el) => keyOf(el.dataset.project!, el.dataset.cook!)));
   for (const m of [shown, failures, askedAt]) for (const k of m.keys()) if (!drawn.has(k)) m.delete(k);
