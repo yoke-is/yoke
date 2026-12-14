@@ -3,9 +3,9 @@
 //! `(said by NAME, YYYY-MM-DD HH:MM UTC, yoke message ID)`, so bd keeps it with the memory
 //! and every agent reads it in `bd prime`. The message part is left out when a memory was
 //! written in Yoke's Memory view rather than asked for in a message.
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Said {
     /// The human's name.
     pub by: String,
