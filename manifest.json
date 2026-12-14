@@ -1,5 +1,5 @@
 {
-  "source": "91ca39b4de8add128883a1babe6b37a6e68b7fc4",
+  "source": "d91e70a00789d3a8107341b60cf00cb99055a80f",
   "dirty": false,
   "version": "0.1.13",
   "images": [
@@ -23,6 +23,13 @@
       "width": 1440,
       "height": 960,
       "kind": "app"
+    },
+    {
+      "file": "demo-memory.png",
+      "alt": "Graphite drawing: exploring connected project memories",
+      "width": 320,
+      "height": 180,
+      "kind": "demo"
     },
     {
       "file": "demo-agent-row.png",
@@ -90,13 +97,6 @@
     {
       "file": "demo-task-canvases.png",
       "alt": "Sketch: a task holds several canvases, shown as thumbnails above its comments",
-      "width": 320,
-      "height": 180,
-      "kind": "demo"
-    },
-    {
-      "file": "demo-memory.png",
-      "alt": "Sketch: Memory saves what the project learned, and says what to do when it's empty",
       "width": 320,
       "height": 180,
       "kind": "demo"
