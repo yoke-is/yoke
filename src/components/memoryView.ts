@@ -557,7 +557,8 @@ export function savedMemory(project: string, key: string): SavedMemory | undefin
   call<SavedMemory[]>("memories_list", { id: project })
     .then((list) => {
       forPills.set(project, { list, read: Date.now() });
-      render();
+      // A pill naming a memory that isn't there asks again every PILL_MS: redraw only for news.
+      if (JSON.stringify(list) !== JSON.stringify(got?.list)) render();
     })
     // No detail is shown when the memories can't be read; the pill still opens the view.
     .catch(() => forPills.set(project, { list: got?.list ?? [], read: Date.now() }))
