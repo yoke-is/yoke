@@ -22,7 +22,8 @@ const message = (e: unknown) =>
 
 /** What a room is called in the list: its project here, if this Mac has it open. */
 export function roomLabel(r: OwnedRoom): string {
-  return r.name ?? "Not open on this Mac";
+  if (r.name) return r.name;
+  return r.project ? "A project no longer on this Mac" : "Not open on this Mac";
 }
 
 /** "3 of 50 rooms", so the limit is plain before it is reached. */
@@ -62,7 +63,8 @@ export function roomListSection(call: Call): HTMLElement {
     try {
       await call("room_delete", { room: r.room });
       rooms = rooms.filter((x) => x.room !== r.room);
-      status = `Deleted the room for ${roomLabel(r)}. Its guests were disconnected and its links no longer work.`;
+      const what = r.name ? `the room for ${r.name}` : "the room";
+      status = `Deleted ${what}. Its guests were disconnected and its links no longer work.`;
     } catch (e) {
       status = `Couldn't delete the room: ${message(e)}`;
     }

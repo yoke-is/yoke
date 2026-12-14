@@ -69,6 +69,7 @@ describe("room list", () => {
     expect(rows[0]).toMatch(/^Website · opened /);
     expect(rows[1]).toMatch(/^Not open on this Mac · opened /);
     expect(roomLabel(ELSEWHERE)).toBe("Not open on this Mac");
+    expect(roomLabel({ ...ELSEWHERE, project: "gone" })).toBe("A project no longer on this Mac");
     expect(roomCount(1, 1)).toBe("1 of 1 room");
   });
 
