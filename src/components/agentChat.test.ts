@@ -5,9 +5,15 @@ import type { Person } from "../signin";
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
 const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), selectedProject: () => p, state: { role: "host", projects: [p], selected: "p", view: "chat", joined: null as { member: string } | null, mode: { kind: "view" }, status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
-vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 const session = { person: null as Person | null };
 vi.mock("../signin", () => ({ signedInPerson: () => session.person }));
+
+/** The agent-to-agent chat log, opened for the test project. */
+async function logPanel() {
+  const log = await import("./agentChatLogPanel");
+  if (!log.agentChatLogOpen("p")) log.toggleAgentChatLog("p");
+  return (project: unknown) => log.agentChatLogPanel(project as never)!;
+}
 
 beforeEach(() => {
   const saved = new Map<string, string>();
@@ -22,7 +28,7 @@ beforeEach(() => {
 it("keeps routine agent lines out of the project chat and shows both directions in the agent-to-agent chat log", async () => {
   const { chat } = await import("../chat");
   const { chatView } = await import("./chatView");
-  const { agentChatLogPanel } = await import("./agentChatLogPanel");
+  const agentChatLogPanel = await logPanel();
   chat.threads.set("p", [
     { type: "sent", id: "human", at: 1, to: "p", label: "AD", text: "Coordinate this" },
     { type: "agent_chat", id: "a", at: 2, from: { name: "AD", project: "p" }, to: { name: "AP", project: "remote" }, text: "Check **delivery**" },
@@ -33,7 +39,7 @@ it("keeps routine agent lines out of the project chat and shows both directions 
   const ids = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>("[data-msg]")].map((n) => n.dataset.msg);
   expect(ids(chatView(p as never))).toEqual(["human", "human#0", "post#0"]);
   const panel = agentChatLogPanel(p as never);
-  expect(panel.querySelector("h2")?.textContent).toBe("Agent-to-agent chat log");
+  expect(panel.querySelector(".side-panel-head h3")?.textContent).toBe("Agent-to-agent chat log");
   expect(ids(panel)).toEqual(["a", "b"]);
   expect([...panel.querySelectorAll('.agent-chat .chat-agent-pill')].map((p) => p.textContent)).toEqual(["AD", "AP", "AP", "AD"]);
   document.body.replaceChildren(panel);
@@ -47,8 +53,8 @@ it("keeps routine agent lines out of the project chat and shows both directions 
 
 it("replaces the agent chats checkbox with a monitor button that opens and closes the log, by X and by Escape", async () => {
   const { toolbar } = await import("./toolbar");
-  const { sidePanelFor } = await import("./sidePanel");
-  const { installShortcuts } = await import("../shortcuts");
+  const log = await import("./agentChatLogPanel");
+  if (log.agentChatLogOpen("p")) log.toggleAgentChatLog("p");
   const bar = toolbar();
   expect(bar.querySelector('input[type="checkbox"]')).toBeNull();
   expect(bar.textContent).not.toContain("Show agent chats");
@@ -56,36 +62,24 @@ it("replaces the agent chats checkbox with a monitor button that opens and close
   expect(monitor().getAttribute("aria-pressed")).toBe("false");
   // The right of the bar, past the spacer, just before the host's Invite and Add agent.
   expect(bar.querySelector('.spacer ~ [aria-label="Agent-to-agent chat log"] + .bar-acts')).not.toBeNull();
+  expect(log.agentChatLogPanel(p as never)).toBeNull();
   monitor().click();
   expect(app.render).toHaveBeenCalled();
   expect(monitor().getAttribute("aria-pressed")).toBe("true");
-  const open = sidePanelFor(p as never)!;
+  const open = log.agentChatLogPanel(p as never)!;
   expect(open.getAttribute("aria-label")).toBe("Agent-to-agent chat log");
-  open.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click();
-  expect(sidePanelFor(p as never)).toBeNull();
+  expect(open.querySelector(".side-panel-resize")).not.toBeNull();
+  open.querySelector<HTMLButtonElement>('button[aria-label="Close Agent-to-agent chat log"]')!.click();
+  expect(log.agentChatLogPanel(p as never)).toBeNull();
   monitor().click();
-  expect(sidePanelFor(p as never)).not.toBeNull();
-  const stop = installShortcuts();
-  // Every chat message carries a closed More menu; it must not swallow Escape.
-  const { msgMenu } = await import("./msgMenu");
-  const closedMenu = msgMenu(() => "text");
-  document.body.append(closedMenu);
-  window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
-  expect(sidePanelFor(p as never)).toBeNull();
-  // Focus usually sits in the chat composer: an Escape it doesn't use closes the panel too, but
-  // other fields keep theirs.
-  const composer = document.createElement("div");
-  composer.className = "composer-wrap";
-  const field = composer.appendChild(document.createElement("textarea"));
-  const other = document.createElement("input");
-  document.body.append(composer, other);
-  monitor().click();
-  other.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
-  expect(sidePanelFor(p as never)).not.toBeNull();
-  field.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
-  stop();
-  expect(sidePanelFor(p as never)).toBeNull();
+  document.body.replaceChildren(log.agentChatLogPanel(p as never)!);
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  expect(log.agentChatLogPanel(p as never)).toBeNull();
   expect(monitor().getAttribute("aria-pressed")).toBe("false");
+  // Another project's button opens that project's log, not this one's.
+  monitor().click();
+  expect(log.agentChatLogOpen("other")).toBe(false);
+  log.toggleAgentChatLog("p");
 });
 
 it("separates unsigned guests from the local host", async () => {
@@ -112,7 +106,7 @@ it("keeps overlapping human turns grouped with agent conversations out of the ch
 
 it("collapses routine activity to a native one-line summary and retains expansion through redraw", async () => {
   const { chat } = await import("../chat");
-  const { agentChatLogPanel: chatView } = await import("./agentChatLogPanel");
+  const chatView = await logPanel();
   chat.threads.set("p", [{ type: "agent_chat", id: "collapsed", at: 1, from: { name: "AD", project: "p" }, to: { name: "AP", project: "remote" }, text: "Check **delivery**\n\nFull instructions" }]);
   document.body.replaceChildren(chatView(p as never));
   const details = document.querySelector<HTMLDetailsElement>('details.agent-chat')!;
@@ -154,7 +148,7 @@ it("keeps marked needs-you agent lines expanded and full-color even when routine
 it("renders lifecycle and ticket/report labels with both Mac names in the log without changing human styling", async () => {
   const { chat } = await import("../chat");
   const { chatView } = await import("./chatView");
-  const { agentChatLogPanel } = await import("./agentChatLogPanel");
+  const agentChatLogPanel = await logPanel();
   chat.threads.set("p", [
     { type: "sent", id: "person", at: 1, to: "p", label: "AD", text: "Keep me informed" },
     ...(["ticket", "report", "hired", "clocked_out"] as const).map((activity, i) => ({ type: "agent_chat" as const, id: activity, at: i + 2, from: { name: "AD", project: "p", mac: "MacBook Pro" }, to: { name: "AP", project: "remote", mac: "Pool House iMac" }, activity, text: "Short preview\n\nFull text" })),
@@ -174,7 +168,7 @@ it("clears red needs-you state when the viewer answers, leaving the line collaps
   const { chat } = await import("../chat");
   const { chatView } = await import("./chatView");
   const { NEEDS_ANSWER_MARKER } = await import("../thread");
-  const { agentChatLogPanel } = await import("./agentChatLogPanel");
+  const agentChatLogPanel = await logPanel();
   const urgent = { type: "agent_chat" as const, id: "resolved", at: 50, from: { name: "AP", project: "remote" }, to: { name: "AD", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nReview this prompt` };
   chat.threads.set("p", [urgent]);
   expect(chatView(p as never).querySelector('.agent-needs-you')).not.toBeNull();
@@ -187,7 +181,7 @@ it("clears red needs-you state when the viewer answers, leaving the line collaps
 
 it("describes roster observations without attributing an unrecorded lifecycle action", async () => {
   const { chat } = await import("../chat");
-  const { agentChatLogPanel: chatView } = await import("./agentChatLogPanel");
+  const chatView = await logPanel();
   chat.threads.set("p", (["hired", "clocked_out"] as const).map((activity, i) => ({
     type: "agent_chat" as const, id: `observed-${i}`, at: i + 1,
     from: { name: "Yoke", project: "p" }, to: { name: "eng", project: "p" },

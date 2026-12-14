@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { mapGraph, plexLayout, thoughtTitle, routeUpperLink, visit, goBack, type MemoryNavigation } from "./memoryMapLogic";
+import { mapGraph, plexLayout, thoughtTitle, routeUpperLink, visit, type MemoryNavigation } from "./memoryMapLogic";
 import { savedItems } from "./memoryLogic";
 import type { Bead } from "./boardLogic";
 
@@ -11,7 +11,7 @@ it("starts with a named project and preserves unclassified facts in Memories", (
     { id: "open", title: "Open task", status: "open", issue_type: "task" },
     { id: "closed", title: "Done task", status: "closed", issue_type: "task" },
   ] as Bead[], [], [], "Search");
-  const layout = plexLayout(graph, { focus: "project", history: [], contextOnly: false });
+  const layout = plexLayout(graph, { focus: "project", contextOnly: false });
   expect(layout.nodes[0].node.title).toBe("Search");
   expect(graph.nodes.get("item:mem:prefer-short-copy")?.group).toBe("preferences");
   expect(graph.nodes.get("item:mem:privacy-rule")?.group).toBe("rules");
@@ -22,9 +22,9 @@ it("starts with a named project and preserves unclassified facts in Memories", (
   expect(layout.edges.every((e) => e.from === "project")).toBe(true);
 });
 
-it("makes every overflow thought reachable and retraces group and item visits", () => {
+it("makes every overflow thought reachable through group pages", () => {
   const graph = many();
-  const nav: MemoryNavigation = { focus: "project", history: [], contextOnly: false };
+  const nav: MemoryNavigation = { focus: "project", contextOnly: false };
   const overview = plexLayout(graph, nav);
   expect(overview.more.find((m) => m.group === "group:rules")?.count).toBe(36);
   visit(nav, "group:rules");
@@ -39,16 +39,11 @@ it("makes every overflow thought reachable and retraces group and item visits", 
   expect(ids.size).toBe(41);
   visit(nav, "item:mem:rule-40");
   expect(plexLayout(graph, nav).nodes[0].node.id).toBe("item:mem:rule-40");
-  goBack(nav, graph);
-  expect(nav.focus).toBe("group:rules");
-  expect(plexLayout(graph, nav).page).toBe(1);
-  goBack(nav, graph);
-  expect(nav.focus).toBe("project");
 });
 
 it("clamps a stale page after data shrinks and keeps full text behind compact labels", () => {
   const graph = many();
-  const layout = plexLayout(graph, { focus: "group:people", history: [], contextOnly: false, pages: { "group:people": 99 } });
+  const layout = plexLayout(graph, { focus: "group:people", contextOnly: false, pages: { "group:people": 99 } });
   expect(layout.page).toBe(0);
   const node = graph.nodes.get("item:mem:rule-0")!;
   node.item = undefined;
@@ -84,9 +79,9 @@ it("keeps factual design/content mentions out of Preferences and shows task stat
   ], new Set()), ["open", "in_progress", "blocked", "deferred", "closed"].map((status) => ({ id: status, title: status, status, issue_type: "task" })) as Bead[], [], []);
   for (const key of ["design-doc", "content-crawl", "news"]) expect(graph.nodes.get(`item:mem:${key}`)?.group).toBe("knowledge");
   for (const status of ["open", "in_progress", "blocked", "deferred", "closed"]) expect(graph.nodes.get(`bead:${status}`)?.status).toBe(status);
-  const person = plexLayout(graph, { focus: "person:Pat", history: [], contextOnly: false });
+  const person = plexLayout(graph, { focus: "person:Pat", contextOnly: false });
   expect(person.nodes.filter((n) => n.node.item)).toHaveLength(3);
-  const item = plexLayout(graph, { focus: "item:mem:news", history: [], contextOnly: false });
+  const item = plexLayout(graph, { focus: "item:mem:news", contextOnly: false });
   expect(item.nodes.map((n) => n.node.id)).toEqual(expect.arrayContaining(["group:knowledge", "person:Pat"]));
 });
 
@@ -100,7 +95,7 @@ it("lets closure override stale blocked labels and ranks active work ahead of ch
   ] as Bead[], [], []);
   expect(graph.nodes.get("bead:done")?.status).toBe("closed");
   expect(graph.nodes.get("bead:done")?.group).toBe("knowledge");
-  const work = plexLayout(graph, { focus: "group:work", history: [], contextOnly: false });
+  const work = plexLayout(graph, { focus: "group:work", contextOnly: false });
   expect(work.nodes.filter((n) => n.role === "leaf").map((n) => n.node.id)).toEqual(["bead:blocked", "bead:active", "bead:ready", "bead:later"]);
 });
 
