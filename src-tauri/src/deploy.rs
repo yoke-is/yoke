@@ -1,0 +1,343 @@
+//! Read-only evidence for how a project ships. Candidates never establish that a PR is live.
+use crate::bridge::{BridgeError, KitchenBridge};
+use crate::quote::{sh_join, sh_quote};
+use crate::store::Project;
+use serde::Serialize;
+use serde_json::Value;
+
+#[derive(Debug, Serialize)]
+pub struct Method {
+    pub name: String,
+    pub evidence: String,
+    pub candidate: bool,
+}
+#[derive(Debug, Default, Serialize)]
+pub struct Discovery {
+    pub repository: Option<String>,
+    pub methods: Vec<Method>,
+    pub instructions: Option<String>,
+    pub warnings: Vec<String>,
+    pub needs_instructions: bool,
+}
+
+/// GitHub.com origins only; credentials, alternate hosts and shell syntax never become API paths.
+fn github_repo(remote: &str) -> Option<String> {
+    let remote = remote.trim();
+    let slug = remote
+        .strip_prefix("https://github.com/")
+        .or_else(|| remote.strip_prefix("git@github.com:"))
+        .or_else(|| remote.strip_prefix("ssh://git@github.com/"))?
+        .trim_end_matches('/')
+        .trim_end_matches(".git");
+    let parts: Vec<_> = slug.split('/').collect();
+    (parts.len() == 2
+        && parts.iter().all(|p| {
+            !p.is_empty()
+                && *p != "."
+                && *p != ".."
+                && p.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+        }))
+    .then(|| slug.into())
+}
+
+fn add(out: &mut Discovery, name: &str, evidence: String, candidate: bool) {
+    if !out
+        .methods
+        .iter()
+        .any(|m| m.name == name && m.evidence == evidence)
+    {
+        out.methods.push(Method {
+            name: name.into(),
+            evidence,
+            candidate,
+        });
+    }
+}
+fn text<'a>(v: &'a Value, key: &str) -> &'a str {
+    v[key].as_str().unwrap_or("")
+}
+
+fn interpret(out: &mut Discovery, kind: &str, value: &Value) {
+    match kind {
+        "releases" => {
+            if let Some(rows) = value.as_array() {
+                for r in rows
+                    .iter()
+                    .filter(|r| r["draft"] == false && r["prerelease"] == false)
+                {
+                    add(
+                        out,
+                        "GitHub Releases",
+                        format!("Published release {}", text(r, "tag_name")),
+                        false,
+                    );
+                }
+            }
+        }
+        "deployments" => {
+            if let Some(rows) = value.as_array() {
+                for r in rows {
+                    add(
+                        out,
+                        "GitHub Deployments",
+                        format!("Deployment recorded for {}", text(r, "environment")),
+                        false,
+                    );
+                }
+            }
+        }
+        "environments" => {
+            if let Some(rows) = value["environments"].as_array() {
+                for r in rows {
+                    add(
+                        out,
+                        "GitHub Environments",
+                        format!("Configured environment {}", text(r, "name")),
+                        true,
+                    );
+                }
+            }
+        }
+        "workflows" => {
+            if let Some(rows) = value["workflows"].as_array() {
+                for r in rows {
+                    let name = text(r, "name");
+                    let search = format!("{name} {}", text(r, "path")).to_lowercase();
+                    if r["state"] == "active"
+                        && ["deploy", "release", "publish"]
+                            .iter()
+                            .any(|w| search.contains(w))
+                    {
+                        add(
+                            out,
+                            "GitHub Actions",
+                            format!("Workflow candidate: {name}"),
+                            true,
+                        );
+                    }
+                }
+            }
+        }
+        "checks" => {
+            if let Some(rows) = value["check_runs"].as_array() {
+                for r in rows {
+                    provider(
+                        out,
+                        &format!("{} {}", text(&r["app"], "slug"), text(r, "name")),
+                        "Check run",
+                    );
+                }
+            }
+        }
+        "statuses" => {
+            if let Some(rows) = value.as_array() {
+                for r in rows {
+                    provider(out, text(r, "context"), "Commit status");
+                }
+            }
+        }
+        _ => {}
+    }
+}
+fn provider(out: &mut Discovery, name: &str, source: &str) {
+    let low = name.to_lowercase();
+    for (needle, label) in [
+        ("vercel", "Vercel"),
+        ("cloudflare", "Cloudflare"),
+        ("fly.io", "Fly"),
+        ("fly deploy", "Fly"),
+    ] {
+        if low.contains(needle) {
+            add(out, label, format!("{source}: {name}"), true);
+        }
+    }
+}
+
+/// Injected reads make partial failure and an empty repository distinct in tests.
+fn discover(
+    read: &dyn Fn(&[&str]) -> Result<String, String>,
+    instructions: Result<String, String>,
+) -> Discovery {
+    let mut out = Discovery::default();
+    match instructions {
+        Ok(s) if !s.trim().is_empty() && s.len() <= 32768 => out.instructions = Some(s),
+        Ok(s) if s.len() > 32768 => out
+            .warnings
+            .push("The deployment note exceeds 32 KB.".into()),
+        Err(_) => out
+            .warnings
+            .push("The deployment note could not be read.".into()),
+        _ => {}
+    }
+    let remote = read(&["git", "remote", "get-url", "origin"]);
+    out.repository = remote.as_deref().ok().and_then(github_repo);
+    if let Some(repo) = out.repository.clone() {
+        // Samples are bounded: absence in recent history is not evidence of no deployment process.
+        for (kind, suffix) in [
+            ("releases", "releases?per_page=10"),
+            ("deployments", "deployments?per_page=10"),
+            ("environments", "environments?per_page=30"),
+            ("workflows", "actions/workflows?per_page=100"),
+            ("checks", "commits/HEAD/check-runs?per_page=100"),
+            ("statuses", "commits/HEAD/statuses?per_page=100"),
+        ] {
+            let endpoint = format!("repos/{repo}/{suffix}");
+            match read(&["gh", "api", "--hostname", "github.com", &endpoint])
+                .ok()
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            {
+                Some(v) if v.is_array() || v.is_object() => interpret(&mut out, kind, &v),
+                _ => out.warnings.push(format!(
+                    "Could not inspect GitHub {kind}; check GitHub access and try again."
+                )),
+            }
+        }
+    } else {
+        out.warnings.push(
+            "No GitHub.com origin was detected. Other hosts and folders can use a deployment note."
+                .into(),
+        );
+    }
+    out.needs_instructions =
+        out.instructions.is_none() && !out.methods.iter().any(|m| !m.candidate);
+    out
+}
+
+pub fn inspect(bridge: &KitchenBridge, project: &Project) -> Discovery {
+    let cwd = sh_quote(&project.folder);
+    let run = |args: &[&str]| -> Result<String, String> {
+        let args: Vec<String> = args.iter().map(|s| (*s).into()).collect();
+        let script = format!("cd {cwd} && {}", sh_join(&args));
+        let result = bridge
+            .run_script(&project.kitchen.host, &script)
+            .map_err(|e| e.to_string())?;
+        if result.success() {
+            Ok(result.stdout)
+        } else {
+            Err("read failed".into())
+        }
+    };
+    // Never execute the note; keep it bounded and don't follow either symlink out of the project.
+    let script = format!("cd {cwd} && if [ -L .yoke ] || [ -L .yoke/deploy.md ]; then exit 1; elif [ -f .yoke/deploy.md ]; then head -c 32769 .yoke/deploy.md; fi");
+    let note = bridge
+        .run_script(&project.kitchen.host, &script)
+        .and_then(|o| {
+            if o.success() {
+                Ok(o.stdout)
+            } else {
+                Err(BridgeError::Failed("deployment note unavailable".into()))
+            }
+        })
+        .map_err(|e| e.to_string());
+    discover(&run, note)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn parses_only_credential_free_github_origins() {
+        for s in [
+            "git@github.com:team/repo.git",
+            "https://github.com/team/repo",
+            "ssh://git@github.com/team/repo.git",
+        ] {
+            assert_eq!(github_repo(s).as_deref(), Some("team/repo"));
+        }
+        for s in [
+            "https://token@github.com/team/repo",
+            "https://github.com.evil/team/repo",
+            "git@github.com:team/../repo",
+            "git@github.com:team/$(touch p)",
+            "https://gitlab.com/team/repo",
+        ] {
+            assert!(github_repo(s).is_none());
+        }
+    }
+    #[test]
+    fn preserves_all_shipping_evidence_without_claiming_live() {
+        let mut out = Discovery::default();
+        interpret(
+            &mut out,
+            "releases",
+            &json!([{"tag_name":"v1", "draft":false,"prerelease":false},{"tag_name":"v2-beta","draft":false,"prerelease":true}]),
+        );
+        interpret(
+            &mut out,
+            "deployments",
+            &json!([{"environment":"production"}]),
+        );
+        interpret(
+            &mut out,
+            "environments",
+            &json!({"environments":[{"name":"staging"}]}),
+        );
+        interpret(
+            &mut out,
+            "workflows",
+            &json!({"workflows":[{"name":"Deploy website","state":"active"},{"name":"Unit tests","state":"active"},{"name":"Release old","state":"disabled_manually"}]}),
+        );
+        interpret(
+            &mut out,
+            "checks",
+            &json!({"check_runs":[{"name":"Vercel preview","app":{"slug":"vercel"}},{"name":"Cloudflare Pages","app":{"slug":"cloudflare-pages"}}]}),
+        );
+        interpret(
+            &mut out,
+            "statuses",
+            &json!([{"context":"Fly.io deployment"}]),
+        );
+        assert_eq!(out.methods.len(), 7);
+        assert!(out
+            .methods
+            .iter()
+            .any(|m| m.name == "GitHub Releases" && m.evidence == "Published release v1"));
+        for name in [
+            "GitHub Deployments",
+            "GitHub Environments",
+            "GitHub Actions",
+            "Vercel",
+            "Cloudflare",
+            "Fly",
+        ] {
+            assert!(out.methods.iter().any(|m| m.name == name));
+        }
+        assert_eq!(out.methods.iter().filter(|m| !m.candidate).count(), 2);
+        assert!(!out.methods.iter().any(|m| m.evidence.contains("v2-beta")));
+    }
+    #[test]
+    fn partial_api_failure_is_visible_and_candidates_still_need_a_note() {
+        let read = |a: &[&str]| {
+            if a[0] == "git" {
+                Ok("git@github.com:team/repo.git".into())
+            } else if a.last().unwrap().contains("workflows") {
+                Ok(r#"{"workflows":[{"name":"Deploy","state":"active"}]}"#.into())
+            } else {
+                Err("403".into())
+            }
+        };
+        let out = discover(&read, Ok(String::new()));
+        assert_eq!(out.warnings.len(), 5);
+        assert_eq!(out.methods.len(), 1);
+        assert!(out.needs_instructions);
+        assert!(
+            !discover(&read, Ok("Ship using our internal build service.".into()))
+                .needs_instructions
+        );
+    }
+    #[test]
+    fn plain_folders_use_the_note_without_api_calls() {
+        let out = discover(
+            &|a| {
+                assert_eq!(a[0], "git");
+                Err("not a repo".into())
+            },
+            Ok("Run the internal release playbook; verify the production version.".into()),
+        );
+        assert!(out.repository.is_none());
+        assert!(out.instructions.is_some());
+        assert!(!out.needs_instructions);
+    }
+}

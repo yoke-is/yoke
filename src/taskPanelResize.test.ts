@@ -18,6 +18,12 @@ async function open() {
 }
 
 describe("task panel resizing", () => {
+  it("leaves the stylesheet's half-window default in place until someone resizes", async () => {
+    const {el}=await open();
+    expect(el.querySelector('.drawer')).not.toBeNull();
+    expect(el.style.getPropertyValue("--task-panel-w")).toBe("");
+  });
+
   it("has a left resize edge and remembers a drag across a new Board instance", async () => {
     const saved = new Map<string,string>();
     vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string,v: string) => saved.set(k,v) });
