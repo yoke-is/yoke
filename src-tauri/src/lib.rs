@@ -33,6 +33,7 @@ pub mod links;
 mod memory_credits;
 pub mod memory_store;
 pub mod moment_noise;
+pub mod nearby;
 pub mod onepassword;
 pub mod owners;
 pub mod preamble;
@@ -80,6 +81,7 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 #[cfg(test)]
 const HOST_ONLY: &[&str] = &[
     "worker_setup",
+    "nearby_macs",
     "deploy_inspect",
     "presence_state",
     "presence_set",
@@ -876,6 +878,12 @@ async fn setup_install(b: State<'_, Bridge>, step: String) -> R<()> {
         Ok(setup::install(b, &step).map_err(bridge::BridgeError::Failed)?)
     })
     .await
+}
+
+/// The person's other Macs on this network that accept SSH, for the worker picker.
+#[tauri::command]
+async fn nearby_macs(b: State<'_, Bridge>) -> R<Vec<nearby::NearbyMac>> {
+    blocking(&b, |_| Ok(nearby::find())).await
 }
 
 /// Inspect, prepare and connect a worker only at the host's explicit request.
@@ -3026,6 +3034,7 @@ pub fn run() {
             bd_init,
             kitchens_overview,
             worker_setup,
+            nearby_macs,
             team_offer,
             give_own_team,
             last_project_action,
