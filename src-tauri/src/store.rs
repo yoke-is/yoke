@@ -39,6 +39,10 @@ pub struct Project {
     /// the human's choice; unset, the window decides from the host and folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_agent: Option<bool>,
+    /// Keep improving: every ticket ends with a retro, and an improver cook works the
+    /// retro beads it files.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub improving: bool,
 }
 
 impl Project {
@@ -297,6 +301,7 @@ impl Store {
             chief: String::new(),
             subtitle: String::new(),
             remote_agent: None,
+            improving: false,
         };
         validate(&p)?;
         all.push(p.clone());
@@ -348,6 +353,11 @@ impl Store {
     /// Show the project as a remote agent, or as a project again.
     pub fn set_remote_agent(&self, id: &str, agent: bool) -> io::Result<Project> {
         self.modify_project(id, |p| p.remote_agent = Some(agent))
+    }
+
+    /// Turn Keep improving on or off for the project.
+    pub fn set_improving(&self, id: &str, on: bool) -> io::Result<Project> {
+        self.modify_project(id, |p| p.improving = on)
     }
 
     /// Forget a project. Never touches its folder.
@@ -689,6 +699,19 @@ mod tests {
             s.set_remote_agent(&a.id, false).unwrap().remote_agent,
             Some(false)
         );
+    }
+
+    #[test]
+    fn keep_improving_persists_and_old_files_have_it_off() {
+        let (d, s) = store();
+        let a = s.add_project("Alpha", "/tmp/a", local("a")).unwrap();
+        assert!(!a.improving);
+        assert!(!serde_json::to_string(&a).unwrap().contains("improving"));
+        assert!(s.set_improving(&a.id, true).unwrap().improving);
+        let reopened = Store::new(d.path().join("is.yoke.app"));
+        assert!(reopened.get_project(&a.id).unwrap().improving);
+        assert!(!s.set_improving(&a.id, false).unwrap().improving);
+        assert!(s.set_improving("nope", true).is_err());
     }
 
     #[test]

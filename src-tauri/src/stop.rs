@@ -891,6 +891,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("agent_hire", "hire an agent"),
     ("agent_retire", "retire an agent"),
     ("add_project", "add a project"),
+    ("set_improving", "change Keep improving"),
     ("give_own_team", "give a project its own team"),
     ("room_create", "create a room"),
     ("room_invite", "invite someone"),

@@ -1,0 +1,42 @@
+// The agents panel's Keep improving switch: tickets end with a retro, and the project's
+// Concierge keeps an improver cook that works the lessons.
+
+import { call, loadProjects, showNotice, state } from "../app";
+import { tellConcierge } from "../chat";
+import { controlContext, withContext } from "../context";
+import { h } from "../dom";
+import { improvingMessage } from "../improvingLogic";
+import type { Project, UiError } from "../logic";
+
+/** The switch for `p`; null in a guest's window, which can't change the host's projects. */
+export function keepImproving(p: Project): HTMLElement | null {
+  if (state.role === "guest") return null;
+  const box = h("input", { type: "checkbox", name: "keep-improving" }) as HTMLInputElement;
+  box.checked = !!p.improving;
+  box.addEventListener("change", () => void setImproving(p, box));
+  return withContext(
+    h(
+      "label",
+      { class: "keep-improving", title: "Every ticket ends with a short retro; an improver agent turns its lessons into small fixes" },
+      box,
+      h("span", {}, "Keep improving this project"),
+    ),
+    controlContext(`Turn Keep improving ${p.improving ? "off" : "on"} for ${p.name}`, p),
+  );
+}
+
+async function setImproving(p: Project, box: HTMLInputElement) {
+  const on = box.checked;
+  box.disabled = true;
+  try {
+    await call("set_improving", { id: p.id, on });
+  } catch (e) {
+    box.checked = !on;
+    box.disabled = false;
+    showNotice(`Couldn't change Keep improving for ${p.name}: ${(e as UiError).message}`);
+    return;
+  }
+  await loadProjects();
+  // The Concierge sets up, or takes down, the improver; its reply shows in the thread.
+  await tellConcierge(p, improvingMessage(p, on));
+}
