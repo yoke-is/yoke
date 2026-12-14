@@ -32,11 +32,13 @@ async function setImproving(p: Project, box: HTMLInputElement) {
     await call("set_improving", { id: p.id, on });
   } catch (e) {
     box.checked = !on;
-    box.disabled = false;
     showNotice(`Couldn't change Keep improving for ${p.name}: ${(e as UiError).message}`);
     return;
+  } finally {
+    box.disabled = false;
   }
   await loadProjects();
   // The Concierge sets up, or takes down, the improver; its reply shows in the thread.
-  await tellConcierge(p, improvingMessage(p, on));
+  const told = await tellConcierge(p, improvingMessage(p, on)).catch(() => false);
+  if (!told) showNotice(`Keep improving is ${on ? "on" : "off"} for ${p.name}, but the Concierge didn't get the message to ${on ? "set up" : "remove"} the improver. Turn it off and on again to retry.`);
 }

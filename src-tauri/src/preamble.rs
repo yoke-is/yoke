@@ -49,13 +49,12 @@ const PEERS: &str = "- These projects have their own kitchen and sous on this ma
 ";
 
 /// The retro line for a project with Keep improving on.
-const IMPROVING: &str =
-    "- Keep improving is on for this project. End every ticket you give a cook by
-  asking for a short retro: what would have made the work faster, safer or
-  clearer. The cook searches first (bd search), then files each actionable
-  lesson as a bead labeled retro (bd create -l retro), or comments on the open
-  bead it matches. The improver cook works those beads, so the work order
-  leaves them out.
+const IMPROVING: &str = "- Keep improving is on for this project. End every ticket you give a cook
+  (except the improver's) by asking for a short retro: what would have made the
+  work faster, safer or clearer. The cook searches first (bd search), then files
+  each actionable lesson as a bead labeled retro (bd create -l retro), or
+  comments on the open bead it matches. The improver cook works those beads, so
+  the work order leaves them out.
 ";
 
 /// How the Plow-chat agents sit in the preamble; `{{plow}}` is the command that runs plow.
