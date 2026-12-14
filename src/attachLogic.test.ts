@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { parseMarkdown } from "./markdown";
 import { adding, withAttachments } from "./attachLogic";
 
 describe("attachments in a message", () => {
@@ -26,4 +27,11 @@ describe("attachments in a message", () => {
 it("persists an image alongside the path agents can read", () => {
   const image = "data:image/png;base64,aGVsbG8=";
   expect(withAttachments("A?", [{ path: "/tmp/a.png", name: "Option A", image }])).toContain(`![Option A](${image})`);
+});
+
+it("keeps sketch note punctuation inside one image caption",()=>{
+ const text=withAttachments("Review",[{path:"/tmp/Sketch-1.png",name:"] (https://example.test)\n```\n[change]",image:"data:image/png;base64,YQ=="}]);
+ const blocks=parseMarkdown(text);const images=blocks.filter(block=>block.kind==="image");
+ expect(images).toHaveLength(1);expect(blocks.some(block=>block.kind==="code")).toBe(false);
+ expect(images[0]).toMatchObject({src:"data:image/png;base64,YQ=="});
 });
