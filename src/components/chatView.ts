@@ -4,7 +4,8 @@ import { agentReferences } from "./agentReference";
 import { agents, autoRetire } from "../agents";
 import { openLive } from "./liveView";
 import { messageReferences } from "./messageReference";
-import { initBeads, setView, state } from "../app";
+import { initBeads, render, setView, state } from "../app";
+import { drewAllAfterPress, earlierLabel, listWindow, showEarlier, windowStart, type ListWindow } from "../listWindow";
 import { beadIdsIn } from "../boardLogic";
 import { beadChip } from "./beadChip";
 import { askAgain, cancelMessage, chat, inWindow, isCancelling, projectCooks, threadTurns } from "../chat";
@@ -14,7 +15,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../l
 import { conciergeName } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, splitBeadIds, splitMentions, stripMarkers, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { composer } from "./composer";
 import { runAction, terminalDrawer } from "./terminalDrawer";
@@ -38,7 +39,12 @@ import { focusMemory, savedMemory, savedTrail } from "./memoryView";
 
 // The thread's scroll box and its prompt rail are kept per project: a render re-attaches
 // them, and the browser resets a detached box's scroll, so its position is put back after.
-const scrollers = new Map<string, { el: HTMLElement; rail: Rail; top: number; atBottom: boolean; mine: number }>();
+// Only the newest turns are drawn (see `listWindow`): a redraw costs about as much as the rows it draws.
+interface Scroller { el: HTMLElement; rail: Rail; top: number; mine: number; win: ListWindow; fromBottom: number | null; earlier?: HTMLButtonElement }
+const scrollers = new Map<string, Scroller>();
+
+/** Turns drawn at first, and added by each "Show earlier" press. */
+export const CHAT_PAGE = 100;
 
 /** A message to bring into view at the next draw of its project's thread (see `showInChat`). */
 let jump: { project: string; key: string; until: number } | null = null;
@@ -66,13 +72,23 @@ export function chatView(p: Project): HTMLElement {
   const mine = turns.filter((t) => isMine(t, chat.viewer)).length;
   const sentNew = mine > s.mine;
   s.mine = mine;
+  if (sentNew) s.win.atBottom = true;
+  if (jump && Date.now() >= jump.until) jump = null;
+  // A message asked for from elsewhere is drawn even when it is older than the window.
+  // So is a Concierge question (a reply, post or bot line) still waiting on the person: its event
+  // id is its turn's id. Waiting agent lines are placed separately (see `chatMessages`).
+  const wanted = waitingAsks(chat.threads.get(p.id) ?? [], chat.viewer).filter((e) => e.type !== "agent_chat").map((e) => e.id);
+  if (jump?.project === p.id) wanted.push(jump.key.split("#")[0]);
+  const start = windowStart(s.win, turns.map((t) => t.id), wanted);
+  s.earlier ??= button("", () => earlier(s), "link chat-earlier");
+  s.earlier.textContent = earlierLabel(s.win, start);
+  const refocus = drewAllAfterPress(s.win, start);
   const guest = state.role === "guest";
   const prompts: RailPrompt[] = [];
-  s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts() : facts(p)), ...chatMessages(p, turns, known, prompts), ...pendingTurns(p), ...promptCards(p), sendProblem(p)));
+  s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts() : facts(p)), ...(start ? [s.earlier] : []), ...chatMessages(p, turns.slice(start), known, prompts), ...pendingTurns(p), ...promptCards(p), sendProblem(p)));
   const rail = s.rail;
   rail.update(prompts);
   const msg = (key: string) => s.el.querySelector<HTMLElement>(`[data-msg="${CSS.escape(key)}"]`);
-  if (jump && Date.now() >= jump.until) jump = null;
   const target = jump?.project === p.id ? msg(jump.key) : null;
   if (target) {
     shown = { project: p.id, key: jump!.key, until: Date.now() + SHOWN_MS };
@@ -89,8 +105,16 @@ export function chatView(p: Project): HTMLElement {
     if (target) {
       target.scrollIntoView({ block: "center" });
       s.top = s.el.scrollTop;
-      s.atBottom = false;
-    } else s.el.scrollTop = s.atBottom || sentNew ? s.el.scrollHeight : s.top;
+      s.win.atBottom = false;
+    } else if (s.fromBottom !== null) s.el.scrollTop = s.el.scrollHeight - s.fromBottom;
+    else s.el.scrollTop = s.win.atBottom ? s.el.scrollHeight : s.top;
+    s.fromBottom = null;
+    // The button that had focus is gone: put the keyboard on the oldest message instead.
+    const first = refocus ? s.el.querySelector<HTMLElement>(".msg[data-msg]") : null;
+    if (first) {
+      first.tabIndex = -1;
+      first.focus({ preventScroll: true });
+    }
     rail.layout();
   });
   const body = h("div", { class: "thread-box" }, s.el, rail.el);
@@ -146,15 +170,22 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
   return withContext(row, context);
 }
 
-function scroller(id: string) {
+/** Draw a page of older turns above, keeping the reader's place. */
+function earlier(s: Scroller) {
+  s.fromBottom = s.el.scrollHeight - s.el.scrollTop;
+  showEarlier(s.win);
+  render();
+}
+
+function scroller(id: string): Scroller {
   let s = scrollers.get(id);
   if (!s) {
     const el = h("div", { class: "thread" });
-    const made = { el, rail: promptRail(el, []), top: 0, atBottom: true, mine: 0 };
+    const made: Scroller = { el, rail: promptRail(el, []), top: 0, mine: 0, win: listWindow(CHAT_PAGE), fromBottom: null };
     el.addEventListener("scroll", () => {
       if (!el.isConnected) return;
       made.top = el.scrollTop;
-      made.atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+      made.win.atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
     });
     scrollers.set(id, (s = made));
   }
