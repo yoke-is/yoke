@@ -29,6 +29,7 @@ pub mod instructions;
 pub mod kitchens;
 pub mod links;
 mod memory_credits;
+pub mod memory_store;
 pub mod onepassword;
 pub mod owners;
 pub mod preamble;
@@ -53,6 +54,7 @@ pub mod updater;
 #[cfg(feature = "voice")]
 pub mod voice;
 pub mod whatsnew;
+pub mod yoke_account;
 
 use bridge::{BridgeError, KitchenBridge, KitchenInfo};
 use chat::{Event, Polled, Threads};
@@ -196,6 +198,8 @@ const GUEST_SAFE: &[&str] = &[
     "auth_available",
     "auth_sign_in",
     "auth_sign_out",
+    "auth_remove_mac",
+    "auth_delete_account",
     "auth_cancel_sign_in",
     "auth_manage_team",
     "app_mode",
@@ -448,10 +452,11 @@ impl From<auth::AuthError> for UiError {
                 message: SIGN_IN_UNAVAILABLE.into(),
             };
         }
-        let kind = if e == auth::AuthError::Cancelled {
-            "cancelled"
-        } else {
-            "auth"
+        // An account action's own words are written to be shown; the UI shows nothing else verbatim.
+        let kind = match e {
+            auth::AuthError::Cancelled => "cancelled",
+            auth::AuthError::Account(_) => "account",
+            _ => "auth",
         };
         UiError {
             kind: kind.into(),
@@ -500,6 +505,30 @@ fn auth_cancel_sign_in() {
 #[tauri::command]
 async fn auth_sign_out() -> R<()> {
     on_auth(auth::sign_out).await
+}
+
+/// Remove this Mac from `expected_user`'s account: their Memory cache here goes, and they are
+/// signed out here. Refused when someone else signed in after the confirmation opened.
+#[tauri::command]
+async fn auth_remove_mac(b: State<'_, Bridge>, expected_user: String) -> R<()> {
+    let store = b.store().dir().to_path_buf();
+    on_auth(move || auth::remove_mac(&expected_user, |user| memory_store::clear(&store, user)))
+        .await
+}
+
+/// Delete `expected_user`'s Yoke account for good, through the relay, then clear their Memory
+/// cache here and sign out. A failed deletion leaves everything as it was, to retry.
+#[tauri::command]
+async fn auth_delete_account(b: State<'_, Bridge>, expected_user: String) -> R<()> {
+    let store = b.store().dir().to_path_buf();
+    on_auth(move || {
+        auth::delete_account(
+            &expected_user,
+            |token| yoke_account::delete(&relay::base(), token),
+            |user| memory_store::clear(&store, user),
+        )
+    })
+    .await
 }
 
 /// Open the organization's page in Clerk's Account Portal, where the team is managed.
@@ -689,7 +718,7 @@ async fn remove_project(
         b.store().remove_project(&id)?;
         // Its chat stops going to Sparkle, and what was kept from it goes too.
         let _ = b.set_sparkle(&id, false);
-        sparkle::forget(b.store().dir(), &id);
+        memory_store::forget_everywhere(b.store().dir(), &id);
         // The project is gone either way; stale names only take a little space.
         let _ = agents::forget_project(b.store(), &id);
         if let Err(e) = owners::forget_project(b.store(), &id) {
@@ -1274,7 +1303,7 @@ async fn set_sparkle(b: State<'_, Bridge>, id: String, on: bool) -> R<Vec<String
     blocking(&b, move |b| {
         let projects = b.set_sparkle(&id, on)?;
         if !on {
-            sparkle::forget(b.store().dir(), &id);
+            memory_store::forget_everywhere(b.store().dir(), &id);
         }
         Ok(projects)
     })
@@ -1636,18 +1665,20 @@ async fn memory_read(
         if !b.config().sparkle_projects.contains(&id) {
             return Ok(sparkle::MemoryState::Off);
         }
+        // Whose cache this read uses, from what this Mac already knows: picking the folder
+        // never refreshes a token.
+        let (dir, who) = match memory_store::current(b.store().dir()) {
+            Ok(found) => found,
+            Err(message) => return Ok(sparkle::MemoryState::Error { message }),
+        };
         if b.config().no_ai_enabled {
-            return Ok(sparkle::paused(
-                b.store().dir(),
-                &id,
-                "AI Enabled is off on this Mac.",
-            ));
+            return Ok(sparkle::paused(&dir, &id, "AI Enabled is off on this Mac."));
         }
         let p = b.store().get_project(&id)?;
         let events = t.load(&id)?;
         let host = b.host_author().name;
-        let Some(seconds) = sparkle::needed_seconds(b.store().dir(), &id, &events, &host) else {
-            return Ok(sparkle::cached(b.store().dir(), &id));
+        let Some(seconds) = sparkle::needed_seconds(&dir, &id, &events, &host) else {
+            return Ok(sparkle::cached(&dir, &id));
         };
         let enabled = || {
             let config = b.config();
@@ -1655,38 +1686,49 @@ async fn memory_read(
         };
         let http = match memory_credits::Funded::authorize(seconds, &enabled) {
             Ok(http) => http,
-            Err(message) => return Ok(sparkle::paused(b.store().dir(), &id, &message)),
+            Err(message) => return Ok(sparkle::paused(&dir, &id, &message)),
         };
-        Ok(
-            match sparkle::read(
-                &http,
-                b.store().dir(),
-                &id,
-                &p.name,
-                &events,
-                &host,
-                sparkle::WAIT,
-                &|| b.config().sparkle_projects.contains(&id),
-            ) {
-                Ok(sparkle::Read { moments, reading }) => {
-                    // A read that found no memories may be one that can't: Sparkle has no built-in
-                    // memory kind. Asked only while none are found; a check that fails, or a list
-                    // it can't read whole, says nothing rather than guess.
-                    let missing = if moments.iter().any(|m| m.kind == "memory") {
-                        Vec::new()
-                    } else {
-                        http.missing()
-                    };
-                    sparkle::MemoryState::Ready {
-                        moments,
-                        missing,
-                        reading,
-                        notice: None,
-                    }
+        // A sign-out or account change mid-read must not write into, or delete from, the
+        // folder it left; the identity is held steady while each change is made.
+        let hold = |change: &mut dyn FnMut() -> Result<(), String>| {
+            auth::while_user(&who, change).map_err(|e| e.to_string())
+        };
+        let state = match sparkle::read_held(
+            &http,
+            &dir,
+            &id,
+            &p.name,
+            &events,
+            &host,
+            sparkle::WAIT,
+            &|| b.config().sparkle_projects.contains(&id),
+            &hold,
+        ) {
+            Ok(sparkle::Read { moments, reading }) => {
+                // A read that found no memories may be one that can't: Sparkle has no built-in
+                // memory kind. Asked only while none are found; a check that fails, or a list
+                // it can't read whole, says nothing rather than guess.
+                let missing = if moments.iter().any(|m| m.kind == "memory") {
+                    Vec::new()
+                } else {
+                    http.missing()
+                };
+                sparkle::MemoryState::Ready {
+                    moments,
+                    missing,
+                    reading,
+                    notice: None,
                 }
-                Err(message) => sparkle::paused(b.store().dir(), &id, &message),
-            },
-        )
+            }
+            Err(message) => sparkle::paused(&dir, &id, &message),
+        };
+        // What was kept for someone who is no longer signed in is never shown.
+        if auth::local_user() != who {
+            return Ok(sparkle::MemoryState::Error {
+                message: auth::READER_CHANGED.into(),
+            });
+        }
+        Ok(state)
     })
     .await
 }
@@ -2666,6 +2708,8 @@ pub fn run() {
             auth_available,
             auth_sign_in,
             auth_sign_out,
+            auth_remove_mac,
+            auth_delete_account,
             auth_cancel_sign_in,
             auth_manage_team,
             attention::set_badge,
@@ -2920,6 +2964,17 @@ mod tests {
         );
         let other = UiError::from(crate::auth::AuthError::Refused("no".into()));
         assert_eq!(other.kind, "auth");
+    }
+
+    #[test]
+    fn only_an_account_actions_own_words_are_marked_fit_to_show() {
+        let shown = UiError::from(crate::auth::AuthError::Account("Try again.".into()));
+        assert_eq!(
+            (shown.kind.as_str(), shown.message.as_str()),
+            ("account", "Try again.")
+        );
+        let raw = UiError::from(crate::auth::AuthError::Failed("upstream said x".into()));
+        assert_eq!(raw.kind, "auth");
     }
 
     #[test]

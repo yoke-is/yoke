@@ -74,6 +74,10 @@ input, select { font: inherit; color: inherit; }
 .side .person-chip .sub { color: var(--muted); font-size: 12px; }
 .side .person-menu { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 6px 10px; }
 .signin .actions { gap: 8px; }
+.btn.danger { color: var(--danger); box-shadow: inset 0 0 0 1px #e3b9b3; }
+.btn.danger:disabled { opacity: 0.55; }
+.account-confirm .confirm { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 12px; font-size: 12.5px; line-height: 1.45; }
+.account-confirm .confirm input { flex: none; margin: 2px 0 0; accent-color: var(--amber); }
 .version-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 6px 10px 0; font-size: 11.5px; }
 .version-row .version { color: var(--faint); font: inherit; padding: 0; }
 .version-row .version:hover { color: var(--muted); text-decoration: underline; }
