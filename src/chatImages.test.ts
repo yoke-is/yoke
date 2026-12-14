@@ -4,9 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const call = vi.fn();
 vi.mock("./app", () => ({ call: (...a: unknown[]) => call(...a) }));
 
-import { forgetImages, imageData, imageRef, inlineImages } from "./chatImages";
+import { forgetImages, imageData, imageRef, inlineImages, withImages } from "./chatImages";
 import { parseMarkdown } from "./markdown";
 import { messageImage } from "./components/messageImage";
+import { copyButton } from "./components/copyButton";
 
 const PNG = "data:image/png;base64,aGVsbG8=";
 const REF = `yoke-image:01T.120.0.${PNG.length}`;
@@ -34,6 +35,8 @@ describe("image references in a host's thread", () => {
     expect(imageRef(REF)).toEqual({ thread: "01T", length: PNG.length });
     expect(imageRef(PNG)).toBeNull();
     expect(parseMarkdown(`Look:\n![shot](${REF})`)).toContainEqual({ kind: "image", alt: "shot", src: REF });
+    expect(imageRef(`${REF}.900.3201`)).toEqual({ thread: "01T", length: PNG.length, size: { width: 900, height: 3201 } });
+    expect(parseMarkdown(`![shot](${REF}.900.3201)`)).toEqual([{ kind: "image", alt: "shot", src: `${REF}.900.3201` }]);
     expect(parseMarkdown(`![big](yoke-image:01T.0.0.${6 * 1024 * 1024 + 1})`)).toEqual([{ kind: "p", inline: [{ kind: "text", text: "Image too large to display." }] }]);
   });
 
@@ -56,7 +59,38 @@ describe("image references in a host's thread", () => {
   });
 });
 
+describe("text leaving the window", () => {
+  it("stays as it is, synchronously, when it has no images of the thread", async () => {
+    const fetch = vi.fn().mockResolvedValue(PNG);
+    expect(withImages("01T", "plain", fetch)).toBe("plain");
+    expect(withImages("01OTHER", `![x](${REF})`, fetch)).toBe(`![x](${REF})`);
+    expect(await withImages("01T", `![x](${REF}.900.2)`, fetch)).toBe(`![x](${PNG})`);
+  });
+
+  it("is copied after its images arrive where the clipboard takes only text", async () => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal("ClipboardItem", undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    copyButton(() => Promise.resolve("with picture"), "Copy message").click();
+    await tick();
+    await tick();
+    expect(writeText).toHaveBeenCalledWith("with picture");
+  });
+});
+
 describe("a message's referenced image", () => {
+  it("holds the image's own size while it loads, so nothing moves when it arrives", async () => {
+    call.mockResolvedValue(PNG);
+    const shown = messageImage(`${REF}.900.3201`, "tall");
+    const img = shown.querySelector("img")!;
+    expect(decodeURIComponent(img.getAttribute("src")!)).toBe('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="900" height="3201"/>');
+    expect(shown.querySelector(".message-image.loading.sized")).not.toBeNull();
+    near();
+    await tick();
+    expect(img.getAttribute("src")).toBe(PNG);
+    expect(shown.querySelector(".sized, .loading")).toBeNull();
+  });
+
   it("is fetched only when it comes near the view, then drawn at once on a redraw", async () => {
     call.mockResolvedValue(PNG);
     const first = messageImage(REF, "shot");

@@ -313,8 +313,88 @@ fn texts(e: &Event) -> Vec<&String> {
     }
 }
 
+/// `len` bytes from byte `start` of what base64 `b64` encodes, decoding only the 4-character
+/// groups that hold them.
+fn base64_bytes(b64: &str, start: usize, len: usize) -> Option<Vec<u8>> {
+    use base64::Engine;
+    let engine = base64::engine::GeneralPurpose::new(
+        &base64::alphabet::STANDARD,
+        base64::engine::GeneralPurposeConfig::new()
+            .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent)
+            .with_decode_allow_trailing_bits(true),
+    );
+    let group = start / 3;
+    let chars = b64.get(group * 4..((start + len).div_ceil(3) * 4).min(b64.len()))?;
+    let bytes = engine.decode(chars).ok()?;
+    bytes
+        .get(start - group * 3..start - group * 3 + len)
+        .map(<[u8]>::to_vec)
+}
+
+/// An image's width and height from its header, for `data` (a `data:image/...;base64,` URL)
+/// in a format the window shows; None when the header can't be read.
+fn image_size(data: &str) -> Option<(u32, u32)> {
+    let (kind, b64) = data.strip_prefix("data:image/")?.split_once(";base64,")?;
+    let at = |start: usize, len: usize| base64_bytes(b64, start, len);
+    let be16 = |b: &[u8], i: usize| u32::from(u16::from_be_bytes([b[i], b[i + 1]]));
+    let le16 = |b: &[u8], i: usize| u32::from(u16::from_le_bytes([b[i], b[i + 1]]));
+    let le24 = |b: &[u8], i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], 0]);
+    let size = match kind {
+        "png" => {
+            let b = at(0, 24)?;
+            (b.starts_with(b"\x89PNG")).then(|| {
+                let word = |i: usize| u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+                (word(16), word(20))
+            })?
+        }
+        "gif" => {
+            let b = at(0, 10)?;
+            b.starts_with(b"GIF8").then(|| (le16(&b, 6), le16(&b, 8)))?
+        }
+        "webp" => {
+            let b = at(0, 30)?;
+            if &b[0..4] != b"RIFF" || &b[8..12] != b"WEBP" {
+                return None;
+            }
+            match &b[12..16] {
+                b"VP8 " => (le16(&b, 26) & 0x3fff, le16(&b, 28) & 0x3fff),
+                b"VP8L" => {
+                    let bits = u32::from_le_bytes([b[21], b[22], b[23], b[24]]);
+                    (1 + (bits & 0x3fff), 1 + ((bits >> 14) & 0x3fff))
+                }
+                b"VP8X" => (1 + le24(&b, 24), 1 + le24(&b, 27)),
+                _ => return None,
+            }
+        }
+        "jpeg" => {
+            if at(0, 2)? != [0xff, 0xd8] {
+                return None;
+            }
+            // Walk the segments to the frame header; each names its own length.
+            let mut pos = 2;
+            loop {
+                let b = at(pos, 9)?;
+                if b[0] != 0xff {
+                    return None;
+                }
+                match b[1] {
+                    0xff => pos += 1,
+                    0xc0..=0xcf if ![0xc4, 0xc8, 0xcc].contains(&b[1]) => {
+                        break (be16(&b, 7), be16(&b, 5));
+                    }
+                    0xd9 | 0xda => return None,
+                    _ => pos += 2 + be16(&b, 2) as usize,
+                }
+            }
+        }
+        _ => return None,
+    };
+    (size.0 > 0 && size.1 > 0).then_some(size)
+}
+
 /// Swap each image in the event recorded at byte `at` of `thread`'s file for a reference to it,
-/// `![alt](yoke-image:<thread>.<at>.<n>.<length of its data URL>)`.
+/// `![alt](yoke-image:<thread>.<at>.<n>.<length of its data URL>[.<width>.<height>])`, the
+/// size when its header gives one.
 fn refer_images(e: &mut Event, thread: &str, at: u64) {
     let mut n = 0;
     let fields: Vec<&mut String> = match e {
@@ -336,8 +416,11 @@ fn refer_images(e: &mut Event, thread: &str, at: u64) {
         let mut from = 0;
         for i in images {
             out.push_str(&text[from..i.line.start]);
+            let size = image_size(&text[i.data.clone()])
+                .map(|(w, h)| format!(".{w}.{h}"))
+                .unwrap_or_default();
             out.push_str(&format!(
-                "![{}]({IMAGE_REF}{thread}.{at}.{n}.{})",
+                "![{}]({IMAGE_REF}{thread}.{at}.{n}.{}{size})",
                 &text[i.alt],
                 i.data.len()
             ));
@@ -2193,6 +2276,82 @@ exit 5
         assert!(serde_json::to_string(&window_poll).unwrap().len() < 1024);
         assert!(
             matches!(&t.load("T").unwrap()[1], Event::Sent { text, .. } if text.contains(&png))
+        );
+    }
+
+    #[test]
+    fn an_images_size_is_read_from_its_header() {
+        use base64::Engine;
+        let url = |kind: &str, bytes: &[u8]| {
+            format!(
+                "data:image/{kind};base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(bytes)
+            )
+        };
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        png.extend_from_slice(&[0, 0, 3, 0x84, 0, 0, 0, 2, 8, 6, 0, 0, 0]);
+        assert_eq!(image_size(&url("png", &png)), Some((900, 2)));
+        assert_eq!(
+            image_size(&url("gif", b"GIF89a\x05\0\x07\0\0\0")),
+            Some((5, 7))
+        );
+        // A JPEG's frame header comes after other segments (here an APP0 and a fill byte).
+        let mut jpeg = vec![0xff, 0xd8, 0xff, 0xe0, 0, 6, b'J', b'F', b'I', b'F', 0xff];
+        jpeg.extend_from_slice(&[0xff, 0xc2, 0, 17, 8, 0x0c, 0x81, 0x03, 0x84, 3, 0, 0, 0, 0]);
+        assert_eq!(image_size(&url("jpeg", &jpeg)), Some((900, 3201)));
+        let webp = |chunk: &[u8; 4], tail: &[u8]| {
+            let mut b = b"RIFF\0\0\0\0WEBP".to_vec();
+            b.extend_from_slice(chunk);
+            b.extend_from_slice(tail);
+            b.resize(32, 0);
+            b
+        };
+        let vp8 = webp(
+            b"VP8 ",
+            &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x2c, 0x01, 0xc8, 0x00],
+        );
+        assert_eq!(image_size(&url("webp", &vp8)), Some((300, 200)));
+        // VP8L packs width-1 and height-1 into 14 bits each.
+        let bits: u32 = 299 | (199 << 14);
+        let mut lossless = vec![0, 0, 0, 0, 0x2f];
+        lossless.extend_from_slice(&bits.to_le_bytes());
+        assert_eq!(
+            image_size(&url("webp", &webp(b"VP8L", &lossless))),
+            Some((300, 200))
+        );
+        let vp8x = webp(
+            b"VP8X",
+            &[0, 0, 0, 0, 0, 0, 0, 0, 0x2b, 0x01, 0, 0xc7, 0, 0],
+        );
+        assert_eq!(image_size(&url("webp", &vp8x)), Some((300, 200)));
+        // Anything unreadable has no size, and its reference goes without one.
+        assert_eq!(image_size(&url("png", b"not a png at all, really")), None);
+        assert_eq!(
+            image_size(&url("jpeg", &[0xff, 0xd8, 0xff, 0xda, 0, 2, 0, 0, 0])),
+            None
+        );
+        assert_eq!(image_size("data:image/png;base64,iVBO"), None);
+
+        let d = tempfile::tempdir().unwrap();
+        let t = Threads::new(d.path());
+        let image = url("png", &png);
+        t.append(
+            "T",
+            &[Event::Posted {
+                id: "01SIZED".into(),
+                at: 1,
+                file: "a.md".into(),
+                text: format!("![wide]({image})"),
+            }],
+        )
+        .unwrap();
+        assert!(
+            matches!(&t.history("T").unwrap()[0], Event::Posted { text, .. } if *text == format!("![wide](yoke-image:T.0.0.{}.900.2)", image.len()))
+        );
+        assert_eq!(
+            t.image(&format!("yoke-image:T.0.0.{}.900.2", image.len()))
+                .unwrap(),
+            image
         );
     }
 

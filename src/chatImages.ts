@@ -1,22 +1,25 @@
 // A host's thread reaches the window with each image as a reference
-// (`yoke-image:<thread>.<at>.<n>.<length>`), so a long thread loads without the image bytes.
+// (`yoke-image:<thread>.<at>.<n>.<length>[.<width>.<height>]`), so a long thread loads without
+// the image bytes.
 // The window fetches an image's data URL when it shows it, once per reference.
 
 /** The backend's copy of an image; `./app` loads on first use, so drawing a message needs none of it. */
 const fromBackend = async (reference: string) => (await import("./app")).call<string>("chat_image", { reference });
 
-const REF = /^yoke-image:([A-Za-z0-9]+)\.\d+\.\d+\.(\d+)$/;
-const LINE = /^([ \t]*!\[[^\]\n]*\]\()(yoke-image:[A-Za-z0-9]+\.\d+\.\d+\.\d+)(\)[ \t\r]*)$/gm;
+const REF = /^yoke-image:([A-Za-z0-9]+)\.\d+\.\d+\.(\d+)(?:\.(\d+)\.(\d+))?$/;
+const LINE = /^([ \t]*!\[[^\]\n]*\]\()(yoke-image:[A-Za-z0-9]+\.\d+\.\d+\.\d+(?:\.\d+\.\d+)?)(\)[ \t\r]*)$/gm;
 
 export type FetchImage = (reference: string) => Promise<string>;
 
 const fetched = new Map<string, Promise<string>>();
 const loaded = new Map<string, string>();
 
-/** The thread and data URL length a reference names, or null for any other src. */
-export function imageRef(src: string): { thread: string; length: number } | null {
+/** The thread, data URL length and (when its header gave one) image size a reference names,
+ *  or null for any other src. */
+export function imageRef(src: string): { thread: string; length: number; size?: { width: number; height: number } } | null {
   const m = REF.exec(src);
-  return m ? { thread: m[1], length: Number(m[2]) } : null;
+  if (!m) return null;
+  return m[3] ? { thread: m[1], length: Number(m[2]), size: { width: Number(m[3]), height: Number(m[4]) } } : { thread: m[1], length: Number(m[2]) };
 }
 
 /** The data URL behind `reference`, fetched the first time it's asked for. A failed fetch is
@@ -43,6 +46,12 @@ export async function inlineImages(thread: string, text: string, fetch?: FetchIm
   if (!refs.length) return text;
   const data = new Map(await Promise.all(refs.map(async (r) => [r, await imageData(r, fetch)] as const)));
   return text.replace(LINE, (whole, open: string, ref: string, close: string) => (data.has(ref) ? `${open}${data.get(ref)}${close}` : whole));
+}
+
+/** `text` as it leaves the window (copied, or drafted in another app) with thread `thread`'s
+ *  images in place: the text itself when it has none, so most copies stay synchronous. */
+export function withImages(thread: string, text: string, fetch?: FetchImage): string | Promise<string> {
+  return [...text.matchAll(LINE)].some((m) => imageRef(m[2])?.thread === thread) ? inlineImages(thread, text, fetch) : text;
 }
 
 /** Forget every fetched image (tests). */
