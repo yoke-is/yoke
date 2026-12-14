@@ -189,21 +189,37 @@ async function reloadSaved(p: Project, what: string) {
   }
 }
 
+/** Saved memories being deleted, by project and key, so a second click doesn't delete twice. */
+const deleting = new Set<string>();
+
 function forget(p: Project, key: string): Promise<void> {
+  const id = draftKey(p.id, key);
+  if (deleting.has(id)) return Promise.resolve();
+  deleting.add(id);
+  render();
   return queue(p, async () => {
-    const got = loaded.get(p.id);
-    if (got) delete got.deleteError;
+    // A reload while bd runs replaces the project's entry: always write to the current one.
+    const current = () => loaded.get(p.id);
+    const before = current();
+    if (before) delete before.deleteError;
     let memory: SavedMemory;
     try {
       memory = await call<SavedMemory>("memory_forget", { id: p.id, key });
     } catch (e) {
+      const got = current();
       if (got) got.deleteError = `Couldn't delete mem:${key}: ${(e as UiError).message}`;
-      render();
       return;
+    } finally {
+      deleting.delete(id);
+      render();
     }
-    drafts.delete(draftKey(p.id, key));
+    drafts.delete(id);
     if (editing === key) edit(null);
-    if (got) got.deleted = { memory };
+    const got = current();
+    if (got) {
+      got.deleted = { memory };
+      got.failed?.delete(key);
+    }
     await reloadSaved(p, "Deleted");
     render();
   });
@@ -454,7 +470,7 @@ function savedRow(p: Project, it: Item): HTMLElement {
   );
   edit_.title = "Edit this memory";
   const remove = iconButton(Trash2, `Delete mem:${it.key}`, () => void forget(p, it.key!), "mem-action mem-delete");
-  remove.disabled = saving.has(p.id);
+  remove.disabled = deleting.has(draftKey(p.id, it.key!));
   const actions = h("span", { class: "mem-actions" }, iconButton(Pencil, `Edit mem:${it.key}`, open, "mem-action mem-edit-open"), remove);
   return h("li", { class: "mem-row saved", "data-id": it.id }, h("div", { class: "mem-saved-line" }, edit_, actions), memoryPill(it.key!, open), credit(it, true));
 }
@@ -631,4 +647,5 @@ export function resetMemory() {
   asking.clear();
   saving.clear();
   pendingDrafts.clear();
+  deleting.clear();
 }

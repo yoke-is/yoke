@@ -744,6 +744,23 @@ describe("editing and deleting a saved memory from its card", () => {
     } finally { saved = before; }
   });
 
+  it("deletes once on a double click and keeps Undo through a reload during the delete", async () => {
+    const before = saved;
+    memory = { state: "no_key" };
+    try {
+      const el = await drawn();
+      const remove = el.querySelector<HTMLButtonElement>('[aria-label="Delete mem:crawl-cap"]')!;
+      remove.click(); remove.click();
+      leaveMemory();
+      memoryView(p);
+      await flush(); await flush(); await flush();
+      expect(calls.filter(([c]) => c === "memory_forget")).toHaveLength(1);
+      const after = memoryView(p);
+      expect(after.querySelector('[role="alert"]')).toBeNull();
+      expect(after.querySelector(".mem-deleted")?.textContent).toContain("Deleted mem:crawl-cap.");
+    } finally { saved = before; }
+  });
+
   it("says why a delete failed and keeps the memory", async () => {
     memory = { state: "no_key" };
     forgetFails = true;
