@@ -19,6 +19,10 @@ const clerk = {
   calls: 0,
   /** While set, every lookup waits on it, so a test can act while a request is mid-await. */
   gate: null as Promise<void> | null,
+  /** When set, only this user's lookups wait on `gate`; others (another room's alarm) pass. */
+  gateFor: null as string | null,
+  /** Called with each lookup's user id as it reaches Clerk. */
+  onLookup: null as ((user: string) => void) | null,
   orgs: new Map<string, Map<string, Seat>>(),
   /** Org id -> the org's name in Clerk. */
   names: new Map<string, string>(),
@@ -31,7 +35,7 @@ const apns = {
 const realFetch = globalThis.fetch;
 beforeEach(() => {
   clerk.down = clerk.garbled = false;
-  clerk.gate = null;
+  clerk.gate = clerk.gateFor = clerk.onLookup = null;
   apns.sent = [];
   apns.answer.clear();
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -43,7 +47,9 @@ beforeEach(() => {
     }
     if (url.origin !== "https://api.clerk.test") return realFetch(input, init);
     clerk.calls++;
-    if (clerk.gate) await clerk.gate;
+    const looking = url.searchParams.get("user_id") ?? "";
+    clerk.onLookup?.(looking);
+    if (clerk.gate && (!clerk.gateFor || clerk.gateFor === looking)) await clerk.gate;
     if (clerk.down) throw new TypeError("network down");
     if (clerk.garbled) return new Response("<html>bad gateway</html>", { status: 200 });
     const auth = new Headers(init?.headers).get("authorization");
@@ -233,14 +239,26 @@ async function ageCache(room: string, user?: string) {
   });
 }
 
-/** Holds Clerk lookups until the returned function is called. */
-function holdClerk(): () => void {
+/** Holds Clerk lookups (all, or one user's) until the returned function is called. */
+function holdClerk(user?: string): () => void {
   let release!: () => void;
   clerk.gate = new Promise((r) => (release = r));
+  clerk.gateFor = user ?? null;
   return () => {
-    clerk.gate = null;
+    clerk.gate = clerk.gateFor = null;
     release();
   };
+}
+
+/** Resolves when a lookup for `user` reaches Clerk: that user's, not whichever lookup comes first. */
+function lookupOf(user: string): Promise<void> {
+  return new Promise((resolve) => {
+    clerk.onLookup = (u) => {
+      if (u !== user) return;
+      clerk.onLookup = null;
+      resolve();
+    };
+  });
 }
 
 async function until(cond: () => boolean) {
@@ -564,15 +582,18 @@ describe("membership", () => {
     const r = await createRoom();
     const g = await guest(r);
     await ageCache(r.room, g.member);
-    const release = holdClerk();
-    const before = clerk.calls;
+    const release = holdClerk(g.member);
+    const held = lookupOf(g.member);
+    // Another room's lookup (an alarm's membership recheck) can reach Clerk first; it neither
+    // stands in for the guest's lookup nor gets held.
+    const elsewhere = fetch(`https://api.clerk.test/v1/organizations/${r.org}/memberships?user_id=user_elsewhere`);
     const c = await connect(r.room);
     c.send({ type: "auth", token: g.token });
-    await until(() => clerk.calls > before);
-    clerk.gate = null; // the host's own lookup is cached; only the guest's is held
+    await held;
     expect((await call(`/api/rooms/${r.room}/members/${g.member}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
     release();
     expect(await c.closed).toBe(4001);
+    await elsewhere;
   });
 
   it("two people redeeming one invite at once: only one gets in", async () => {
