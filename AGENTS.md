@@ -26,7 +26,7 @@ A task is not done until you have run the checks for what you touched and pasted
 - Rust change: cargo test, fmt and clippy, as above
 - UI logic change: `npm run build` and `npm test`
 - UI visual change: open it in the mock page in a headless browser, take a screenshot, and describe what you saw
-- Anything calling kitchen, bd or ssh: run `yoke-roundtrip` against a local kitchen, if you have one
+- Anything calling `kitchen`, `bd` or `ssh`: run `yoke-roundtrip` against a local swarm, if you have one
 - A bug fix comes with a test that fails without the fix
 
 ## How we work
@@ -55,7 +55,7 @@ For PR merges, the risk rule above determines when to ask. For reversible deploy
 
 ## What leaves the Mac, and how
 - **Sign-in:** Clerk, via OAuth with PKCE in the system browser (`src-tauri/src/auth.rs`). The refresh token lives in the macOS Keychain, the access token only in memory. Nothing prints a token, and no error carries one. Delete account (in the person menu) asks the relay, with that access token, to purge the person's Memory at Sparkle and then delete their Clerk user.
-- **Rooms:** the relay is a Cloudflare Worker with one Durable Object per room (`relay-staging.yoke.is` until it is reviewed for yoke.is; `YOKE_RELAY` overrides). It carries sealed frames only (`src-tauri/src/seal.rs`): the room key travels in the invite link's fragment and never reaches the relay. The relay never talks to kitchen.
+- **Rooms:** the relay is a Cloudflare Worker with one Durable Object per room (`relay-staging.yoke.is` until it is reviewed for yoke.is; `YOKE_RELAY` overrides). It carries sealed frames only (`src-tauri/src/seal.rs`): the room key travels in the invite link's fragment and never reaches the relay. The relay never talks to the swarm runtime.
 - **iPhone push registration:** after notification permission, the phone sends its APNs device token, system device name and sandbox/production environment to its paired control room's authenticated relay device registry (`src-tauri-ios/src/push.rs`). These routing fields are outside sealed chat frames; no chat text or room key goes with them. Only the returned registry id, its destination and the registering account's Clerk id are kept in the phone's Keychain. Unpair and sign-out revoke the registration; one that fails offline stays queued in the Keychain and is retried with the same account's sign-in.
 - **Report a problem:** a ticket to yoke.is/support, with diagnostics the person sees before sending.
 - **Memory:** a project's chat lines (from its latest 300, with who said each) go to Sparkle's API (`api.sparkle.ai`) only for projects the host ticks in Settings, and only while AI is enabled. Before each request the Mac asks the relay for a funded credit allowance and gets back a two-minute, narrowly scoped Sparkle key that is held only in memory; the relay receives the requested seconds and usage counts, never chat (`src-tauri/src/memory_credits.rs`, `src-tauri/src/sparkle.rs`, `src-tauri/src/sparkle_live.rs`). When the relay issues no funded key, a Sparkle key the host saved in an earlier version is used instead, from the Keychain, and Memory says so; it stays until the host removes it in Settings. Each line goes once, as a turn of the project's live Sparkle conversation, when someone opens Memory; Yoke reads that conversation's stream for what Sparkle finds. What comes back is kept in `memory/<project>.json`, under `memory-accounts/<user id>/` for whoever is signed in, whichever key read it; unticking deletes that file for everyone on the Mac. Sparkle keeps what it was sent.
@@ -85,8 +85,8 @@ YOKE_AGENT_JSON
 ```
 
 - Yoke is a viewer and a messenger. Agents run through the `kitchen`, `bd` and `ssh` CLIs already on the Mac, on the user's own agent logins. Outside the explicit worker-setup flow, Yoke doesn't start, nudge or revive agents itself. Worker setup starts only its named Codex worker through the existing engine. Yoke doesn't call model APIs.
-- API-key agents (xAI's Grok, models through OpenRouter) are planned as kitchen cooks too, not as API calls from the app. A key is a secret: it goes in the Keychain or the agent runtime's own config, never in Yoke's plain files, logs, the UI, a room frame or a report.
-- Model-agnostic. No feature may work with only one vendor. Vendor-specific behavior stays behind the kitchen boundary.
+- API-key agents (xAI's Grok, models through OpenRouter) are planned as swarm agents too, not as API calls from the app. A key is a secret: it goes in the Keychain or the agent runtime's own config, never in Yoke's plain files, logs, the UI, a room frame or a report.
+- Model-agnostic. No feature may work with only one vendor. Vendor-specific behavior stays behind the swarm runtime's boundary.
 - Before building a feature, ask whether frontier models or the vendors' own apps will ship it natively within a year. If yes, flag it in the plan instead of building it.
 
 ## Honesty in the UI
