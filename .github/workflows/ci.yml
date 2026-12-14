@@ -36,6 +36,7 @@ jobs:
         run: |
           bash scripts/tests/needs-macos.test.sh
           bash scripts/tests/ci-triggers.test.sh
+          bash scripts/tests/cache-warm-plan.test.sh
       - id: classify
         env:
           # The base-branch commit a PR or merge group is compared with; the shallow clone lacks it.
