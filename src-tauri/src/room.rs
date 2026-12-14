@@ -214,6 +214,9 @@ pub struct HostRoom {
     path: PathBuf,
     /// Closed by the host: nothing more is handled, sent or saved.
     closed: bool,
+    /// The relay said the host is no longer in the room's organization (4004): not reconnected
+    /// until Yoke starts again, but kept, so rejoining the organization opens it again.
+    cut_off: bool,
     /// The project's bead ids from the last beads snapshot: a guest may draw on these canvases only.
     beads: Option<std::collections::HashSet<String>>,
     /// Canvas parts from guests, until the window takes them.
@@ -266,6 +269,7 @@ impl HostRoom {
             room,
             key,
             closed: false,
+            cut_off: false,
             beads: None,
             canvas: Vec::new(),
             on_canvas: None,
@@ -973,6 +977,14 @@ impl HostRoom {
 
     pub fn is_closed(&self) -> bool {
         self.closed
+    }
+
+    pub fn cut_off(&mut self) {
+        self.cut_off = true;
+    }
+
+    pub fn is_cut_off(&self) -> bool {
+        self.cut_off
     }
 
     /// Withdraw every invite, then remove every member on the relay, dropping

@@ -226,6 +226,9 @@ pub struct Joined {
     /// The host deleted the room (it is also `removed`).
     #[serde(default)]
     deleted: bool,
+    /// The guest left the host's organization (it is also `removed`).
+    #[serde(default)]
+    left_org: bool,
     /// The host's thread events by their number (`e<n>`).
     #[serde(default)]
     events: BTreeMap<u64, Event>,
@@ -256,6 +259,8 @@ pub struct GuestView {
     pub removed: bool,
     /// The host deleted the room: it is gone for everyone.
     pub deleted: bool,
+    /// The guest is no longer in the host's organization.
+    pub left_org: bool,
     /// Why frames can't be read (a wrong room key), if so.
     pub problem: Option<String>,
     /// Beads the host's snapshot left out to fit a frame.
@@ -335,6 +340,7 @@ impl GuestRoom {
             admitted: false,
             removed: false,
             deleted: false,
+            left_org: false,
             events: BTreeMap::new(),
             beads: None,
             agents: None,
@@ -554,10 +560,18 @@ impl GuestRoom {
         self.removed();
     }
 
+    /// The relay says this guest is no longer in the host's organization.
+    pub fn left_org(&mut self) {
+        self.j.left_org = true;
+        self.removed();
+    }
+
     /// Why nothing can be sent to a room this guest is out of.
     fn ended(&self) -> &'static str {
         if self.j.deleted {
             "The host deleted this room."
+        } else if self.j.left_org {
+            "You're no longer in the host's organization."
         } else {
             "The host removed you from this room."
         }
@@ -808,6 +822,7 @@ impl GuestRoom {
             admitted: self.j.admitted,
             removed: self.j.removed,
             deleted: self.j.deleted,
+            left_org: self.j.left_org,
             problem: self.problem.clone(),
             omitted_beads: self
                 .j
@@ -998,8 +1013,11 @@ fn session(
                         {
                             lock().deleted();
                             changed();
+                        } else if c.as_ref().is_some_and(|c| u16::from(c.code) == 4004) {
+                            lock().left_org();
+                            changed();
                         } else if c.as_ref().is_some_and(|c| {
-                            matches!(u16::from(c.code), 4003 | 4004)
+                            u16::from(c.code) == 4003
                                 || (u16::from(c.code) == 4001 && &*c.reason == "unauthorized")
                         }) {
                             lock().removed();
@@ -2401,7 +2419,35 @@ mod tests {
             relay.join().unwrap()
         });
         assert_eq!(signed, ["guest-2", "guest-3", "guest-4"]);
-        assert!(room.lock().unwrap().j.removed, "4004 ends the room");
+        let g = room.lock().unwrap();
+        assert!(g.j.removed, "4004 ends the room");
+        let v = g.view(Instant::now());
+        assert!(v.left_org && !v.deleted, "and says why");
+    }
+
+    #[test]
+    fn a_guest_the_host_removed_stops_and_is_told_so() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, g) = pair(d.path());
+        let room = Mutex::new(g);
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}/ws", l.local_addr().unwrap());
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let relay = s.spawn(|| {
+                stand_in(&l, |ws| close_with(ws, 4003, "revoked"));
+                // Stops a guest that wrongly reconnects, so the asserts below say why.
+                std::thread::sleep(Duration::from_millis(1500));
+                stop.store(true, Ordering::Relaxed);
+            });
+            let t = tokens();
+            let _ = t();
+            run(&room, &t, &url, &stop, &|| {});
+            relay.join().unwrap()
+        });
+        assert!(l.accept().is_err(), "the guest reconnected");
+        let v = room.lock().unwrap().view(Instant::now());
+        assert!(v.removed && !v.left_org && !v.deleted);
     }
 
     #[test]

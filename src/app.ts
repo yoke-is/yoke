@@ -40,6 +40,8 @@ export interface GuestView {
   removed: boolean;
   /** The host deleted the room: it is gone for everyone. */
   deleted?: boolean;
+  /** The guest is no longer in the host's organization. */
+  left_org?: boolean;
   problem: string | null;
   /** Beads the host's snapshot left out to fit. */
   omitted_beads: number;
