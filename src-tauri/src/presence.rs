@@ -51,15 +51,23 @@ impl Job {
     /// Part `part` may or may not have arrived: it and every part not yet sent
     /// are held, so nothing more of this update goes out on its own.
     fn hold(&mut self, part: usize) {
+        let mut held = false;
         for (i, p) in self.parts.iter_mut().enumerate() {
-            if i == part || *p == Attempt::Pending {
+            if i == part {
                 *p = Attempt::Uncertain;
+            } else if *p == Attempt::Pending {
+                *p = Attempt::Uncertain;
+                held = true;
             }
         }
-        self.error = Some(
-            "Yoke couldn't confirm an iMessage copy, so it held the rest of that update. Check iMessage; your next reply in Yoke clears this."
-                .into(),
-        );
+        let rest = if held {
+            ", so it held the rest of that update"
+        } else {
+            ""
+        };
+        self.error = Some(format!(
+            "Yoke couldn't confirm an iMessage copy{rest}. Check iMessage; your next reply in Yoke clears this."
+        ));
     }
     fn finished(&self) -> bool {
         self.dismissed || (!self.parts.is_empty() && self.parts.iter().all(|p| *p == Attempt::Sent))
@@ -867,7 +875,10 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         fs::write(s.plow.join("unknown"), "").unwrap();
         let snap = tick(&s, 4_000, true);
         assert_eq!(sends(&s.plow).len(), 1);
-        assert!(snap.problem.is_some());
+        assert!(
+            snap.problem.as_deref().is_some_and(|p| !p.contains("held")),
+            "one part: nothing held, {snap:?}"
+        );
         assert!(
             !snap.can_retry,
             "an uncertain copy is not offered for retry"
@@ -930,7 +941,13 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             "part 2 doesn't follow an unconfirmed part 1"
         );
         assert_eq!(snap.pending, 0);
-        assert!(snap.problem.is_some() && !snap.can_retry, "{snap:?}");
+        assert!(
+            snap.problem
+                .as_deref()
+                .is_some_and(|p| p.contains("held the rest")),
+            "{snap:?}"
+        );
+        assert!(!snap.can_retry);
         // As the message says, a reply in Yoke clears it.
         host_says(&s, "m1", 5_000);
         assert!(tick(&s, 6_000, true).problem.is_none());
