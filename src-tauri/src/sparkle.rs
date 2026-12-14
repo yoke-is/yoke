@@ -786,6 +786,31 @@ pub fn feedback(
     actor: &str,
     still_on: StillOn,
 ) -> Result<Vec<crate::moment_noise::Feedback>, String> {
+    feedback_held(
+        dir,
+        project,
+        moment,
+        dismissed,
+        expected,
+        actor,
+        still_on,
+        &|change| change(),
+    )
+}
+
+/// `feedback`, writing to or deleting from the folder only through `hold`, so a sign-out or
+/// Delete account can't clear the folder while a dismiss writes into it.
+#[allow(clippy::too_many_arguments)]
+pub fn feedback_held(
+    dir: &Path,
+    project: &str,
+    moment: &str,
+    dismissed: bool,
+    expected: Option<u64>,
+    actor: &str,
+    still_on: StillOn,
+    hold: Holder,
+) -> Result<Vec<crate::moment_noise::Feedback>, String> {
     let _one = Reading::try_take(project)
         .ok_or("Memory is still reading this project. Try again in a moment.")?;
     let path = dir.join("memory").join(format!("{project}.json"));
@@ -798,17 +823,22 @@ pub fn feedback(
             .iter()
             .map(|m| (m.id.as_str(), m.kind.as_str())),
     );
+    let off = || -> Result<Vec<crate::moment_noise::Feedback>, String> {
+        hold(&mut || {
+            forget(dir, project);
+            Ok(())
+        })?;
+        Err("Memory is off for this project.".into())
+    };
     if !still_on() {
-        forget(dir, project);
-        return Err("Memory is off for this project.".into());
+        return off();
     }
     cache
         .noise
         .feedback(moment, dismissed, expected, actor, crate::chat::now_ms())?;
-    write_json(&path, &cache).map_err(|e| e.to_string())?;
+    hold(&mut || write_json(&path, &cache).map_err(|e| e.to_string()))?;
     if !still_on() {
-        forget(dir, project);
-        return Err("Memory is off for this project.".into());
+        return off();
     }
     Ok(cache.noise.dismissed())
 }
@@ -1591,6 +1621,40 @@ mod tests {
         };
         assert!(feedback(dir.path(), "p1", "mom_1", true, None, "Ada", &still_on).is_err());
         assert!(!dir.path().join("memory/p1.json").exists());
+    }
+
+    #[test]
+    fn a_dismiss_whose_reader_changed_leaves_the_folder_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        go(
+            &fake(),
+            dir.path(),
+            &[sent("m1", 5, "Ship it", Author::default(), None)],
+        )
+        .unwrap();
+        let path = dir.path().join("memory/p1.json");
+        let before = std::fs::read_to_string(&path).unwrap();
+        let changed: Holder = &|_| Err("changed".into());
+        let r = feedback_held(dir.path(), "p1", "mom_1", true, None, "Ada", ON, changed);
+        assert_eq!(r, Err("changed".into()));
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            before,
+            "nothing written into the folder it left"
+        );
+        // Turned off as well: the other person's file still isn't deleted.
+        let r = feedback_held(
+            dir.path(),
+            "p1",
+            "mom_1",
+            true,
+            None,
+            "Ada",
+            &|| false,
+            changed,
+        );
+        assert!(r.is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
     }
 
     const ON: StillOn = &|| true;
