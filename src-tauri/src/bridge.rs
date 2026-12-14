@@ -1770,7 +1770,16 @@ fn ssh_name_not_found(host: &str, stderr: &str) -> bool {
 
 fn ssh_key_args(mut args: Vec<String>, alias: Option<&str>) -> Vec<String> {
     if let Some(alias) = alias {
-        args.splice(0..0, ["-o".to_string(), format!("HostKeyAlias={alias}")]);
+        // Refuse an unknown or changed key even if the person's ssh config would accept it.
+        args.splice(
+            0..0,
+            [
+                "-o".to_string(),
+                format!("HostKeyAlias={alias}"),
+                "-o".to_string(),
+                "StrictHostKeyChecking=yes".to_string(),
+            ],
+        );
     }
     args
 }
@@ -2305,6 +2314,13 @@ HOME={root} exec /bin/sh -s
             &["--", "box.local", "/bin/sh -s"]
         );
         assert!(calls[1].iter().any(|arg| arg == "HostKeyAlias=box"));
+        // A relaxed ssh config must not let whichever machine answers on .local in.
+        assert!(calls[1]
+            .iter()
+            .any(|arg| arg == "StrictHostKeyChecking=yes"));
+        assert!(!calls[0]
+            .iter()
+            .any(|arg| arg.starts_with("StrictHostKeyChecking")));
         assert!(rig.bridge.list_kitchens("box").is_ok());
         assert_eq!(ssh_calls(&rig).len(), 4);
         assert_eq!(ssh_calls(&rig)[2], calls[0]);
@@ -2349,6 +2365,9 @@ HOME={root} exec /bin/sh -s
             let calls = ssh_calls(&rig);
             assert_eq!(calls.len(), 3);
             assert!(calls[2].iter().any(|arg| arg == "HostKeyAlias=box"));
+            assert!(calls[2]
+                .iter()
+                .any(|arg| arg == "StrictHostKeyChecking=yes"));
             assert_eq!(calls[2][calls[2].len() - 2], project.kitchen.host);
             assert!(reloaded.run_script(host, ":\n").unwrap().success());
             assert_eq!(ssh_calls(&rig).len(), 5);
