@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest";
 import { AI_OFF_NOTICE, CREDITS_UNREADABLE_NOTICE, NO_CREDITS_NOTICE } from "../aiSettings";
-import { playbackNotice, spokenLength, startReply } from "./charge";
+import { PLAY_FAILED_NOTICE, playbackNotice, spokenLength, startReply } from "./charge";
 
 type Seen = { cmd: string; args?: Record<string, unknown> };
 
@@ -84,6 +84,24 @@ describe("startReply", () => {
     const out = speaker();
     expect(await startReply(relay.call, "r", ["", ""], out.speak)).toEqual({ played: false });
     expect(relay.seen).toEqual([]);
+  });
+
+  it("charges once when the same reply is pressed again while its charge is in flight", async () => {
+    let answer!: (v: unknown) => void;
+    const seen: string[] = [];
+    const call = <T,>(cmd: string) => { seen.push(cmd); return new Promise<T>((r) => { answer = r as (v: unknown) => void; }); };
+    const out = speaker();
+    const first = startReply(call, "reply-1", ["Hello."], out.speak);
+    expect(await startReply(call, "reply-1", ["Hello."], out.speak)).toEqual({ played: false });
+    answer(paid);
+    expect(await first).toEqual({ played: true });
+    expect(seen).toEqual(["tts_charge"]);
+    expect(out.spoken).toEqual(["Hello."]);
+  });
+
+  it("says so when a charged reply fails to play", async () => {
+    const result = await startReply(fakeRelay(paid).call, "r", ["Hello."], async () => { throw new Error("engine"); });
+    expect(result).toEqual({ played: false, notice: PLAY_FAILED_NOTICE, settings: false });
   });
 
   it("reuses the Credits settings' texts", () => {
