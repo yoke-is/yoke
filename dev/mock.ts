@@ -291,8 +291,26 @@ let phonePaired = true;
 const retired = new Set<string>();
 
 const threadKey = (id: string) => `yoke-mock-thread-${id}`;
-const thread = (id: string): ChatEvent[] => JSON.parse(localStorage.getItem(threadKey(id)) ?? "[]");
-const record = (id: string, e: ChatEvent) => localStorage.setItem(threadKey(id), JSON.stringify([...thread(id), e]));
+// `?realthread`: the local project's thread is `dev/thread.local.jsonl` (a real
+// `threads/<id>.jsonl`, not in git), held in memory: one that long outgrows localStorage.
+const heldThreads = new Map<string, ChatEvent[]>();
+if (params.has("realthread")) {
+  const r = await fetch("/dev/thread.local.jsonl").catch(() => null);
+  const lines = r?.ok ? (await r.text()).split("\n").filter(Boolean) : [];
+  heldThreads.set(seed[0].id, lines.map((l) => JSON.parse(l) as ChatEvent));
+}
+const thread = (id: string): ChatEvent[] => heldThreads.get(id)?.slice() ?? JSON.parse(localStorage.getItem(threadKey(id)) ?? "[]");
+const record = (id: string, e: ChatEvent) => {
+  const held = heldThreads.get(id);
+  if (held) held.push(e);
+  else localStorage.setItem(threadKey(id), JSON.stringify([...thread(id), e]));
+};
+/** A poll's answer as the backend sends it: what followed cursor `since` (here an index into
+ *  the thread), sent as JSON the way Tauri's IPC carries it, so its size costs what it would. */
+function polled(events: ChatEvent[], since: unknown) {
+  const from = typeof since === "number" && since <= events.length ? since : null;
+  return JSON.parse(JSON.stringify({ events: events.slice(from ?? 0), errors: [], cursor: events.length, full: from === null }));
+}
 // `?agentactivity`: routine activity is collapsible; a marked permission question stays visible.
 if (params.has("agentactivity") && !thread(seed[0].id).some((e) => e.id === "01ACTIVITYTICKET")) {
   const project = seed[0].id;
@@ -394,7 +412,7 @@ if (params.has("code") && !thread(seed[0].id).some((e) => e.id === "01CODE")) {
 
 function due(id: string): ChatEvent[] {
   const out = thread(id);
-  if (silent) return out;
+  if (silent || heldThreads.has(id)) return out;
   for (const e of out) {
     if (e.type !== "sent" || out.some((c) => c.type === "cancelled" && c.id === e.id)) continue;
     const age = Date.now() - e.at;
@@ -694,7 +712,9 @@ mockIPC(async (cmd, args) => {
       record(a.id, (args as { event: ChatEvent }).event);
       return null;
     case "chat_poll":
-      return { events: due(a.id), errors: [] };
+      return polled(due(a.id), (args as { since?: unknown }).since);
+    case "chat_outbox":
+      return polled(thread(a.id), (args as { since?: unknown }).since);
     // The dock badge shows in the tab title; banners are kept in window.__banners, and
     // window.__clickBanner(i) stands in for a click on one.
     case "set_badge":
