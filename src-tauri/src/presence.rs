@@ -471,7 +471,10 @@ impl Presence {
         let mut included = Vec::new();
         for job in &jobs {
             if !loaded.contains_key(&job.project) {
-                loaded.insert(job.project.clone(), threads.load(&job.project)?);
+                let Ok(events) = threads.load(&job.project) else {
+                    continue;
+                };
+                loaded.insert(job.project.clone(), events);
             }
             let events = &loaded[&job.project];
             let Some(item) = events
@@ -481,7 +484,9 @@ impl Presence {
             else {
                 continue;
             };
-            let media = Media::from_markdown(&self.dir, item.text)?;
+            let Ok(media) = Media::from_markdown(&self.dir, item.text) else {
+                continue;
+            };
             let first = media
                 .text
                 .lines()
@@ -500,6 +505,11 @@ impl Presence {
         // One update left is sent whole, with its screenshots, by the ordinary path.
         if included.len() < 2 {
             return Ok(false);
+        }
+        let more = lines.len().saturating_sub(DIGEST_LINES);
+        lines.truncate(DIGEST_LINES);
+        if more > 0 {
+            lines.push(format!("…and {more} more in Yoke"));
         }
         let text = format!(
             "{} updates while you were away · Yoke\n{}",
@@ -539,8 +549,10 @@ impl Presence {
             Ok(None) => return Ok(false),
             Ok(Some(true)) => each(&|j| j.parts = vec![Attempt::Sent])?,
             Ok(Some(false)) | Err(SendFailure::After(_)) => each(&|j| j.hold(0))?,
+            // A failure before sending comes before any update is marked: fail them all, so the
+            // digest isn't tried again silently on every tick.
             Err(SendFailure::Before(_)) => {
-                for id in &ids {
+                for id in &included {
                     self.fail(
                         id,
                         "The iMessage copy was not sent. Check Plow's setup, then try again.",
@@ -570,7 +582,9 @@ impl Presence {
         }
         let _running = Running(&self.running);
         self.observe(b, threads, now)?;
-        if self.digest(b, threads, now, allowed)? {
+        // A digest that can't be put together leaves the updates to the one-by-one path, which
+        // reports a broken one on its own.
+        if self.digest(b, threads, now, allowed).unwrap_or(false) {
             return self.state(now, !allowed());
         }
         let chosen = self.edit(now, |s| {
@@ -698,6 +712,9 @@ impl Presence {
         self.state(now, !allowed())
     }
 }
+
+/// Updates a digest names one by one; the rest are counted.
+const DIGEST_LINES: usize = 20;
 
 fn clip(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
