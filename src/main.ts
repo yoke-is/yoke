@@ -18,6 +18,7 @@ import { composerShown, dropComposers } from "./components/composer";
 import { startAvailability } from "./availability";
 import { chat, loadBots, startPolling } from "./chat";
 import { noteSeen, watchBanners } from "./attention";
+import { chatTaskPanel, clearChatTask } from "./components/chatTaskPanel";
 import { stopBoard } from "./board";
 import { closeSettings, settingsView } from "./settings";
 import { cachedForm, dropForms } from "./components/forms";
@@ -95,6 +96,7 @@ function renderWindow() {
 function draw(top: HTMLElement[]) {
   if (state.mode.kind === "view") dropForms();
   const p = selectedProject();
+  if (!p || state.mode.kind !== "view" || state.view !== "chat") clearChatTask();
   let main: HTMLElement;
   let panel: HTMLElement | null = null;
   if (state.mode.kind === "settings") {
@@ -112,15 +114,14 @@ function draw(top: HTMLElement[]) {
   else if (state.view === "deploy" && state.role !== "guest") main = deployView(p);
   else if (state.view === "board") main = boardView(p);
   else if (state.view === "memory" && state.role !== "guest") main = memoryView(p);
-  else {
-    main = chatView(p);
-    panel = agentsPanel(p);
-  }
-  // The open agent-to-agent chat log takes the right-hand column in any project view.
+  else main = chatView(p);
+  // The open agent-to-agent chat log takes the right-hand column in any project view; a task
+  // open beside Chat stays requested and comes back when the log closes.
   const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) : null;
   if (side) panel = side;
+  else if (p && main.classList.contains("chat")) panel = chatTaskPanel(p) ?? agentsPanel(p);
   // The board polls bd only while it's on screen.
-  if (!main.classList.contains("board")) stopBoard();
+  if (!main.classList.contains("board") && !panel?.classList.contains("task-panel")) stopBoard();
   if (!main.classList.contains("memory")) leaveMemory();
   if (state.mode.kind !== "kitchens") stopKitchens();
   const ids = new Set(state.projects.map((x) => x.id));
@@ -131,7 +132,7 @@ function draw(top: HTMLElement[]) {
   // Pause toolbar dialogs during Settings without discarding their drafts; its own modals remain available.
   root.replaceChildren(
     ...top,
-    h("div", { class: `window${panel ? "" : " no-panel"}${side ? " side-open" : ""}` }, sidebar(), toolbar(), main, panel, paneHandle("side"), panel && !side ? paneHandle("panel") : null, liveOverlay(), state.mode.kind === "settings" ? null : dialogOverlay(), allocationOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()), reportModal(), shortcutSheet(), signInOverlay()),
+    h("div", { class: `window${panel ? "" : " no-panel"}${side ? " side-open" : ""}${panel?.classList.contains("task-panel") ? " with-task-panel" : ""}` }, sidebar(), toolbar(), main, panel, paneHandle("side"), panel && !side && !panel.classList.contains("task-panel") ? paneHandle("panel") : null, liveOverlay(), state.mode.kind === "settings" ? null : dialogOverlay(), allocationOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()), reportModal(), shortcutSheet(), signInOverlay()),
   );
 }
 

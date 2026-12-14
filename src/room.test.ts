@@ -7,7 +7,10 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 vi.mock("./chat", () => ({ replaceThread: vi.fn() }));
 vi.mock("./context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLElement) => el }));
 
-const { watchRelay } = await import("./room");
+const auth = vi.hoisted(() => ({ signedIn: vi.fn((_what: string, then: () => void) => then()) }));
+vi.mock("./signin", () => auth);
+
+const { watchRelay, prepareInvite, roomFacts } = await import("./room");
 
 afterEach(() => vi.useRealTimers());
 
@@ -46,4 +49,55 @@ describe("room controls and the relay", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(app.call).toHaveBeenCalledTimes(4);
   });
+});
+
+it("opening existing room controls neither signs in nor creates another room", async () => {
+  app.call.mockReset(); auth.signedIn.mockClear();
+  app.call.mockResolvedValue({ online: true, hold: false, members: [], held: [] });
+  await prepareInvite({ id: "existing", name: "Yoke" } as any);
+  expect(app.call.mock.calls.map(([cmd]) => cmd)).toEqual(["room_view"]);
+  expect(auth.signedIn).not.toHaveBeenCalled();
+});
+it("failed sharing-state reads show a retryable error without creating a room", async () => {
+  app.call.mockReset(); auth.signedIn.mockClear(); app.call.mockRejectedValue(new Error("locked"));
+  await prepareInvite({ id: "unreadable", name: "Yoke" } as any);
+  expect(app.call.mock.calls.map(([cmd]) => cmd)).toEqual(["room_view"]);
+  expect(auth.signedIn).not.toHaveBeenCalled();
+});
+
+it("shows the sharing-state read error in the invite controls", async () => {
+  app.call.mockReset(); app.call.mockRejectedValue(new Error("Sharing store is locked"));
+  const p = { id: "read-error", name: "Yoke" } as any;
+  await prepareInvite(p);
+  expect(roomFacts(p).textContent).toContain("Could not read this project's sharing state. Try again.");
+  expect(roomFacts(p).textContent).not.toContain("Sharing store is locked");
+  app.call.mockResolvedValue({ online: true, hold: false, members: [], held: [] });
+  await prepareInvite(p);
+  expect(roomFacts(p).textContent).not.toContain("Could not read");
+});
+it("concurrent invite actions create a missing room only once", async () => {
+  app.call.mockReset(); auth.signedIn.mockClear();
+  let finish!: (view: any) => void;
+  const pending = new Promise(resolve => { finish = resolve; });
+  app.call.mockImplementation((cmd: string) => cmd === "room_view" ? Promise.resolve(null) : pending);
+  const p = { id: "new-concurrent", name: "Yoke" } as any;
+  await Promise.all([prepareInvite(p), prepareInvite(p)]);
+  expect(app.call.mock.calls.filter(([cmd]) => cmd === "room_create")).toHaveLength(1);
+  finish({ online: true, hold: false, members: [], held: [] });
+  await Promise.resolve();
+});
+
+it("a later successful read clears an earlier read error", async () => {
+  const { listen } = await import("@tauri-apps/api/event");
+  const { watchRooms } = await import("./room");
+  vi.mocked(listen).mockClear();
+  watchRooms();
+  const changed = vi.mocked(listen).mock.calls.find(([name]) => name === "room-changed")![1] as (e: { payload: string }) => Promise<void>;
+  app.call.mockReset(); app.call.mockRejectedValue(new Error("Sharing store is locked"));
+  const p = { id: "read-then-ok", name: "Yoke" } as any;
+  await prepareInvite(p);
+  expect(roomFacts(p).textContent).toContain("Could not read this project's sharing state.");
+  app.call.mockReset(); app.call.mockResolvedValue(null);
+  await changed({ payload: p.id });
+  expect(roomFacts(p).textContent).not.toContain("Could not read");
 });

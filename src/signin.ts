@@ -23,10 +23,11 @@ export interface Person {
 /** Undefined until the first read; null when signed out. */
 let person: Person | null | undefined;
 /** The action waiting on sign-in, and what it is, for the step's heading. */
-let pending: { what: string; then: () => void } | null = null;
+let pending: { what: string; then: () => void; requireOrganization: boolean } | null = null;
 let waiting = false;
 let error: string | null = null;
 let menuOpen = false;
+let welcomeName: string | null = null;
 /** The account confirmation on screen, and whose account it was opened for. */
 let account: { action: "remove" | "delete"; owner: string; agreed: boolean; busy: boolean; error: string | null } | null = null;
 /** Whether this build can sign in at all: undefined until asked, and the one ask. */
@@ -61,10 +62,10 @@ function checkAvailable() {
 
 /** Run `then` now if signed in, else once the Sign in step succeeds. `what` finishes "Sign in to …".
  *  Before the saved session is read, it waits for that rather than asking. */
-export function signedIn(what: string, then: () => void) {
-  if (person === undefined && loading) return void loading.then(() => signedIn(what, then));
-  if (person) return then();
-  pending = { what, then };
+export function signedIn(what: string, then: () => void, requireOrganization = false) {
+  if (person === undefined && loading) return void loading.then(() => signedIn(what, then, requireOrganization));
+  if (person && (!requireOrganization || person.org)) return then();
+  pending = { what, then, requireOrganization };
   error = null;
   render();
   checkAvailable();
@@ -77,6 +78,11 @@ async function signIn() {
   render();
   try {
     person = await call<Person>("auth_sign_in");
+    if (pending?.requireOrganization && !person.org) {
+      error = "Project access is not ready yet. Try again in a moment.";
+      return;
+    }
+    welcomeName = shownName(person).split(/\s+/)[0];
     const next = pending;
     pending = null;
     next?.then();
@@ -196,7 +202,6 @@ export function signInOverlay(): HTMLElement | null {
   const go = button(waiting ? "Waiting for your browser…" : "Sign in", () => void signIn(), "btn primary");
   go.disabled = waiting;
   return frame(
-    h("p", { class: "help" }, "Your browser opens Yoke's sign-in page. Sign in there and pick your team, then come back here."),
     error ? h("p", { class: "error" }, error) : null,
     h("div", { class: "actions" }, button("Cancel", cancel, "btn"), go),
   );
@@ -206,24 +211,25 @@ async function signOut() {
   menuOpen = false;
   await call("auth_sign_out").catch(() => {});
   person = null;
+  welcomeName = null;
   render();
 }
 
-/** Who is signed in and their organization, with Manage team and Sign out; nothing when signed out. */
+/** Who is signed in, with Sign out; nothing when signed out. */
 export function personChip(): HTMLElement | null {
   if (!person) return null;
   const p = person;
-  const chip = button([h("b", {}, p.name), p.org_name ? h("span", { class: "sub" }, p.org_name) : null], () => ((menuOpen = !menuOpen), render()), "person-chip");
+  const chip = button([h("b", {}, shownName(p)), h("span", { class: "sub" }, "Signed in")], () => { welcomeName = null; menuOpen = !menuOpen; render(); }, "person-chip");
   chip.setAttribute("title", p.email);
   chip.setAttribute("aria-expanded", String(menuOpen));
   return h(
     "div",
     { class: "person" },
+    welcomeName ? h("p", { class: "person-welcome", role: "status" }, `Welcome, ${welcomeName}`) : null,
     menuOpen
       ? h(
           "div",
           { class: "person-menu", role: "menu" },
-          p.org ? button("Manage team", () => void call("auth_manage_team").catch(() => {}), "link") : null,
           button("Sign out", () => void signOut(), "link"),
           button("Remove this Mac", () => openAccount("remove", p.user_id), "link"),
           button("Delete account", () => openAccount("delete", p.user_id), "link"),
@@ -236,6 +242,7 @@ export function personChip(): HTMLElement | null {
 /** For tests: forget the session and any step on screen. */
 export function resetSignIn() {
   person = undefined;
+  welcomeName = null;
   loading = null;
   pending = null;
   waiting = menuOpen = false;

@@ -8,7 +8,7 @@ import { loadBots } from "../chat";
 import { button, h } from "../dom";
 import type { KitchenStatus, Project, UiError } from "../logic";
 import { failedWhileStopped } from "../stopLogic";
-import { roomFacts } from "../room";
+import { prepareInvite, roomFacts } from "../room";
 import { AGENT_TYPES, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, signinText, type AgentType, type ChatList, type Hire, type HireBackend, type PickableAccount, type PlowChat, type SetupFix, type Signin } from "../addAgent";
 import { instructionsCopy, type AgentInstructions } from "../instructionsLogic";
 import { closeX } from "./closeX";
@@ -34,6 +34,8 @@ export function openDialog(kind: "invite" | "bots", project: string, bead?: stri
   botsEl = null;
   invite = null;
   render();
+  const p = selectedProject();
+  if (kind === "invite" && p?.id === project) prepareInvite(p);
 }
 
 /** An agent's instructions: edit its own, or with `reset`, give it the default from Settings. */
