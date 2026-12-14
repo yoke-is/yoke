@@ -150,13 +150,13 @@ describe("a message's More menu", () => {
     try {
       const menus = [...view.querySelectorAll<HTMLDetailsElement>("details.msg-menu")];
       expect(menus.length).toBe(2);
-      expect([...menus[0].querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Draft in Grok", "Draft in Codex"]);
+      expect([...menus[0].querySelectorAll("button.item")].map((b) => b.textContent)).toEqual(["Draft in Grok", "Draft in Codex"]);
       expect(menus[0].querySelector(".draft-help")?.textContent).toBe("You send it in the other app. Claude desktop isn't available from this menu.");
-      expect(menus[0].querySelector("button")?.getAttribute("title")).toContain("clipboard");
+      expect(menus[0].querySelector("button.item")?.getAttribute("title")).toContain("clipboard");
       menus[0].open = true;
-      menus[0].querySelector<HTMLButtonElement>("button")!.click();
+      [...menus[0].querySelectorAll<HTMLButtonElement>("button.item")].find((b) => b.textContent === "Draft in Grok")!.click();
       expect(menus[0].open).toBe(false);
-      menus[1].querySelectorAll<HTMLButtonElement>("button")[1].click();
+      menus[1].querySelectorAll<HTMLButtonElement>("button.item")[1].click();
       const opened = () => (app.call.mock.calls as unknown[][]).filter((c) => c[0] === "open_in_app");
       await vi.waitFor(() => expect(opened()).toHaveLength(2));
       expect(opened()).toEqual([
@@ -168,7 +168,7 @@ describe("a message's More menu", () => {
       document.body.click();
       expect(menus[1].open).toBe(false);
       menus[1].open = true;
-      menus[1].querySelector("button")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      menus[1].querySelector("button.item")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       expect(menus[1].open).toBe(false);
       menus[1].open = true;
       // Pressing an item in WebKit blurs to nothing: the menu stays for the click.
@@ -176,7 +176,7 @@ describe("a message's More menu", () => {
       expect(menus[1].open).toBe(true);
       menus[1].dispatchEvent(new FocusEvent("focusout", { relatedTarget: document.body }));
       expect(menus[1].open).toBe(false);
-      expect(menus[1].querySelector("button")!.getAttribute("role")).toBe("menuitem");
+      expect(menus[1].querySelector("button.item")!.getAttribute("role")).toBe("menuitem");
     } finally {
       view.remove();
       app.call.mockReset();
@@ -231,5 +231,36 @@ describe("a message whose image loaded by reference", () => {
       view.remove();
       app.call.mockReset();
     }
+  });
+});
+
+describe("reply controls", () => {
+  it("offers Copy and More, with Reply first in More, on asks and answers, and renders saved quotes above the sent words", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const { encodeReply } = await import("../replyLogic");
+    app.state.projects = [p];
+    const ref = { id: "source", source: "message|source", from: "Host", text: "Original words" };
+    chat.threads.set("p", [
+      { type: "sent", id: "source", at: 1, text: ref.text, to: "p", label: "AD" },
+      { type: "reply", id: "source", at: 2, file: "answer.md", seq: null, is_final: true, text: "Answer words" },
+      { type: "sent", id: "response", at: 3, text: "My response", context: encodeReply(ref), to: "p", label: "AD" },
+    ]);
+    const view = chatView(p as never);
+    for (const key of ["source", "source#0"]) {
+      const message = view.querySelector(`[data-msg="${key}"]`)!;
+      const copy = message.querySelector('.copy')!;
+      const menu = copy.nextElementSibling as HTMLDetailsElement;
+      expect(menu.className).toBe("msg-menu");
+      menu.open = true;
+      menu.dispatchEvent(new Event("toggle"));
+      expect(menu.querySelector(".items")!.firstElementChild?.textContent).toBe("Reply");
+      expect(message.querySelector('.message-menu-id .msg-pill')).not.toBeNull();
+    }
+    const response = view.querySelector('[data-msg="response"]')!;
+    expect(response.querySelector(".reply-quote")?.textContent).toContain(ref.text);
+    expect(response.querySelector(".reply-quote")?.nextElementSibling?.className).toBe("bubble");
+    view.querySelector<HTMLButtonElement>('[data-msg="source#0"] .message-reply')!.click();
+    expect(view.querySelector('.ref-slot .reply-quote')?.textContent).toContain("Answer words");
   });
 });

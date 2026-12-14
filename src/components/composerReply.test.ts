@@ -1,0 +1,94 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
+const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
+  if (cmd === "chat_send") return { type: "sent", id: "m1", at: Date.now(), text: a!.text, to: "p", label: "AD" };
+  if (cmd === "chat_attach") return { path: a!.path, name: String(a!.path).split("/").pop(), thumb: "data:image/png;base64,AAAA" };
+  if (cmd === "screenshot_access") return "granted";
+  if (cmd === "screenshot_take") throw { kind: "failed", message: "no screen" };
+  return null;
+});
+const app = {
+  call,
+  render: vi.fn(),
+  refreshProject: vi.fn(),
+  setView: vi.fn(),
+  setMode: vi.fn(),
+  initBeads: vi.fn(),
+  showNotice: vi.fn(),
+  statusWriter: vi.fn(),
+  selectedProject: () => p,
+  state: { role: "host", projects: [p], selected: "p" as string | null, status: new Map<string, unknown>(), beads: new Map(), mode: { kind: "view" } },
+};
+vi.mock("../app", () => app);
+const open = vi.fn();
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open }));
+const store = new Map<string, string>();
+vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k), clear: () => store.clear() });
+const flush = async () => {
+  for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+};
+
+describe("reply drafts in the composer", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    call.mockClear();
+    store.clear();
+    document.body.replaceChildren();
+  });
+  it("shows RE and a message pill, sends the quote as persisted context, then clears it", async () => {
+    const { composer, replyTo, hasComposerDrafts } = await import("./composer");
+    const { decodeReply } = await import("../replyLogic");
+    const draw = () => document.body.replaceChildren(composer(p as never));
+    app.render.mockImplementation(draw);
+    draw();
+    const ref = { id: "original-123", source: "message|original-123", from: "Host", text: "Which release?" };
+    replyTo(p as never, ref);
+    expect(document.querySelector(".reply-quote")?.textContent).toContain("RE: ");
+    expect(document.querySelector(".reply-quote .msg-pill")).not.toBeNull();
+    expect(hasComposerDrafts()).toBe(true);
+    const text = document.querySelector("textarea")!;
+    text.value = "The next release.";
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await flush();
+    const sent = call.mock.calls.find(([cmd]) => cmd === "chat_send")?.[1];
+    expect(sent?.text).toBe("The next release.");
+    expect(decodeReply(sent?.context as string)).toEqual(ref);
+    expect(document.querySelector(".reply-quote")).toBeNull();
+  });
+  it("keeps the reply draft and explains the recipient restriction when addressed to a Plow bot", async () => {
+    const { composer, replyTo } = await import("./composer");
+    const { chat } = await import("../chat");
+    chat.bots = { aliases: { grok: "cht_mock" }, plow_home: null };
+    const draw = () => document.body.replaceChildren(composer(p as never));
+    app.render.mockImplementation(draw);
+    draw();
+    replyTo(p as never, { id: "source", source: "message|source", from: "Host", text: "Original" });
+    const text = document.querySelector("textarea")!;
+    text.value = "@grok Answer this";
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await flush();
+    expect(document.querySelector(".ref-slot .reply-quote")?.textContent).toContain("Original");
+    expect(document.body.textContent).toContain("Remove the quote to message a Plow bot");
+    expect(text.value).toBe("@grok Answer this");
+    expect(call.mock.calls.some(([cmd]) => cmd === "chat_send")).toBe(false);
+  });
+  it("does not silently discard a quote when opening Help", async () => {
+    const { composer, replyTo } = await import("./composer");
+    const draw = () => document.body.replaceChildren(composer(p as never));
+    app.render.mockImplementation(draw);
+    draw();
+    replyTo(p as never, { id: "source", source: "message|source", from: "Host", text: "Original" });
+    const text = document.querySelector("textarea")!;
+    text.value = "@help";
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await flush();
+    expect(document.querySelector(".ref-slot .reply-quote")?.textContent).toContain("Original");
+    expect(document.body.textContent).toContain("Remove the quote to open Help");
+    expect(text.value).toBe("@help");
+  });
+});
