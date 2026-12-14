@@ -93,7 +93,7 @@ describe("@ a cook", () => {
     app.state.status = new Map([["p", { ...status, agents: status.agents.filter((a) => a.name !== "codex-1") }]]);
     const m = await load();
     m.chat.threads.set("p", [{ type: "sent", id: "m1", at: Date.now(), text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" }]);
-    expect(m.draw().querySelector(".working")!.textContent).toMatch(/^Builder isn't in this project's kitchen any more, /);
+    expect(m.draw().querySelector(".working")!.textContent).toMatch(/^Builder isn't in this project's swarm any more, /);
   });
 
   it("asks the same cook again", async () => {

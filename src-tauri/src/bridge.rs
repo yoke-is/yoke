@@ -707,7 +707,7 @@ impl KitchenBridge {
         let projects = self
             .store
             .load_projects()
-            .map_err(|e| format!("Couldn't read the projects to find their kitchens: {e}"))?
+            .map_err(|e| format!("Couldn't read the projects to find their swarms: {e}"))?
             .unwrap_or_default();
         let mut out: Vec<KitchenRef> = Vec::new();
         let pending = self
