@@ -125,7 +125,7 @@ function agentMessage(p: Project, e: AgentChat, needsYou: boolean): HTMLElement 
   const pill = (agent: AgentChat["from"]) => h("span", { class: "chat-agent-pill", title: [agent.name, agent.mac, state.projects.find((p) => p.id === agent.project)?.name].filter(Boolean).join(" · ") }, agent.name);
   const direction = () => e.observed && (e.activity === "hired" || e.activity === "clocked_out")
     ? h("span", { class: "agent-chat-direction" }, pill(e.to), h("span", {}, e.activity === "hired" ? "joined the roster" : "left the roster"))
-    : h("span", { class: "agent-chat-direction" }, pill(e.from), h("span", {}, e.activity === "hired" ? "hired" : e.activity === "clocked_out" ? "clocked out" : "→"), pill(e.to));
+    : h("span", { class: "agent-chat-direction" }, pill(e.from), h("span", {}, e.activity === "hired" ? "added" : e.activity === "clocked_out" ? "stopped" : "→"), pill(e.to));
   const where = [...new Set([e.from.mac, e.to.mac].filter(Boolean))].join(" → ");
   const header = () => h("div", { class: "who" }, h("span", {}, [where, time(e.at)].filter(Boolean).join(" · ")), copyButton(() => text, "Copy message"), msgMenu(() => text));
   if (needsYou) {
