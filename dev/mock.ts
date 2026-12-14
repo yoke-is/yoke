@@ -909,7 +909,7 @@ mockIPC(async (cmd, args) => {
       const notice = localStorage.getItem("yoke-mock-ai") === "off" ? "AI Enabled is off on this Mac."
         : params.has("credits-unavailable") ? "Memory is paused. Check your credits and try again shortly."
         : balance < 50_000 ? "Memory is paused: no credits left." : null;
-      if (notice) return { state: "ready", moments: hooliMoments(), missing: [], notice };
+      if (notice) return { state: "ready", moments: hooliMoments(), feedback: dismissedFinds(String(a.id)), missing: [], notice };
       if (params.get("memory") === "error") return { state: "error", message: "Sparkle refused this Memory allowance. Check your credits and try again." };
       // ?memory=undefined: the organization has no live "memory" moment, so none are found.
       if (params.get("memory") === "undefined") return { state: "ready", moments: hooliMoments().filter((m) => m.kind !== "memory"), feedback: dismissedFinds(String(a.id)), missing: ["memory"] };
