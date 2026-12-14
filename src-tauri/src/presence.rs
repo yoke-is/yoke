@@ -1,0 +1,844 @@
+//! Human availability and durable, single-attempt iMessage copies of Yoke feedback.
+use crate::bots::{self, ChatKind, ChatList, SendFailure};
+use crate::bridge::{BridgeError, KitchenBridge, Result};
+use crate::chat::{Event, Role, Threads};
+use crate::presence_media::Media;
+use crate::store;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    Here,
+    Away,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Destination {
+    pub id: String,
+    pub name: String,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Attempt {
+    Pending,
+    Attempted,
+    Sent,
+    Uncertain,
+    Failed,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Job {
+    id: String,
+    project: String,
+    name: String,
+    index: usize,
+    key: String,
+    at: u64,
+    dismissed: bool,
+    parts: Vec<Attempt>,
+    error: Option<String>,
+}
+impl Job {
+    fn pending(&self) -> bool {
+        !self.dismissed && (self.parts.is_empty() || self.parts.contains(&Attempt::Pending))
+    }
+    fn finished(&self) -> bool {
+        self.dismissed || (!self.parts.is_empty() && self.parts.iter().all(|p| *p == Attempt::Sent))
+    }
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Cursor {
+    rows: usize,
+    bytes: u64,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Saved {
+    mode: Mode,
+    automatic: bool,
+    auto_after_minutes: u32,
+    recipient: Option<Destination>,
+    plow_home: Option<String>,
+    began: u64,
+    human_at: u64,
+    cursors: BTreeMap<String, Cursor>,
+    jobs: Vec<Job>,
+    problem: Option<String>,
+}
+impl Saved {
+    fn new(now: u64) -> Self {
+        Self {
+            mode: Mode::Here,
+            automatic: false,
+            auto_after_minutes: 10,
+            recipient: None,
+            plow_home: None,
+            began: now,
+            human_at: now,
+            cursors: BTreeMap::new(),
+            jobs: Vec::new(),
+            problem: None,
+        }
+    }
+    fn acknowledge(&mut self, at: u64) {
+        self.human_at = self.human_at.max(at);
+        for job in &mut self.jobs {
+            if job.at <= at {
+                job.dismissed = true;
+            }
+        }
+        if self.automatic {
+            self.mode = Mode::Here;
+            self.automatic = false;
+        }
+    }
+}
+#[derive(Debug, Clone, Serialize)]
+pub struct Snapshot {
+    pub mode: Mode,
+    pub automatic: bool,
+    pub auto_after_minutes: u32,
+    pub recipient: Option<Destination>,
+    pub pending: usize,
+    pub problem: Option<String>,
+    pub last_delivery: Option<String>,
+    pub stopped: bool,
+    pub can_retry: bool,
+}
+fn snapshot(s: &Saved, stopped: bool) -> Snapshot {
+    let unresolved = s.jobs.iter().rev().find(|j| {
+        !j.dismissed
+            && j.parts
+                .iter()
+                .any(|p| matches!(p, Attempt::Attempted | Attempt::Uncertain | Attempt::Failed))
+    });
+    Snapshot {
+        mode: s.mode, automatic: s.automatic, auto_after_minutes: s.auto_after_minutes,
+        recipient: s.recipient.clone(), pending: s.jobs.iter().filter(|j| j.pending()).count(),
+        problem: s.problem.clone().or_else(|| unresolved.and_then(|j| j.error.clone()).or_else(|| unresolved.map(|_| "An iMessage copy could not be confirmed. Check iMessage before sending again.".into()))),
+        last_delivery: s.jobs.iter().rev().find(|j| !j.parts.is_empty() && j.parts.iter().all(|p| *p == Attempt::Sent)).map(|j| format!("Sent an update from {} to iMessage.", j.name)),
+        stopped,
+        can_retry: s.jobs.iter().any(|j| !j.dismissed && j.parts.contains(&Attempt::Failed)),
+    }
+}
+
+pub struct Presence {
+    dir: PathBuf,
+    edit_guard: Mutex<()>,
+    running: AtomicBool,
+}
+impl Presence {
+    pub fn new(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            edit_guard: Mutex::new(()),
+            running: AtomicBool::new(false),
+        }
+    }
+    fn persist(&self, state: &Saved) -> Result<()> {
+        let path = self.dir.join("presence.json");
+        store::write_json(&path, state)?;
+        File::open(&path)?.sync_all()?;
+        File::open(&self.dir)?.sync_all()?;
+        Ok(())
+    }
+    fn edit<T>(&self, now: u64, change: impl FnOnce(&mut Saved) -> Result<T>) -> Result<T> {
+        let _guard = self.edit_guard.lock().unwrap_or_else(|e| e.into_inner());
+        fs::create_dir_all(&self.dir)?;
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let lock = options.open(self.dir.join("presence.lock"))?;
+        lock.lock()?;
+        let loaded = store::read_json::<Saved>(&self.dir.join("presence.json"))?;
+        let fresh = loaded.is_none();
+        let mut state = loaded.unwrap_or_else(|| Saved::new(now));
+        let old = state.clone();
+        let value = change(&mut state)?;
+        if fresh || state != old {
+            self.audit(&old, &state, now)?;
+            self.persist(&state)?;
+        }
+        Ok(value)
+    }
+
+    fn audit(&self, old: &Saved, new: &Saved, now: u64) -> Result<()> {
+        let mut entries = Vec::new();
+        if (
+            old.mode,
+            old.automatic,
+            old.auto_after_minutes,
+            &old.recipient,
+        ) != (
+            new.mode,
+            new.automatic,
+            new.auto_after_minutes,
+            &new.recipient,
+        ) {
+            entries.push(serde_json::json!({"at":now,"kind":"routing_change_requested","mode":new.mode,"automatic":new.automatic,"auto_after_minutes":new.auto_after_minutes,"recipient":new.recipient}));
+        }
+        for job in &new.jobs {
+            let before = old.jobs.iter().find(|j| j.id == job.id);
+            if before.is_none_or(|j| j.parts != job.parts || j.dismissed != job.dismissed) {
+                entries.push(serde_json::json!({"at":now,"kind":"copy_transition_requested","id":job.id,"project":job.project,"parts":job.parts,"dismissed":job.dismissed}));
+            }
+        }
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let mut options = OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(self.dir.join("presence-actions.jsonl"))?;
+        for entry in entries {
+            file.write_all(
+                serde_json::to_string(&entry)
+                    .map_err(std::io::Error::other)?
+                    .as_bytes(),
+            )?;
+            file.write_all(b"\n")?;
+        }
+        file.sync_all()?;
+        Ok(())
+    }
+
+    pub fn state(&self, now: u64, stopped: bool) -> Result<Snapshot> {
+        self.edit(now, |s| Ok(snapshot(s, stopped)))
+    }
+    pub fn set(&self, mode: Mode, now: u64, stopped: bool) -> Result<Snapshot> {
+        self.edit(now, |s| {
+            if mode == Mode::Away && s.recipient.is_none() {
+                return Err(BridgeError::Invalid(
+                    "Choose your private iMessage chat first.".into(),
+                ));
+            }
+            if mode == Mode::Here {
+                s.acknowledge(now);
+            }
+            s.mode = mode;
+            s.automatic = false;
+            Ok(snapshot(s, stopped))
+        })
+    }
+    pub fn destinations(b: &KitchenBridge) -> Result<Vec<Destination>> {
+        match bots::chat_list(b)? {
+            ChatList::Ready { chats } => Ok(chats
+                .into_iter()
+                .filter(|c| c.kind == ChatKind::OwnLine)
+                .map(|c| Destination {
+                    id: c.uid,
+                    name: c.name,
+                })
+                .collect()),
+            ChatList::NoPlow => Err(BridgeError::Invalid(
+                "Install and connect Plow on this Mac to use iMessage.".into(),
+            )),
+            ChatList::SignedOut { .. } => Err(BridgeError::Invalid(
+                "Connect this Mac's Plow line before choosing your iMessage chat.".into(),
+            )),
+        }
+    }
+    pub fn configure(
+        &self,
+        b: &KitchenBridge,
+        chat: Option<String>,
+        minutes: u32,
+        now: u64,
+        stopped: bool,
+    ) -> Result<Snapshot> {
+        if ![0, 5, 10, 30].contains(&minutes) {
+            return Err(BridgeError::Invalid(
+                "Choose Never, 5, 10 or 30 minutes.".into(),
+            ));
+        }
+        let recipient = match chat {
+            Some(id) => Some(
+                Self::destinations(b)?
+                    .into_iter()
+                    .find(|d| d.id == id)
+                    .ok_or_else(|| {
+                        BridgeError::Invalid(
+                            "Choose a private iMessage chat with this Mac's Plow line.".into(),
+                        )
+                    })?,
+            ),
+            None => None,
+        };
+        let home = bots::load(b.store())?.plow_home;
+        self.edit(now, |s| {
+            s.recipient = recipient;
+            s.plow_home = home;
+            s.auto_after_minutes = minutes;
+            if s.recipient.is_none() {
+                s.mode = Mode::Here;
+                s.automatic = false;
+            }
+            Ok(snapshot(s, stopped))
+        })
+    }
+    pub fn retry(&self, now: u64, stopped: bool) -> Result<Snapshot> {
+        self.edit(now, |s| {
+            for job in s.jobs.iter_mut().filter(|j| !j.dismissed) {
+                for part in &mut job.parts {
+                    if *part == Attempt::Failed {
+                        *part = Attempt::Pending;
+                    }
+                }
+                if job.pending() {
+                    job.error = None;
+                }
+            }
+            Ok(snapshot(s, stopped))
+        })
+    }
+    fn observe(&self, b: &KitchenBridge, threads: &Threads, now: u64) -> Result<()> {
+        let projects = b.store().load_projects()?.unwrap_or_default();
+        self.edit(now, |s| {
+            s.problem = None;
+            let ids: HashSet<_> = projects.iter().map(|p| p.id.as_str()).collect();
+            s.cursors.retain(|id, _| ids.contains(id.as_str()));
+            for job in &mut s.jobs {
+                if !ids.contains(job.project.as_str()) {
+                    job.dismissed = true;
+                }
+            }
+            for p in &projects {
+                let path = self.dir.join("threads").join(format!("{}.jsonl", p.id));
+                let bytes = match fs::metadata(&path) {
+                    Ok(m) => m.len(),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+                    Err(_) => {
+                        s.problem = Some(format!("Yoke couldn't read updates for {}.", p.name));
+                        continue;
+                    }
+                };
+                if s.cursors.get(&p.id).is_some_and(|c| c.bytes == bytes) {
+                    continue;
+                }
+                let events = match threads.load(&p.id) {
+                    Ok(e) => e,
+                    Err(_) => {
+                        s.problem = Some(format!("Yoke couldn't read updates for {}.", p.name));
+                        continue;
+                    }
+                };
+                let cursor = s.cursors.get(&p.id).map_or(0, |c| c.rows);
+                if cursor <= events.len() {
+                    for (index, event) in events.iter().enumerate().skip(cursor) {
+                        if let Some(at) =
+                            host_response(event).filter(|at| *at >= s.began && *at > s.human_at)
+                        {
+                            s.acknowledge(at.min(now));
+                        }
+                        if let Some(feedback) = feedback(&events, event) {
+                            if feedback.at >= s.began
+                                && feedback.at > s.human_at
+                                && !s
+                                    .jobs
+                                    .iter()
+                                    .any(|j| j.project == p.id && j.key == feedback.key)
+                            {
+                                s.jobs.push(Job {
+                                    id: store::new_id(),
+                                    project: p.id.clone(),
+                                    name: p.name.clone(),
+                                    index,
+                                    key: feedback.key,
+                                    at: feedback.at.min(now),
+                                    dismissed: false,
+                                    parts: Vec::new(),
+                                    error: None,
+                                });
+                            }
+                        }
+                    }
+                } else {
+                    s.problem = Some(format!(
+                        "{}'s chat history changed; old updates were not sent again.",
+                        p.name
+                    ));
+                }
+                s.cursors.insert(
+                    p.id.clone(),
+                    Cursor {
+                        rows: events.len(),
+                        bytes,
+                    },
+                );
+            }
+            if s.mode == Mode::Here && s.recipient.is_some() && s.auto_after_minutes > 0 {
+                if let Some(first) = s.jobs.iter().filter(|j| j.pending()).map(|j| j.at).min() {
+                    if now.saturating_sub(first.max(s.human_at))
+                        >= u64::from(s.auto_after_minutes) * 60_000
+                    {
+                        s.mode = Mode::Away;
+                        s.automatic = true;
+                    }
+                }
+            }
+            let mut done = s.jobs.iter().filter(|j| j.finished()).count();
+            s.jobs.retain(|j| {
+                if j.finished() && done > 100 {
+                    done -= 1;
+                    false
+                } else {
+                    true
+                }
+            });
+            Ok(())
+        })
+    }
+    fn fail(&self, id: &str, message: &str, now: u64) -> Result<()> {
+        self.edit(now, |s| {
+            if let Some(job) = s.jobs.iter_mut().find(|j| j.id == id) {
+                if job.parts.is_empty() {
+                    job.parts.push(Attempt::Failed);
+                }
+                for p in &mut job.parts {
+                    if *p == Attempt::Pending {
+                        *p = Attempt::Failed;
+                    }
+                }
+                job.error = Some(message.into());
+            }
+            Ok(())
+        })
+    }
+    pub fn tick(
+        &self,
+        b: &KitchenBridge,
+        threads: &Threads,
+        now: u64,
+        allowed: &impl Fn() -> bool,
+    ) -> Result<Snapshot> {
+        if self.running.swap(true, Ordering::SeqCst) {
+            return self.state(now, !allowed());
+        }
+        struct Running<'a>(&'a AtomicBool);
+        impl Drop for Running<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        let _running = Running(&self.running);
+        self.observe(b, threads, now)?;
+        let chosen = self.edit(now, |s| {
+            Ok(if s.mode == Mode::Away && allowed() {
+                s.recipient.clone().and_then(|dest| {
+                    s.jobs
+                        .iter()
+                        .find(|j| j.pending())
+                        .cloned()
+                        .map(|job| (dest, job, s.plow_home.clone()))
+                })
+            } else {
+                None
+            })
+        })?;
+        if let Some((dest, job, home)) = chosen {
+            let outcome = (|| -> Result<()> {
+                if bots::load(b.store())?.plow_home != home {
+                    return Err(BridgeError::Invalid(
+                        "Plow's line changed. Choose your private chat again.".into(),
+                    ));
+                }
+                let plow = bots::owner_line(b, &dest.id)?;
+                let events = threads.load(&job.project)?;
+                let item = events
+                    .get(job.index)
+                    .and_then(|e| feedback(&events, e))
+                    .filter(|f| f.key == job.key)
+                    .ok_or_else(|| {
+                        BridgeError::Invalid("This update is no longer in the saved chat.".into())
+                    })?;
+                let media = Media::from_markdown(&self.dir, item.text)?;
+                let parts = media.files.len().div_ceil(4).max(1);
+                self.edit(now, |s| {
+                    if let Some(j) = s.jobs.iter_mut().find(|j| j.id == job.id) {
+                        if j.parts.is_empty() {
+                            j.parts = vec![Attempt::Pending; parts];
+                        }
+                    }
+                    Ok(())
+                })?;
+                for part in 0..parts {
+                    let pending = self.edit(now, |s| {
+                        Ok(s.jobs
+                            .iter()
+                            .find(|j| j.id == job.id && !j.dismissed)
+                            .is_some_and(|j| j.parts.get(part) == Some(&Attempt::Pending)))
+                    })?;
+                    if !pending {
+                        continue;
+                    }
+                    let files = &media.files[(part * 4).min(media.files.len())
+                        ..((part + 1) * 4).min(media.files.len())];
+                    let text = if part == 0 {
+                        format!("{} · Yoke\n{}", job.name, media.text)
+                    } else {
+                        format!(
+                            "{} · Yoke — more screenshots ({}/{})",
+                            job.name,
+                            part + 1,
+                            parts
+                        )
+                    };
+                    let result = plow.notify_files(&dest.id, &text, files, || {
+                        self.edit(now, |s| {
+                            if !allowed()
+                                || s.mode != Mode::Away
+                                || s.recipient.as_ref() != Some(&dest)
+                                || s.plow_home != home
+                            {
+                                return Ok(false);
+                            }
+                            let Some(j) =
+                                s.jobs.iter_mut().find(|j| j.id == job.id && !j.dismissed)
+                            else {
+                                return Ok(false);
+                            };
+                            if j.parts.get(part) != Some(&Attempt::Pending) {
+                                return Ok(false);
+                            }
+                            j.parts[part] = Attempt::Attempted;
+                            Ok(true)
+                        })
+                    });
+                    match result {
+                        Ok(None) => break,
+                        Ok(Some(confirmed)) => self.edit(now, |s| {
+                            if let Some(j) = s.jobs.iter_mut().find(|j| j.id == job.id) {
+                                j.parts[part] = if confirmed { Attempt::Sent } else { Attempt::Uncertain };
+                                if !confirmed { j.error = Some("Yoke could not confirm the iMessage copy. Check iMessage before sending again.".into()); }
+                            }
+                            Ok(())
+                        })?,
+                        Err(SendFailure::Before(_)) => { self.fail(&job.id, "The iMessage copy was not sent. Check Plow's setup, then try again.", now)?; break; }
+                        Err(SendFailure::After(_)) => { self.edit(now, |s| { if let Some(j) = s.jobs.iter_mut().find(|j| j.id == job.id) { j.parts[part] = Attempt::Uncertain; j.error = Some("Yoke could not confirm the iMessage copy. Check iMessage before sending again.".into()); } Ok(()) })?; break; }
+                    }
+                }
+                Ok(())
+            })();
+            if outcome.is_err() {
+                self.fail(&job.id, "Yoke couldn't complete the iMessage copy. Check Plow and iMessage before trying again.", now)?;
+            }
+        }
+        self.state(now, !allowed())
+    }
+}
+
+struct Feedback<'a> {
+    key: String,
+    at: u64,
+    text: &'a str,
+}
+fn host_response(e: &Event) -> Option<u64> {
+    match e {
+        Event::Sent { at, author, .. } if author.role == Role::Host => Some(*at),
+        Event::Bot {
+            id,
+            at,
+            role,
+            author,
+            ..
+        } if role == "me" && author.role == Role::Host && !id.starts_with("plow-outbox-") => {
+            Some(*at)
+        }
+        _ => None,
+    }
+}
+fn feedback<'a>(events: &[Event], e: &'a Event) -> Option<Feedback<'a>> {
+    let host_request = |id: &str| {
+        events.iter().any(|x| matches!(x, Event::Sent { id: request, author, .. } if request == id && author.role == Role::Host))
+    };
+    match e {
+        Event::Posted { id, at, text, .. } => Some(Feedback { key: format!("post:{id}"), at: *at, text }),
+        Event::Reply { id, file, at, text, .. } if host_request(id) && !text.trim_start().starts_with("<!-- yoke:room-conversation -->") => Some(Feedback { key: format!("reply:{id}:{file}"), at: *at, text }),
+        Event::Bot { id, at, role, text, .. } if role == "bot" && !id.starts_with("plow-outbox-") && events.iter().any(|x| matches!(x, Event::Bot { id: request, role, author, .. } if request == id && role == "me" && author.role == Role::Host)) => Some(Feedback { key: format!("bot:{id}:{at}"), at: *at, text }),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::tests::Rig;
+    use crate::chat::Author;
+    use crate::store::KitchenRef;
+    use base64::Engine;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest-of-a-picture";
+
+    /// A `plow` that lists one private chat with the owner and one group, and
+    /// records each send's argv, stdin and attached files under `sends/N`.
+    /// An `unknown` file makes a send end with Plow's outcome-unknown code.
+    fn fake_plow(rig: &Rig) -> PathBuf {
+        let d = rig.dir.path().join("plow-fake");
+        fs::create_dir_all(d.join("sends")).unwrap();
+        let line = r#"{"line":{"display_name":"Cedar","object":"line","uid":"lin_1"},"relationship":"self","type":"agent"}"#;
+        let owner = r#"{"display_name":"Ada","role":"owner","type":"member","uid":"cpt_x"}"#;
+        let other = r#"{"display_name":"Sam","role":"member","type":"member","uid":"cpt_y"}"#;
+        let list = format!(
+            r#"{{"chats":[{{"uid":"cht_me","display_name":null,"participants":[{line},{owner}]}},{{"uid":"cht_group","display_name":"Team","participants":[{line},{owner},{other}]}}]}}"#
+        );
+        let script = format!(
+            r#"#!/bin/sh
+d='{d}'
+if [ "$1 $2" = "chat list" ]; then echo '{list}'; exit 0; fi
+n=$(ls "$d/sends" | wc -l | tr -d ' ')
+mkdir "$d/sends/$n"
+printf '%s|' "$@" > "$d/sends/$n/argv"
+cat > "$d/sends/$n/stdin"
+i=0; prev=''
+for a; do
+  if [ "$prev" = "--file" ]; then cp "$a" "$d/sends/$n/file$i"; i=$((i+1)); fi
+  prev="$a"
+done
+if [ -e "$d/unknown" ]; then exit 5; fi
+echo '{{"message":{{"uid":"msg_'$n'"}}}}'
+"#,
+            d = d.display()
+        );
+        let p = d.join("plow");
+        fs::write(&p, script).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        rig.bridge
+            .set_tool("plow", Some(p.to_str().unwrap()))
+            .unwrap();
+        d
+    }
+
+    fn sends(d: &Path) -> Vec<(String, String)> {
+        let mut out: Vec<_> = fs::read_dir(d.join("sends"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        out.sort();
+        out.iter()
+            .map(|s| {
+                (
+                    fs::read_to_string(s.join("argv")).unwrap(),
+                    fs::read_to_string(s.join("stdin")).unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    struct Setup {
+        rig: Rig,
+        threads: Threads,
+        presence: Presence,
+        plow: PathBuf,
+        project: String,
+    }
+
+    /// A project, the fake Plow, and presence first read at t=1000 with the
+    /// private chat chosen and Auto-Away after 10 minutes.
+    fn setup() -> Setup {
+        let rig = Rig::new();
+        let dir = rig.bridge.store().dir().to_path_buf();
+        let project = rig
+            .bridge
+            .store()
+            .add_project(
+                "Yoke",
+                "/y",
+                KitchenRef {
+                    host: "local".into(),
+                    name: "yoke".into(),
+                },
+            )
+            .unwrap()
+            .id;
+        let plow = fake_plow(&rig);
+        let presence = Presence::new(dir.clone());
+        presence.state(1_000, false).unwrap();
+        presence
+            .configure(&rig.bridge, Some("cht_me".into()), 10, 1_000, false)
+            .unwrap();
+        Setup {
+            threads: Threads::new(&dir),
+            rig,
+            presence,
+            plow,
+            project,
+        }
+    }
+
+    /// Appends `e` to the project's thread file, as the poller does.
+    fn add(s: &Setup, e: &Event) {
+        let dir = s.rig.bridge.store().dir().join("threads");
+        fs::create_dir_all(&dir).unwrap();
+        let mut f = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join(format!("{}.jsonl", s.project)))
+            .unwrap();
+        writeln!(f, "{}", serde_json::to_string(e).unwrap()).unwrap();
+    }
+
+    fn post(s: &Setup, id: &str, at: u64, text: &str) {
+        let e = Event::Posted {
+            id: id.into(),
+            at,
+            file: format!("{id}.md"),
+            text: text.into(),
+        };
+        add(s, &e);
+    }
+
+    fn host_says(s: &Setup, id: &str, at: u64) {
+        let author = Author {
+            role: Role::Host,
+            ..Author::default()
+        };
+        let e = Event::Sent {
+            id: id.into(),
+            at,
+            text: "ok".into(),
+            to: s.project.clone(),
+            label: String::new(),
+            cook: None,
+            context: None,
+            author,
+        };
+        add(s, &e);
+    }
+
+    fn tick(s: &Setup, now: u64, allowed: bool) -> Snapshot {
+        s.presence
+            .tick(&s.rig.bridge, &s.threads, now, &|| allowed)
+            .unwrap()
+    }
+
+    #[test]
+    fn only_a_private_chat_with_the_owner_can_be_the_destination() {
+        let s = setup();
+        let ids: Vec<_> = Presence::destinations(&s.rig.bridge)
+            .unwrap()
+            .into_iter()
+            .map(|d| d.id)
+            .collect();
+        assert_eq!(ids, ["cht_me"]);
+        assert!(s
+            .presence
+            .configure(&s.rig.bridge, Some("cht_group".into()), 10, 2_000, false)
+            .is_err());
+        assert!(s
+            .presence
+            .configure(&s.rig.bridge, Some("cht_me".into()), 7, 2_000, false)
+            .is_err());
+    }
+
+    #[test]
+    fn here_keeps_feedback_in_yoke_and_away_copies_it_once_with_its_screenshot() {
+        let s = setup();
+        let img = base64::engine::general_purpose::STANDARD.encode(PNG);
+        post(
+            &s,
+            "o1",
+            2_000,
+            &format!("Done, see:\n\n![shot](data:image/png;base64,{img})"),
+        );
+        assert_eq!(tick(&s, 3_000, true).pending, 1);
+        assert!(sends(&s.plow).is_empty(), "Here sends nothing");
+
+        s.presence.set(Mode::Away, 4_000, false).unwrap();
+        // Choosing Away isn't a reply: the unanswered update goes now.
+        let snap = tick(&s, 5_000, true);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(
+            sent[0].0.starts_with("chat|send|cht_me|-|--file|"),
+            "{}",
+            sent[0].0
+        );
+        assert!(
+            sent[0].1.starts_with("Yoke · Yoke\nDone, see:"),
+            "{}",
+            sent[0].1
+        );
+        assert!(
+            !sent[0].1.contains("base64"),
+            "image data stays out of the text"
+        );
+        assert_eq!(fs::read(s.plow.join("sends/0/file0")).unwrap(), PNG);
+        assert_eq!(snap.pending, 0);
+        assert!(snap.last_delivery.is_some());
+
+        tick(&s, 6_000, true);
+        assert_eq!(sends(&s.plow).len(), 1, "never sent twice");
+        let log =
+            fs::read_to_string(s.rig.bridge.store().dir().join("presence-actions.jsonl")).unwrap();
+        assert!(
+            log.contains("routing_change_requested") && log.contains("copy_transition_requested"),
+            "{log}"
+        );
+    }
+
+    #[test]
+    fn unanswered_feedback_turns_away_after_the_timer_and_a_reply_brings_it_back() {
+        let s = setup();
+        post(&s, "o1", 2_000, "A question for you");
+        assert_eq!(tick(&s, 2_000 + 9 * 60_000, true).mode, Mode::Here);
+        assert!(sends(&s.plow).is_empty());
+
+        let snap = tick(&s, 2_000 + 10 * 60_000, true);
+        assert_eq!((snap.mode, snap.automatic), (Mode::Away, true));
+        assert_eq!(sends(&s.plow).len(), 1);
+
+        host_says(&s, "m1", 2_000 + 11 * 60_000);
+        let snap = tick(&s, 2_000 + 12 * 60_000, true);
+        assert_eq!((snap.mode, snap.automatic), (Mode::Here, false));
+        post(&s, "o2", 2_000 + 13 * 60_000, "Another");
+        tick(&s, 2_000 + 14 * 60_000, true);
+        assert_eq!(sends(&s.plow).len(), 1, "back Here: nothing more goes out");
+    }
+
+    #[test]
+    fn a_reply_before_the_timer_keeps_it_here() {
+        let s = setup();
+        post(&s, "o1", 2_000, "Progress");
+        host_says(&s, "m1", 3_000);
+        let snap = tick(&s, 2_000 + 30 * 60_000, true);
+        assert_eq!((snap.mode, snap.pending), (Mode::Here, 0));
+        assert!(sends(&s.plow).is_empty());
+    }
+
+    #[test]
+    fn stop_holds_copies_and_an_unconfirmed_send_is_never_retried() {
+        let s = setup();
+        s.presence.set(Mode::Away, 1_500, false).unwrap();
+        post(&s, "o1", 2_000, "Update");
+        tick(&s, 3_000, false);
+        assert!(sends(&s.plow).is_empty(), "Stop sends nothing");
+
+        fs::write(s.plow.join("unknown"), "").unwrap();
+        let snap = tick(&s, 4_000, true);
+        assert_eq!(sends(&s.plow).len(), 1);
+        assert!(snap.problem.is_some());
+        assert!(
+            !snap.can_retry,
+            "an uncertain copy is not offered for retry"
+        );
+        fs::remove_file(s.plow.join("unknown")).unwrap();
+        s.presence.retry(5_000, false).unwrap();
+        tick(&s, 6_000, true);
+        assert_eq!(sends(&s.plow).len(), 1, "uncertain stays unsent");
+    }
+}

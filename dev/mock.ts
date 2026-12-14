@@ -1,6 +1,7 @@
 // Browser preview of the UI with the Tauri backend mocked: `npm run dev`, then
 // open /dev/mock.html. Projects persist in localStorage so add/remove/reload
 // can be exercised. `?unreachable=1` makes remote hosts unreachable.
+import { availabilityMock } from "./mockAvailability";
 import { emit } from "@tauri-apps/api/event";
 import type { CanvasRoom, El, Part } from "../src/canvas/canvasSync";
 import { mockIPC } from "@tauri-apps/api/mocks";
@@ -389,6 +390,8 @@ let replayed = false;
 
 mockIPC(async (cmd, args) => {
   const a = (args ?? {}) as Record<string, string>;
+  const availability = availabilityMock(cmd, a);
+  if (availability !== undefined) return availability;
   if (voice && cmd.startsWith("voice_")) {
     switch (cmd) {
       case "voice_status":

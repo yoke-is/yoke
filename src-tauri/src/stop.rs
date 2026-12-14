@@ -922,6 +922,13 @@ pub const REFUSED: &[(&str, &str)] = &[
 /// drawings, managing rooms (nothing is deleted on its own), and the stop itself.
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "deploy_inspect",
+    // Preferences and local observation stay available; the send boundary checks Stop live.
+    "presence_state",
+    "presence_set",
+    "presence_configure",
+    "presence_destinations",
+    "presence_tick",
+    "presence_retry",
     "stop_state",
     "stop_suspended_kitchens",
     "stop_all",

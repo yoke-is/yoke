@@ -1,0 +1,74 @@
+import { call, render, state } from "./app";
+import type { UiError } from "./logic";
+
+export interface Destination { id: string; name: string }
+export interface Availability {
+  mode: "here" | "away";
+  automatic: boolean;
+  auto_after_minutes: number;
+  recipient: Destination | null;
+  pending: number;
+  problem: string | null;
+  last_delivery: string | null;
+  stopped: boolean;
+  can_retry?: boolean;
+}
+export const availability = { value: null as Availability | null, busy: false, open: false, choices: null as Destination[] | null, error: null as string | null, choosingAway: false };
+let generation = 0;
+let reading = false;
+
+async function update(command: string, args: Record<string, unknown> = {}) {
+  const mine = ++generation;
+  availability.busy = true;
+  availability.error = null;
+  render();
+  try {
+    const value = await call<Availability>(command, args);
+    if (mine === generation) availability.value = value;
+  } catch (e) {
+    if (mine === generation) {
+      availability.error = (e as UiError).message;
+      try { const value = await call<Availability>("presence_state"); if (mine === generation) availability.value = value; }
+      catch { if (mine === generation) availability.value = null; }
+    }
+  } finally {
+    if (mine === generation) { availability.busy = false; render(); }
+  }
+}
+export async function refreshAvailability(tick = false) {
+  if (state.role !== "host" || reading) return;
+  reading = true;
+  const mine = generation;
+  try {
+    const value = await call<Availability>(tick ? "presence_tick" : "presence_state");
+    if (mine === generation) { availability.value = value; render(); }
+  } catch (e) {
+    if (mine === generation) { availability.error = (e as UiError).message; render(); }
+  } finally { reading = false; }
+}
+export async function availabilitySettings(away = false) {
+  availability.open = !availability.open || away;
+  availability.choosingAway = away;
+  render();
+  if (!availability.open || availability.choices) return;
+  try { availability.choices = await call<Destination[]>("presence_destinations"); }
+  catch (e) { availability.error = (e as UiError).message; availability.choices = []; }
+  render();
+}
+export async function setAvailability(mode: "here" | "away") {
+  if (mode === "away" && !availability.value?.recipient) { await availabilitySettings(true); return; }
+  await update("presence_set", { mode });
+}
+export async function configureAvailability(id: string | null, minutes: number) {
+  await update("presence_configure", { chat: id, autoAfterMinutes: minutes });
+  if (!availability.error && availability.choosingAway) {
+    availability.choosingAway = false;
+    await setAvailability("away");
+  }
+}
+export function startAvailability() {
+  void refreshAvailability();
+  window.setInterval(() => void refreshAvailability(true), 5000);
+}
+
+export async function retryAvailability() { await update("presence_retry"); }
