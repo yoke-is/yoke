@@ -101,6 +101,29 @@ describe("auto-retire sweep", () => {
     }
   });
 
+  it("redraws after a sweep only when what it read changed on screen", async () => {
+    const { sweepIdle } = await import("./agents");
+    app.state.projects = [{ id: "b", name: "B", kitchen: { host: "local" } }];
+    app.state.status.clear();
+    let agents = [{ name: "rev", role: "eng", state: "idle", active: null as string | null, active_seconds: null as number | null }];
+    call.mockImplementation(async (cmd: string) => (cmd === "kitchen_status" ? { kitchen_id: "k", agents } : null));
+    // The status lights already read these agents: only the new retire countdown is news.
+    app.state.status.set("b", { kitchen_id: "k", agents });
+    app.render.mockClear();
+    await sweepIdle(0);
+    expect(app.render).toHaveBeenCalledTimes(1);
+    // Same agents and the same idle clock: only when they were last seen moved.
+    await sweepIdle(60_000);
+    expect(app.render).toHaveBeenCalledTimes(1);
+    agents = [{ name: "rev", role: "eng", state: "busy", active: "t1", active_seconds: 5 }];
+    await sweepIdle(120_000);
+    expect(app.render).toHaveBeenCalledTimes(2);
+    // A busy agent's ticket clock moves on every read; the live view shows it from its own reads.
+    agents = [{ name: "rev", role: "eng", state: "busy", active: "t1", active_seconds: 65 }];
+    await sweepIdle(180_000);
+    expect(app.render).toHaveBeenCalledTimes(2);
+  });
+
   it("never sweeps from a guest's window", async () => {
     const { sweepIdle } = await import("./agents");
     app.state.role = "guest";
