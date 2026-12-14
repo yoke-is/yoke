@@ -89,5 +89,11 @@ describe("agentChatMacs", () => {
   it("says nothing when both ends are on one Mac or one end is unknown", () => {
     expect(agentChatMacs(chat({ name: "AD", project: "yoke" }, { name: "cook", project: "site" }), hosts)).toBe("");
     expect(agentChatMacs(chat({ name: "AD", project: "yoke" }, { name: "x", project: "gone" }), hosts)).toBe("");
+    expect(agentChatMacs(chat({ name: "AD", project: "yoke", mac: "MacBook Pro" }, { name: "x", project: "gone" }), hosts)).toBe("");
+  });
+  it("decides from the projects' hosts, so a recorded name and this Mac on one host aren't two Macs", () => {
+    expect(agentChatMacs(chat({ name: "AD", project: "yoke", mac: "MacBook Pro" }, { name: "cook", project: "site" }), hosts)).toBe("");
+    expect(agentChatMacs(chat({ name: "AD", project: "yoke", mac: "MacBook Pro" }, { name: "AP", project: "pool" }), hosts)).toBe("MacBook Pro → imac");
+    expect(agentChatMacs(chat({ name: "AD", project: "gone", mac: "MacBook Pro" }, { name: "AP", project: "elsewhere", mac: "Pool House iMac" }), hosts)).toBe("MacBook Pro → Pool House iMac");
   });
 });
