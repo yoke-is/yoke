@@ -45,6 +45,8 @@ pub enum BridgeError {
     Parse(String),
     Invalid(String),
     Store(String),
+    /// A refusal worded for the person; the UI may show it as is.
+    Refused(String),
 }
 
 impl std::fmt::Display for BridgeError {
@@ -57,6 +59,7 @@ impl std::fmt::Display for BridgeError {
             BridgeError::Parse(d) => write!(f, "unexpected output: {d}"),
             BridgeError::Invalid(d) => write!(f, "{d}"),
             BridgeError::Store(d) => write!(f, "settings: {d}"),
+            BridgeError::Refused(d) => write!(f, "{d}"),
         }
     }
 }
