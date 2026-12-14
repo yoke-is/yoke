@@ -2,7 +2,7 @@
 # Read changed paths (one per line) on stdin and print "true" if any of them can change the
 # result of CI's macOS legs (Rust build, tests and clippy, the release-script tests, the bundled
 # tmux), else "false". A UI-only change is checked by the Linux web job alone.
-# Usage: git diff --name-only BASE...HEAD | scripts/ci/needs-macos.sh
+# Usage: git diff --name-only --no-renames BASE HEAD | scripts/ci/needs-macos.sh
 set -euo pipefail
 
 macos='^(src-tauri/|scripts/|\.github/|\.cargo/)'
