@@ -1,5 +1,7 @@
 import "../agents.css";
 import { render, showNotice, state } from "../app";
+import { remoteProblem } from "../remoteStatus";
+import { remoteProblemNote } from "./remoteProblem";
 import { agents, autoRetire, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, retiresIn } from "../autoRetire";
 import { agentName, agentTone, hasWork, heldLine, kindOf, leadingBead, retireQuestion, stateWord, taskBead, workingLine } from "../agentLogic";
@@ -14,6 +16,7 @@ import { Pencil } from "lucide";
 import { icon } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { makeRemoteAgent, remoteGroup } from "./remoteAgents";
+import { keepImproving } from "./keepImproving";
 import { liveCook, openLive } from "./liveView";
 import { trashButton } from "./trash";
 import { markColor } from "./agentColor";
@@ -28,8 +31,10 @@ const BEADS_MS = 60_000;
 /** Right panel in the chat view: the project's agents, from `kitchen status`. */
 export function agentsPanel(p: Project): HTMLElement {
   const st = state.status.get(p.id);
+  const problem = remoteProblem(p, st);
   let body: Node;
-  if (st === undefined || st === "loading") body = h("p", { class: "note" }, "Checking…");
+  if (problem && !problem.connected) body = remoteProblemNote(p, problem);
+  else if (st === undefined || st === "loading") body = h("p", { class: "note" }, "Checking…");
   else if ("kind" in st) body = h("p", { class: "note" }, isUnreachable(st) ? `Can't reach ${p.kitchen.host}.` : st.message);
   else {
     if (state.role !== "guest") {
@@ -47,9 +52,9 @@ export function agentsPanel(p: Project): HTMLElement {
     }
     const ul = h("ul", { class: "agents" });
     for (const a of orderAgents(st.agents)) ul.append(withContext(row(p, a), agentContext(p, a)));
-    body = ul;
+    body = problem ? h("div", {}, remoteProblemNote(p, problem), ul) : ul;
   }
-  return h("aside", { class: "panel" }, h("h2", {}, `Agents in ${p.name}`), makeRemoteAgent(p), body, remoteGroup(p));
+  return h("aside", { class: "panel" }, h("h2", {}, `Agents in ${p.name}`), makeRemoteAgent(p), keepImproving(p), body, remoteGroup(p));
 }
 
 function row(p: Project, a: AgentState): HTMLElement {
@@ -124,7 +129,8 @@ function row(p: Project, a: AgentState): HTMLElement {
       ? h("span", { class: "mark" }, mark, h("span", { class: "count", "aria-hidden": "true" }, countdownRing(left / autoRetire.delayMs), h("span", { class: "n", "data-retires-at": at, "data-show": "ring" }, retireText(left, true))))
       : mark,
     h("span", { class: "who" }, nameCell(p, a.name, shown, sous), r.role ? h("span", { class: "role" }, r.role) : null),
-    h("span", { class: "acts" }, pill, more?.button),
+    h("span", { class: "acts" }, more?.button),
+    pill,
     more?.menu,
     owner,
     peek,
@@ -135,8 +141,7 @@ function row(p: Project, a: AgentState): HTMLElement {
 
 /** The agent's task as a board pill: its status dot, and a click opens its card on the Board. */
 function taskPill(bead: string, project: string, ticket: string | undefined): HTMLElement {
-  // The name row is narrow: the pill's dot and id, its priority in the tooltip.
-  const pill = beadChip(bead, project, { priority: false });
+  const pill = beadChip(bead, project);
   pill.classList.add("task-pill");
   if (ticket) pill.title = `${ticket}${pill.title ? `\n${pill.title}` : ""}`;
   return pill;
@@ -191,7 +196,7 @@ let editing: { project: string; cook: string; form: HTMLFormElement } | null = n
  */
 function nameCell(p: Project, cook: string, shown: string, sous: boolean): HTMLElement {
   if (editing && editing.project === p.id && editing.cook === cook) return editing.form;
-  const kitchen = shown === cook ? "" : `kitchen name: ${cook}`;
+  const kitchen = shown === cook ? "" : `Agent name: ${cook}`;
   if (state.role === "guest") return h("span", kitchen ? { class: "name", title: kitchen } : { class: "name" }, shown);
   // The pencil shows on hover and keyboard focus, so a click to rename can be found.
   const pencil = icon(Pencil, 12);

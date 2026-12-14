@@ -13,10 +13,10 @@ beforeEach(()=>{vi.resetModules();vi.clearAllMocks();app.render.mockReset();app.
 afterEach(()=>{vi.clearAllTimers();vi.useRealTimers();vi.unstubAllGlobals()});
 async function setup(status:AgentRequestState|null=request()){
   const {chat}=await import("../chat");
-  const {saveAgentChats}=await import("../agentChatLogic");
-  const {chatView}=await import("./chatView");
-  saveAgentChats((await import("../agentChatPreference")).chatPreferencePerson(),true);chat.threads.set("p",[event]);chat.agentRequests.set("p",status?[status]:[]);
-  const draw=()=>{document.body.replaceChildren(chatView(p as never))};app.render.mockImplementation(draw);draw();
+  const log=await import("./agentChatLogPanel");
+  if(!log.agentChatLogOpen("p"))log.toggleAgentChatLog("p");
+  chat.threads.set("p",[event]);chat.agentRequests.set("p",status?[status]:[]);
+  const draw=()=>{document.body.replaceChildren(log.agentChatLogPanel(p as never)!)};app.render.mockImplementation(draw);draw();
   const row=document.querySelector<HTMLDetailsElement>('details.agent-chat')!;row.open=true;row.dispatchEvent(new Event("toggle"));
   return {chat,draw,row};
 }

@@ -4,15 +4,16 @@ import { call, refreshProject, render, state, type GuestView } from "./app";
 import type { AgentRequestState } from "./agentRequestLogic";
 import { agentActionError, requestActions } from "./agentRequestLogic";
 import type { Project, UiError } from "./logic";
-import { beadMark, citedMessages, columnOf, lightCounts, needsYou, type Bead, type BeadMark, type Column } from "./boardLogic";
+import { sizeOf, beadMark, citedMessages, columnOf, lightCounts, needsYou, type Bead, type BeadMark, type Column } from "./boardLogic";
 import { claimsOf } from "./agentLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import { conciergeUp, continueHelp, GREETING, HELP, isBareHelp } from "./help";
 import { openReport } from "./components/reportProblem";
 import { noteThread } from "./attention";
+import { inlineImages } from "./chatImages";
 import { agents } from "./agents";
 import { cooksOf } from "./agentLogic";
-import { HOST, mergePolled, saysSomething, roomConversationKeys, NO_BOTS, route, turns, type Author, type ChatEvent, type Turn } from "./thread";
+import { HOST, mergePolled, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, turns, type Author, type ChatEvent, type Turn } from "./thread";
 
 export const chat = {
   threads: new Map<string, ChatEvent[]>(),
@@ -43,6 +44,8 @@ export const chat = {
   beadNeedsYou: new Map<string, Set<string>>(),
   /** Each project's bead priorities, for its pills' chiclets. */
   beadPriority: new Map<string, Map<string, number | null>>(),
+  /** Each project's saved size codes, for its pills. */
+  beadSizes: new Map<string, Map<string, string>>(),
   /** Each project's bead marks (a task's dot, an epic's icon), for its pills. */
   beadMarks: new Map<string, Map<string, BeadMark>>(),
   inProgress: new Map<string, number>(),
@@ -57,6 +60,8 @@ const OUTBOX_MS = 15_000;
 const POLL_FOR_MS = 24 * 60 * 60 * 1000;
 const STATUS_MS = 20_000;
 const polling = new Set<string>();
+/** Each thread's backend copy as of the cursor its last poll returned. */
+const held = new Map<string, Held>();
 
 export function threadTurns(projectId: string): Turn[] {
   return turns(chat.threads.get(projectId) ?? []);
@@ -105,7 +110,7 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
     // go plain rather than show it stale. Which ids are beads and which asks they cite stay as
     // last read: dropping them would turn every filed ask into "Not filed yet".
     let had = forgetLightFacts(projectId);
-    for (const m of [chat.beadClaims, chat.beadColumns, chat.beadNeedsYou, chat.beadMarks, chat.beadPriority]) had = m.delete(projectId) || had;
+    for (const m of [chat.beadClaims, chat.beadColumns, chat.beadNeedsYou, chat.beadMarks, chat.beadPriority, chat.beadSizes]) had = m.delete(projectId) || had;
     if (had) render();
   } finally {
     loadingBeads.delete(projectId);
@@ -129,6 +134,8 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
   const oldNeeds = chat.beadNeedsYou.get(projectId);
   const priority = new Map(beads.map((b) => [b.id, b.priority ?? null]));
   const oldPriority = chat.beadPriority.get(projectId);
+  const sizes = new Map(beads.flatMap(b => { const size = sizeOf(b); return size ? [[b.id, size.code] as const] : []; }));
+  const oldSizes = chat.beadSizes.get(projectId);
   const marks = new Map(beads.map((b) => [b.id, beadMark(b, beads, byId)]));
   const oldMarks = chat.beadMarks.get(projectId);
   const same =
@@ -141,6 +148,8 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
     [...claims].every(([who, id]) => oldClaims.get(who) === id) &&
     oldNeeds?.size === needs.size &&
     [...needs].every((id) => oldNeeds.has(id)) &&
+    oldSizes?.size === sizes.size &&
+    [...sizes].every(([id, size]) => oldSizes.get(id) === size) &&
     oldPriority?.size === priority.size &&
     [...priority].every(([id, p]) => oldPriority.get(id) === p) &&
     oldMarks?.size === marks.size &&
@@ -151,6 +160,7 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
   chat.beadClaims.set(projectId, claims);
   chat.beadNeedsYou.set(projectId, needs);
   chat.beadPriority.set(projectId, priority);
+  chat.beadSizes.set(projectId, sizes);
   chat.beadMarks.set(projectId, marks);
   chat.blocked.set(projectId, counts.blocked);
   chat.needsYou.set(projectId, counts.needsYou);
@@ -306,7 +316,7 @@ export async function cancelMessage(p: Project, t: Turn) {
   render();
 }
 
-interface AgentSnapshot { events: ChatEvent[]; errors: [string,string][]; agent_requests?: AgentRequestState[] }
+interface AgentSnapshot extends Polled { agent_requests?: AgentRequestState[] }
 const agentActions = new Set<string>();
 export const agentRequestBusy = (project: string, id: string) => agentActions.has(`${project}/${id}`);
 
@@ -333,8 +343,14 @@ export async function agentRequestAction(p: Project, id: string, action: "cancel
 }
 
 /** Send the same text again to whoever got it: the same chief of staff, or the same cook. */
-export function askAgain(p: Project, t: Turn) {
-  void sendTo(p, t.to, t.text, t.context, t.cook);
+export async function askAgain(p: Project, t: Turn) {
+  try {
+    const [text, context] = await Promise.all([inlineImages(p.id, t.text), t.context === undefined ? undefined : inlineImages(p.id, t.context)]);
+    await sendTo(p, t.to, text, context, t.cook);
+  } catch (e) {
+    chat.sendError.set(p.id, `couldn't send again: ${(e as UiError).message}`);
+    render();
+  }
 }
 
 /** `p`'s cooks as its agents panel lists them (not the Concierge), for @-mentions. */
@@ -382,31 +398,48 @@ function countRoomConversations(id: string, events: ChatEvent[]) {
 
 /** Show the backend's copy of a thread, counting the room-conversation answers new in it. */
 export function replaceThread(id: string, events: ChatEvent[]) {
+  // No cursor came with it: the next poll reads the whole thread again.
+  held.delete(id);
   countRoomConversations(id, events);
   chat.threads.set(id, events);
   noteThread(id, events, chat.viewer);
 }
 
-/** `chat_poll` collects replies; `chat_outbox` reads the Concierge's outbox on its own call. */
+/** `chat_poll` collects replies; `chat_outbox` reads the Concierge's outbox on its own call. Each
+ *  sends the thread's cursor and gets back only the lines recorded after it. */
 async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") {
   const key = `${cmd}:${id}`;
   if (polling.has(key)) return;
   polling.add(key);
   try {
-    const { events, errors, agent_requests } = await call<AgentSnapshot>(cmd, { id });
-    const requestChanged = agent_requests !== undefined && JSON.stringify(chat.agentRequests.get(id) ?? []) !== JSON.stringify(state.role === "guest" ? [] : agent_requests);
-    if (agent_requests) chat.agentRequests.set(id, state.role === "guest" ? [] : agent_requests);
-    const ids = new Set(turns(events).map((t) => t.id));
-    const before = JSON.stringify([...chat.pollError].filter(([m]) => ids.has(m)));
+    const sent = held.get(id);
+    const polled = await call<AgentSnapshot>(cmd, sent ? { id, since: sent.cursor } : { id });
+    const { errors, agent_requests } = polled;
+    const requests = state.role === "guest" ? [] : agent_requests;
+    const requestChanged = requests !== undefined && JSON.stringify(chat.agentRequests.get(id) ?? []) !== JSON.stringify(requests);
+    if (requests) chat.agentRequests.set(id, requests);
+    const took = takePolled(held.get(id), sent, polled);
+    if (took.held) held.set(id, took.held);
+    else held.delete(id);
+    const events = took.copy;
+    let errorsChanged = false;
     // Only a reply poll knows whether a message's replies could be checked.
     if (cmd === "chat_poll") {
+      const ids = new Set(turns(events ?? took.held?.events ?? chat.threads.get(id) ?? []).map((t) => t.id));
+      const before = JSON.stringify([...chat.pollError].filter(([m]) => ids.has(m)));
       for (const m of ids) chat.pollError.delete(m);
       for (const [m, why] of errors) chat.pollError.set(m, why);
+      errorsChanged = before !== JSON.stringify(errors);
+    }
+    // Nothing recorded since the last poll: the thread as shown stands.
+    if (!events) {
+      if (errorsChanged || requestChanged) render();
+      return;
     }
     countRoomConversations(id, events);
     // Lines recorded (or unsavable) while the poll ran aren't in its snapshot: keep them.
     const { thread, grew } = mergePolled(events, chat.threads.get(id) ?? []);
-    const changed = grew || requestChanged || (cmd === "chat_poll" && before !== JSON.stringify(errors));
+    const changed = grew || errorsChanged || requestChanged;
     chat.threads.set(id, thread);
     noteThread(id, thread, chat.viewer);
     // A reply may name beads filed since the last look.

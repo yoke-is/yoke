@@ -8,6 +8,7 @@ const app = vi.hoisted(() => {
 vi.mock("./app", () => app);
 
 const { BEADS_EVERY, LIGHT_MS, lightOf, startLights } = await import("./statusLights");
+const { prompts, waitingAgents } = await import("./agentPrompts");
 const { chat, loadBeadIds, noteBeads } = await import("./chat");
 
 /** Kitchen status answers from `status`, in turn; beads from `beads`. */
@@ -25,10 +26,34 @@ afterEach(() => {
   chat.needsYou.clear();
   chat.inProgress.clear();
   chat.beadClaims.clear();
+  prompts.open.clear();
 });
 
 describe("status lights", () => {
-  it("turns red when a host that was fine stops answering, and stays put on other failures", async () => {
+  it("redraws after a background read only when what it shows changed", async () => {
+    vi.useFakeTimers();
+    const at = (seconds: number) => ({ kitchen_id: "k", agents: [{ name: "a", role: "eng", state: "busy", active: "t1", active_seconds: seconds }] });
+    app.state.status.set("p", at(10));
+    const failed = { kind: "failed", message: "kitchen daemon is not running" };
+    const reads: unknown[] = [at(25), failed, failed];
+    app.call.mockImplementation((async (cmd: string) => {
+      if (cmd !== "kitchen_status") return [];
+      const next = reads.shift();
+      if (next === failed) throw failed;
+      return next;
+    }) as never);
+    app.render.mockClear();
+    startLights();
+    // The ticket clock moves on every read; the live view keeps its own.
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(app.render).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(app.render).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(app.render).toHaveBeenCalledTimes(1);
+  });
+
+  it("surfaces remote failures and turns red when a host stops answering", async () => {
     vi.useFakeTimers();
     const p = app.state.projects[0] as never;
     app.state.status.set("p", { kitchen_id: "k", agents: [{ name: "a", role: "eng", state: "busy", active: "t1" }] });
@@ -36,9 +61,46 @@ describe("status lights", () => {
     answer([() => Promise.reject({ kind: "failed", message: "bd broke" }), () => Promise.reject({ kind: "unreachable", message: "can't reach imac" })]);
     startLights();
     await vi.advanceTimersByTimeAsync(LIGHT_MS);
-    expect(lightOf(p)?.color).toBe("green");
+    expect(app.state.status.get("p")).toEqual({ kind: "failed", message: "bd broke" });
     await vi.advanceTimersByTimeAsync(LIGHT_MS);
     expect(lightOf(p)).toEqual({ color: "red", why: "Can't reach imac" });
+  });
+
+  it("replaces stale remote agents when their swarm stops answering", async () => {
+    vi.useFakeTimers();
+    app.state.status.set("p", busy);
+    answer([() => Promise.reject({ kind: "failed", message: "kitchen daemon is not running" })]);
+    startLights();
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(app.state.status.get("p")).toEqual({ kind: "failed", message: "kitchen daemon is not running" });
+  });
+
+  it("keeps known permission prompts through a transient remote failure and recovery", async () => {
+    vi.useFakeTimers();
+    const p = app.state.projects[0] as never;
+    const { promptCards } = await import("./components/promptCard");
+    const ask = { id: "ask", project: "p", agent: "a", question: "Proceed?", options: ["No"] };
+    const recovered = { ...busy, agents: [{ ...busy.agents[0], blocked: { reason: "waiting" } }] };
+    prompts.open.set("p", [ask]);
+    app.state.status.set("p", recovered);
+    let reads = 0;
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "kitchen_status") {
+        if (++reads === 1) throw { kind: "parse", message: "unexpected status" };
+        return recovered;
+      }
+      return cmd === "agent_prompts" ? [ask] : [];
+    });
+    startLights();
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(waitingAgents(p)).toEqual(["a"]);
+    expect(prompts.open.get("p")).toEqual([ask]);
+    expect(promptCards(p)[0].textContent).toContain("Proceed?");
+    expect(promptCards(p)[0].querySelectorAll("button")).toHaveLength(1);
+    expect(app.state.status.get("p")).toEqual({ kind: "parse", message: "unexpected status" });
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(waitingAgents(p)).toEqual(["a"]);
+    expect(app.state.status.get("p")).toEqual(recovered);
   });
 
   it("turns red when the project's board has a blocked task, read every few rounds", async () => {

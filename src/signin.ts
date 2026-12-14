@@ -27,6 +27,8 @@ let pending: { what: string; then: () => void } | null = null;
 let waiting = false;
 let error: string | null = null;
 let menuOpen = false;
+/** The account confirmation on screen, and whose account it was opened for. */
+let account: { action: "remove" | "delete"; owner: string; agreed: boolean; busy: boolean; error: string | null } | null = null;
 /** Whether this build can sign in at all: undefined until asked, and the one ask. */
 let available: boolean | undefined;
 let asking: Promise<void> | null = null;
@@ -95,8 +97,93 @@ function cancel() {
   render();
 }
 
-/** The Sign in step, over whatever asked for it. */
+/** What a failed account action says: the backend's own words for an account failure, which
+ *  are written to be shown, and fixed words for anything else, which might not be. */
+function accountFailure(e: unknown): string {
+  const err = e as Partial<UiError> | null;
+  return err?.kind === "account" && err.message ? err.message : "Couldn't finish. Check your connection, then try again.";
+}
+
+/** The confirmation for Remove this Mac or Delete account, bound to the person it opened for. */
+function accountDialog(a: NonNullable<typeof account>): HTMLElement {
+  const deleting = a.action === "delete";
+  const title = deleting ? "Delete your Yoke account?" : "Remove this Mac?";
+  const close = () => {
+    if (a.busy) return;
+    account = null;
+    render();
+  };
+  // Nobody, or someone else, is signed in since this opened: nothing here may act for them.
+  // Signed out by this action, its own result says why; signed out some other way, this does.
+  const stale = person?.user_id !== a.owner;
+  const other = !!person && person.user_id !== a.owner;
+  const gone = !person && !a.busy && !a.error;
+  const go = button(a.busy ? "Working…" : deleting ? "Delete account permanently" : "Remove this Mac", () => void finishAccount(), "btn danger");
+  go.disabled = a.busy || stale || (deleting && !a.agreed);
+  const agree = h("input", { type: "checkbox" }) as HTMLInputElement;
+  agree.checked = a.agreed;
+  agree.disabled = a.busy;
+  agree.addEventListener("change", () => {
+    a.agreed = agree.checked;
+    render();
+  });
+  return h(
+    "div",
+    { class: "whats-new-scrim" },
+    h(
+      "div",
+      { class: "whats-new dialog signin account-confirm", role: "dialog", "aria-modal": "true", "aria-label": title },
+      closeX(close),
+      h("h2", {}, title),
+      deleting
+        ? h(
+            "p",
+            { class: "help" },
+            "This permanently deletes your Yoke sign-in and its team memberships, and has Sparkle delete everything it keeps for your Memory. Credits left on the account can't be used after this. It also deletes what Memory kept for you on this Mac and signs you out. Your projects and chats stay on this Mac.",
+          )
+        : h(
+            "p",
+            { class: "help" },
+            "This deletes what Memory kept for you on this Mac and signs you out here. Your account, your credits and your Memory at Sparkle stay as they are, and other Macs you're signed in on stay signed in.",
+          ),
+      deleting ? h("label", { class: "confirm" }, agree, h("span", {}, "I understand this deletes my account for good and can't be undone.")) : null,
+      other ? h("p", { class: "error", role: "alert" }, "A different account is signed in now. Close this and try again.") : null,
+      gone ? h("p", { class: "error", role: "alert" }, "You're signed out now, so there's nothing here to do. Close this.") : null,
+      a.error ? h("p", { class: "error", role: "alert" }, a.error) : null,
+      h("div", { class: "actions" }, button("Cancel", close, "btn"), go),
+    ),
+  );
+}
+
+async function finishAccount() {
+  const a = account;
+  if (!a || a.busy || person?.user_id !== a.owner || (a.action === "delete" && !a.agreed)) return;
+  a.busy = true;
+  a.error = null;
+  render();
+  try {
+    await call(a.action === "delete" ? "auth_delete_account" : "auth_remove_mac", { expectedUser: a.owner });
+    person = null;
+    account = null;
+  } catch (e) {
+    a.error = accountFailure(e);
+    // A deletion that got through can still fail at the last local step: show who is signed in now.
+    person = await call<Person | null>("auth_person").catch(() => person ?? null);
+  } finally {
+    a.busy = false;
+    render();
+  }
+}
+
+function openAccount(action: "remove" | "delete", owner: string) {
+  menuOpen = false;
+  account = { action, owner, agreed: false, busy: false, error: null };
+  render();
+}
+
+/** The Sign in step, over whatever asked for it, or an account confirmation. */
 export function signInOverlay(): HTMLElement | null {
+  if (account) return accountDialog(account);
   if (!pending) return null;
   const frame = (...body: (Node | null)[]) =>
     h(
@@ -138,6 +225,8 @@ export function personChip(): HTMLElement | null {
           { class: "person-menu", role: "menu" },
           p.org ? button("Manage team", () => void call("auth_manage_team").catch(() => {}), "link") : null,
           button("Sign out", () => void signOut(), "link"),
+          button("Remove this Mac", () => openAccount("remove", p.user_id), "link"),
+          button("Delete account", () => openAccount("delete", p.user_id), "link"),
         )
       : null,
     chip,
@@ -150,6 +239,7 @@ export function resetSignIn() {
   loading = null;
   pending = null;
   waiting = menuOpen = false;
+  account = null;
   error = null;
   available = undefined;
   asking = null;

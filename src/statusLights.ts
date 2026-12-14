@@ -8,7 +8,8 @@ import { statusLight, type Light } from "./agentLogic";
 import { chat, loadBeadIds } from "./chat";
 import { waitingOnYou } from "./thread";
 import { readPrompts, waitingAgents, waitingNames } from "./agentPrompts";
-import { isRemoteAgent, isUnreachable, type KitchenStatus, type Project, type UiError } from "./logic";
+import { isRemote, isRemoteAgent, isUnreachable, type KitchenStatus, type Project, type UiError } from "./logic";
+import { lastSeenRemote, remoteProblem } from "./remoteStatus";
 
 export const LIGHT_MS = 15000;
 /** Beads change more slowly than agents and cost a `bd list` each: read them every fourth time. */
@@ -41,25 +42,35 @@ function sharers(p: Project): string[] {
   return [...new Set(names)];
 }
 
+/** What a project's status read changes on screen. A redraw rebuilds the whole window, which is
+ *  slow on a long thread, so a read that changes none of this draws nothing. The ticket clock
+ *  (`active_seconds`) moves on every read but only the live view shows it, from its own reads. */
+export function shownStatus(p: Project): string {
+  const st = state.status.get(p.id);
+  const seen = remoteProblem(p, st) ? Math.floor((lastSeenRemote(p) ?? 0) / 60000) : null;
+  return JSON.stringify([st, seen], (k, v) => (k === "active_seconds" ? undefined : v));
+}
+
 async function readAll() {
   await Promise.allSettled(
     state.projects
       .filter((p) => !reading.has(p.id))
       .map(async (p) => {
         reading.add(p.id);
+        const before = shownStatus(p);
         const publish = statusWriter(p.id);
         try {
           const st = await call<KitchenStatus>("kitchen_status", { id: p.id });
           publish(st);
           void readPrompts(p, st);
         } catch (e) {
-          // A failed read shows only where nothing better is known, or where the host is gone.
+          // Remote failures must replace stale activity, including a stopped swarm.
           const had = state.status.get(p.id);
-          if (!had || had === "loading" || "kind" in had || isUnreachable(e as UiError)) state.status.set(p.id, e as UiError);
+          if (isRemote(p.kitchen.host) || !had || had === "loading" || "kind" in had || isUnreachable(e as UiError)) publish(e as UiError);
         } finally {
           reading.delete(p.id);
         }
-        render();
+        if (shownStatus(p) !== before) render();
       }),
   );
 }

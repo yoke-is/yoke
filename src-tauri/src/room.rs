@@ -312,6 +312,10 @@ impl HostRoom {
 
     /// Stop handling anything and forget the record (token and key).
     pub fn close(&mut self) -> io::Result<()> {
+        // Closed already: the file at this path may now be a newer room's for the same project.
+        if self.closed {
+            return Ok(());
+        }
         self.closed = true;
         match std::fs::remove_file(&self.path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
