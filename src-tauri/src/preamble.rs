@@ -35,6 +35,8 @@ pub struct Share {
     pub percent: u32,
     /// The agent total the person typed; 0 when they typed none (only for a paused project).
     pub total: u32,
+    /// Percentage points borrowed from projects that have no ready work right now.
+    pub lent: u32,
 }
 
 impl Share {
@@ -46,11 +48,21 @@ impl Share {
 "
             .into();
         }
-        let n = ((u64::from(self.total) * u64::from(self.percent) + 50) / 100).max(1);
+        let percent = (self.percent + self.lent).min(100);
+        let n = ((u64::from(self.total) * u64::from(percent) + 50) / 100).max(1);
+        let lent = if self.lent == 0 {
+            String::new()
+        } else {
+            format!(
+                "
+  Projects with no ready work lend it {} points more for now, {percent}% in all.",
+                self.lent
+            )
+        };
         format!(
             "- Agent share: the person gives this project {}% of the {} agents their Macs
-  run at once, about {n}. When starting agents or handing out work, keep at most
-  about {n} agent{} working on this project.
+  run at once.{lent} That is about {n}: when starting agents or handing out work, keep
+  at most about {n} agent{} working on this project.
 ",
             self.percent,
             self.total,
@@ -543,12 +555,26 @@ mod tests {
         let t = preamble(Some(Share {
             percent: 70,
             total: 9,
+            lent: 0,
         }));
         assert!(t.contains("this project 70% of the 9 agents"), "{t}");
-        assert!(t.contains("keep at most\n  about 6 agents working"), "{t}");
+        assert!(t.contains("keep\n  at most about 6 agents working"), "{t}");
+        assert!(!t.contains("lend"), "{t}");
+        let t = preamble(Some(Share {
+            percent: 30,
+            total: 10,
+            lent: 20,
+        }));
+        assert!(t.contains("this project 30% of the 10 agents"), "{t}");
+        assert!(
+            t.contains("lend it 20 points more for now, 50% in all"),
+            "{t}"
+        );
+        assert!(t.contains("at most about 5 agents working"), "{t}");
         let t = preamble(Some(Share {
             percent: 3,
             total: 10,
+            lent: 0,
         }));
         assert!(
             t.contains("about 1 agent working"),
@@ -557,6 +583,7 @@ mod tests {
         let t = preamble(Some(Share {
             percent: 0,
             total: 0,
+            lent: 0,
         }));
         assert!(t.contains("share of agents to 0%, which pauses it"));
         assert!(!t.contains("Agent share:"));
