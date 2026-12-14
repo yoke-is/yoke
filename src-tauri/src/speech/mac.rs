@@ -67,9 +67,13 @@ define_class!(
             }
         }
 
+        // A cancel Yoke asked for (stop, or a new speak) reaches a sink whose utterance is no
+        // longer current, so the engine drops it; any other cancel is reported.
         #[unsafe(method(speechSynthesizer:didCancelSpeechUtterance:))]
         fn did_cancel(&self, _s: &AVSpeechSynthesizer, u: &AVSpeechUtterance) {
-            self.ivars().take(u);
+            if let Some(sink) = self.ivars().take(u) {
+                sink(SynthEvent::Error("Speech stopped unexpectedly.".into()));
+            }
         }
     }
 );
@@ -114,12 +118,16 @@ fn prepare(main: &OnMain, u: Utterance, sink: Sink) -> Retained<AVSpeechUtteranc
         utterance.setVoice(voice.as_deref());
         utterance.setRate(u.av_rate);
     }
-    main.delegate
+    // One utterance at a time: whatever came before was stopped or finished, so its sink goes.
+    let mut sinks = main
+        .delegate
         .ivars()
         .sinks
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(key(&utterance), sink);
+        .unwrap_or_else(|e| e.into_inner());
+    sinks.clear();
+    sinks.insert(key(&utterance), sink);
+    drop(sinks);
     utterance
 }
 

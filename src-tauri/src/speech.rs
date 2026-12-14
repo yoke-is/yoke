@@ -7,7 +7,6 @@
 //! utterance sends no further events.
 
 use serde::Serialize;
-use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 #[cfg(target_os = "macos")]
@@ -19,6 +18,10 @@ pub const ERROR_EVENT: &str = "tts_error";
 
 /// Mac voices whose identifiers start with this are the novelty set (Bells, Bubbles, Zarvox…).
 const NOVELTY_PREFIX: &str = "com.apple.speech.synthesis.";
+
+/// The longest text one utterance takes, in UTF-16 units (a reply's paragraphs are far
+/// shorter; the charge allows at most 100,000 characters).
+pub const MAX_TEXT: usize = 100_000;
 
 pub const MIN_RATE: f64 = 0.75;
 pub const MAX_RATE: f64 = 2.0;
@@ -157,6 +160,8 @@ pub enum Refusal {
     AiOff,
     /// The reply has no successful charge for the current playback.
     NotCharged,
+    /// The text is longer than [`MAX_TEXT`].
+    TooLong,
 }
 
 impl Refusal {
@@ -164,6 +169,7 @@ impl Refusal {
         match self {
             Refusal::AiOff => "ai_off",
             Refusal::NotCharged => "not_charged",
+            Refusal::TooLong => "too_long",
         }
     }
 
@@ -171,6 +177,7 @@ impl Refusal {
         match self {
             Refusal::AiOff => "AI Enabled is off on this Mac.",
             Refusal::NotCharged => "This reply hasn't been charged for playback.",
+            Refusal::TooLong => "This text is too long to read aloud in one go.",
         }
     }
 }
@@ -178,7 +185,6 @@ impl Refusal {
 struct Current {
     generation: u64,
     id: String,
-    reply_key: String,
     /// The text's length in UTF-16 units.
     text_len: usize,
     /// Where the last word event ended, so ranges only move forward.
@@ -190,7 +196,11 @@ struct Current {
 struct Inner {
     generation: u64,
     current: Option<Current>,
-    charged: HashSet<String>,
+    /// The latest charge, for a reply that hasn't started playing yet.
+    charged: Option<String>,
+    /// The reply whose playback is under way, paragraph after paragraph. It stays set after an
+    /// utterance finishes, until a stop or another reply's start ends the playback.
+    playing: Option<String>,
 }
 
 pub struct Speech {
@@ -217,32 +227,35 @@ impl Speech {
     /// Record a successful charge for `reply_key`, letting its utterances play. The playback
     /// it pays for ends when it is stopped or another reply starts.
     pub fn record_charge(&self, reply_key: &str) {
-        self.lock().charged.insert(reply_key.to_string());
+        self.lock().charged = Some(reply_key.to_string());
     }
 
     pub fn speak(&self, req: SpeakRequest, ai_enabled: bool, emit: Emit) -> Result<(), Refusal> {
         if !ai_enabled {
             return Err(Refusal::AiOff);
         }
+        let text_len = req.text.encode_utf16().count();
+        if text_len > MAX_TEXT {
+            return Err(Refusal::TooLong);
+        }
         let _order = self.order.lock().unwrap_or_else(|e| e.into_inner());
         let (generation, replacing) = {
             let mut inner = self.lock();
-            if !inner.charged.contains(&req.reply_key) {
-                return Err(Refusal::NotCharged);
+            let key = Some(&req.reply_key);
+            if inner.playing.as_ref() != key {
+                if inner.charged.as_ref() != key {
+                    return Err(Refusal::NotCharged);
+                }
+                inner.charged = None;
+                inner.playing = Some(req.reply_key.clone());
             }
             let previous = inner.current.take();
-            if let Some(p) = &previous {
-                if p.reply_key != req.reply_key {
-                    inner.charged.remove(&p.reply_key);
-                }
-            }
             inner.generation += 1;
             let generation = inner.generation;
             inner.current = Some(Current {
                 generation,
                 id: req.id,
-                reply_key: req.reply_key,
-                text_len: req.text.encode_utf16().count(),
+                text_len,
                 spoken_to: 0,
                 emit,
             });
@@ -264,18 +277,15 @@ impl Speech {
         Ok(())
     }
 
-    /// Stop the current utterance. Its playback's charge is spent.
+    /// Stop the current utterance and end its playback: its charge, and any charge not yet
+    /// played, are spent.
     pub fn stop(&self) {
         let _order = self.order.lock().unwrap_or_else(|e| e.into_inner());
         let stopped = {
             let mut inner = self.lock();
-            match inner.current.take() {
-                Some(c) => {
-                    inner.charged.remove(&c.reply_key);
-                    true
-                }
-                None => false,
-            }
+            inner.charged = None;
+            inner.playing = None;
+            inner.current.take().is_some()
         };
         if stopped {
             self.synth.stop();
@@ -545,6 +555,7 @@ mod tests {
         sink(SynthEvent::Word { start: 0, len: 3 });
         speech.stop();
         sink(SynthEvent::Word { start: 4, len: 3 });
+        sink(SynthEvent::Error("cancelled".into()));
         sink(SynthEvent::Done);
         assert_eq!(stub.calls(), vec!["speak one two", "stop"]);
         assert_eq!(*seen.lock().unwrap(), vec![word("u1", 0, 3)]);
@@ -610,13 +621,67 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_reply_cannot_replay_after_stop_without_a_new_charge() {
+        let (speech, stub, _seen, emit) = setup();
+        speech.record_charge("r1");
+        speech
+            .speak(req("p1", "a", "r1"), true, Arc::clone(&emit))
+            .unwrap();
+        stub.sink(0)(SynthEvent::Done);
+        speech.stop();
+        assert_eq!(
+            speech.speak(req("p1", "a", "r1"), true, Arc::clone(&emit)),
+            Err(Refusal::NotCharged)
+        );
+        speech.record_charge("r1");
+        assert!(speech.speak(req("p1", "a", "r1"), true, emit).is_ok());
+    }
+
+    #[test]
+    fn stop_spends_a_charge_that_has_not_started_playing() {
+        let (speech, _stub, _seen, emit) = setup();
+        speech.record_charge("r1");
+        speech.stop();
+        assert_eq!(
+            speech.speak(req("p1", "a", "r1"), true, emit),
+            Err(Refusal::NotCharged)
+        );
+    }
+
+    #[test]
+    fn the_playing_reply_keeps_going_while_the_next_one_is_charged() {
+        let (speech, _stub, _seen, emit) = setup();
+        speech.record_charge("r1");
+        speech
+            .speak(req("a1", "a", "r1"), true, Arc::clone(&emit))
+            .unwrap();
+        speech.record_charge("r2");
+        assert!(speech
+            .speak(req("a2", "a", "r1"), true, Arc::clone(&emit))
+            .is_ok());
+        assert!(speech.speak(req("b1", "b", "r2"), true, emit).is_ok());
+    }
+
+    #[test]
+    fn text_past_the_limit_is_refused() {
+        let (speech, stub, _seen, emit) = setup();
+        speech.record_charge("r1");
+        let long = "a".repeat(MAX_TEXT + 1);
+        assert_eq!(
+            speech.speak(req("u1", &long, "r1"), true, emit),
+            Err(Refusal::TooLong)
+        );
+        assert!(stub.calls().is_empty());
+    }
+
+    #[test]
     fn starting_another_reply_spends_the_previous_charge() {
         let (speech, _stub, _seen, emit) = setup();
         speech.record_charge("r1");
-        speech.record_charge("r2");
         speech
             .speak(req("a", "a", "r1"), true, Arc::clone(&emit))
             .unwrap();
+        speech.record_charge("r2");
         speech
             .speak(req("b", "b", "r2"), true, Arc::clone(&emit))
             .unwrap();

@@ -46,11 +46,9 @@ mod mac {
         let mut out = Vec::new();
         let mut at = 0;
         for w in TEXT.split(' ') {
-            out.push(SynthEvent::Word {
-                start: at,
-                len: w.len(),
-            });
-            at += w.len() + 1;
+            let len = w.encode_utf16().count();
+            out.push(SynthEvent::Word { start: at, len });
+            at += len + 1;
         }
         out.push(SynthEvent::Done);
         out
