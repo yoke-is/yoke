@@ -256,3 +256,21 @@ it("draws earlier lines on request and keeps the window still while scrolled up 
   list.dispatchEvent(new Event("scroll"));
   expect(ids()).toHaveLength(log.LOG_PAGE);
 });
+
+it("names the Macs of a real cross-Mac exchange from its projects, and none for a same-Mac one", async () => {
+  const { chat } = await import("../chat");
+  const agentChatLogPanel = await logPanel();
+  const pool = { id: "pool", name: "Pool House", folder: "/p", kitchen: { host: "imac", name: "pool" } };
+  app.state.projects = [p, pool];
+  try {
+    chat.threads.set("p", [
+      { type: "agent_chat", id: "out", at: 2, from: { name: "AD", project: "p" }, to: { name: "AP", project: "pool" }, text: "Check the relay" },
+      { type: "agent_chat", id: "local", at: 3, from: { name: "AD", project: "p" }, to: { name: "cook", project: "p" }, activity: "ticket", text: "Build it" },
+    ]);
+    const panel = agentChatLogPanel(p as never);
+    const macs = [...panel.querySelectorAll("details.agent-chat")].map((r) => r.querySelector(".agent-chat-mac")?.textContent ?? null);
+    expect(macs).toEqual(["this Mac → imac", null]);
+  } finally {
+    app.state.projects = [p];
+  }
+});
