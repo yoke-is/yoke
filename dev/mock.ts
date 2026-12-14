@@ -1,12 +1,14 @@
 // Browser preview of the UI with the Tauri backend mocked: `npm run dev`, then
 // open /dev/mock.html. Projects persist in localStorage so add/remove/reload
 // can be exercised. `?unreachable=1` makes remote hosts unreachable.
+import { rememberRemote } from "../src/remoteStatus";
 import { emit } from "@tauri-apps/api/event";
 import type { CanvasRoom, El, Part } from "../src/canvas/canvasSync";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import voiceEvents from "./voice-events.json";
 import { version } from "../package.json";
 import { WHATS_NEW_NOTES } from "./whatsNewFixture";
+import releasedNotes from "./whatsNewReleaseFixture.json";
 import { agentMock, conciergeAtPrompt, defaultInstructions, instructionUpdates, setDefaultInstructions } from "./mockAgents";
 import { terminalMock } from "./mockTerminal";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
@@ -19,6 +21,7 @@ const params = new URLSearchParams(location.search);
 const unreachable = params.has("unreachable");
 // `?slow=1`: kitchen_status takes 1.5s, to exercise late refreshes.
 const slow = params.has("slow");
+const remoteLastSeen = Date.now() - 30 * 60_000;
 // Chat: a progress note after 2 s and the answer after 5 s; `?silent=1` never answers.
 const silent = params.has("silent");
 let shots = 0;
@@ -267,7 +270,7 @@ const status: KitchenStatus = {
     { name: "reviewer", role: "reviewer", state: "idle", active: null, backend: "claude", owner: { name: "Bo", this_mac: true } },
     { name: "ops", role: "eng", state: "busy", active: "b17c0d2e", backend: "claude", blocked: { reason: "permission prompt" }, owner: { name: "Maximiliana Featherstonehaugh-Abernathy", this_mac: false } },
     // Owner not known yet: no line.
-    { name: "guest", role: "eng", state: "blocked", active: null, queued: 1, backend: "claude", blocked: { reason: "Claude stopped picking up tickets; ticket requeued; restart the cook." } },
+    { name: "guest", role: "eng", state: "blocked", active: null, queued: 1, backend: "claude", blocked: { reason: "Claude stopped picking up tickets; ticket requeued; restart the agent." } },
   ],
 };
 /** Each project's room, once Invite people opens one. */
@@ -574,6 +577,14 @@ mockIPC(async (cmd, args) => {
     case "kitchen_status": {
       if (slow) await new Promise((r) => setTimeout(r, 1500));
       const p = find(a.id);
+      // Remote outage fixtures retain an earlier confirmed sighting, without real SSH.
+      if (p && p.kitchen.host !== "local" && params.has("remote")) {
+        rememberRemote(p, remoteLastSeen);
+        if (params.get("remote") === "refused") throw { kind: "unreachable", message: "ssh: connect to host imac port 22: Connection refused" };
+        if (params.get("remote") === "dns") throw { kind: "unreachable", message: "ssh: Could not resolve hostname imac" };
+        if (params.get("remote") === "swarm-down") throw { kind: "failed", message: "kitchen daemon is not running" };
+        throw { kind: "unreachable", message: "ssh: connect to host imac port 22: No route to host" };
+      }
       if (p && p.kitchen.host !== "local" && unreachable) {
         throw { kind: "unreachable", message: `can't reach ${p.kitchen.host}: ssh: connect to host ${p.kitchen.host} port 22: Operation timed out` };
       }
@@ -726,11 +737,19 @@ mockIPC(async (cmd, args) => {
       await new Promise((r) => setTimeout(r, 600));
       return "https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef";
     case "whats_new":
+      if (params.get("release") === releasedNotes.version) {
+        const seen = localStorage.getItem("yoke-mock-release-seen");
+        return (a.again || seen !== releasedNotes.version) ? releasedNotes : null;
+      }
       // After the mock's restart (`updated=1`), once until "Got it"; from the label, always.
       if (!updated || (!a.again && localStorage.getItem("yoke-mock-seen") === "0.2.0")) return null;
       // The mock updates to 0.2.0; its notes are v0.1.10's, the first written with demos.
       return { version: "0.2.0", notes: WHATS_NEW_NOTES };
     case "whats_new_seen":
+      if (params.get("release") === releasedNotes.version) {
+        localStorage.setItem("yoke-mock-release-seen", String(a.version));
+        return null;
+      }
       localStorage.setItem("yoke-mock-seen", String(a.version));
       return null;
     case "update_check": {
@@ -1090,7 +1109,8 @@ function saveSignin(label: string) {
   return { state: "saved", account: acc };
 }
 
-await import("../src/main");
+if (params.get("deploy") === "1") (await import("./deployMock")).mountDeployMock();
+else await import("../src/main");
 
 /** A stand-in for sips' thumbnail: a little window-like picture. */
 function mockThumb(size = 160): string {
