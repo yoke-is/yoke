@@ -40,10 +40,17 @@ function withoutInterpolations(code: string): string {
   return out;
 }
 
+/** `source` with the second string of each PALETTE_SETTINGS pair emptied. */
+function withoutPaletteKeywords(source: string): string {
+  // Those are search keywords, never displayed: typing a tool's name, such as kitchen, still finds its setting.
+  return source.replace(/PALETTE_SETTINGS = \[[\s\S]*?\] as const;/, (block) =>
+    block.replace(/(\[\s*"(?:[^"\\\n]|\\.)*"\s*,\s*)"(?:[^"\\\n]|\\.)*"/g, '$1""'));
+}
+
 /** Text in `code`'s string literals that uses a runtime word, as "line: text". */
 function kitchenText(source: string): string[] {
   const blank = (c: string) => c.replace(/[^\n]/g, " ");
-  const code = withoutInterpolations(source).replace(/\/\*[\s\S]*?\*\//g, blank).replace(/(^|\s)\/\/.*$/gm, blank);
+  const code = withoutInterpolations(withoutPaletteKeywords(source)).replace(/\/\*[\s\S]*?\*\//g, blank).replace(/(^|\s)\/\/.*$/gm, blank);
   const found: string[] = [];
   for (const m of code.matchAll(LITERAL)) {
     if (m[1]) continue;
@@ -59,6 +66,11 @@ describe("no kitchen words in the UI", () => {
   it("finds them in text but not in code names or style hooks", () => {
     expect(kitchenText('h("b", {}, "Open its sous");\nx = `the cook ${a}`;\ny = `on ${h}${s ? `, ${w}` : ""} as sous`;')).toEqual(["1: Open its sous", "2: the cook", "3: on as sous"]);
     expect(kitchenText('h("div", { class: "kitchens swarms" }, `Can\'t reach ${p.kitchen.host}.`, "kitchen")')).toEqual([]);
+  });
+
+  it("skips the palette's hidden search keywords but not its labels", () => {
+    const palette = 'export const PALETTE_SETTINGS = [\n  ["Tool paths", "kitchen bd plow"], ["Kitchen paths", "tools"],\n] as const;';
+    expect(kitchenText(palette)).toEqual(["2: Kitchen paths"]);
   });
 
   it.each(sources(SRC).map((p) => p.slice(SRC.length)))("%s", (path) => {
