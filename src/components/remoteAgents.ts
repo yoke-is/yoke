@@ -49,9 +49,11 @@ function remoteRow(r: Project): HTMLElement {
           `remote:${r.id}`,
           r.name,
           [
-            withContext(menuItem("Rename", () => setMode({ kind: "rename", id: r.id })), controlContext(`Rename ${r.name}`)),
-            withContext(menuItem("Show as a project", () => void setRemoteAgent(r, false)), controlContext(`List ${r.name} under Projects again`)),
-            forget && !asking ? withContext(menuItem("Forget", () => forget.click()), controlContext(`Remove ${r.name}`)) : null,
+            withContext(menuItem("Rename", () => setMode({ kind: "rename", id: r.id }), "Change its name in Yoke"), controlContext(`Rename ${r.name}`)),
+            withContext(menuItem("Add to Projects list", () => void setRemoteAgent(r, false), "List it with your projects"), controlContext(`List ${r.name} under Projects again`)),
+            forget && !asking
+              ? withContext(menuItem("Forget", () => forget.click(), `Remove it from Yoke; ${r.kitchen.host} keeps it`), controlContext(`Remove ${r.name}`))
+              : null,
           ],
         )
       : null;
@@ -68,7 +70,7 @@ function remoteRow(r: Project): HTMLElement {
   );
 }
 
-const toProject = (r: Project) => withContext(button("Show as a project", () => void setRemoteAgent(r, false), "link"), controlContext(`List ${r.name} under Projects again`));
+const toProject = (r: Project) => withContext(button("Add to Projects list", () => void setRemoteAgent(r, false), "link"), controlContext(`List ${r.name} under Projects again`));
 
 /** For a remote project: offer to show it under Remote instead. For a remote agent, which the
  *  sidebar doesn't list: offer the way back. Null otherwise. */

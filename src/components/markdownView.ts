@@ -6,6 +6,7 @@ import { pageMedia, pageSummary } from "../pageMediaLogic";
 import { pagePreview } from "./pagePreview";
 import { h, type Child } from "../dom";
 import { parseMarkdown, type Inline } from "../markdown";
+import { markdownTable } from "./markdownTable";
 import { messageImage } from "./messageImage";
 import { codeBlock, codeChip, codeText } from "./codeSnippet";
 
@@ -18,6 +19,7 @@ export type CodeAction = (text: string, lang: string | undefined) => HTMLElement
 export function markdown(text: string, decorate: Decorate = (t) => [t], codeAction?: CodeAction, scope = ""): HTMLElement[] {
   const inl = (xs: Inline[]): Child[] => xs.flatMap((x) => inline(x, decorate));
   const rendered = parseMarkdown(text).map((b, index) => {
+    if (b.kind === "table") return markdownTable(b, inl);
     if (b.kind === "image") return messageImage(b.src, b.alt);
     if (b.kind === "p") return h("p", {}, ...inl(b.inline));
     if (b.kind === "code" && b.lang === "preview") {

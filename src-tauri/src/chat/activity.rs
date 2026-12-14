@@ -1,0 +1,641 @@
+//! Read-only capture of Kitchen history and observed roster transitions. The
+//! cursor advances only after the chat append; stable source keys make retries
+//! safe when a process stops between the append and its checkpoint write.
+
+use super::*;
+use crate::store::{read_json, write_json, LOCAL};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::TryLockError;
+
+/// Appended to a ticket or report whose source time is unknown; Yoke's words, not the agent's.
+pub(crate) const OBSERVED_NOTE: &str =
+    "\n\nSource time unavailable; the shown time is when Yoke first observed this record.";
+
+#[derive(Default, Deserialize, Serialize)]
+struct Checkpoint {
+    kitchen: String,
+    cursor: Option<String>,
+    roster: BTreeMap<String, RosterEntry>,
+    #[serde(default)]
+    external_tickets: BTreeSet<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct RosterEntry {
+    execution: String,
+    ready: bool,
+    baseline: bool,
+}
+
+#[derive(Deserialize)]
+struct Snapshot {
+    kitchen_id: String,
+    #[serde(default)]
+    cursor: Option<String>,
+    agents: Vec<View>,
+    tickets: Vec<Ticket>,
+    reports: Vec<Report>,
+}
+#[derive(Deserialize)]
+struct View {
+    agent: Agent,
+}
+#[derive(Deserialize)]
+struct Agent {
+    name: String,
+    execution: String,
+    ready: bool,
+}
+#[derive(Deserialize)]
+struct Ticket {
+    id: String,
+    #[serde(default)]
+    full_id: Option<String>,
+    cook: String,
+    #[serde(default)]
+    from: Option<String>,
+    #[serde(default)]
+    origin: Option<String>,
+    text: String,
+    #[serde(default)]
+    queued_at: Option<u64>,
+}
+// Kitchen's acknowledged flag means the sous received a report, not that a
+// person answered its question. Preserve explicit human-action markers.
+#[derive(Deserialize)]
+struct Report {
+    #[serde(default)]
+    ticket: Option<String>,
+    id: String,
+    #[serde(default)]
+    full_id: Option<String>,
+    cook: String,
+    text: String,
+    #[serde(default)]
+    received_at: Option<u64>,
+}
+
+fn key(project: &str, kitchen: &str, kind: &str, source: &str) -> String {
+    let bytes = serde_json::to_vec(&(project, kitchen, kind, source)).unwrap();
+    let digest = Sha256::digest(bytes);
+    // Stable source identity in the same ULID syntax as other chat references.
+    ulid::Ulid::from_bytes(digest[..16].try_into().unwrap()).to_string()
+}
+
+impl Threads {
+    /// Host-only local observation. A capture failure is visible and does not
+    /// discard replies arriving through their normal channel.
+    pub fn poll_with_activity(&self, bridge: &KitchenBridge, thread: &str) -> Result<Polled> {
+        let capture = self.capture_activity(bridge, thread);
+        let mut result = self.poll(bridge, thread)?;
+        if let Err(error) = capture {
+            result.errors.push((
+                thread.into(),
+                format!("Reading local agent activity: {error}"),
+            ));
+        }
+        Ok(result)
+    }
+
+    fn capture_activity(&self, bridge: &KitchenBridge, thread: &str) -> Result<()> {
+        let _capture = match self.audit.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::WouldBlock) => return Ok(()),
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+        };
+        let Some(project) = bridge
+            .store()
+            .load_projects()?
+            .unwrap_or_default()
+            .into_iter()
+            .find(|p| p.id == thread && p.kitchen.host == LOCAL && !p.kitchen.name.is_empty())
+        else {
+            return Ok(());
+        };
+        check_name(thread)?;
+        let path = self.dir.join("agent-audit").join(format!("{thread}.json"));
+        let previous: Option<Checkpoint> = read_json(&path)?;
+        let fetch = |cursor: Option<&str>| -> Result<Snapshot> {
+            let mut args = vec!["status", "--full"];
+            if let Some(cursor) = cursor {
+                args.extend(["--since", cursor]);
+            }
+            let text = bridge.kitchen_call(LOCAL, &project.kitchen.name, &args)?;
+            serde_json::from_str(&text)
+                .map_err(|e| BridgeError::Parse(format!("agent activity status --full: {e}")))
+        };
+        let cursor = previous.as_ref().and_then(|c| c.cursor.as_deref());
+        let mut snapshot = match fetch(cursor) {
+            Ok(snapshot) => snapshot,
+            Err(_) if cursor.is_some() => fetch(None)?,
+            Err(error) => return Err(error),
+        };
+        if cursor.is_some()
+            && previous
+                .as_ref()
+                .is_some_and(|p| p.kitchen != snapshot.kitchen_id)
+        {
+            snapshot = fetch(None)?;
+        }
+        self.ingest_activity(&project, snapshot, previous, &path)
+    }
+
+    fn ingest_activity(
+        &self,
+        project: &Project,
+        snapshot: Snapshot,
+        previous: Option<Checkpoint>,
+        path: &Path,
+    ) -> Result<()> {
+        let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        let history = self.load(&project.id)?;
+        let mut seen: HashSet<String> = history
+            .iter()
+            .filter_map(|e| match e {
+                Event::AgentChat { id, .. } => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        let chief = if project.chief.is_empty() {
+            "Concierge"
+        } else {
+            &project.chief
+        };
+        let peer = |name: &str| AgentPeer {
+            name: if name == "sous" {
+                chief.into()
+            } else {
+                name.into()
+            },
+            project: project.id.clone(),
+            mac: None,
+        };
+        let now = now_ms();
+        let mut fresh = Vec::new();
+        let mut record = |kind: AgentActivity,
+                          source: &str,
+                          from: &str,
+                          to: &str,
+                          text: String,
+                          at: Option<u64>| {
+            let id = key(
+                &project.id,
+                &snapshot.kitchen_id,
+                match kind {
+                    AgentActivity::Ticket => "ticket",
+                    AgentActivity::Report => "report",
+                    AgentActivity::Hired => "hired",
+                    AgentActivity::ClockedOut => "clocked_out",
+                },
+                source,
+            );
+            if seen.insert(id.clone()) {
+                let text = if at.is_none()
+                    && matches!(kind, AgentActivity::Ticket | AgentActivity::Report)
+                {
+                    format!("{text}{OBSERVED_NOTE}")
+                } else {
+                    text
+                };
+                fresh.push(Event::AgentChat {
+                    id,
+                    at: at.map(|t| t.saturating_mul(1000)).unwrap_or(now),
+                    from: peer(
+                        if matches!(kind, AgentActivity::Hired | AgentActivity::ClockedOut) {
+                            "Yoke"
+                        } else {
+                            from
+                        },
+                    ),
+                    to: peer(to),
+                    text,
+                    file: None,
+                    reply_to: None,
+                    is_final: true,
+                    request_hash: None,
+                    activity: Some(kind),
+                    observed: matches!(kind, AgentActivity::Hired | AgentActivity::ClockedOut)
+                        .then_some(true),
+                });
+            }
+        };
+        let mut external_tickets = previous
+            .as_ref()
+            .filter(|p| p.kitchen == snapshot.kitchen_id)
+            .map(|p| p.external_tickets.clone())
+            .unwrap_or_default();
+        for ticket in &snapshot.tickets {
+            if ticket.origin.is_some() {
+                external_tickets.insert(ticket.id.clone());
+                if let Some(full) = &ticket.full_id {
+                    external_tickets.insert(full.clone());
+                }
+            }
+            // Sous tickets include human messages and cross-project transport;
+            // those already have their own records, not a second audit copy.
+            if ticket.cook == "sous" || ticket.origin.is_some() {
+                continue;
+            }
+            record(
+                AgentActivity::Ticket,
+                ticket.full_id.as_deref().unwrap_or(&ticket.id),
+                ticket.from.as_deref().unwrap_or("sous"),
+                &ticket.cook,
+                ticket.text.clone(),
+                ticket.queued_at,
+            );
+        }
+        for report in &snapshot.reports {
+            if report.cook == "sous"
+                || report
+                    .ticket
+                    .as_ref()
+                    .is_some_and(|id| external_tickets.contains(id))
+            {
+                continue;
+            }
+            // Older Kitchen releases expose a variable-length display prefix.
+            // Include stable content in that fallback instead of trusting it as
+            // the full report identity.
+            let fallback = serde_json::to_string(&(
+                &report.id.chars().take(8).collect::<String>(),
+                &report.cook,
+                report.received_at,
+                &report.text,
+            ))
+            .unwrap();
+            record(
+                AgentActivity::Report,
+                report.full_id.as_deref().unwrap_or(&fallback),
+                &report.cook,
+                "sous",
+                report.text.clone(),
+                report.received_at,
+            );
+        }
+        let baseline = previous
+            .as_ref()
+            .filter(|p| p.kitchen == snapshot.kitchen_id);
+        let roster: BTreeMap<_, _> = snapshot
+            .agents
+            .iter()
+            .filter(|v| v.agent.name != "sous")
+            .map(|v| {
+                let agent = &v.agent;
+                let old = baseline
+                    .and_then(|p| p.roster.get(&agent.name))
+                    .filter(|old| old.execution == agent.execution);
+                (
+                    agent.name.clone(),
+                    RosterEntry {
+                        execution: agent.execution.clone(),
+                        ready: agent.ready || old.is_some_and(|old| old.ready),
+                        baseline: baseline.is_none() || old.is_some_and(|old| old.baseline),
+                    },
+                )
+            })
+            .collect();
+        // Initial agents establish a baseline, including pending starts. Only
+        // confirmed ready executions can leave or join the activity stream;
+        // failed bootstraps and resumes must not manufacture lifecycle events.
+        if let Some(old) = baseline {
+            for (name, entry) in &old.roster {
+                if entry.ready
+                    && !roster
+                        .get(name)
+                        .is_some_and(|new| new.execution == entry.execution)
+                {
+                    record(AgentActivity::ClockedOut, &entry.execution, "sous", name, "This agent execution left the project roster. Observed by Yoke; the swarm runtime does not retain the exact stop time.".into(), None);
+                }
+            }
+            for (name, entry) in &roster {
+                if entry.ready
+                    && !entry.baseline
+                    && !old
+                        .roster
+                        .get(name)
+                        .is_some_and(|old| old.execution == entry.execution && old.ready)
+                {
+                    record(AgentActivity::Hired, &entry.execution, "sous", name, "A new agent execution joined the project roster. Observed by Yoke; the swarm runtime does not retain the exact start time.".into(), None);
+                }
+            }
+        }
+        fresh.sort_by_key(|e| match e {
+            Event::AgentChat { at, .. } => *at,
+            _ => 0,
+        });
+        self.append(&project.id, &fresh)?;
+        write_json(
+            path,
+            &Checkpoint {
+                kitchen: snapshot.kitchen_id,
+                cursor: snapshot.cursor,
+                roster,
+                external_tickets,
+            },
+        )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::tests::Rig;
+
+    fn snapshot() -> serde_json::Value {
+        serde_json::json!({"kitchen_id":"K", "cursor":"epoch.1", "agents":[
+            {"agent":{"name":"sous","execution":"S","ready":true}},
+            {"agent":{"name":"eng","execution":"E1","ready":true}}
+        ], "tickets":[
+            {"id":"ticket1","full_id":"ticket1-full","cook":"eng","from":"sous","text":"Build the map","queued_at":100},
+            {"id":"human","cook":"sous","text":"A human asks","queued_at":99}
+        ], "reports":[
+            {"id":"report1","full_id":"report1-full","cook":"eng","text":"<!-- yoke:needs-answer -->\nPlease approve the design","received_at":101,"acknowledged":true,"sent_to":"sous-session"}
+        ]})
+    }
+
+    fn ingest(t: &Threads, p: &Project, value: serde_json::Value) -> Result<()> {
+        let path = t.dir.join("agent-audit").join(format!("{}.json", p.id));
+        let old = read_json(&path)?;
+        t.ingest_activity(p, serde_json::from_value(value).unwrap(), old, &path)
+    }
+
+    #[test]
+    fn history_survives_reopen_once_and_never_becomes_work_to_dispatch() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "local", "/");
+        let p = rig.bridge.store().set_chief(&p.id, "AD").unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        ingest(&t, &p, snapshot()).unwrap();
+        let first = t.load(&p.id).unwrap();
+        assert_eq!(first.len(), 2);
+        for event in &first {
+            let Event::AgentChat { id, .. } = event else {
+                panic!("agent activity")
+            };
+            assert!(
+                id.parse::<ulid::Ulid>().is_ok(),
+                "chat references require ULID ids"
+            );
+        }
+        assert_ne!(key("P1", "K", "ticket", "T"), key("P2", "K", "ticket", "T"));
+        let json = serde_json::to_value(&first).unwrap();
+        assert_eq!(json[0]["activity"], "ticket");
+        assert_eq!(json[0]["at"], 100_000);
+        assert_eq!(json[0]["from"]["name"], "AD");
+        assert_eq!(json[0]["to"]["name"], "eng");
+        assert_eq!(json[1]["activity"], "report");
+        assert!(json[1]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("<!-- yoke:needs-answer -->"));
+        assert!(open_messages(&first, 102_000).is_empty());
+        assert!(rig.calls().is_empty());
+        let reopened = Threads::new(rig.bridge.store().dir());
+        ingest(&reopened, &p, snapshot()).unwrap();
+        assert_eq!(reopened.load(&p.id).unwrap(), first);
+        let mut changed = snapshot();
+        changed["reports"][0]["id"] = "report1-longer-prefix".into();
+        changed["reports"][0]["acknowledged"] = true.into();
+        changed["tickets"][0]["status"] = "completed".into();
+        ingest(&reopened, &p, changed).unwrap();
+        assert_eq!(reopened.load(&p.id).unwrap(), first);
+    }
+
+    #[test]
+    fn observed_lifecycle_handles_restart_resume_rehire_and_initial_baseline() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "local", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let mut v = snapshot();
+        v["tickets"] = serde_json::json!([]);
+        v["reports"] = serde_json::json!([]);
+        v["agents"][1]["agent"]["ready"] = false.into();
+        ingest(&t, &p, v.clone()).unwrap();
+        v["agents"][1]["agent"]["ready"] = true.into();
+        ingest(&t, &p, v.clone()).unwrap();
+        assert!(
+            t.load(&p.id).unwrap().is_empty(),
+            "an initial pending agent is baseline, not a new hire"
+        );
+        v["agents"][1]["agent"]["ready"] = false.into();
+        ingest(&t, &p, v.clone()).unwrap();
+        assert!(
+            t.load(&p.id).unwrap().is_empty(),
+            "resume is not a hire or clock-out"
+        );
+        v["agents"][1]["agent"]["execution"] = "E2".into();
+        v["agents"][1]["agent"]["ready"] = true.into();
+        ingest(&t, &p, v.clone()).unwrap();
+        let events = t.load(&p.id).unwrap();
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().all(|event| matches!(event, Event::AgentChat { observed: Some(true), from, .. } if from.name == "Yoke")));
+        assert!(matches!(
+            &events[0],
+            Event::AgentChat {
+                activity: Some(AgentActivity::ClockedOut),
+                ..
+            }
+        ));
+        assert!(matches!(
+            &events[1],
+            Event::AgentChat {
+                activity: Some(AgentActivity::Hired),
+                ..
+            }
+        ));
+        for event in &events {
+            let Event::AgentChat { text, .. } = event else {
+                unreachable!()
+            };
+            assert_eq!(
+                crate::preamble::kitchen_words(text),
+                Vec::<String>::new(),
+                "{text}"
+            );
+        }
+        let reopened = Threads::new(rig.bridge.store().dir());
+        ingest(&reopened, &p, v.clone()).unwrap();
+        assert_eq!(reopened.load(&p.id).unwrap(), events);
+        v["agents"] = serde_json::json!([]);
+        ingest(&reopened, &p, v).unwrap();
+        assert_eq!(reopened.load(&p.id).unwrap().len(), 3);
+        let mut pending = snapshot();
+        pending["tickets"] = serde_json::json!([]);
+        pending["reports"] = serde_json::json!([]);
+        pending["agents"] =
+            serde_json::json!([{"agent":{"name":"new","execution":"NEW","ready":false}}]);
+        ingest(&reopened, &p, pending.clone()).unwrap();
+        let mut failed = pending.clone();
+        failed["agents"] = serde_json::json!([]);
+        ingest(&reopened, &p, failed).unwrap();
+        assert_eq!(
+            reopened.load(&p.id).unwrap().len(),
+            3,
+            "failed bootstrap is not a hire or clock-out"
+        );
+        ingest(&reopened, &p, pending.clone()).unwrap();
+        pending["agents"][0]["agent"]["ready"] = true.into();
+        ingest(&reopened, &p, pending).unwrap();
+        assert_eq!(
+            reopened.load(&p.id).unwrap().len(),
+            4,
+            "new pending execution records one hire when ready"
+        );
+        assert!(rig.calls().is_empty());
+    }
+
+    #[test]
+    fn checkpoint_failure_replays_the_source_without_duplicate_chat_records() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "local", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let path = t.dir.join("agent-audit").join(format!("{}.json", p.id));
+        fs::create_dir_all(&path).unwrap();
+        assert!(t
+            .ingest_activity(&p, serde_json::from_value(snapshot()).unwrap(), None, &path)
+            .is_err());
+        let first = t.load(&p.id).unwrap();
+        assert_eq!(first.len(), 2);
+        fs::remove_dir(&path).unwrap();
+        let reopened = Threads::new(rig.bridge.store().dir());
+        ingest(&reopened, &p, snapshot()).unwrap();
+        assert_eq!(reopened.load(&p.id).unwrap(), first);
+    }
+
+    #[test]
+    fn external_handoffs_are_not_attributed_to_the_local_concierge() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "local", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let mut v = snapshot();
+        v["tickets"] = serde_json::json!([{"id":"external", "cook":"eng", "text":"External task", "origin":"/other/kitchen"}]);
+        v["reports"] = serde_json::json!([]);
+        ingest(&t, &p, v.clone()).unwrap();
+        assert!(t.load(&p.id).unwrap().is_empty());
+        v["tickets"] = serde_json::json!([]);
+        v["reports"] = serde_json::json!([
+            {"id":"external-report", "cook":"eng", "ticket":"external", "text":"Reply to other swarm"}
+        ]);
+        let reopened = Threads::new(rig.bridge.store().dir());
+        ingest(&reopened, &p, v).unwrap();
+        assert!(
+            reopened.load(&p.id).unwrap().is_empty(),
+            "incremental reports retain their original external routing"
+        );
+    }
+
+    #[test]
+    fn source_errors_are_visible_and_remote_projects_are_not_probed() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "local", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        // The default rig returns compact status, not full history: reject it
+        // rather than treating missing arrays as an empty roster.
+        let polled = t.poll_with_activity(&rig.bridge, &p.id).unwrap();
+        assert_eq!(polled.errors.len(), 1);
+        assert!(polled.events.is_empty());
+        let remote = rig.project("box", "remote", "/");
+        let calls = rig.calls().len();
+        assert!(t
+            .poll_with_activity(&rig.bridge, &remote.id)
+            .unwrap()
+            .errors
+            .is_empty());
+        assert_eq!(rig.calls().len(), calls);
+        let unattached = rig.project(LOCAL, "", "/");
+        assert!(t
+            .poll_with_activity(&rig.bridge, &unattached.id)
+            .unwrap()
+            .errors
+            .is_empty());
+        assert_eq!(
+            rig.calls().len(),
+            calls,
+            "never discover an unrelated kitchen from the app cwd"
+        );
+        assert!(!rig.calls().iter().any(|a| a[0] != "status"));
+    }
+}
+
+#[cfg(test)]
+mod polling_tests {
+    use super::*;
+    use crate::bridge::tests::Rig;
+
+    #[test]
+    fn status_cursor_restart_and_failures_use_only_read_only_calls() {
+        let value = serde_json::json!({"kitchen_id":"K", "cursor":"old.1", "agents":[], "tickets":[
+            {"id":"t1","cook":"eng","text":"Local ticket\nA second line with \"quotes\" and $shell syntax", "queued_at":100}
+        ], "reports":[]});
+        let rig = Rig::with_status(&value.to_string());
+        let p = rig.project(LOCAL, "local", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let first = t.poll_with_activity(&rig.bridge, &p.id).unwrap();
+        assert!(first.errors.is_empty());
+        assert_eq!(first.events.len(), 1);
+        let script = rig.dir.path().join("kitchen");
+        let text = fs::read_to_string(&script).unwrap();
+        // A restarted supervisor rejects a cursor from its previous epoch.
+        let expired = text.replace("  status) ", "  status) case \"$*\" in *--since*) echo 'Invalid status cursor' >&2; exit 1 ;; esac; ");
+        assert_ne!(expired, text);
+        fs::write(&script, expired).unwrap();
+        let reopened = Threads::new(rig.bridge.store().dir());
+        let again = reopened.poll_with_activity(&rig.bridge, &p.id).unwrap();
+        assert!(again.errors.is_empty());
+        assert_eq!(again.events, first.events);
+        let calls = rig.calls();
+        assert_eq!(calls.len(), 3);
+        assert!(calls.iter().all(|args| args[0] == "status"));
+        assert!(calls[1].windows(2).any(|args| args == ["--since", "old.1"]));
+        assert!(!calls[2].contains(&"--since".into()));
+    }
+
+    /// Supply a real, read-only Kitchen full-status snapshot outside the repo.
+    #[test]
+    #[ignore = "requires an explicitly supplied existing Kitchen snapshot"]
+    fn existing_kitchen_source_roundtrip() {
+        let path = std::env::var("YOKE_AUDIT_SOURCE").expect("snapshot path");
+        let source = fs::read_to_string(path).unwrap();
+        let rig = Rig::with_status(&source);
+        let p = rig.project(LOCAL, "local", "/");
+        let p = rig.bridge.store().set_chief(&p.id, "AD").unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        let captured = t.poll_with_activity(&rig.bridge, &p.id).unwrap();
+        assert!(captured.errors.is_empty(), "{:?}", captured.errors);
+        assert!(captured.events.iter().any(|event| matches!(
+            event,
+            Event::AgentChat {
+                activity: Some(AgentActivity::Ticket),
+                ..
+            }
+        )));
+        assert!(
+            captured.events.iter().any(|event| matches!(
+                event,
+                Event::AgentChat {
+                    activity: Some(AgentActivity::Report),
+                    ..
+                }
+            )),
+            "delivered local reports must be captured too"
+        );
+        let reopened = Threads::new(rig.bridge.store().dir());
+        assert_eq!(
+            reopened
+                .poll_with_activity(&rig.bridge, &p.id)
+                .unwrap()
+                .events,
+            captured.events
+        );
+        assert!(rig.calls().iter().all(|args| args[0] == "status"));
+        let out = std::env::var("YOKE_AUDIT_EVENTS").expect("output path");
+        fs::write(out, serde_json::to_vec_pretty(&captured.events).unwrap()).unwrap();
+        println!(
+            "{} existing source records persisted once across reopen",
+            captured.events.len()
+        );
+    }
+}
