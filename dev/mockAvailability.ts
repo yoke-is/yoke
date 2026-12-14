@@ -30,7 +30,8 @@ export function availabilityMock(command: string, args: Record<string, unknown>)
     state.recipient = args.chat ? { id: String(args.chat), name: "Your private iMessage chat" } : null;
     state.auto_after_minutes = Number(args.autoAfterMinutes);
   }
-  if ((command === "presence_tick" || command === "presence_set") && state.mode === "away" && state.pending && !state.problem && !state.stopped) {
+  // Stands in for the app's background loop, which sends while the window only reads.
+  if ((command === "presence_state" || command === "presence_set") && state.mode === "away" && state.pending && !state.problem && !state.stopped) {
     const deliveries = JSON.parse(localStorage.getItem("yoke-mock-imessage-deliveries") ?? "[]");
     deliveries.push({ at: Date.now(), updates: state.pending, destination: state.recipient?.id });
     localStorage.setItem("yoke-mock-imessage-deliveries", JSON.stringify(deliveries));
