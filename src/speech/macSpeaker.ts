@@ -42,7 +42,7 @@ export function macSpeaker(call: Call, listen: Listen): Speaker {
       current = { id, on };
       // Listening starts before the first speak, so its first word can't arrive unheard.
       void subscribe()
-        .then(() => call("tts_speak", { id, text: u.text, voice: u.voice, rate: u.rate, replyKey: u.reply }))
+        .then(() => call("tts_speak", { id, text: u.text, voice: u.voice, rate: u.rate, replyKey: u.reply, last: u.last }))
         .catch((err) => {
           const live = mine(id);
           if (!live) return;
@@ -57,7 +57,7 @@ export function macSpeaker(call: Call, listen: Listen): Speaker {
   };
 }
 
-type Charge = { status: "ok"; balance_units: number } | { status: "ai_off" | "no_credits" | "unavailable" };
+type Charge = { status: "ok"; balance_units: number } | { status: "ai_off" | "no_credits" | "unavailable" | "superseded" };
 
 /** Debits the credit ledger for one start of a reply's playback. */
 export function chargeMeter(call: Call): SpeechMeter {
@@ -65,7 +65,7 @@ export function chargeMeter(call: Call): SpeechMeter {
     async authorize(req): Promise<MeterReply> {
       const charge = await call<Charge>("tts_charge", { replyKey: req.reply, chars: req.chars });
       if (charge?.status === "ok") return { ok: true };
-      if (charge?.status === "ai_off" || charge?.status === "no_credits") return { ok: false, reason: charge.status };
+      if (charge?.status === "ai_off" || charge?.status === "no_credits" || charge?.status === "superseded") return { ok: false, reason: charge.status };
       return { ok: false, reason: "unavailable" };
     },
   };

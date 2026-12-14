@@ -17,10 +17,11 @@ export type PlayerState = {
   notice: string | null;
 };
 
-export const NOTICES: Record<MeterReason | "failed", string> = {
+export const NOTICES: Record<Exclude<MeterReason, "superseded"> | "failed", string> = {
   ai_off: "AI Enabled is off on this Mac.",
-  no_credits: "No credits left. Read aloud resumes when credits are added.",
+  no_credits: "Credit-based AI is paused: no credits left. It resumes when credits are added.",
   unavailable: "Can't read your credits. Try again shortly.",
+  // The charge is spent when speech fails partway, so the failure is always said.
   failed: "Couldn't read this reply aloud.",
 };
 
@@ -81,7 +82,8 @@ export function createPlayer({ speaker, meter }: { speaker: Speaker; meter: Spee
       },
     };
     try {
-      speaker.speak({ text: state.paragraphs[index].text, voice: options.voice, rate: options.rate, reply: state.key ?? "" }, on);
+      const last = index === state.paragraphs.length - 1;
+      speaker.speak({ text: state.paragraphs[index].text, voice: options.voice, rate: options.rate, reply: state.key ?? "", last }, on);
     } catch (err) {
       console.error("read aloud", err);
       fail();
@@ -110,7 +112,8 @@ export function createPlayer({ speaker, meter }: { speaker: Speaker; meter: Spee
       }
       if (gen !== generation) return;
       if (!reply.ok) {
-        set({ ...state, status: "refused", notice: NOTICES[reply.reason] });
+        if (reply.reason === "superseded") set(IDLE);
+        else set({ ...state, status: "refused", notice: NOTICES[reply.reason] });
         return;
       }
       speakFrom(gen, 0, { voice: options.voice ?? null, rate: options.rate ?? 1 });

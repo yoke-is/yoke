@@ -69,9 +69,20 @@ describe("player", () => {
     const speaker = fakeSpeaker();
     const player = createPlayer({ speaker, meter: fakeMeter() });
     await player.play("a", THREE, { voice: "com.apple.voice.Samantha", rate: 1.5 });
-    expect(speaker.spoken[0]).toEqual({ text: "First one.", voice: "com.apple.voice.Samantha", rate: 1.5, reply: "a" });
+    expect(speaker.spoken[0]).toEqual({ text: "First one.", voice: "com.apple.voice.Samantha", rate: 1.5, reply: "a", last: false });
     await player.play("b", THREE);
-    expect(speaker.spoken[1]).toEqual({ text: "First one.", voice: null, rate: 1, reply: "b" });
+    expect(speaker.spoken[1]).toEqual({ text: "First one.", voice: null, rate: 1, reply: "b", last: false });
+  });
+
+  it("marks only the reply's final paragraph as last", async () => {
+    const speaker = fakeSpeaker();
+    const player = createPlayer({ speaker, meter: fakeMeter() });
+    await player.play("a", THREE);
+    speaker.finish();
+    speaker.finish();
+    expect(speaker.spoken.map((u) => u.last)).toEqual([false, false, true]);
+    await player.play("b", reply("<p>Only one.</p>"));
+    expect(speaker.spoken.at(-1)).toMatchObject({ text: "Only one.", last: true });
   });
 
   it("reports the word being spoken, with its paragraph", async () => {
@@ -189,6 +200,14 @@ describe("player", () => {
     await player.play("a", THREE);
     expect(speaker.spoken).toEqual([]);
     expect(player.state).toMatchObject({ key: "a", status: "refused", notice });
+  });
+
+  it("a charge superseded by a stop or newer start ends quietly", async () => {
+    const speaker = fakeSpeaker();
+    const player = createPlayer({ speaker, meter: fakeMeter({ ok: false, reason: "superseded" }) });
+    await player.play("a", THREE);
+    expect(speaker.spoken).toEqual([]);
+    expect(player.state).toMatchObject({ key: null, status: "idle", notice: null });
   });
 
   it("a meter that throws reads as unavailable", async () => {
