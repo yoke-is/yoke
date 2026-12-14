@@ -8,7 +8,8 @@ import { beadChip } from "./beadChip";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
-import { ownerLine, ownerTitle } from "../ownerLogic";
+import { rowOwnerLine, ownerTitle } from "../ownerLogic";
+import { signedInPerson } from "../signin";
 import { Pencil } from "lucide";
 import { icon } from "./icons";
 import { kindIcon } from "./kindIcon";
@@ -82,8 +83,8 @@ function row(p: Project, a: AgentState): HTMLElement {
     peek!.setAttribute("title", "Open the live view");
     if (watching) peek!.setAttribute("aria-pressed", "true");
   }
-  const owned = ownerLine(a.owner);
-  const owner = owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner) }, owned) : null;
+  const owned = rowOwnerLine(a.owner, p.kitchen.host, signedInPerson()?.user_id ?? null, state.role === "guest");
+  const owner = owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, state.role === "guest") }, owned) : null;
   const tone = agentTone(a);
   // The mark takes the project square's colours, its task bead's state included.
   const { color, why } = markColor(p.id, a);
@@ -123,7 +124,8 @@ function row(p: Project, a: AgentState): HTMLElement {
       ? h("span", { class: "mark" }, mark, h("span", { class: "count", "aria-hidden": "true" }, countdownRing(left / autoRetire.delayMs), h("span", { class: "n", "data-retires-at": at, "data-show": "ring" }, retireText(left, true))))
       : mark,
     h("span", { class: "who" }, nameCell(p, a.name, shown, sous), r.role ? h("span", { class: "role" }, r.role) : null),
-    h("span", { class: "acts" }, pill, more?.button),
+    h("span", { class: "acts" }, more?.button),
+    pill,
     more?.menu,
     owner,
     peek,
@@ -134,8 +136,7 @@ function row(p: Project, a: AgentState): HTMLElement {
 
 /** The agent's task as a board pill: its status dot, and a click opens its card on the Board. */
 function taskPill(bead: string, project: string, ticket: string | undefined): HTMLElement {
-  // The name row is narrow: the pill's dot and id, its priority in the tooltip.
-  const pill = beadChip(bead, project, { priority: false });
+  const pill = beadChip(bead, project);
   pill.classList.add("task-pill");
   if (ticket) pill.title = `${ticket}${pill.title ? `\n${pill.title}` : ""}`;
   return pill;
@@ -190,7 +191,7 @@ let editing: { project: string; cook: string; form: HTMLFormElement } | null = n
  */
 function nameCell(p: Project, cook: string, shown: string, sous: boolean): HTMLElement {
   if (editing && editing.project === p.id && editing.cook === cook) return editing.form;
-  const kitchen = shown === cook ? "" : `kitchen name: ${cook}`;
+  const kitchen = shown === cook ? "" : `Agent name: ${cook}`;
   if (state.role === "guest") return h("span", kitchen ? { class: "name", title: kitchen } : { class: "name" }, shown);
   // The pencil shows on hover and keyboard focus, so a click to rename can be found.
   const pencil = icon(Pencil, 12);

@@ -6,7 +6,7 @@ Built for teams of 2–100 people and 2–100 agents to swarm together effective
 
 [Download for Mac](https://github.com/yoke-is/yoke/releases/latest/download/Yoke.dmg) · [Website](https://yoke.is) · [Features](https://yoke.is/features) · [Docs](https://yoke.is/docs) · [Changelog](https://yoke.is/changelog)
 
-![Yoke chat with the team's conversation and agents in one workspace](docs/images/chat.png)
+![Yoke chat with the team's conversation and agents in one workspace](https://raw.githubusercontent.com/yoke-is/yoke/app-screenshots/chat.png)
 
 ## Build together
 
@@ -16,11 +16,11 @@ Built for teams of 2–100 people and 2–100 agents to swarm together effective
 - **Remember the decisions.** Memory, powered by [Sparkle](https://sparkle.ai), connects moments from your project's conversations to the work.
 - **Keep your tools.** Yoke builds on [beads](https://github.com/gastownhall/beads) for task tracking and [the swarm runtime](https://github.com/plow-pbc/kitchen) for running coding agents.
 
-![Yoke board showing tasks, owners and progress](docs/images/board.png)
+![Yoke board showing tasks, owners and progress](https://raw.githubusercontent.com/yoke-is/yoke/app-screenshots/board.png)
 
-![Yoke Memory connecting the team's decisions and tasks](docs/images/memory.png)
+![Yoke Memory connecting the team's decisions and tasks](https://raw.githubusercontent.com/yoke-is/yoke/app-screenshots/memory.png)
 
-*Screenshots show the real app UI with sample data from its browser dev mock.*
+*Screenshots show the real app UI with sample data and refresh after merges to main. [Explore the views](docs/app-tour.md).*
 
 ## Install
 
@@ -151,3 +151,9 @@ listener. Use a headless browser command, with no Yoke app windows.
 The check command must close its own browser and any detached children. The wrapper does not
 signal a process group after reaping its leader, because a reused group could belong to someone
 else. Forced termination of the wrapper (SIGKILL) cannot run cleanup.
+
+### Exploring project memory
+
+Memory opens on the project: Rules, Decisions, Preferences, People and Work in flight surround its name, with factual memories in Memories. Compact titles keep the map readable; selecting one brings it to the center and shows its full text and attribution beside the map. Back retraces your path, and the project button returns to the overview. Group colors identify categories; wording-based grouping helps browsing and does not change the original record.
+
+Use **+N more** to explore a group's remaining titles. Larger neighborhoods have Previous/Next title pages. Source-chat, attribution and task-context labels describe the recorded connections. Motion respects the system's reduced-motion setting. The timeline below remains available for the complete saved and found history.

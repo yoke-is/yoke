@@ -214,15 +214,14 @@ async function atPrompt(tab: Tab) {
 
 /**
  * Put a code block's command at the prompt in `p`'s terminal, opening one if it has none, and
- * leave the keyboard there. Nothing presses Enter: the person runs it, or doesn't. `ownTab` is for
- * an agent's attach line: it always gets a new tab, kept for that agent.
+ * leave the keyboard there. Nothing presses Enter: the person runs it, or doesn't.
  */
-export async function runInTerminal(p: Project, block: string, opts: { ownTab?: boolean } = {}): Promise<Paste> {
+export async function runInTerminal(p: Project, block: string): Promise<Paste> {
   // A second click while the first waits for the prompt would paste the command twice.
   if (running.has(p.id)) return { ok: false, why: "Already pasting." };
   running.add(p.id);
   try {
-    return await paste(p, block, opts.ownTab ?? false);
+    return await paste(p, block);
   } finally {
     running.delete(p.id);
   }
@@ -235,30 +234,35 @@ export async function attachInTerminal(p: Project, command: string, name: string
   if (running.has(p.id)) return { ok: false, why: "Already opening the terminal." };
   running.add(p.id);
   try {
-    return await paste(p, command, true, name);
+    return await paste(p, command, name);
   } finally {
     running.delete(p.id);
   }
 }
 
-async function paste(p: Project, block: string, ownTab: boolean, agent?: string): Promise<Paste> {
+/**
+ * A command block (no `agent`) is pasted into the project's plain shell for the person to run. An
+ * agent's attach line (`agent` names the tab) gets a new tab of its own and is run there.
+ */
+async function paste(p: Project, block: string, agent?: string): Promise<Paste> {
+  const attach = agent !== undefined;
   const live = (t: Tab | undefined) => t && t.project === p.id && !t.ended && !t.attach;
   const shown = drawer.tabs[drawer.active];
-  const tab = ownTab ? undefined : live(shown) ? shown! : drawer.tabs.filter((t) => live(t)).pop();
+  const tab = attach ? undefined : live(shown) ? shown! : drawer.tabs.filter((t) => live(t)).pop();
   if (tab) show(drawer.tabs.indexOf(tab));
   const target = tab ?? openNew(p);
-  target.attach ||= ownTab;
+  target.attach ||= attach;
 
   await atPrompt(target);
   const i = drawer.tabs.indexOf(target);
   if (target.id === null || target.ended || i < 0) {
     const why = "The terminal isn't running. Open it and try again.";
-    if (agent !== undefined && i >= 0) closeTab(i);
+    if (attach && i >= 0) closeTab(i);
     setNote(`Not pasted. ${why}`);
     return { ok: false, why };
   }
   const plan = pasteFor(block, target.term.modes.bracketedPasteMode);
-  if (!plan.ok && agent !== undefined) {
+  if (!plan.ok && attach) {
     closeTab(i);
     setNote(`Couldn't attach: ${plan.why}`);
     return plan;
@@ -266,7 +270,7 @@ async function paste(p: Project, block: string, ownTab: boolean, agent?: string)
   // The person may have picked another tab meanwhile: the command goes where they can see it.
   if (plan.ok && (drawer.active !== i || !drawer.open)) show(i);
   if (plan.ok) {
-    if (agent !== undefined) {
+    if (attach) {
       try {
         await target.writes;
         await call("terminal_write", { id: target.id, data: plan.text + "\r" });
@@ -278,11 +282,11 @@ async function paste(p: Project, block: string, ownTab: boolean, agent?: string)
         return { ok: false, why };
       }
     } else target.term.paste(plan.text);
-    if (agent !== undefined) { target.title = agent; render(); }
+    if (attach) { target.title = agent; render(); }
     target.term.focus();
   }
   if (!plan.ok) setNote(`Not pasted. ${plan.why}`);
-  else setNote(agent !== undefined ? "" : "Pasted. Press Return to run it.");
+  else setNote(attach ? "" : "Pasted. Press Return to run it.");
   return plan;
 }
 

@@ -1,0 +1,63 @@
+// @vitest-environment happy-dom
+import { afterEach, expect, it, vi } from "vitest";
+import { boardView, openBead, stopBoard } from "./board";
+import { room, beads } from "./boardTestFixtures";
+
+afterEach(() => { stopBoard(); document.body.replaceChildren(); });
+
+it("shows task media above mentions, enlarges it, and refreshes on chat-only updates", async () => {
+  let images = [{ kind: "image" as const, src: "data:image/png;base64,YQ==", alt: "A" }];
+  const links = { mentions: () => [], show: vi.fn(), media: () => images };
+  const call = vi.fn(async () => beads) as never;
+  const el = boardView(room, call, true, undefined, undefined, links);
+  document.body.append(el);
+  await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
+  await openBead("demo-1");
+  const section = el.querySelector(".task-media")!;
+  expect(section).not.toBeNull();
+  expect(section.querySelector(".media-caption")?.textContent).toBe("A");
+  expect(section.nextElementSibling?.classList.contains("mentions-none")).toBe(true);
+  section.querySelector<HTMLButtonElement>(".message-image")!.click();
+  expect(document.querySelector(".image-dialog img")?.getAttribute("alt")).toBe("A");
+  document.querySelector<HTMLButtonElement>(".image-dialog button")!.click();
+  images = [...images, { kind: "image", src: "data:image/png;base64,Yg==", alt: "B" }];
+  boardView(room, call, true, undefined, undefined, links);
+  expect(el.querySelectorAll(".task-media img")).toHaveLength(2);
+  images = [{ ...images[0], src: "data:image/png;base64,Yw==" }, images[1]];
+  boardView(room, call, true, undefined, undefined, links);
+  expect(el.querySelector(".task-media img")?.getAttribute("src")).toBe("data:image/png;base64,Yw==");
+});
+
+it("keeps image bytes out of comment and evidence prose while showing their pictures in Media", async () => {
+  const bead = { ...beads[0], description: "Evidence [notes](https://example.test/notes)\n\n![A](data:image/png;base64,YQ==)" };
+  const call = vi.fn(async (cmd: string) => cmd === "beads_list" ? [bead] : { bead, comments: [{ author: "Sam", text: "Comment\n\n![B](data:image/png;base64,Yg==)", created_at: null }] }) as never;
+  const el = boardView({ ...room, folder: "/work" }, call, false);
+  await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
+  await openBead("demo-1");
+  expect(el.querySelectorAll(".task-media img")).toHaveLength(2);
+  expect(el.querySelector(".desc")?.textContent).toBe("Evidence notes");
+  el.querySelector<HTMLAnchorElement>(".desc a")!.click();
+  expect(call).toHaveBeenCalledWith("open_url", { url: "https://example.test/notes" });
+  expect(el.querySelector(".comment .text")?.textContent).toBe("Comment");
+});
+
+it("preserves existing description and comment prose when there are no pictures", async () => {
+  const prose = "## Title\nsecond line\n\n- item\nsnake_case /tmp/a_b.md *literal*";
+  const bead = { ...beads[0], description: prose };
+  const call = vi.fn(async (cmd: string) => cmd === "beads_list" ? [bead] : { bead, comments: [{ author: "Sam", text: prose, created_at: null }] }) as never;
+  const el = boardView({ ...room, folder: "/work" }, call, false);
+  await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
+  await openBead("demo-1");
+  expect(el.querySelector(".desc")?.textContent).toBe(prose);
+  expect(el.querySelector(".comment .text")?.textContent).toBe(prose);
+});
+
+it("shows an oversized-image notice without exposing its encoded payload", async () => {
+  const bead = { ...beads[0], description: `![Large](data:image/png;base64,${"a".repeat(6 * 1024 * 1024)})` };
+  const call = vi.fn(async (cmd: string) => cmd === "beads_list" ? [bead] : { bead, comments: [] }) as never;
+  const el = boardView({ ...room, folder: "/work" }, call, false);
+  await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull());
+  await openBead("demo-1");
+  expect(el.querySelector(".desc")?.textContent?.includes("data:image/")).toBe(false);
+  expect(el.querySelector(".desc")?.textContent?.includes("Image too large to display.")).toBe(true);
+});
