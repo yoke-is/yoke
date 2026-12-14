@@ -13,6 +13,8 @@
   max-width: none;
 }
 .board-view .epic-board.titled .bead-pill > * { flex-shrink: 0; }
+.board-view .epic-board.titled .bead-pill,
+.board-view .epic-board.titled .bead-pill * { white-space: nowrap; }
 
 .board-view .epic-board.titled .bead-pill:focus-visible { outline-offset: -2px; }
 
