@@ -1055,7 +1055,7 @@ mockIPC(async (cmd, args) => {
     case "page_preview_open": {
       const url = new URL(String(a.url));
       if (url.origin !== location.origin) throw {kind:"invalid",message:"The browser mock previews its local fixture only."};
-      return url.href;
+      return params.has("visual-work") ? `${location.origin}/dev/visual-preview-wrapper/${++shots}` : url.href;
     }
     case "sketch_draft": {
       const key = `yoke-mock-sketch-${a.id}`;

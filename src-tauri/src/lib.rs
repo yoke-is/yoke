@@ -2640,26 +2640,7 @@ pub fn run() {
             let app = context.app_handle();
             let previews = app.state::<Arc<page_preview::Previews>>();
             let stopped = app.state::<Arc<stop::Stop>>().is_stopped();
-            let page = if stopped {
-                None
-            } else {
-                previews.take(request.uri().path().trim_start_matches('/'))
-            };
-            match page {
-                Some((html, policy)) => tauri::http::Response::builder()
-                    .header("Content-Type", "text/html; charset=utf-8")
-                    .header("Content-Security-Policy", policy)
-                    .header("Cache-Control", "no-store")
-                    .header("X-Content-Type-Options", "nosniff")
-                    .body(html.into_bytes())
-                    .expect("static response headers"),
-                None => tauri::http::Response::builder()
-                    .status(404)
-                    .header("Content-Type", "text/plain")
-                    .header("Content-Security-Policy", "default-src 'none'")
-                    .body(b"Preview expired or stopped. Load the page again.".to_vec())
-                    .expect("static response headers"),
-            }
+            previews.response(request.uri().path().trim_start_matches('/'), stopped)
         })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
