@@ -39,9 +39,14 @@ describe("Keep improving switch", () => {
   });
 
   it("saves the choice, then asks the Concierge to set up the improver", async () => {
+    let sent!: (ok: boolean) => void;
+    tellConcierge.mockImplementationOnce(() => new Promise<boolean>((r) => (sent = r)));
     const b = (await box(p))!;
     toggle(b);
     await vi.waitFor(() => expect(tellConcierge).toHaveBeenCalled());
+    expect(b.disabled).toBe(true);
+    sent(true);
+    await vi.waitFor(() => expect(b.disabled).toBe(false));
     expect(call).toHaveBeenCalledWith("set_improving", { id: "site", on: true });
     expect(tellConcierge.mock.calls[0][1]).toContain("Keep improving is now on for Site");
   });
