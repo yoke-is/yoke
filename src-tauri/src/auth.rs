@@ -19,6 +19,23 @@ const SCOPES: &str = "openid profile email offline_access user:org:read";
 /// How long a browser tab can sit before sign-in gives up on it.
 const SIGN_IN_WAIT: Duration = Duration::from_secs(300);
 
+/// What a deletion says when the Keychain kept the deleted account's sign-in: Clerk refuses
+/// that token now, and the next use of it forgets it here.
+const FORGET_FAILED: &str =
+    "Yoke couldn't remove its saved sign-in from this Mac; it is dropped the next time Yoke uses it.";
+
+/// What a confirmation says when someone else signed in after it opened.
+const ACCOUNT_CHANGED: &str = "A different account is signed in now. Close this and try again.";
+
+/// Who this Mac knows is signed in, without asking Clerk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LocalUser {
+    SignedOut,
+    Known(String),
+    /// A saved session whose person this launch hasn't loaded yet.
+    Unresolved,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthError {
     NotConfigured(String),
@@ -26,6 +43,8 @@ pub enum AuthError {
     Refused(String),
     Cancelled,
     Failed(String),
+    /// An account action that failed, in words already fit to show the person.
+    Account(String),
 }
 
 impl std::fmt::Display for AuthError {
@@ -36,6 +55,7 @@ impl std::fmt::Display for AuthError {
             AuthError::Refused(why) => write!(f, "sign-in refused: {why}"),
             AuthError::Cancelled => write!(f, "sign-in cancelled"),
             AuthError::Failed(why) => write!(f, "sign-in failed: {why}"),
+            AuthError::Account(why) => f.write_str(why),
         }
     }
 }
@@ -307,9 +327,91 @@ impl Auth {
         Ok(self.person.clone())
     }
 
+    /// Who is signed in, from what this Mac already knows: never a network call or a token
+    /// refresh, so it is cheap enough to ask on every Memory read.
+    pub fn local_user(&self) -> Result<LocalUser, AuthError> {
+        if let Some(p) = &self.person {
+            return Ok(LocalUser::Known(p.user_id.clone()));
+        }
+        // A token from this launch names its subject even after it is due for renewal.
+        if let Some(sub) = self.access.as_ref().and_then(|a| sub_claim(&a.token)) {
+            return Ok(LocalUser::Known(sub));
+        }
+        Ok(match self.vault.get().map_err(AuthError::Failed)? {
+            Some(_) => LocalUser::Unresolved,
+            None => LocalUser::SignedOut,
+        })
+    }
+
+    /// The signed-in person, refused when it is no longer the one a confirmation was shown for.
+    /// Account actions run entirely under the auth lock, network calls included: nothing can
+    /// sign someone else in between this check and forgetting the session. Other auth calls
+    /// and Memory writes wait for the action, which the person is watching finish.
+    fn confirm(&mut self, expected: &str) -> Result<Person, AuthError> {
+        let person = self.person()?.ok_or(AuthError::SignedOut)?;
+        if person.user_id != expected {
+            return Err(AuthError::Account(ACCOUNT_CHANGED.into()));
+        }
+        Ok(person)
+    }
+
+    /// Remove this Mac: `clear` this person's local Memory, then sign out here. Other Macs
+    /// keep their own sessions. A failed `clear` leaves the person signed in, to retry.
+    pub fn remove_mac(
+        &mut self,
+        expected: &str,
+        clear: impl FnOnce(&str) -> Result<(), String>,
+    ) -> Result<(), AuthError> {
+        let person = self.confirm(expected)?;
+        clear(&person.user_id).map_err(AuthError::Account)?;
+        // Signed out here either way: a refresh token Clerk didn't hear revoked is still
+        // deleted from this Mac's Keychain.
+        let _ = self.revoke();
+        self.forget()
+    }
+
+    /// Delete the account: `delete` asks the relay with a current token, and only once it
+    /// succeeds is this person's local Memory cleared and the session forgotten. A failed
+    /// `delete` changes nothing here, so the same person can try again.
+    pub fn delete_account(
+        &mut self,
+        expected: &str,
+        delete: impl FnOnce(&str) -> Result<(), String>,
+        clear: impl FnOnce(&str) -> Result<(), String>,
+    ) -> Result<(), AuthError> {
+        let person = self.confirm(expected)?;
+        let token = self.access_token()?;
+        delete(&token).map_err(AuthError::Account)?;
+        let cleared = clear(&person.user_id);
+        // The account is gone, so its session is too, whatever happened to the local files.
+        // Whatever fails from here on, the person hears first that the account is gone.
+        let forgot = self.forget();
+        let mut left = Vec::new();
+        if let Err(e) = cleared {
+            left.push(e);
+        }
+        if forgot.is_err() {
+            left.push(FORGET_FAILED.to_string());
+        }
+        if left.is_empty() {
+            Ok(())
+        } else {
+            Err(AuthError::Account(format!(
+                "Your account was deleted. {}",
+                left.join(" ")
+            )))
+        }
+    }
+
     /// Revoke the refresh token at Clerk, then forget it here even if Clerk can't be reached.
     pub fn sign_out(&mut self) -> Result<(), AuthError> {
-        let revoked = match self.vault.get().map_err(AuthError::Failed)? {
+        let revoked = self.revoke();
+        self.forget()?;
+        revoked
+    }
+
+    fn revoke(&mut self) -> Result<(), AuthError> {
+        match self.vault.get().map_err(AuthError::Failed)? {
             Some(rt) => self
                 .http
                 .post(&format!("{}/oauth/token/revoke", self.cfg.issuer))
@@ -321,9 +423,7 @@ impl Auth {
                 .map(|_| ())
                 .map_err(why),
             None => Ok(()),
-        };
-        self.forget()?;
-        revoked
+        }
     }
 
     fn forget(&mut self) -> Result<(), AuthError> {
@@ -419,6 +519,10 @@ const ORG_NAME_CHARS: usize = 100;
 const ORG_NAME_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The org the person picked on Clerk's consent screen, from the access token's claims.
+fn sub_claim(jwt: &str) -> Option<String> {
+    claims(jwt)?.get("sub")?.as_str().map(String::from)
+}
+
 fn org_claim(jwt: &str) -> Option<String> {
     claims(jwt)?.get("org_id")?.as_str().map(String::from)
 }
@@ -673,6 +777,56 @@ pub fn sign_out() -> Result<(), AuthError> {
     with(|a| a.sign_out())
 }
 
+/// Who is signed in, without a network call; see `Auth::local_user`. A build without
+/// sign-in is signed out, and an unreadable Keychain is unresolved rather than a guess.
+pub fn local_user() -> LocalUser {
+    match with(|a| a.local_user()) {
+        Ok(user) => user,
+        Err(AuthError::NotConfigured(_)) => LocalUser::SignedOut,
+        Err(_) => LocalUser::Unresolved,
+    }
+}
+
+/// What a Memory read says when the account changed while it ran.
+pub const READER_CHANGED: &str =
+    "The signed-in account changed while Memory was reading. Open Memory again.";
+
+/// Run `change` only while `who` is still who this Mac knows is signed in, holding the
+/// session steady until it finishes, so a sign-out or removal can't land halfway through.
+pub fn while_user(
+    who: &LocalUser,
+    change: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<(), AuthError> {
+    let held = |a: &mut Auth| {
+        if a.local_user()? != *who {
+            return Err(AuthError::Account(READER_CHANGED.into()));
+        }
+        change().map_err(AuthError::Account)
+    };
+    match with(held) {
+        // A build without sign-in has only the signed-out folder.
+        Err(AuthError::NotConfigured(_)) if *who == LocalUser::SignedOut => {
+            change().map_err(AuthError::Account)
+        }
+        other => other,
+    }
+}
+
+pub fn remove_mac(
+    expected: &str,
+    clear: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<(), AuthError> {
+    with(|a| a.remove_mac(expected, clear))
+}
+
+pub fn delete_account(
+    expected: &str,
+    delete: impl FnOnce(&str) -> Result<(), String>,
+    clear: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<(), AuthError> {
+    with(|a| a.delete_account(expected, delete, clear))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -729,7 +883,7 @@ mod tests {
             match path {
             "/oauth/token" if body.contains("grant_type=authorization_code") => (200, format!(r#"{{"access_token":"{at}","expires_in":86400,"refresh_token":"rt-1"}}"#)),
             "/oauth/token" => (200, format!(r#"{{"access_token":"{at}","expires_in":86400,"refresh_token":"rt-2"}}"#)),
-            "/oauth/userinfo" => (200, r#"{"sub":"user_1","given_name":"Jane","family_name":"Doe","email":"jane@zight.com"}"#.into()),
+            "/oauth/userinfo" => (200, r#"{"sub":"user_1","given_name":"Jane","family_name":"Doe","email":"jane@example.com"}"#.into()),
             _ => (200, "{}".into()),
         }
         })
@@ -815,10 +969,10 @@ mod tests {
 
     #[test]
     fn with_one_org_the_relay_names_it() {
-        let (mut auth, seen) = one_org((200, r#"{"org":"org_9","name":" Zight hackathon "}"#));
+        let (mut auth, seen) = one_org((200, r#"{"org":"org_9","name":" Hooli hackathon "}"#));
         let p = auth.person().unwrap().unwrap();
         assert_eq!(p.org.as_deref(), Some("org_9"));
-        assert_eq!(p.org_name.as_deref(), Some("Zight hackathon"));
+        assert_eq!(p.org_name.as_deref(), Some("Hooli hackathon"));
         let paths: Vec<String> = seen.lock().unwrap().iter().map(|c| c.0.clone()).collect();
         assert_eq!(paths.iter().filter(|p| *p == "/api/orgs/org_9").count(), 1);
         // Read once: asking again asks no one.
@@ -915,7 +1069,7 @@ mod tests {
             Person {
                 user_id: "user_1".into(),
                 name: "Jane Doe".into(),
-                email: "jane@zight.com".into(),
+                email: "jane@example.com".into(),
                 org: Some("org_9".into()),
                 org_name: None,
             }
@@ -1012,6 +1166,175 @@ mod tests {
         assert!(body.contains("token=rt-2"));
         drop(calls);
         assert_eq!(auth.access_token(), Err(AuthError::SignedOut));
+    }
+
+    #[test]
+    fn the_local_user_never_asks_clerk_or_refreshes() {
+        let (cfg, seen) = clerk_ok();
+        let vault = Mem::default();
+        assert_eq!(
+            Auth::new(cfg.clone(), Box::new(vault.clone())).local_user(),
+            Ok(LocalUser::SignedOut)
+        );
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        // A saved session this launch hasn't loaded is not looked up just to name a folder.
+        assert_eq!(auth.local_user(), Ok(LocalUser::Unresolved));
+        assert!(seen.lock().unwrap().is_empty());
+        // A token from this launch names its person even before the profile is read...
+        auth.access_token().unwrap();
+        seen.lock().unwrap().clear();
+        assert_eq!(auth.local_user(), Ok(LocalUser::Known("user_1".into())));
+        // ...and once it is due for renewal, still without a refresh.
+        auth.person().unwrap();
+        auth.access.as_mut().unwrap().renew_at = SystemTime::UNIX_EPOCH;
+        seen.lock().unwrap().clear();
+        assert_eq!(auth.local_user(), Ok(LocalUser::Known("user_1".into())));
+        auth.person = None;
+        assert_eq!(auth.local_user(), Ok(LocalUser::Known("user_1".into())));
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "the local user called Clerk"
+        );
+        auth.forget().unwrap();
+        assert_eq!(auth.local_user(), Ok(LocalUser::SignedOut));
+    }
+
+    #[test]
+    fn removing_this_mac_clears_only_after_confirming_the_same_person() {
+        let (cfg, seen) = clerk_ok();
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        let refused = auth.remove_mac("user_other", |_| panic!("cleared another account"));
+        assert_eq!(refused, Err(AuthError::Account(ACCOUNT_CHANGED.into())));
+        assert!(vault.get().unwrap().is_some());
+        // A failed clear keeps the person signed in, with words fit to show, to retry.
+        assert_eq!(
+            auth.remove_mac("user_1", |_| Err("Couldn't remove.".into())),
+            Err(AuthError::Account("Couldn't remove.".into()))
+        );
+        assert!(vault.get().unwrap().is_some());
+        let cleared = std::cell::RefCell::new(Vec::new());
+        auth.remove_mac("user_1", |u| {
+            cleared.borrow_mut().push(u.to_string());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(*cleared.borrow(), ["user_1"]);
+        assert_eq!(vault.get().unwrap(), None);
+        assert_eq!(auth.local_user(), Ok(LocalUser::SignedOut));
+        assert_eq!(
+            seen.lock().unwrap().last().unwrap().0,
+            "/oauth/token/revoke"
+        );
+    }
+
+    #[test]
+    fn removing_this_mac_signs_out_even_when_clerk_cant_revoke() {
+        let token = format!("h.{}.s", B64.encode(br#"{"sub":"user_1"}"#));
+        let (cfg, _) = fake_clerk(move |path, _| match path {
+            "/oauth/token" => (
+                200,
+                format!(r#"{{"access_token":"{token}","expires_in":3600}}"#),
+            ),
+            "/oauth/userinfo" => (200, r#"{"sub":"user_1"}"#.into()),
+            _ => (503, "{}".into()),
+        });
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        auth.remove_mac("user_1", |_| Ok(())).unwrap();
+        assert_eq!(vault.get().unwrap(), None);
+    }
+
+    #[test]
+    fn deleting_the_account_clears_and_signs_out_only_after_the_relay_succeeds() {
+        let (cfg, _) = clerk_ok();
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        assert_eq!(
+            auth.delete_account(
+                "user_other",
+                |_| panic!("deleted another account"),
+                |_| panic!("cleared another account"),
+            ),
+            Err(AuthError::Account(ACCOUNT_CHANGED.into()))
+        );
+        assert_eq!(
+            auth.delete_account(
+                "user_1",
+                |_| Err("Try again.".into()),
+                |_| panic!("cleared before the account was deleted"),
+            ),
+            Err(AuthError::Account("Try again.".into()))
+        );
+        assert!(
+            vault.get().unwrap().is_some(),
+            "a failed deletion keeps the session"
+        );
+        let order = std::cell::RefCell::new(Vec::new());
+        auth.delete_account(
+            "user_1",
+            |token| {
+                assert!(token.starts_with("h."), "sent a current access token");
+                order.borrow_mut().push("delete".to_string());
+                Ok(())
+            },
+            |user| {
+                order.borrow_mut().push(format!("clear {user}"));
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(*order.borrow(), ["delete", "clear user_1"]);
+        assert_eq!(vault.get().unwrap(), None);
+    }
+
+    #[test]
+    fn a_deleted_account_signs_out_even_when_its_local_files_stay() {
+        let (cfg, _) = clerk_ok();
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        let e = auth
+            .delete_account("user_1", |_| Ok(()), |_| Err("Couldn't remove.".into()))
+            .unwrap_err();
+        assert_eq!(e.to_string(), "Your account was deleted. Couldn't remove.");
+        assert_eq!(vault.get().unwrap(), None);
+    }
+
+    #[test]
+    fn a_deleted_account_says_so_first_even_when_the_keychain_keeps_its_sign_in() {
+        #[derive(Clone, Default)]
+        struct Stuck(Mem);
+        impl Vault for Stuck {
+            fn get(&self) -> Result<Option<String>, String> {
+                self.0.get()
+            }
+            fn set(&self, t: &str) -> Result<(), String> {
+                self.0.set(t)
+            }
+            fn clear(&self) -> Result<(), String> {
+                Err("keychain locked".into())
+            }
+        }
+        let (cfg, _) = clerk_ok();
+        let vault = Stuck::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault));
+        let e = auth
+            .delete_account("user_1", |_| Ok(()), |_| Err("Couldn't remove.".into()))
+            .unwrap_err();
+        assert_eq!(
+            e,
+            AuthError::Account(format!(
+                "Your account was deleted. Couldn't remove. {FORGET_FAILED}"
+            ))
+        );
+        assert!(!e.to_string().contains("keychain locked"));
+        assert_eq!(auth.local_user(), Ok(LocalUser::Unresolved));
     }
 
     #[test]

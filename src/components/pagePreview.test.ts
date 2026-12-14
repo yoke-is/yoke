@@ -1,0 +1,86 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { pagePreview } from "./pagePreview";
+import { stopped } from "../stopSignal";
+import type { PageMedia } from "../pageMediaLogic";
+const page: PageMedia={kind:"page",id:"landing",src:"https://example.test/work",alt:"Landing page",snapshot:"data:image/png;base64,YQ=="};
+const flush=async()=>{for(let i=0;i<4;i++)await Promise.resolve();};
+const access=()=>({guest:false,running:()=>true,open:vi.fn(async()=>{}),frame:vi.fn(async()=>"/isolated-preview-token")});
+beforeEach(() => {
+ const create=document.createElement.bind(document);
+ vi.spyOn(document,"createElement").mockImplementation(((...args:Parameters<typeof document.createElement>)=>{
+   const element=create(...args);if(args[0]==="iframe")element.setAttribute("srcdoc","");return element;
+ }) as typeof document.createElement);
+});
+afterEach(() => { stopped();document.body.replaceChildren();vi.restoreAllMocks(); });
+const action=(root:HTMLElement,text:string)=>[...root.querySelectorAll<HTMLButtonElement>("button")].find(button=>button.textContent===text)!;
+it("loads only after requesting a scoped wrapper, then returns to its still",async()=>{
+ const io=access();const root=pagePreview(page,io);document.body.append(root);
+ expect(document.querySelector<HTMLIFrameElement>(".page-live-layer iframe")).toBeNull();expect(io.frame).not.toHaveBeenCalled();
+ action(root,"Load live page").click();await flush();const first=document.querySelector<HTMLIFrameElement>(".page-live-layer iframe")!;
+ expect(io.frame).toHaveBeenCalledWith(page.src);expect(first.getAttribute("sandbox")).toBe("allow-scripts allow-forms");
+ expect(first.getAttribute("referrerpolicy")).toBe("no-referrer");expect(first.getAttribute("src")).toBe("/isolated-preview-token");
+ expect(first.getAttribute("allow")).toContain("microphone 'none'");
+ action(root,"Reload").click();await flush();expect(document.querySelector<HTMLIFrameElement>(".page-live-layer iframe")).not.toBe(first);
+ action(root,"Snapshot").click();expect(document.querySelector<HTMLIFrameElement>(".page-live-layer iframe")).toBeNull();expect(root.querySelector("img")?.src).toBe(page.snapshot);
+});
+it("never connects guests to a host-only server",async()=>{
+ const io={...access(),guest:true};const root=pagePreview({...page,src:"http://localhost:3000/"},io);document.body.append(root);
+ action(root,"Load live page").click();action(root,"Reload").click();action(root,"Open externally").click();await flush();
+ expect(root.textContent).toContain("Host only");expect(document.querySelector<HTMLIFrameElement>(".page-live-layer iframe")).toBeNull();expect(io.open).not.toHaveBeenCalled();expect(io.frame).not.toHaveBeenCalled();
+});
+it("removes frames on Stop and requires another explicit load after Resume",async()=>{
+ let running=true;const root=pagePreview(page,{...access(),running:()=>running});document.body.append(root);
+ action(root,"Load live page").click();await flush();const frame=document.querySelector<HTMLIFrameElement>(".page-live-layer iframe")!;
+ running=false;stopped();frame.dispatchEvent(new Event("load"));expect(document.querySelector<HTMLIFrameElement>(".page-live-layer iframe")).toBeNull();expect(root.textContent).toContain("Stopped");
+ action(root,"Load live page").click();await flush();expect(document.querySelector<HTMLIFrameElement>(".page-live-layer iframe")).toBeNull();
+ running=true;expect(document.querySelector<HTMLIFrameElement>(".page-live-layer iframe")).toBeNull();action(root,"Load live page").click();await flush();expect(document.querySelector<HTMLIFrameElement>(".page-live-layer iframe")).not.toBeNull();
+});
+it("does not attach a late wrapper after Stop",async()=>{
+ let running=true;let finish:(url:string)=>void=()=>{};const root=pagePreview(page,{...access(),running:()=>running,frame:()=>new Promise(resolve=>{finish=resolve;})});document.body.append(root);
+ action(root,"Load live page").click();running=false;stopped();running=true;finish("/isolated-preview-token");await flush();expect(document.querySelector<HTMLIFrameElement>(".page-live-layer iframe")).toBeNull();
+});
+it("keeps the still after failure and returns focus after expansion",async()=>{
+ const root=pagePreview(page,access());document.body.append(root);action(root,"Load live page").click();await flush();document.querySelector<HTMLIFrameElement>(".page-live-layer iframe")!.dispatchEvent(new Event("error"));
+ expect(root.textContent).toContain("Unavailable");expect(root.querySelector("img")?.src).toBe(page.snapshot);
+ const expand=action(root,"Expand");const parent=root.parentElement;expand.click();expect(document.querySelector('.page-live-layer[aria-modal="true"]')).not.toBeNull();expect(root.parentElement).toBe(parent);
+ document.querySelector(".page-live-layer")!.dispatchEvent(new Event("cancel",{cancelable:true}));
+ expect(document.querySelector('.page-live-layer[aria-modal="true"]')).toBeNull();expect(document.activeElement).toBe(expand);
+});
+
+it("says the page was requested on load and gives the redirect hint only when it fails",async()=>{
+ const root=pagePreview(page,access());document.body.append(root);action(root,"Load live page").click();await flush();
+ const frame=document.querySelector<HTMLIFrameElement>(".page-live-layer iframe")!;frame.dispatchEvent(new Event("load"));
+ const status=root.querySelector<HTMLElement>('[role="status"]')!;
+ expect(status.textContent).toBe("Live page requested. If it stays blank, use Open externally.");
+ frame.dispatchEvent(new Event("error"));
+ expect(status.textContent).toMatch(/^Unavailable · redirects to another site may be blocked/);expect(root.querySelector("img")?.src).toBe(page.snapshot);
+});
+
+it("stops the previous frame before a delayed reload",async()=>{
+ const io=access();const root=pagePreview(page,io);document.body.append(root);
+ action(root,"Load live page").click();await flush();expect(document.querySelector<HTMLIFrameElement>(".page-live-layer iframe")).not.toBeNull();
+ let finish:(src:string)=>void=()=>{};io.frame.mockImplementation(()=>new Promise(resolve=>{finish=resolve;}));
+ action(root,"Reload").click();expect(document.querySelector<HTMLIFrameElement>(".page-live-layer iframe")).toBeNull();
+ stopped();finish("/isolated-preview-token");await flush();
+});
+
+it("returns a task's page to its exact source message",()=>{
+ const show=vi.fn();const root=pagePreview({...page,source:{task:"task-1",message:"m1#2",author:"Sam"}},{...access(),show});document.body.append(root);
+ expect(root.textContent).toContain("From Sam");action(root,"Show source message").click();expect(show).toHaveBeenCalledWith("m1#2");
+});
+
+it("restores the conversation's scroll after expanded content leaves normal flow",()=>{
+ const scroll=document.createElement("main");const root=pagePreview(page,access());scroll.append(root);document.body.append(scroll);scroll.scrollTop=120;
+ action(root,"Expand").click();scroll.scrollTop=0;document.querySelector(".page-live-layer")!.dispatchEvent(new Event("cancel",{cancelable:true}));
+ expect(scroll.scrollTop).toBe(120);
+});
+
+it("keeps a live browsing context through message redraws",async()=>{
+ const app=document.createElement("main");document.body.append(app);const io={...access(),scope:"project:message"};
+ const root=pagePreview(page,io);app.append(root);action(root,"Load live page").click();await flush();
+ const frame=document.querySelector(".page-live-layer iframe");const redrawn=pagePreview(page,io);app.replaceChildren(redrawn);
+ expect(action(app,"Load live page").hidden).toBe(true);
+ await vi.waitFor(()=>expect(action(app,"Load live page").hidden).toBe(true));
+ expect(document.querySelector(".page-live-layer iframe")).toBe(frame);expect(io.frame).toHaveBeenCalledTimes(1);
+});

@@ -48,3 +48,29 @@ describe("images in persisted chat Markdown", () => {
     }
   });
 });
+
+it("groups adjacent labeled choices while keeping prose between separate groups", async () => {
+  const { markdown } = await import("./markdownView");
+  const image = (label: string) => `![${label}](data:image/png;base64,YQ==)`;
+  const nodes = markdown(image("A")+"\n\n"+image("B")+"\n\nWhy these differ.\n\n"+image("C"));
+  expect(nodes[0].className).toBe("image-choices");
+  expect(nodes[0].querySelectorAll(".message-image")).toHaveLength(2);
+  expect(nodes[0].textContent).toBe("AB");
+  expect(nodes[1].textContent).toBe("Why these differ.");
+  expect(nodes[2].className).toBe("message-media");
+});
+
+describe("Markdown tables", () => {
+  it("renders header and body cells with safe inline formatting and escaped pipes", async () => {
+    const { markdown } = await import("./markdownView");
+    const host = document.createElement("div");
+    host.append(...markdown("Summary:\n| Moment | Details |\n| :--- | ---: |\n| **Decision** | `a\\|b` |\n| <img src=x onerror=alert(1)> | [Read](https://example.test) |\n\nAfter."));
+    expect([...host.querySelectorAll("th")].map(e => e.textContent)).toEqual(["Moment", "Details"]);
+    expect(host.querySelectorAll("tbody tr")).toHaveLength(2);
+    expect(host.querySelector("td strong")?.textContent).toBe("Decision");
+    expect(host.querySelector("td code")?.textContent).toBe("a|b");
+    expect(host.querySelector("img")).toBeNull();
+    expect(host.querySelector("td a")?.getAttribute("data-href")).toBe("https://example.test");
+    expect(host.lastElementChild?.textContent).toBe("After.");
+  });
+});

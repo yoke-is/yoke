@@ -163,6 +163,41 @@ describe("the rail", () => {
     expect(r.el.querySelector(".rail-line i.hot")).toBeNull();
   });
 
+  it.each(["scroll", "blur", "Escape", "click-away", "card-click", "pointerleave"])("dismisses a hover preview on %s", (event) => {
+    const rail = mount();
+    pointer(rail, "pointermove", 100);
+    const card = rail.querySelector<HTMLElement>(".rail-card")!;
+    expect(card.hidden).toBe(false);
+    if (event === "scroll") thread.dispatchEvent(new Event("scroll"));
+    if (event === "blur") window.dispatchEvent(new Event("blur"));
+    if (event === "Escape") document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    if (event === "click-away") document.body.click();
+    if (event === "card-click") card.click();
+    if (event === "pointerleave") {
+      pointer(rail, "pointerdown", 100);
+      rail.dispatchEvent(new PointerEvent("pointerleave"));
+    }
+    expect(card.hidden).toBe(true);
+    expect(rail.querySelector(".hot")).toBeNull();
+  });
+
+  it("keeps the scrub preview through its own scroll, then hides on release", () => {
+    const rail=mount();
+    pointer(rail,"pointerdown",0); pointer(rail,"pointermove",200);
+    thread.dispatchEvent(new Event("scroll"));
+    expect(rail.querySelector<HTMLElement>(".rail-card")!.hidden).toBe(false);
+    pointer(rail,"pointerup",200);
+    expect(rail.querySelector<HTMLElement>(".rail-card")!.hidden).toBe(true);
+  });
+
+  it("dismisses the hovered preview even after another rail claims the keyboard", () => {
+    const rail=mount(); pointer(rail,"pointermove",100);
+    const other=document.createElement("div");document.body.append(other);
+    promptRail(other,[]);
+    window.dispatchEvent(new Event("blur"));
+    expect(rail.querySelector<HTMLElement>(".rail-card")!.hidden).toBe(true);
+  });
+
   it("jumps to the prompt nearest a click", () => {
     const rail = mount();
     pointer(rail, "pointerdown", 105);
