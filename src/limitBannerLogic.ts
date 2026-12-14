@@ -65,9 +65,12 @@ function otherAccount(accounts: AccountView[], a: AccountView, nowSec: number, n
   const { roomy, unread } = roomFor(accounts, a, nowSec, full);
   if (roomy) return `“${roomy.label}” is also signed in and has room.`;
   if (unread) return `“${unread.label}” is also signed in; its usage isn't known yet.`;
-  return none === "hint"
-    ? `There's no other ${kind} account signed in: add one in Settings → Accounts.`
-    : `There's no other ${kind} account with room, so Yoke will stop working soon. Add one in Settings → Accounts.`;
+  if (none === "hint") {
+    return others.length
+      ? `Other signed-in ${kind} accounts are at 80% or more too.`
+      : `There's no other ${kind} account signed in: add one in Settings → Accounts.`;
+  }
+  return `There's no other ${kind} account with room, so Yoke will stop working soon. Add one in Settings → Accounts.`;
 }
 
 /** Other signed-in accounts of `a`'s kind: one with room, and one whose usage isn't known yet. */
