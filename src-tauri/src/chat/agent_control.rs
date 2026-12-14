@@ -311,7 +311,8 @@ impl Threads {
                 let cook = (to.project == thread && to.name != chief).then_some(to.name.as_str());
                 {
                     let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
-                    if !open_messages(&self.load(thread)?, now_ms())
+                    if !self
+                        .open_messages(thread)?
                         .iter()
                         .any(|(id, _)| id == message)
                     {
