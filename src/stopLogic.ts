@@ -19,8 +19,6 @@ export interface StopState {
   by?: string;
   /** What keeps running while stopped. */
   running: string[];
-  /** What may still run, unproven either way. */
-  unproven?: string[];
   /** Each project kitchen and where the stop left it. */
   kitchens?: KitchenStop[];
   /** Every kitchen has answered: Resume may run. */
@@ -42,7 +40,7 @@ export interface StopState {
 /** Settings' lines about stopping: how, what still runs, and whether macOS took the key. */
 export function stopNote(s: StopState | null): string[] {
   const rest =
-    "In Yoke's window ⌘. does the same, and so do Stop in the toolbar and Stop Everything in the Yoke menu. Pressing it again changes nothing; Resume is on the red bar, which names anything still running. Your own terminals keep running.";
+    "In Yoke's window ⌘. does the same. Stop in the toolbar asks you to confirm first; Stop Everything in the Yoke menu stops immediately. Pressing it again changes nothing; Resume is on the red bar, which names anything still running. Your own terminals keep running.";
   if (s && !s.global_key) {
     return [
       `⌃⌥⌘. stops everything Yoke runs while Yoke is in front. ${rest}`,
@@ -92,7 +90,7 @@ export function kitchenLine(k: KitchenStop): string {
 export function kitchensUnchecked(s: StopState): string | null {
   if (s.kitchens_problem) return `Agents may still run: ${s.kitchens_problem}`;
   if (s.settled === false || s.checked !== false) return null;
-  return "Agents may still run: their kitchens haven't been stopped yet.";
+  return "Agents may still run: their swarms haven't been stopped yet.";
 }
 
 /** A kitchen the stop didn't suspend can be asked again. */
@@ -115,9 +113,8 @@ export function stopSince(at: number | undefined): string {
 export function stopLine(s: StopState): string {
   const why = s.by === "unreadable" ? "Yoke couldn't read its saved stop, so it stays stopped. " : "";
   const running = s.running.length ? ` Still running: ${listed(s.running)}.` : "";
-  const unproven = (s.unproven ?? []).map((u) => ` ${u}.`).join("");
   const unsaved = s.saved ? "" : " The stop couldn't be saved, so restarting Yoke won't keep it.";
-  return `${why}Nothing new starts.${running}${unproven}${unsaved}`;
+  return `${why}Nothing new starts.${running}${unsaved}`;
 }
 
 function listed(xs: string[]): string {

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { WHATS_NEW_NOTES } from "../../dev/whatsNewFixture";
 import { DEMO_MARK, notesParts } from "../whatsNewLogic";
 import { closeDemo, releaseNotes } from "./releaseNotes";
-import { DEMO_IDS, demo } from "./whatsNewDemos";
+import { DEMO_IDS, demo, sectionBanner } from "./whatsNewDemos";
 
 vi.mock("../app", () => ({ call: vi.fn() }));
 
@@ -112,5 +112,38 @@ describe("What's new with demos", () => {
     expect(named.length).toBe(13);
     for (const id of named) expect(DEMO_IDS).toContain(id);
     expect(shown(WHATS_NEW_NOTES).querySelectorAll(".demo-open").length).toBe(13);
+  });
+});
+
+describe("pencil artwork", () => {
+  it("keeps each live shared-canvas pointer named in the mobile design scene", () => {
+    const art = demo("shared-canvas")!;
+    expect([...art.querySelectorAll("svg text")].map(label => label.textContent)).toEqual(["Maya", "Jon"]);
+    expect(art.getAttribute("aria-label")).toContain("live, each with their own pointer and name");
+  });
+  it("gives every section an inline deterministic banner, including new headings", () => {
+    const keys = notesParts(WHATS_NEW_NOTES).map(p => p.section).filter(Boolean);
+    const shownNotes = shown(WHATS_NEW_NOTES);
+    const banners = [...shownNotes.querySelectorAll(".section-banner svg")];
+    expect(banners).toHaveLength(keys.length);
+    const themes = ["agents-and-chat", "tasks-and-the-board", "memory", "stop-everything", "1password", "shared-canvases", "more", "fixes"];
+    expect(new Set(themes.map(key => sectionBanner(key)!.innerHTML)).size).toBe(themes.length);
+    for (const key of ["agents-and-chat", "tasks-and-the-board", "memory", "stop-everything", "1password", "shared-canvases", "more", "fixes", "future-heading", "constructor", ""]) {
+      const first = sectionBanner(key)!;
+      expect(first).not.toBeNull();
+      expect(first.querySelector("svg")?.getAttribute("viewBox")).toBe("0 0 560 80");
+      expect(first.getAttribute("aria-hidden")).toBe("true");
+      expect(first.innerHTML).toBe(sectionBanner(key)!.innerHTML);
+      expect(first.querySelectorAll("svg > g").length).toBeGreaterThan(2);
+    }
+  });
+
+  it.each(["agent-terminal", "task-canvases", "memory", "env-backup", "shared-canvas"])("draws %s with the same seeded graphite pencil", id => {
+    const art = demo(id)!;
+    expect(art.getAttribute("aria-label")).toBeTruthy();
+    expect(art.querySelectorAll("svg > g").length).toBeGreaterThan(2);
+    expect(art.querySelector('path[stroke="#3d3b36"]')).not.toBeNull();
+    expect(art.innerHTML).toBe(demo(id)!.innerHTML);
+    expect(art.querySelector("image, foreignObject, script")).toBeNull();
   });
 });

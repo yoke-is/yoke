@@ -61,7 +61,7 @@ describe("the bar's kitchens", () => {
     expect(stopTitle({ ...base, settled: true, checked: true, kitchens: [] })).toBe("Everything is stopped");
     expect(stopTitle({ ...base, settled: true, checked: true, kitchens: [], kitchens_problem: "Couldn't read the projects" })).toBe("Not everything stopped");
     expect(kitchensUnchecked({ ...base, settled: false, checked: false })).toBeNull();
-    expect(kitchensUnchecked({ ...base, settled: true, checked: false })).toBe("Agents may still run: their kitchens haven't been stopped yet.");
+    expect(kitchensUnchecked({ ...base, settled: true, checked: false })).toBe("Agents may still run: their swarms haven't been stopped yet.");
     expect(kitchensUnchecked({ ...base, settled: true, checked: false, kitchens_problem: "Couldn't read the projects" })).toBe("Agents may still run: Couldn't read the projects");
     expect(kitchensUnchecked({ ...base, settled: true, checked: true })).toBeNull();
   });
@@ -87,9 +87,6 @@ describe("the bar's kitchens", () => {
     expect(canResume({ ...base, settled: true })).toBe(true);
   });
 
-  it("doesn't claim schedules stopped", () => {
-    expect(stopLine({ ...base, unproven: ["Schedules may still run"] })).toBe("Nothing new starts. Still running: Terminals. Schedules may still run.");
-  });
 });
 
 describe("the stop key", () => {

@@ -6,6 +6,7 @@ import { button, h, keepingFocus } from "./dom";
 import { keepingScroll } from "./scroll";
 import { addForm } from "./components/addForm";
 import { agentsPanel } from "./components/agentsPanel";
+import { deployView } from "./components/deployView";
 import { boardView } from "./components/boardView";
 import { leaveMemory, memoryView } from "./components/memoryView";
 import { chatView, dropScrollers, tickClocks } from "./components/chatView";
@@ -22,6 +23,7 @@ import { startLights } from "./statusLights";
 import { toolbar } from "./components/toolbar";
 import { kitchensView, stopKitchens } from "./components/kitchensView";
 import { installDragToChat } from "./drag/gesture";
+import { updateSafety } from "./updateSafety";
 import { startUpdates, updatePrompt, whatsNewModal } from "./components/versionLabel";
 import { reportModal } from "./components/reportProblem";
 import { dialogOverlay } from "./components/dialogs";
@@ -98,6 +100,7 @@ function draw(top: HTMLElement[]) {
       // The way back to installing tools and opening a first kitchen.
       state.loaded ? button("Host setup", () => void startSetup(), "link") : null,
     );
+  else if (state.view === "deploy" && state.role !== "guest") main = deployView(p);
   else if (state.view === "board") main = boardView(p);
   else if (state.view === "memory" && state.role !== "guest") main = memoryView(p);
   else {
@@ -152,7 +155,7 @@ async function boot() {
   void watchJoinLinks();
   // A host that quit partway through setup gets the checklist again.
   if (state.role === "host") void resumeSetup();
-  void startUpdates();
+  void startUpdates(updateSafety);
   watchStop();
   void loadPerson();
   watchRelay();
