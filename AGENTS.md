@@ -101,10 +101,7 @@ YOKE_AGENT_JSON
 - One-time setup or sign-in may ask the person to run a command in Terminal only when Yoke can't do the step in-app, and then with a copy button and one command per block. Prefer an in-app button wherever possible.
 
 ## Design
-- Calm interface: still at rest, colour for status and Memory map groups, no emoji. Amber `#FFB200` is the primary accent, for marks and fills, never text; ink is `#15140F`. Memory map groups may use distinct accessible colors to convey their categories; navigation motion settles and respects reduced motion. Text meets WCAG 4.5:1 (`src/contrast.test.ts`).
-- No fully rounded pills: buttons, inputs, chips, badges and switches use a small 4-8px radius; only true circles (dots, avatars, a switch's knob) use 50% (`src/radius.test.ts`).
-- Voice in, text out. Voice runs on-device (Silero VAD + Parakeet via sherpa-onnx) behind the `voice` feature. Don't add spoken replies or a wake word.
-- When a feature is cut, delete it. No dead flags, no default-off code.
+Read [DESIGN.md](DESIGN.md) before any UI, site, copy or agent-interaction work. It is the shared product design contract for every Yoke user: attention and autonomy, status colours, reference pills, swarm language, concise copy, corner radii, no left-edge accent bars and app/site consistency.
 
 ## Conventions the code won't tell you
 - The Rust core (`src-tauri/`) owns state, process calls and anything that must be correct. The TypeScript UI (`src/`) renders and sends intents. Keep business logic out of the UI; pure UI logic goes in a `*Logic.ts` file with tests.
