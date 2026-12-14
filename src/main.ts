@@ -1,6 +1,6 @@
 import { installCommandPalette } from "./commandPalette";
 import { watchRelay, watchRooms } from "./room";
-import { call, loadProjects, onRender, setMode, refreshProject, selectedProject, state, type GuestView } from "./app";
+import { call, loadProjects, onRender, refreshProject, selectedProject, state, type GuestView } from "./app";
 import { becomeGuest, watchGuest, watchJoinLinks, welcome } from "./guest";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
 import { button, h, keepingFocus } from "./dom";
@@ -82,7 +82,7 @@ function draw(top: HTMLElement[]) {
   let main: HTMLElement;
   let panel: HTMLElement | null = null;
   if (state.mode.kind !== "settings" && inSettings) {
-    // However Settings was left (Done, a project, Add project), pick up its bots;
+    // However Settings was left (the breadcrumb, a project, Add project), pick up its bots;
     // a send that finds no bot checks again, in case a save was still landing.
     closeSettings();
     settingsMain = null;
@@ -90,7 +90,7 @@ function draw(top: HTMLElement[]) {
   }
   inSettings = state.mode.kind === "settings";
   if (state.mode.kind === "settings") {
-    main = settingsMain ??= h("main", { class: "form-view" }, settingsView(call, () => setMode({ kind: "view" })));
+    main = settingsMain ??= h("main", { class: "form-view" }, settingsView(call));
   } else if (state.mode.kind === "add") main = h("main", { class: "form-view" }, cachedForm("add", addForm));
   else if (state.mode.kind === "kitchens") main = h("main", { class: "form-view" }, kitchensView());
   else if (!p)

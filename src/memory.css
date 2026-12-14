@@ -118,7 +118,7 @@
 .memory .mem-plex-more { color: var(--thought-color); font-size: 11px; text-decoration: underline; }
 .memory .mem-thought-kind { font-size: 10px; text-transform: capitalize; color: var(--muted); }
 .memory .mem-thought-credit { font-size: 11px; color: var(--muted); }
-.memory .mem-map-detail { width: min(50vw, 100%); flex: none; border-left: 1px solid var(--rule); padding: 12px 18px; overflow: auto; background: var(--white); overflow-wrap: anywhere; }
+.memory .mem-map-detail { width: min(50vw, 100%); flex: none; padding: 12px 18px; overflow: auto; background: var(--white); overflow-wrap: anywhere; }
 .memory .mem-map-detail h3 { font-size: 16px; margin: 10px 0; }
 .memory .mem-map-detail p { font-size: 12px; line-height: 1.6; white-space: pre-wrap; }
 .memory .mem-map-detail .mem-map-empty { color: var(--muted); }
@@ -139,7 +139,7 @@
   .memory .mem-plex { flex-direction: column; overflow: auto; }
   .memory .mem-plex-viewport { min-height: 360px; flex: none; }
   .memory .mem-project-plex { min-height: 540px; }
-  .memory .mem-map-detail { width: auto; flex: none; border-left: 0; border-top: 1px solid var(--rule); }
+  .memory .mem-map-detail { width: auto; flex: none; border-top: 1px solid var(--rule); }
   .memory .mem-history-head, .memory .mem-map-legend { flex-wrap: wrap; }
 }
 

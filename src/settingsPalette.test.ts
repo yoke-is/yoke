@@ -6,7 +6,7 @@ it("reveals and focuses a requested section after the initial settings load rebu
   closeSettings();
   let finish!: (data: unknown) => void;
   const call = vi.fn(async (cmd: string) => cmd === "get_settings" ? new Promise(r => { finish = r; }) : cmd === "accounts_list" ? [] : null) as never;
-  const el = settingsView(call, () => {}); document.body.append(el);
+  const el = settingsView(call); document.body.append(el);
   focusSettingsSection("Updates"); await new Promise(r => setTimeout(r, 0));
   finish({ bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "" });
   await new Promise(r => setTimeout(r, 0));
