@@ -170,7 +170,7 @@ async function main([mode, email, profile, prefix]) {
         }
         const step = async (name, fill) => {
           if (done.has(name)) { log("STUCK", name, "::", await alert()); return "stop"; }
-          done.add(name); await fill(); log("ACT", name); await btn.click({ timeout: 5000 }); return "acted";
+          await fill(); await btn.click({ timeout: 5000 }); done.add(name); log("ACT", name); return "acted";
         };
         let r = null;
         if (await page.locator('input[name="email"]').count()) r = await step("email", () => page.locator('input[name="email"]').fill(email));
@@ -182,7 +182,8 @@ async function main([mode, email, profile, prefix]) {
         continue;
       } catch (e) {
         // The page re-rendered under us (navigation between steps): poll again.
-        log("RETRY", e.message.split("\n")[0].slice(0, 120));
+        if (page.isClosed()) throw e;
+        log("RETRY", String(e?.message ?? e).split("\n")[0].slice(0, 120));
         continue;
       }
       const allow = page.getByRole("button", { name: /^(Allow|Authorize|Continue)$/i });
