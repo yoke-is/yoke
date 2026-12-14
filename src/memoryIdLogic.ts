@@ -19,3 +19,20 @@ export function memoryId({ project, source, storageId }: MemoryIdentity): string
 export function memoryDetail(identity: MemoryIdentity, text: string): string {
   return [memoryId(identity), identity.storageId, text].filter(Boolean).join("\n");
 }
+
+const COMPACT = /(^|[^\w:-])mem-([0-9a-z]{8})(?![\w-]|\.\w)/g;
+
+/** Whether `text` names any memory by a compact id. */
+export function hasCompactMemoryId(text: string): boolean {
+  return new RegExp(COMPACT.source).test(text);
+}
+
+/** `text` with each compact id of one of `project`'s saved memories replaced by `mem-<key>`, the
+ *  form agents can look up; the chat still shows it as the same compact pill. */
+export function withMemoryKeys(text: string, project: string, keys: string[]): string {
+  const byId = new Map(keys.map((k) => [memoryId({ project, source: "saved", storageId: k }), k]));
+  return text.replace(COMPACT, (all, lead: string, id: string) => {
+    const key = byId.get(`mem-${id}`);
+    return key && !keys.includes(id) ? `${lead}mem-${key}` : all;
+  });
+}
