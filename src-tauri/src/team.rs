@@ -156,139 +156,164 @@ pub fn prepare_swarms(b: &KitchenBridge) -> Result<SwarmReport> {
     let _pass = b.swarm_pass();
     let mut ready = Vec::new();
     let mut failed = Vec::new();
-    let ids: Vec<_> = b.ensure_seeded()?.into_iter().map(|p| p.id).collect();
+    let initial = b.ensure_seeded()?;
     let mut failures = Vec::new();
     let mut hosts = std::collections::BTreeMap::new();
-    for id in ids {
-        let mut project = b.store().get_project(&id)?;
-        let listed = hosts
-            .entry(project.kitchen.host.clone())
-            .or_insert_with(|| b.list_kitchens(&project.kitchen.host).ok());
-        let Some(kitchens) = listed else {
-            let all = b.store().load_projects()?.unwrap_or_default();
-            if project.folder.is_empty()
-                || project.kitchen.name.is_empty()
-                || all
-                    .iter()
-                    .any(|p| p.id != id && p.kitchen == project.kitchen)
-            {
-                b.swarm_pending(&id, true);
-            }
-            failed.push(id.clone());
-            failures.push(project.name);
-            continue;
-        };
-        if project.folder.is_empty() {
-            b.swarm_pending(&id, true);
-            let found = kitchens
+    for seed in initial {
+        let id = seed.id.clone();
+        let outcome = (|| -> Result<()> {
+            if !b
+                .store()
+                .load_projects()?
+                .unwrap_or_default()
                 .iter()
-                .find(|k| !project.kitchen.name.is_empty() && k.name == project.kitchen.name);
-            if let Some(folder) = found.and_then(|k| k.cwd.clone()) {
-                project = b.store().modify_project(&id, |p| {
-                    if p.folder.is_empty() {
-                        p.folder = folder;
-                    }
-                })?;
-            } else {
+                .any(|p| p.id == id)
+            {
+                return Ok(());
+            }
+            let mut project = b.store().get_project(&id)?;
+            let listed = hosts
+                .entry(project.kitchen.host.clone())
+                .or_insert_with(|| b.list_kitchens(&project.kitchen.host).ok());
+            let Some(kitchens) = listed else {
+                if !b.swarm_verified(&project) {
+                    b.swarm_pending(&id, true);
+                }
                 failed.push(id.clone());
                 failures.push(project.name);
-                continue;
+                return Ok(());
+            };
+            if project.folder.is_empty() {
+                b.swarm_pending(&id, true);
+                let found = kitchens
+                    .iter()
+                    .find(|k| !project.kitchen.name.is_empty() && k.name == project.kitchen.name);
+                if let Some(folder) = found.and_then(|k| k.cwd.clone()) {
+                    project = b.store().modify_project(&id, |p| {
+                        if p.folder.is_empty() {
+                            p.folder = folder;
+                        }
+                    })?;
+                } else {
+                    failed.push(id.clone());
+                    failures.push(project.name);
+                    return Ok(());
+                }
             }
-        }
-        if !project.is_local() {
-            if let Some(current) = kitchens
-                .iter()
-                .find(|k| k.name == project.kitchen.name)
-                .and_then(|k| k.cwd.clone())
-            {
-                if std::path::Path::new(current.trim_end_matches('/'))
-                    != std::path::Path::new(project.folder.trim_end_matches('/'))
+            if !project.is_local() {
+                if let Some(current) = kitchens
+                    .iter()
+                    .find(|k| k.name == project.kitchen.name)
+                    .and_then(|k| k.cwd.clone())
                 {
-                    let resolved =
-                        crate::setup::remote_folder(b, &project.kitchen.host, &project.folder)
-                            .and_then(|folder| {
-                                crate::setup::remote_folder(b, &project.kitchen.host, &current)
-                                    .map(|cwd| (folder, cwd))
-                            });
-                    match resolved {
-                        Ok((folder, cwd)) => {
-                            let previous = project.clone();
-                            project = b.store().modify_project(&id, |p| {
-                                if p.folder == previous.folder && p.kitchen == previous.kitchen {
-                                    p.folder = folder;
+                    if std::path::Path::new(current.trim_end_matches('/'))
+                        != std::path::Path::new(project.folder.trim_end_matches('/'))
+                    {
+                        let resolved =
+                            crate::setup::remote_folder(b, &project.kitchen.host, &project.folder)
+                                .and_then(|folder| {
+                                    crate::setup::remote_folder(b, &project.kitchen.host, &current)
+                                        .map(|cwd| (folder, cwd))
+                                });
+                        match resolved {
+                            Ok((folder, cwd)) => {
+                                let previous = project.clone();
+                                project = b.store().modify_project(&id, |p| {
+                                    if p.folder == previous.folder && p.kitchen == previous.kitchen
+                                    {
+                                        p.folder = folder;
+                                    }
+                                })?;
+                                if let Some(k) =
+                                    kitchens.iter_mut().find(|k| k.name == project.kitchen.name)
+                                {
+                                    k.cwd = Some(cwd);
                                 }
-                            })?;
-                            if let Some(k) =
-                                kitchens.iter_mut().find(|k| k.name == project.kitchen.name)
-                            {
-                                k.cwd = Some(cwd);
+                            }
+                            Err(error) => {
+                                eprintln!("yoke: resolving project folder: {error}");
+                                b.swarm_pending(&id, true);
+                                failed.push(id.clone());
+                                failures.push(project.name);
+                                return Ok(());
                             }
                         }
-                        Err(error) => {
-                            eprintln!("yoke: resolving project folder: {error}");
-                            b.swarm_pending(&id, true);
-                            failed.push(id.clone());
-                            failures.push(project.name);
-                            continue;
-                        }
                     }
                 }
             }
-        }
-        let projects = b.store().load_projects()?.unwrap_or_default();
-        if projects.iter().take_while(|p| p.id != id).any(|p| {
-            p.kitchen.host == project.kitchen.host
-                && !p.folder.is_empty()
-                && crate::setup::same_project_folder(
-                    &project.kitchen.host,
-                    &p.folder,
-                    &project.folder,
-                )
-        }) {
-            b.swarm_pending(&id, true);
-            failed.push(id.clone());
-            failures.push(project.name);
-            continue;
-        }
-        if shares_kitchen(&project, &projects, kitchens) {
-            b.swarm_pending(&id, true);
-            if !b.swarm_retry_ready(&id) {
+            let projects = b.store().load_projects()?.unwrap_or_default();
+            if projects.iter().take_while(|p| p.id != id).any(|p| {
+                p.kitchen.host == project.kitchen.host
+                    && !p.folder.is_empty()
+                    && crate::setup::same_project_folder(
+                        &project.kitchen.host,
+                        &p.folder,
+                        &project.folder,
+                    )
+            }) {
+                b.swarm_pending(&id, true);
                 failed.push(id.clone());
                 failures.push(project.name);
-                continue;
+                return Ok(());
             }
-            let _guard = b.swarm_lock();
-            if !offer(b, &id)? {
-                project = b.store().get_project(&id)?;
-            } else {
-                match give_own_swarm(b, &id) {
-                    Ok(action) => {
-                        if let Err(error) = b.store().dismiss(&action.id) {
-                            eprintln!("yoke: dismissing automatic repair: {error}");
+            if shares_kitchen(&project, &projects, kitchens) {
+                b.swarm_pending(&id, true);
+                if !b.swarm_retry_ready(&id) {
+                    failed.push(id.clone());
+                    failures.push(project.name);
+                    return Ok(());
+                }
+                let _guard = b.swarm_lock();
+                if !offer(b, &id)? {
+                    project = b.store().get_project(&id)?;
+                } else {
+                    match give_own_swarm(b, &id) {
+                        Ok(action) => {
+                            if let Err(error) = b.store().dismiss(&action.id) {
+                                eprintln!("yoke: dismissing automatic repair: {error}");
+                            }
+                            project = b.store().get_project(&id)?;
+                            hosts.remove(&project.kitchen.host);
                         }
-                        project = b.store().get_project(&id)?;
-                        hosts.remove(&project.kitchen.host);
-                    }
-                    Err(error) => {
-                        eprintln!("yoke: preparing swarm for {}: {error}", project.name);
-                        b.swarm_failed(&id, true);
-                        failed.push(id.clone());
-                        failures.push(project.name);
-                        continue;
+                        Err(error) => {
+                            eprintln!("yoke: preparing swarm for {}: {error}", project.name);
+                            b.swarm_failed(&id, true);
+                            failed.push(id.clone());
+                            failures.push(project.name);
+                            return Ok(());
+                        }
                     }
                 }
             }
+            let _guard = b.swarm_lock();
+            let latest = b.store().get_project(&id)?;
+            if latest.folder != project.folder || latest.kitchen != project.kitchen {
+                failed.push(id.clone());
+                failures.push(project.name);
+                return Ok(());
+            }
+            b.verify_swarm(&latest);
+            ready.push(latest);
+            b.swarm_pending(&id, false);
+            b.swarm_failed(&id, false);
+            Ok(())
+        })();
+        if let Err(error) = outcome {
+            eprintln!("yoke: checking project swarm: {error}");
+            if let Some(latest) = b
+                .store()
+                .load_projects()?
+                .unwrap_or_default()
+                .into_iter()
+                .find(|p| p.id == id)
+            {
+                if !b.swarm_verified(&latest) {
+                    b.swarm_pending(&id, true);
+                }
+                failed.push(id);
+                failures.push(latest.name);
+            }
         }
-        let _guard = b.swarm_lock();
-        let latest = b.store().get_project(&id)?;
-        if latest.folder != project.folder || latest.kitchen != project.kitchen {
-            failed.push(id.clone());
-            failures.push(project.name);
-            continue;
-        }
-        ready.push(latest);
-        b.swarm_pending(&id, false);
-        b.swarm_failed(&id, false);
     }
     let message = if failures.is_empty() {
         None
@@ -974,6 +999,11 @@ mod stop_lock_tests {
         assert_eq!(actions.len(), 1);
         assert!(actions[0].dismissed);
         assert_eq!(actions[0].before.as_ref(), Some(&before.kitchen));
+        assert!(rig
+            .bridge
+            .project_kitchens()
+            .unwrap()
+            .contains(&before.kitchen));
     }
 }
 
@@ -1015,9 +1045,20 @@ mod listing_failure_tests {
     use super::*;
     use crate::bridge::tests::Rig;
     #[test]
-    fn transient_listing_failure_does_not_disable_a_known_unique_route() {
+    fn unverified_unique_route_is_blocked_when_the_host_cannot_be_checked() {
         let rig = Rig::new();
         let p = rig.project("down", "known", "/project");
+        let report = prepare_swarms(&rig.bridge).unwrap();
+        assert!(report.failed.contains(&p.id));
+        assert!(report.blocked.contains(&p.id));
+        assert!(rig.bridge.kitchen_of(&p).is_err());
+    }
+    #[test]
+    fn a_verified_route_remains_usable_during_a_transient_listing_failure() {
+        let rig = Rig::new();
+        let p = rig.project("local", "chef", "/work/chef");
+        assert!(prepare_swarms(&rig.bridge).unwrap().failed.is_empty());
+        std::fs::write(rig.dir.path().join("kitchen"), "#!/bin/sh\nexit 1\n").unwrap();
         let report = prepare_swarms(&rig.bridge).unwrap();
         assert!(report.failed.contains(&p.id));
         assert!(!report.blocked.contains(&p.id));

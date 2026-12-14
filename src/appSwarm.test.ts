@@ -44,9 +44,10 @@ it("keeps successful projects ready while a failed project is retried", async()=
  const retry=loadProjects();await vi.waitFor(()=>expect(state.preparingSwarms).toBe(true));
  try {
   await expect((await import("./app")).call("chat_send",{id:"good"})).resolves.toEqual({});
-  await expect((await import("./app")).call("chat_send",{id:"bad"})).rejects.toMatchObject({kind:"preparing"});
+  await expect((await import("./app")).call("chat_send",{id:"bad"})).rejects.toMatchObject({kind:"swarm_unresolved"});
  } finally {finish(report);}
  await retry;expect(count).toBe(2);
+ await expect((await import("./app")).call("chat_send",{id:"bad"})).rejects.toMatchObject({kind:"swarm_unresolved"});
 });
 it("does not block non-project ids, Stop, history or closing access during setup",async()=>{
  state.role="host";state.projects=[{...projects[0],id:"unready"}];state.preparingSwarms=true;
