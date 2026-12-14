@@ -607,7 +607,9 @@ fn attach_line(
     let key = key_alias.map(|a| format!("HostKeyAlias={a}"));
     let mut ssh = vec!["ssh", "-t"];
     if let Some(key) = &key {
-        ssh.extend(["-o", key]);
+        // The alias's known key must match; a relaxed personal ssh config would otherwise
+        // trust whichever machine answers on .local.
+        ssh.extend(["-o", "StrictHostKeyChecking=yes", "-o", key]);
     }
     ssh.extend(["--", host, &attach]);
     Ok(sh_join(&ssh))
@@ -880,12 +882,23 @@ mod tests {
         let project = rig.project("box", "site", "/work/site");
         let line = attach_command(&rig.bridge, &project, "eng-2").unwrap();
         let outer = words(&line);
+        // Whichever Mac answers on .local must hold the short name's known key, whatever the
+        // person's own ssh config says about unknown or changed keys.
         assert_eq!(
-            outer[..6],
-            ["ssh", "-t", "-o", "HostKeyAlias=box", "--", "box.local"]
+            outer[..8],
+            [
+                "ssh",
+                "-t",
+                "-o",
+                "StrictHostKeyChecking=yes",
+                "-o",
+                "HostKeyAlias=box",
+                "--",
+                "box.local"
+            ]
         );
-        assert_eq!(outer.len(), 7, "the remote command is one ssh argument");
-        assert_eq!(words(&outer[6])[1..3], ["attach", "--kitchen"]);
+        assert_eq!(outer.len(), 9, "the remote command is one ssh argument");
+        assert_eq!(words(&outer[8])[1..3], ["attach", "--kitchen"]);
     }
 
     #[test]
