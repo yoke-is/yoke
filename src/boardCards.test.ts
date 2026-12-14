@@ -29,13 +29,14 @@ describe("a task card", () => {
   it("has no colour fill; its bead pill's dot shows the status", async () => {
     const statuses: [Partial<Bead>, string, string][] = [
       [{}, "var(--idle, #a8a69f)", "Backlog"],
-      [{ labels: ["blocked"] }, "var(--bad, #a61b1b)", "Blocked"],
+      // Blocked on something other than its person is a wait: amber.
+      [{ labels: ["blocked"] }, "var(--warn, #e07b00)", "Blocked"],
       [{ status: "in_progress" }, "var(--ok, #2f9e5b)", "In progress"],
       [{ status: "closed" }, "var(--ink, #15140f)", "Done"],
-      // Waiting on its person puts a task in Blocked, amber as the project light is, until it's done.
-      [{ labels: ["needs-you"] }, "var(--warn, #e07b00)", "Blocked, needs you"],
-      [{ status: "in_progress", labels: ["needs-you"] }, "var(--warn, #e07b00)", "Blocked, needs you"],
-      [{ labels: ["blocked", "needs-you"] }, "var(--warn, #e07b00)", "Blocked, needs you"],
+      // Waiting on its person puts a task in Blocked, red as the project light is: they must act.
+      [{ labels: ["needs-you"] }, "var(--bad, #a61b1b)", "Blocked, needs you"],
+      [{ status: "in_progress", labels: ["needs-you"] }, "var(--bad, #a61b1b)", "Blocked, needs you"],
+      [{ labels: ["blocked", "needs-you"] }, "var(--bad, #a61b1b)", "Blocked, needs you"],
       [{ status: "closed", labels: ["needs-you"] }, "var(--ink, #15140f)", "Done"],
     ];
     const all = statuses.map(([over], i) => ({ ...beads[0], id: `s-${i}`, ...over }));
@@ -53,7 +54,7 @@ describe("a task card", () => {
     expect(css).not.toMatch(/\.card[.\w-]*\s*\{[^}]*background:\s*var\(--b-wash/);
   });
 
-  it("says a task waiting on its person needs you, with an amber mark instead of red text", async () => {
+  it("says in red that a task needs you; any other block is ink with an amber mark", async () => {
     const all = [{ ...beads[0], id: "w-1", labels: ["needs-you"] }, { ...beads[0], id: "w-2", labels: ["blocked"] }];
     const el = boardView(room, vi.fn(async () => all) as never, true);
     await vi.waitFor(() => expect(el.querySelectorAll(".card")).toHaveLength(2));
@@ -61,8 +62,10 @@ describe("a task card", () => {
     expect([why("w-1").textContent, why("w-1").classList.contains("needs-you")]).toEqual(["Needs you", true]);
     expect([why("w-2").textContent, why("w-2").classList.contains("needs-you")]).toEqual(["Marked blocked", false]);
     const css = (await import("node:fs")).readFileSync(`${__dirname}/board.css`, "utf8");
-    expect(css).toMatch(/\.card \.why\.needs-you\s*\{[^}]*color:\s*var\(--ink/);
-    expect(css).toMatch(/\.card \.why\.needs-you::before\s*\{[^}]*background:\s*var\(--warn/);
+    expect(css).toMatch(/\.card \.why\s*\{[^}]*color:\s*var\(--ink/);
+    expect(css).toMatch(/\.card \.why::before\s*\{[^}]*background:\s*var\(--warn/);
+    expect(css).toMatch(/\.card \.why\.needs-you\s*\{[^}]*color:\s*var\(--bad/);
+    expect(css).toMatch(/\.card \.why\.needs-you::before\s*\{[^}]*background:\s*var\(--bad/);
   });
 
   // A card class that another stylesheet pins with `position: fixed` turns the card into a

@@ -93,14 +93,14 @@ describe("the host's card panel and moves", () => {
     await vi.waitFor(() => expect(drawer(el)!.textContent).toContain("On it."));
   });
 
-  it("says why a blocked card is blocked and how to unblock it, with an amber dot and a one-click Approve", async () => {
+  it("says why a blocked card is blocked and how to unblock it, with a red needs-you dot and a one-click Approve", async () => {
     const { el, writes, tell, comments } = setup("blocked", { labels: ["needs-you"] });
     comments.push({ author: "ops", text: "Unblock: approve the staging deploy.", created_at: null });
     await vi.waitFor(() => expect(card(el)).not.toBeNull());
     await openBead("yoke-5si.6");
     await vi.waitFor(() => expect(drawer(el)!.querySelector(".unblock")).not.toBeNull());
     const section = drawer(el)!.querySelector<HTMLElement>(".unblock")!;
-    expect(drawer(el)!.querySelector<HTMLElement>(".drawer-head .chip")!.style.getPropertyValue("--dot")).toBe("var(--warn, #e07b00)");
+    expect(drawer(el)!.querySelector<HTMLElement>(".drawer-head .chip")!.style.getPropertyValue("--dot")).toBe("var(--bad, #a61b1b)");
     expect(section.textContent).toContain("Blocked; it needs you");
     expect(section.textContent).toContain("To unblock: approve the staging deploy.");
     // It sits above the description.
@@ -125,7 +125,7 @@ describe("the host's card panel and moves", () => {
     expect(section.querySelector("h3")!.textContent).toBe("Needs you");
     expect(section.textContent).toContain("Blocked; it needs you");
     expect(section.querySelector(".why")).not.toBeNull();
-    expect(drawer(el)!.querySelector<HTMLElement>(".drawer-head .chip")!.style.getPropertyValue("--dot")).toBe("var(--warn, #e07b00)");
+    expect(drawer(el)!.querySelector<HTMLElement>(".drawer-head .chip")!.style.getPropertyValue("--dot")).toBe("var(--bad, #a61b1b)");
     section.querySelector<HTMLButtonElement>("button.approve")!.click();
     await vi.waitFor(() => expect(writes).toEqual([{ kind: "comment", text: "Approved. Go ahead." }]));
   });

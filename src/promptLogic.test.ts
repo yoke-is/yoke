@@ -24,16 +24,16 @@ describe("agent prompts", () => {
     expect(waitingWhy(["Concierge", "Bea", "eng2"])).toBe("Concierge, Bea and eng2 are waiting on you");
   });
 
-  it("turns the project's light amber with who waits, unless something is red", () => {
+  it("turns the project's light red with who waits: only the person can answer", () => {
     const busy = [a("sous", "sous", "busy")];
-    expect(statusLight(busy, null, { waiting: ["Concierge"] })).toEqual({ color: "amber", why: "Concierge is waiting on you" });
-    expect(statusLight(null, null, { waiting: ["Concierge"] })).toEqual({ color: "amber", why: "Concierge is waiting on you" });
-    expect(statusLight(busy, null, { waiting: ["Concierge"], inProgress: 2 })).toEqual({ color: "amber", why: "Concierge is waiting on you" });
+    expect(statusLight(busy, null, { waiting: ["Concierge"] })).toEqual({ color: "red", why: "Concierge is waiting on you" });
+    expect(statusLight(null, null, { waiting: ["Concierge"] })).toEqual({ color: "red", why: "Concierge is waiting on you" });
+    expect(statusLight(busy, null, { waiting: ["Concierge"], inProgress: 2 })).toEqual({ color: "red", why: "Concierge is waiting on you" });
     expect(statusLight(busy, null, { waiting: ["Concierge"], needsYou: 1, questions: 2, inProgress: 2 })).toEqual({
-      color: "amber",
+      color: "red",
       why: "Concierge is waiting on you; 1 item needs you; 2 questions wait on your answer",
     });
-    expect(statusLight(null, null, { waiting: ["Concierge"], needsYou: 2 })).toEqual({ color: "amber", why: "Concierge is waiting on you; 2 items need you" });
+    expect(statusLight(null, null, { waiting: ["Concierge"], needsYou: 2 })).toEqual({ color: "red", why: "Concierge is waiting on you; 2 items need you" });
     expect(statusLight(busy, null, { waiting: ["Concierge"], blockedTasks: 2 })).toEqual({ color: "red", why: "2 tasks are blocked; 1 agent is working; Concierge is waiting on you" });
     expect(statusLight(null, null, { waiting: ["Concierge"], blockedTasks: 1 })).toEqual({ color: "red", why: "1 task is blocked; Concierge is waiting on you" });
     expect(statusLight(busy, "imac", { waiting: ["Concierge"] })!.why).toBe("Can't reach imac");
@@ -42,7 +42,7 @@ describe("agent prompts", () => {
 
   it("counts an agent held at a prompt as waiting on you, not blocked", () => {
     const held = [a("sous", "sous", "busy"), a("eng1", "eng", "busy", { reason: "Claude blocked, needs approval: Bash" })];
-    expect(statusLight(held, null, { waiting: ["Bea"], waitingAgents: ["eng1"] })).toEqual({ color: "amber", why: "Bea is waiting on you" });
+    expect(statusLight(held, null, { waiting: ["Bea"], waitingAgents: ["eng1"] })).toEqual({ color: "red", why: "Bea is waiting on you" });
     const other = [...held, a("eng2", "eng", "busy", "waiting on a login")];
     expect(statusLight(other, null, { waiting: ["Bea"], waitingAgents: ["eng1"] })).toEqual({ color: "red", why: "1 agent is blocked; Bea is waiting on you" });
   });
