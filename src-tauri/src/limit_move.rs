@@ -256,6 +256,31 @@ pub fn last_move(store: &Store) -> Result<Option<LastMove>> {
     Ok(serde_json::from_value(line).ok())
 }
 
+/// What the banner needs from the log: the move it offers to undo, and the agents the watcher
+/// leaves alone, so it doesn't say Yoke is moving agents it won't move on its own.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MoveState {
+    pub last: Option<LastMove>,
+    pub held: Vec<Held>,
+}
+
+/// An agent of [`held_agents`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Held {
+    pub project: String,
+    pub cook: String,
+}
+
+pub fn move_state(store: &Store) -> Result<MoveState> {
+    Ok(MoveState {
+        last: last_move(store)?,
+        held: held_agents(store)?
+            .into_iter()
+            .map(|(project, cook)| Held { project, cook })
+            .collect(),
+    })
+}
+
 /// Agents the watcher leaves alone: their latest logged move was a person's move back, or a
 /// failed attempt. A person's own press of Move paused agents still moves them.
 pub fn held_agents(store: &Store) -> Result<BTreeSet<(String, String)>> {
@@ -1194,6 +1219,11 @@ mod tests {
             [("p".to_string(), "eng".to_string())].into()
         );
         assert_eq!(last_move(&store).unwrap(), None);
+        // The banner is told, so it doesn't say Yoke is moving that agent.
+        assert_eq!(
+            serde_json::to_value(move_state(&store).unwrap()).unwrap(),
+            serde_json::json!({"last": null, "held": [{"project": "p", "cook": "eng"}]})
+        );
         let f = Failing {
             logged: RefCell::default(),
         };

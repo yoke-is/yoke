@@ -139,3 +139,24 @@ describe("moveProblem", () => {
     expect(moveProblem(new Error("boom"))).toBe("Yoke couldn't move the agent. Look at the agent in its project, then try again.");
   });
 });
+
+describe("pauseBanner with agents Yoke holds", () => {
+  const acct = (id: string, label: string, used: number): AccountView => ({
+    id, provider: "claude", label, dir: "", expected_email: null, logged_in: true, email: null, warning: null, tap: true, pending: false,
+    meter: { windows: [{ name: "5h", used_percent: used, resets_at: NOW + 3600 }], plan: null, as_of: NOW, source: "kitchen" },
+  });
+  const accounts = [acct("claude-default", "Main", 100), acct("w", "Work", 5)];
+  const cook = (name: string) => ({ paused: "rate_limit: monthly spend limit", project: "p1", name });
+
+  it("says Yoke is moving them only while one of them isn't held, and else to press the button", () => {
+    const both = [cook("eng"), cook("qa")];
+    expect(pauseBanner(accounts, both, NOW, [{ project: "p1", cook: "eng" }])!.text).toContain("Yoke is moving its agents to “Work”, one at a time.");
+    const held = [{ project: "p1", cook: "eng" }, { project: "p1", cook: "qa" }];
+    const b = pauseBanner(accounts, both, NOW, held)!;
+    expect(b.text).not.toContain("Yoke is moving");
+    expect(b.text).toContain("press Move paused agents to move them to “Work”.");
+    expect(b.moveTo).toBe("Work");
+    // The same name in another project isn't held.
+    expect(pauseBanner(accounts, [cook("eng")], NOW, [{ project: "p2", cook: "eng" }])!.text).toContain("Yoke is moving");
+  });
+});

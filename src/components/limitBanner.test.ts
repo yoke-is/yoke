@@ -5,7 +5,7 @@ const state = vi.hoisted(() => ({ role: "host" as string, status: new Map<string
 const call = vi.hoisted(() => vi.fn());
 vi.mock("../app", () => ({ call, refreshProject: vi.fn(), render: vi.fn(), state }));
 vi.mock("../stop", () => ({ stop: { state: null } }));
-const { limitBar, setLastMove, setLimitAccounts } = await import("./limitBanner");
+const { limitBar, refreshLimits, setLastMove, setLimitAccounts } = await import("./limitBanner");
 
 const NOW = 1_000_000;
 const main = {
@@ -113,10 +113,26 @@ describe("a failed move", () => {
     expect(limitBar(NOW * 1000)!.querySelector(".limit-problem")!.textContent).toBe("Yoke couldn't move the agent. Look at the agent in its project, then try again.");
 
     // A press that works clears the last one's reason.
-    call.mockImplementation(async (cmd: string) => (cmd === "accounts_list" ? [main, work] : cmd === "agent_last_move" ? null : []));
+    call.mockImplementation(async (cmd: string) => (cmd === "accounts_list" ? [main, work] : cmd === "agent_last_move" ? { last: null, held: [] } : []));
     limitBar(NOW * 1000)!.querySelector<HTMLButtonElement>(".limit-move")!.click();
     await flush();
     expect(limitBar(NOW * 1000)!.querySelector(".limit-problem")).toBeNull();
+    state.status.clear();
+    setLastMove(null);
+  });
+});
+
+describe("agents Yoke holds", () => {
+  it("reads them with the last move, and the banner stops saying Yoke is moving them", async () => {
+    state.role = "host";
+    const work = { ...main, id: "w", label: "Work", dir: "/acc/w", meter: { ...main.meter, windows: [{ ...main.meter.windows[0], used_percent: 5 }] } };
+    state.status.set("p1", { kitchen_id: "k", agents: [{ name: "eng", role: "eng", state: "paused", active: null, paused: "rate_limit: monthly spend limit" }] });
+    call.mockReset();
+    call.mockImplementation(async (cmd: string) => (cmd === "accounts_list" ? [main, work] : cmd === "agent_last_move" ? { last: null, held: [{ project: "p1", cook: "eng" }] } : null));
+    await refreshLimits();
+    const text = limitBar(NOW * 1000)!.textContent!;
+    expect(text).not.toContain("Yoke is moving");
+    expect(text).toContain("press Move paused agents");
     state.status.clear();
     setLastMove(null);
   });
