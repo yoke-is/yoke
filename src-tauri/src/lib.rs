@@ -593,8 +593,8 @@ async fn auth_available() -> bool {
 
 /// Sign in through the system browser; returns once the person is back, or fails.
 #[tauri::command]
-async fn auth_sign_in() -> R<auth::Person> {
-    on_auth(auth::sign_in).await
+async fn auth_sign_in(prepare_organization: Option<bool>) -> R<auth::Person> {
+    on_auth(move || auth::sign_in(prepare_organization.unwrap_or(false))).await
 }
 
 /// Stop waiting for the browser: a pending `auth_sign_in` fails as cancelled.
