@@ -3,6 +3,7 @@ import { SignJWT, generateKeyPair, importPKCS8, importSPKI, jwtVerify } from "jo
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
 import { ALERT, EXPIRY_S, JWT_MIN_MS, JWT_TTL_MS, providerToken, pushAll } from "../src/push";
+import { ROOM_QUOTA, ROOM_QUOTA_MESSAGE } from "../src/index";
 import {
   AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, CLEANUP_SLACK_MS, DEVICES_MAX, HELD_MAX, INVITE_KEEP_MS, MEMBER_TTL_MS, Room, YJS_BACKLOG_MAX,
 } from "../src/room";
@@ -257,13 +258,13 @@ describe("health", () => {
 });
 
 describe("rooms", () => {
-  it("any member of the org can create a room, and becomes its host; only POST", async () => {
+  it("any member of the org can create a room, and becomes its host; only POST creates", async () => {
     const org = newOrg();
     const r = await createRoom(org, seat(org, "Mo", "org:member"));
     expect(r.room).toMatch(/^[0-9a-f]{32}$/);
     const c = await authed(r.room, r.hostToken);
     expect(c.hello).toMatchObject({ member: r.host, role: "host", admitted: true, host: r.host });
-    expect((await call("/api/rooms", { method: "GET" })).status).toBe(405);
+    expect((await call("/api/rooms", { method: "PUT" })).status).toBe(405);
   });
 
   it("refuses to create a room without a valid token, an org id, or membership of that org", async () => {
@@ -1391,5 +1392,98 @@ describe("push", () => {
     }
     await pushAll(env, [{ ...d, env: "staging" }], "r", 1);
     expect(apns.sent).toEqual([]);
+  });
+});
+
+describe("room quota", () => {
+  /** A room made by `tok` from a fresh address, so the per-IP limiter stays out of the way. */
+  const make = (tok: string, org: string, kind?: string) =>
+    SELF.fetch(`${BASE}/api/rooms`, {
+      method: "POST",
+      headers: { "cf-connecting-ip": `203.0.113.${++ip % 250}`, authorization: `Bearer ${tok}` },
+      body: JSON.stringify(kind ? { org, kind } : { org }),
+    });
+  const directory = (user: string) => env.DIRECTORY.get(env.DIRECTORY.idFromName(user));
+  /** Records `count` project rooms as already owned by `user`, without making each one. */
+  async function own(user: string, org: string, count: number) {
+    await runInDurableObject(directory(user), (_: unknown, state) => {
+      for (let i = 0; i < count; i++) state.storage.sql.exec("INSERT INTO rooms (id, org, kind, created) VALUES (?, ?, 'project', ?)", `${user}-${i}`, org, i);
+    });
+  }
+
+  it(`allows ${ROOM_QUOTA} project rooms per account and refuses the next with room_quota and the app's copy`, async () => {
+    expect(ROOM_QUOTA).toBe(50);
+    const org = newOrg();
+    const user = seat(org);
+    const tok = await token(user);
+    await own(user, org, ROOM_QUOTA - 1);
+    expect((await make(tok, org)).status).toBe(201);
+    const refused = await make(tok, org);
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({ error: "room_quota", message: ROOM_QUOTA_MESSAGE });
+    expect(ROOM_QUOTA_MESSAGE).toBe("You've reached 50 rooms. Delete a room you no longer use to make a new one.");
+  });
+
+  it("counts rooms per account across orgs, and never counts control rooms", async () => {
+    const a = newOrg();
+    const b = newOrg();
+    const user = seat(a);
+    clerk.orgs.get(b)!.set(user, clerk.orgs.get(a)!.get(user)!);
+    const tok = await token(user);
+    await own(user, a, ROOM_QUOTA);
+    expect(await (await make(tok, b)).json()).toMatchObject({ error: "room_quota" });
+    expect((await make(tok, a, "control")).status).toBe(201);
+    expect((await make(tok, b, "control")).status).toBe(201);
+    // Someone else in the same org still has all of theirs.
+    expect((await make(await token(seat(a)), a)).status).toBe(201);
+  });
+
+  it("lists the caller's own rooms, newest last, and no one else's", async () => {
+    const org = newOrg();
+    const user = seat(org);
+    const tok = await token(user);
+    const first = ((await (await make(tok, org)).json()) as Msg).room;
+    const phone = ((await (await make(tok, org, "control")).json()) as Msg).room;
+    await make(await token(seat(org)), org);
+    const res = await call("/api/rooms", { method: "GET", token: tok });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Msg;
+    expect(body.quota).toBe(ROOM_QUOTA);
+    expect(body.rooms.map((r: Msg) => [r.room, r.org, r.kind])).toEqual([[first, org, "project"], [phone, org, "control"]]);
+    expect(typeof body.rooms[0].created).toBe("number");
+    expect((await call("/api/rooms", { method: "GET" })).status).toBe(401);
+    expect((await call("/api/rooms", { method: "PUT", token: tok })).status).toBe(405);
+  });
+
+  it("the host deletes a room: its storage is wiped, its sockets close, and the slot is free again", async () => {
+    const org = newOrg();
+    const user = seat(org, "Hal", "org:admin");
+    const tok = await token(user);
+    await own(user, org, ROOM_QUOTA - 1);
+    const room = ((await (await make(tok, org)).json()) as Msg).room;
+    const r = { room, org, host: user, hostToken: tok };
+    const g = await guest(r);
+    const host = await authed(room, tok);
+    const visitor = await authed(room, g.token);
+    expect((await make(tok, org)).status).toBe(403);
+
+    // Only the host may delete it.
+    expect((await call(`/api/rooms/${room}`, { method: "DELETE", token: g.token })).status).toBe(403);
+    expect((await call(`/api/rooms/${room}`, { method: "DELETE" })).status).toBe(401);
+    expect((await call(`/api/rooms/${room}`, { method: "GET", token: tok })).status).toBe(405);
+
+    expect((await call(`/api/rooms/${room}`, { method: "DELETE", token: tok })).status).toBe(204);
+    expect(await host.closed).toBe(4005);
+    expect(await visitor.closed).toBe(4005);
+    const left = await runInDurableObject(stub(room), async (_: Room, state) => ({
+      tables: state.storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_%' ESCAPE '\\'").toArray(),
+      alarm: await state.storage.getAlarm(),
+    }));
+    expect(left).toEqual({ tables: [], alarm: null });
+    expect((await call(`/api/rooms/${room}/members`, { method: "GET", token: tok })).status).toBe(404);
+    expect((await call(`/api/rooms/${room}`, { method: "DELETE", token: tok })).status).toBe(404);
+    const listed = (await (await call("/api/rooms", { method: "GET", token: tok })).json()) as Msg;
+    expect(listed.rooms.map((x: Msg) => x.room)).not.toContain(room);
+    expect((await make(tok, org)).status).toBe(201);
   });
 });
