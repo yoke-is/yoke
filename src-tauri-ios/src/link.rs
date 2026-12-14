@@ -154,8 +154,10 @@ const SETTLED_MAX: usize = 16;
 fn is_report(r: &serde_json::Value) -> bool {
     let swarms = |v: &serde_json::Value| {
         v.as_array().is_some_and(|a| {
-            a.iter()
-                .all(|s| s["name"].is_string() && (s["host"].is_string() || s["host"].is_null()))
+            a.iter().all(|s| {
+                s["name"].as_str().is_some_and(|n| !n.is_empty())
+                    && (s["host"].is_string() || s["host"].is_null())
+            })
         })
     };
     r["settled"].is_boolean()
@@ -1450,7 +1452,23 @@ mod tests {
                 serde_json::json!({"id": id, "ack": {"status": "done"}, "stopped": report.clone()}),
             )
         };
-        ws.send(reported(7)).unwrap();
+        // A report the page couldn't read is dropped, not passed on.
+        for (seq, bad) in [
+            (7, serde_json::json!({"settled": true})),
+            (
+                8,
+                serde_json::json!({"settled": true, "checked": true, "stopping": [], "not_stopped": [{"name": "", "host": null}]}),
+            ),
+        ] {
+            ws.send(p.sealed(
+                seq,
+                "host",
+                "ack",
+                serde_json::json!({"id": id, "ack": {"status": "done"}, "stopped": bad}),
+            ))
+            .unwrap();
+        }
+        ws.send(reported(9)).unwrap();
         let with_report = CommandState::Acked {
             ack: serde_json::json!({"status": "done"}),
             report: Some(report.clone()),
@@ -1461,14 +1479,8 @@ mod tests {
         );
         assert_eq!(p.link.command_state(&id), Some(with_report));
         // A replay of the report is not news.
-        ws.send(reported(8)).unwrap();
-        assert!(!is_report(
-            &serde_json::json!({"settled": true, "checked": true, "stopping": []})
-        ));
-        assert!(!is_report(
-            &serde_json::json!({"settled": true, "checked": true, "stopping": [], "not_stopped": [{"host": "box"}]})
-        ));
-        ws.send(ack("someone-elses", 9)).unwrap();
+        ws.send(reported(10)).unwrap();
+        ws.send(ack("someone-elses", 11)).unwrap();
         assert!(p.acks.recv_timeout(Duration::from_millis(300)).is_err());
         // Settled: a new connection has nothing to send.
         p.link.wake();
