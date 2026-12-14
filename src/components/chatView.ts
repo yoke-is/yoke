@@ -221,7 +221,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
   const sent = h(
     "div",
     { class: mine ? "msg me" : "msg them", "data-msg": t.id },
-    mine ? null : h("div", { class: "who" }, h("b", {}, authorName(t.author)), h("span", {}, `${t.author.role}, ${time(t.at)}`), copyButton(() => withImages(p.id, t.text), "Copy message"), listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), ...replyActions(t.id, () => withImages(p.id, t.text), replies)),
+    mine ? null : h("div", { class: "who" }, h("b", {}, authorName(t.author)), h("span", {}, `${t.author.role}, ${time(t.at)}`), listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), copyButton(() => withImages(p.id, t.text), "Copy message"), ...replyActions(t.id, () => withImages(p.id, t.text), replies)),
     t.context ? quotedContext(t.context, replies) : null,
     h(
       "div",
@@ -249,7 +249,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
     const msg = h(
       "div",
       { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}`, "data-msg": `${t.id}#${n}` },
-      h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), copyButton(() => withImages(p.id, copyableReply(r.text)), "Copy message"), r.isFinal ? listenButton(`${p.id}:${t.id}#${n}`, (): Element | null => msg.querySelector(":scope > .reply-body")) : null, ...replyActions(`${t.id}#${n}`, () => withImages(p.id, copyableReply(r.text)), replies)),
+      h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), r.isFinal ? listenButton(`${p.id}:${t.id}#${n}`, (): Element | null => msg.querySelector(":scope > .reply-body")) : null, copyButton(() => withImages(p.id, copyableReply(r.text)), "Copy message"), ...replyActions(`${t.id}#${n}`, () => withImages(p.id, copyableReply(r.text)), replies)),
       h("div", { class: "reply-body" }, ...paragraphs(p, withoutTicket(stripMarkers(r.text)), `${p.id}:${t.id}#${n}`)),
       state.role === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, `${t.id}#${n}`, summary)) : null,
     );

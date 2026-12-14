@@ -32,10 +32,22 @@ async function load(status: unknown) {
     return null;
   });
   const mod = await import("./listenButton");
-  // The first ask starts the read; the window re-renders once it arrives.
-  expect(mod.listenButton("p:t#0", () => body("Hi."))).toBeNull();
+  // The first ask starts the read; until it answers, Listen shows (pressing re-reads anyway).
+  expect(mod.listenButton("p:t#0", () => body("Hi."))).not.toBeNull();
   await flush();
   return mod;
+}
+
+/** Answers every later call: `ai_status` with `status`, `tts_charge` with `charge`. */
+function answer(status: unknown, charge: unknown = { status: "ok", balance_units: 1 }) {
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd === "ai_status") {
+      if (status instanceof Error) throw status;
+      return status;
+    }
+    if (cmd === "tts_charge") return charge;
+    return null;
+  });
 }
 
 const spoken = () => app.call.mock.calls.filter(([cmd]) => cmd === "tts_speak");
@@ -45,30 +57,64 @@ describe("listenButton", () => {
 
   it("shows Listen once AI Enabled is on with active credits", async () => {
     const { listenButton } = await load(ON);
-    expect(app.render).toHaveBeenCalled();
-    const b = listenButton("p:t#0", () => body("Hi."))!;
-    const button = b.querySelector("button")!;
+    const button = listenButton("p:t#0", () => body("Hi."))!;
     expect(button.getAttribute("aria-label")).toBe("Listen");
     // The hover tip shared with the Copy button reads data-tip; empty, it draws a blank bar.
     expect(button.dataset.tip).toBe("Listen");
     expect(button.title).toBe("Read this reply aloud (uses your Mac's voice)");
   });
 
-  it.each([
-    ["AI Enabled off", { ...ON, enabled: false, active: false }],
-    ["no active credits", { ...ON, active: false, balance_units: 0 }],
-    ["an unreadable status", new Error("offline")],
-  ])("shows no Listen button with %s", async (_, status) => {
-    const { listenButton } = await load(status);
+  it("shows no Listen button once AI Enabled is known to be off, and never speaks", async () => {
+    const { listenButton } = await load({ ...ON, enabled: false, active: false });
+    expect(app.render).toHaveBeenCalled();
     expect(listenButton("p:t#0", () => body("Hi."))).toBeNull();
     expect(spoken()).toEqual([]);
+  });
+
+  it.each([
+    ["no active credits", { ...ON, active: false, balance_units: 0 }],
+    ["an unreadable status", new Error("offline")],
+  ])("keeps Listen with %s, and a press that the charge refuses shows its notice", async (_, status) => {
+    const { listenButton } = await load(status);
+    const wrap = listenButton("p:t#0", () => body("Hello."))!;
+    expect(wrap).not.toBeNull();
+    document.body.append(wrap);
+    answer(status, { status: "no_credits" });
+    wrap.click();
+    await flush();
+    await flush();
+    expect(app.call.mock.calls.map(([cmd]) => cmd)).toContain("tts_charge");
+    expect(spoken()).toEqual([]);
+    expect(wrap.nextElementSibling?.textContent).toBe("No credits left. Read aloud resumes when credits are added.");
+  });
+
+  it("an unreadable status at launch doesn't hide Listen: once credits read, a press plays", async () => {
+    const { listenButton } = await load(new Error("offline"));
+    const wrap = listenButton("p:t#0", () => body("Hello there."))!;
+    document.body.append(wrap);
+    answer(ON);
+    wrap.click();
+    await flush();
+    await flush();
+    expect(spoken()[0][1]).toMatchObject({ text: "Hello there." });
+  });
+
+  it("re-reads availability when Settings changes AI Enabled", async () => {
+    const { listenButton, AI_STATUS_CHANGED } = await load(ON);
+    expect(listenButton("p:t#0", () => body("Hi."))).not.toBeNull();
+    app.render.mockClear();
+    answer({ ...ON, enabled: false, active: false });
+    window.dispatchEvent(new Event(AI_STATUS_CHANGED));
+    await flush();
+    expect(app.render).toHaveBeenCalled();
+    expect(listenButton("p:t#0", () => body("Hi."))).toBeNull();
   });
 
   it("plays the reply body, flips to Stop, and stops on a second press", async () => {
     const { listenButton } = await load(ON);
     const wrap = listenButton("p:t#0", () => body("Hello there."))!;
     document.body.append(wrap);
-    const button = wrap.querySelector("button")!;
+    const button = wrap;
     button.click();
     await flush();
     await flush();
@@ -87,7 +133,7 @@ describe("listenButton", () => {
     const wrap = listenButton("p:t#0", () => body("Hello."))!;
     document.body.append(wrap);
     app.call.mockImplementation(async (cmd: string) => (cmd === "ai_status" ? { ...ON, enabled: false, active: false } : null));
-    wrap.querySelector("button")!.click();
+    wrap.click();
     await flush();
     await flush();
     expect(spoken()).toEqual([]);
@@ -100,10 +146,17 @@ describe("listenButton", () => {
     app.call.mockImplementation(async (cmd: string) => (cmd === "ai_status" ? ON : cmd === "tts_charge" ? { status: "no_credits" } : null));
     const wrap = listenButton("p:t#0", () => body("Hello."))!;
     document.body.append(wrap);
-    wrap.querySelector("button")!.click();
+    wrap.click();
     await flush();
     await flush();
     expect(spoken()).toEqual([]);
-    expect(wrap.querySelector(".listen-notice")?.textContent).toBe("No credits left. Read aloud resumes when credits are added.");
+    expect(wrap.nextElementSibling?.textContent).toBe("No credits left. Read aloud resumes when credits are added.");
+    // Credits came back: the next press plays and the notice goes away.
+    answer(ON);
+    wrap.click();
+    await flush();
+    await flush();
+    expect(spoken()).toHaveLength(1);
+    expect(wrap.nextElementSibling).toBeNull();
   });
 });

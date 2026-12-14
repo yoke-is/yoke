@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 import { createPlayer, NOTICES, type PlayerState } from "./player";
-import { readAloudAvailable, type MeterReply, type SpeakHandlers, type Speaker, type SpeechMeter, type Utterance } from "./speaker";
+import { readAloudOffered, type MeterReply, type SpeakHandlers, type Speaker, type SpeechMeter, type Utterance } from "./speaker";
 
 /** A Speaker that records what it was asked and lets the test say when a paragraph ends. */
 function fakeSpeaker() {
@@ -237,16 +237,17 @@ describe("player", () => {
   });
 });
 
-describe("readAloudAvailable", () => {
-  it("is on only when AI Enabled is on and credits are active", () => {
-    const s = { balance_units: 1, units_per_credit: 1, problem: null };
-    expect(readAloudAvailable({ ...s, enabled: true, active: true })).toBe(true);
-    expect(readAloudAvailable({ ...s, enabled: true, active: false })).toBe(false);
-    expect(readAloudAvailable({ ...s, enabled: false, active: true })).toBe(false);
+describe("readAloudOffered", () => {
+  const s = { active: true, balance_units: 1, units_per_credit: 1, problem: null };
+
+  it("is off only when AI Enabled is known to be off", () => {
+    expect(readAloudOffered({ ...s, enabled: false })).toBe(false);
+    expect(readAloudOffered({ ...s, enabled: true })).toBe(true);
+    expect(readAloudOffered({ ...s, enabled: true, active: false, balance_units: 0 })).toBe(true);
   });
 
-  it("treats an unknown status as off", () => {
-    expect(readAloudAvailable(null)).toBe(false);
-    expect(readAloudAvailable(undefined)).toBe(false);
+  it("offers Listen while the status is unknown or unreadable; the charge decides", () => {
+    expect(readAloudOffered(undefined)).toBe(true);
+    expect(readAloudOffered(null)).toBe(true);
   });
 });

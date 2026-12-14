@@ -27,8 +27,9 @@ export interface SpeechMeter {
   authorize(req: { speaker: string; operation: string; chars: number; reply: string }): Promise<MeterReply>;
 }
 
-/** Read-aloud is part of AI Enabled: offered only while it is on and credits are active. An
- *  unknown status counts as off. */
-export function readAloudAvailable(status: AiStatus | null | undefined): boolean {
-  return !!status && status.enabled && status.active;
+/** Read-aloud is part of AI Enabled: Listen is offered unless AI Enabled is known to be off. An
+ *  unknown status or inactive credits still offer it, because nothing is spoken until the
+ *  charge succeeds, and a refused charge says why. */
+export function readAloudOffered(status: AiStatus | null | undefined): boolean {
+  return status?.enabled !== false;
 }
