@@ -400,7 +400,7 @@ export function settingsView(call: Call): HTMLElement {
         const on = box.checked;
         save(() => call("set_sparkle", { id: p.id, on }), on ? `${p.name}'s chat and agent conversations will go to Sparkle when you open Memory.` : `${p.name}'s chat and agent conversations no longer go to Sparkle.`);
       });
-      // Ticked before agents' conversations were sent: only people's chat goes until the host allows them in Memory.
+      // Ticked before agents' conversations with each other were sent: its chat goes without them until the host allows them in Memory.
       const chatOnly = box.checked && !(d?.sparkle?.agent_projects ?? []).includes(p.id);
       return h("label", { class: "check" }, box, chatOnly ? `Send ${p.name}'s chat to Sparkle (agents' conversations with each other wait for your OK in Memory)` : `Send ${p.name}'s chat and agent conversations to Sparkle`);
     });
