@@ -1,0 +1,17 @@
+// Bundled product marks; sources and licenses are in NOTICE-agent-icons.
+import claude from "../assets/kinds/claudecode.svg?raw";
+import codex from "../assets/kinds/codex.svg?raw";
+import grok from "../assets/kinds/grok.svg?raw";
+import plow from "../assets/kinds/plow.svg?raw";
+import muse from "../assets/kinds/muse.svg?raw";
+import type { AgentType } from "../addAgent";
+import { h } from "../dom";
+
+const marks: Record<AgentType["key"], string> = { claude, codex, grok, plow, muse };
+
+export function agentTypeIcon(key: AgentType["key"]): HTMLElement {
+  const el = h("span", { class: "product-icon", "aria-hidden": "true" });
+  el.innerHTML = marks[key];
+  el.querySelector("title")?.remove();
+  return el;
+}

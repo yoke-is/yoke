@@ -23,6 +23,7 @@ tauri = { version = "2", features = [] }
 tauri-plugin-barcode-scanner = "2"
 # Sign-in: Clerk's page in iOS's sign-in sheet, PKCE, and Clerk's token endpoint.
 tauri-plugin-yoke-web-auth = { path = "plugins/web-auth" }
+tauri-plugin-yoke-push = { path = "plugins/push" }
 sha2 = "0.10"
 getrandom = "0.2"
 ureq = { version = "2", features = ["json"] }

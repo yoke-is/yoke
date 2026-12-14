@@ -1,5 +1,7 @@
 import "../agents.css";
 import { render, showNotice, state } from "../app";
+import { remoteProblem } from "../remoteStatus";
+import { remoteProblemNote } from "./remoteProblem";
 import { agents, autoRetire, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, retiresIn } from "../autoRetire";
 import { agentName, agentTone, hasWork, heldLine, kindOf, leadingBead, retireQuestion, stateWord, taskBead, workingLine } from "../agentLogic";
@@ -28,8 +30,10 @@ const BEADS_MS = 60_000;
 /** Right panel in the chat view: the project's agents, from `kitchen status`. */
 export function agentsPanel(p: Project): HTMLElement {
   const st = state.status.get(p.id);
+  const problem = remoteProblem(p, st);
   let body: Node;
-  if (st === undefined || st === "loading") body = h("p", { class: "note" }, "Checking…");
+  if (problem && !problem.connected) body = remoteProblemNote(p, problem);
+  else if (st === undefined || st === "loading") body = h("p", { class: "note" }, "Checking…");
   else if ("kind" in st) body = h("p", { class: "note" }, isUnreachable(st) ? `Can't reach ${p.kitchen.host}.` : st.message);
   else {
     if (state.role !== "guest") {
@@ -47,7 +51,7 @@ export function agentsPanel(p: Project): HTMLElement {
     }
     const ul = h("ul", { class: "agents" });
     for (const a of orderAgents(st.agents)) ul.append(withContext(row(p, a), agentContext(p, a)));
-    body = ul;
+    body = problem ? h("div", {}, remoteProblemNote(p, problem), ul) : ul;
   }
   return h("aside", { class: "panel" }, h("h2", {}, `Agents in ${p.name}`), makeRemoteAgent(p), body, remoteGroup(p));
 }

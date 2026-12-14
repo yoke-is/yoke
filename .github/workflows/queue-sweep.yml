@@ -1,0 +1,25 @@
+name: Merge queue sweep
+
+# Each new merge group cancels the CI runs of groups the queue has since thrown away, so they stop
+# holding or waiting for the few macOS runners ahead of the groups that can still land.
+on:
+  merge_group:
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  # Only the newest sweep matters: it sees the queue as it is now.
+  group: merge-queue-sweep
+  cancel-in-progress: true
+
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/cancel-superseded.sh
