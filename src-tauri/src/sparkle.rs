@@ -8,7 +8,7 @@ use crate::store::{read_json, write_json};
 use security_framework::passwords;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -32,19 +32,20 @@ pub const WAIT: Duration = Duration::from_secs(30);
 const CATCH_UP: Duration = Duration::from_secs(3);
 /// Sparkle ends a live conversation after an hour with no turn; one this quiet is taken as over.
 const IDLE_MS: u64 = 55 * 60 * 1000;
-/// One read per project at a time, so two views or a retry never send the same line twice.
-static READING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// One read per project cache at a time, so two views or a retry never send the same line twice.
+/// Keyed by the cache file, so the same project name under another data directory reads freely.
+static READING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
-/// Holds `project`'s read slot until dropped.
-struct Reading<'a>(&'a str);
+/// Holds the read slot for the cache at `path` until dropped.
+struct Reading(PathBuf);
 
-impl<'a> Reading<'a> {
-    fn take(project: &'a str) -> Reading<'a> {
+impl Reading {
+    fn take(path: &Path) -> Reading {
         loop {
             let mut busy = READING.lock().unwrap_or_else(|e| e.into_inner());
-            if !busy.iter().any(|p| p == project) {
-                busy.push(project.to_string());
-                return Reading(project);
+            if !busy.iter().any(|p| p == path) {
+                busy.push(path.to_path_buf());
+                return Reading(path.to_path_buf());
             }
             drop(busy);
             std::thread::sleep(Duration::from_millis(200));
@@ -52,12 +53,12 @@ impl<'a> Reading<'a> {
     }
 }
 
-impl Drop for Reading<'_> {
+impl Drop for Reading {
     fn drop(&mut self) {
         READING
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .retain(|p| p != self.0);
+            .retain(|p| p != &self.0);
     }
 }
 
@@ -501,9 +502,9 @@ pub fn read(
     wait: Duration,
     still_on: StillOn,
 ) -> Result<Read, String> {
-    let _one = Reading::take(project);
-    let (turns, origins) = turns(events, host);
     let path = dir.join("memory").join(format!("{project}.json"));
+    let _one = Reading::take(&path);
+    let (turns, origins) = turns(events, host);
     let mut cache = read_json::<Cache>(&path).ok().flatten().unwrap_or_default();
     if api.uses_chat_metering() && !cache.chat_metered {
         cache.open = None;
@@ -1581,7 +1582,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let on = Arc::new(AtomicBool::new(true));
         // Another read of the project holds its slot, so this one waits in line.
-        let busy = Reading::take("p-queued");
+        let busy = Reading::take(&dir.path().join("memory/p-queued.json"));
         let (d, flag) = (dir.path().to_path_buf(), Arc::clone(&on));
         let (started, waiting) = std::sync::mpsc::channel();
         let queued = std::thread::spawn(move || {
@@ -1606,6 +1607,26 @@ mod tests {
         );
         assert!(failed);
         assert!(!dir.path().join("memory/p-queued.json").exists());
+    }
+
+    #[test]
+    fn a_read_of_the_same_project_name_in_another_data_dir_does_not_wait() {
+        let held = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        // A read of "p-shared" under one data directory holds its slot.
+        let _busy = Reading::take(&held.path().join("memory/p-shared.json"));
+        let d = other.path().to_path_buf();
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let api = fake();
+            let events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
+            let r = read(&api, &d, "p-shared", "Search", &events, "", WAIT, &|| true);
+            done.send(r.is_ok()).unwrap();
+        });
+        let ok = finished
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a read under another data directory must not wait for this one");
+        assert!(ok);
     }
 
     #[test]
