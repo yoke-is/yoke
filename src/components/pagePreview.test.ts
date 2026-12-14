@@ -48,6 +48,13 @@ it("keeps the still after failure and returns focus after expansion",async()=>{
  expect(document.querySelector('.page-live-layer[aria-modal="true"]')).toBeNull();expect(document.activeElement).toBe(expand);
 });
 
+it("says the page was requested on load and gives the redirect hint only when it fails",async()=>{
+ const root=pagePreview(page,access());document.body.append(root);action(root,"Load live page").click();await flush();
+ const frame=document.querySelector<HTMLIFrameElement>(".page-live-layer iframe")!;frame.dispatchEvent(new Event("load"));
+ expect(root.textContent).toContain("Live page requested.");expect(root.textContent).not.toContain("redirect");
+ frame.dispatchEvent(new Event("error"));expect(root.textContent).toContain("redirects to another site may be blocked");
+});
+
 it("stops the previous frame before a delayed reload",async()=>{
  const io=access();const root=pagePreview(page,io);document.body.append(root);
  action(root,"Load live page").click();await flush();expect(document.querySelector<HTMLIFrameElement>(".page-live-layer iframe")).not.toBeNull();
