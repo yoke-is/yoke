@@ -129,6 +129,9 @@ export function useCanvasAdapter(a: () => Promise<CanvasAdapter>) {
 
 /** Draw on a canvas; Done attaches the drawing to `p`'s next message, Cancel (or Escape) drops it after asking. */
 export async function draw(p: Project) {
+  if(state.role !== "host") {
+    notes.set(p.id,{kind:"error",text:"Only the host can attach sketches."});render();return;
+  }
   if (document.querySelector(".composer-wrap")) {
     let frozen: { key: string; path: string } | null = null;
     openInlineSketch(p.id, {
@@ -136,8 +139,9 @@ export async function draw(p: Project) {
       save: draft => call("sketch_draft", { id: p.id, draft, clear: draft === null }),
       adapter: () => canvasAdapter(),
       changed: render,
-      running: () => connectionsRunning() && state.role === "host",
+      running: () => connectionsRunning(),
       attach: async (draft, png) => {
+        if(state.role !== "host")throw new Error("Only the host can attach sketches.");
         const key = JSON.stringify(draft);
         if (frozen?.key !== key) frozen = { key, path: await call<string>("drawing_save", { png: await blobToBase64(png), scene: draft.scene }) };
         if (!connectionsRunning()) throw new Error("stopped");

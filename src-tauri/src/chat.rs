@@ -158,14 +158,52 @@ pub fn text_with_image_notice(text: &str, notice: &str) -> String {
     static IMAGE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let image = IMAGE
         .get_or_init(|| regex::Regex::new(r"(?i)!\[[^\]\r\n]*\]\(data:image/[^()\s]+\)").unwrap());
-    static PREVIEW: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let preview = PREVIEW.get_or_init(|| regex::Regex::new(r"(?ms)^[ \t]*(?:```|~~~)[ \t]*preview[ \t]*\r?\n(.*?)(?:\r?\n[ \t]*(?:```|~~~)[^\r\n]*|\z)").unwrap());
-    let references = preview.replace_all(text, |capture: &regex::Captures<'_>| {
-        crate::page_preview::text_summary(&capture[1])
-    });
+    let references = page_references(text);
     image
         .replace_all(&references, regex::NoExpand(notice))
         .into_owned()
+}
+
+/// Keep the renderer's fence token and matching closer rules for text-only copies.
+fn page_references(text: &str) -> String {
+    static OPEN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let open = OPEN.get_or_init(|| regex::Regex::new(r"^\s*(```|~~~)\s*([^\s`]*)").unwrap());
+    let mut output = String::new();
+    let mut fence: Option<(String, bool, String)> = None;
+    for line in text.split_inclusive('\n') {
+        if let Some((marker, preview, body)) = fence.as_mut() {
+            if line.trim().starts_with(marker.as_str()) {
+                if *preview {
+                    output.push_str(&crate::page_preview::text_summary(body));
+                    if line.ends_with('\n') {
+                        output.push('\n');
+                    }
+                } else {
+                    output.push_str(line);
+                }
+                fence = None;
+            } else if *preview {
+                body.push_str(line);
+            } else {
+                output.push_str(line);
+            }
+        } else if let Some(capture) = open.captures(line) {
+            let preview = &capture[2] == "preview";
+            if !preview {
+                output.push_str(line);
+            }
+            fence = Some((capture[1].to_string(), preview, String::new()));
+        } else {
+            output.push_str(line);
+        }
+    }
+    if let Some((_, true, body)) = fence {
+        output.push_str(&crate::page_preview::text_summary(&body));
+        if text.ends_with('\n') {
+            output.push('\n');
+        }
+    }
+    output
 }
 
 pub struct Threads {
@@ -773,6 +811,23 @@ mod tests {
         assert!(!exported.contains("aGVsbG8="), "{exported}");
         assert!(exported.contains("https://example.test/work"), "{exported}");
         assert!(exported.contains("Before") && exported.contains("After"));
+    }
+
+    #[test]
+    fn page_snapshot_fences_match_renderer_rules() {
+        let payload =
+            r#"{"url":"https://example.test/work","snapshot":"data:image/png;base64,aGVsbG8="}"#;
+        for (open, close) in [
+            ("```preview extra text", "```"),
+            ("  ~~~preview extra text", "~~~"),
+            ("```preview", ""),
+        ] {
+            let exported = text_only(&format!("{open}\n{payload}\n{close}"));
+            assert!(!exported.contains("aGVsbG8="), "{exported}");
+            assert!(exported.contains("https://example.test/work"), "{exported}");
+        }
+        let mixed = format!("```preview\n{payload}\n~~~\n{payload}\n```");
+        assert!(!text_only(&mixed).contains("aGVsbG8="));
     }
 
     #[test]
