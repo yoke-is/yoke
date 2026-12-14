@@ -10,7 +10,7 @@ import { openReport } from "./components/reportProblem";
 import { noteThread } from "./attention";
 import { agents } from "./agents";
 import { cooksOf } from "./agentLogic";
-import { HOST, mergePolled, saysSomething, roomConversationKeys, NO_BOTS, route, turns, type Author, type ChatEvent, type Turn } from "./thread";
+import { HOST, mergePolled, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, turns, type Author, type ChatEvent, type Turn } from "./thread";
 
 export const chat = {
   threads: new Map<string, ChatEvent[]>(),
@@ -56,6 +56,8 @@ const OUTBOX_MS = 15_000;
 const POLL_FOR_MS = 24 * 60 * 60 * 1000;
 const STATUS_MS = 20_000;
 const polling = new Set<string>();
+/** Each thread's backend copy as of the cursor its last poll returned. */
+const held = new Map<string, Held>();
 
 export function threadTurns(projectId: string): Turn[] {
   return turns(chat.threads.get(projectId) ?? []);
@@ -359,29 +361,45 @@ function countRoomConversations(id: string, events: ChatEvent[]) {
 
 /** Show the backend's copy of a thread, counting the room-conversation answers new in it. */
 export function replaceThread(id: string, events: ChatEvent[]) {
+  // No cursor came with it: the next poll reads the whole thread again.
+  held.delete(id);
   countRoomConversations(id, events);
   chat.threads.set(id, events);
   noteThread(id, events, chat.viewer);
 }
 
-/** `chat_poll` collects replies; `chat_outbox` reads the Concierge's outbox on its own call. */
+/** `chat_poll` collects replies; `chat_outbox` reads the Concierge's outbox on its own call. Each
+ *  sends the thread's cursor and gets back only the lines recorded after it. */
 async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") {
   const key = `${cmd}:${id}`;
   if (polling.has(key)) return;
   polling.add(key);
   try {
-    const { events, errors } = await call<{ events: ChatEvent[]; errors: [string, string][] }>(cmd, { id });
-    const ids = new Set(turns(events).map((t) => t.id));
-    const before = JSON.stringify([...chat.pollError].filter(([m]) => ids.has(m)));
+    const sent = held.get(id);
+    const polled = await call<Polled>(cmd, sent ? { id, since: sent.cursor } : { id });
+    const { errors } = polled;
+    const took = takePolled(held.get(id), sent, polled);
+    if (took.held) held.set(id, took.held);
+    else held.delete(id);
+    const events = took.copy;
+    let errorsChanged = false;
     // Only a reply poll knows whether a message's replies could be checked.
     if (cmd === "chat_poll") {
+      const ids = new Set(turns(events ?? took.held?.events ?? chat.threads.get(id) ?? []).map((t) => t.id));
+      const before = JSON.stringify([...chat.pollError].filter(([m]) => ids.has(m)));
       for (const m of ids) chat.pollError.delete(m);
       for (const [m, why] of errors) chat.pollError.set(m, why);
+      errorsChanged = before !== JSON.stringify(errors);
+    }
+    // Nothing recorded since the last poll: the thread as shown stands.
+    if (!events) {
+      if (errorsChanged) render();
+      return;
     }
     countRoomConversations(id, events);
     // Lines recorded (or unsavable) while the poll ran aren't in its snapshot: keep them.
     const { thread, grew } = mergePolled(events, chat.threads.get(id) ?? []);
-    const changed = grew || (cmd === "chat_poll" && before !== JSON.stringify(errors));
+    const changed = grew || errorsChanged;
     chat.threads.set(id, thread);
     noteThread(id, thread, chat.viewer);
     // A reply may name beads filed since the last look.

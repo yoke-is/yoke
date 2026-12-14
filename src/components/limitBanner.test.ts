@@ -1,0 +1,44 @@
+// @vitest-environment happy-dom
+import { describe, expect, it, vi } from "vitest";
+
+const state = vi.hoisted(() => ({ role: "host" as string, status: new Map<string, unknown>() }));
+vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn(), state }));
+vi.mock("../stop", () => ({ stop: { state: null } }));
+const { limitBar, setLimitAccounts } = await import("./limitBanner");
+
+const NOW = 1_000_000;
+const main = {
+  id: "claude-default", provider: "claude" as const, label: "Main", dir: "", expected_email: null, logged_in: true, email: null, warning: null, tap: true, pending: false,
+  meter: { windows: [{ name: "5h", used_percent: 96, resets_at: NOW + 3600 }], plan: null, as_of: NOW, source: "kitchen" as const },
+};
+
+describe("limitBar", () => {
+  it("shows a red alert for a host near its limit, and nothing for a guest", () => {
+    state.role = "host";
+    setLimitAccounts([main]);
+    const bar = limitBar(NOW * 1000)!;
+    expect(bar.className).toBe("limit-bar limit-danger");
+    expect(bar.getAttribute("role")).toBe("alert");
+    expect(bar.textContent).toContain("Yoke will stop working soon");
+    state.role = "guest";
+    expect(limitBar(NOW * 1000)).toBeNull();
+  });
+
+  it("is a polite status at 80%, and gone below it", () => {
+    state.role = "host";
+    setLimitAccounts([{ ...main, meter: { ...main.meter, windows: [{ ...main.meter.windows[0], used_percent: 82 }] } }]);
+    expect(limitBar(NOW * 1000)!.getAttribute("role")).toBe("status");
+    setLimitAccounts([{ ...main, meter: { ...main.meter, windows: [{ ...main.meter.windows[0], used_percent: 50 }] } }]);
+    expect(limitBar(NOW * 1000)).toBeNull();
+  });
+
+  it("a limit pause in any project's status outranks the usage banner", () => {
+    state.role = "host";
+    setLimitAccounts([{ ...main, meter: { ...main.meter, windows: [{ ...main.meter.windows[0], used_percent: 82 }] } }]);
+    state.status.set("p1", { kitchen_id: "k", agents: [{ name: "eng", role: "eng", state: "paused", active: null, paused: "rate_limit: monthly spend limit" }] });
+    const bar = limitBar(NOW * 1000)!;
+    expect(bar.className).toBe("limit-bar limit-danger");
+    expect(bar.textContent).toMatch(/^Agents paused: “Main” hit its limit\./);
+    state.status.clear();
+  });
+});

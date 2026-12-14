@@ -65,10 +65,13 @@ const mockAccount = (id: string, provider: string, label: string, over: Record<s
   expected_email: null, keychain: !id.endsWith("-default") && provider === "claude", logged_in: true, email: null, warning: null, meter: null, tap: false, pending: false, ...over,
 });
 const meterOf = (...used: number[]) => ({ windows: used.map((u, i) => ({ name: i ? "7-day" : "5-hour", used_percent: u, resets_at: nowSec() + (i ? 400000 : 7200) })), plan: null, as_of: nowSec(), source: "kitchen" });
+// The plan-limit banner: `?accounts&limit=96` sets the first account's 5-hour use; `&solo` leaves
+// it the only Claude account, so the banner says Yoke will stop soon.
+const limitPct = Number(params.get("limit") ?? 62);
 const savedAccounts: Record<string, unknown>[] = params.has("accounts")
   ? [
-      mockAccount("claude-default", "claude", "This Mac's Claude login", { email: "me@example.com", meter: meterOf(62, 81) }),
-      mockAccount("01jwork", "claude", "work@example.com", { email: "work@example.com", meter: meterOf(12, 34) }),
+      mockAccount("claude-default", "claude", "This Mac's Claude login", { email: "me@example.com", meter: meterOf(limitPct, 81) }),
+      ...(params.has("solo") ? [] : [mockAccount("01jwork", "claude", "work@example.com", { email: "work@example.com", meter: meterOf(12, 34) })]),
       mockAccount("codex-default", "codex", "This Mac's Codex login"),
     ]
   : [];
@@ -287,12 +290,34 @@ const status: KitchenStatus = {
 const rooms = new Map<string, unknown>();
 let phones = [{ id: "0123456789abcdef", name: "iPhone 16 Pro", env: "production", created: 1 }];
 let phonePaired = true;
+let ownedRooms = [
+  { room: "0123456789abcdef0123456789abcdef", created: Date.UTC(2026, 10, 2), project: "p1", name: "Yoke" },
+  { room: "fedcba9876543210fedcba9876543210", created: Date.UTC(2026, 8, 14), project: null, name: null },
+];
 /** Cooks `agent_retire` clocked out; they leave the mock's status. */
 const retired = new Set<string>();
 
 const threadKey = (id: string) => `yoke-mock-thread-${id}`;
-const thread = (id: string): ChatEvent[] => JSON.parse(localStorage.getItem(threadKey(id)) ?? "[]");
-const record = (id: string, e: ChatEvent) => localStorage.setItem(threadKey(id), JSON.stringify([...thread(id), e]));
+// `?realthread`: the local project's thread is `dev/thread.local.jsonl` (a real
+// `threads/<id>.jsonl`, not in git), held in memory: one that long outgrows localStorage.
+const heldThreads = new Map<string, ChatEvent[]>();
+if (params.has("realthread")) {
+  const r = await fetch("/dev/thread.local.jsonl").catch(() => null);
+  const lines = r?.ok ? (await r.text()).split("\n").filter(Boolean) : [];
+  heldThreads.set(seed[0].id, lines.map((l) => JSON.parse(l) as ChatEvent));
+}
+const thread = (id: string): ChatEvent[] => heldThreads.get(id)?.slice() ?? JSON.parse(localStorage.getItem(threadKey(id)) ?? "[]");
+const record = (id: string, e: ChatEvent) => {
+  const held = heldThreads.get(id);
+  if (held) held.push(e);
+  else localStorage.setItem(threadKey(id), JSON.stringify([...thread(id), e]));
+};
+/** A poll's answer as the backend sends it: what followed cursor `since` (here an index into
+ *  the thread), sent as JSON the way Tauri's IPC carries it, so its size costs what it would. */
+function polled(events: ChatEvent[], since: unknown) {
+  const from = typeof since === "number" && since <= events.length ? since : null;
+  return JSON.parse(JSON.stringify({ events: events.slice(from ?? 0), errors: [], cursor: events.length, full: from === null }));
+}
 // `?agentactivity`: routine activity is collapsible; a marked permission question stays visible.
 if (params.has("agentactivity") && !thread(seed[0].id).some((e) => e.id === "01ACTIVITYTICKET")) {
   const project = seed[0].id;
@@ -394,7 +419,7 @@ if (params.has("code") && !thread(seed[0].id).some((e) => e.id === "01CODE")) {
 
 function due(id: string): ChatEvent[] {
   const out = thread(id);
-  if (silent) return out;
+  if (silent || heldThreads.has(id)) return out;
   for (const e of out) {
     if (e.type !== "sent" || out.some((c) => c.type === "cancelled" && c.id === e.id)) continue;
     const age = Date.now() - e.at;
@@ -658,7 +683,9 @@ mockIPC(async (cmd, args) => {
       // As the core does: a kitchen the stop suspended has its agents read "stopped".
       const suspended = mockStop.stopped && !!p && mockStop.kitchens.some((k) => k.host === p.kitchen.host && k.name === p.kitchen.name && k.result === "suspended");
       const resting = (x: KitchenStatus["agents"][number]) => (suspended ? { ...x, state: "stopped" } : x);
-      return { ...status, agents: [...status.agents, ...joined].filter((x) => !retired.has(x.name) && calm(x)).map(atPrompt).map(resting) };
+      // `?limitpause`: kitchen's pause on a spend limit, as the 2026-12 one read, for the red banner.
+      const limitPaused = (x: KitchenStatus["agents"][number]) => (params.has("limitpause") && x.role !== "sous" ? { ...x, state: "paused", paused: "rate_limit: You've hit your monthly spend limit · your weekly limit resets 3pm" } : x);
+      return { ...status, agents: [...status.agents, ...joined].filter((x) => !retired.has(x.name) && calm(x)).map(atPrompt).map(resting).map(limitPaused) };
     }
     case "has_beads":
       return find(a.id)?.kitchen.host === "local";
@@ -694,7 +721,9 @@ mockIPC(async (cmd, args) => {
       record(a.id, (args as { event: ChatEvent }).event);
       return null;
     case "chat_poll":
-      return { events: due(a.id), errors: [] };
+      return polled(due(a.id), (args as { since?: unknown }).since);
+    case "chat_outbox":
+      return polled(thread(a.id), (args as { since?: unknown }).since);
     // The dock badge shows in the tab title; banners are kept in window.__banners, and
     // window.__clickBanner(i) stands in for a click on one.
     case "set_badge":
@@ -834,10 +863,18 @@ mockIPC(async (cmd, args) => {
     case "room_view":
       return rooms.get(a.id) ?? null;
     case "room_create": {
+      if (params.get("quota") === "full")
+        throw { kind: "failed", message: "You've reached 50 rooms. Delete a room you no longer use to make a new one." };
       const r = { online: true, hold: false, members: [{ id: "m1", name: "Sam", admitted: false }], held: [] };
       rooms.set(a.id, r);
       return r;
     }
+    // Your rooms: one for an open project, one opened elsewhere; ?quota=full refuses a new one.
+    case "room_owned":
+      return { rooms: ownedRooms, quota: 50 };
+    case "room_delete":
+      ownedRooms = ownedRooms.filter((r) => r.room !== a.room);
+      return null;
     case "room_invite":
       return `https://yoke.is/join#mock-invite${a.bead ? `&b=${a.bead}` : ""}`;
     // The mock room has no guests: what the host draws goes nowhere, and nothing comes in.

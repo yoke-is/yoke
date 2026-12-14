@@ -34,6 +34,8 @@ export interface AgentState {
   queued?: number | null;
   /** Why kitchen holds it, when it does. */
   blocked?: unknown;
+  /** Why the agent's CLI stopped taking turns (a plan or spend limit, say), as kitchen reports it. */
+  paused?: string | null;
   /** The human it belongs to, as Yoke recorded it; absent until known. */
   owner?: AgentOwner | null;
   /** The saved account Add agent hired it on; absent on its kitchen's usual login. */

@@ -169,6 +169,8 @@ const HOST_ONLY: &[&str] = &[
     "room_view",
     "room_create",
     "room_invite",
+    "room_owned",
+    "room_delete",
     "room_act",
     "phone_pair",
     "phone_devices",
@@ -1174,25 +1176,25 @@ async fn presence_retry(
     })
     .await
 }
-/// Collect replies to the thread's open messages; returns the whole thread.
+/// Collect replies to the thread's open messages; returns what was recorded after cursor
+/// `since` (the `cursor` a poll returned), or the whole thread without one.
 #[tauri::command]
 async fn chat_poll(
     b: State<'_, Bridge>,
     t: State<'_, Arc<Threads>>,
     g: GuestState<'_>,
     id: String,
+    since: Option<u64>,
 ) -> R<Polled> {
     if g.mode() != guest::Mode::Host {
-        return from_room(g.with(&id, |r| Polled {
-            events: r.thread(),
-            errors: Vec::new(),
-        }));
+        return from_room(g.with(&id, |r| Polled::whole(r.thread())));
     }
     let t = Arc::clone(t.inner());
-    blocking(&b, move |b| Ok(t.poll_with_activity(b, &id)?)).await
+    blocking(&b, move |b| Ok(t.poll_with_activity(b, &id, since)?)).await
 }
 
-/// Post what the project's Concierge left in its outbox; returns the whole thread.
+/// Post what the project's Concierge left in its outbox; returns what was recorded after
+/// cursor `since`, or the whole thread without one.
 #[tauri::command]
 async fn chat_outbox(
     b: State<'_, Bridge>,
@@ -1200,19 +1202,16 @@ async fn chat_outbox(
     t: State<'_, Arc<Threads>>,
     g: GuestState<'_>,
     id: String,
+    since: Option<u64>,
 ) -> R<Polled> {
     if g.mode() != guest::Mode::Host {
-        return from_room(g.with(&id, |r| Polled {
-            events: r.thread(),
-            errors: Vec::new(),
-        }));
+        return from_room(g.with(&id, |r| Polled::whole(r.thread())));
     }
     let t = Arc::clone(t.inner());
     let s = Arc::clone(s.inner());
-    blocking(
-        &b,
-        move |b| Ok(t.outbox_while(b, &id, &|| !s.is_stopped())?),
-    )
+    blocking(&b, move |b| {
+        Ok(t.outbox_since(b, &id, &|| !s.is_stopped(), since)?)
+    })
     .await
 }
 
@@ -2452,6 +2451,18 @@ async fn room_create(r: RoomsState<'_>, id: String) -> R<rooms::RoomView> {
     on_rooms(r, move |r| r.create(&id)).await
 }
 
+/// The signed-in person's project rooms on the relay, for Settings to list.
+#[tauri::command]
+async fn room_owned(r: RoomsState<'_>) -> R<rooms::OwnedRoomsView> {
+    on_rooms(r, |r| r.owned()).await
+}
+
+/// Delete one of the signed-in person's rooms on the relay for good, and forget it here.
+#[tauri::command]
+async fn room_delete(r: RoomsState<'_>, room: String) -> R<()> {
+    on_rooms(r, move |r| r.delete(&room)).await
+}
+
 /// A single-use invite link (it carries the room key: show it, never log it).
 #[tauri::command]
 async fn room_invite(r: RoomsState<'_>, id: String, bead: Option<String>) -> R<String> {
@@ -3292,6 +3303,8 @@ pub fn run() {
             room_canvas_refuse,
             room_canvas_cursor,
             room_create,
+            room_owned,
+            room_delete,
             room_invite,
             room_act,
             app_mode,
