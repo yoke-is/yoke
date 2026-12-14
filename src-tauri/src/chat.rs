@@ -514,6 +514,9 @@ pub struct Threads {
     requests: Mutex<HashMap<String, agent_control::RequestIndex>>,
     /// Each thread's messages still waiting for an answer, read the same way.
     open: Mutex<HashMap<String, OpenIndex>>,
+    /// Held-handoff notes known to be in their thread (thread/note id), so a handoff that stays
+    /// held is checked against the file once per run, not on every poll.
+    held_notes: Mutex<HashSet<String>>,
     /// Bytes read from thread files, for the poll cost tests.
     #[cfg(test)]
     read: std::sync::atomic::AtomicU64,
@@ -530,6 +533,7 @@ impl Threads {
             outbox_errors: Mutex::new(HashMap::new()),
             requests: Mutex::new(HashMap::new()),
             open: Mutex::new(HashMap::new()),
+            held_notes: Mutex::new(HashSet::new()),
             #[cfg(test)]
             read: Default::default(),
         }
@@ -1095,7 +1099,13 @@ impl Threads {
                 if !deliver() {
                     if held {
                         let id = format!("plow-outbox-{}-held", post.file);
+                        let key = format!("{thread}/{id}");
+                        let mut noted = self.held_notes.lock().unwrap_or_else(|e| e.into_inner());
+                        if noted.contains(&key) {
+                            continue;
+                        }
                         let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+                        // The note may be from an earlier run: look once, then remember it.
                         if !self
                             .load(thread)?
                             .iter()
@@ -1114,6 +1124,7 @@ impl Threads {
                                 },
                             }])?;
                         }
+                        noted.insert(key);
                     }
                     continue;
                 }
@@ -2634,6 +2645,47 @@ exit 5
         .unwrap();
         assert!(t.open_messages(&p.id).unwrap().is_empty());
         assert!(read() < 1024);
+    }
+
+    #[test]
+    fn a_poll_that_keeps_holding_a_handoff_reads_only_the_new_end_of_the_thread() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "k", "/");
+        let outbox = rig.dir.path().join(".yoke/outbox").join(&p.id);
+        fs::create_dir_all(&outbox).unwrap();
+        fs::write(
+            outbox.join("research.md"),
+            "<!-- yoke:plow cedar -->\nResearch this project.",
+        )
+        .unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        let image = format!("![shot](data:image/png;base64,{})", "A".repeat(2 << 20));
+        t.append(
+            &p.id,
+            &[Event::Posted {
+                id: "01IMAGE".into(),
+                at: 1,
+                file: "shot.md".into(),
+                text: image,
+            }],
+        )
+        .unwrap();
+        let first = t
+            .outbox_holding(&rig.bridge, &p.id, true, &|| false, None)
+            .unwrap();
+        let read = || t.read.swap(0, std::sync::atomic::Ordering::Relaxed);
+        read();
+        let again = t
+            .outbox_holding(&rig.bridge, &p.id, true, &|| false, first.cursor)
+            .unwrap();
+        assert!(again.events.is_empty());
+        assert!(read() < 1024, "a held poll read the 2 MB thread");
+        let notes = t.load(&p.id).unwrap();
+        let held = notes
+            .iter()
+            .filter(|e| matches!(e, Event::Bot { text, .. } if text.starts_with("Held:")))
+            .count();
+        assert_eq!(held, 1);
     }
 
     #[test]
