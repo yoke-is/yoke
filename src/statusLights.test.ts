@@ -66,6 +66,24 @@ describe("status lights", () => {
     expect(lightOf(p)).toEqual({ color: "red", why: "Can't reach imac" });
   });
 
+  it("shows amber while another Mac is only slow to answer, and red once it keeps timing out", async () => {
+    vi.useFakeTimers();
+    const p = app.state.projects[0] as never;
+    app.state.status.set("p", busy);
+    const slow = () => Promise.reject({ kind: "timeout", message: "imac took too long to answer" });
+    answer([slow, () => Promise.resolve(busy), slow, slow, slow]);
+    startLights();
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(lightOf(p)).toEqual({ color: "amber", why: "imac is slow to answer" });
+    // An answer in between starts the count again.
+    await vi.advanceTimersByTimeAsync(LIGHT_MS * 2);
+    expect(lightOf(p)?.color).toBe("amber");
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(lightOf(p)?.color).toBe("amber");
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(lightOf(p)).toEqual({ color: "red", why: "Can't reach imac" });
+  });
+
   it("replaces stale remote agents when their swarm stops answering", async () => {
     vi.useFakeTimers();
     app.state.status.set("p", busy);
