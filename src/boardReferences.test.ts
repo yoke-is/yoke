@@ -21,7 +21,7 @@ describe("plain references in task text", () => {
     const card = el.querySelector<HTMLElement>('[data-bead-id="demo-1"]')!;
     const pill = card.querySelector<HTMLElement>(".why .bead-pill")!;
     expect(pill).not.toBeNull();
-    expect(pill.textContent).toBe("task-2");
+    expect(pill.querySelector(".pill-id")?.textContent).toBe("task-2");
     expect(pill.title).toContain("demo-2");
     expect(card.tagName).toBe("ARTICLE");
     expect(card.getAttribute("role")).toBeNull();

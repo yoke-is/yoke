@@ -31,7 +31,7 @@ it("opens a map memory destination with one render", async () => {
   focusMemory("saved");
   const pane = await draw();
   render.mockClear();
-  pane.querySelector<HTMLButtonElement>('.mem-thought-active .mem-pill')!.click();
+  pane.querySelector<HTMLButtonElement>('.mem-map-detail .mem-pill')!.click();
   expect(render).toHaveBeenCalledTimes(1);
 });
 
@@ -58,7 +58,7 @@ it("reveals a map Memory destination even when its author is filtered out of his
   [...pane.querySelectorAll<HTMLButtonElement>(".mem-filter button")].find((button) => button.textContent === "Agents")!.click();
   pane = memoryView(project);
   expect(pane.querySelector('.mem-edit')).toBeNull();
-  pane.querySelector<HTMLButtonElement>('.mem-thought-active .mem-pill')!.click();
+  pane.querySelector<HTMLButtonElement>('.mem-map-detail .mem-pill')!.click();
   expect(memoryView(project).querySelector('.mem-edit[data-id="mem:saved"]')).not.toBeNull();
 });
 
@@ -68,6 +68,6 @@ it("keeps the selected history filter when the destination already matches it", 
   let pane = await draw();
   [...pane.querySelectorAll<HTMLButtonElement>(".mem-filter button")].find((button) => button.textContent === "People")!.click();
   pane = memoryView(project);
-  pane.querySelector<HTMLButtonElement>('.mem-thought-active .mem-pill')!.click();
+  pane.querySelector<HTMLButtonElement>('.mem-map-detail .mem-pill')!.click();
   expect(memoryView(project).querySelector('.mem-filter [aria-pressed="true"]')?.textContent).toBe("People");
 });

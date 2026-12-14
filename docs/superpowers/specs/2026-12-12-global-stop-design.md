@@ -31,9 +31,12 @@ in swarms Yoke doesn't own the processes of.
     `projects.json`, on this Mac or on their own ssh hosts, including swarms Yoke didn't
     open. A room this Mac joins as a guest has no swarm here, so nothing of the host's is
     suspended. Never `close`, never `clock-out`.
-  - Schedules: provisional, pending Chunk 2's check that a suspended swarm's schedules
-    stay silent. Until that passes, the bar says "Schedules may still run" rather than
-    claim they stopped; if the check fails, a swarm change is filed and that line stays.
+  - Schedules: stay silent with their suspended supervisor and resume with it. The accepted
+    verification is a stub-CLI/fake-clock regression through Yoke's suspend/resume path,
+    backed by the pinned Kitchen scheduler source and tests in `docs/stop-schedules.md`.
+    This source-backed verification replaces the earlier live-kitchen check; no live
+    lifecycle operation is required. The provisional schedule disclaimer is retired.
+    Failed or unreachable swarms still appear explicitly as not stopped.
   - Hosted rooms: each connection's stop flag. Rooms, keys and members are kept; guests see
     "host away".
   - Guest connection: disconnected, not left. The outbox and room key are kept.
@@ -111,8 +114,10 @@ in swarms Yoke doesn't own the processes of.
 - **Done when:** with a fake bridge, stop suspends every project's swarm once, in parallel,
   records which ones; a second stop after one swarm failed retries only that one; resume
   opens exactly the swarms with `before = running, result = suspended`, never one that
-  was suspended before the stop. One manual run on a throwaway swarm
-  (not one serving a project) shows a schedule silent while suspended and back after resume.
+  was suspended before the stop. The authorized stub-CLI/fake-clock check keeps several
+  due deadlines silent while suspended, then fires a schedule after resume. Cite the
+  pinned Kitchen scheduler implementation/tests as the source of this contract;
+  do not open a live swarm.
 
 ### Chunk 3: the phone
 - **Implements:** D8, and closes yoke-vwd6.

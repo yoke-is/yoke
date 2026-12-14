@@ -1,8 +1,8 @@
 //! `KitchenBridge`: every call Yoke makes to `kitchen` and `bd`, on this Mac or
 //! on another one over ssh.
 //!
-//! Remote calls run `ssh <host> /bin/sh -s` and send the command on stdin, so
-//! the remote login shell only ever sees that fixed string and every argument is
+//! Remote calls load the account's login PATH before running `/bin/sh -s`.
+//! SSH sees only a fixed wrapper; every command argument arrives on stdin and is
 //! parsed exactly once, by `/bin/sh`, through `quote::sh_quote`. One shared ssh
 //! connection per host (ControlMaster) keeps polling cheap.
 
@@ -482,7 +482,14 @@ impl KitchenBridge {
         }
         let mut full = vec![program.clone()];
         full.extend(rest.iter().cloned());
-        let script = remote_script(cwd, &full);
+        let script = if first == "kitchen"
+            && rest.first().map(String::as_str) == Some("open")
+            && rest.iter().any(|arg| arg == "--resume")
+        {
+            remote_resume_script(cwd, &full, timeout)
+        } else {
+            remote_script(cwd, &full)
+        };
         let out = self.ssh(host, &script, timeout)?;
         if out.code == Some(NO_CWD) {
             return Err(BridgeError::Invalid(format!(
@@ -504,8 +511,109 @@ impl KitchenBridge {
         Ok(out)
     }
 
-    /// Run `script` with `/bin/sh -s` on `host`, over one shared ssh connection.
+    /// Run `script` with `/bin/sh -s` and the remote login PATH, over shared ssh.
     fn ssh(&self, host: &str, script: &str, timeout: Duration) -> Result<Output> {
+        self.ssh_connected(host, script, timeout)
+            .map(|(out, _)| out)
+    }
+
+    fn ssh_connected(
+        &self,
+        host: &str,
+        script: &str,
+        timeout: Duration,
+    ) -> Result<(Output, String)> {
+        self.no_guest()?;
+        let started = Instant::now();
+        let alias = self
+            .config
+            .lock()
+            .unwrap()
+            .ssh_host_key_aliases
+            .get(ssh_hostname(host))
+            .cloned();
+        let mut out = self.ssh_at(host, alias.as_deref(), script, timeout)?;
+        let mut address = host.to_string();
+        if out.code == Some(SSH_UNREACHABLE) && ssh_name_not_found(host, &out.stderr) {
+            if let Some(fallback) = mdns_address(host) {
+                let remaining = timeout
+                    .checked_sub(started.elapsed())
+                    .filter(|t| !t.is_zero())
+                    .ok_or_else(|| {
+                        BridgeError::Timeout(format!("{host}: SSH lookup used the call timeout"))
+                    })?;
+                out = self.ssh_at(&fallback, Some(ssh_hostname(host)), script, remaining)?;
+                if out.code.is_some_and(|code| code != SSH_UNREACHABLE) {
+                    let mut c = self.config.lock().unwrap();
+                    c.ssh_host_key_aliases.insert(
+                        ssh_hostname(&fallback).to_string(),
+                        ssh_hostname(host).to_string(),
+                    );
+                    // A completed remote command must not be reported as failed just
+                    // because remembering its connection metadata failed.
+                    if let Err(error) = self.save_config(&c) {
+                        eprintln!("yoke: remembering SSH address: {error}");
+                    }
+                }
+                address = fallback;
+            }
+        }
+        if out.code == Some(SSH_UNREACHABLE) {
+            return Err(BridgeError::Unreachable(format!(
+                "{host}: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok((out, address))
+    }
+
+    /// New remote saves require a successful read-only connection check, so
+    /// their stored address is one the app actually reached. Host-key metadata
+    /// must be durable before a new project can depend on it after reload.
+    pub(crate) fn add_remote_project(
+        &self,
+        name: &str,
+        folder: &str,
+        mut kitchen: KitchenRef,
+    ) -> Result<Project> {
+        let (out, address) = self
+            .ssh_connected(&kitchen.host, ":\n", CALL_TIMEOUT)
+            .map_err(|error| match error {
+                BridgeError::Unreachable(reason) => {
+                    BridgeError::Unreachable(format!("{reason}; the remote project was not added"))
+                }
+                BridgeError::Timeout(reason) => {
+                    BridgeError::Timeout(format!("{reason}; the remote project was not added"))
+                }
+                other => other,
+            })?;
+        if !out.success() {
+            return Err(BridgeError::Failed(format!(
+                "Remote project was not added: the connection check failed on {}: {}",
+                kitchen.host,
+                out.stderr.trim()
+            )));
+        }
+        kitchen.host = address;
+        {
+            let c = self.config.lock().unwrap();
+            if c.ssh_host_key_aliases
+                .contains_key(ssh_hostname(&kitchen.host))
+            {
+                self.save_config(&c)?;
+            }
+        }
+        Ok(self.store.add_project(name, folder, kitchen)?)
+    }
+
+    /// Run one SSH attempt without interpreting its exit status.
+    fn ssh_at(
+        &self,
+        host: &str,
+        key_alias: Option<&str>,
+        script: &str,
+        timeout: Duration,
+    ) -> Result<Output> {
         self.no_guest()?;
         let ssh = self
             .config
@@ -518,24 +626,19 @@ impl KitchenBridge {
         fs::create_dir_all(&self.control_dir)?;
         set_private(&self.control_dir);
         let args = ssh_args(&self.control_dir, host);
+        let script = login_script(script);
         let out = exec::run(Spec {
             program: &ssh,
-            args: &args,
+            args: &ssh_key_args(args, key_alias),
             cwd: Path::new("/"),
             path: &exec::path_for(&[&ssh]),
-            stdin: Some(script),
+            stdin: Some(&script),
             timeout,
         })
         .map_err(|e| match e {
             ExecError::Timeout { .. } => BridgeError::Timeout(format!("{host}: {e}")),
             other => BridgeError::Unreachable(format!("{host}: {other}")),
         })?;
-        if out.code == Some(SSH_UNREACHABLE) {
-            return Err(BridgeError::Unreachable(format!(
-                "{host}: {}",
-                out.stderr.trim()
-            )));
-        }
         Ok(out)
     }
 
@@ -629,7 +732,7 @@ impl KitchenBridge {
         let projects = self
             .store
             .load_projects()
-            .map_err(|e| format!("Couldn't read the projects to find their kitchens: {e}"))?
+            .map_err(|e| format!("Couldn't read the projects to find their swarms: {e}"))?
             .unwrap_or_default();
         let mut out: Vec<KitchenRef> = Vec::new();
         for p in &projects {
@@ -880,7 +983,7 @@ impl KitchenBridge {
         self.list_kitchens(host)?
             .into_iter()
             .find(|k| k.running)
-            .ok_or_else(|| BridgeError::Failed(format!("no running kitchen on {host}")))
+            .ok_or_else(|| BridgeError::Failed(format!("no running swarm on {host}")))
     }
 
     /// Projects, writing the first-run set when there is none yet: `seed.json`
@@ -1206,6 +1309,39 @@ fn local_path(tools: &ToolPaths) -> String {
     exec::path_for(&all)
 }
 
+/// Load only PATH from a login shell; profiles cannot read the payload or keep SSH
+/// channels open through background children. On failure keep the inherited PATH.
+fn login_script(script: &str) -> String {
+    let capture = format!(
+        "exec /bin/sh -c {}",
+        sh_quote(r#"printf '%s' "$PATH" > "$YOKE_BRIDGE_LOGIN_PATH_FILE""#)
+    );
+    format!(
+        r#"yoke_bridge_login_path() {{
+  yoke_bridge_shell=${{SHELL:-/bin/sh}}
+  case "${{yoke_bridge_shell##*/}}" in sh|bash|zsh|ksh) ;; *) return 0 ;; esac
+  yoke_bridge_path_file=$(umask 077; /usr/bin/mktemp "${{TMPDIR:-/tmp}}/yoke-login-path.XXXXXXXX" 2>/dev/null) || return 0
+  trap '/bin/rm -f "$yoke_bridge_path_file"' EXIT
+  trap 'exit 1' HUP INT TERM
+  YOKE_BRIDGE_LOGIN_PATH_FILE=$yoke_bridge_path_file
+  export YOKE_BRIDGE_LOGIN_PATH_FILE
+  if "$yoke_bridge_shell" -lc {capture} </dev/null >/dev/null 2>&1 && [ -s "$yoke_bridge_path_file" ]; then
+    if yoke_bridge_path=$(/bin/cat "$yoke_bridge_path_file" && printf .); then
+      PATH=${{yoke_bridge_path%.}}
+      export PATH
+    fi
+  fi
+  /bin/rm -f "$yoke_bridge_path_file"
+  trap - EXIT HUP INT TERM
+}}
+yoke_bridge_login_path
+unset -f yoke_bridge_login_path
+unset yoke_bridge_shell yoke_bridge_path_file yoke_bridge_path YOKE_BRIDGE_LOGIN_PATH_FILE
+{script}"#,
+        capture = sh_quote(&capture)
+    )
+}
+
 /// The script a remote host runs: check the program, cd, run the quoted argv.
 /// The command's own exits 255, 96 and 97 become 254, so those codes only ever
 /// mean ssh failed, the program is missing, or the folder is missing.
@@ -1219,6 +1355,74 @@ fn remote_script(cwd: &str, argv: &[String]) -> String {
         p = sh_quote(program),
         c = sh_quote(cwd),
         cmd = sh_join(argv)
+    )
+}
+
+/// A one-shot GUI-domain job inherits the desktop audit session rather than SSH's.
+/// Keep its result separate from launchctl's output, and never fall back to SSH
+/// when the account has no desktop session. AbandonProcessGroup lets the detached
+/// supervisor survive removal of this short-lived launcher.
+fn remote_resume_script(cwd: &str, argv: &[String], timeout: Duration) -> String {
+    // Reserve SSH's eight-second connection budget plus time for result cleanup.
+    let seconds = timeout.as_secs().saturating_sub(10).max(1);
+    let command = format!(
+        "PATH=$(cat \"$1/path\"; printf .)\nPATH=${{PATH%.}}\nexport PATH\n(\n{}\n) >\"$1/stdout\" 2>\"$1/stderr\"\nprintf '%s\\n' \"$?\" >\"$1/result.tmp\"\nmv -f \"$1/result.tmp\" \"$1/result\"\n",
+        remote_script(cwd, argv)
+    );
+    let mut end = "YOKE_RESUME_SCRIPT".to_string();
+    while command.lines().any(|line| line == end) {
+        end.push('_');
+    }
+    format!(
+        r#"{{
+deadline=$(( $(date +%s) + {seconds} ))
+if [ "$(uname -s)" != Darwin ]; then
+{plain}
+fi
+domain="gui/$(id -u)"
+launchctl print "$domain" >/dev/null 2>&1 || {{
+  echo 'Resume requires a logged-in desktop session on the remote Mac. Log in to its desktop as the SSH account, then try Resume again.' >&2
+  exit 1
+}}
+dir=$(umask 077; mktemp -d /tmp/yoke-resume.XXXXXXXX) || exit 1
+label="is.yoke.resume.${{dir##*.}}"
+loaded=false
+cleanup() {{
+  if [ "$loaded" = true ]; then launchctl bootout "$domain/$label" >/dev/null 2>&1; fi
+  rm -rf "$dir"
+}}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+printf '%s' "$PATH" >"$dir/path"
+cat >"$dir/run.sh" <<'{end}'
+{command}
+{end}
+cat >"$dir/job.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>$label</string>
+<key>ProgramArguments</key><array><string>/bin/sh</string><string>$dir/run.sh</string><string>$dir</string></array>
+<key>RunAtLoad</key><true/>
+<key>AbandonProcessGroup</key><true/>
+</dict></plist>
+EOF
+loaded=true
+launchctl bootstrap "$domain" "$dir/job.plist" >&2 || exit 1
+while [ ! -f "$dir/result" ]; do
+  if [ "$(date +%s)" -ge "$deadline" ]; then
+    echo 'Resume took too long to confirm and may still finish. Check its status before retrying.' >&2
+    exit 1
+  fi
+  sleep 0.1
+done
+cat "$dir/stdout"
+cat "$dir/stderr" >&2
+rc=$(cat "$dir/result")
+exit "$rc"
+}}
+"#,
+        plain = remote_script(cwd, argv),
     )
 }
 
@@ -1242,6 +1446,41 @@ fn ssh_args(control_dir: &Path, host: &str) -> Vec<String> {
         host.to_string(),
         "/bin/sh -s".into(),
     ]
+}
+
+fn ssh_hostname(host: &str) -> &str {
+    host.rsplit_once('@').map_or(host, |(_, name)| name)
+}
+
+fn mdns_address(host: &str) -> Option<String> {
+    let name = ssh_hostname(host);
+    // A single DNS label, not a dotted address, IP literal, option or path.
+    (!name.is_empty()
+        && name.len() <= 63
+        && name.as_bytes()[0].is_ascii_alphanumeric()
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')))
+    .then(|| format!("{host}.local"))
+}
+
+/// SSH aliases, authentication failures and qualified addresses must keep
+/// their original meaning; only the named destination's lookup failure retries.
+fn ssh_name_not_found(host: &str, stderr: &str) -> bool {
+    let prefix = format!(
+        "ssh: could not resolve hostname {}:",
+        ssh_hostname(host).to_ascii_lowercase()
+    );
+    stderr
+        .lines()
+        .any(|line| line.to_ascii_lowercase().starts_with(&prefix))
+}
+
+fn ssh_key_args(mut args: Vec<String>, alias: Option<&str>) -> Vec<String> {
+    if let Some(alias) = alias {
+        args.splice(0..0, ["-o".to_string(), format!("HostKeyAlias={alias}")]);
+    }
+    args
 }
 
 fn exec_error(what: &str, e: ExecError) -> BridgeError {
@@ -1673,6 +1912,244 @@ pub(crate) mod tests {
         assert!(parse_usage("not json").is_empty());
     }
 
+    /// Every SSH invocation is handled by this private script, including failures.
+    fn mdns_rig() -> Rig {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = Rig::new();
+        let d = rig.dir.path();
+        fs::write(d.join("ssh"), format!(r#"#!/bin/sh
+for arg; do printf '%s\0' "$arg"; done >> {root}/ssh.log
+printf '\036' >> {root}/ssh.log
+alias=
+while [ "$1" != -- ]; do
+  if [ "$1" = -o ]; then
+    case "$2" in HostKeyAlias=*) alias=${{2#HostKeyAlias=}} ;; esac
+    shift 2
+  else shift; fi
+done
+shift
+host=$1
+case "$host" in
+  box|pat@box)
+    if [ -f {root}/auth-error ]; then echo 'Permission denied (publickey).' >&2; exit 255; fi
+    if [ -f {root}/timeout-error ]; then echo 'ssh: connect to host box port 22: Operation timed out' >&2; exit 255; fi
+    if [ ! -f {root}/alias-works ]; then echo 'ssh: Could not resolve hostname box: nodename nor servname provided, or not known' >&2; exit 255; fi ;;
+  box.local|pat@box.local)
+    [ "$alias" = box ] || {{ echo 'Host key alias lost' >&2; exit 255; }}
+    if [ -f {root}/key-error ]; then echo 'Host key verification failed.' >&2; exit 255; fi ;;
+  *) echo "ssh: Could not resolve hostname $host: Name or service not known" >&2; exit 255 ;;
+esac
+HOME={root} exec /bin/sh -s
+"#, root = sh_quote(d.to_str().unwrap()))).unwrap();
+        fs::set_permissions(d.join("ssh"), fs::Permissions::from_mode(0o755)).unwrap();
+        rig
+    }
+
+    fn ssh_calls(rig: &Rig) -> Vec<Vec<String>> {
+        fs::read_to_string(rig.dir.path().join("ssh.log"))
+            .unwrap_or_default()
+            .split('\x1e')
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                s.split('\0')
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn mdns_resolution_fallback_keeps_saved_host_key_without_pinning_the_address() {
+        let rig = mdns_rig();
+        assert!(rig.bridge.list_kitchens("box").is_ok());
+        let calls = ssh_calls(&rig);
+        assert_eq!(calls.len(), 2);
+        assert_eq!(
+            &calls[0][calls[0].len() - 3..],
+            &["--", "box", "/bin/sh -s"]
+        );
+        assert_eq!(
+            &calls[1][calls[1].len() - 3..],
+            &["--", "box.local", "/bin/sh -s"]
+        );
+        assert!(calls[1].iter().any(|arg| arg == "HostKeyAlias=box"));
+        assert!(rig.bridge.list_kitchens("box").is_ok());
+        assert_eq!(ssh_calls(&rig).len(), 4);
+        assert_eq!(ssh_calls(&rig)[2], calls[0]);
+        assert_eq!(ssh_calls(&rig)[3], calls[1]);
+    }
+
+    #[test]
+    fn mdns_new_saves_and_reloads_keep_working_address_and_known_host_identity() {
+        for host in ["box", "pat@box"] {
+            let rig = mdns_rig();
+            let project = rig
+                .bridge
+                .add_remote_project(
+                    "Remote",
+                    "/work",
+                    KitchenRef {
+                        host: host.into(),
+                        name: "chef".into(),
+                    },
+                )
+                .unwrap();
+            assert_eq!(project.kitchen.host, format!("{host}.local"));
+            let store = Store::new(rig.bridge.store().dir().to_path_buf());
+            assert_eq!(
+                store.load_projects().unwrap().unwrap()[0].kitchen.host,
+                project.kitchen.host
+            );
+            let config = store.load_config().unwrap();
+            assert_eq!(
+                config
+                    .ssh_host_key_aliases
+                    .get("box.local")
+                    .map(String::as_str),
+                Some("box")
+            );
+            let reloaded =
+                KitchenBridge::with_config(store, config, rig.dir.path().join("reloaded-control"));
+            let out = reloaded
+                .run_script(&project.kitchen.host, "printf '%s\\n' reloaded\n")
+                .unwrap();
+            assert_eq!(out.stdout, "reloaded\n");
+            let calls = ssh_calls(&rig);
+            assert_eq!(calls.len(), 3);
+            assert!(calls[2].iter().any(|arg| arg == "HostKeyAlias=box"));
+            assert_eq!(calls[2][calls[2].len() - 2], project.kitchen.host);
+            assert!(reloaded.run_script(host, ":\n").unwrap().success());
+            assert_eq!(ssh_calls(&rig).len(), 5);
+        }
+    }
+
+    #[test]
+    fn mdns_rechecks_original_name_instead_of_pinning_an_old_local_success() {
+        let rig = mdns_rig();
+        assert!(rig.bridge.run_script("box", ":\n").unwrap().success());
+        fs::write(rig.dir.path().join("alias-works"), "").unwrap();
+        fs::write(rig.dir.path().join("key-error"), "").unwrap();
+        let project = rig
+            .bridge
+            .add_remote_project(
+                "Current alias",
+                "/work",
+                KitchenRef {
+                    host: "box".into(),
+                    name: "chef".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(project.kitchen.host, "box");
+        let calls = ssh_calls(&rig);
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[2][calls[2].len() - 2], "box");
+    }
+
+    #[test]
+    fn mdns_failed_connection_is_not_saved_as_a_new_project() {
+        let rig = mdns_rig();
+        fs::write(rig.dir.path().join("key-error"), "").unwrap();
+        assert!(rig
+            .bridge
+            .add_remote_project(
+                "Remote",
+                "/work",
+                KitchenRef {
+                    host: "box".into(),
+                    name: "chef".into()
+                }
+            )
+            .is_err());
+        assert!(rig
+            .bridge
+            .store()
+            .load_projects()
+            .unwrap()
+            .unwrap_or_default()
+            .is_empty());
+        assert!(rig.bridge.config().ssh_host_key_aliases.is_empty());
+    }
+
+    #[test]
+    fn mdns_remembers_the_host_key_after_a_remote_command_returns_nonzero() {
+        let rig = mdns_rig();
+        let out = rig.bridge.run_script("box", "exit 17\n").unwrap();
+        assert_eq!(out.code, Some(17));
+        assert_eq!(
+            rig.bridge
+                .store()
+                .load_config()
+                .unwrap()
+                .ssh_host_key_aliases
+                .get("box.local")
+                .map(String::as_str),
+            Some("box")
+        );
+        assert!(rig.bridge.run_script("box.local", ":\n").unwrap().success());
+        assert_eq!(ssh_calls(&rig).len(), 3);
+    }
+
+    #[test]
+    fn mdns_unreachable_new_project_reports_that_nothing_was_saved() {
+        let rig = mdns_rig();
+        fs::write(rig.dir.path().join("timeout-error"), "").unwrap();
+        let error = rig
+            .bridge
+            .add_remote_project(
+                "Remote",
+                "/work",
+                KitchenRef {
+                    host: "box".into(),
+                    name: "chef".into(),
+                },
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("project was not added"));
+        assert!(rig
+            .bridge
+            .store()
+            .load_projects()
+            .unwrap()
+            .unwrap_or_default()
+            .is_empty());
+        assert_eq!(ssh_calls(&rig).len(), 1);
+    }
+
+    #[test]
+    fn mdns_never_retries_authentication_timeouts_qualified_hosts_or_ip_literals() {
+        for (host, marker) in [
+            ("box", "auth-error"),
+            ("box", "timeout-error"),
+            ("box.example", "none"),
+            ("127.0.0.1", "none"),
+            ("::1", "none"),
+        ] {
+            let rig = mdns_rig();
+            fs::write(rig.dir.path().join(marker), "").unwrap();
+            assert!(rig.bridge.run_script(host, ":\n").is_err());
+            assert_eq!(ssh_calls(&rig).len(), 1, "{host}");
+        }
+    }
+
+    #[test]
+    fn mdns_keeps_working_ssh_aliases_and_refuses_bad_fallback_host_keys() {
+        let rig = mdns_rig();
+        fs::write(rig.dir.path().join("alias-works"), "").unwrap();
+        assert!(rig.bridge.list_kitchens("box").is_ok());
+        assert_eq!(ssh_calls(&rig).len(), 1);
+        let rig = mdns_rig();
+        fs::write(rig.dir.path().join("key-error"), "").unwrap();
+        assert!(rig
+            .bridge
+            .list_kitchens("box")
+            .unwrap_err()
+            .to_string()
+            .contains("Host key verification failed"));
+        assert_eq!(ssh_calls(&rig).len(), 2);
+    }
+
     #[test]
     fn kitchen_ls_and_status_parse() {
         let ls = r#"{"kitchens":[{"attach_command":null,"cwd":"/p","id":"09d9","name":"yoke","running":true}]}"#;
@@ -1748,6 +2225,7 @@ pub(crate) mod tests {
                 fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
                 p.to_str().unwrap().to_string()
             };
+            write("uname", "#!/bin/sh\necho Linux\n".into());
             let log = d.join("kitchen.log");
             let kitchen = write(
                 "kitchen",
@@ -1797,6 +2275,12 @@ esac
                     dir = sh_quote(d.to_str().unwrap())
                 ),
             );
+            // A login shell must keep this fake host's runtimes ahead of installed tools.
+            fs::write(
+                d.join(".profile"),
+                format!("export PATH={}:\"$PATH\"\n", sh_quote(d.to_str().unwrap())),
+            )
+            .unwrap();
             let ssh = write(
                 "ssh",
                 format!(
@@ -1805,7 +2289,8 @@ while [ "$1" != "--" ]; do shift; done
 shift
 host="$1"
 if [ "$host" = down ]; then echo "ssh: connect to host down: timed out" >&2; exit 255; fi
-HOME={home} exec /bin/sh -s
+shift
+HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
 "#,
                     home = sh_quote(d.to_str().unwrap())
                 ),
@@ -1857,6 +2342,207 @@ HOME={home} exec /bin/sh -s
         }
     }
 
+    /// The fake SSH endpoint never invokes the host's launchctl. The fake
+    /// launcher parses the actual plist and runs its argv in a marked session.
+    fn gui_rig() -> Rig {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = Rig::new();
+        let d = rig.dir.path();
+        fs::write(d.join("uname"), "#!/bin/sh\necho Darwin\n").unwrap();
+        fs::write(d.join("launchctl"), r#"#!/usr/bin/env python3
+import os, pathlib, plistlib, subprocess, sys
+root = pathlib.Path(__file__).parent
+with (root / 'launchctl.log').open('a') as log:
+    log.write(' '.join(sys.argv[1:]) + '\n')
+action = sys.argv[1]
+assert sys.argv[2].startswith('gui/')
+if action == 'print':
+    sys.exit(1 if (root / 'no-gui').exists() else 0)
+if action == 'bootstrap':
+    if (root / 'deny-bootstrap').exists():
+        print('bootstrap denied', file=sys.stderr)
+        sys.exit(5)
+    with open(sys.argv[3], 'rb') as file:
+        job = plistlib.load(file)
+    assert job['RunAtLoad'] is True
+    assert job['AbandonProcessGroup'] is True
+    (root / 'job-dir').write_text(str(pathlib.Path(sys.argv[3]).parent))
+    if (root / 'no-result').exists():
+        sys.exit(0)
+    subprocess.run(job['ProgramArguments'], env=dict(os.environ, GUI_SESSION='yes', PATH='/usr/bin:/bin'), check=True)
+elif action != 'bootout':
+    raise AssertionError(action)
+"#).unwrap();
+        fs::set_permissions(d.join("launchctl"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(
+            d.join("kitchen"),
+            r#"#!/bin/sh
+root=$(dirname "$0")
+printf '%s\n' "$1" >>"$root/lifecycle.log"
+case "$1" in
+  suspend) exit 0 ;;
+  open)
+    if [ "$GUI_SESSION" != yes ]; then echo 'Claude is not logged in' >&2; exit 1; fi
+    command -v claude >/dev/null || exit 2
+    printf '%s\n' "$@"
+    echo 'desktop diagnostic' >&2
+    [ -f "$root/resume-success" ] && exit 0
+    exit 96 ;;
+  *) echo '{"kitchens":[]}' ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::write(d.join("claude"), "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(d.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+        rig
+    }
+
+    #[test]
+    fn remote_resume_runs_in_gui_session_with_path_argv_and_exit_preserved() {
+        let rig = gui_rig();
+        let out = rig
+            .bridge
+            .run(
+                "box",
+                None,
+                &[
+                    "kitchen".into(),
+                    "open".into(),
+                    "--kitchen-id".into(),
+                    "a <&> ' \" $id\nEOF\nYOKE_RESUME_SCRIPT\nYOKE_RESUME_SCRIPT_\nnext".into(),
+                    "--resume".into(),
+                    "--detach".into(),
+                ],
+                CALL_TIMEOUT,
+            )
+            .unwrap();
+        assert_eq!(out.code, Some(REMOTE_255));
+        assert!(
+            out.stdout
+                .contains("a <&> ' \" $id\nEOF\nYOKE_RESUME_SCRIPT\nYOKE_RESUME_SCRIPT_\nnext\n"),
+            "{}",
+            out.stdout
+        );
+        assert_eq!(out.stderr, "desktop diagnostic\n");
+        let log = fs::read_to_string(rig.dir.path().join("launchctl.log")).unwrap();
+        assert!(log.contains("bootstrap gui/"));
+        assert!(log.contains("bootout gui/"));
+        let dir = fs::read_to_string(rig.dir.path().join("job-dir")).unwrap();
+        assert!(!Path::new(&dir).exists());
+    }
+
+    #[test]
+    fn remote_stop_resume_and_subsequent_json_status_use_the_desktop_launcher() {
+        let rig = gui_rig();
+        fs::write(rig.dir.path().join("resume-success"), "").unwrap();
+        rig.bridge.suspend_kitchen("box", "i1").unwrap();
+        rig.bridge
+            .reopen_kitchen(
+                &KitchenRef {
+                    host: "box".into(),
+                    name: "chef".into(),
+                },
+                Some("i1"),
+            )
+            .unwrap();
+        assert!(rig.bridge.list_kitchens("box").unwrap().is_empty());
+        assert_eq!(
+            fs::read_to_string(rig.dir.path().join("lifecycle.log")).unwrap(),
+            "suspend\nopen\nls\n"
+        );
+    }
+
+    #[test]
+    fn remote_resume_refuses_missing_gui_or_bootstrap_failure_without_ssh_fallback() {
+        for marker in ["no-gui", "deny-bootstrap"] {
+            let rig = gui_rig();
+            fs::write(rig.dir.path().join(marker), "").unwrap();
+            let err = rig
+                .bridge
+                .reopen_kitchen(
+                    &KitchenRef {
+                        host: "box".into(),
+                        name: "chef".into(),
+                    },
+                    Some("i1"),
+                )
+                .unwrap_err();
+            let message = err.to_string();
+            assert!(
+                message.contains(if marker == "no-gui" {
+                    "logged-in desktop session"
+                } else {
+                    "bootstrap denied"
+                }),
+                "{message}"
+            );
+            assert!(!message.contains("Claude is not logged in"));
+        }
+    }
+
+    #[test]
+    fn remote_resume_timeout_reports_uncertainty_and_cleans_its_own_job() {
+        let rig = gui_rig();
+        fs::write(rig.dir.path().join("no-result"), "").unwrap();
+        let err = rig
+            .bridge
+            .run(
+                "box",
+                None,
+                &["kitchen".into(), "open".into(), "--resume".into()],
+                Duration::from_secs(3),
+            )
+            .unwrap();
+        assert!(!err.success());
+        assert!(err.stderr.contains("may still finish"), "{}", err.stderr);
+        let log = fs::read_to_string(rig.dir.path().join("launchctl.log")).unwrap();
+        assert!(log.contains("bootout gui/"));
+        let dir = fs::read_to_string(rig.dir.path().join("job-dir")).unwrap();
+        assert!(!Path::new(&dir).exists());
+    }
+
+    #[test]
+    fn remote_resume_preserves_missing_folder_and_arbitrary_argument_characters() {
+        let rig = gui_rig();
+        let argv = vec!["kitchen".into(), "open".into(), "--resume".into()];
+        let missing = rig.dir.path().join("missing");
+        assert!(
+            matches!(rig.bridge.run("box", missing.to_str(), &argv, CALL_TIMEOUT), Err(BridgeError::Invalid(message)) if message.contains("folder not found"))
+        );
+        let folder = rig.dir.path().join("dir <&> ' \u{1}");
+        fs::create_dir(&folder).unwrap();
+        let out = rig
+            .bridge
+            .run("box", folder.to_str(), &argv, CALL_TIMEOUT)
+            .unwrap();
+        assert_eq!(out.code, Some(REMOTE_255));
+        let mut invalid = argv;
+        invalid.push("bad\u{1}".into());
+        let out = rig.bridge.run("box", None, &invalid, CALL_TIMEOUT).unwrap();
+        assert_eq!(out.code, Some(REMOTE_255));
+        assert!(out.stdout.contains("bad\u{1}\n"));
+    }
+
+    #[test]
+    fn remote_status_does_not_require_gui_and_local_resume_does_not_use_launchctl() {
+        let rig = gui_rig();
+        assert!(rig.bridge.list_kitchens("box").unwrap().is_empty());
+        assert!(!rig.dir.path().join("launchctl.log").exists());
+        let err = rig
+            .bridge
+            .reopen_kitchen(
+                &KitchenRef {
+                    host: LOCAL.into(),
+                    name: "chef".into(),
+                },
+                Some("i1"),
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("Claude is not logged in"));
+        assert!(!rig.dir.path().join("launchctl.log").exists());
+    }
+
     #[test]
     fn the_stop_suspends_and_reopens_kitchens_by_id_and_never_closes_one() {
         for host in [LOCAL, "box"] {
@@ -1892,6 +2578,206 @@ HOME={home} exec /bin/sh -s
                 "host {host}"
             );
         }
+    }
+
+    #[test]
+    fn login_path_capture_keeps_the_command_umask_and_cleans_its_file() {
+        let rig = Rig::new();
+        let ssh = rig.dir.path().join("ssh");
+        let stub = fs::read_to_string(&ssh).unwrap();
+        fs::write(
+            ssh,
+            stub.replacen("#!/bin/sh\n", "#!/bin/sh\numask 022\n", 1)
+                .replace(
+                    "SHELL=/bin/sh",
+                    &format!(
+                        "SHELL=/bin/sh TMPDIR={}",
+                        sh_quote(rig.dir.path().to_str().unwrap())
+                    ),
+                ),
+        )
+        .unwrap();
+        let out = rig
+            .bridge
+            .run(
+                "box",
+                None,
+                &["/bin/sh".into(), "-c".into(), "umask".into()],
+                CALL_TIMEOUT,
+            )
+            .unwrap();
+        assert!(out.success());
+        assert_eq!(u32::from_str_radix(out.stdout.trim(), 8).unwrap(), 0o022);
+        assert!(fs::read_dir(rig.dir.path()).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("yoke-login-path.")
+        }));
+    }
+
+    #[test]
+    fn login_profile_early_exit_keeps_the_inherited_path() {
+        let rig = Rig::new();
+        let ssh = rig.dir.path().join("ssh");
+        let stub = fs::read_to_string(&ssh).unwrap();
+        fs::write(
+            ssh,
+            stub.replace("SHELL=/bin/sh", "SHELL=/bin/sh PATH=/usr/bin:/bin"),
+        )
+        .unwrap();
+        for code in [0, 7] {
+            fs::write(rig.dir.path().join(".profile"), format!("exit {code}\n")).unwrap();
+            let out = rig
+                .bridge
+                .run(
+                    "box",
+                    None,
+                    &[
+                        "/bin/sh".into(),
+                        "-c".into(),
+                        "printf '%s' \"$PATH\"".into(),
+                    ],
+                    CALL_TIMEOUT,
+                )
+                .unwrap();
+            assert!(out.success(), "profile exit {code}: {out:?}");
+            assert_eq!(out.stdout, "/usr/bin:/bin", "profile exit {code}");
+        }
+    }
+
+    #[test]
+    fn unsupported_login_shell_keeps_plain_sh_commands_working() {
+        let rig = Rig::new();
+        let ssh = rig.dir.path().join("ssh");
+        let stub = fs::read_to_string(&ssh).unwrap();
+        fs::write(
+            ssh,
+            stub.replace("SHELL=/bin/sh", "SHELL=/not-installed/tcsh"),
+        )
+        .unwrap();
+        let project = rig.project("box", "chef", "/work/chef");
+        assert_eq!(
+            rig.bridge.status(&project).unwrap().sous().unwrap().state,
+            "idle"
+        );
+    }
+
+    #[test]
+    fn remote_login_background_jobs_do_not_hold_the_ssh_channel_open() {
+        let rig = Rig::new();
+        // A real SSH channel waits for output EOF, not just the remote shell's exit.
+        let ssh = rig.dir.path().join("ssh");
+        let stub = fs::read_to_string(&ssh).unwrap();
+        assert!(stub.contains("exec /bin/sh -c \"$1\""));
+        fs::write(
+            ssh,
+            stub.replacen("exec /bin/sh -c \"$1\"", "/bin/sh -c \"$1\" | /bin/cat", 1),
+        )
+        .unwrap();
+        let fifo = rig.dir.path().join("profile-input");
+        assert!(std::process::Command::new("/usr/bin/mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success());
+        let keeper = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&fifo)
+            .unwrap();
+        let profile = rig.dir.path().join(".profile");
+        fs::write(
+            &profile,
+            format!(
+                "{}\n/bin/cat <{} >/dev/null &\n",
+                fs::read_to_string(&profile).unwrap(),
+                sh_quote(fifo.to_str().unwrap())
+            ),
+        )
+        .unwrap();
+        let (finish, receiver) = std::sync::mpsc::channel();
+        // one-shot: release the fake profile's input on completion or timeout.
+        let release = std::thread::spawn(move || {
+            let timed_out = receiver.recv_timeout(Duration::from_secs(5)).is_err();
+            drop(keeper);
+            timed_out
+        });
+        let out = rig.bridge.run(
+            "box",
+            None,
+            &["kitchen".into(), "status".into()],
+            Duration::from_secs(2),
+        );
+        let _ = finish.send(());
+        let waited_for_background_job = release.join().unwrap();
+        assert!(
+            !waited_for_background_job,
+            "SSH waited for a profile's background job"
+        );
+        let out = out.unwrap();
+        assert!(out.success());
+        assert_eq!(
+            parse_status(&out.stdout).unwrap().sous().unwrap().state,
+            "idle"
+        );
+    }
+
+    #[test]
+    fn remote_resume_inherits_the_login_path_for_agent_children() {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = Rig::new();
+        let home = rig.dir.path();
+        let bins = home.join("agent tools ' bin\n");
+        fs::create_dir(&bins).unwrap();
+        let agent = bins.join("claude");
+        fs::write(&agent, "#!/bin/sh\nprintf 'fake Claude ready\\n'\n").unwrap();
+        fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(
+            home.join(".zprofile"),
+            format!(
+                "printf 'login startup noise\\n'\ncat >/dev/null\nexport PATH={}\n",
+                sh_quote(bins.to_str().unwrap())
+            ),
+        )
+        .unwrap();
+        fs::write(
+            home.join("ssh"),
+            format!(
+                "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift 2\nHOME={h} ZDOTDIR={h} SHELL=/bin/zsh PATH=/usr/bin:/bin:/usr/sbin:/sbin exec /bin/sh -c \"$1\"\n",
+                h = sh_quote(home.to_str().unwrap())
+            ),
+        )
+        .unwrap();
+        let kitchen = home.join("kitchen");
+        let original = fs::read_to_string(&kitchen).unwrap();
+        let resumed = home.join("resumed");
+        let check = format!(
+            "if [ \"$1\" = open ]; then\n  claude --version >{} || {{ echo \"Claude Code not found in PATH $PATH\" >&2; exit 1; }}\nfi\n",
+            sh_quote(resumed.to_str().unwrap())
+        );
+        fs::write(
+            &kitchen,
+            original.replacen("#!/bin/sh\n", &format!("#!/bin/sh\n{check}"), 1),
+        )
+        .unwrap();
+        rig.bridge.suspend_kitchen("box", "i1").unwrap();
+        rig.bridge
+            .reopen_kitchen(
+                &KitchenRef {
+                    host: "box".into(),
+                    name: "chef".into(),
+                },
+                Some("i1"),
+            )
+            .unwrap();
+        assert_eq!(fs::read_to_string(resumed).unwrap(), "fake Claude ready\n");
+        let project = rig.project("box", "chef", "/work/chef");
+        assert_eq!(
+            rig.bridge.status(&project).unwrap().sous().unwrap().state,
+            "idle"
+        );
     }
 
     #[test]
