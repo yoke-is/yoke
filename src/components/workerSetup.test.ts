@@ -274,6 +274,15 @@ describe('plain-words sign-in',()=>{
   expect(view.textContent).toContain('ChatGPT account');
   expect(buttons(view)).not.toContain('Check again');expect(buttons(view)).not.toContain('Check sign-in');
  });
+ it('shows the step instead of the Mac\'s own sign-in line, which says the same thing',async()=>{
+  const poll=polls();
+  try {
+   const view=await form();app.call.mockResolvedValueOnce({...codex,detail:'Waiting for you to sign in to Codex in your browser.'});click(view,'Check this Mac');await flush();
+   expect(view.textContent).not.toContain('Waiting for you to sign in');expect(view.textContent).toContain('Sign in to Codex on fake-worker.local');
+   app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[],detail:'Signed in. Ready to start agents.'});app.call.mockReturnValueOnce(new Promise(()=>{}));await poll.next();
+   expect(view.textContent).toContain('Signed in. Ready to start agents.');
+  } finally {poll.stop();}
+ });
  it('waits on its own for a sign-in already under way, and offers to keep checking once it stops',async()=>{
   const poll=polls();
   try {

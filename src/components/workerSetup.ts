@@ -146,7 +146,8 @@ export function workerSetup(): HTMLElement {
       c.demo ? h("p", { class: "note" }, "Browser preview — no Mac is contacted.") : null,
       c.tools.length ? h("p", {}, `${c.free_gb.toFixed(1)} GB available`) : null,
       h("ul", { class: "worker-tools" }, ...c.tools.map(t => h("li", {}, h("span", { class: t.ready ? "worker-ready" : "worker-missing" }, t.ready ? "Ready" : "Needed"), t.id))),
-      h("p", {}, c.detail),
+      // The sign-in step says what the Mac's own line would, naming the app and the Mac.
+      step ? null : h("p", {}, c.detail),
       c.phase === "blocked" && c.tools.length > 0 && c.free_gb < 6 ? button("Clean old setup downloads", () => void run("worker_cleanup"), "btn") : null,
       c.cleanup_pending ? button("Retry setup", () => void run("worker_start"), "btn primary") : null,
       c.phase === "missing" ? button("Set up this Mac", () => void run("worker_install"), "btn primary") : null,
