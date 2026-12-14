@@ -1,5 +1,5 @@
-// The agents panel's Keep improving switch: tickets end with a retro, and the project's
-// Concierge keeps an improver cook that works the lessons.
+// The agents panel's Keep improving switch: tasks end with a short look back, and the
+// project's Concierge keeps an improver agent that works the lessons.
 
 import { call, loadProjects, showNotice, state } from "../app";
 import { tellConcierge } from "../chat";
@@ -17,7 +17,7 @@ export function keepImproving(p: Project): HTMLElement | null {
   return withContext(
     h(
       "label",
-      { class: "keep-improving", title: "Every ticket ends with a short retro; an improver agent turns its lessons into small fixes" },
+      { class: "keep-improving", title: "Every task ends with a short look back; an improver agent turns its lessons into small fixes" },
       box,
       h("span", {}, "Keep improving this project"),
     ),

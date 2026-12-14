@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 // `class:` value is a style hook, so they are skipped.
 
 const SRC = fileURLToPath(new URL(".", import.meta.url));
-const WORDS = /\b(kitchens?|cooks?|sous|chefs?|hir(?:e|es|ed|ing)|clock(?:s|ed|ing)?[ -]?outs?)\b/i;
+const WORDS = /\b(kitchens?|cooks?|sous|chefs?|hir(?:e|es|ed|ing)|clock(?:s|ed|ing)?[ -]?outs?|retros?)\b/i;
 const LITERAL = /(class:\s*)?(?:"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`)/g;
 
 function sources(dir: string): string[] {
