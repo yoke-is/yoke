@@ -305,31 +305,39 @@ impl Rooms {
     /// Stop and forget the room with relay id `room`, live or saved, on this Mac.
     fn forget(&self, room: &str) {
         let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(project) = self.here().remove(room) else {
-            return;
-        };
-        let mut live = self.live.lock().unwrap();
+        let project = self.here().remove(room);
         let ours = |l: &Live| l.room.lock().unwrap_or_else(|e| e.into_inner()).room.room == room;
-        if live.get(&project).is_some_and(ours) {
-            let l = live.remove(&project).unwrap();
-            drop(live);
+        // Closed or not: the room's own thread may have taken the 4005 and closed it first.
+        let mut live = self.live.lock().unwrap();
+        let held: Vec<String> = live
+            .iter()
+            .filter(|(_, l)| ours(l))
+            .map(|(p, _)| p.clone())
+            .collect();
+        let stopped: Vec<Live> = held.iter().filter_map(|p| live.remove(p)).collect();
+        drop(live);
+        for l in &stopped {
             l.stop.store(true, Ordering::Relaxed);
             let closed = l.room.lock().unwrap_or_else(|e| e.into_inner()).close();
             if let Err(e) = closed {
                 eprintln!("yoke: forgetting a deleted room: {e}");
             }
-        } else {
-            drop(live);
-            if let Ok(Some(h)) = HostRoom::load(&self.dir, &project) {
-                if h.room.room == room {
-                    if let Err(e) = std::fs::remove_file(room::path(&self.dir, &project)) {
-                        eprintln!("yoke: forgetting a deleted room: {e}");
+        }
+        if stopped.is_empty() {
+            if let Some(p) = &project {
+                if let Ok(Some(h)) = HostRoom::load(&self.dir, p) {
+                    if h.room.room == room {
+                        if let Err(e) = std::fs::remove_file(room::path(&self.dir, p)) {
+                            eprintln!("yoke: forgetting a deleted room: {e}");
+                        }
                     }
                 }
             }
         }
         if let Some(n) = self.notify.get() {
-            n(&project);
+            for p in project.iter().chain(&held) {
+                n(p);
+            }
         }
     }
 
@@ -663,6 +671,32 @@ mod tests {
         assert!(room::path(d.path(), "K").exists(), "another room is kept");
         // Its project can open a new room.
         assert_eq!(r.here().into_values().collect::<Vec<_>>(), ["K"]);
+
+        // The room's own thread took the 4005 first and closed it: the delete still stops it.
+        HostRoom::new(
+            d.path(),
+            room::new_room(&p.id, NOWHERE, "second-room", "t", 0),
+        )
+        .unwrap();
+        r.create(&p.id).unwrap();
+        let (old, _, _) = r.live(&p.id).unwrap();
+        old.lock().unwrap().close().unwrap();
+        r.forget("second-room");
+        assert!(
+            !r.running(&p.id),
+            "a room closed by its thread is stopped too"
+        );
+        // A late second close of that room leaves the project's next room alone.
+        HostRoom::new(
+            d.path(),
+            room::new_room(&p.id, NOWHERE, "third-room", "t", 0),
+        )
+        .unwrap();
+        old.lock().unwrap().close().unwrap();
+        assert!(
+            room::path(d.path(), &p.id).exists(),
+            "the newer room's record is kept"
+        );
     }
 
     #[test]
