@@ -5,7 +5,7 @@ import { agents } from "../agents";
 import { openLive } from "./liveView";
 import { messageReferences } from "./messageReference";
 import { initBeads, render, setView, state } from "../app";
-import { earlierLabel, listWindow, showEarlier, windowStart, type ListWindow } from "../listWindow";
+import { drewAllAfterPress, earlierLabel, listWindow, showEarlier, windowStart, type ListWindow } from "../listWindow";
 import { beadIdsIn } from "../boardLogic";
 import { beadChip } from "./beadChip";
 import { askAgain, cancelMessage, chat, inWindow, isCancelling, projectCooks, threadTurns } from "../chat";
@@ -77,6 +77,7 @@ export function chatView(p: Project): HTMLElement {
   const start = windowStart(s.win, turns.map((t) => t.id), wanted);
   s.earlier ??= button("", () => earlier(s), "link chat-earlier");
   s.earlier.textContent = earlierLabel(s.win, start);
+  const refocus = drewAllAfterPress(s.win, start);
   const guest = state.role === "guest";
   const prompts: RailPrompt[] = [];
   s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts() : facts(p)), ...(start ? [s.earlier] : []), ...chatMessages(p, turns.slice(start), known, prompts), ...pendingTurns(p), ...promptCards(p), sendProblem(p)));
@@ -103,6 +104,12 @@ export function chatView(p: Project): HTMLElement {
     } else if (s.fromBottom !== null) s.el.scrollTop = s.el.scrollHeight - s.fromBottom;
     else s.el.scrollTop = s.win.atBottom ? s.el.scrollHeight : s.top;
     s.fromBottom = null;
+    // The button that had focus is gone: put the keyboard on the oldest message instead.
+    const first = refocus ? s.el.querySelector<HTMLElement>(".msg[data-msg]") : null;
+    if (first) {
+      first.tabIndex = -1;
+      first.focus({ preventScroll: true });
+    }
     rail.layout();
   });
   const body = h("div", { class: "thread-box" }, s.el, rail.el);

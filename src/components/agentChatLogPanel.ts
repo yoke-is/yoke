@@ -4,7 +4,7 @@ import { agentChatLog } from "../agentChatLogic";
 import { render } from "../app";
 import { chat } from "../chat";
 import { button, h } from "../dom";
-import { earlierLabel, listWindow, showEarlier, windowStart, type ListWindow } from "../listWindow";
+import { drewAllAfterPress, earlierLabel, listWindow, showEarlier, windowStart, type ListWindow } from "../listWindow";
 import type { Project } from "../logic";
 import { waitingAsks } from "../thread";
 import { agentMessage } from "./chatView";
@@ -90,6 +90,7 @@ export function agentChatLogPanel(p: Project): HTMLElement | null {
   // One button per log, so keyboard focus stays on it across presses and redraws.
   l.earlier ??= button("", () => earlier(l), "link agent-log-earlier");
   l.earlier.textContent = earlierLabel(l.win, hidden);
+  const refocus = drewAllAfterPress(l.win, hidden);
   const more = hidden > 0 ? [l.earlier] : [];
   l.list.replaceChildren(...(lines.length
     ? [...more, ...drawn.map((e) => agentMessage(p, e, waiting.has(e.id), l.rows))]
@@ -99,6 +100,8 @@ export function agentChatLogPanel(p: Project): HTMLElement | null {
     if (l.fromBottom !== null) l.list.scrollTop = l.list.scrollHeight - l.fromBottom;
     else l.list.scrollTop = l.win.atBottom ? l.list.scrollHeight : l.top;
     l.fromBottom = null;
+    // The button that had focus is gone: keep the keyboard in the list.
+    if (refocus) l.list.querySelector<HTMLElement>("details > summary")?.focus({ preventScroll: true });
   });
   return (l.panel ??= sidePanel({ name: "agent-chat-log", label: AGENT_CHAT_LOG_TITLE, title: AGENT_CHAT_LOG_TITLE, onClose: closeAgentChatLog }, l.list));
 }

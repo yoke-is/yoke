@@ -10,13 +10,17 @@ export interface ListWindow {
   first: string | null;
   /** Whether the reader is at the bottom; there the window follows the newest rows. */
   atBottom: boolean;
+  /** "Show earlier" was just pressed (see `drewAllAfterPress`). */
+  pressed: boolean;
 }
 
-export const listWindow = (page: number): ListWindow => ({ page, shown: page, first: null, atBottom: true });
+export const listWindow = (page: number): ListWindow => ({ page, shown: page, first: null, atBottom: true, pressed: false });
 
 /** The index of the first row to draw. `include` is a row that must be drawn, such as one the
  *  person asked to be shown; the window grows to reach it. */
 export function windowStart(w: ListWindow, ids: string[], include?: string): number {
+  // Back at the bottom with nothing to reach for, the window shrinks to one page again.
+  if (w.atBottom && !include) w.shown = w.page;
   const kept = w.atBottom || !w.first ? -1 : ids.indexOf(w.first);
   let start = kept >= 0 ? kept : Math.max(0, ids.length - w.shown);
   const needed = include ? ids.indexOf(include) : -1;
@@ -31,6 +35,15 @@ export function showEarlier(w: ListWindow): void {
   w.first = null;
   w.atBottom = false;
   w.shown += w.page;
+  w.pressed = true;
+}
+
+/** Whether the press just made took the button away by drawing every row, so focus needs a new
+ *  home. Answers once per press. */
+export function drewAllAfterPress(w: ListWindow, hidden: number): boolean {
+  const pressed = w.pressed;
+  w.pressed = false;
+  return pressed && hidden === 0;
 }
 
 export const earlierLabel = (w: ListWindow, hidden: number) => `Show ${Math.min(w.page, hidden)} earlier (${hidden} more)`;

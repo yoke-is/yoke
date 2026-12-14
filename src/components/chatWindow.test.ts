@@ -45,8 +45,17 @@ it("draws earlier turns on request, keeping the same button for keyboard focus",
   const view = chatView(p as never);
   expect(turnIds(view)).toHaveLength(2 * CHAT_PAGE);
   expect(view.querySelector(".chat-earlier")).toBe(first);
+  document.body.replaceChildren(view);
   first.click();
-  expect(chatView(p as never).querySelector(".chat-earlier")).toBeNull();
+  const all = chatView(p as never);
+  document.body.replaceChildren(all);
+  expect(all.querySelector(".chat-earlier")).toBeNull();
+  // The pressed button is gone, so the keyboard lands on the oldest message.
+  await Promise.resolve();
+  expect(document.activeElement).toBe(all.querySelector(".thread .msg[data-msg]"));
+  // Back at the bottom, the window shrinks to one page.
+  all.querySelector(".thread")!.dispatchEvent(new Event("scroll"));
+  expect(turnIds(chatView(p as never))).toHaveLength(CHAT_PAGE);
 });
 
 it("reaches back to an old message shown from elsewhere", async () => {
