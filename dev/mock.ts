@@ -788,6 +788,12 @@ mockIPC(async (cmd, args) => {
     }
     case "last_project_action":
       return [...actions].reverse().find((x) => x.project === a.id && !x.undone && !x.dismissed) ?? null;
+    case "team_shared_choice": {
+      const p = load().find((x) => x.id === a.id);
+      const last = [...actions].reverse().find((x) => x.project === a.id);
+      const back = !!p && last?.kind === "own_team" && last.undone && last.before?.host === p.kitchen.host && last.before?.name === p.kitchen.name;
+      return back ? last : null;
+    }
     case "dismiss_project_action":
       actions.find((x) => x.id === a.action)!.dismissed = true;
       return null;

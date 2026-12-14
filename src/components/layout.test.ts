@@ -293,7 +293,7 @@ describe("toolbar", () => {
     expect(app.setView).toHaveBeenCalledWith("board");
   });
 
-  it("puts a red badge with the Blocked column's count on the Board icon, and none at zero", async () => {
+  it("puts a badge with the Blocked column's count on the Board icon, and none at zero", async () => {
     const { chat, noteBeads } = await import("../chat");
     // A project's first list is news even when empty: the first load draws.
     expect(noteBeads("first", [])).toBe(true);
@@ -304,7 +304,7 @@ describe("toolbar", () => {
     expect(board.querySelector(".badge")?.textContent).toBe("2");
     expect(board.getAttribute("aria-label")).toBe("Board, 2 blocked");
     // The count follows the tab's name, hidden from screen readers, which hear it in the label.
-    expect([board.getAttribute("title"), board.textContent, board.lastElementChild?.className, board.querySelector(".badge")?.getAttribute("aria-hidden")]).toEqual(["Board, 2 blocked", "Board2", "badge", "true"]);
+    expect([board.getAttribute("title"), board.textContent, board.lastElementChild?.className, board.querySelector(".badge")?.getAttribute("aria-hidden")]).toEqual(["Board, 2 blocked", "Board2", "badge waiting", "true"]);
     // The same list again changes nothing shown, so the chat poll draws nothing.
     expect(noteBeads("p", [blocked("a"), blocked("b"), blocked("e", { issue_type: "epic" }), blocked("c", { status: "closed" }), blocked("d", { status: "open" })])).toBe(false);
     expect(noteBeads("p", Array.from({ length: 120 }, (_, i) => blocked(`x${i}`)))).toBe(true);
@@ -313,6 +313,19 @@ describe("toolbar", () => {
     expect(chat.blocked.get("p")).toBe(0);
     const none = (await import("./toolbar")).toolbar().querySelectorAll(".view-toggle button")[1];
     expect([none.querySelector(".badge"), none.getAttribute("aria-label")]).toEqual([null, "Board"]);
+  });
+
+  it("shows the Board badge amber for tasks waiting on work, red with the count of tasks that need you", async () => {
+    const { noteBeads } = await import("../chat");
+    const task = (id: string, over = {}) => ({ id, title: id, description: "", status: "blocked", issue_type: "task", priority: 2, assignee: null, labels: [] as string[], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...over });
+    noteBeads("p", [task("a"), task("b"), task("e", { issue_type: "epic", status: "open", labels: ["needs-you"] })]);
+    let board = (await import("./toolbar")).toolbar().querySelectorAll(".view-toggle button")[1];
+    expect([board.querySelector(".badge")?.className, board.querySelector(".badge")?.textContent, board.getAttribute("aria-label")]).toEqual(["badge waiting", "2", "Board, 2 blocked"]);
+    noteBeads("p", [task("a"), task("b"), task("c", { status: "open", labels: ["needs-you"] })]);
+    const bar = (await import("./toolbar")).toolbar();
+    board = bar.querySelectorAll(".view-toggle button")[1];
+    expect([board.querySelector(".badge")?.className, board.querySelector(".badge")?.textContent, board.getAttribute("aria-label")]).toEqual(["badge", "1", "Board, 1 task needs you, 3 blocked"]);
+    expect(bar.querySelector(".needs-you-review")?.textContent).toBe("1 task needs you");
   });
 
   it("opens the room from Invite people, and the project details no longer have a Room row", async () => {

@@ -55,6 +55,13 @@ export async function verifyEmail(flow, code, { container, load } = {}) {
   return passProtectCheck(result, container, load);
 }
 
+/** The authorization to resume. Yoke sends it as `resume`: a development Clerk instance acts on
+ *  a `redirect_url` naming its own authorize URL before this page renders. */
+export function resumeParam(search) {
+  const query = new URLSearchParams(search);
+  return query.get('resume') ?? query.get('redirect_url');
+}
+
 /** Clerk's account portal for an issuer: <app>.accounts.dev for a development instance, accounts.<domain> otherwise. */
 function accountPortal(issuer) {
   const host = new URL(issuer).hostname;
@@ -87,7 +94,7 @@ export function errorCode(error) {
 }
 
 export function mountExistingSession(clerk, config, root = document) {
-  const next = resumeUrl(new URLSearchParams(location.search).get('redirect_url'), config.issuer, config.client);
+  const next = resumeUrl(resumeParam(location.search), config.issuer, config.client);
   const previous = root.querySelector('form'), form = previous.cloneNode(false);
   previous.replaceWith(form);
   const button = root.createElement('button'); button.type = 'submit'; button.textContent = 'Continue'; form.append(button);
@@ -114,7 +121,7 @@ export function mountEmailPage(clerk, config, root = document) {
   const toggle = root.querySelector('.switch'), error = root.querySelector('[role="alert"]');
   const protect = { container: root.querySelector('#clerk-protect-check') };
   let flow = null, result = null, busy = false, signingUp = true, names = false;
-  const next = resumeUrl(new URLSearchParams(location.search).get('redirect_url'), config.issuer, config.client);
+  const next = resumeUrl(resumeParam(location.search), config.issuer, config.client);
   const button = () => form.querySelector('button[type="submit"]');
   const field = (text, name, attrs = {}) => {
     const label = root.createElement('label'); label.textContent = text;

@@ -5,6 +5,7 @@ export function passProtectCheck(resource: any, container?: Element | null, load
 export function beginEmail(clerk: any, email: string, options?: ProtectOptions): Promise<{kind: string; attempt: any}>;
 export function verifyEmail(flow: {kind: string; attempt: any}, code: string, options?: ProtectOptions): Promise<any>;
 export function errorCode(error: unknown): string;
+export function resumeParam(search: string): string | null;
 export function resumeUrl(value: string | null, issuer: string, client: string): string | null;
 export function mountEmailPage(clerk: any, config: {issuer: string; client: string; home: string}, root?: Document): void;
 

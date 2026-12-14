@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest';
-import { beginEmail, resumeUrl, verifyEmail, ensureOrganization, errorCode, mountEmailPage, passProtectCheck } from '../relay/src/sign-in-client.js';
+import { beginEmail, resumeParam, resumeUrl, verifyEmail, ensureOrganization, errorCode, mountEmailPage, passProtectCheck } from '../relay/src/sign-in-client.js';
 
 describe('hosted email sign-in', () => {
   it('sends a code for an existing account without creating another account', async () => {
@@ -75,6 +75,13 @@ describe('hosted email sign-in', () => {
     ]) expect(() => resumeUrl(url, issuer, 'desktop'), url).toThrow('invalid_resume');
     // An issuer that is neither a Clerk development host nor clerk.<domain> has no account portal to trust.
     expect(() => resumeUrl('https://accounts.example.test/oauth-consent?client_id=desktop&response_type=code', 'https://auth.example.test', 'desktop')).toThrow('invalid_resume');
+  });
+  it('reads the authorization to resume from resume, which a development Clerk instance leaves alone', () => {
+    const a = encodeURIComponent('https://clerk.example.test/oauth/authorize?client_id=desktop&response_type=code');
+    expect(resumeParam(`?resume=${a}`)).toBe(decodeURIComponent(a));
+    expect(resumeParam(`?resume=${a}&redirect_url=x`)).toBe(decodeURIComponent(a));
+    expect(resumeParam(`?redirect_url=${a}`)).toBe(decodeURIComponent(a));
+    expect(resumeParam('')).toBeNull();
   });
 });
 
