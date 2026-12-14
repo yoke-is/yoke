@@ -1130,13 +1130,15 @@ impl KitchenBridge {
             let _guard = target_lock
                 .as_ref()
                 .map(|lock| lock.lock().unwrap_or_else(|e| e.into_inner()));
-            if author.role != Role::Guest {
+            // A guest or a scheduled review has no standing to decline a pending prompt;
+            // the message queues behind it instead.
+            if !matches!(author.role, Role::Guest | Role::Automatic) {
                 match crate::remote_recovery::prepare(self, threads, thread, project, agent) {
                     Ok(recovered) => recovered,
                     Err(error) => {
                         // Only a person's own message is theirs to follow up.
                         // Recovery's own refusals are Invalid; an offline Mac never reached a prompt.
-                        if !matches!(author.role, Role::Agent | Role::Automatic)
+                        if author.role != Role::Agent
                             && matches!(error, BridgeError::Invalid(_))
                             && crate::remote_recovery::running(self).is_ok()
                         {
