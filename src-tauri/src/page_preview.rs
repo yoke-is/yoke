@@ -29,6 +29,67 @@ fn target(text: &str) -> Result<tauri::Url> {
     Ok(url)
 }
 
+/// Name suffixes that only resolve on a local or intranet resolver. Kept in step with
+/// pageMediaLogic.ts.
+const LOCAL_SUFFIXES: [&str; 6] = [
+    ".localhost",
+    ".local",
+    ".lan",
+    ".internal",
+    ".home",
+    ".home.arpa",
+];
+
+fn private_v4(a: std::net::Ipv4Addr) -> bool {
+    let [first, second, ..] = a.octets();
+    a.is_loopback()
+        || a.is_private()
+        || a.is_link_local()
+        || first == 0
+        || (first == 100 && (64..128).contains(&second))
+}
+
+/// A page only the host's own Mac or network can reach: loopback, private, link-local and
+/// carrier-grade NAT addresses, local-only name suffixes, and single-label intranet names.
+/// This reads the address as written: a public name whose DNS points at a private address still
+/// passes. A redirect to another origin is stopped by the wrapper's frame-src instead.
+fn host_only(url: &tauri::Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return true;
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(a)) => private_v4(a),
+        Ok(std::net::IpAddr::V6(a)) => {
+            let first = a.segments()[0];
+            a.is_loopback()
+                || a.is_unspecified()
+                || (first & 0xfe00) == 0xfc00
+                || (first & 0xffc0) == 0xfe80
+                || a.to_ipv4_mapped().is_some()
+        }
+        Err(_) => {
+            let name = host.trim_end_matches('.').to_ascii_lowercase();
+            !name.contains('.')
+                || LOCAL_SUFFIXES
+                    .iter()
+                    .any(|suffix| name.ends_with(suffix) || name == suffix[1..])
+        }
+    }
+}
+
+/// A guest's window runs on the guest's own Mac, so a page on the host's machine or intranet
+/// would load from the guest's network instead: refused for a guest, allowed for the host.
+pub fn viewer_may_open(guest: bool, text: &str) -> Result<()> {
+    if guest && host_only(&target(text)?) {
+        return Err(BridgeError::Invalid(
+            "This page's address is on the host's own Mac or network. Only the host can load it."
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('"', "&quot;")
@@ -161,6 +222,11 @@ mod tests {
     /// which serves them to a real browser in order.
     #[test]
     fn protocol_response_is_scoped_single_use_and_refused_while_stopped() {
+        let fixture_path = std::env::var("YOKE_PREVIEW_FIXTURE").ok();
+        // A run that fails below must not leave an earlier recording for the browser check to replay.
+        if let Some(path) = &fixture_path {
+            let _ = std::fs::remove_file(path);
+        }
         let previews = Previews::default();
         let url = std::env::var("YOKE_PREVIEW_TEST_URL")
             .unwrap_or_else(|_| "https://example.test/page".into());
@@ -188,8 +254,9 @@ mod tests {
         );
         let unused = previews.open(&url, "tauri://localhost").unwrap();
         let stopped = previews.response(&unused, true);
+        // Stopped and repeated tokens get the same 404 on purpose: a page can't tell why it was refused.
         assert_eq!(stopped.status(), 404);
-        if let Ok(path) = std::env::var("YOKE_PREVIEW_FIXTURE") {
+        if let Some(path) = fixture_path {
             let fixture = serde_json::json!({
                 "url": url,
                 "responses": [recorded(&first), recorded(&repeat)],
@@ -226,5 +293,60 @@ mod tests {
             .is_err());
         previews.clear();
         assert!(previews.take(&token).is_none());
+    }
+
+    #[test]
+    fn a_guest_cannot_open_the_hosts_local_or_intranet_pages() {
+        for url in [
+            "http://localhost:3000/",
+            "http://app.localhost/",
+            "http://box.local/",
+            "http://router.lan/",
+            "http://build.internal:8080/",
+            "http://host.docker.internal/",
+            "http://nas.home/",
+            "http://printer.home.arpa/",
+            "http://home.arpa/",
+            "http://intranet/",
+            "http://wiki./",
+            "http://127.0.0.1/",
+            "http://10.1.2.3/",
+            "http://172.16.0.1/",
+            "http://192.168.1.20/",
+            "http://169.254.1.1/",
+            "http://0.0.0.0:8000/",
+            "http://100.64.0.1/",
+            "http://100.127.255.254:3000/",
+            "http://[::1]/",
+            "http://[fd00::1]/",
+            "http://[fe80::1]/",
+            "http://[::ffff:10.0.0.1]/",
+        ] {
+            assert!(
+                viewer_may_open(true, url).is_err(),
+                "{url} should be host-only"
+            );
+            assert!(viewer_may_open(false, url).is_ok(), "the host loads {url}");
+        }
+    }
+
+    #[test]
+    fn a_guest_may_open_public_pages() {
+        for url in [
+            "https://example.com/",
+            "https://lan.example.com/",
+            "https://10.example.com/",
+            "https://100.64.example.com/",
+            "https://internal.example/",
+            "http://100.128.0.1/",
+            "http://100.63.255.255/",
+            "http://8.8.8.8/",
+            "http://[2001:db8::1]/",
+        ] {
+            assert!(
+                viewer_may_open(true, url).is_ok(),
+                "{url} should be loadable"
+            );
+        }
     }
 }

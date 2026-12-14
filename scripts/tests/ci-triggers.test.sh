@@ -95,6 +95,29 @@ done
 classify_case workflow_dispatch src/main.ts true
 classify_case schedule "" true
 
+# A cache saved from a PR or queue ref is visible only to that ref, so it fills the repository's
+# cache quota without warming any later run. Caches save only on main: setup-node's `cache:`
+# input saves on every ref, and every actions/cache/save step needs a main-only condition.
+wf=.github/workflows/ci.yml
+if grep -nE '^[[:space:]]+cache:[[:space:]]' "$wf"; then
+  echo "FAIL $wf uses setup-node's cache input, which saves on every ref"
+  fail=1
+else
+  echo "ok   $wf leaves setup-node's per-ref cache off"
+fi
+unguarded=$(awk '
+  /^      - / { if (save && !main) print start; save = 0; main = 0; start = NR }
+  /uses: actions\/cache\/save@/ { save = 1 }
+  /^        if: .*github\.ref == .refs\/heads\/main./ { main = 1 }
+  END { if (save && !main) print start }
+' "$wf" | paste -sd, -)
+if [ -n "$unguarded" ]; then
+  echo "FAIL $wf saves a cache on any ref (steps at lines $unguarded)"
+  fail=1
+else
+  echo "ok   $wf saves caches only on main"
+fi
+
 # ci.yml names each release-script test, so one added to scripts/tests/ without a line there would
 # never run. Every test file must have its own `bash <file>` line (present, not proven to run).
 # Read once, not piped into grep -q: under pipefail, grep exiting at its match can fail the writer.
@@ -104,6 +127,20 @@ for t in scripts/tests/*.test.sh; do
     echo "ok   $t runs in CI"
   else
     echo "FAIL $t is not run by .github/workflows/ci.yml"
+    fail=1
+  fi
+done
+
+# GitHub keeps 10 GB of caches per repository and evicts the oldest past that. A Rust cache saved
+# from a pull request or queue ref (about 1 GB each) helps no later run, but it can evict main's.
+# Every rust-cache step must save only on main.
+for wf in .github/workflows/*.yml; do
+  uses=$(grep -c 'uses: Swatinem/rust-cache@' "$wf")
+  scoped=$(grep -c "save-if: \${{ github.ref == 'refs/heads/main' }}" "$wf")
+  if [ "$uses" -le "$scoped" ]; then
+    echo "ok   $wf saves Rust caches on main only"
+  else
+    echo "FAIL $wf has $uses rust-cache step(s) but $scoped main-only save-if"
     fail=1
   fi
 done

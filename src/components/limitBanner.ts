@@ -3,7 +3,7 @@
 import { call, refreshProject, render, state } from "../app";
 import type { AccountView } from "../accounts";
 import { button, h } from "../dom";
-import { type HeldCook, type LastMove, limitBanner, movedLine, moveProblem, pauseBanner, type PausedCook } from "../limitBannerLogic";
+import { announcement, type HeldCook, type LastMove, limitBanner, type LimitBanner, movedLine, moveProblem, pauseBanner, type PausedCook } from "../limitBannerLogic";
 import { stop } from "../stop";
 
 const POLL_MS = 60_000;
@@ -40,11 +40,12 @@ export function limitBar(now = Date.now()): HTMLElement | null {
   const b = pauseBanner(accounts, pausedCooks(), nowSec, held) ?? limitBanner(accounts, nowSec);
   const moved = movedLine(lastMove, nowSec);
   const back = moved && lastMove ? h("div", { class: "limit-moved" }, h("span", {}, moved), backButton(lastMove)) : null;
-  const why = problem ? h("p", { class: "limit-problem", role: "alert" }, problem) : null;
-  if (!b) return back || why ? h("div", { class: "limit-bar limit-info", role: "status" }, back, why) : null;
+  const why = problem ? h("p", { class: "limit-problem" }, problem) : null;
+  announce(b, moved);
+  if (!b) return back || why ? h("div", { class: "limit-bar limit-info" }, back, why) : null;
   return h(
     "div",
-    { class: `limit-bar limit-${b.level}`, role: b.level === "info" ? "status" : "alert" },
+    { class: `limit-bar limit-${b.level}` },
     h("div", { class: "limit-main" }, h("span", {}, b.text), b.moveTo ? moveButton() : null),
     back,
     why,
@@ -87,12 +88,22 @@ function moveButton(): HTMLElement {
   return b;
 }
 
+// The bar is rebuilt on every render and poll, and a new alert node is read out again each time,
+// so screen readers hear the banner from one region outside the redrawn window instead, made once
+// and empty so its first message is a change, and told only when what it says changes.
+const live = document.body.appendChild(h("div", { class: "visually-hidden limit-live", "aria-live": "assertive" }));
+function announce(b: LimitBanner | null, moved: string | null): void {
+  const text = [announcement(b), moved, problem].filter(Boolean).join(" ");
+  if (live.textContent !== text) live.textContent = text;
+}
+
 /** Every cook kitchen reports as paused, across the projects whose status Yoke has read. */
 function pausedCooks(): PausedCook[] {
   const out: PausedCook[] = [];
   for (const [project, st] of state.status) {
     if (typeof st !== "object" || !("agents" in st)) continue;
-    for (const a of st.agents) if (a.state === "paused" && a.paused) out.push({ paused: a.paused, backend: a.backend, account: a.account, project, name: a.name });
+    const host = state.projects.find((p) => p.id === project)?.kitchen.host;
+    for (const a of st.agents) if (a.state === "paused" && a.paused) out.push({ paused: a.paused, backend: a.backend, account: a.account, host, project, name: a.name });
   }
   return out;
 }

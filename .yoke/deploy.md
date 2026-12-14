@@ -8,7 +8,7 @@ Checked 2026-12-14 against main. Each claim names the file it comes from. This i
 |---|---|---|
 | Desktop app (macOS, Apple silicon only) | Signed, notarized DMG plus auto-update files on this repo's GitHub Releases | `scripts/release-local.sh`, `.github/workflows/release.yml`, `src-tauri/tauri.conf.json` |
 | Relay | Cloudflare Worker: `relay-staging.yoke.is` (default env) and, in `env.production`, routes on `yoke.is` (`/api/rooms*`, `/api/orgs/*`, `/api/health`, `/join/*`) | `relay/wrangler.toml`, `relay/README.md` |
-| yoke.is site | Cloudflare Worker serving static files, in the private repo yoke-is/yoke-site | that repo's `README.md` ("Deploy") |
+| yoke.is site | Cloudflare Worker serving static files, in the private repo yoke-is/yoke-site | that repo's `README.md` ("Deploy") and `.github/workflows/test.yml` |
 | iPhone app | Not shipped. CI builds it unsigned for the simulator; "Signing and TestFlight upload come later" | `.github/workflows/ios.yml` |
 
 ## Release and deploy steps
@@ -19,20 +19,20 @@ Checked 2026-12-14 against main. Each claim names the file it comes from. This i
 3. The script prints the files to upload: the DMG (also uploaded as `Yoke.dmg`) and the updater files. Uploading them and publishing the GitHub Release is a separate step. The exact upload commands aren't in the repo: **unknown**.
 4. `.github/workflows/release.yml` can do the same build in CI on a `v*` tag or a manual run, and attaches it to a *draft* release. The last three tag-triggered runs show `cancelled` or no result (`gh run list -w release.yml`). Whether CI or the local build is the path in use: **unknown** from the repo alone. `AGENTS.md` says releases are cut locally.
 
-**Relay** (`relay/README.md`, `relay/package.json`): `cd relay && npm ci && npm test && npm run typecheck`, then `npm run deploy:staging` (staging only) or `npx wrangler deploy --env production`. Several relay sections are marked "not deployed" in `relay/README.md` (agent mail, Memory provisioning, account deletion, credit accounts). Which of those are live in production: **unknown**.
+**Relay** (`relay/README.md`, `relay/package.json`): `cd relay && npm ci && npm test && npm run typecheck`, then `npm run deploy:staging` (staging only) or `npx wrangler deploy --env production`. Several relay sections are marked "not deployed" in `relay/README.md` (agent mail, Memory provisioning, credit accounts). Which of those are live in production: **unknown**. Account deletion is routed in production (`yoke.is/api/account`, 401 without a token) but refuses with 503 until the production Worker has `SPARKLE_PARTNER_KEY` and `CLERK_SECRET_KEY`; on 2026-12-14 it had no secrets at all.
 
-**yoke.is site** (yoke-site `README.md`): `npx wrangler@4 deploy` from that repo, with a Cloudflare API token from the maintainer's credential store. No build step.
+**yoke.is site** (yoke-site `.github/workflows/test.yml`): merging to that repo's main deploys it. The `Test` workflow runs the tests, then `wrangler deploy` (skipped if a newer main exists), then `ops/verify-live.mjs`. No build step. A manual `npx wrangler@4 deploy` with a Cloudflare API token also works (yoke-site `README.md`).
 
 ## Verify what's live
 
 - Desktop: `gh release list -R yoke-is/yoke` (latest published release). The app checks `https://github.com/yoke-is/yoke/releases/latest/download/latest.json` (`src-tauri/tauri.conf.json`, `requireSignedVersion: true`). The download link `…/releases/latest/download/Yoke.dmg` moves only when a release is published, never for a draft (`release.yml` header).
 - Relay: `GET https://yoke.is/api/health` and `https://relay-staging.yoke.is/api/health` return `{service: "yoke-relay", protocol}` (`relay/src/index.ts`). They report the protocol, not the deployed commit, so the deployed relay commit is **unknown**.
-- Site: the page itself. The yoke-site README doesn't say how to read the deployed commit: **unknown**.
+- Site: the `deploy` job of yoke-site's `Test` run for the merge commit (`gh run list -R yoke-is/yoke-site -w test.yml -b main`), whose last step checks the production files, and the page itself.
 
 ## Human actions required
 
 - **Signing and notarization** (desktop): a Developer ID Application identity in the releaser's keychain, a notarization credential, and the updater signing key with its password (`scripts/release-local.sh` header). In CI these are secrets in the `release` environment (`release.yml` header).
 - **Publishing a release** is irreversible and asks a person first (`AGENTS.md` "Releasing").
 - **Relay production deploy**: Cloudflare credentials. The Clerk and APNs settings live in the Cloudflare dashboard, and `keep_vars = true` keeps them through a deploy (`relay/README.md`). The credits Durable Object migration is to be applied "only through the normal reviewed deployment" (`relay/README.md`).
-- **Site deploy**: a Cloudflare API token (yoke-site `README.md`).
+- **Site deploy**: none beyond merging. The workflow holds the Cloudflare token as a repository secret (yoke-site `.github/workflows/test.yml`).
 - **iPhone**: Apple team signing keys and TestFlight setup, not done yet (`ios.yml`).

@@ -15,9 +15,10 @@ try{
  // The fixture uses the built-in board, independently of any developer's optional local dump.
  await page.route('**/dev/beads.local.json*',route=>route.fulfill({status:404,contentType:'application/json',headers:{'access-control-allow-origin':'*'},body:'{}'}));
  // Each wrapper address replays, in order, the responses Rust's protocol gave one token (dev/previewWrapper.check.mjs).
- const requests=new Map();
+ const requests=new Map();const frameLoads=new Map();
  await page.route('**/dev/visual-preview-wrapper/*',route=>{
   const url=route.request().url();const n=requests.get(url)??0;requests.set(url,n+1);
+  if(route.request().resourceType()==='document')frameLoads.set(url,(frameLoads.get(url)??0)+1);
   const recorded=wrapper.responses[Math.min(n,wrapper.responses.length-1)];
   return route.fulfill({status:recorded.status,headers:recorded.headers,body:recorded.body});
  });
@@ -34,6 +35,8 @@ try{
  await preview.getByRole('button',{name:'Try the demo',exact:true}).click();
  const expected='You’re on the demo list';await preview.getByRole('button',{name:expected,exact:true}).waitFor({timeout:4000});
  const wrapperUrl=await page.locator('.page-live-layer iframe').getAttribute('src');
+ const wrapperKey=new URL(wrapperUrl,page.url()).href;
+ assert.equal(requests.get(wrapperKey),1,'the frame requested its one-use wrapper exactly once; seen: '+JSON.stringify([...requests]));
  assert.equal(await page.evaluate(async url=>(await fetch(url)).status,wrapperUrl),404,'consumed wrappers cannot be requested again');
  const isolated=await preview.locator('body').evaluate(()=>{let blocked=false;try{void parent.document.body;}catch{blocked=true;}return{blocked,ipc:typeof window.__TAURI_INTERNALS__};});
  assert.deepEqual(isolated,{blocked:true,ipc:'undefined'});
@@ -45,6 +48,9 @@ try{
  await page.screenshot({path:out+'/'+engine+'-expanded.png'});
  await page.locator('.page-live-layer').getByRole('button',{name:'Close preview',exact:true}).click();
  await preview.getByRole('button',{name:expected,exact:true}).waitFor();
+ assert.equal(frameLoads.get(wrapperKey),1,'expanding and closing moves the live frame without requesting its wrapper again');
+ // Positional: the explicit fetch above is this script's only other request for the address.
+ assert.equal(requests.get(wrapperKey),2,'only the explicit repeat fetch followed the first load');
  await page.locator('.page-live-layer').getByRole('button',{name:'Reload',exact:true}).click();
  await preview.getByRole('button',{name:'Try the demo',exact:true}).waitFor();
  await page.evaluate(async()=>{const stop=await import('/src/stop.ts');await stop.stopAll('key');});

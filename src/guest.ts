@@ -10,7 +10,8 @@ import { controlContext, withContext } from "./context";
 import { button, h, img } from "./dom";
 import type { KitchenStatus, Project, UiError } from "./logic";
 import { authorName, queuedBehind, type Author, type ChatEvent } from "./thread";
-import { selectionTagLine } from "./drag/tag";
+import { quotedContext } from "./components/chatReply";
+import { showInChat } from "./components/chatView";
 import { SETUP_PENDING, startSetup } from "./setup";
 import { AUTO_KEY } from "./voice/controller";
 import { shownName, signedIn, signedInPerson } from "./signin";
@@ -178,9 +179,13 @@ async function refreshGuest() {
 export function guestBanner(): HTMLElement | null {
   const v = state.joined;
   if (!v) return null;
-  const why = v.removed
-    ? "The host removed you from this room. Leave it to join another."
-    : v.problem
+  const why = v.deleted
+    ? "The host deleted this room. Leave it to join another."
+    : v.left_org
+    ? "You're no longer in the host's organization, so this room is closed to you. Leave it to join another."
+    : v.removed
+      ? "The host removed you from this room. Leave it to join another."
+      : v.problem
       ? v.problem
       : !v.connected
         ? "Can't reach the room right now. Messages you send wait here and go when it's back."
@@ -249,7 +254,9 @@ export function pendingTurns(p: Project): HTMLElement[] {
     return h(
       "div",
       { class: "msg me pending" },
-      m.context ? selectionTagLine(m.context) : null,
+      m.context
+        ? quotedContext(m.context, { events: () => chat.threads.get(p.id) ?? [], show: (k) => showInChat(p.id, k), choose: () => {} })
+        : null,
       h("div", { class: "bubble" }, m.text),
       h(
         "div",

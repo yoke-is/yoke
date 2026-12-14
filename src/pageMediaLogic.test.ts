@@ -15,8 +15,9 @@ describe("page media references", () => {
   it.each(["javascript:alert(1)","file:///tmp/index.html","data:text/html,hello","https://user:password@example.test/","http://tauri.localhost/","http://ipc.localhost/","http://yoke-preview.localhost/token"])("refuses unsafe URL %s", url => {
     expect(pageUrl(url)).toBeNull();expect(pageMedia(block({url}))).toBeNull();
   });
-  it.each(["http://localhost:3000","http://127.1:4000","http://[::1]:8000","http://192.168.1.20","http://172.16.2.3","http://box.local"])("marks %s host-only for remote viewers", src => expect(hostOnlyPage(new URL(src).href)).toBe(true));
+  it.each(["http://localhost:3000","http://127.1:4000","http://[::1]:8000","http://192.168.1.20","http://172.16.2.3","http://box.local","http://router.lan/","http://build.internal:8080","http://nas.home/","http://printer.home.arpa/","http://home.arpa/","http://intranet/","http://wiki./","http://100.64.0.1/","http://100.127.255.254:3000","http://[fd00::1]/","http://[fe80::1]/","http://[::ffff:10.0.0.1]/","http://0.0.0.0:8000"])("marks %s host-only for remote viewers", src => expect(hostOnlyPage(new URL(src).href)).toBe(true));
   it("does not mistake public names for private IPv6 addresses", () => expect(hostOnlyPage("https://fdesign.example/")).toBe(false));
+  it.each(["https://example.com/","https://lan.example.com/","https://10.example.com/","https://127.foo.net/","https://100.64.example.com/","https://internal.example/","http://100.128.0.1/","http://100.63.255.255/","http://8.8.8.8/","http://[2001:db8::1]/"])("leaves public %s loadable for remote viewers", src => expect(hostOnlyPage(src)).toBe(false));
   it("deduplicates a capture and retains a newer revision", () => {
     const first = {url:"https://example.test/work",id:"landing",revision:"r1"};
     expect(taskMedia([],"task-1",[fence(first),fence(first),fence({...first,revision:"r2"})]).map(page => page.kind === "page" ? page.revision : "image")).toEqual(["r1","r2"]);

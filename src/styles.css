@@ -43,6 +43,19 @@ input, select { font: inherit; color: inherit; }
 .pane-handle::after { content: ""; position: absolute; inset: 0 3px; background: transparent; transition: background 0.12s; }
 .pane-handle:hover::after, .pane-handle:focus-visible::after, .resizing .pane-handle::after { background: var(--line); }
 .resizing { cursor: col-resize; user-select: none; }
+/* A closable side panel on the right of a view (components/sidePanel.ts), in the agents panel's look. */
+.side-panel { position: relative; flex: none; display: flex; flex-direction: column; min-width: 0; min-height: 0; width: var(--side-panel-w, 420px); border-left: 1px solid var(--rule); background: var(--white); }
+.side-panel-head { display: flex; align-items: flex-start; gap: 8px; padding: 14px 12px 8px 18px; flex: none; }
+.side-panel-titles { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1; }
+.side-panel-kicker { font: 600 11px/1 var(--text); color: var(--muted); text-transform: capitalize; }
+.side-panel-head h3 { font-size: 16px; margin: 0; overflow-wrap: anywhere; }
+.side-panel-close { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: var(--radius-control); color: var(--muted); cursor: pointer; }
+.side-panel-close:hover, .side-panel-close:focus-visible { color: var(--ink); background: rgba(21, 20, 15, .06); }
+.side-panel-body { flex: 1; min-height: 0; overflow: auto; padding: 4px 18px 16px; }
+.side-panel-resize { position: absolute; z-index: 2; left: -4px; top: 0; bottom: 0; width: 8px; cursor: col-resize; touch-action: none; }
+.side-panel-resize::after { content: ""; position: absolute; inset: 0 3px; background: transparent; transition: background 0.12s; }
+.side-panel-resize:hover::after, .side-panel-resize:focus-visible::after, .resizing .side-panel-resize::after { background: var(--line); }
+.side-panel-resize:focus-visible { outline: none; }
 .window > main { min-height: 0; overflow: auto; }
 
 /* Sidebar */
@@ -117,16 +130,14 @@ input, select { font: inherit; color: inherit; }
 .modes { display: inline-flex; padding: 2px; border-radius: var(--radius-control); background: rgba(21, 20, 15, 0.06); }
 .modes button { white-space: nowrap; padding: 4px 14px; border-radius: var(--radius-chip); font-weight: 500; color: var(--muted); }
 .view-toggle button { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; }
-.chat-tab { display: inline-flex; align-items: center; border-radius: 6px; }
-.chat-tab[data-active="true"] { background: var(--white); box-shadow: 0 0.5px 2px rgba(21, 20, 15, 0.22); }
-.view-toggle .chat-tab button[aria-pressed="true"] { background: none; box-shadow: none; }
-.agent-chat-toggle { display: inline-flex; align-items: center; gap: 5px; padding: 0 9px 0 8px; border-left: 1px solid var(--rule); font-size: 11px; color: var(--muted); white-space: nowrap; cursor: pointer; }
-.agent-chat-toggle input { width: 12px; height: 12px; margin: 0; accent-color: var(--ink); }
 /* Inline after the tab's name: a corner badge would sit over the next tab. */
 .view-toggle .badge { min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 4px; background: var(--bad, #a61b1b); color: #fff; font: 600 10px/16px var(--text); text-align: center; pointer-events: none; }
 .bar-acts { display: inline-flex; gap: 4px; }
 .bar-act { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border-radius: var(--radius-control); color: var(--muted); font-weight: 500; white-space: nowrap; }
 .bar-act:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
+.bar-icon { display: inline-flex; align-items: center; padding: 6px; border-radius: var(--radius-control); color: var(--muted); }
+.bar-icon:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
+.bar-icon[aria-pressed="true"] { background: rgba(21, 20, 15, 0.08); color: var(--ink); }
 .dialog .room > div { margin: 0 0 6px; }
 .dialog .bots .row { display: flex; gap: 6px; margin: 8px 0 0; }
 .dialog .bots input { flex: 1; min-width: 0; font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; }
@@ -379,6 +390,14 @@ button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--sid
     var(--white);
 }
 .panel h2 { font: 600 12px/1 var(--text); color: var(--muted); margin: 0 0 12px; }
+/* The agent-to-agent chat log takes the right-hand column at its own, draggable width. */
+.window.side-open { grid-template-columns: var(--side-w, 232px) minmax(0, 1fr) auto; }
+/* A saved width can't squeeze the main view in a smaller window: it keeps VIEW_MIN (sidePanel.ts),
+   or half the space beside the sidebar when that's too narrow for both. */
+.window > .side-panel { max-width: max(calc((100vw - var(--side-w, 232px)) / 2), calc(100vw - var(--side-w, 232px) - 320px)); }
+.side-panel[data-panel="agent-chat-log"] .side-panel-body { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
+.agent-chat-log { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 18px 16px; }
+.agent-chat-log .msg { margin: 0 0 8px; }
 .agents { list-style: none; margin: 0; padding: 0; }
 .agent { display: grid; grid-template-columns: 10px 1fr; gap: 4px 10px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--rule); }
 .agent b { font-weight: 600; }
@@ -510,6 +529,7 @@ button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--sid
 .stop-bar .spacer { flex: 1; }
 .stop-bar .stop-error { font-weight: 600; }
 /* Plan-limit banner: blue from 80%, yellow from 90%, red from 95% (src/limitBannerLogic.ts). */
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .limit-bar { padding: 8px 16px; font-size: 13px; line-height: 1.4; display: flex; flex-direction: column; gap: 6px; border-bottom: 1px solid var(--rule); }
 .limit-main, .limit-moved { display: flex; align-items: center; gap: 12px; }
 .limit-bar .limit-move, .limit-bar .limit-back { margin-left: auto; flex: none; }
@@ -535,10 +555,35 @@ button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--sid
 .message-media { margin: 8px 0; }
 .message-image { display: block; padding: 0; border: 1px solid var(--rule); border-radius: 6px; overflow: hidden; cursor: zoom-in; background: transparent; max-width: 100%; }
 .message-image img { display: block; max-width: 100%; width: auto; max-height: 240px; object-fit: contain; }
+.message-image.loading img, .message-image.missing img { background: var(--rule); }
+.message-image:not(.sized).loading img, .message-image:not(.sized).missing img { width: 240px; height: 160px; }
 .image-scrim { position: fixed; inset: 0; z-index: 10000; display: grid; place-items: center; background: #15140fcc; padding: 24px; }
 .image-dialog { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; max-width: 100%; max-height: 100%; }
 .image-dialog img { max-width: 100%; max-height: calc(100vh - 100px); object-fit: contain; border-radius: 6px; background: white; }
 
+/* Share of agents per project: the sidebar badge and the split dialog. */
+/* The badge rests left of the trash button's slot, so the trash appearing on hover moves nothing. */
+.projects li > .alloc-badge { position: absolute; top: 7px; right: 30px; padding: 1px 5px; border-radius: 4px; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted); background: rgba(21, 20, 15, 0.05); }
+.projects li > .alloc-badge:hover { color: var(--ink); background: rgba(21, 20, 15, 0.1); }
+.projects li:has(> .alloc-badge) > .proj { padding-right: 72px; }
+.dialog.alloc { width: min(560px, calc(100vw - 48px)); }
+/* The bar doesn't clip, so a divider beside a 0% share, on the bar's edge, stays whole and grabbable;
+   the end segments carry the bar's rounding instead. */
+.alloc-bar { display: flex; height: 40px; margin: 14px 0 12px; border-radius: 6px; background: var(--side); user-select: none; touch-action: none; }
+.alloc-seg:first-child { border-radius: 6px 0 0 6px; }
+.alloc-seg:last-child { border-radius: 0 6px 6px 0; }
+.alloc-seg { flex: 0 0 auto; min-width: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; font: 600 12px/1 var(--display); color: var(--ink); white-space: nowrap; }
+.alloc-divider { flex: 0 0 4px; margin: 0 -2px; position: relative; z-index: 1; background: var(--white); cursor: col-resize; }
+.alloc-divider::before { content: ""; position: absolute; inset: 0 -6px; }
+.alloc-divider:hover, .alloc-divider:focus-visible { background: var(--ink); outline: none; }
+.alloc-legend { list-style: none; margin: 0 0 14px; padding: 0; }
+.alloc-legend li { display: grid; grid-template-columns: 12px 1fr 44px 110px; align-items: center; gap: 8px; padding: 3px 0; }
+.alloc-legend b { text-align: right; font-variant-numeric: tabular-nums; }
+.alloc-swatch { width: 12px; height: 12px; border-radius: 3px; }
+.alloc-note { color: var(--muted); font-size: 12px; }
+.alloc-total-row { display: block; margin: 0 0 10px; }
+.alloc-total { width: 56px; margin: 0 4px; padding: 3px 6px; font: inherit; border: 1px solid var(--line); border-radius: 5px; }
+.alloc-pending { margin: 10px 0 0; font-size: 12px; color: var(--muted); }
 /* Wide reply tables scroll inside their message instead of widening the chat. */
 .markdown-table { max-width: 100%; overflow-x: auto; margin: 8px 0; }
 .markdown-table table { border-collapse: collapse; width: max-content; min-width: 100%; }
@@ -575,3 +620,12 @@ button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--sid
 .shortcut-sheet dl { display: grid; grid-template-columns: 1fr auto; gap: 6px 16px; margin: 0; }
 .shortcut-sheet dt { color: var(--ink); }
 .shortcut-sheet dd { margin: 0; justify-self: end; }
+.agent-log-earlier, .chat-earlier { display: block; margin: 6px auto 12px; font-size: 12px; color: var(--muted, #6b6a66); cursor: pointer; }
+.agent-request-controls { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); color: var(--ink); }
+.agent-request-status { color: #55534b; font-size: 12px; }
+.agent-request-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.agent-request-controls button { padding: 4px 8px; border: 1px solid var(--rule); border-radius: 4px; background: white; }
+.agent-request-controls button:disabled { color: #66645d; background: #f1f0eb; }
+.agent-request-confirm { margin-top: 8px; padding: 10px; border: 1px solid #ffb200; border-radius: 4px; background: #fff9e8; }
+.agent-request-confirm p, .agent-request-error { margin: 0 0 8px; }
+.agent-request-confirm label { display: flex; align-items: center; gap: 6px; }

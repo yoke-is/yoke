@@ -49,6 +49,10 @@
 .settings .phone-paired .help { margin: 0 0 8px; }
 .settings .phone-list { list-style: none; margin: 0 0 14px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .settings .phone-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; max-width: 420px; }
+.settings .room-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.settings .room-rows li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; max-width: 640px; }
+.settings .room-rows .row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.settings button.danger { color: var(--danger); }
 .settings .voiceprint p { margin: 0 0 10px; }
 .settings .voiceprint .passage blockquote { margin: 0 0 12px; padding: 10px 14px; background: var(--side); font-size: 15px; line-height: 1.5; color: var(--ink); }
 .settings .instruction-updates h3 { font-size: 13.5px; margin: 14px 0 4px; }

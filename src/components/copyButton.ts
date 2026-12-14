@@ -14,7 +14,15 @@ export function copyableReply(text: string): string {
     .trim();
 }
 
-export function copyButton(text: () => string, label: string, size = 14): HTMLButtonElement {
+/** Put `text` on the clipboard. Text still being prepared goes as a pending clipboard item, so
+ *  the write stays part of the click that asked for it. */
+function writeClipboard(text: string | Promise<string>): Promise<void> {
+  if (typeof text === "string") return navigator.clipboard.writeText(text);
+  if (typeof ClipboardItem !== "undefined") return navigator.clipboard.write([new ClipboardItem({ "text/plain": text.then((t) => new Blob([t], { type: "text/plain" })) })]);
+  return text.then((t) => navigator.clipboard.writeText(t));
+}
+
+export function copyButton(text: () => string | Promise<string>, label: string, size = 14): HTMLButtonElement {
   const b = document.createElement("button");
   b.type = "button";
   b.className = "copy";
@@ -37,7 +45,7 @@ export function copyButton(text: () => string, label: string, size = 14): HTMLBu
     e.stopPropagation();
     // Through a promise, so a missing clipboard (it throws) fails like a refused write.
     Promise.resolve()
-      .then(() => navigator.clipboard.writeText(text()))
+      .then(() => writeClipboard(text()))
       .then(
         () => flash("copied"),
         (err) => (console.error("copy", err), flash("failed")),

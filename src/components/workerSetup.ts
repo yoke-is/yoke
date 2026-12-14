@@ -1,6 +1,6 @@
 import { call } from "../app";
 import { button, h } from "../dom";
-import { parentFolder, workerProblem, type NearbyMac, type WorkerFolders, type WorkerTarget, type WorkerCheck } from "../workerSetupLogic";
+import { macLabel, parentFolder, signinStep, workerProblem, type NearbyMac, type WorkerFolders, type WorkerTarget, type WorkerCheck, unreadableHistory } from "../workerSetupLogic";
 import "../workerSetup.css";
 
 /** The worker's own refusals are worded for the person; anything else may be raw tool output. */
@@ -35,13 +35,15 @@ export function workerSetup(): HTMLElement {
   const lookAgain = button("Look again", () => void look(), "link");
   lookAgain.hidden = true;
   let autoName = "";
+  let picked: NearbyMac | null = null;
   const choose = (m: NearbyMac) => {
+    picked = m;
     if (host.input.value !== m.host) closeBrowser();
     host.input.value = m.host;
     if (!name.input.value.trim() || name.input.value === autoName) name.input.value = autoName = m.name;
   };
   const showAddress = () => { host.label.hidden = false; typeInstead.hidden = true; };
-  host.input.addEventListener("input", () => { closeBrowser(); macs.querySelectorAll<HTMLInputElement>("input").forEach(r => r.checked = false); });
+  host.input.addEventListener("input", () => { picked = null; closeBrowser(); macs.querySelectorAll<HTMLInputElement>("input").forEach(r => r.checked = false); });
   let looking = 0;
   async function look() {
     const mine = ++looking;
@@ -112,6 +114,14 @@ export function workerSetup(): HTMLElement {
   let signing = false;
   let awaitingExchange = false;
   let deadline = 0;
+  /** Yoke stopped polling a sign-in (ten minutes passed, or a check failed) and says so. */
+  let timedOut = false;
+  const WAIT_MS = 600_000;
+  const wait = () => { signing = true; timedOut = false; deadline = Date.now() + WAIT_MS; };
+  /** The sign-in page didn't open; said in the step itself so a later check doesn't wipe it. */
+  let noBrowser = false;
+  const openSignin = (url: string) => call("open_url", { url }).then(() => { noBrowser = false; paint(); }, () => { noBrowser = true; paint(); });
+  let mac = "";
   let attemptedStart = false;
   const check = button("Check this Mac", () => void run("worker_check"), "btn");
   const cancel = button("Cancel setup", () => void run("worker_cancel"), "link");
@@ -134,6 +144,7 @@ export function workerSetup(): HTMLElement {
     if (!current) { authCode.value = ""; return; }
     const c = current;
     const supervisor = c.provider === "claude";
+    const step = c.phase === "signin" ? signinStep(c, mac, { exchanging: awaitingExchange, timedOut }) : null;
     if (!(c.phase === "signin" && c.url && supervisor)) authCode.value = "";
     const typing = document.activeElement === authCode;
     const [start, end] = [authCode.selectionStart, authCode.selectionEnd];
@@ -141,22 +152,26 @@ export function workerSetup(): HTMLElement {
       c.demo ? h("p", { class: "note" }, "Browser preview — no Mac is contacted.") : null,
       c.tools.length ? h("p", {}, `${c.free_gb.toFixed(1)} GB available`) : null,
       h("ul", { class: "worker-tools" }, ...c.tools.map(t => h("li", {}, h("span", { class: t.ready ? "worker-ready" : "worker-missing" }, t.ready ? "Ready" : "Needed"), t.id))),
-      h("p", {}, c.detail),
+      // The sign-in step says what the Mac's own line would, naming the app and the Mac.
+      step ? null : h("p", {}, c.detail),
       c.phase === "blocked" && c.tools.length > 0 && c.free_gb < 6 ? button("Clean old setup downloads", () => void run("worker_cleanup"), "btn") : null,
+      unreadableHistory(c.detail) || unreadableHistory(error.textContent) ? button("Repair setup history", () => void run("worker_repair_history"), "btn") : null,
       c.cleanup_pending ? button("Retry setup", () => void run("worker_start"), "btn primary") : null,
       c.phase === "missing" ? button("Set up this Mac", () => void run("worker_install"), "btn primary") : null,
-      c.phase === "signin" && !c.code && !c.url ? button(supervisor ? "Sign in to Claude" : "Sign in to Codex", () => void run("worker_login"), "btn primary") : null,
-      c.phase === "signin" && c.url ? h("div", { class: "worker-signin" },
-        h("p", {}, supervisor ? "Sign in with your Claude account for the swarm supervisor. Paste the code from the browser here." : "Sign in with your ChatGPT account for Codex workers."),
-        c.code ? h("code", {}, c.code) : null,
-        button("Open sign-in", () => void call("open_url", { url: c.url }), "btn"),
-        supervisor ? h("label", {}, "Claude sign-in code", authCode) : null,
-        supervisor ? button("Complete Claude sign-in", submitCode, "btn") : null,
-        button("Check sign-in", () => void run("worker_status"), "btn")) : null,
+      step ? h("div", { class: "worker-signin" },
+        step.stage === "start" ? null : h("h4", {}, step.title),
+        h("p", {}, step.say),
+        noBrowser && (step.stage === "waiting" || step.stage === "paste") ? h("p", { class: "worker-error", role: "alert" }, "Yoke couldn't open your browser. Use “Open the sign-in page again”.") : null,
+        step.stage === "waiting" && c.code ? h("code", { class: "worker-code", "aria-label": "Sign-in code" }, c.code) : null,
+        step.stage === "start" || step.stage === "timedOut" ? button(step.title, () => void run("worker_login"), step.stage === "start" ? "btn primary" : "btn") : null,
+        step.stage === "timedOut" ? button("Keep checking", () => { wait(); void run("worker_status"); }, "btn primary") : null,
+        // A code corrected while the first one was being exchanged stays in reach.
+        ...(step.stage === "paste" || (step.stage === "exchanging" && authCode.value) ? [h("label", {}, "Code from the Claude page", authCode), button("Complete Claude sign-in", submitCode, "btn primary")] : []),
+        step.stage === "waiting" || step.stage === "paste" ? button("Open the sign-in page again", () => void openSignin(c.url!), "link") : null) : null,
       c.phase === "ready" ? button("Start worker agents", () => void run("worker_start"), "btn primary") : null,
-      !busy && c.phase !== "running" ? button("Check again", () => void run("worker_check"), "link") : null,
+      !busy && c.phase !== "running" && c.phase !== "signin" ? button("Check again", () => void run("worker_check"), "link") : null,
       c.phase === "running" || c.project || attemptedStart || c.cleanup_pending ? button("Disconnect worker", () => void run("worker_disconnect"), "btn") : null,
-      !busy && !signing ? button("Choose another Mac", () => { generation++; authCode.value = ""; signing = false; awaitingExchange = false; attemptedStart = false; current = null; result.replaceChildren(); paint(); }, "link") : null,
+      !busy && !signing ? button("Choose another Mac", () => { generation++; authCode.value = ""; signing = false; timedOut = false; awaitingExchange = false; attemptedStart = false; current = null; result.replaceChildren(); paint(); }, "link") : null,
     ));
     result.querySelectorAll<HTMLButtonElement>("button").forEach(b => b.disabled = busy);
     if (typing && authCode.isConnected) { authCode.focus(); authCode.setSelectionRange(start, end); }
@@ -168,7 +183,10 @@ export function workerSetup(): HTMLElement {
       if (!target.host && host.label.hidden) { showAddress(); error.textContent = "Pick a Mac, or type its address."; return; }
       const problem = workerProblem(target);
       if (problem) { error.textContent = problem; return; }
+      mac = macLabel(target.host, picked);
     }
+    if (command !== "worker_status") timedOut = false;
+    if (command !== "worker_status") noBrowser = false;
     if (command === "worker_start") attemptedStart = true;
     if (command === "worker_cancel") authCode.value = "";
     const mine = ++generation;
@@ -179,7 +197,9 @@ export function workerSetup(): HTMLElement {
     const previousProvider = current?.provider;
     let succeeded = false;
     try { const next = await call<WorkerCheck>("worker_setup", { target: signinCode ? {...target, signin_code: signinCode} : target, action: command.slice(7) }); if (mine !== generation) return; current = next; if (command === "worker_disconnect") attemptedStart = false; succeeded = true; error.textContent = ""; }
-    catch (e) { if (mine !== generation) return; signing = false; awaitingExchange = false;
+    catch (e) { if (mine !== generation) return; // A failed check while waiting says so and keeps the step it was on (an accepted Claude code stays accepted).
+      if (signing && command === "worker_status") timedOut = true; else awaitingExchange = false;
+      signing = false;
       const revealed = command === "worker_check" && !host.input.value.includes("@");
       if (command === "worker_check") showAddress();
       if (command === "worker_start") { try { const recovered = await call<WorkerCheck>("worker_setup", {target,action:"status"}); if (mine !== generation) return; current = recovered; } catch { /* Keep the last confirmed facts. */ } }
@@ -189,12 +209,14 @@ export function workerSetup(): HTMLElement {
     if (previousProvider && current?.provider !== previousProvider) { signing = false; awaitingExchange = false; }
     // A code corrected while the Mac was answering is newer than the one accepted, so keep it.
     if (command === "worker_login_code" && succeeded && authCode.value.trim() === signinCode) authCode.value = "";
-    if (command === "worker_login_code" && succeeded && current?.provider === "claude") { signing = true; awaitingExchange = true; deadline = Date.now() + 600_000; }
-    if (command === "worker_login" && succeeded) { awaitingExchange = false; signing = true; deadline = Date.now() + 600_000; }
+    if (command === "worker_login_code" && succeeded && current?.provider === "claude") { wait(); awaitingExchange = true; }
+    if (command === "worker_login" && succeeded) { awaitingExchange = false; wait(); if (current?.url) void openSignin(current.url); }
+    // A sign-in already under way when the Mac is checked is waited on the same way.
+    if (succeeded && !signing && !timedOut && current?.phase === "signin" && current.url && current.provider !== "claude") wait();
     if (succeeded && current?.phase === "ready" && ["worker_status", "worker_install"].includes(command)) { signing = false; void run("worker_start"); }
     else if (signing && current?.phase === "signin" && !(current.provider === "claude" && current.url && !awaitingExchange)) setTimeout(() => {
       if (mine !== generation) return;
-      if (!built?.isConnected || Date.now() >= deadline) { signing = false; paint(); return; }
+      if (!built?.isConnected || Date.now() >= deadline) { signing = false; timedOut = Date.now() >= deadline; paint(); return; }
       void run("worker_status");
     }, 2000);
     else if (current?.phase !== "signin") signing = false;
