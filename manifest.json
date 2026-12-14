@@ -1,5 +1,5 @@
 {
-  "source": "1d0db1d30a83989c049be707a4e76a0040280c1b",
+  "source": "62a7a8a1d1b6d0609c4553dc7bd5a2f99cb3fc3c",
   "dirty": false,
   "version": "0.1.13",
   "images": [
@@ -23,13 +23,6 @@
       "width": 1440,
       "height": 960,
       "kind": "app"
-    },
-    {
-      "file": "demo-memory.png",
-      "alt": "Graphite drawing: exploring connected project memories",
-      "width": 320,
-      "height": 180,
-      "kind": "demo"
     },
     {
       "file": "demo-agent-row.png",
