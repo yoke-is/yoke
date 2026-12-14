@@ -199,6 +199,11 @@ pub struct KitchenBridge {
     config: Mutex<Config>,
     control_dir: PathBuf,
     seed_lock: Mutex<()>,
+    swarm_lock: Mutex<()>,
+    swarm_pass: Mutex<()>,
+    verified_swarms: Mutex<std::collections::BTreeMap<String, (String, KitchenRef)>>,
+    pending_swarms: Mutex<std::collections::BTreeSet<String>>,
+    swarm_failures: Mutex<std::collections::BTreeMap<String, Instant>>,
     /// False when config.json exists but couldn't be read: then it's never
     /// overwritten, so a passing problem can't wipe the user's settings.
     persist: bool,
@@ -249,11 +254,79 @@ impl KitchenBridge {
             config: Mutex::new(config),
             control_dir,
             seed_lock: Mutex::new(()),
+            swarm_lock: Mutex::new(()),
+            swarm_pass: Mutex::new(()),
+            verified_swarms: Mutex::new(Default::default()),
+            pending_swarms: Mutex::new(Default::default()),
+            swarm_failures: Mutex::new(Default::default()),
             persist,
             last_lookup: Mutex::new(None),
             guest: AtomicBool::new(false),
             canvas_lock: Mutex::new(()),
         }
+    }
+
+    pub(crate) fn swarm_verified(&self, p: &Project) -> bool {
+        self.verified_swarms
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&p.id)
+            == Some(&(p.folder.clone(), p.kitchen.clone()))
+    }
+
+    pub(crate) fn verify_swarm(&self, p: &Project) {
+        self.verified_swarms
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(p.id.clone(), (p.folder.clone(), p.kitchen.clone()));
+    }
+
+    pub(crate) fn swarm_retry_ready(&self, id: &str) -> bool {
+        self.swarm_failures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(30))
+    }
+
+    pub(crate) fn swarm_failed(&self, id: &str, failed: bool) {
+        let mut failures = self
+            .swarm_failures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if failed {
+            failures.insert(id.to_string(), Instant::now());
+        } else {
+            failures.remove(id);
+        }
+    }
+
+    pub(crate) fn swarm_pending(&self, id: &str, pending: bool) {
+        let mut ids = self
+            .pending_swarms
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if pending {
+            ids.insert(id.to_string());
+        } else {
+            ids.remove(id);
+        }
+    }
+
+    pub(crate) fn swarm_pass(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.swarm_pass.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub(crate) fn pending_swarm_ids(&self) -> Vec<String> {
+        self.pending_swarms
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn swarm_lock(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.swarm_lock.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub(crate) fn canvas_lock(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -505,10 +578,7 @@ impl KitchenBridge {
         }
         let mut full = vec![program.clone()];
         full.extend(rest.iter().cloned());
-        let script = if first == "kitchen"
-            && rest.first().map(String::as_str) == Some("open")
-            && rest.iter().any(|arg| arg == "--resume")
-        {
+        let script = if first == "kitchen" && rest.first().map(String::as_str) == Some("open") {
             remote_resume_script(cwd, &full, timeout)
         } else {
             remote_script(cwd, &full)
@@ -535,7 +605,7 @@ impl KitchenBridge {
     }
 
     /// Run `script` with `/bin/sh -s` and the remote login PATH, over shared ssh.
-    fn ssh(&self, host: &str, script: &str, timeout: Duration) -> Result<Output> {
+    pub(crate) fn ssh(&self, host: &str, script: &str, timeout: Duration) -> Result<Output> {
         self.ssh_connected(host, script, timeout)
             .map(|(out, _)| out)
     }
@@ -622,14 +692,22 @@ impl KitchenBridge {
     /// New remote saves require a successful read-only connection check, so
     /// their stored address is one the app actually reached. Host-key metadata
     /// must be durable before a new project can depend on it after reload.
+    #[cfg(test)]
     pub(crate) fn add_remote_project(
         &self,
         name: &str,
         folder: &str,
         mut kitchen: KitchenRef,
     ) -> Result<Project> {
+        kitchen.host = self.reachable_host(&kitchen.host)?;
+        Ok(self.store.add_project(name, folder, kitchen)?)
+    }
+
+    /// The address a read-only connection check to `host` actually reached, with any
+    /// host-key alias it needed saved first, so a project stored under it works after reload.
+    pub(crate) fn reachable_host(&self, host: &str) -> Result<String> {
         let (out, address) = self
-            .ssh_connected(&kitchen.host, ":\n", CALL_TIMEOUT)
+            .ssh_connected(host, ":\n", CALL_TIMEOUT)
             .map_err(|error| match error {
                 BridgeError::Unreachable(reason) => {
                     BridgeError::Unreachable(format!("{reason}; the remote project was not added"))
@@ -641,21 +719,17 @@ impl KitchenBridge {
             })?;
         if !out.success() {
             return Err(BridgeError::Failed(format!(
-                "Remote project was not added: the connection check failed on {}: {}",
-                kitchen.host,
+                "Remote project was not added: the connection check failed on {host}: {}",
                 out.stderr.trim()
             )));
         }
-        kitchen.host = address;
         {
             let c = self.config.lock().unwrap();
-            if c.ssh_host_key_aliases
-                .contains_key(ssh_hostname(&kitchen.host))
-            {
+            if c.ssh_host_key_aliases.contains_key(ssh_hostname(&address)) {
                 self.save_config(&c)?;
             }
         }
-        Ok(self.store.add_project(name, folder, kitchen)?)
+        Ok(address)
     }
 
     /// Run one SSH attempt without interpreting its exit status.
@@ -787,10 +861,64 @@ impl KitchenBridge {
             .map_err(|e| format!("Couldn't read the projects to find their swarms: {e}"))?
             .unwrap_or_default();
         let mut out: Vec<KitchenRef> = Vec::new();
+        let pending = self
+            .pending_swarms
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let mut hosts = std::collections::BTreeMap::new();
         for p in &projects {
-            let k = self.kitchen_of(p).unwrap_or_else(|_| p.kitchen.clone());
-            if !out.contains(&k) {
-                out.push(k);
+            if !p.kitchen.name.is_empty() && !out.contains(&p.kitchen) {
+                out.push(p.kitchen.clone());
+            }
+            if p.kitchen.name.is_empty() || pending.contains(&p.id) {
+                let kitchens = hosts
+                    .entry(p.kitchen.host.clone())
+                    .or_insert_with(|| self.list_kitchens(&p.kitchen.host).unwrap_or_default());
+                let mut found = false;
+                for k in kitchens.iter().filter(|k| k.running) {
+                    let matches = !p.folder.is_empty()
+                        && k.cwd.as_deref().is_some_and(|cwd| {
+                            if p.is_local() {
+                                fs::canonicalize(cwd).unwrap_or_else(|_| PathBuf::from(cwd))
+                                    == fs::canonicalize(&p.folder)
+                                        .unwrap_or_else(|_| PathBuf::from(&p.folder))
+                            } else {
+                                Path::new(cwd.trim_end_matches('/'))
+                                    == Path::new(p.folder.trim_end_matches('/'))
+                            }
+                        });
+                    if matches {
+                        found = true;
+                        let reference = KitchenRef {
+                            host: p.kitchen.host.clone(),
+                            name: k.name.clone(),
+                        };
+                        if !out.contains(&reference) {
+                            out.push(reference);
+                        }
+                    }
+                }
+                // Preserve an unresolved target in Stop's report; never substitute an unrelated swarm.
+                if !found && p.kitchen.name.is_empty() && !out.contains(&p.kitchen) {
+                    out.push(p.kitchen.clone());
+                }
+            }
+        }
+        // A routing repair must not erase Stop's knowledge of the previous swarm.
+        let actions = self.store.actions().unwrap_or_else(|error| {
+            eprintln!("yoke: could not read additional Stop targets from repair history: {error}");
+            Vec::new()
+        });
+        for action in actions {
+            if action.kind == crate::store::ActionKind::OwnTeam
+                && projects.iter().any(|p| p.id == action.project)
+            {
+                if let Some(before) = action.before.filter(|k| !k.name.is_empty()) {
+                    if !out.contains(&before) {
+                        out.push(before);
+                    }
+                }
             }
         }
         Ok(out)
@@ -1075,10 +1203,57 @@ impl KitchenBridge {
 
     /// The project's kitchen, discovering (and saving) it when not yet known.
     pub fn kitchen_of(&self, project: &Project) -> Result<KitchenRef> {
+        if self
+            .pending_swarms
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&project.id)
+        {
+            return Err(BridgeError::Invalid(
+                "This project's swarm is not ready. Check its folder and setup, then retry.".into(),
+            ));
+        }
         if !project.kitchen.name.is_empty() {
             return Ok(project.kitchen.clone());
         }
-        let found = self.discover(&project.kitchen.host)?;
+        if project.folder.is_empty() {
+            return Err(BridgeError::Invalid(
+                "Edit this project's folder to prepare its own swarm.".into(),
+            ));
+        }
+        let _guard = self.swarm_lock.try_lock().map_err(|_| {
+            BridgeError::Invalid("The project's swarm is being prepared. Try again shortly.".into())
+        })?;
+        let all = self.store.load_projects()?.unwrap_or_default();
+        let mut candidates: Vec<_> = self
+            .list_kitchens(&project.kitchen.host)?
+            .into_iter()
+            .filter(|k| {
+                k.running
+                    && !all.iter().any(|other| {
+                        other.id != project.id
+                            && other.kitchen.host == project.kitchen.host
+                            && other.kitchen.name == k.name
+                    })
+                    && (project.folder.is_empty()
+                        || k.cwd.as_deref().is_some_and(|cwd| {
+                            if project.is_local() {
+                                std::fs::canonicalize(cwd).unwrap_or_else(|_| PathBuf::from(cwd))
+                                    == std::fs::canonicalize(&project.folder)
+                                        .unwrap_or_else(|_| PathBuf::from(&project.folder))
+                            } else {
+                                Path::new(cwd.trim_end_matches('/'))
+                                    == Path::new(project.folder.trim_end_matches('/'))
+                            }
+                        }))
+            })
+            .collect();
+        if candidates.len() != 1 {
+            return Err(BridgeError::Invalid(
+                "Edit this project's folder to prepare its own swarm.".into(),
+            ));
+        }
+        let found = candidates.remove(0);
         let p = self.store.modify_project(&project.id, |p| {
             if p.kitchen.name.is_empty() {
                 p.kitchen.name = found.name.clone();
@@ -1088,14 +1263,6 @@ impl KitchenBridge {
             }
         })?;
         Ok(p.kitchen)
-    }
-
-    /// The running kitchen on `host` (the first, if several run).
-    pub fn discover(&self, host: &str) -> Result<KitchenInfo> {
-        self.list_kitchens(host)?
-            .into_iter()
-            .find(|k| k.running)
-            .ok_or_else(|| BridgeError::Failed(format!("no running swarm on {host}")))
     }
 
     /// Projects, writing the first-run set when there is none yet: `seed.json`
@@ -1138,14 +1305,22 @@ impl KitchenBridge {
                 remote_agent: None,
                 improving: false,
             };
-            // Best effort: an unreachable host keeps the project, unresolved.
+            // Resolve only explicit folder/name metadata; never adopt the first running swarm.
             if p.kitchen.name.is_empty() || p.folder.is_empty() {
-                if let Ok(k) = self.discover(&p.kitchen.host) {
-                    if p.kitchen.name.is_empty() {
-                        p.kitchen.name = k.name;
-                    }
-                    if p.folder.is_empty() {
-                        p.folder = k.cwd.unwrap_or_default();
+                if let Ok(kitchens) = self.list_kitchens(&p.kitchen.host) {
+                    let found = kitchens.into_iter().find(|k| {
+                        k.running
+                            && ((!p.kitchen.name.is_empty() && k.name == p.kitchen.name)
+                                || (!p.folder.is_empty()
+                                    && k.cwd.as_deref() == Some(p.folder.as_str())))
+                    });
+                    if let Some(k) = found {
+                        if p.kitchen.name.is_empty() {
+                            p.kitchen.name = k.name;
+                        }
+                        if p.folder.is_empty() {
+                            p.folder = k.cwd.unwrap_or_default();
+                        }
                     }
                 }
             }
@@ -2619,6 +2794,32 @@ esac
     }
 
     #[test]
+    fn new_remote_project_swarm_uses_the_desktop_session() {
+        let rig = gui_rig();
+        fs::write(rig.dir.path().join("resume-success"), "").unwrap();
+        let out = rig
+            .bridge
+            .run(
+                "box",
+                Some(rig.dir.path().to_str().unwrap()),
+                &[
+                    "kitchen".into(),
+                    "open".into(),
+                    "--detach".into(),
+                    "--no-wait".into(),
+                ],
+                CALL_TIMEOUT,
+            )
+            .unwrap();
+        assert!(out.success());
+        assert!(out.stdout.contains("--no-wait"));
+        assert!(!out.stdout.contains("--resume"));
+        let log = fs::read_to_string(rig.dir.path().join("launchctl.log")).unwrap();
+        assert!(log.contains("bootstrap gui/"));
+        assert!(log.contains("bootout gui/"));
+    }
+
+    #[test]
     fn remote_resume_runs_in_gui_session_with_path_argv_and_exit_preserved() {
         let rig = gui_rig();
         let out = rig
@@ -3012,11 +3213,11 @@ esac
         rig.project(LOCAL, "chef", "/work/chef");
         rig.project(LOCAL, "chef", "/work/chef2");
         rig.project("box", "chef", "/work/chef");
-        // Not known yet: found as this host's running kitchen.
+        // Unknown routing stays unresolved; never borrow another project's swarm.
         rig.project(LOCAL, "", "/work/new");
         let mut found = crate::stop::Kitchens::targets(&rig.bridge).unwrap();
         found.sort_by(|a, b| (&a.host, &a.name).cmp(&(&b.host, &b.name)));
-        let want: Vec<KitchenRef> = [("box", "chef"), (LOCAL, "chef")]
+        let want: Vec<KitchenRef> = [("box", "chef"), (LOCAL, ""), (LOCAL, "chef")]
             .iter()
             .map(|(h, n)| KitchenRef {
                 host: h.to_string(),
@@ -3510,9 +3711,9 @@ esac
     }
 
     #[test]
-    fn kitchen_of_discovers_the_running_kitchen_and_keeps_a_rename() {
+    fn kitchen_of_resolves_only_the_project_folder_and_keeps_a_rename() {
         let rig = Rig::new();
-        let p = rig.project("box", "", "");
+        let p = rig.project("box", "", "/work/chef");
         rig.bridge
             .store()
             .rename_project(&p.id, "Renamed", None)
@@ -3549,11 +3750,7 @@ esac
             .collect();
         assert_eq!(
             view,
-            vec![
-                ("Here", "/here", "mine"),
-                ("Box", "/work/chef", "chef"),
-                ("Down", "", "")
-            ]
+            vec![("Here", "/here", "mine"), ("Box", "", ""), ("Down", "", "")]
         );
         // Seeding happens once: the saved list is returned from then on.
         let again = rig.bridge.ensure_seeded().unwrap();

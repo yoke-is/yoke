@@ -70,7 +70,7 @@ use bridge::{BridgeError, KitchenBridge, KitchenInfo};
 use chat::{Event, Polled, Threads};
 use serde::Serialize;
 use std::sync::Arc;
-use store::{KitchenRef, Project, Store};
+use store::{Project, Store};
 use tauri::State;
 
 type Bridge = Arc<KitchenBridge>;
@@ -120,6 +120,7 @@ const HOST_ONLY: &[&str] = &[
     "terminal_resize",
     "terminal_close",
     "add_project",
+    "ensure_project_swarms",
     "rename_project",
     "set_chief",
     "set_remote_agent",
@@ -357,6 +358,11 @@ async fn list_projects(b: State<'_, Bridge>, g: GuestState<'_>) -> R<Vec<Project
         return Ok(g.projects());
     }
     blocking(&b, |b| Ok(b.ensure_seeded()?)).await
+}
+
+#[tauri::command]
+async fn ensure_project_swarms(b: State<'_, Bridge>) -> R<team::SwarmReport> {
+    blocking(&b, |b| Ok(team::prepare_swarms(b)?)).await
 }
 
 /// What this copy of Yoke is, and the joined room if it is a guest.
@@ -741,18 +747,14 @@ async fn add_project(
         } else {
             host.trim().to_string()
         };
-        // A project on this Mac always gets its own kitchen, so its own sous.
-        if host == store::LOCAL {
-            return Ok(setup::open_named(b, folder.trim(), &name)?);
-        }
-        Ok(b.add_remote_project(
-            &name,
-            folder.trim(),
-            KitchenRef {
-                host,
-                name: kitchen.trim().to_string(),
-            },
-        )?)
+        let _ = kitchen;
+        // A remote Mac is saved by the address the connection check actually reached.
+        let host = if host == store::LOCAL {
+            host
+        } else {
+            b.reachable_host(&host)?
+        };
+        Ok(setup::open_named_on(b, &host, folder.trim(), &name)?)
     })
     .await
 }
@@ -763,9 +765,16 @@ async fn rename_project(
     id: String,
     name: String,
     subtitle: Option<String>,
+    folder: Option<String>,
 ) -> R<Project> {
     blocking(&b, move |b| {
-        Ok(b.store().rename_project(&id, &name, subtitle.as_deref())?)
+        Ok(setup::edit_project(
+            b,
+            &id,
+            &name,
+            subtitle.as_deref(),
+            folder.as_deref(),
+        )?)
     })
     .await
 }
@@ -3232,6 +3241,7 @@ pub fn run() {
             attention::notify,
             list_projects,
             add_project,
+            ensure_project_swarms,
             rename_project,
             set_chief,
             set_remote_agent,
