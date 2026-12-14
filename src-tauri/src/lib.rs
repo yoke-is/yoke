@@ -97,6 +97,7 @@ const HOST_ONLY: &[&str] = &[
     "presence_destinations",
     "presence_retry",
     "capacity_estimate",
+    "set_allocation",
     "set_risk_levels",
     // The host's own project kitchens.
     "stop_suspended_kitchens",
@@ -1570,6 +1571,12 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
         })
     })
     .await
+}
+
+/// Save the person's split of agents across projects, which every sous's preamble reads.
+#[tauri::command]
+async fn set_allocation(b: State<'_, Bridge>, allocation: store::Allocation) -> R<()> {
+    blocking(&b, move |b| Ok(b.store().set_allocation(&allocation)?)).await
 }
 
 #[tauri::command]
@@ -3334,6 +3341,7 @@ pub fn run() {
             open_in_app,
             get_settings,
             capacity_estimate,
+            set_allocation,
             ai_status,
             set_ai_enabled,
             set_guidelines,
