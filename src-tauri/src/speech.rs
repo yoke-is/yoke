@@ -357,7 +357,8 @@ fn on_event(inner: &Mutex<Inner>, generation: u64, ev: SynthEvent) {
     };
     let emit = Arc::clone(&cur.emit);
     if !matches!(out, TtsEvent::Word { .. }) {
-        if cur.ends_playback {
+        // The final paragraph's end, or any failure, ends the playback and spends its charge.
+        if cur.ends_playback || matches!(out, TtsEvent::Error { .. }) {
             inner.playing = None;
         }
         inner.current = None;
@@ -405,7 +406,7 @@ mod commands {
         voice: Option<String>,
         rate: f64,
         reply_key: String,
-        last: Option<bool>,
+        last: bool,
     ) -> Result<(), UiError> {
         let ai_enabled = !bridge.config().no_ai_enabled;
         let emit: Emit = Arc::new(move |ev| {
@@ -417,7 +418,7 @@ mod commands {
             voice,
             rate,
             reply_key,
-            last: last.unwrap_or(false),
+            last,
         };
         speech.speak(req, ai_enabled, emit).map_err(|r| UiError {
             kind: r.kind().into(),
@@ -757,12 +758,12 @@ mod tests {
     }
 
     #[test]
-    fn the_last_paragraph_failing_ends_the_playback() {
+    fn any_paragraph_failing_ends_the_playback() {
         let (speech, stub, _seen, emit) = setup();
         speech.record_charge("r1");
-        let mut last = req("p1", "a", "r1");
-        last.last = true;
-        speech.speak(last, true, Arc::clone(&emit)).unwrap();
+        speech
+            .speak(req("p1", "a", "r1"), true, Arc::clone(&emit))
+            .unwrap();
         stub.sink(0)(SynthEvent::Error("no audio".into()));
         assert_eq!(
             speech.speak(req("p1", "a", "r1"), true, emit),
