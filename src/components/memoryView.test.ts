@@ -502,6 +502,26 @@ describe("the Memory view", () => {
     savedMemory("p1", "nope");
     expect(calls.filter(([c]) => c === "memories_list")).toHaveLength(1);
   });
+
+  it("redraws after a pill's background read only when the saved list changed", async () => {
+    const { savedMemory, PILL_MS } = await import("./memoryView");
+    const { render } = await import("../app");
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    try {
+      vi.mocked(render).mockClear();
+      savedMemory("p9", "gone");
+      await flush();
+      expect(render).toHaveBeenCalledTimes(1);
+      // The pill still names a memory that isn't there: a later read finds the same list.
+      now.mockReturnValue(1_000_000 + PILL_MS + 1);
+      savedMemory("p9", "gone");
+      await flush();
+      expect(calls.filter(([c, a]) => c === "memories_list" && a?.id === "p9")).toHaveLength(2);
+      expect(render).toHaveBeenCalledTimes(1);
+    } finally {
+      now.mockRestore();
+    }
+  });
 });
 
 describe("unsaved memory drafts", () => {

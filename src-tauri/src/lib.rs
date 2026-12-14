@@ -111,6 +111,8 @@ const HOST_ONLY: &[&str] = &[
     "drawing_save",
     "sketch_draft",
     "chat_cancel",
+    // Reads an image out of the host's thread file; a guest's room sends its images inline.
+    "chat_image",
     // The terminal is the person's own shell on this Mac.
     "terminal_open",
     "terminal_write",
@@ -996,7 +998,19 @@ async fn chat_history(
         return from_room(g.with(&id, |r| r.thread()));
     }
     let t = Arc::clone(t.inner());
-    blocking(&b, move |_| Ok(t.load(&id)?)).await
+    blocking(&b, move |_| Ok(t.history(&id)?)).await
+}
+
+/// The data URL behind an image reference in the window's copy of a thread (`chat_history`
+/// sends images that way so the thread loads without their bytes).
+#[tauri::command]
+async fn chat_image(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    reference: String,
+) -> R<String> {
+    let t = Arc::clone(t.inner());
+    blocking(&b, move |_| Ok(t.image(&reference)?)).await
 }
 
 /// Send `text` in project `id`'s thread to project `to`'s chief of staff, or
@@ -1190,7 +1204,10 @@ async fn chat_poll(
         return from_room(g.with(&id, |r| Polled::whole(r.thread())));
     }
     let t = Arc::clone(t.inner());
-    blocking(&b, move |b| Ok(t.poll_with_activity(b, &id, since)?)).await
+    blocking(&b, move |b| {
+        Ok(t.poll_with_activity(b, &id, since)?.refer_images(&id))
+    })
+    .await
 }
 
 /// Post what the project's Concierge left in its outbox; returns what was recorded after
@@ -1210,7 +1227,8 @@ async fn chat_outbox(
     let t = Arc::clone(t.inner());
     let s = Arc::clone(s.inner());
     blocking(&b, move |b| {
-        Ok(t.outbox_since(b, &id, &|| !s.is_stopped(), since)?)
+        Ok(t.outbox_since(b, &id, &|| !s.is_stopped(), since)?
+            .refer_images(&id))
     })
     .await
 }
@@ -3199,6 +3217,7 @@ pub fn run() {
             undo_project_action,
             dismiss_project_action,
             chat_history,
+            chat_image,
             chat_send,
             presence_state,
             presence_set,
