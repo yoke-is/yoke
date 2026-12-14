@@ -55,11 +55,14 @@ async function createRoom(request: Request, env: Env): Promise<Response> {
   const room = randomHex(16);
   const directory = env.DIRECTORY.get(env.DIRECTORY.idFromName(token.user));
   if (!(await directory.claimRoom(room, org, kind, ROOM_QUOTA))) return json({ error: "room_quota", message: ROOM_QUOTA_MESSAGE }, 403);
-  const created = await env.ROOMS.get(env.ROOMS.idFromName(room)).init(org, token.user, person, kind, room);
-  if (!created) {
-    await directory.releaseRoom(room);
-    return json({ error: "conflict" }, 409);
+  let created = false;
+  try {
+    created = await env.ROOMS.get(env.ROOMS.idFromName(room)).init(org, token.user, person, kind, room);
+  } finally {
+    // A room that wasn't made must not hold one of the person's slots.
+    if (!created) await directory.releaseRoom(room);
   }
+  if (!created) return json({ error: "conflict" }, 409);
   return json({ room, org, kind }, 201);
 }
 
