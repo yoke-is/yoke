@@ -47,6 +47,15 @@ it("routes project, agent, setting and action results through existing navigatio
   openCommandPalette(); search("autonomy"); key("Enter"); expect(app.setMode).toHaveBeenCalledWith({ kind: "settings" }); expect(routes.focusSettingsSection).toHaveBeenCalledWith("Autonomy");
   openCommandPalette(); search("add agent"); key("Enter"); expect(routes.openDialog).toHaveBeenCalledWith("bots", "remote");
 });
+it("leaves Settings before opening a dialog, since Settings hides the dialog layer", () => {
+  for (const [query, kind] of [["add agent", "bots"], ["invite", "invite"]]) {
+    vi.clearAllMocks();
+    openCommandPalette(); search(query); key("Enter");
+    expect(routes.openDialog).toHaveBeenCalledWith(kind, "local");
+    expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
+    expect(app.setMode.mock.invocationCallOrder[0]).toBeLessThan(routes.openDialog.mock.invocationCallOrder[0]);
+  }
+});
 it("shows loading and failure honestly, preserves a query, and ignores a closed session's late response", async () => {
   let resolve!: (rows: any[]) => void;
   app.call.mockImplementation((_cmd, { id }) => id === "local" ? new Promise(r => { resolve = r; }) : Promise.reject(new Error("private ssh detail")));
