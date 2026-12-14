@@ -67,10 +67,11 @@ stale() {
 
 held=""
 acquire() {
-  local n i d deadline
+  local n i d deadline began
   n=$(cap)
   mkdir -p "$slots_dir" 2>/dev/null && [ -w "$slots_dir" ] || return 1
-  deadline=$(( $(date +%s) + timeout ))
+  began=$(date +%s)
+  deadline=$(( began + timeout ))
   local said=""
   while :; do
     for (( i = 0; i < n; i++ )); do
@@ -82,6 +83,8 @@ acquire() {
           rm -rf "$d"; return 1
         fi
         held="$d"
+        # Said only after a wait, so a log can tell time spent queueing from the work's own time.
+        [ -z "$said" ] || echo "slot.sh: got a slot after $(( $(date +%s) - began ))s; starting" >&2
         return 0
       fi
       # Reclaim by renaming first, so two waiters don't both remove the same slot. A waiter can
@@ -91,7 +94,10 @@ acquire() {
         rm -rf "$d.stale.$$"
       fi
     done
-    [ "$(date +%s)" -lt "$deadline" ] || return 1
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      echo "slot.sh: no slot came free in $(( $(date +%s) - began ))s; running anyway" >&2
+      return 1
+    fi
     if [ -z "$said" ]; then
       echo "slot.sh: all $n heavy-work slots are busy; waiting (scripts/slot.sh --status lists them)" >&2
       said=1

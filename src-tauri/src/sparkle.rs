@@ -42,14 +42,20 @@ struct Reading(PathBuf);
 impl Reading {
     fn take(path: &Path) -> Reading {
         loop {
-            let mut busy = READING.lock().unwrap_or_else(|e| e.into_inner());
-            if !busy.iter().any(|p| p == path) {
-                busy.push(path.to_path_buf());
-                return Reading(path.to_path_buf());
+            if let Some(reading) = Self::try_take(path) {
+                return reading;
             }
-            drop(busy);
             std::thread::sleep(Duration::from_millis(200));
         }
+    }
+
+    fn try_take(path: &Path) -> Option<Reading> {
+        let mut busy = READING.lock().unwrap_or_else(|e| e.into_inner());
+        if busy.iter().any(|p| p == path) {
+            return None;
+        }
+        busy.push(path.to_path_buf());
+        Some(Reading(path.to_path_buf()))
     }
 }
 
@@ -202,6 +208,7 @@ pub enum MemoryState {
     },
     Ready {
         moments: Vec<Moment>,
+        feedback: Vec<crate::moment_noise::Feedback>,
         /// Kinds Sparkle can't find for this key's organization: it defines no live moment for them.
         missing: Vec<String>,
         /// Lines were just sent and Sparkle may find more in them than it has so far.
@@ -220,6 +227,8 @@ struct Cache {
     #[serde(default, skip_serializing)]
     pending: Option<String>,
     moments: Vec<Moment>,
+    #[serde(default)]
+    noise: crate::moment_noise::Ledger,
     #[serde(default)]
     chat_metered: bool,
     /// The conversation new lines go to, while Sparkle keeps it open.
@@ -459,6 +468,7 @@ pub struct Followed {
 /// A project's moments, and whether Sparkle may still be reading lines this read sent.
 #[derive(Debug)]
 pub struct Read {
+    pub feedback: Vec<crate::moment_noise::Feedback>,
     pub moments: Vec<Moment>,
     pub reading: bool,
 }
@@ -486,6 +496,18 @@ fn merge(kept: &mut Vec<Moment>, got: Vec<RawMoment>, origins: &HashMap<String, 
     }
 }
 
+impl Cache {
+    /// Keep what Sparkle found and count each new find for its moment's noise rate.
+    fn found(&mut self, got: Vec<RawMoment>, origins: &HashMap<String, Origin>) {
+        merge(&mut self.moments, got, origins);
+        self.noise.observe(
+            self.moments
+                .iter()
+                .map(|m| (m.id.as_str(), m.kind.as_str())),
+        );
+    }
+}
+
 /// The project's moments. Lines Sparkle hasn't been sent go to the project's open conversation
 /// (a new one when there is none, or Sparkle has ended it), each line once; then the
 /// conversation's stream is followed for what Sparkle found, for `wait` after sending and
@@ -505,7 +527,9 @@ pub fn read(
     let path = dir.join("memory").join(format!("{project}.json"));
     let _one = Reading::take(&path);
     let (turns, origins) = turns(events, host);
-    let mut cache = read_json::<Cache>(&path).ok().flatten().unwrap_or_default();
+    let mut cache = read_json::<Cache>(&path)
+        .map_err(|_| "Couldn't read this project's local Memory history. In Settings, turn Memory off and on for this project to reset its local history. Sparkle keeps what it was sent.".to_string())?
+        .unwrap_or_default();
     if api.uses_chat_metering() && !cache.chat_metered {
         cache.open = None;
         cache.chat_metered = true;
@@ -531,7 +555,12 @@ pub fn read(
     };
     // A moment kept from before moments carried their human is credited now. Only when that
     // changes something: a moment whose lines have scrolled out stays untraced.
-    let mut changed = false;
+    let mut changed = cache.noise.observe(
+        cache
+            .moments
+            .iter()
+            .map(|m| (m.id.as_str(), m.kind.as_str())),
+    );
     for m in cache.moments.iter_mut().filter(|m| m.message.is_none()) {
         if let Some(o) = first_origin(&m.turn_ids, &origins) {
             m.human = o.human.clone();
@@ -566,7 +595,7 @@ pub fn read(
         // that fails, it goes anyway: those moments are not read again.
         if let Ok(got) = api.follow(&old.id, old.last_event.as_deref(), CATCH_UP) {
             changed |= !got.moments.is_empty();
-            merge(&mut cache.moments, got.moments, &origins);
+            cache.found(got.moments, &origins);
         }
     }
     if new.is_empty() && cache.open.is_none() {
@@ -574,6 +603,7 @@ pub fn read(
             keep(&cache)?;
         }
         return Ok(Read {
+            feedback: cache.noise.dismissed(),
             moments: cache.moments,
             reading: false,
         });
@@ -639,6 +669,7 @@ pub fn read(
             // failure is reported while its acknowledgement remains checkpointed.
             if new.is_empty() {
                 return Ok(Read {
+                    feedback: cache.noise.dismissed(),
                     moments: cache.moments,
                     reading: false,
                 });
@@ -652,12 +683,94 @@ pub fn read(
     if got.ended {
         cache.open = None;
     }
-    merge(&mut cache.moments, got.moments, &origins);
+    cache.found(got.moments, &origins);
     keep(&cache)?;
     Ok(Read {
         reading: !new.is_empty() && !got.ended,
+        feedback: cache.noise.dismissed(),
         moments: cache.moments,
     })
+}
+
+#[derive(Debug, Serialize, Default)]
+pub struct Noise {
+    pub rates: Vec<crate::moment_noise::Rate>,
+    pub unavailable: Vec<String>,
+}
+
+/// Read atomic local checkpoints without waiting for the network reader.
+pub fn noise(dir: &Path, projects: &[String]) -> Noise {
+    let mut rows = std::collections::BTreeMap::<String, crate::moment_noise::Rate>::new();
+    let mut unavailable = Vec::new();
+    for project in projects {
+        let path = dir.join("memory").join(format!("{project}.json"));
+        let mut cache = match read_json::<Cache>(&path) {
+            Ok(Some(cache)) => cache,
+            Ok(None) => continue,
+            Err(_) => {
+                unavailable.push(project.clone());
+                continue;
+            }
+        };
+        cache.noise.observe(
+            cache
+                .moments
+                .iter()
+                .map(|m| (m.id.as_str(), m.kind.as_str())),
+        );
+        for rate in cache.noise.rates() {
+            let row = rows
+                .entry(rate.kind.clone())
+                .or_insert_with(|| crate::moment_noise::Rate {
+                    kind: rate.kind.clone(),
+                    ..Default::default()
+                });
+            row.fires += rate.fires;
+            row.dismissed += rate.dismissed;
+        }
+    }
+    Noise {
+        rates: rows.into_values().collect(),
+        unavailable,
+    }
+}
+
+/// Serialized with reading so feedback cannot be overwritten by a stream checkpoint.
+#[allow(clippy::too_many_arguments)]
+pub fn feedback(
+    dir: &Path,
+    project: &str,
+    moment: &str,
+    dismissed: bool,
+    expected: Option<u64>,
+    actor: &str,
+    still_on: StillOn,
+) -> Result<Vec<crate::moment_noise::Feedback>, String> {
+    let path = dir.join("memory").join(format!("{project}.json"));
+    let _one = Reading::try_take(&path)
+        .ok_or("Memory is still reading this project. Try again in a moment.")?;
+    let mut cache = read_json::<Cache>(&path)
+        .map_err(|_| "Couldn't read this project's local Memory history. In Settings, turn Memory off and on for this project to reset its local history. Sparkle keeps what it was sent.".to_string())?
+        .ok_or("No found moments are available yet.")?;
+    cache.noise.observe(
+        cache
+            .moments
+            .iter()
+            .map(|m| (m.id.as_str(), m.kind.as_str())),
+    );
+    if !still_on() {
+        forget(dir, project);
+        return Err("Memory is off for this project.".into());
+    }
+    cache
+        .noise
+        .feedback(moment, dismissed, expected, actor, crate::chat::now_ms())?;
+    write_json(&path, &cache).map_err(|e| e.to_string())?;
+    if !still_on() {
+        forget(dir, project);
+        return Err("Memory is off for this project.".into());
+    }
+    Ok(cache.noise.dismissed())
 }
 
 /// Conservative content seconds needed by this read. No work means the completed cache can
@@ -689,6 +802,7 @@ pub fn cached(dir: &Path, project: &str) -> MemoryState {
         .flatten()
         .unwrap_or_default();
     MemoryState::Ready {
+        feedback: cache.noise.dismissed(),
         moments: cache.moments,
         missing: Vec::new(),
         reading: false,
@@ -1292,6 +1406,153 @@ mod tests {
             })
         }
     }
+    #[test]
+    fn feedback_survives_stream_replay_restart_and_opt_out() {
+        // Its own project id: feedback refuses to wait while any test reads "p1".
+        let dir = tempfile::tempdir().unwrap();
+        let api = fake();
+        let events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
+        read(
+            &api,
+            dir.path(),
+            "p-feedback",
+            "Search",
+            &events,
+            "Marcus Webb",
+            WAIT,
+            ON,
+        )
+        .unwrap();
+        let actions = feedback(dir.path(), "p-feedback", "mom_1", true, None, "Ada", ON).unwrap();
+        assert_eq!(actions.len(), 1);
+        assert_eq!(
+            read(
+                &api,
+                dir.path(),
+                "p-feedback",
+                "Search",
+                &events,
+                "Marcus Webb",
+                WAIT,
+                ON
+            )
+            .unwrap()
+            .feedback,
+            actions
+        );
+        for state in [
+            cached(dir.path(), "p-feedback"),
+            paused(dir.path(), "p-feedback", "Paused."),
+        ] {
+            match state {
+                MemoryState::Ready { feedback, .. } => assert_eq!(feedback, actions),
+                other => panic!("{other:?}"),
+            }
+        }
+        let rates = noise(dir.path(), &["p-feedback".into()]).rates;
+        assert_eq!((rates[0].fires, rates[0].dismissed), (1, 1));
+        std::fs::copy(
+            dir.path().join("memory/p-feedback.json"),
+            dir.path().join("memory/p-feedback2.json"),
+        )
+        .unwrap();
+        let combined = noise(dir.path(), &["p-feedback".into(), "p-feedback2".into()]).rates;
+        assert_eq!(
+            (combined[0].fires, combined[0].dismissed),
+            (2, 2),
+            "IDs are unique per project"
+        );
+        forget(dir.path(), "p-feedback2");
+        assert!(feedback(
+            dir.path(),
+            "p-feedback",
+            "mom_1",
+            false,
+            Some(actions[0].action),
+            "Ada",
+            ON
+        )
+        .unwrap()
+        .is_empty());
+        assert_eq!(
+            noise(dir.path(), &["p-feedback".into()]).rates[0].dismissed,
+            0
+        );
+        let kept = read_json::<Cache>(&dir.path().join("memory/p-feedback.json"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept.noise.rates()[0].fires, 1);
+        forget(dir.path(), "p-feedback");
+        assert!(noise(dir.path(), &["p-feedback".into()]).rates.is_empty());
+        assert!(feedback(dir.path(), "p-feedback", "mom_1", true, None, "Ada", ON).is_err());
+    }
+
+    #[test]
+    fn unreadable_history_is_not_replaced_or_reported_as_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory/p1.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "not json").unwrap();
+        assert!(go(&fake(), dir.path(), &[]).is_err());
+        assert_eq!(noise(dir.path(), &["p1".into()]).unavailable, vec!["p1"]);
+        assert!(feedback(dir.path(), "p1", "mom_1", true, None, "Ada", ON).is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "not json");
+    }
+
+    #[test]
+    fn local_counts_do_not_wait_for_streams_and_feedback_is_busy_instead_of_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        go(
+            &fake(),
+            dir.path(),
+            &[sent("m1", 5, "Ship it", Author::default(), None)],
+        )
+        .unwrap();
+        std::fs::copy(
+            dir.path().join("memory/p1.json"),
+            dir.path().join("memory/local_busy.json"),
+        )
+        .unwrap();
+        let held = Reading::take(&dir.path().join("memory/local_busy.json"));
+        let (result_tx, result_rx) = std::sync::mpsc::channel();
+        let local_dir = dir.path().to_path_buf();
+        let worker = std::thread::spawn(move || {
+            let rates = noise(&local_dir, &["local_busy".into()]);
+            let result = feedback(&local_dir, "local_busy", "mom_1", true, None, "Ada", ON);
+            let _ = result_tx.send((rates, result));
+        });
+        // Release even on regression/timeout, so a blocked worker can finish before asserting.
+        let got = result_rx.recv_timeout(Duration::from_secs(10));
+        drop(held);
+        worker.join().unwrap();
+        let (rates, result) = got.expect("local operations waited for the stream lock");
+        assert_eq!(rates.rates[0].fires, 1);
+        assert!(result.unwrap_err().contains("still reading"));
+        std::fs::write(dir.path().join("memory/bad.json"), "bad cache").unwrap();
+        let mixed = noise(dir.path(), &["local_busy".into(), "bad".into()]);
+        assert_eq!(mixed.rates[0].fires, 1);
+        assert_eq!(mixed.unavailable, vec!["bad"]);
+    }
+
+    #[test]
+    fn opt_out_during_feedback_removes_both_history_and_feedback() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = fake();
+        go(
+            &api,
+            dir.path(),
+            &[sent("m1", 5, "Ship it", Author::default(), None)],
+        )
+        .unwrap();
+        let calls = std::cell::Cell::new(0);
+        let still_on = || {
+            calls.set(calls.get() + 1);
+            calls.get() == 1
+        };
+        assert!(feedback(dir.path(), "p1", "mom_1", true, None, "Ada", &still_on).is_err());
+        assert!(!dir.path().join("memory/p1.json").exists());
+    }
+
     const ON: StillOn = &|| true;
     fn go(api: &Fake, dir: &Path, events: &[Event]) -> Result<Read, String> {
         read(api, dir, "p1", "Search", events, "Marcus Webb", WAIT, ON)
