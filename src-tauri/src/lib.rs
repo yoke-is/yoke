@@ -1,6 +1,7 @@
 pub mod account_launch;
 pub mod account_signin;
 pub mod accounts;
+pub mod agent_transport;
 pub mod agents;
 pub mod ai;
 pub mod applog;
@@ -12,6 +13,7 @@ pub mod bots;
 pub mod bridge;
 pub mod canvas;
 pub mod canvas_room;
+pub mod capacity;
 pub mod capture;
 pub mod chat;
 pub mod control;
@@ -29,10 +31,15 @@ pub mod instructions;
 pub mod kitchens;
 pub mod links;
 mod memory_credits;
+pub mod memory_store;
+pub mod moment_noise;
+pub mod nearby;
 pub mod onepassword;
 pub mod owners;
 pub mod page_preview;
 pub mod preamble;
+pub mod presence;
+mod presence_media;
 pub mod quote;
 pub mod relay;
 pub mod replacements;
@@ -44,6 +51,7 @@ pub mod said;
 pub mod seal;
 mod secrets;
 pub mod setup;
+pub mod shortcuts;
 pub mod sketch;
 pub mod sparkle;
 pub mod sparkle_live;
@@ -55,6 +63,8 @@ pub mod updater;
 #[cfg(feature = "voice")]
 pub mod voice;
 pub mod whatsnew;
+pub mod worker;
+pub mod yoke_account;
 
 use bridge::{BridgeError, KitchenBridge, KitchenInfo};
 use chat::{Event, Polled, Threads};
@@ -64,6 +74,7 @@ use store::{KitchenRef, Project, Store};
 use tauri::State;
 
 type Bridge = Arc<KitchenBridge>;
+type PresenceState<'a> = State<'a, Arc<presence::Presence>>;
 type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 
 /// Commands that act with the host's own tools, sign-ins or projects (spec D9).
@@ -71,7 +82,15 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 /// since a guest may run exactly what GUEST_SAFE lists.
 #[cfg(test)]
 const HOST_ONLY: &[&str] = &[
+    "worker_setup",
+    "nearby_macs",
     "deploy_inspect",
+    "presence_state",
+    "presence_set",
+    "presence_configure",
+    "presence_destinations",
+    "presence_retry",
+    "capacity_estimate",
     "set_risk_levels",
     // The host's own project kitchens.
     "stop_suspended_kitchens",
@@ -100,6 +119,7 @@ const HOST_ONLY: &[&str] = &[
     "rename_project",
     "set_chief",
     "set_remote_agent",
+    "set_improving",
     "remove_project",
     "list_kitchens",
     "bd_init",
@@ -164,8 +184,11 @@ const HOST_ONLY: &[&str] = &[
     "memory_read",
     "memories_list",
     "memory_save",
+    "memory_feedback",
+    "memory_noise",
     "set_sparkle",
     "set_sparkle_key",
+    "allow_memory_agents",
     "ai_status",
     "set_ai_enabled",
     // 1Password is the host's own account and vaults.
@@ -199,6 +222,8 @@ const GUEST_SAFE: &[&str] = &[
     "auth_available",
     "auth_sign_in",
     "auth_sign_out",
+    "auth_remove_mac",
+    "auth_delete_account",
     "auth_cancel_sign_in",
     "auth_manage_team",
     "app_mode",
@@ -259,10 +284,18 @@ fn guest_may(cmd: &str) -> bool {
     GUEST_SAFE.contains(&cmd)
 }
 
+fn sharing_error_kind(message: &str) -> &'static str {
+    if message == relay::SHARING_THROTTLED {
+        "sharing_throttled"
+    } else {
+        "failed"
+    }
+}
+
 /// A guest's answers come from the joined room, never from tools.
 fn from_room<T>(r: Result<T, String>) -> R<T> {
     r.map_err(|message| UiError {
-        kind: "failed".into(),
+        kind: sharing_error_kind(&message).into(),
         message,
     })
 }
@@ -330,6 +363,7 @@ struct AppMode {
 /// toolbar button and ⌘. in the window still work.
 fn stop_key_and_menu(app: &tauri::App, stop: &Arc<stop::Stop>) {
     use tauri::menu::{Menu, MenuItem, MenuItemKind, PredefinedMenuItem};
+    use tauri::{Emitter, Manager};
     use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
     let s = Arc::clone(stop);
     let key = app
@@ -353,11 +387,24 @@ fn stop_key_and_menu(app: &tauri::App, stop: &Arc<stop::Stop>) {
             // The same key as the global one; muda reads this string as the plugin does.
             Some(stop::GLOBAL_KEY),
         )?;
-        // Tauri's default macOS app menu is About, a separator, then Services: Stop goes after
-        // About's separator, with its own.
+        let settings = MenuItem::with_id(
+            app,
+            "settings",
+            "Settings…",
+            true,
+            shortcuts::accel("settings").as_deref(),
+        )?;
+        // Keep Settings after About, followed by Stop and the standard Services group.
         if let Some(MenuItemKind::Submenu(first)) = menu.items()?.into_iter().next() {
-            first.insert(&item, 2)?;
+            first.insert(&settings, 2)?;
             first.insert(&PredefinedMenuItem::separator(app)?, 3)?;
+            first.insert(&item, 4)?;
+            first.insert(&PredefinedMenuItem::separator(app)?, 5)?;
+        }
+        // Emergency Stop… (asks first) goes right after Stop Everything. A failure here leaves
+        // the menu without shortcuts but keeps Settings… and Stop Everything.
+        if let Err(e) = shortcuts::add_to_menu(app, &menu, 5) {
+            eprintln!("couldn't add keyboard shortcuts to the menu: {e}");
         }
         app.set_menu(menu)?;
         tauri::Result::Ok(())
@@ -366,8 +413,26 @@ fn stop_key_and_menu(app: &tauri::App, stop: &Arc<stop::Stop>) {
         eprintln!("stop: couldn't add Stop Everything to the menu: {e}");
     }
     let s = Arc::clone(stop);
-    app.on_menu_event(move |_, e| {
-        if e.id() == stop::MENU_ID {
+    app.on_menu_event(move |app, e| {
+        if e.id() == "settings" {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+            if let Err(error) = app.emit("open-settings", ()) {
+                eprintln!("couldn't open Settings from the menu: {error}");
+            }
+        } else if let Some(id) = shortcuts::from_menu_id(e.id().as_ref()) {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+            if let Err(error) = app.emit(shortcuts::EVENT, id) {
+                eprintln!("couldn't run the {id} shortcut from the menu: {error}");
+            }
+        } else if e.id() == stop::MENU_ID {
             s.stop("menu");
         }
     });
@@ -452,10 +517,11 @@ impl From<auth::AuthError> for UiError {
                 message: SIGN_IN_UNAVAILABLE.into(),
             };
         }
-        let kind = if e == auth::AuthError::Cancelled {
-            "cancelled"
-        } else {
-            "auth"
+        // An account action's own words are written to be shown; the UI shows nothing else verbatim.
+        let kind = match e {
+            auth::AuthError::Cancelled => "cancelled",
+            auth::AuthError::Account(_) => "account",
+            _ => "auth",
         };
         UiError {
             kind: kind.into(),
@@ -504,6 +570,30 @@ fn auth_cancel_sign_in() {
 #[tauri::command]
 async fn auth_sign_out() -> R<()> {
     on_auth(auth::sign_out).await
+}
+
+/// Remove this Mac from `expected_user`'s account: their Memory cache here goes, and they are
+/// signed out here. Refused when someone else signed in after the confirmation opened.
+#[tauri::command]
+async fn auth_remove_mac(b: State<'_, Bridge>, expected_user: String) -> R<()> {
+    let store = b.store().dir().to_path_buf();
+    on_auth(move || auth::remove_mac(&expected_user, |user| memory_store::clear(&store, user)))
+        .await
+}
+
+/// Delete `expected_user`'s Yoke account for good, through the relay, then clear their Memory
+/// cache here and sign out. A failed deletion leaves everything as it was, to retry.
+#[tauri::command]
+async fn auth_delete_account(b: State<'_, Bridge>, expected_user: String) -> R<()> {
+    let store = b.store().dir().to_path_buf();
+    on_auth(move || {
+        auth::delete_account(
+            &expected_user,
+            |token| yoke_account::delete(&relay::base(), token),
+            |user| memory_store::clear_deleted(&store, user),
+        )
+    })
+    .await
 }
 
 /// Open the organization's page in Clerk's Account Portal, where the team is managed.
@@ -647,7 +737,7 @@ async fn add_project(
         if host == store::LOCAL {
             return Ok(setup::open_named(b, folder.trim(), &name)?);
         }
-        Ok(b.store().add_project(
+        Ok(b.add_remote_project(
             &name,
             folder.trim(),
             KitchenRef {
@@ -683,6 +773,11 @@ async fn set_remote_agent(b: State<'_, Bridge>, id: String, agent: bool) -> R<Pr
 }
 
 #[tauri::command]
+async fn set_improving(b: State<'_, Bridge>, id: String, on: bool) -> R<Project> {
+    blocking(&b, move |b| Ok(b.store().set_improving(&id, on)?)).await
+}
+
+#[tauri::command]
 async fn remove_project(
     b: State<'_, Bridge>,
     r: State<'_, Arc<rooms::Rooms>>,
@@ -693,7 +788,7 @@ async fn remove_project(
         b.store().remove_project(&id)?;
         // Its chat stops going to Sparkle, and what was kept from it goes too.
         let _ = b.set_sparkle(&id, false);
-        sparkle::forget(b.store().dir(), &id);
+        memory_store::forget_everywhere(b.store().dir(), &id);
         // The project is gone either way; stale names only take a little space.
         let _ = agents::forget_project(b.store(), &id);
         if let Err(e) = owners::forget_project(b.store(), &id) {
@@ -788,6 +883,33 @@ async fn setup_install(b: State<'_, Bridge>, step: String) -> R<()> {
         Ok(setup::install(b, &step).map_err(bridge::BridgeError::Failed)?)
     })
     .await
+}
+
+/// The person's other Macs on this network that accept SSH, for the worker picker.
+#[tauri::command]
+async fn nearby_macs(b: State<'_, Bridge>) -> R<Vec<nearby::NearbyMac>> {
+    blocking(&b, |_| Ok(nearby::find())).await
+}
+
+/// Inspect, prepare and connect a worker only at the host's explicit request.
+#[tauri::command]
+async fn worker_setup(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    target: worker::Target,
+    action: worker::Action,
+) -> R<worker::Check> {
+    let bridge = Arc::clone(b.inner());
+    let stop = Arc::clone(s.inner());
+    // one-shot: a bounded worker action; its SSH child observes cancellation and Stop.
+    tauri::async_runtime::spawn_blocking(move || {
+        worker::act(bridge, stop, target, action).map_err(UiError::from)
+    })
+    .await
+    .map_err(|_| UiError {
+        kind: "failed".into(),
+        message: "Worker setup didn't finish.".into(),
+    })?
 }
 
 /// One card per kitchen, for the Kitchens view.
@@ -933,6 +1055,101 @@ async fn chat_cancel(
     blocking(&b, move |b| Ok(t.cancel(b, &id, &message)?)).await
 }
 
+fn presence_host(mode: guest::Mode) -> R<()> {
+    if mode == guest::Mode::Host {
+        Ok(())
+    } else {
+        Err(UiError {
+            kind: "invalid".into(),
+            message: "Here/Away is managed on the host Mac.".into(),
+        })
+    }
+}
+
+#[tauri::command]
+async fn presence_state(
+    b: State<'_, Bridge>,
+    p: PresenceState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
+) -> R<presence::Snapshot> {
+    presence_host(g.mode())?;
+    let p = Arc::clone(p.inner());
+    let s = Arc::clone(s.inner());
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| {
+        presence_host(g.mode())?;
+        Ok(p.state(chat::now_ms(), s.is_stopped())?)
+    })
+    .await
+}
+#[tauri::command]
+async fn presence_set(
+    b: State<'_, Bridge>,
+    p: PresenceState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
+    mode: presence::Mode,
+) -> R<presence::Snapshot> {
+    presence_host(g.mode())?;
+    let p = Arc::clone(p.inner());
+    let s = Arc::clone(s.inner());
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| {
+        presence_host(g.mode())?;
+        Ok(p.set(mode, chat::now_ms(), s.is_stopped())?)
+    })
+    .await
+}
+#[tauri::command]
+async fn presence_destinations(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+) -> R<Vec<presence::Destination>> {
+    presence_host(g.mode())?;
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |b| {
+        presence_host(g.mode())?;
+        Ok(presence::Presence::destinations(b)?)
+    })
+    .await
+}
+#[tauri::command]
+async fn presence_configure(
+    b: State<'_, Bridge>,
+    p: PresenceState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
+    chat: Option<String>,
+    auto_after_minutes: u32,
+) -> R<presence::Snapshot> {
+    presence_host(g.mode())?;
+    let p = Arc::clone(p.inner());
+    let s = Arc::clone(s.inner());
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |b| {
+        presence_host(g.mode())?;
+        Ok(p.configure(b, chat, auto_after_minutes, chat::now_ms(), s.is_stopped())?)
+    })
+    .await
+}
+#[tauri::command]
+async fn presence_retry(
+    b: State<'_, Bridge>,
+    p: PresenceState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
+) -> R<presence::Snapshot> {
+    presence_host(g.mode())?;
+    let p = Arc::clone(p.inner());
+    let s = Arc::clone(s.inner());
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| {
+        presence_host(g.mode())?;
+        Ok(p.retry(chat::now_ms(), s.is_stopped())?)
+    })
+    .await
+}
 /// Collect replies to the thread's open messages; returns the whole thread.
 #[tauri::command]
 async fn chat_poll(
@@ -948,7 +1165,7 @@ async fn chat_poll(
         }));
     }
     let t = Arc::clone(t.inner());
-    blocking(&b, move |b| Ok(t.poll(b, &id)?)).await
+    blocking(&b, move |b| Ok(t.poll_with_activity(b, &id)?)).await
 }
 
 /// Post what the project's Concierge left in its outbox; returns the whole thread.
@@ -967,8 +1184,12 @@ async fn chat_outbox(
         }));
     }
     let t = Arc::clone(t.inner());
-    let stop = Arc::clone(s.inner());
-    blocking(&b, move |b| Ok(t.outbox(b, &id, || !stop.is_stopped())?)).await
+    let s = Arc::clone(s.inner());
+    blocking(
+        &b,
+        move |b| Ok(t.outbox_while(b, &id, &|| !s.is_stopped())?),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1203,7 +1424,14 @@ struct SettingsView {
 #[derive(Serialize)]
 struct SparkleView {
     projects: Vec<String>,
+    /// Ticked projects whose agents' conversations may go too.
+    agent_projects: Vec<String>,
     has_key: bool,
+}
+
+#[tauri::command]
+async fn capacity_estimate(b: State<'_, Bridge>) -> R<capacity::Estimate> {
+    blocking(&b, |b| Ok(capacity::read(b)?)).await
 }
 
 #[tauri::command]
@@ -1224,6 +1452,7 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             instructions: instructions::default_text(b.store())?,
             sparkle: SparkleView {
                 projects: c.sparkle_projects,
+                agent_projects: c.sparkle_agent_projects,
                 has_key: sparkle::has_key(),
             },
         })
@@ -1278,7 +1507,7 @@ async fn set_sparkle(b: State<'_, Bridge>, id: String, on: bool) -> R<Vec<String
     blocking(&b, move |b| {
         let projects = b.set_sparkle(&id, on)?;
         if !on {
-            sparkle::forget(b.store().dir(), &id);
+            memory_store::forget_everywhere(b.store().dir(), &id);
         }
         Ok(projects)
     })
@@ -1628,6 +1857,52 @@ async fn memory_save(
     .await
 }
 
+/// Local per-kind counts across the projects currently opted in.
+#[tauri::command]
+async fn memory_noise(b: State<'_, Bridge>) -> R<sparkle::Noise> {
+    blocking(&b, |b| {
+        // The same folder Memory reads from: whoever is signed in, or the Mac's own.
+        let (dir, _) = memory_store::current(b.store().dir()).map_err(BridgeError::Invalid)?;
+        Ok(sparkle::noise(&dir, &b.config().sparkle_projects))
+    })
+    .await
+}
+
+/// Hide or restore one found moment, with a durable human-attributed local log.
+#[tauri::command]
+async fn memory_feedback(
+    b: State<'_, Bridge>,
+    id: String,
+    moment: String,
+    dismissed: bool,
+    expected: Option<u64>,
+) -> R<Vec<moment_noise::Feedback>> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        if !b.config().sparkle_projects.contains(&id) {
+            return Err(BridgeError::Invalid("Memory is off for this project.".into()).into());
+        }
+        let (dir, who) = memory_store::current(b.store().dir()).map_err(BridgeError::Invalid)?;
+        // Held like a read's writes: a sign-out or Delete account can't clear this folder
+        // while a dismiss is writing into it.
+        let hold = |change: &mut dyn FnMut() -> Result<(), String>| {
+            auth::while_user(&who, change).map_err(|e| e.to_string())
+        };
+        Ok(sparkle::feedback_held(
+            &dir,
+            &id,
+            &moment,
+            dismissed,
+            expected,
+            &b.host_author().name,
+            &|| b.config().sparkle_projects.contains(&id),
+            &hold,
+        )
+        .map_err(BridgeError::Invalid)?)
+    })
+    .await
+}
+
 /// The Memory view's moments for project `id`: nothing is sent unless the project is opted in.
 #[tauri::command]
 async fn memory_read(
@@ -1640,59 +1915,131 @@ async fn memory_read(
         if !b.config().sparkle_projects.contains(&id) {
             return Ok(sparkle::MemoryState::Off);
         }
-        if b.config().no_ai_enabled {
-            return Ok(sparkle::paused(
-                b.store().dir(),
-                &id,
-                "AI Enabled is off on this Mac.",
-            ));
+        // Whose cache this read uses, from what this Mac already knows: picking the folder
+        // never refreshes a token.
+        let (dir, who) = match memory_store::current(b.store().dir()) {
+            Ok(found) => found,
+            Err(message) => return Ok(sparkle::MemoryState::Error { message }),
+        };
+        let config = b.config();
+        if config.no_ai_enabled {
+            let mut state = sparkle::paused(&dir, &id, "AI Enabled is off on this Mac.");
+            if let sparkle::MemoryState::Ready { ask_agents, .. } = &mut state {
+                *ask_agents = config.sparkle_agents_pending(&id);
+            }
+            return Ok(state);
         }
         let p = b.store().get_project(&id)?;
-        let events = t.load(&id)?;
+        let (events, ask_agents) = b.config().sparkle_events(&id, t.load(&id)?);
         let host = b.host_author().name;
-        let Some(seconds) = sparkle::needed_seconds(b.store().dir(), &id, &events, &host) else {
-            return Ok(sparkle::cached(b.store().dir(), &id));
+        let asking = |mut state: sparkle::MemoryState| {
+            if let sparkle::MemoryState::Ready { ask_agents: a, .. } = &mut state {
+                *a = ask_agents;
+            }
+            state
+        };
+        let Some(seconds) = sparkle::needed_seconds(&dir, &id, &events, &host) else {
+            return Ok(asking(sparkle::cached(&dir, &id)));
         };
         let enabled = || {
             let config = b.config();
             !config.no_ai_enabled && config.sparkle_projects.contains(&id)
         };
-        let http = match memory_credits::Funded::authorize(seconds, &enabled) {
-            Ok(http) => http,
-            Err(message) => return Ok(sparkle::paused(b.store().dir(), &id, &message)),
+        let credential = match memory_credits::credential(
+            memory_credits::Funded::authorize(seconds, &enabled),
+            &enabled,
+            sparkle::key,
+        ) {
+            Ok(credential) => credential,
+            Err(message) => return Ok(asking(sparkle::paused(&dir, &id, &message))),
         };
-        Ok(
-            match sparkle::read(
-                &http,
-                b.store().dir(),
-                &id,
-                &p.name,
-                &events,
-                &host,
-                sparkle::WAIT,
-                &|| b.config().sparkle_projects.contains(&id),
-            ) {
-                Ok(sparkle::Read { moments, reading }) => {
-                    // A read that found no memories may be one that can't: Sparkle has no built-in
-                    // memory kind. Asked only while none are found; a check that fails, or a list
-                    // it can't read whole, says nothing rather than guess.
-                    let missing = if moments.iter().any(|m| m.kind == "memory") {
-                        Vec::new()
-                    } else {
-                        http.missing()
-                    };
-                    sparkle::MemoryState::Ready {
-                        moments,
-                        missing,
-                        reading,
-                        notice: None,
-                    }
-                }
-                Err(message) => sparkle::paused(b.store().dir(), &id, &message),
-            },
-        )
+        let key = matches!(credential, memory_credits::Credential::Own(_)).then_some("own");
+        // A sign-out or account change mid-read must not write into, or delete from, the
+        // folder it left; the identity is held steady while each change is made.
+        let hold = |change: &mut dyn FnMut() -> Result<(), String>| {
+            auth::while_user(&who, change).map_err(|e| e.to_string())
+        };
+        let state = memory_read_in(
+            credential.api(),
+            &|| credential.missing(),
+            key,
+            &dir,
+            &id,
+            &p.name,
+            &events,
+            &host,
+            sparkle::WAIT,
+            &|| b.config().sparkle_projects.contains(&id),
+            &hold,
+        );
+        // What was kept for someone who is no longer signed in is never shown.
+        if auth::local_user() != who {
+            return Ok(sparkle::MemoryState::Error {
+                message: auth::READER_CHANGED.into(),
+            });
+        }
+        Ok(asking(state))
     })
     .await
+}
+
+/// The host's one-time yes to sending a ticked project's agents' conversations to Sparkle.
+#[tauri::command]
+async fn allow_memory_agents(b: State<'_, Bridge>, id: String) -> R<()> {
+    blocking(&b, move |b| {
+        if !b.allow_sparkle_agents(&id)? {
+            return Err(BridgeError::Invalid("Memory is off for this project.".into()).into());
+        }
+        applog::write(&format!(
+            "Agents' conversations allowed to go to Sparkle for project {id}"
+        ));
+        Ok(())
+    })
+    .await
+}
+
+/// One Memory read through `api`, kept in `dir` (the reader's own cache folder) with every
+/// change to it made through `hold`. `key` is `"own"` when `api` uses the person's own key.
+#[allow(clippy::too_many_arguments)]
+fn memory_read_in(
+    api: &dyn sparkle::Api,
+    missing: &dyn Fn() -> Vec<String>,
+    key: Option<&'static str>,
+    dir: &std::path::Path,
+    id: &str,
+    name: &str,
+    events: &[Event],
+    host: &str,
+    wait: std::time::Duration,
+    still_on: sparkle::StillOn,
+    hold: sparkle::Holder,
+) -> sparkle::MemoryState {
+    match sparkle::read_held(api, dir, id, name, events, host, wait, still_on, hold) {
+        Ok(sparkle::Read {
+            moments,
+            reading,
+            feedback,
+        }) => {
+            // A read that found no memories may be one that can't: Sparkle has no built-in
+            // memory kind. Asked only while none are found; a check that fails, or a list
+            // it can't read whole, says nothing rather than guess.
+            let missing = if moments.iter().any(|m| m.kind == "memory") {
+                Vec::new()
+            } else {
+                missing()
+            };
+            sparkle::MemoryState::Ready {
+                feedback,
+                moments,
+                missing,
+                reading,
+                notice: None,
+                key,
+                ask_agents: false,
+            }
+        }
+        Err(message) => sparkle::paused(dir, id, &message),
+    }
 }
 
 #[tauri::command]
@@ -1896,7 +2243,7 @@ async fn on_rooms<T: Send + 'static>(
             kind: if message == rooms::UNREADABLE || message == rooms::UNTRUSTED {
                 "unreadable_room"
             } else {
-                "failed"
+                sharing_error_kind(&message)
             }
             .into(),
             message,
@@ -2595,6 +2942,10 @@ pub fn run() {
     let store = Store::new(Store::default_dir());
     let threads = Arc::new(Threads::new(store.dir()));
     let store_dir = store.dir().to_path_buf();
+    // Before any Memory read, so no cache made after the upgrade is mistaken for an earlier one.
+    // A failure is logged, tried again next launch, and reported by a later clear.
+    let _ = memory_store::drop_legacy(&store_dir);
+    let presence = Arc::new(presence::Presence::new(store_dir.clone()));
     let bridge = Arc::new(KitchenBridge::open_unresolved(store));
     let guest = Arc::new(guest::Guest::new(store_dir.clone()));
     let host = guest.mode() == guest::Mode::Host;
@@ -2617,6 +2968,32 @@ pub fn run() {
     let started = Arc::clone(&rooms);
     let stop = Arc::new(stop::Stop::load(&Store::default_dir()));
     stop.set_kitchens(Arc::clone(&bridge) as Arc<dyn stop::Kitchens>);
+    // Away copies and automatic Away tick here rather than on the window's timer, which a
+    // hidden or napping window throttles. A failing tick is logged once until its error changes.
+    let presence_loop = {
+        let (b, t, p) = (
+            Arc::clone(&bridge),
+            Arc::clone(&threads),
+            Arc::clone(&presence),
+        );
+        let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
+        let last = std::sync::Mutex::new(String::new());
+        presence::PresenceLoop::new(presence::TICK_EVERY, move || {
+            if g.mode() != guest::Mode::Host {
+                return;
+            }
+            let host = || !s.is_stopped() && g.mode() == guest::Mode::Host;
+            let error = match p.tick(&b, &t, chat::now_ms(), &host) {
+                Ok(_) => String::new(),
+                Err(e) => e.to_string(),
+            };
+            let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+            if !error.is_empty() && *last != error {
+                applog::write(&format!("Here/Away: {error}"));
+            }
+            *last = error;
+        })
+    };
     let controls = Arc::new(control::Controls::new(
         store_dir,
         Arc::clone(&bridge),
@@ -2651,6 +3028,7 @@ pub fn run() {
         .manage(JoinLink::default())
         .manage(bridge)
         .manage(threads)
+        .manage(presence)
         .manage(rooms)
         .manage(controls)
         .manage(guest)
@@ -2679,6 +3057,8 @@ pub fn run() {
             stop.govern(Arc::clone(&started) as Arc<dyn stop::Halt>);
             stop.govern(Arc::clone(&paired) as Arc<dyn stop::Halt>);
             stop.govern(Arc::clone(&joined) as Arc<dyn stop::Halt>);
+            stop.govern(Arc::clone(&presence_loop) as Arc<dyn stop::Halt>);
+            presence_loop.start();
             #[cfg(feature = "voice")]
             stop.govern(
                 Arc::clone(app.state::<Arc<voice::VoiceState>>().inner()) as Arc<dyn stop::Halt>
@@ -2727,6 +3107,8 @@ pub fn run() {
             auth_available,
             auth_sign_in,
             auth_sign_out,
+            auth_remove_mac,
+            auth_delete_account,
             auth_cancel_sign_in,
             auth_manage_team,
             attention::set_badge,
@@ -2736,12 +3118,15 @@ pub fn run() {
             rename_project,
             set_chief,
             set_remote_agent,
+            set_improving,
             remove_project,
             list_kitchens,
             kitchen_status,
             has_beads,
             bd_init,
             kitchens_overview,
+            worker_setup,
+            nearby_macs,
             team_offer,
             give_own_team,
             last_project_action,
@@ -2749,6 +3134,11 @@ pub fn run() {
             dismiss_project_action,
             chat_history,
             chat_send,
+            presence_state,
+            presence_set,
+            presence_configure,
+            presence_destinations,
+            presence_retry,
             chat_poll,
             chat_outbox,
             chat_record,
@@ -2766,6 +3156,7 @@ pub fn run() {
             open_url,
             open_in_app,
             get_settings,
+            capacity_estimate,
             ai_status,
             set_ai_enabled,
             set_guidelines,
@@ -2774,6 +3165,7 @@ pub fn run() {
             set_bot_alias,
             set_sparkle,
             set_sparkle_key,
+            allow_memory_agents,
             op_status,
             op_vaults,
             op_choose,
@@ -2786,6 +3178,8 @@ pub fn run() {
             memory_read,
             memories_list,
             memory_save,
+            memory_feedback,
+            memory_noise,
             remove_bot_alias,
             rename_bot_alias,
             list_plow_chats,
@@ -2904,6 +3298,96 @@ pub fn run() {
 mod tests {
     use super::{guest_may, team_url, UiError, GUEST_SAFE, HOST_ONLY};
 
+    /// A Sparkle that takes every line and finds nothing yet.
+    struct QuietSparkle;
+    impl crate::sparkle::Api for QuietSparkle {
+        fn open(&self, _: &str) -> Result<String, String> {
+            Ok("cnv_1".into())
+        }
+        fn add(&self, _: &str, _: &[crate::sparkle::Turn]) -> Result<(), String> {
+            Ok(())
+        }
+        fn follow(
+            &self,
+            _: &str,
+            _: Option<&str>,
+            _: std::time::Duration,
+        ) -> Result<crate::sparkle::Followed, String> {
+            Ok(crate::sparkle::Followed::default())
+        }
+    }
+
+    #[test]
+    fn a_read_with_the_persons_own_key_keeps_its_cache_only_in_their_folder() {
+        use crate::memory_store::root;
+        let store = tempfile::tempdir().unwrap();
+        let s = store.path();
+        let ana = root(s, Some("user_ana")).unwrap();
+        let events = vec![crate::chat::Event::Sent {
+            id: "m1".into(),
+            at: 5,
+            text: "Ship it".into(),
+            to: "p".into(),
+            label: "AD".into(),
+            cook: None,
+            context: None,
+            author: Default::default(),
+        }];
+        let read = |hold: crate::sparkle::Holder| {
+            super::memory_read_in(
+                &QuietSparkle,
+                &Vec::new,
+                Some("own"),
+                &ana,
+                "p1",
+                "Search",
+                &events,
+                "",
+                std::time::Duration::ZERO,
+                &|| true,
+                hold,
+            )
+        };
+        let state = read(&|change| change());
+        assert!(
+            matches!(
+                state,
+                crate::sparkle::MemoryState::Ready {
+                    key: Some("own"),
+                    ..
+                }
+            ),
+            "{state:?}"
+        );
+        let kept = |dir: &std::path::Path| dir.join("memory/p1.json").exists();
+        assert!(kept(&ana), "the signed-in person's own folder keeps it");
+        assert!(!kept(s), "nothing in the signed-out cache");
+        assert!(!kept(&root(s, Some("user_bo")).unwrap()));
+        // Signed out or switched mid-read: the folder it left is not written.
+        std::fs::remove_dir_all(&ana).unwrap();
+        read(&|_| Err("changed".into()));
+        assert!(!kept(&ana) && !kept(s));
+    }
+
+    #[test]
+    fn here_away_is_owned_by_the_host() {
+        assert!(super::presence_host(crate::guest::Mode::Host).is_ok());
+        assert!(super::presence_host(crate::guest::Mode::Guest).is_err());
+        assert!(super::presence_host(crate::guest::Mode::Fresh).is_err());
+    }
+
+    #[test]
+    fn throttled_sharing_errors_keep_their_retry_kind_for_the_ui() {
+        let error = crate::from_room::<()>(Err(
+            "Sharing is busy right now. Wait a minute, then try again.".into(),
+        ))
+        .unwrap_err();
+        assert_eq!(error.kind, "sharing_throttled");
+        assert!(!error.message.contains("429"));
+        let other = crate::from_room::<()>(Err("Sign in again.".into())).unwrap_err();
+        assert_eq!(other.kind, "failed");
+    }
+
     #[test]
     fn a_canvas_exports_only_as_a_picture_or_a_scene_file_where_the_person_picked() {
         use base64::Engine;
@@ -2983,6 +3467,33 @@ mod tests {
         );
         let other = UiError::from(crate::auth::AuthError::Refused("no".into()));
         assert_eq!(other.kind, "auth");
+    }
+
+    #[test]
+    fn only_an_account_actions_own_words_are_marked_fit_to_show() {
+        let shown = UiError::from(crate::auth::AuthError::Account("Try again.".into()));
+        assert_eq!(
+            (shown.kind.as_str(), shown.message.as_str()),
+            ("account", "Try again.")
+        );
+        let raw = UiError::from(crate::auth::AuthError::Failed("upstream said x".into()));
+        assert_eq!(raw.kind, "auth");
+    }
+
+    #[test]
+    fn a_refusal_reaches_the_ui_in_its_own_words_and_raw_failures_stay_marked() {
+        let e = UiError::from(crate::bridge::BridgeError::Refused(
+            "This folder has a stopped swarm. Resume it before connecting a worker.".into(),
+        ));
+        assert_eq!(e.kind, "refused");
+        assert_eq!(
+            e.message,
+            "This folder has a stopped swarm. Resume it before connecting a worker."
+        );
+        assert_eq!(
+            UiError::from(crate::bridge::BridgeError::Failed("x".into())).kind,
+            "failed"
+        );
     }
 
     #[test]
