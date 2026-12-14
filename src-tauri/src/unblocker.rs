@@ -75,7 +75,16 @@ impl Review {
             PENDING_FOR
         };
         let pending = self.pending.is_some() && now < self.at.saturating_add(window);
-        self.retired.iter().any(|r| now < r.expires)
+        // Retired reviews aren't polled while inactive either: hold no longer than a review
+        // may run past the last check.
+        let until = |r: &Retired| {
+            if active {
+                r.expires
+            } else {
+                r.expires.min(r.poll_at.saturating_add(PENDING_FOR))
+            }
+        };
+        self.retired.iter().any(|r| now < until(r))
             || (pending
                 && (!active || self.generation.is_none() || self.superseded(policy, generation)))
     }
@@ -655,6 +664,18 @@ mod tests {
         // With nothing polling it, an inactive unblocker holds no longer than a review may run.
         assert!(!review.holds_handoffs("current", 2, false, 100 + PENDING_FOR));
         assert!(review.holds_handoffs("current", 3, true, 100 + PENDING_FOR));
+        let unconfirmed = Review {
+            retired: vec![Retired {
+                id: "late".into(),
+                expires: u64::MAX,
+                poll_at: 100,
+                cancelled: false,
+            }],
+            ..Default::default()
+        };
+        assert!(unconfirmed.holds_handoffs("current", 2, false, 200));
+        assert!(!unconfirmed.holds_handoffs("current", 2, false, 100 + PENDING_FOR));
+        assert!(unconfirmed.holds_handoffs("current", 2, true, 100 + PENDING_FOR));
         assert!(review.holds_handoffs("current", 3, true, 200));
         // An unreadable policy is no policy at all.
         assert!(review.holds_handoffs("", 2, true, 200));
