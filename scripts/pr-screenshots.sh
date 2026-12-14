@@ -16,30 +16,35 @@ if ! [[ $pr =~ ^[0-9]+$ ]] || [ $# -lt 2 ]; then
   exit 2
 fi
 shift
+for file in "$@"; do
+  # The name goes into a URL and Markdown alt text unescaped.
+  if ! [[ $(basename "$file") =~ ^[A-Za-z0-9._-]+$ ]]; then
+    echo "rename $file: use only letters, digits, '.', '_' and '-'" >&2
+    exit 2
+  fi
+done
 
 index=$(mktemp)
 trap 'rm -f "$index"' EXIT
-export GIT_INDEX_FILE=$index
-rm -f "$index"
 
-parent=
-if git fetch -q "$remote" "+refs/heads/$branch:refs/pr-screenshots/tip" 2>/dev/null; then
-  parent=$(git rev-parse refs/pr-screenshots/tip)
-  git read-tree "$parent"
-else
-  git read-tree --empty
-fi
-
-for file in "$@"; do
-  name=$(basename "$file")
-  blob=$(git hash-object -w -- "$file")
-  git update-index --add --cacheinfo "100644,$blob,$pr/$name"
+# Build on the branch's current tip; a rejected push means another run got there first.
+for attempt in 1 2 3; do
+  parent=
+  if git ls-remote --exit-code -q "$remote" "refs/heads/$branch" >/dev/null; then
+    git fetch -q "$remote" "refs/heads/$branch"
+    parent=$(git rev-parse FETCH_HEAD)
+  fi
+  rm -f "$index"
+  if [ -n "$parent" ]; then GIT_INDEX_FILE=$index git read-tree "$parent"; fi
+  for file in "$@"; do
+    blob=$(git hash-object -w -- "$file")
+    GIT_INDEX_FILE=$index git update-index --add --cacheinfo "100644,$blob,$pr/$(basename "$file")"
+  done
+  tree=$(GIT_INDEX_FILE=$index git write-tree)
+  commit=$(git commit-tree "$tree" ${parent:+-p "$parent"} -m "Screenshots for PR $pr")
+  if git push -q "$remote" "$commit:refs/heads/$branch"; then break; fi
+  if [ "$attempt" = 3 ]; then exit 1; fi
 done
-
-tree=$(git write-tree)
-commit=$(git commit-tree "$tree" ${parent:+-p "$parent"} -m "Screenshots for PR $pr")
-git push -q "$remote" "$commit:refs/heads/$branch"
-git update-ref -d refs/pr-screenshots/tip 2>/dev/null || true
 
 for file in "$@"; do
   name=$(basename "$file")
