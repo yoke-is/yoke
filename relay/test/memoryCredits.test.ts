@@ -32,6 +32,12 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 const account = () => env.CREDITS.get(env.CREDITS.newUniqueId());
+/** Run one reconciliation now, under the test's control. An alarm due now would also fire by
+ * itself, racing the test's next change to the provider count; one due later never does. */
+const reconcileNow = async (stub: ReturnType<typeof account>) => {
+  await runInDurableObject(stub, async (_instance, state) => { await state.storage.setAlarm(Date.now() + 3_600_000); });
+  expect(await runDurableObjectAlarm(stub)).toBe(true);
+};
 it("charges measured seconds at 3 credits/minute and settles retries once", async () => {
   expect(MEMORY_UNITS_PER_SECOND).toBe(50_000);
   const stub = account();
@@ -251,8 +257,7 @@ it("never turns waived late usage into a refund of money it did not collect", as
   expect((await stub.account()).balance_units).toBe(0);
   for (let i = 0; i < 3; i++) {
     used -= 1;
-    await runInDurableObject(stub, async (_instance, state) => { await state.storage.setAlarm(Date.now()); });
-    await runDurableObjectAlarm(stub);
+    await reconcileNow(stub);
     expect((await stub.account()).balance_units).toBe(i === 2 ? MEMORY_UNITS_PER_SECOND : 0);
   }
 });
@@ -261,8 +266,7 @@ it("reconciles provider count oscillation at zero balance without reusing ledger
   await stub.debit({ operation: "empty-balance", amount_units: SIGNUP_UNITS, feature: "test" });
   for (const count of [3, 2, 3]) {
     used = 187 + count;
-    await runInDurableObject(stub, async (_instance, state) => { await state.storage.setAlarm(Date.now()); });
-    await runDurableObjectAlarm(stub);
+    await reconcileNow(stub);
   }
   const snapshot = await stub.account();
   expect(snapshot.balance_units).toBe(0);
@@ -277,8 +281,7 @@ it("reconciles repeated refund and late provider count oscillation without wedgi
   used += 5; await stub.settleMemory(operation);
   for (const count of [3, 5, 3]) {
     used = 187 + count;
-    await runInDurableObject(stub, async (_instance, state) => { await state.storage.setAlarm(Date.now()); });
-    await runDurableObjectAlarm(stub);
+    await reconcileNow(stub);
     expect((await stub.account()).balance_units).toBe(SIGNUP_UNITS - count * MEMORY_UNITS_PER_SECOND);
   }
 });
