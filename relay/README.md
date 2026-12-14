@@ -289,7 +289,14 @@ custom-moment pagination. Switching off blocks subsequent requests and preserves
 cached memories. An already admitted request can finish; revocation/settlement
 send accounting metadata only. No relay deployment or real provisioning was run.
 
-### Account deletion (not deployed)
+### Account deletion
+
+Production routes `yoke.is/api/account` to the relay (since 2026-12-14). Neither
+`SPARKLE_PARTNER_KEY` nor `CLERK_SECRET_KEY` is set on the production Worker yet
+(`wrangler secret list --env production` returned none on 2026-12-14), so a signed-in
+request gets 503 `account_deletion_unavailable` and nothing is deleted; without a
+token it gets 401. The desktop app's default relay is `relay-staging.yoke.is`, whose
+secrets decide what 0.1.x users see.
 
 `DELETE /api/account` deletes the caller's Yoke account and cannot be undone. It
 requires a valid Clerk OAuth bearer token; the verified subject is the account,
