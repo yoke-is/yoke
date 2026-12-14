@@ -929,6 +929,7 @@ impl KitchenBridge {
                 chief: s.chief,
                 subtitle: String::new(),
                 remote_agent: None,
+                improving: false,
             };
             // Best effort: an unreachable host keeps the project, unresolved.
             if p.kitchen.name.is_empty() || p.folder.is_empty() {
@@ -1046,6 +1047,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         folder: me.folder.clone(),
         peers,
         plow: None,
+        improving: me.improving,
     }
 }
 
@@ -1823,6 +1825,7 @@ pub(crate) mod tests {
             chief: String::new(),
             subtitle: String::new(),
             remote_agent: None,
+            improving: false,
         };
         let (k, agent) = chief_of_staff(&p);
         assert_eq!(
@@ -2769,6 +2772,7 @@ esac
             chief: String::new(),
             subtitle: String::new(),
             remote_agent: None,
+            improving: false,
         }
     }
 
@@ -2799,6 +2803,17 @@ esac
         // A copy loaded before its folder was discovered gets the stored folder.
         let stale = proj("site", LOCAL, "site", "");
         assert_eq!(scope_of(&stale, &all).folder, "/s");
+    }
+
+    #[test]
+    fn the_preamble_follows_the_stored_keep_improving_choice() {
+        let mut site = proj("site", LOCAL, "site", "/s");
+        site.improving = true;
+        let all = [proj("yoke", LOCAL, "yoke", "/y"), site];
+        assert!(!scope_of(&all[0], &all).improving);
+        // A copy loaded before the choice was made still gets the stored one.
+        let stale = proj("site", LOCAL, "site", "/s");
+        assert!(scope_of(&stale, &all).improving);
     }
 
     #[test]
