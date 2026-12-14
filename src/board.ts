@@ -13,6 +13,7 @@ import { taskTextRuns } from "./taskTextLogic";
 import { chiclet } from "./components/chiclet";
 import { markIcon } from "./components/beadMark";
 import { epicBoard } from "./components/epicBoard";
+import { closesOnEscape } from "./components/sidePanel";
 import { ChevronDown, ChevronRight, GitPullRequest, MessageSquare, Send, Undo2, X } from "lucide";
 import {
   beadLabel,
@@ -204,7 +205,9 @@ class Board {
       if (this.rankMenu && !(ev.target as Element).closest?.(".rank-menu, .rank")) this.closeMenu();
     }, true);
     this.el.addEventListener("keydown", (ev) => {
-      if ((this.menu || this.rankMenu) && ev.key === "Escape") this.closeMenu();
+      if (!(this.menu || this.rankMenu) || ev.key !== "Escape") return;
+      ev.preventDefault();
+      this.closeMenu();
     });
     this.render();
   }
@@ -760,7 +763,11 @@ class Board {
       e.preventDefault();
       go(true);
     });
-    form.addEventListener("keydown", (e) => e.key === "Escape" && go(false));
+    form.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      go(false);
+    });
     queueMicrotask(() => reason.isConnected && document.activeElement !== reason && reason.focus());
     return form;
   }
@@ -1224,9 +1231,7 @@ class Board {
     const head = h("div", { class: "drawer-head" }, this.idChip(id, data), canvas ? this.tabs(id, "details") : "", actions);
     const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, this.resize, h("div", { class: "task-panel-content", "data-scroll-scope": `task:${this.project.id}:${id}` }, head, ...body));
     for (const text of panel.querySelectorAll<HTMLElement>(".desc, .comment p, .comment .text")) decorateMessageReferences(text, (id) => this.links.show(id));
-    panel.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape") this.close();
-    });
+    closesOnEscape(panel, () => void this.close());
     return panel;
   }
 
