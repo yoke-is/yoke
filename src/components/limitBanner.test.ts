@@ -137,3 +137,28 @@ describe("agents Yoke holds", () => {
     setLastMove(null);
   });
 });
+
+describe("the failure line", () => {
+  it("stays while a limit-paused agent is left, and goes once neither one nor a move to undo is", async () => {
+    state.role = "host";
+    const work = { ...main, id: "w", label: "Work", dir: "/acc/w", meter: { ...main.meter, windows: [{ ...main.meter.windows[0], used_percent: 5 }] } };
+    state.status.set("p1", { kitchen_id: "k", agents: [{ name: "eng", role: "eng", state: "paused", active: null, paused: "rate_limit: monthly spend limit" }] });
+    setLastMove(null);
+    call.mockReset();
+    call.mockImplementation(async (cmd: string) => {
+      if (cmd === "agent_move_paused") throw { kind: "failed", message: "command failed: Yoke couldn't move the agent: eng isn't your agent." };
+      if (cmd === "accounts_list") return [main, work];
+      if (cmd === "agent_last_move") return { last: null, held: [] };
+      return null;
+    });
+    setLimitAccounts([main, work]);
+    limitBar(Date.now())!.querySelector<HTMLButtonElement>(".limit-move")!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    await refreshLimits();
+    expect(limitBar(Date.now())!.querySelector(".limit-problem")!.textContent).toBe("Yoke couldn't move the agent: eng isn't your agent.");
+    // The agent resumed elsewhere and there is no move to undo: the line goes with the bar.
+    state.status.clear();
+    await refreshLimits();
+    expect(limitBar(Date.now())).toBeNull();
+  });
+});
