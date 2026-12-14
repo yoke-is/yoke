@@ -2,7 +2,8 @@
 import { describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({ role: "host" as string, status: new Map<string, unknown>() }));
-vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn(), state }));
+const call = vi.hoisted(() => vi.fn());
+vi.mock("../app", () => ({ call, refreshProject: vi.fn(), render: vi.fn(), state }));
 vi.mock("../stop", () => ({ stop: { state: null } }));
 const { limitBar, setLimitAccounts } = await import("./limitBanner");
 
@@ -39,6 +40,24 @@ describe("limitBar", () => {
     const bar = limitBar(NOW * 1000)!;
     expect(bar.className).toBe("limit-bar limit-danger");
     expect(bar.textContent).toMatch(/^Agents paused: “Main” hit its limit\./);
+    state.status.clear();
+  });
+
+  it("offers Move paused agents when another account has room, and runs the move once per press", async () => {
+    state.role = "host";
+    const work = { ...main, id: "w", label: "Work", dir: "/acc/w", meter: { ...main.meter, windows: [{ ...main.meter.windows[0], used_percent: 5 }] } };
+    setLimitAccounts([main, work]);
+    state.status.set("p1", { kitchen_id: "k", agents: [{ name: "eng", role: "eng", state: "paused", active: null, paused: "rate_limit: monthly spend limit" }] });
+    const bar = limitBar(NOW * 1000)!;
+    const btn = bar.querySelector("button")!;
+    expect(btn.textContent).toBe("Move paused agents");
+    call.mockResolvedValue([]);
+    btn.click();
+    btn.click();
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(call).toHaveBeenCalledWith("agent_move_paused");
+    setLimitAccounts([main]);
+    expect(limitBar(NOW * 1000)!.querySelector("button")).toBeNull();
     state.status.clear();
   });
 });

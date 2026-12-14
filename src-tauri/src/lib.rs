@@ -157,6 +157,7 @@ const HOST_ONLY: &[&str] = &[
     "agent_answer",
     "agent_retire",
     "agent_hire",
+    "agent_move_paused",
     "agent_instructions",
     "agent_instructions_set",
     "agent_instructions_reset",
@@ -2601,6 +2602,21 @@ async fn agent_retire(b: State<'_, Bridge>, id: String, cook: String, warned: bo
     .await
 }
 
+/// The red banner's button: move every agent paused on a usage limit to another signed-in
+/// account of the same person, one after another. Returns the moves made.
+#[tauri::command]
+async fn agent_move_paused(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+) -> R<Vec<limit_move::Move>> {
+    let s = Arc::clone(&s);
+    blocking(&b, move |b| {
+        let live = limit_move::Live { b, stop: &s };
+        Ok(limit_move::move_all(&live, limit_move::now_secs(), 50)?)
+    })
+    .await
+}
+
 /// Add agent: start a new cook in the project's kitchen.
 #[tauri::command]
 async fn agent_hire(
@@ -2991,6 +3007,19 @@ pub fn run() {
     stop.set_kitchens(Arc::clone(&bridge) as Arc<dyn stop::Kitchens>);
     // Away copies and automatic Away tick here rather than on the window's timer, which a
     // hidden or napping window throttles. A failing tick is logged once until its error changes.
+    // Moves one agent paused on a usage limit per tick to another account of the same person.
+    let limit_watch = {
+        let (b, s, g) = (Arc::clone(&bridge), Arc::clone(&stop), Arc::clone(&guest));
+        presence::PresenceLoop::new(limit_move::WATCH_EVERY, move || {
+            if g.mode() != guest::Mode::Host {
+                return;
+            }
+            let live = limit_move::Live { b: &b, stop: &s };
+            if let Err(e) = limit_move::move_next(&live, limit_move::now_secs(), "auto") {
+                applog::write(&format!("Moving a limit-paused agent failed: {e}"));
+            }
+        })
+    };
     let presence_loop = {
         let (b, t, p) = (
             Arc::clone(&bridge),
@@ -3080,6 +3109,8 @@ pub fn run() {
             stop.govern(Arc::clone(&joined) as Arc<dyn stop::Halt>);
             stop.govern(Arc::clone(&presence_loop) as Arc<dyn stop::Halt>);
             presence_loop.start();
+            stop.govern(Arc::clone(&limit_watch) as Arc<dyn stop::Halt>);
+            limit_watch.start();
             #[cfg(feature = "voice")]
             stop.govern(
                 Arc::clone(app.state::<Arc<voice::VoiceState>>().inner()) as Arc<dyn stop::Halt>
@@ -3240,6 +3271,7 @@ pub fn run() {
             agent_answer,
             agent_retire,
             agent_hire,
+            agent_move_paused,
             agent_instructions,
             agent_instructions_set,
             agent_instructions_reset,

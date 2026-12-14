@@ -290,6 +290,8 @@ const status: KitchenStatus = {
 const rooms = new Map<string, unknown>();
 let phones = [{ id: "0123456789abcdef", name: "iPhone 16 Pro", env: "production", created: 1 }];
 let phonePaired = true;
+/** Set by `agent_move_paused`: `?limitpause` agents have moved to another account. */
+let limitMoved = false;
 /** Cooks `agent_retire` clocked out; they leave the mock's status. */
 const retired = new Set<string>();
 
@@ -490,6 +492,11 @@ mockIPC(async (cmd, args) => {
         return null;
     }
   }
+  if (cmd === "agent_move_paused") {
+    // The limit-paused agents resume on the other account, so they're no longer paused.
+    limitMoved = true;
+    return [];
+  }
   if (cmd === "agent_retire") {
     if (status.agents.find((x) => x.name === a.cook)?.role === "sous") throw { kind: "invalid", message: "The Concierge can't be retired." };
     retired.add(a.cook);
@@ -662,7 +669,7 @@ mockIPC(async (cmd, args) => {
       const suspended = mockStop.stopped && !!p && mockStop.kitchens.some((k) => k.host === p.kitchen.host && k.name === p.kitchen.name && k.result === "suspended");
       const resting = (x: KitchenStatus["agents"][number]) => (suspended ? { ...x, state: "stopped" } : x);
       // `?limitpause`: kitchen's pause on a spend limit, as the 2026-12 one read, for the red banner.
-      const limitPaused = (x: KitchenStatus["agents"][number]) => (params.has("limitpause") && x.role !== "sous" ? { ...x, state: "paused", paused: "rate_limit: You've hit your monthly spend limit · your weekly limit resets 3pm" } : x);
+      const limitPaused = (x: KitchenStatus["agents"][number]) => (params.has("limitpause") && !limitMoved && x.role !== "sous" ? { ...x, state: "paused", paused: "rate_limit: You've hit your monthly spend limit · your weekly limit resets 3pm" } : x);
       return { ...status, agents: [...status.agents, ...joined].filter((x) => !retired.has(x.name) && calm(x)).map(atPrompt).map(resting).map(limitPaused) };
     }
     case "has_beads":

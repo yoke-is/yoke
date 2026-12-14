@@ -207,6 +207,130 @@ pub fn failed(what: &str) -> BridgeError {
     BridgeError::Failed(format!("Yoke couldn't move the agent: {what}."))
 }
 
+/// Moves agents through the kitchens and records on this Mac.
+pub struct Live<'a> {
+    pub b: &'a KitchenBridge,
+    pub stop: &'a crate::stop::Stop,
+}
+
+impl Mover for Live<'_> {
+    fn stopped(&self) -> bool {
+        self.stop.is_stopped()
+    }
+
+    /// Agents of this Mac's projects (saved accounts are for agents on this Mac), with the
+    /// account and owner Yoke recorded for each. The Concierge never moves.
+    fn read(&self) -> Result<(Vec<Cook>, Vec<AccountView>, Option<Who>)> {
+        let store = self.b.store();
+        let mut cooks = Vec::new();
+        let projects = store.load_projects()?.unwrap_or_default();
+        for p in projects.iter().filter(|p| p.is_local()) {
+            let Ok(mut st) = self.b.status(p) else {
+                continue;
+            };
+            crate::hired_on::stamp(store, &p.id, &mut st)?;
+            crate::owners::stamp(store, &p.id, &mut st, || None)?;
+            cooks.extend(
+                st.agents
+                    .into_iter()
+                    .filter(|a| a.role != "sous")
+                    .map(|a| Cook {
+                        project: p.id.clone(),
+                        name: a.name,
+                        backend: a.backend,
+                        account: a.account,
+                        paused: a.paused,
+                        active: a.active,
+                        owner: a.owner.map(|o| Who {
+                            name: o.name,
+                            user_id: o.user_id,
+                        }),
+                    }),
+            );
+        }
+        let accts = accounts::list(store, &self.b.cook_usage())?;
+        Ok((cooks, accts, crate::owners::current(self.b)))
+    }
+
+    fn apply(&self, m: &Move) -> Result<()> {
+        let (b, store) = (self.b, self.b.store());
+        let p = store.get_project(&m.project)?;
+        let k = b.kitchen_of(&p)?;
+        let to = accounts::saved_id(Some(&m.to));
+        if has_kitchen_move(b, &k.host, &k.name) {
+            // Kitchen resumes the same conversation on the new account once the agent is idle.
+            b.kitchen_call(
+                &k.host,
+                &k.name,
+                &["move", "--account", to.unwrap_or("-"), "--", &m.cook],
+            )?;
+            return crate::hired_on::hired(store, &m.project, &m.cook, to);
+        }
+        // Without kitchen's move, a new agent of the same name takes over on the other account.
+        let folder = cwd_of(b, &k, &m.cook).unwrap_or_else(|| p.folder.clone());
+        let owner = crate::owners::current(b);
+        crate::agents::clock_out(b, &p, &m.cook, true)?;
+        if let crate::agents::Hire::Problem { message, .. } =
+            crate::agents::hire(b, &p, &m.cook, &folder, "claude", Some(&m.to))?
+        {
+            return Err(failed(&format!(
+                "{} was retired but not hired again: {message}",
+                m.cook
+            )));
+        }
+        crate::owners::hired(store, &m.project, &m.cook, owner)?;
+        crate::hired_on::hired(store, &m.project, &m.cook, to)?;
+        b.kitchen_call(
+            &k.host,
+            &k.name,
+            &["ticket", "--", &m.cook, &handoff_text(m)],
+        )?;
+        Ok(())
+    }
+
+    fn log(&self, m: &Move, how: &str) -> Result<()> {
+        log_move(self.b.store(), m, how, now_secs())
+    }
+}
+
+/// The folder kitchen runs `cook` in, from its full status.
+fn cwd_of(b: &KitchenBridge, k: &crate::store::KitchenRef, cook: &str) -> Option<String> {
+    let out = b
+        .kitchen_call(&k.host, &k.name, &["status", "--full"])
+        .ok()?;
+    let v: serde_json::Value = serde_json::from_str(&out).ok()?;
+    v["agents"]
+        .as_array()?
+        .iter()
+        .map(|a| &a["agent"])
+        .find(|a| a["name"] == cook)?["cwd"]
+        .as_str()
+        .map(str::to_string)
+}
+
+/// The banner's button: move every limit-paused agent that has somewhere to go, one after
+/// another, until none is left, Stop is pressed, or a move fails. Returns the moves made.
+pub fn move_all(m: &dyn Mover, now: i64, most: usize) -> Result<Vec<Move>> {
+    let mut done = Vec::new();
+    for _ in 0..most {
+        match move_next(m, now, "button")? {
+            Outcome::Moved { moved } => done.push(moved),
+            Outcome::Nothing | Outcome::Stopped => break,
+        }
+    }
+    Ok(done)
+}
+
+/// Unix seconds now.
+pub fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// How often the watcher looks for a limit-paused agent to move.
+pub const WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -437,6 +561,20 @@ mod tests {
         assert_eq!(move_next(&f, NOW, "button").unwrap(), Outcome::Stopped);
         assert!(f.applied.borrow().is_empty());
         assert!(f.logged.borrow().is_empty());
+    }
+
+    #[test]
+    fn the_button_moves_agents_one_after_another_and_stops_when_nothing_is_left() {
+        let f = fake(false, false);
+        // The fake keeps reporting both agents paused on Main; each pass moves the first one.
+        let done = move_all(&f, NOW, 2).unwrap();
+        assert_eq!(done.len(), 2);
+        assert_eq!(
+            *f.logged.borrow(),
+            ["button eng Main->Work", "button eng Main->Work"]
+        );
+        let f = fake(true, false);
+        assert!(move_all(&f, NOW, 5).unwrap().is_empty());
     }
 
     #[test]

@@ -8,6 +8,8 @@ export type LimitLevel = "info" | "warn" | "danger";
 export interface LimitBanner {
   level: LimitLevel;
   text: string;
+  /** The account limit-paused agents are moving to; set only when Yoke can move them there. */
+  moveTo?: string;
 }
 
 /** Use at which the banner turns blue, yellow and red. */
@@ -60,15 +62,22 @@ export function limitBanner(accounts: AccountView[], nowSec: number): LimitBanne
  * Accounts in `full` have cooks paused on a limit, so they have no room whatever they read. */
 function otherAccount(accounts: AccountView[], a: AccountView, nowSec: number, none: "hint" | "stop", full: Set<string> = new Set()): string {
   const kind = PROVIDER[a.provider];
-  // One with no reading yet is unknown, not empty.
-  const others = accounts.filter((o) => o.id !== a.id && o.provider === a.provider && o.logged_in && !full.has(o.id));
-  const roomy = others.find((o) => o.meter && (worstWindow(o, nowSec)?.used_percent ?? 0) < 80);
-  const unread = others.find((o) => !o.meter);
+  const { roomy, unread } = roomFor(accounts, a, nowSec, full);
   if (roomy) return `“${roomy.label}” is also signed in and has room.`;
   if (unread) return `“${unread.label}” is also signed in; its usage isn't known yet.`;
   return none === "hint"
     ? `There's no other ${kind} account signed in: add one in Settings → Accounts.`
     : `There's no other ${kind} account with room, so Yoke will stop working soon. Add one in Settings → Accounts.`;
+}
+
+/** Other signed-in accounts of `a`'s kind: one with room, and one whose usage isn't known yet. */
+function roomFor(accounts: AccountView[], a: AccountView, nowSec: number, full: Set<string>): { roomy?: AccountView; unread?: AccountView } {
+  // One with no reading yet is unknown, not empty.
+  const others = accounts.filter((o) => o.id !== a.id && o.provider === a.provider && o.logged_in && !full.has(o.id));
+  return {
+    roomy: others.find((o) => o.meter && (worstWindow(o, nowSec)?.used_percent ?? 0) < 80),
+    unread: others.find((o) => !o.meter),
+  };
 }
 
 /** A cook kitchen reports as paused: its pause reason and the account it runs on. */
@@ -97,5 +106,11 @@ export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec
   const waiting = same === 1 ? "1 agent on it is paused until someone resumes it" : `${same} agents on it are paused until someone resumes them`;
   const head = `Agents paused: “${label}” hit its limit. ${waiting}.`;
   const others = hit.length > same ? ` ${hit.length - same} more paused on other accounts.` : "";
-  return { level: "danger", text: `${head}${others}${a ? ` ${otherAccount(accounts, a, nowSec, "stop", new Set(hit.map(keyOf)))}` : ""}` };
+  if (!a) return { level: "danger", text: `${head}${others}` };
+  const full = new Set(hit.map(keyOf));
+  // Yoke moves only Claude agents; a Codex agent's conversation stays with its own login.
+  const room = a.provider === "claude" ? roomFor(accounts, a, nowSec, full) : {};
+  const to = room.roomy ?? room.unread;
+  if (to) return { level: "danger", text: `${head}${others} Yoke is moving its agents to “${to.label}”, one at a time.`, moveTo: to.label };
+  return { level: "danger", text: `${head}${others} ${otherAccount(accounts, a, nowSec, "stop", full)}` };
 }
