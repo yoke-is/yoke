@@ -8,6 +8,7 @@ import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { closeDemo, releaseNotes } from "./releaseNotes";
 import { closeX } from "./closeX";
+import { reviewAutonomyAfterUpdate } from "./autonomyReview";
 import { helpLink } from "./helpCard";
 import { afterCheck, promptFor, startCheck, updateNote, type Outcome, type UpdateState } from "../updateLogic";
 
@@ -111,11 +112,18 @@ export async function startUpdates(safety: () => UpdateSafety = () => unavailabl
 /** This version's release notes: at launch only after an update, from the label always. */
 async function showWhatsNew(again: boolean) {
   try {
-    updates.whatsNew = (await call<WhatsNew | null>("whats_new", { again })) ?? updates.whatsNew;
+    const found = await call<WhatsNew | null>("whats_new", { again });
+    if (found && !again) void reviewAutonomyAfterUpdate();
+    updates.whatsNew = found ?? updates.whatsNew;
   } catch {
     return;
   }
   render();
+}
+
+/** True while What's new or the update prompt holds the window's attention. */
+export function upgradeNoticeOpen(): boolean {
+  return !!updates.whatsNew || !!promptFor(updates.state, updates.dismissed);
 }
 
 /** Escape, from the app's one Escape handler (shortcuts.ts): an enlarged demo closes first,
