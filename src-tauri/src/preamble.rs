@@ -721,6 +721,10 @@ mod tests {
         );
         assert!(on.contains("- Keep improving is on for this project."));
         assert!(on.contains("bd create -l retro"));
+        assert!(
+            on.contains("(except the improver's)"),
+            "its own work can't feed itself"
+        );
         let (head, _) = on.split_once("[End of Yoke preamble.").unwrap();
         assert!(
             head.contains("Keep improving"),
