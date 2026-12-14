@@ -13,6 +13,7 @@ const dialogs = vi.hoisted(() => ({ openDialog: vi.fn() }));
 const stopMod = vi.hoisted(() => ({ stop: { state: { stopped: false } }, stopAll: vi.fn() }));
 const confirm = vi.hoisted(() => ({ confirmEmergencyStop: vi.fn() }));
 const palette = vi.hoisted(() => ({ closeCommandPalette: vi.fn() }));
+const overlays = vi.hoisted(() => ({ report: false, whatsNew: false, closed: [] as string[] }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => events);
 vi.mock("./components/dialogs", () => dialogs);
@@ -20,6 +21,15 @@ vi.mock("./stop", () => stopMod);
 vi.mock("./components/emergencyStop", () => confirm);
 vi.mock("./logic", () => ({ isRemoteAgent: () => false }));
 vi.mock("./commandPalette", () => palette);
+// Each overlay closes itself (and leaves the page) when asked, as the real ones do.
+const shut = (name: "report" | "whatsNew") => {
+  if (!overlays[name]) return false;
+  overlays[name] = false;
+  overlays.closed.push(name);
+  return true;
+};
+vi.mock("./components/reportProblem", () => ({ escapeReport: () => shut("report") }));
+vi.mock("./components/versionLabel", () => ({ escapeWhatsNew: () => shut("whatsNew") }));
 import { installShortcuts, shortcutSheet, withShortcut } from "./shortcuts";
 
 let dispose = () => {};
@@ -215,6 +225,19 @@ it("Escape leaves a full-window panel, but not from a field or under a dialog", 
   press("Escape");
   expect(app.setMode).not.toHaveBeenCalled();
   dialog.remove();
+  press("Escape");
+  expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
+});
+
+it("Escape closes only the topmost overlay: the report, then What's new, then the full-window panel", () => {
+  dispose = installShortcuts();
+  app.state.mode = { kind: "settings" };
+  Object.assign(overlays, { report: true, whatsNew: true, closed: [] });
+  expect(press("Escape").defaultPrevented).toBe(true);
+  expect(overlays.closed).toEqual(["report"]);
+  press("Escape");
+  expect(overlays.closed).toEqual(["report", "whatsNew"]);
+  expect(app.setMode).not.toHaveBeenCalled();
   press("Escape");
   expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
 });

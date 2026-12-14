@@ -7,6 +7,8 @@ import { openDialog } from "./components/dialogs";
 import { confirmEmergencyStop } from "./components/emergencyStop";
 import { closeX } from "./components/closeX";
 import { closeCommandPalette } from "./commandPalette";
+import { escapeReport } from "./components/reportProblem";
+import { escapeWhatsNew } from "./components/versionLabel";
 import { stop, stopAll } from "./stop";
 import { ariaKeys, glyphs, sheetRows, shortcut, shortcutFor, stepProject } from "./shortcutsLogic";
 
@@ -119,6 +121,8 @@ const editable = (t: EventTarget | null) => t instanceof HTMLElement && (t.isCon
 /** Escape leaves a full-window panel (Settings, Swarms, Add project) once nothing nearer claimed it:
  *  a dialog, a field, the terminal, a menu. */
 function closePanel(e: KeyboardEvent): boolean {
+  // The modal overlays sit above everything else, the report above What's new.
+  if (escapeReport() || escapeWhatsNew()) return true;
   if (sheetOpen) {
     sheetOpen = false;
     render();
