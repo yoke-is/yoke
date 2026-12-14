@@ -3,7 +3,7 @@
 import { agentChatLog } from "../agentChatLogic";
 import { render } from "../app";
 import { chat } from "../chat";
-import { h } from "../dom";
+import { button, h } from "../dom";
 import type { Project } from "../logic";
 import { waitingAsks } from "../thread";
 import { agentMessage } from "./chatView";
@@ -28,14 +28,32 @@ function closeAgentChatLog(): void {
   document.querySelector<HTMLElement>(".agent-log-toggle")?.focus({ preventScroll: true });
 }
 
-/** Per project: the scrolling list, kept across redraws with its rows and scroll position. */
-const logs = new Map<string, { list: HTMLElement; rows: Map<string, HTMLDetailsElement>; top: number; atBottom: boolean }>();
+/** Rows drawn at first, and added by each "Show earlier" press. A long project's log holds
+ *  thousands of lines; drawing them all makes every redraw lay out every row. */
+export const LOG_PAGE = 200;
 
-function log(id: string) {
+interface Log {
+  list: HTMLElement;
+  rows: Map<string, HTMLDetailsElement>;
+  top: number;
+  atBottom: boolean;
+  /** How many of the newest lines are drawn. */
+  shown: number;
+  /** The oldest drawn line: while scrolled up, the window stays put as new lines arrive. */
+  first: string | null;
+  /** Distance from the bottom to restore after drawing earlier lines above. */
+  fromBottom: number | null;
+  earlier?: HTMLButtonElement;
+}
+
+/** Per project: the scrolling list, kept across redraws with its rows and scroll position. */
+const logs = new Map<string, Log>();
+
+function log(id: string): Log {
   let l = logs.get(id);
   if (!l) {
     const list = h("div", { class: "agent-chat-log" });
-    const made = { list, rows: new Map<string, HTMLDetailsElement>(), top: 0, atBottom: true };
+    const made: Log = { list, rows: new Map(), top: 0, atBottom: true, shown: LOG_PAGE, first: null, fromBottom: null };
     list.addEventListener("scroll", () => {
       if (!list.isConnected) return;
       made.top = list.scrollTop;
@@ -46,19 +64,46 @@ function log(id: string) {
   return l;
 }
 
+/** The lines to draw: the newest `shown`, or from the oldest drawn one while scrolled up. */
+function windowOf<T extends { id: string }>(l: Log, lines: T[]): T[] {
+  const kept = l.atBottom || !l.first ? -1 : lines.findIndex((e) => e.id === l.first);
+  const start = kept >= 0 ? kept : Math.max(0, lines.length - l.shown);
+  l.shown = Math.max(LOG_PAGE, lines.length - start);
+  l.first = lines[start]?.id ?? null;
+  return lines.slice(start);
+}
+
+function showEarlier(l: Log): void {
+  l.fromBottom = l.list.scrollHeight - l.list.scrollTop;
+  l.atBottom = false;
+  l.first = null;
+  l.shown += LOG_PAGE;
+  render();
+}
+
 /** The open log for this project, or null when it is closed. */
 export function agentChatLogPanel(p: Project): HTMLElement | null {
   if (openFor !== p.id) return null;
   const l = log(p.id);
   const stored = chat.threads.get(p.id) ?? [];
   const lines = agentChatLog(stored);
-  const ids = new Set(lines.map((e) => e.id));
+  const drawn = windowOf(l, lines);
+  const ids = new Set(drawn.map((e) => e.id));
   for (const [key, row] of l.rows) if (!ids.has(row.dataset.msg!)) l.rows.delete(key);
   const waiting = new Set(waitingAsks(stored, chat.viewer).filter((e) => e.type === "agent_chat").map((e) => e.id));
+  const hidden = lines.length - drawn.length;
+  // One button per log, so keyboard focus stays on it across presses and redraws.
+  l.earlier ??= button("", () => showEarlier(l), "link agent-log-earlier");
+  l.earlier.textContent = `Show ${Math.min(LOG_PAGE, hidden)} earlier (${hidden} more)`;
+  const earlier = hidden > 0 ? [l.earlier] : [];
   l.list.replaceChildren(...(lines.length
-    ? lines.map((e) => agentMessage(p, e, waiting.has(e.id), l.rows))
+    ? [...earlier, ...drawn.map((e) => agentMessage(p, e, waiting.has(e.id), l.rows))]
     : [h("p", { class: "note" }, "No messages between agents yet.")]));
   // Re-inserting the list resets its scroll; put it back once it is on screen again.
-  queueMicrotask(() => { l.list.scrollTop = l.atBottom ? l.list.scrollHeight : l.top; });
+  queueMicrotask(() => {
+    if (l.fromBottom !== null) l.list.scrollTop = l.list.scrollHeight - l.fromBottom;
+    else l.list.scrollTop = l.atBottom ? l.list.scrollHeight : l.top;
+    l.fromBottom = null;
+  });
   return sidePanel({ name: "agent-chat-log", label: AGENT_CHAT_LOG_TITLE, title: AGENT_CHAT_LOG_TITLE, onClose: closeAgentChatLog }, l.list);
 }
