@@ -45,6 +45,27 @@ struct Review {
     cancel_at: u64,
     #[serde(default)]
     retired: Vec<Retired>,
+    /// The unblocker generation that dispatched `pending`; a Stop moves to a new one. Not
+    /// saved: a generation counts only within one launch.
+    #[serde(skip)]
+    generation: Option<u64>,
+}
+
+impl Review {
+    /// Whether the pending review was dispatched under another policy or before a Stop.
+    fn superseded(&self, policy: &str, generation: u64) -> bool {
+        self.pending.is_some()
+            && (self.policy != policy || self.generation.is_some_and(|g| g != generation))
+    }
+
+    /// Whether this project's Plow handoffs must stay queued. Outbox files don't say which
+    /// review wrote them, so while a cancelled or superseded review may still be writing, or
+    /// a review is in flight with no running unblocker to vouch for it, every handoff waits.
+    fn holds_handoffs(&self, policy: &str, generation: u64, active: bool, now: u64) -> bool {
+        let pending = self.pending.is_some() && now < self.at.saturating_add(KEEP_LATE_REPLIES);
+        self.retired.iter().any(|r| now < r.expires)
+            || (pending && (!active || self.superseded(policy, generation)))
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Retired {
@@ -83,12 +104,13 @@ fn prompt(tasks: &[&Bead]) -> String {
 
 trait Port {
     fn active(&self) -> bool;
+    fn generation(&self) -> u64;
     fn policy(&self) -> Result<String>;
     fn tasks(&self, p: &Project) -> Result<Vec<Bead>>;
     fn dispatch(&self, p: &Project, id: &str, text: &str) -> Result<()>;
     fn finished(&self, p: &Project, id: &str) -> Result<bool>;
     fn cancel(&self, p: &Project, id: &str) -> Result<()>;
-    fn posts(&self, p: &Project) -> Result<()>;
+    fn posts(&self, p: &Project, hold: bool) -> Result<()>;
     fn save(&self, state: &State) -> Result<()>;
 }
 
@@ -97,7 +119,11 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
         return Ok(());
     }
     let policy = digest(&port.policy()?);
-    if port.posts(p).is_err() {
+    let hold = state
+        .projects
+        .get(&p.id)
+        .is_some_and(|r| r.holds_handoffs(&policy, port.generation(), true, now));
+    if port.posts(p, hold).is_err() {
         eprintln!("yoke: automatic review outbox unavailable");
     }
     if let Some(previous) = state.projects.get(&p.id) {
@@ -133,7 +159,8 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
     }
     let previous = state.projects.get(&p.id).cloned().unwrap_or_default();
     if let Some(id) = &previous.pending {
-        let stale = previous.policy != policy || now.saturating_sub(previous.at) >= PENDING_FOR;
+        let stale = previous.superseded(&policy, port.generation())
+            || now.saturating_sub(previous.at) >= PENDING_FOR;
         match port.finished(p, id) {
             Ok(true) => {}
             Ok(false) if !stale => return Ok(()),
@@ -146,7 +173,20 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
                 if !expired && (previous.cancel_failures >= 4 || now < previous.cancel_at) {
                     return Ok(());
                 }
-                if port.cancel(p, id).is_err() {
+                let cancelled = port.cancel(p, id);
+                if cancelled.is_ok() {
+                    // Advisory: the review may still be running and writing to the outbox.
+                    let mut next = state.clone();
+                    next.projects.get_mut(&p.id).unwrap().retired.push(Retired {
+                        id: id.clone(),
+                        expires: now.saturating_add(KEEP_LATE_REPLIES),
+                        poll_at: now,
+                        cancelled: true,
+                    });
+                    port.save(&next)?;
+                    *state = next;
+                }
+                if cancelled.is_err() {
                     let mut next = state.clone();
                     let review = next.projects.get_mut(&p.id).unwrap();
                     review.cancel_failures = review.cancel_failures.saturating_add(1);
@@ -209,6 +249,7 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
             cancel_failures: 0,
             cancel_at: 0,
             retired: last.retired.clone(),
+            generation: Some(port.generation()),
             unchanged: if same {
                 last.unchanged.saturating_add(1).min(3)
             } else {
@@ -255,6 +296,9 @@ impl Port for LivePort<'_> {
             && self.live.guest.mode() == guest::Mode::Host
             && !self.live.bridge.config().no_ai_enabled
     }
+    fn generation(&self) -> u64 {
+        self.generation
+    }
     fn policy(&self) -> Result<String> {
         risk::for_ticket(self.live.bridge.store().dir())
             .map(|p| p.preamble())
@@ -282,10 +326,10 @@ impl Port for LivePort<'_> {
     fn cancel(&self, p: &Project, id: &str) -> Result<()> {
         self.live.bridge.cancel_background_review(p, id)
     }
-    fn posts(&self, p: &Project) -> Result<()> {
+    fn posts(&self, p: &Project, hold: bool) -> Result<()> {
         self.live
             .threads
-            .outbox(&self.live.bridge, &p.id, || self.active())
+            .outbox(&self.live.bridge, &p.id, || !hold && self.active())
             .map(|_| ())
     }
     fn save(&self, state: &State) -> Result<()> {
@@ -328,28 +372,22 @@ impl Controller {
         })
     }
 
-    /// Whether an ordinary outbox poll may forward this project's Plow handoffs. While an
-    /// automatic review there is in flight or may still reply, only a running unblocker
-    /// (not halted or stopped, host mode, AI Enabled) may send them; until then they stay
-    /// queued.
+    /// Whether an ordinary outbox poll may forward this project's Plow handoffs: not while a
+    /// cancelled or superseded automatic review there may still write, nor while one is in
+    /// flight and the unblocker isn't running (halted or stopped, guest mode, AI Enabled off).
     pub fn may_hand_off(&self, project: &str) -> bool {
         let live = &self.live;
         let port = LivePort {
             live,
             generation: live.generation.load(Ordering::SeqCst),
         };
-        let now = crate::chat::now_ms();
-        port.active()
-            || !live
-                .state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .projects
-                .get(project)
-                .is_some_and(|r| {
-                    (r.pending.is_some() && now < r.at.saturating_add(KEEP_LATE_REPLIES))
-                        || r.retired.iter().any(|t| now < t.expires)
-                })
+        let active = port.active();
+        // An unreadable policy can't vouch for a pending review.
+        let policy = port.policy().map(|p| digest(&p)).unwrap_or_default();
+        let state = live.state.lock().unwrap_or_else(|e| e.into_inner());
+        !state.projects.get(project).is_some_and(|r| {
+            r.holds_handoffs(&policy, port.generation, active, crate::chat::now_ms())
+        })
     }
 }
 impl stop::Halt for Controller {
@@ -439,10 +477,15 @@ mod tests {
         flip_policy: Cell<bool>,
         reads: Cell<u32>,
         cancels: Cell<usize>,
+        generation: Cell<u64>,
+        holds: RefCell<Vec<bool>>,
     }
     impl Port for Fake {
         fn active(&self) -> bool {
             self.active.get()
+        }
+        fn generation(&self) -> u64 {
+            self.generation.get()
         }
         fn policy(&self) -> Result<String> {
             let n = self.reads.get();
@@ -481,7 +524,8 @@ mod tests {
                 Ok(())
             }
         }
-        fn posts(&self, _: &Project) -> Result<()> {
+        fn posts(&self, _: &Project, hold: bool) -> Result<()> {
+            self.holds.borrow_mut().push(hold);
             Ok(())
         }
         fn save(&self, state: &State) -> Result<()> {
@@ -508,6 +552,8 @@ mod tests {
             flip_policy: Cell::new(false),
             reads: Cell::new(0),
             cancels: Cell::new(0),
+            generation: Cell::new(0),
+            holds: RefCell::default(),
         }
     }
     fn project() -> Project {
@@ -559,6 +605,30 @@ mod tests {
         step(&port, &mut state, &project(), REVIEW_AFTER + 200).unwrap();
         assert_eq!(port.cancels.get(), 1);
         assert_eq!(port.sent.borrow().len(), 3);
+    }
+    #[test]
+    fn a_superseded_review_holds_handoffs_until_its_final_reply() {
+        for supersede in ["policy", "stop"] {
+            let port = fake(vec![task("blocked", "open", &["needs-you"])]);
+            let mut state = State::default();
+            step(&port, &mut state, &project(), 100).unwrap();
+            assert_eq!(port.holds.borrow().last(), Some(&false));
+            match supersede {
+                "policy" => *port.policy.borrow_mut() = "More cautious".into(),
+                _ => port.generation.set(1),
+            }
+            let now = MIN_REVIEW_INTERVAL + 100;
+            step(&port, &mut state, &project(), now).unwrap();
+            assert_eq!(port.holds.borrow().last(), Some(&true), "{supersede}");
+            assert_eq!(port.cancels.get(), 1);
+            assert!(state.projects["p"].retired[0].cancelled);
+            port.done.set(true);
+            step(&port, &mut state, &project(), now + 1).unwrap();
+            assert_eq!(port.holds.borrow().last(), Some(&true), "{supersede}");
+            assert!(state.projects["p"].retired.is_empty());
+            step(&port, &mut state, &project(), now + 2).unwrap();
+            assert_eq!(port.holds.borrow().last(), Some(&false), "{supersede}");
+        }
     }
     #[test]
     fn unchanged_blockers_back_off_until_eight_hours() {
@@ -921,16 +991,36 @@ mod roundtrip_tests {
         assert!(calls.contains("not a message or approval from the host"));
     }
 
+    /// A review of `project` dispatched now by the controller's current generation and policy.
     fn reviewing(controller: &Controller, project: &str) {
-        let mut state = controller.live.state.lock().unwrap();
-        state.projects.insert(
+        let live = &controller.live;
+        let generation = live.generation.load(Ordering::SeqCst);
+        let policy = digest(&LivePort { live, generation }.policy().unwrap());
+        live.state.lock().unwrap().projects.insert(
             project.into(),
             Review {
                 pending: Some(store::new_id()),
                 at: crate::chat::now_ms(),
+                policy,
+                generation: Some(generation),
                 ..Default::default()
             },
         );
+    }
+
+    #[test]
+    fn a_review_from_before_a_stop_holds_handoffs_after_resume() {
+        let (_rig, controller) = host_controller();
+        reviewing(&controller, "concierge");
+        assert!(controller.may_hand_off("concierge"));
+        stop::Halt::halt(&controller);
+        stop::Halt::resume(&controller);
+        assert_eq!(controller.live.generation.load(Ordering::SeqCst), 1);
+        assert!(!controller.may_hand_off("concierge"));
+        assert!(controller.may_hand_off("other"));
+        reviewing(&controller, "concierge");
+        assert!(controller.may_hand_off("concierge"));
+        stop::Halt::halt(&controller);
     }
 
     fn host_controller() -> (tempfile::TempDir, Controller) {
@@ -973,6 +1063,18 @@ mod roundtrip_tests {
     #[test]
     fn turning_ai_off_holds_handoffs_while_a_review_awaits_replies() {
         let (_rig, controller) = host_controller();
+        reviewing(&controller, "concierge");
+        controller.live.bridge.set_ai_enabled(false).unwrap();
+        assert!(!controller.may_hand_off("concierge"));
+        assert!(controller.may_hand_off("other"));
+        controller.live.bridge.set_ai_enabled(true).unwrap();
+        assert!(controller.may_hand_off("concierge"));
+        stop::Halt::halt(&controller);
+    }
+
+    #[test]
+    fn a_cancelled_review_holds_handoffs_until_its_reply_window_closes() {
+        let (_rig, controller) = host_controller();
         controller.live.state.lock().unwrap().projects.insert(
             "concierge".into(),
             Review {
@@ -985,12 +1087,7 @@ mod roundtrip_tests {
                 ..Default::default()
             },
         );
-        controller.live.bridge.set_ai_enabled(false).unwrap();
         assert!(!controller.may_hand_off("concierge"));
-        assert!(controller.may_hand_off("other"));
-        controller.live.bridge.set_ai_enabled(true).unwrap();
-        assert!(controller.may_hand_off("concierge"));
-        controller.live.bridge.set_ai_enabled(false).unwrap();
         controller
             .live
             .state
