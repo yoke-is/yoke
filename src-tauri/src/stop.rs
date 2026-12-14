@@ -119,7 +119,7 @@ pub trait Kitchens: Send + Sync {
 }
 
 /// What the window shows.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct StopState {
     pub stopped: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -414,6 +414,20 @@ impl Stop {
         }
         self.changed();
         self.state()
+    }
+
+    /// Stop, then wait up to `limit` for the pass over the kitchens to settle, and say where it
+    /// got: the state when it settled, or when the wait ran out.
+    pub fn stop_and_wait(self: &Arc<Self>, by: &str, limit: std::time::Duration) -> StopState {
+        self.stop(by);
+        let until = std::time::Instant::now() + limit;
+        loop {
+            let st = self.state();
+            if st.settled || std::time::Instant::now() >= until {
+                return st;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
 
     /// A pass that broke off has checked nothing it can vouch for.
@@ -878,6 +892,7 @@ impl Stop {
 /// "Everything is stopped. Resume to …". Every command is in this list or in
 /// `SAFE_WHILE_STOPPED`, so a new one can't slip past the stop unclassified.
 pub const REFUSED: &[(&str, &str)] = &[
+    ("capacity_estimate", "estimate available room"),
     ("chat_send", "send to an agent"),
     ("agent_type", "send to an agent"),
     ("agent_press", "send to an agent"),
@@ -891,6 +906,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("agent_hire", "hire an agent"),
     ("agent_retire", "retire an agent"),
     ("add_project", "add a project"),
+    ("set_improving", "change Keep improving"),
     ("give_own_team", "give a project its own team"),
     ("room_create", "create a room"),
     ("room_invite", "invite someone"),
@@ -921,6 +937,8 @@ pub const REFUSED: &[(&str, &str)] = &[
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
 /// drawings, managing rooms (nothing is deleted on its own), and the stop itself.
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
+    // Cancel remains available; worker::act refuses every other action while stopped.
+    "worker_setup",
     "deploy_inspect",
     "stop_state",
     "stop_suspended_kitchens",
@@ -987,6 +1005,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "env_undo_backup",
     "memories_list",
     "memory_save",
+    "memory_feedback",
+    "memory_noise",
     "remove_bot_alias",
     "rename_bot_alias",
     "list_plow_chats",
