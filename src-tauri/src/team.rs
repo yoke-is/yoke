@@ -1137,7 +1137,7 @@ mod listing_failure_tests {
         let rig = Rig::new();
         let a = rig.project("down", "known", "/project");
         let b = rig.project("down", "known", "/other");
-        let report = prepare_swarms(&rig.bridge).unwrap();
+        let report = prepare_swarms(&rig.bridge, &|| true).unwrap();
         assert!(!report.blocked.contains(&a.id));
         assert!(report.blocked.contains(&b.id));
         assert!(rig.bridge.kitchen_of(&b).is_err());
