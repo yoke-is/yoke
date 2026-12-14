@@ -214,6 +214,9 @@ pub enum MemoryState {
         /// Lines were just sent and Sparkle may find more in them than it has so far.
         reading: bool,
         notice: Option<String>,
+        /// `"own"` when this read used the person's own saved Sparkle key instead of credits.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        key: Option<&'static str>,
     },
 }
 
@@ -807,6 +810,7 @@ pub fn cached(dir: &Path, project: &str) -> MemoryState {
         missing: Vec::new(),
         reading: false,
         notice: None,
+        key: None,
     }
 }
 
