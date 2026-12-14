@@ -1910,7 +1910,11 @@ async fn memory_read(
             Err(message) => return Ok(sparkle::MemoryState::Error { message }),
         };
         if b.config().no_ai_enabled {
-            return Ok(sparkle::paused(&dir, &id, "AI Enabled is off on this Mac."));
+            let mut state = sparkle::paused(&dir, &id, "AI Enabled is off on this Mac.");
+            if let sparkle::MemoryState::Ready { ask_agents, .. } = &mut state {
+                *ask_agents = b.config().sparkle_agents_pending(&id);
+            }
+            return Ok(state);
         }
         let p = b.store().get_project(&id)?;
         let (events, ask_agents) = b.config().sparkle_events(&id, t.load(&id)?);

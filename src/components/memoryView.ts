@@ -348,7 +348,7 @@ function agentsAsk(p: Project, m: MemoryState | "loading"): HTMLElement | null {
   if (m === "loading" || m.state !== "ready" || !m.ask_agents) return null;
   const failed = allowErrors.get(p.id);
   return h("div", { class: "mem-notice", role: "group", "aria-label": "Agent conversations" },
-    h("span", {}, "Memory can now also send this project's agent conversations to Sparkle: the agents' requests, final replies, tickets and reports. Until you allow it, only people's chat is sent."),
+    h("span", {}, "Memory can now also send the conversations your agents have with each other to Sparkle: their requests, final replies, tickets and reports. Until you allow it, Memory sends this project's chat as before, without those."),
     failed ? h("span", { role: "alert" }, failed) : null,
     button("Send agent conversations too", () => void allowAgents(p), ""));
 }

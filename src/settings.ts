@@ -402,7 +402,7 @@ export function settingsView(call: Call): HTMLElement {
       });
       // Ticked before agents' conversations were sent: only people's chat goes until the host allows them in Memory.
       const chatOnly = box.checked && !(d?.sparkle?.agent_projects ?? []).includes(p.id);
-      return h("label", { class: "check" }, box, chatOnly ? `Send ${p.name}'s chat to Sparkle (agent conversations wait for your OK in Memory)` : `Send ${p.name}'s chat and agent conversations to Sparkle`);
+      return h("label", { class: "check" }, box, chatOnly ? `Send ${p.name}'s chat to Sparkle (agents' conversations with each other wait for your OK in Memory)` : `Send ${p.name}'s chat and agent conversations to Sparkle`);
     });
     const keyControl = d?.sparkle?.has_key
       ? h("div", { class: "field" }, "Legacy Sparkle key", h("div", { class: "row" },
