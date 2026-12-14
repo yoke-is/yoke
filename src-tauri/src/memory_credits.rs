@@ -215,7 +215,10 @@ pub fn credential<'a>(
     }
     match own_key() {
         Ok(Some(key)) => Ok(Credential::Own(Http::new(key))),
-        _ => Err(message),
+        Ok(None) => Err(message),
+        Err(keychain) => Err(format!(
+            "{message} Your saved Sparkle key couldn't be read: {keychain}."
+        )),
     }
 }
 
@@ -348,10 +351,15 @@ mod tests {
         assert_eq!(affordable(&turns, 5), 3);
     }
     /// A relay that answers every request with `status` and `body`; its base URL.
-    fn relay_answering(status: &'static str, body: &'static str) -> String {
+    fn relay_answering(
+        status: &'static str,
+        body: &'static str,
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
+        let authorize_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits = std::sync::Arc::clone(&authorize_hits);
         std::thread::spawn(move || {
             for socket in listener.incoming().take(4) {
                 let Ok(mut socket) = socket else { return };
@@ -381,6 +389,9 @@ mod tests {
                         break;
                     }
                 }
+                if String::from_utf8_lossy(&request).starts_with("POST /api/memory/authorize ") {
+                    hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
                 let _ = write!(
                     socket,
                     "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -388,7 +399,7 @@ mod tests {
                 );
             }
         });
-        base
+        (base, authorize_hits)
     }
 
     fn signed_in() -> Token {
@@ -397,8 +408,14 @@ mod tests {
 
     fn own_key_used(status: &'static str, body: &'static str) -> bool {
         let on = || true;
-        let funded = Funded::authorize_at(relay_answering(status, body), signed_in(), 10, &on);
+        let (base, authorize_hits) = relay_answering(status, body);
+        let funded = Funded::authorize_at(base, signed_in(), 10, &on);
         assert!(funded.is_err(), "{status} must not count as a funded key");
+        assert_eq!(
+            authorize_hits.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the relay was asked for a funded key"
+        );
         let chosen = credential(funded, &on, || Ok(Some("own-test-key".into())));
         matches!(chosen, Ok(Credential::Own(_)))
     }
@@ -428,12 +445,14 @@ mod tests {
     fn without_an_own_key_memory_stays_paused_with_the_relays_reason() {
         let on = || true;
         let refused = || Err::<Funded, String>(UNAVAILABLE.into());
-        for own in [Ok(None), Err("Keychain read failed (-1)".to_string())] {
-            assert!(matches!(
-                credential(refused(), &on, || own),
-                Err(message) if message == UNAVAILABLE
-            ));
-        }
+        assert!(matches!(
+            credential(refused(), &on, || Ok(None)),
+            Err(message) if message == UNAVAILABLE
+        ));
+        assert!(matches!(
+            credential(refused(), &on, || Err("Keychain read failed (-25293)".into())),
+            Err(message) if message.starts_with(UNAVAILABLE) && message.ends_with("couldn't be read: Keychain read failed (-25293).")
+        ));
     }
 
     #[test]
