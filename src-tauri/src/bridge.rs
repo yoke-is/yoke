@@ -1202,7 +1202,7 @@ impl KitchenBridge {
             }
         };
         let mut scope = scope_of(project, &projects);
-        scope.share = share_of(&scope.id, &projects, &self.store.allocation());
+        scope.share = share_of(&scope.id, &self.store.allocation());
         // The concierge's sous on this Mac can message the Plow-chat agents itself.
         let concierge = projects.first().is_some_and(|c| c.id == scope.id);
         if concierge && project.kitchen.host == LOCAL {
@@ -1573,27 +1573,22 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
     }
 }
 
-/// Project `id`'s part of the person's split, naming the other projects that lend their
-/// share while they have no ready work. None unless the split covers `id` and another project.
-pub fn share_of(
-    id: &str,
-    projects: &[Project],
-    a: &crate::store::Allocation,
-) -> Option<preamble::Share> {
+/// Project `id`'s part of the person's split. None unless the split covers `id` and another
+/// project, and, for a share above 0, the person typed an agent total: a bare percent of
+/// agents the sous can't count isn't something it can act on.
+pub fn share_of(id: &str, a: &crate::store::Allocation) -> Option<preamble::Share> {
     let percent = *a.shares.get(id)?;
     if a.shares.len() < 2 {
         return None;
     }
-    let lenders = projects
-        .iter()
-        .filter(|p| p.id != id && a.shares.get(&p.id).is_some_and(|s| *s > 0))
-        .map(|p| p.name.clone())
-        .collect();
-    Some(preamble::Share {
-        percent,
-        total: a.agents,
-        lenders,
-    })
+    match (percent, a.agents) {
+        (0, total) => Some(preamble::Share {
+            percent,
+            total: total.unwrap_or(0),
+        }),
+        (_, Some(total)) => Some(preamble::Share { percent, total }),
+        (_, None) => None,
+    }
 }
 
 /// `bd init` in folder `$1` with bd at `$2`, unless it has beads already.
@@ -3791,38 +3786,34 @@ esac
     }
 
     #[test]
-    fn a_project_gets_its_share_and_the_other_projects_that_can_lend_theirs() {
-        let all = [
-            proj("yoke", LOCAL, "yoke", "/y"),
-            proj("site", LOCAL, "site", "/s"),
-            proj("paused", LOCAL, "paused", "/p"),
-        ];
-        let split = crate::store::Allocation {
+    fn a_project_gets_its_share_only_when_the_sous_can_act_on_it() {
+        let mut split = crate::store::Allocation {
             shares: [("yoke", 70), ("site", 30), ("paused", 0)]
                 .map(|(id, s)| (id.to_string(), s))
                 .into(),
             agents: Some(10),
         };
         assert_eq!(
-            share_of("yoke", &all, &split),
+            share_of("yoke", &split),
             Some(preamble::Share {
                 percent: 70,
-                total: Some(10),
-                lenders: vec!["SITE".into()],
+                total: 10,
             })
         );
-        assert_eq!(share_of("paused", &all, &split).unwrap().percent, 0);
-        assert_eq!(share_of("new", &all, &split), None, "not in the split yet");
-        let alone = crate::store::Allocation {
-            shares: [("yoke".to_string(), 100)].into(),
-            agents: None,
-        };
+        assert_eq!(share_of("new", &split), None, "not in the split yet");
+        split.agents = None;
+        assert_eq!(share_of("yoke", &split), None, "no total typed");
         assert_eq!(
-            share_of("yoke", &all, &alone),
-            None,
-            "one project: no split"
+            share_of("paused", &split).unwrap().percent,
+            0,
+            "0% still pauses"
         );
-        assert_eq!(share_of("yoke", &all, &Default::default()), None);
+        let alone = crate::store::Allocation {
+            shares: [("yoke".to_string(), 0)].into(),
+            agents: Some(4),
+        };
+        assert_eq!(share_of("yoke", &alone), None, "one project: no split");
+        assert_eq!(share_of("yoke", &Default::default()), None);
     }
 
     #[test]
