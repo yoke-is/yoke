@@ -216,8 +216,8 @@ pub fn credential<'a>(
     match own_key() {
         Ok(Some(key)) => Ok(Credential::Own(Http::new(key))),
         Ok(None) => Err(message),
-        Err(keychain) => Err(format!(
-            "{message} Your saved Sparkle key couldn't be read: {keychain}."
+        Err(_) => Err(format!(
+            "{message} Your saved Sparkle key couldn't be read from the Keychain."
         )),
     }
 }
@@ -389,7 +389,7 @@ mod tests {
                         break;
                     }
                 }
-                if String::from_utf8_lossy(&request).starts_with("POST /api/memory/authorize ") {
+                if String::from_utf8_lossy(&request).starts_with("POST /api/memory/authorize") {
                     hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 }
                 let _ = write!(
@@ -451,7 +451,7 @@ mod tests {
         ));
         assert!(matches!(
             credential(refused(), &on, || Err("Keychain read failed (-25293)".into())),
-            Err(message) if message.starts_with(UNAVAILABLE) && message.ends_with("couldn't be read: Keychain read failed (-25293).")
+            Err(message) if message.starts_with(UNAVAILABLE) && message.ends_with("couldn't be read from the Keychain.") && !message.contains("-25293")
         ));
     }
 
