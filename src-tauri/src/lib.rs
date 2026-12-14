@@ -3342,6 +3342,22 @@ mod tests {
     }
 
     #[test]
+    fn a_refusal_reaches_the_ui_in_its_own_words_and_raw_failures_stay_marked() {
+        let e = UiError::from(crate::bridge::BridgeError::Refused(
+            "This folder has a stopped swarm. Resume it before connecting a worker.".into(),
+        ));
+        assert_eq!(e.kind, "refused");
+        assert_eq!(
+            e.message,
+            "This folder has a stopped swarm. Resume it before connecting a worker."
+        );
+        assert_eq!(
+            UiError::from(crate::bridge::BridgeError::Failed("x".into())).kind,
+            "failed"
+        );
+    }
+
+    #[test]
     fn manage_team_opens_the_account_portal_of_the_same_instance() {
         assert_eq!(
             team_url("https://clerk.yoke.is"),
