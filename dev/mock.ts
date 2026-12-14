@@ -895,6 +895,11 @@ mockIPC(async (cmd, args) => {
         const catalog = (await import("../src/memory/momentCatalog.json")).default;
         return {state: "ready", moments: hooliMoments(), missing: catalog.moments.map((m) => m.name), setup: {...setup, automatic: false, can_undo: false}};
       }
+      if (params.get("memory") === "limited") {
+        const catalog = (await import("../src/memory/momentCatalog.json")).default;
+        const missing = catalog.moments.slice(25).map((m) => m.name);
+        return {state: "ready", moments: hooliMoments(), missing, setup: {...setup, missing, message: `Couldn't activate ${missing[0]}. Automatic setup waits before retrying unchanged state.`}};
+      }
       if (params.get("memory") === "undefined") return { state: "ready", moments: hooliMoments().filter((m) => m.kind !== "memory"), missing: ["memory"] };
       // ?memory=reading: lines were just sent and Sparkle is still reading them.
       if (params.get("memory") === "reading") return { state: "ready", moments: hooliMoments(), missing: [], reading: true };

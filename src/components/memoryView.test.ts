@@ -633,3 +633,15 @@ it("offers setup preview in an error state and reports its failure without hidin
   expect(el.textContent).toContain("Sparkle refused moment setup");
   expect(preview.disabled).toBe(false);
 });
+
+it("offers immediate setup retry without replacing the timeline", async () => {
+  const setup = {message: "Live moment limit. Automatic setup waits before retrying.", missing: ["coding_rule"], automatic: true, can_undo: true, changes: [], preview: []};
+  memory = {state: "ready", moments: [moment("kept-retry", "memory", "Earlier result", "person:Pat", 1000, "Pat")], setup};
+  const el = await drawn();
+  const retry = [...el.querySelectorAll<HTMLButtonElement>(".mem-setup button")].find((b) => b.textContent === "Retry setup")!;
+  memory = {state: "ready", moments: [], setup: {...setup, message: null, missing: []}};
+  retry.click(); await flush();
+  expect(calls).toContainEqual(["memory_read", {id: "p1", catalogAction: "resume"}]);
+  expect(el.querySelector('[data-id="kept-retry"]')).not.toBeNull();
+  expect(el.querySelector(".mem-setup")!.textContent).not.toContain("Live moment limit");
+});

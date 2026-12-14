@@ -56,12 +56,29 @@ struct Preference {
 }
 
 #[derive(Clone, Deserialize, Serialize)]
+pub(super) struct SetupFailure {
+    pub desired: String,
+    pub observed: String,
+    pub message: String,
+    at: u64,
+}
+
+impl SetupFailure {
+    pub fn recent(&self) -> bool {
+        let current = now();
+        current >= self.at && current - self.at < 5 * 60 * 1000
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
 struct History {
     version: u32,
     automatic: bool,
     entries: Vec<Entry>,
     #[serde(default)]
     preferences: Vec<Preference>,
+    #[serde(default)]
+    failure: Option<SetupFailure>,
 }
 
 pub struct FileJournal {
@@ -117,6 +134,7 @@ impl FileJournal {
                 automatic: true,
                 entries: vec![],
                 preferences: vec![],
+                failure: None,
             },
             Err(_) => {
                 return Err(
@@ -141,6 +159,11 @@ impl FileJournal {
             std::process::id(),
             TEMP.fetch_add(1, Ordering::Relaxed)
         ));
+        self.save_to(&temporary)
+    }
+
+    fn save_to(&self, temporary: &Path) -> Result<(), String> {
+        let mut created = false;
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
             let mut options = OpenOptions::new();
             options.write(true).create_new(true);
@@ -149,15 +172,16 @@ impl FileJournal {
                 use std::os::unix::fs::OpenOptionsExt;
                 options.mode(0o600);
             }
-            let mut file = options.open(&temporary)?;
+            let mut file = options.open(temporary)?;
+            created = true;
             file.write_all(&serde_json::to_vec_pretty(&self.history)?)?;
             file.write_all(b"\n")?;
             file.sync_all()?;
-            std::fs::rename(&temporary, &self.path)?;
+            std::fs::rename(temporary, &self.path)?;
             Ok(())
         })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(&temporary);
+        if result.is_err() && created {
+            let _ = std::fs::remove_file(temporary);
         }
         result.map_err(|_| "Couldn't save the moment setup history. Setup stopped.".into())
     }
@@ -189,6 +213,29 @@ impl FileJournal {
 
     pub fn entries(&self) -> &[Entry] {
         &self.history.entries
+    }
+
+    pub(super) fn failure(&self) -> Option<&SetupFailure> {
+        self.history.failure.as_ref()
+    }
+
+    pub(super) fn record_failure(
+        &mut self,
+        desired: String,
+        observed: String,
+        message: Option<String>,
+    ) -> Result<(), String> {
+        if message.is_none() && self.history.failure.is_none() {
+            return Ok(());
+        }
+        self.mutate(|history| {
+            history.failure = message.map(|message| SetupFailure {
+                desired,
+                observed,
+                message,
+                at: now(),
+            });
+        })
     }
     pub fn automatic(&self) -> bool {
         self.history.automatic
@@ -443,7 +490,130 @@ mod tests {
     use std::cell::RefCell;
 
     #[test]
-    fn concurrent_project_setup_waits_instead_of_failing_the_shared_journal_lock() {
+    fn a_snapshot_name_collision_does_not_remove_a_file_it_did_not_create() {
+        let temporary = Temporary::new();
+        let journal = FileJournal::open(&temporary.journal(), "Pat").unwrap();
+        let collision = temporary.0.join("existing.tmp");
+        std::fs::write(&collision, "Keep this existing file").unwrap();
+        assert!(journal.save_to(&collision).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&collision).unwrap(),
+            "Keep this existing file"
+        );
+    }
+
+    #[test]
+    fn repeated_reads_back_off_a_verified_failure_and_explicit_retry_can_run_now() {
+        struct Limited {
+            inner: Sparkle,
+            fails: std::cell::Cell<bool>,
+            promotions: std::cell::Cell<usize>,
+            scope: RefCell<String>,
+        }
+        impl Api for Limited {
+            fn scope(&self) -> String {
+                self.scope.borrow().clone()
+            }
+            fn list(&self) -> Result<Vec<Moment>, Failure> {
+                self.inner.list()
+            }
+            fn write(
+                &self,
+                method: &str,
+                path: &str,
+                key: &str,
+                body: serde_json::Value,
+            ) -> Result<Moment, Failure> {
+                if path.ends_with("/promote") {
+                    self.promotions.set(self.promotions.get() + 1);
+                    if self.fails.get() {
+                        return Err(Failure {
+                            message: "Live moment limit".into(),
+                            status: Some(409),
+                        });
+                    }
+                }
+                self.inner.write(method, path, key, body)
+            }
+        }
+        let temporary = Temporary::new();
+        let api = Limited {
+            inner: Sparkle {
+                moments: RefCell::new(vec![]),
+                writes: RefCell::new(vec![]),
+                history: None,
+            },
+            fails: std::cell::Cell::new(true),
+            promotions: std::cell::Cell::new(0),
+            scope: RefCell::new("first key".into()),
+        };
+        let definitions = RefCell::new(vec![definition("memory", "A fact")]);
+        let prepare = |action| {
+            catalog::prepare_api(
+                &api,
+                &definitions.borrow(),
+                &temporary.0,
+                "Pat",
+                action,
+                &|| true,
+            )
+            .unwrap()
+        };
+        assert!(prepare(None).0.message.is_some());
+        assert_eq!(api.promotions.get(), 1);
+        let (again, _) = prepare(None);
+        assert_eq!(
+            api.promotions.get(),
+            1,
+            "a new read must not repeat the same known failing promote"
+        );
+        assert_eq!(again.missing, vec!["memory"]);
+        assert!(again.can_undo);
+        assert!(prepare(Some(catalog::Action::Preview)).0.message.is_some());
+        assert_eq!(api.promotions.get(), 1);
+        api.inner
+            .moments
+            .borrow_mut()
+            .push(live("personal", "A personal rule"));
+        prepare(None);
+        assert_eq!(
+            api.promotions.get(),
+            2,
+            "remote changes invalidate the failed-state memo"
+        );
+        *api.scope.borrow_mut() = "second key".into();
+        prepare(None);
+        assert_eq!(
+            api.promotions.get(),
+            3,
+            "a different key invalidates the memo"
+        );
+        definitions.borrow_mut()[0].when = "A revised fact".into();
+        prepare(None);
+        assert_eq!(
+            api.promotions.get(),
+            4,
+            "a catalog update retries immediately"
+        );
+        let path = temporary.0.join("moment-setup.json");
+        let mut stored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        stored["failure"]["at"] = serde_json::json!(0);
+        std::fs::write(&path, serde_json::to_vec(&stored).unwrap()).unwrap();
+        prepare(None);
+        assert_eq!(
+            api.promotions.get(),
+            5,
+            "the automatic retry delay must be bounded"
+        );
+        api.fails.set(false);
+        let (retried, _) = prepare(Some(catalog::Action::Resume));
+        assert_eq!(api.promotions.get(), 6);
+        assert!(retried.message.is_none());
+        assert!(retried.missing.is_empty());
+    }
+
+    fn simultaneous(ordinary: bool) {
         use std::sync::{mpsc, Arc, Mutex};
         struct Concurrent {
             inner: Mutex<Sparkle>,
@@ -458,7 +628,7 @@ mod tests {
                     self.release
                         .lock()
                         .unwrap()
-                        .recv_timeout(std::time::Duration::from_secs(5))
+                        .recv_timeout(std::time::Duration::from_secs(15))
                         .unwrap();
                 }
                 self.inner.lock().unwrap().list()
@@ -510,23 +680,49 @@ mod tests {
                 &[definition("memory", "A fact")],
                 &root,
                 "Pat",
-                None,
+                if ordinary {
+                    None
+                } else {
+                    Some(catalog::Action::Resume)
+                },
                 &|| true,
             );
             done.send(response.is_ok()).unwrap();
             response
         });
-        let early = result.recv_timeout(std::time::Duration::from_millis(200));
+        let early = result.recv_timeout(if ordinary {
+            std::time::Duration::from_secs(5)
+        } else {
+            std::time::Duration::from_millis(200)
+        });
         release.send(()).unwrap();
         let first = first.join().unwrap();
         let second = second.join().unwrap();
         assert!(first.is_ok());
-        assert!(
-            second.is_ok(),
-            "another project's ordinary setup must queue, not fail its lock"
-        );
-        assert!(!matches!(early, Ok(false)));
+        if ordinary {
+            assert!(
+                second.is_err(),
+                "ordinary reads return a cached-state warning without waiting"
+            );
+            assert_eq!(
+                early,
+                Ok(false),
+                "the warning must arrive before the running setup is released"
+            );
+        } else {
+            assert!(
+                second.is_ok(),
+                "explicit actions wait rather than fail the shared lock"
+            );
+            assert!(!matches!(early, Ok(false)));
+        }
         assert_eq!(api.inner.lock().unwrap().writes.borrow().len(), 2);
+    }
+
+    #[test]
+    fn concurrent_project_setup_handles_reads_without_waiting_and_serializes_explicit_actions() {
+        simultaneous(false);
+        simultaneous(true);
     }
 
     struct Temporary(PathBuf);

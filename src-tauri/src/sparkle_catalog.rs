@@ -3,7 +3,9 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 #[path = "sparkle_catalog_journal.rs"]
@@ -11,7 +13,8 @@ pub mod journal;
 
 const BASE: &str = "https://api.sparkle.ai/public/v1";
 static SYNC: std::sync::Mutex<()> = std::sync::Mutex::new(());
-static PREPARING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+type PreparationLocks = HashMap<PathBuf, Arc<Mutex<()>>>;
+static PREPARING: LazyLock<Mutex<PreparationLocks>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 #[derive(Debug, Clone)]
 pub struct Failure {
@@ -78,6 +81,9 @@ impl Http {
 }
 
 impl Api for Http {
+    fn scope(&self) -> String {
+        format!("{:x}", Sha256::digest(self.key.as_bytes()))
+    }
     fn list(&self) -> Result<Vec<Moment>, Failure> {
         let mut all = Vec::new();
         let mut cursors = HashSet::new();
@@ -263,22 +269,52 @@ fn prepare_api(
     action: Option<Action>,
     allowed: &impl Fn() -> bool,
 ) -> Result<(Setup, Vec<String>), Failure> {
-    let _guard = PREPARING
-        .lock()
-        .map_err(|_| "Moment setup was interrupted. Restart Yoke to retry.")?;
     if !allowed() {
         return Err("Moment setup stopped.".into());
     }
+    let preparation = {
+        let mut roots = PREPARING
+            .lock()
+            .map_err(|_| "Moment setup was interrupted. Restart Yoke to retry.")?;
+        Arc::clone(
+            roots
+                .entry(root.to_path_buf())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
+    };
+    let _guard = if action.is_none() {
+        preparation.try_lock().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => {
+                "Moment setup is already running. Open Memory again when it finishes."
+            }
+            std::sync::TryLockError::Poisoned(_) => {
+                "Moment setup was interrupted. Restart Yoke to retry."
+            }
+        })?
+    } else {
+        preparation
+            .lock()
+            .map_err(|_| "Moment setup was interrupted. Restart Yoke to retry.")?
+    };
+    if !allowed() {
+        return Err("Moment setup stopped.".into());
+    }
+    let desired = signature(&(api.scope(), catalog));
     let path = root.join("moment-setup.json");
     if matches!(action, Some(Action::Preview)) {
         let mut preview = sync(api, catalog, true, allowed, &mut journal::Preview)?;
         let current = api.list()?;
         // Opening history creates only a lock, never a mutation record; no history on first preview.
-        let (automatic, can_undo, changes) = if path.exists() {
+        let (automatic, can_undo, changes, message) = if path.exists() {
             let history = journal::FileJournal::open(&path, actor)?;
-            history_summary(&history)
+            let (automatic, can_undo, changes) = history_summary(&history);
+            let message = history
+                .failure()
+                .filter(|failure| failure.desired == desired && failure.recent())
+                .map(|failure| retry_note(&failure.message));
+            (automatic, can_undo, changes, message)
         } else {
-            (true, false, vec![])
+            (true, false, vec![], None)
         };
         if !automatic {
             for outcome in &mut preview {
@@ -292,7 +328,7 @@ fn prepare_api(
         }
         return Ok((
             Setup {
-                message: None,
+                message,
                 missing: missing(catalog, &current),
                 automatic: Some(automatic),
                 can_undo,
@@ -303,6 +339,32 @@ fn prepare_api(
         ));
     }
     let mut history = journal::FileJournal::open(&path, actor)?;
+    if action.is_none() {
+        if let Some(failure) = history
+            .failure()
+            .filter(|failure| failure.desired == desired && failure.recent())
+        {
+            let current = api.list()?;
+            if !allowed() {
+                return Err("Moment setup stopped.".into());
+            }
+            if observed(&current) == failure.observed {
+                let message = Some(retry_note(&failure.message));
+                let (automatic, can_undo, changes) = history_summary(&history);
+                return Ok((
+                    Setup {
+                        message,
+                        missing: missing(catalog, &current),
+                        automatic: Some(automatic),
+                        can_undo,
+                        changes,
+                        preview: vec![],
+                    },
+                    active_kinds(catalog, &current),
+                ));
+            }
+        }
+    }
     let message = if matches!(action, Some(Action::Undo)) {
         let outcomes = journal::undo(api, &mut history, allowed)?;
         Some(
@@ -335,6 +397,15 @@ fn prepare_api(
     if !allowed() {
         return Err("Moment setup stopped.".into());
     }
+    history.record_failure(
+        desired,
+        observed(&current),
+        if matches!(action, Some(Action::Undo)) {
+            None
+        } else {
+            message.clone()
+        },
+    )?;
     let (automatic, can_undo, changes) = history_summary(&history);
     Ok((
         Setup {
@@ -347,6 +418,23 @@ fn prepare_api(
         },
         active_kinds(catalog, &current),
     ))
+}
+
+fn signature(value: &impl Serialize) -> String {
+    format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(value).expect("JSON data is serializable"))
+    )
+}
+
+fn observed(moments: &[Moment]) -> String {
+    let mut ordered: Vec<_> = moments.iter().collect();
+    ordered.sort_by(|a, b| a.id.cmp(&b.id));
+    signature(&ordered)
+}
+
+fn retry_note(message: &str) -> String {
+    format!("{message} Automatic setup waits up to five minutes before retrying unchanged state. Retry setup tries now.")
 }
 
 fn history_summary(history: &journal::FileJournal) -> (bool, bool, Vec<String>) {
@@ -413,6 +501,9 @@ pub struct Moment {
 }
 
 pub trait Api {
+    fn scope(&self) -> String {
+        String::new()
+    }
     fn list(&self) -> Result<Vec<Moment>, Failure>;
     fn write(
         &self,

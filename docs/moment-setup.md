@@ -9,7 +9,10 @@ catalog.
 Missing definitions are created as drafts, then promoted. Changed definitions
 are updated and promoted explicitly. Existing disabled moments stay disabled.
 Other names and personal colors stay as they are. Setup never deletes a moment.
-A failed pass stops and the next pass lists the organization again before retrying.
+A failed pass stops. A verified failure waits up to five minutes before retrying
+unchanged state; a changed key, catalog or organization state invalidates that
+wait. **Retry setup** tries immediately. Other projects show cached results
+while setup is running, rather than queueing their ordinary reads behind it.
 
 Memory's **Moment setup and history** offers a preview, the recorded changes,
 Undo, and explicit Resume after Undo. Preview lists proposed changes without

@@ -320,6 +320,7 @@ function setupControls(p: Project, setup?: MomentSetup | null): HTMLElement {
       h("p", {}, "Yoke creates missing catalog moments and updates changed definitions. Your other moments and disabled choices are kept. History and Undo cover changes made on this device. Undo restores earlier versions and disables newly created moments; it never deletes them."),
       button("Preview setup", () => void run("preview")),
       ...(state?.can_undo ? [button("Undo setup", () => void run("undo"))] : []),
+      ...(state?.automatic === true && state.message ? [button("Retry setup", () => void run("resume"))] : []),
       ...(state?.automatic === false ? [h("p", {}, "Automatic moment setup is paused after Undo. Resume keeps disabled moments disabled."), button("Resume automatic setup", () => void run("resume"))] : []),
       ...(state?.message ? [h("p", {}, state.message)] : []),
       ...(state?.changes.map((line) => h("p", {}, line)) ?? []),
