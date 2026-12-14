@@ -74,7 +74,9 @@ pub mod yoke_account;
 use bridge::{BridgeError, KitchenBridge, KitchenInfo};
 use chat::{Event, Polled, Threads};
 use serde::Serialize;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use store::{Project, Store};
 use tauri::State;
 
@@ -138,6 +140,7 @@ const HOST_ONLY: &[&str] = &[
     "team_offer",
     "give_own_team",
     "last_project_action",
+    "team_shared_choice",
     "undo_project_action",
     "dismiss_project_action",
     "bead_show",
@@ -241,7 +244,6 @@ const GUEST_SAFE: &[&str] = &[
     "auth_remove_mac",
     "auth_delete_account",
     "auth_cancel_sign_in",
-    "auth_manage_team",
     "app_mode",
     "choose_host",
     "guest_join",
@@ -371,10 +373,11 @@ async fn list_projects(b: State<'_, Bridge>, g: GuestState<'_>) -> R<Vec<Project
 async fn ensure_project_swarms(
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
+    host: Option<String>,
 ) -> R<team::SwarmReport> {
     let s = Arc::clone(s.inner());
     blocking(&b, move |b| {
-        let report = team::prepare_swarms(b, &|| !s.is_stopped())?;
+        let report = team::prepare_host_swarms(b, &|| !s.is_stopped(), host.as_deref())?;
         // A pass cut short by Stop left the rest unchecked, not failed.
         match stopped_refusal(s.is_stopped(), "ensure_project_swarms") {
             Some(stopped) => Err(stopped),
@@ -627,25 +630,6 @@ async fn auth_delete_account(b: State<'_, Bridge>, expected_user: String) -> R<(
         )
     })
     .await
-}
-
-/// Open the organization's page in Clerk's Account Portal, where the team is managed.
-#[tauri::command]
-fn auth_manage_team() -> R<()> {
-    let cfg = auth::Config::load()?;
-    Ok(links::open(&team_url(&cfg.issuer))?)
-}
-
-/// The Account Portal's organization page for a Frontend API URL: `clerk.<domain>` in
-/// production becomes `accounts.<domain>`, and a development `<slug>.clerk.accounts.dev`
-/// becomes `<slug>.accounts.dev`.
-fn team_url(issuer: &str) -> String {
-    let host = issuer.trim_start_matches("https://").trim_end_matches('/');
-    let portal = match host.strip_suffix(".clerk.accounts.dev") {
-        Some(slug) => format!("{slug}.accounts.dev"),
-        None => format!("accounts.{}", host.strip_prefix("clerk.").unwrap_or(host)),
-    };
-    format!("https://{portal}/organization")
 }
 
 #[tauri::command]
@@ -991,6 +975,12 @@ async fn give_own_team(b: State<'_, Bridge>, id: String) -> R<store::ProjectActi
 #[tauri::command]
 async fn last_project_action(b: State<'_, Bridge>, id: String) -> R<Option<store::ProjectAction>> {
     blocking(&b, move |b| Ok(team::last_undoable(b, &id)?)).await
+}
+
+/// The undone separation that left project `id` sharing its previous swarm by choice.
+#[tauri::command]
+async fn team_shared_choice(b: State<'_, Bridge>, id: String) -> R<Option<store::ProjectAction>> {
+    blocking(&b, move |b| Ok(team::shared_choice(b, &id)?)).await
 }
 
 #[tauri::command]
@@ -1575,9 +1565,29 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
 
 /// Save the person's split of agents across projects, which every sous's preamble reads.
 #[tauri::command]
-async fn set_allocation(b: State<'_, Bridge>, allocation: store::Allocation) -> R<()> {
-    blocking(&b, move |b| Ok(b.store().set_allocation(&allocation)?)).await
+async fn set_allocation(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    allocation: store::Allocation,
+) -> R<()> {
+    blocking(&b, move |b| Ok(b.store().set_allocation(&allocation)?)).await?;
+    // Dragging a divider saves on every step; tell the Concierges once the split settles.
+    let mine = SPLIT_SAVES.fetch_add(1, Ordering::SeqCst) + 1;
+    let b = Arc::clone(b.inner());
+    let stop = Arc::clone(s.inner());
+    std::thread::spawn(move || {
+        std::thread::sleep(SPLIT_SETTLE);
+        // Stopped: nothing is told, so the next change after Resume announces it all.
+        if SPLIT_SAVES.load(Ordering::SeqCst) == mine && !stop.is_stopped() {
+            b.announce_split();
+        }
+    });
+    Ok(())
 }
+
+/// Saves of the split so far; only the last one in a burst announces it.
+static SPLIT_SAVES: AtomicU64 = AtomicU64::new(0);
+const SPLIT_SETTLE: Duration = Duration::from_secs(3);
 
 #[tauri::command]
 async fn set_guidelines(b: State<'_, Bridge>, text: String) -> R<()> {
@@ -3290,7 +3300,6 @@ pub fn run() {
             auth_remove_mac,
             auth_delete_account,
             auth_cancel_sign_in,
-            auth_manage_team,
             attention::set_badge,
             attention::notify,
             list_projects,
@@ -3312,6 +3321,7 @@ pub fn run() {
             team_offer,
             give_own_team,
             last_project_action,
+            team_shared_choice,
             undo_project_action,
             dismiss_project_action,
             chat_history,
@@ -3486,7 +3496,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{guest_may, team_url, UiError, GUEST_SAFE, HOST_ONLY};
+    use super::{guest_may, UiError, GUEST_SAFE, HOST_ONLY};
 
     /// A Sparkle that takes every line and finds nothing yet.
     struct QuietSparkle;
@@ -3683,18 +3693,6 @@ mod tests {
         assert_eq!(
             UiError::from(crate::bridge::BridgeError::Failed("x".into())).kind,
             "failed"
-        );
-    }
-
-    #[test]
-    fn manage_team_opens_the_account_portal_of_the_same_instance() {
-        assert_eq!(
-            team_url("https://clerk.yoke.is"),
-            "https://accounts.yoke.is/organization"
-        );
-        assert_eq!(
-            team_url("https://happy-fox-12.clerk.accounts.dev/"),
-            "https://happy-fox-12.accounts.dev/organization"
         );
     }
 
