@@ -42,6 +42,9 @@ pub mod presence;
 mod presence_media;
 pub mod quote;
 pub mod relay;
+mod remote_recovery;
+#[cfg(test)]
+mod remote_recovery_tests;
 pub mod replacements;
 pub mod report;
 pub mod risk;

@@ -55,11 +55,23 @@ pub trait Transport {
 
 pub struct Ssh<'a> {
     bridge: &'a KitchenBridge,
+    /// The sender's threads, so recovery activity is recorded where the request was made.
+    threads: Option<&'a crate::chat::Threads>,
 }
 
 impl<'a> Ssh<'a> {
     pub fn new(bridge: &'a KitchenBridge) -> Self {
-        Self { bridge }
+        Self {
+            bridge,
+            threads: None,
+        }
+    }
+
+    pub fn in_threads(bridge: &'a KitchenBridge, threads: &'a crate::chat::Threads) -> Self {
+        Self {
+            bridge,
+            threads: Some(threads),
+        }
     }
 }
 
@@ -82,14 +94,24 @@ impl Transport for Ssh<'_> {
             role: Role::Agent,
             ..Author::default()
         };
+        let owned;
+        let threads = match self.threads {
+            Some(threads) => threads,
+            None => {
+                owned = crate::chat::Threads::new(self.bridge.store().dir());
+                &owned
+            }
+        };
         self.bridge
-            .send_ticket_with_id(
+            .send_ticket_in_thread(
                 target,
                 agent,
                 &message.text,
                 Some(&context),
                 &author,
                 &message.id,
+                &message.from.project,
+                threads,
             )
             .map(|_| ())
     }
