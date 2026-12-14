@@ -3,7 +3,6 @@
 use crate::{
     beads::{self, Bead},
     bridge::{BridgeError, KitchenBridge, Result},
-    chat::Threads,
     guest, risk, stop,
     store::{self, Project},
 };
@@ -133,7 +132,6 @@ trait Port {
     fn dispatch(&self, p: &Project, id: &str, text: &str) -> Result<()>;
     fn finished(&self, p: &Project, id: &str) -> Result<bool>;
     fn cancel(&self, p: &Project, id: &str) -> Result<()>;
-    fn posts(&self, p: &Project, hold: bool) -> Result<()>;
     fn save(&self, state: &State) -> Result<()>;
 }
 
@@ -142,14 +140,6 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
         return Ok(());
     }
     let policy = digest(&port.policy()?);
-    // Read before this step retires anything, so a hold lifts one tick after its last reply.
-    let hold = state
-        .projects
-        .get(&p.id)
-        .is_some_and(|r| r.holds_handoffs(&policy, port.generation(), true, now));
-    if port.posts(p, hold).is_err() {
-        eprintln!("yoke: automatic review outbox unavailable");
-    }
     if let Some(previous) = state.projects.get(&p.id) {
         if previous
             .retired
@@ -304,7 +294,6 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
 
 struct Live {
     bridge: Arc<KitchenBridge>,
-    threads: Arc<Threads>,
     guest: Arc<guest::Guest>,
     stop: Arc<stop::Stop>,
     state: Mutex<State>,
@@ -356,18 +345,6 @@ impl Port for LivePort<'_> {
     fn cancel(&self, p: &Project, id: &str) -> Result<()> {
         self.live.bridge.cancel_background_review(p, id)
     }
-    fn posts(&self, p: &Project, hold: bool) -> Result<()> {
-        self.live
-            .threads
-            .outbox_holding(
-                &self.live.bridge,
-                &p.id,
-                hold,
-                &|| !hold && self.active(),
-                None,
-            )
-            .map(|_| ())
-    }
     fn save(&self, state: &State) -> Result<()> {
         store::write_json(&self.live.path, state).map_err(Into::into)
     }
@@ -380,7 +357,6 @@ pub struct Controller {
 impl Controller {
     pub fn new(
         bridge: Arc<KitchenBridge>,
-        threads: Arc<Threads>,
         guest: Arc<guest::Guest>,
         stop: Arc<stop::Stop>,
     ) -> std::io::Result<Self> {
@@ -394,7 +370,6 @@ impl Controller {
         Ok(Self {
             live: Arc::new(Live {
                 bridge,
-                threads,
                 guest,
                 stop,
                 state: Mutex::new(state),
@@ -529,7 +504,6 @@ mod tests {
         reads: Cell<u32>,
         cancels: Cell<usize>,
         generation: Cell<u64>,
-        holds: RefCell<Vec<bool>>,
     }
     impl Port for Fake {
         fn active(&self) -> bool {
@@ -575,10 +549,6 @@ mod tests {
                 Ok(())
             }
         }
-        fn posts(&self, _: &Project, hold: bool) -> Result<()> {
-            self.holds.borrow_mut().push(hold);
-            Ok(())
-        }
         fn save(&self, state: &State) -> Result<()> {
             self.saved.borrow_mut().push(state.clone());
             Ok(())
@@ -589,6 +559,15 @@ mod tests {
             serde_json::json!({"id":id,"status":status,"issue_type":"task","labels":labels}),
         )
         .unwrap()
+    }
+    /// Whether the ordinary outbox poll would hold project p's handoffs at `now`, as
+    /// `Controller::may_hand_off` asks while the unblocker runs.
+    fn holding(port: &Fake, state: &State, now: u64) -> bool {
+        let policy = digest(&port.policy().unwrap());
+        state
+            .projects
+            .get("p")
+            .is_some_and(|r| r.holds_handoffs(&policy, port.generation(), true, now))
     }
     fn fake(tasks: Vec<Bead>) -> Fake {
         Fake {
@@ -604,7 +583,6 @@ mod tests {
             reads: Cell::new(0),
             cancels: Cell::new(0),
             generation: Cell::new(0),
-            holds: RefCell::default(),
         }
     }
     fn project() -> Project {
@@ -732,7 +710,7 @@ mod tests {
             },
         );
         step(&port, &mut state, &project(), 200).unwrap();
-        assert_eq!(port.holds.borrow().last(), Some(&true));
+        assert!(holding(&port, &state, 200));
         assert_eq!(port.cancels.get(), 0);
         assert!(state.projects["p"].pending.is_some());
         port.done.set(true);
@@ -741,7 +719,7 @@ mod tests {
         assert!(state.projects["p"].retired.is_empty());
         assert!(state.projects["p"].pending.is_none());
         step(&port, &mut state, &project(), 400).unwrap();
-        assert_eq!(port.holds.borrow().last(), Some(&false));
+        assert!(!holding(&port, &state, 400));
     }
     #[test]
     fn a_stop_or_timeout_ends_a_review_loaded_at_launch() {
@@ -773,22 +751,23 @@ mod tests {
             let port = fake(vec![task("blocked", "open", &["needs-you"])]);
             let mut state = State::default();
             step(&port, &mut state, &project(), 100).unwrap();
-            assert_eq!(port.holds.borrow().last(), Some(&false));
+            assert!(!holding(&port, &state, 100));
             match supersede {
                 "policy" => *port.policy.borrow_mut() = "More cautious".into(),
                 _ => port.generation.set(1),
             }
             let now = MIN_REVIEW_INTERVAL + 100;
             step(&port, &mut state, &project(), now).unwrap();
-            assert_eq!(port.holds.borrow().last(), Some(&true), "{supersede}");
+            assert!(holding(&port, &state, now), "{supersede}");
             assert_eq!(port.cancels.get(), 1);
             assert!(state.projects["p"].retired[0].cancelled);
             port.done.set(true);
             step(&port, &mut state, &project(), now + 1).unwrap();
-            assert_eq!(port.holds.borrow().last(), Some(&true), "{supersede}");
+            // The final reply retires it, so the next outbox poll may hand off.
+            assert!(!holding(&port, &state, now + 1), "{supersede}");
             assert!(state.projects["p"].retired.is_empty());
             step(&port, &mut state, &project(), now + 2).unwrap();
-            assert_eq!(port.holds.borrow().last(), Some(&false), "{supersede}");
+            assert!(!holding(&port, &state, now + 2), "{supersede}");
         }
     }
     #[test]
@@ -814,9 +793,9 @@ mod tests {
             100 + CANCELLED_GRACE
         );
         step(&port, &mut state, &project(), 100 + CANCELLED_GRACE - 1).unwrap();
-        assert_eq!(port.holds.borrow().last(), Some(&true));
+        assert!(holding(&port, &state, 100 + CANCELLED_GRACE - 1));
         step(&port, &mut state, &project(), 100 + CANCELLED_GRACE).unwrap();
-        assert_eq!(port.holds.borrow().last(), Some(&false));
+        assert!(!holding(&port, &state, 100 + CANCELLED_GRACE));
     }
     #[test]
     fn a_cancelled_review_that_never_replies_releases_handoffs_after_a_grace() {
@@ -826,11 +805,11 @@ mod tests {
         port.generation.set(1);
         let now = MIN_REVIEW_INTERVAL + 100;
         step(&port, &mut state, &project(), now).unwrap();
-        assert_eq!(port.holds.borrow().last(), Some(&true));
+        assert!(holding(&port, &state, now));
         step(&port, &mut state, &project(), now + CANCELLED_GRACE - 1).unwrap();
-        assert_eq!(port.holds.borrow().last(), Some(&true));
+        assert!(holding(&port, &state, now + CANCELLED_GRACE - 1));
         step(&port, &mut state, &project(), now + CANCELLED_GRACE).unwrap();
-        assert_eq!(port.holds.borrow().last(), Some(&false));
+        assert!(!holding(&port, &state, now + CANCELLED_GRACE));
     }
     #[test]
     fn unchanged_blockers_back_off_until_eight_hours() {
@@ -1038,7 +1017,7 @@ mod bridge_tests {
         assert!(second.contains("Autonomy from Settings: YOLO-ish"));
         assert!(second.contains("ask the host at Medium risk or higher"));
         assert!(second.contains("Automatic deploys are off"));
-        assert!(Threads::new(rig.bridge.store().dir())
+        assert!(crate::chat::Threads::new(rig.bridge.store().dir())
             .load(&p.id)
             .unwrap()
             .is_empty());
@@ -1062,7 +1041,6 @@ mod privacy_tests {
         assert_ne!(guest.mode(), guest::Mode::Host);
         let controller = Controller::new(
             Arc::clone(&bridge),
-            Arc::new(Threads::new(bridge.store().dir())),
             guest,
             Arc::new(stop::Stop::load(bridge.store().dir())),
         )
@@ -1176,7 +1154,6 @@ mod roundtrip_tests {
         let bridge = Arc::new(rig.bridge);
         let controller = Controller::new(
             Arc::clone(&bridge),
-            Arc::new(Threads::new(bridge.store().dir())),
             Arc::new(guest::Guest::new(bridge.store().dir().to_path_buf())),
             Arc::new(stop::Stop::load(bridge.store().dir())),
         )
@@ -1233,7 +1210,6 @@ mod roundtrip_tests {
         guest.choose_host().unwrap();
         let controller = Controller::new(
             Arc::clone(&bridge),
-            Arc::new(Threads::new(bridge.store().dir())),
             guest,
             Arc::new(stop::Stop::load(bridge.store().dir())),
         )
@@ -1322,7 +1298,7 @@ mod roundtrip_tests {
             .ack_replies(&p, &id, &[got[0].file.clone()])
             .unwrap();
         assert!(rig.bridge.poll_replies(&p, &id).unwrap().is_empty());
-        assert!(Threads::new(rig.bridge.store().dir())
+        assert!(crate::chat::Threads::new(rig.bridge.store().dir())
             .load(&p.id)
             .unwrap()
             .is_empty());
