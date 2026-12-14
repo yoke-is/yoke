@@ -281,12 +281,39 @@ describe('plain-words sign-in',()=>{
    expect(poll.count()).toBe(1);expect(view.textContent).toContain('checks on its own');
    const now=Date.now();const clock=vi.spyOn(Date,'now').mockReturnValue(now+600_001);
    await poll.next();clock.mockRestore();
-   expect(view.textContent).toContain('stopped waiting after 10 minutes');
+   expect(view.textContent).toContain('stopped checking for your sign-in');
    expect(buttons(view)).toContain('Sign in to Codex on fake-worker.local');
    app.call.mockResolvedValueOnce(codex);click(view,'Keep checking');await flush();
    expect(app.call.mock.calls.at(-1)?.[1].action).toBe('status');
    expect(view.textContent).toContain('checks on its own');expect(buttons(view)).not.toContain('Keep checking');
    expect(poll.count()).toBe(2);
   } finally {poll.stop();}
+ });
+ it('says it stopped, and lets the person keep checking, when a check fails while waiting',async()=>{
+  const poll=polls();
+  try {
+   const view=await form();app.call.mockResolvedValueOnce(codex);click(view,'Check this Mac');await flush();
+   app.call.mockRejectedValueOnce(new Error('ssh dropped'));await poll.next();
+   expect(view.textContent).not.toContain('checks on its own');expect(view.textContent).toContain('stopped checking for your sign-in');
+   app.call.mockRejectedValueOnce(new Error('ssh dropped'));click(view,'Keep checking');await flush();
+   expect(buttons(view)).toContain('Keep checking');
+   app.call.mockResolvedValueOnce(codex);click(view,'Keep checking');await flush();
+   expect(view.textContent).toContain('checks on its own');expect(poll.count()).toBe(2);
+  } finally {poll.stop();}
+ });
+ it('says so when the browser cannot be opened',async()=>{
+  const poll=polls();
+  try {
+   const view=await form();app.call.mockResolvedValueOnce({...codex,code:undefined,url:undefined});click(view,'Check this Mac');await flush();
+   app.call.mockResolvedValueOnce(codex);app.call.mockRejectedValueOnce(new Error('no browser'));
+   click(view,'Sign in to Codex on fake-worker.local');await flush();
+   expect(view.querySelector('.worker-error')!.textContent).toContain("couldn't open your browser");
+  } finally {poll.stop();}
+ });
+ it('drops a Claude code once the Mac reports it is ready',async()=>{
+  const view=await form();app.call.mockResolvedValueOnce({...codex,provider:'claude',code:undefined});click(view,'Check this Mac');await flush();
+  const input=view.querySelector<HTMLInputElement>('input[aria-label="Claude sign-in code"]')!;input.value='typed';
+  app.call.mockResolvedValueOnce({phase:'ready',provider:'claude',free_gb:40,tools:[],detail:'Ready'});click(view,'Check this Mac');await flush();
+  expect(input.value).toBe('');
  });
 });
