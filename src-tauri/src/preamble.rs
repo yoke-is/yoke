@@ -1088,8 +1088,8 @@ mod tests {
     }
 
     #[test]
-    fn agents_coordinate_through_yoke_and_plow_carries_only_the_named_agents() {
-        const RULE: &str = "Coordinate with other agents through Yoke";
+    fn every_agent_is_told_to_coordinate_through_yoke_never_over_plow() {
+        const RULE: &str = "Coordinate with other agents through Yoke: this project's thread and its\n  outbox, never over Plow or iMessage.";
         // Every agent gets the rule in the preamble, with or without Plow agents set up; the Plow
         // block itself is pinned by the_concierge_learns_the_plow_agents_but_not_from_a_guest.
         let plain = render("01J", "P", &host("Pat"), "hi");
