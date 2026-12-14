@@ -86,7 +86,7 @@ export async function call<T>(cmd: string, args: Record<string, unknown> = {}): 
   const projectId = args.id === undefined ? undefined : state.projects.find(p => p.id === args.id)?.id;
   const safe = cmd.startsWith("stop") || cmd.startsWith("resume") || ["rename_project", "remove_project", "set_chief", "set_remote_agent", "chat_history", "last_project_action"].includes(cmd) || (cmd === "room_act" && args.act === "close");
   if (projectId && state.role !== "guest" && !safe && (state.swarmFailures.has(projectId) || (state.preparingSwarms && !swarmReady(projectId)))) {
-    if (state.swarmFailures.has(projectId)) throw {kind:"swarm_unresolved",message:"Edit this project's folder or check its setup to prepare its own swarm."} satisfies UiError;
+    if (state.swarmFailures.has(projectId)) throw {kind:"swarm_unresolved",message:"This project's swarm could not be verified. Check its Mac and folder, then edit and save the project to retry."} satisfies UiError;
     throw {kind:"preparing",message:"This project's swarm is being prepared. Try again shortly."} satisfies UiError;
   }
   try {
@@ -138,7 +138,7 @@ export async function loadProjects() {
           projects = result.projects;
           for (const p of result.ready) readySwarms.set(p.id, swarmKey(p));
           state.swarmFailures = new Set(result.blocked);
-          for (const id of result.blocked) { readySwarms.delete(id); state.status.set(id, {kind:"swarm_unresolved",message:"Edit this project's folder or check its setup to prepare its own swarm."}); }
+          for (const id of result.blocked) { readySwarms.delete(id); state.status.set(id, {kind:"swarm_unresolved",message:"This project's swarm could not be verified. Check its Mac and folder, then edit and save the project to retry."}); }
           if (result.message) { swarmNotice = result.message; state.notice = result.message; }
           else { if (state.notice === swarmNotice) state.notice = null; swarmNotice = null; }
         }
