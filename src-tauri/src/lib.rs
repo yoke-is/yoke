@@ -99,6 +99,7 @@ const HOST_ONLY: &[&str] = &[
     "rename_project",
     "set_chief",
     "set_remote_agent",
+    "set_improving",
     "remove_project",
     "list_kitchens",
     "bd_init",
@@ -686,6 +687,11 @@ async fn set_chief(b: State<'_, Bridge>, id: String, chief: String) -> R<Project
 #[tauri::command]
 async fn set_remote_agent(b: State<'_, Bridge>, id: String, agent: bool) -> R<Project> {
     blocking(&b, move |b| Ok(b.store().set_remote_agent(&id, agent)?)).await
+}
+
+#[tauri::command]
+async fn set_improving(b: State<'_, Bridge>, id: String, on: bool) -> R<Project> {
+    blocking(&b, move |b| Ok(b.store().set_improving(&id, on)?)).await
 }
 
 #[tauri::command]
@@ -2706,6 +2712,7 @@ pub fn run() {
             rename_project,
             set_chief,
             set_remote_agent,
+            set_improving,
             remove_project,
             list_kitchens,
             kitchen_status,

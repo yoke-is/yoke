@@ -513,6 +513,10 @@ mockIPC(async (cmd, args) => {
       save(load().map((p) => (p.id === a.id ? { ...p, name: a.name, subtitle: a.subtitle ?? p.subtitle } : p)));
       return find(a.id);
     }
+    case "set_improving": {
+      save(load().map((p) => (p.id === a.id ? { ...p, improving: Boolean(a.on) } : p)));
+      return load().find((p) => p.id === a.id);
+    }
     case "set_remote_agent": {
       save(load().map((p) => (p.id === a.id ? { ...p, remote_agent: Boolean(a.agent) } : p)));
       return find(a.id);
