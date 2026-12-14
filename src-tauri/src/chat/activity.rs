@@ -8,6 +8,10 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::TryLockError;
 
+/// Appended to a ticket or report whose source time is unknown; Yoke's words, not the agent's.
+pub(crate) const OBSERVED_NOTE: &str =
+    "\n\nSource time unavailable; the shown time is when Yoke first observed this record.";
+
 #[derive(Default, Deserialize, Serialize)]
 struct Checkpoint {
     kitchen: String,
@@ -190,7 +194,7 @@ impl Threads {
                 let text = if at.is_none()
                     && matches!(kind, AgentActivity::Ticket | AgentActivity::Report)
                 {
-                    format!("{text}\n\nSource time unavailable; the shown time is when Yoke first observed this record.")
+                    format!("{text}{OBSERVED_NOTE}")
                 } else {
                     text
                 };

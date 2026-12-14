@@ -23,10 +23,6 @@ pub const MAX_TURNS: usize = 300;
 /// At most this many of those turns come from the agents' own conversation, so a busy
 /// swarm can't push the people's lines out of what Sparkle reads.
 pub const MAX_AGENT_TURNS: usize = 100;
-/// The note Yoke adds to a ticket or report whose source time is unknown; Yoke's words, not
-/// the agent's, so Sparkle isn't sent them.
-const OBSERVED_NOTE: &str =
-    "\n\nSource time unavailable; the shown time is when Yoke first observed this record.";
 /// Seconds between turns as sent. Chat times can span weeks; Sparkle only needs order and
 /// enough quiet between turns for its timing rules, so each turn gets its own slot.
 const SLOT: f64 = 20.0;
@@ -392,7 +388,9 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                     said.push((
                         format!("agent-{id}"),
                         format!("agent:{}", from.name),
-                        text.strip_suffix(OBSERVED_NOTE).unwrap_or(text).to_string(),
+                        text.strip_suffix(crate::chat::OBSERVED_NOTE)
+                            .unwrap_or(text)
+                            .to_string(),
                         *at,
                         id.clone(),
                         None,
@@ -1339,7 +1337,7 @@ mod tests {
     #[test]
     fn yokes_own_note_on_a_record_isnt_sent_and_agent_lines_count_toward_the_allowance() {
         use crate::chat::AgentActivity::Ticket;
-        let noted = format!("Cover the empty query{OBSERVED_NOTE}");
+        let noted = format!("Cover the empty query{}", crate::chat::OBSERVED_NOTE);
         let events = vec![agent_chat(
             "t1",
             5_000,
