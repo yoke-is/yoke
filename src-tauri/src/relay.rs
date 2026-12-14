@@ -389,11 +389,14 @@ pub fn run(
         if let Err(e) = r {
             eprintln!("yoke: room connection: {e}");
         }
-        let deleted = room.lock().unwrap_or_else(|e| e.into_inner()).is_closed();
-        if online.swap(false, Ordering::Relaxed) || deleted {
+        let ended = {
+            let h = room.lock().unwrap_or_else(|e| e.into_inner());
+            h.is_closed() || h.is_cut_off()
+        };
+        if online.swap(false, Ordering::Relaxed) || ended {
             changed();
         }
-        if deleted {
+        if ended {
             return;
         }
         // Only a session the relay accepted resets the wait.
@@ -566,6 +569,8 @@ fn session(
                             if let Err(e) = lock().close() {
                                 eprintln!("yoke: forgetting a deleted room: {e}");
                             }
+                        } else if c.as_ref().is_some_and(|c| u16::from(c.code) == 4004) {
+                            lock().cut_off();
                         }
                         return end(greeted, closed(greeted, c.as_ref()));
                     }
@@ -592,12 +597,14 @@ fn session(
     }
 }
 
-/// Why the relay closed a socket, in words for the log. Each case but a deleted room
-/// reconnects; 4002 (token expired) does so with a fresh token.
+/// Why the relay closed a socket, in words for the log. Each case but a deleted room and a
+/// host out of the room's organization reconnects; 4002 (token expired) does so with a fresh token.
 fn closed(greeted: bool, c: Option<&tungstenite::protocol::CloseFrame>) -> Result<(), String> {
     match c.map(|c| u16::from(c.code)) {
         Some(4002) => Err("the relay's sign-in expired; reconnecting with a fresh one".into()),
-        Some(4004) => Err("the relay says you're no longer in the room's organization".into()),
+        Some(4004) => Err(
+            "the relay says you're no longer in the room's organization; not reconnecting".into(),
+        ),
         Some(4013) => Err("the relay can't reach Yoke's sign-in service; retrying".into()),
         Some(CLOSE_DELETED) => Err("the room was deleted; not reconnecting".into()),
         Some(4001) if !greeted => Err("the relay refused the host's sign-in".into()),
@@ -896,13 +903,14 @@ mod tests {
         assert!(o.ping(), "a new connection may ping");
     }
 
-    #[test]
-    fn a_deleted_room_is_forgotten_and_never_reconnected() {
-        let d = tempfile::tempdir().unwrap();
+    /// Serves one connection that the relay closes with `code`, then watches for longer than
+    /// the first backoff: whether the host connected again.
+    fn closed_once(
+        h: crate::room::HostRoom,
+        code: u16,
+        reason: &str,
+    ) -> (bool, Mutex<crate::room::HostRoom>) {
         let sous = FakeSous::default();
-        let h = host_room(d.path());
-        let saved = crate::room::path(d.path(), &h.room.project);
-        assert!(saved.exists());
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut room = h.room.clone();
         room.relay = format!("http://{}", l.local_addr().unwrap());
@@ -916,12 +924,11 @@ mod tests {
                 let mut ws = tungstenite::accept(tcp).unwrap();
                 ws.read().unwrap();
                 ws.close(Some(tungstenite::protocol::CloseFrame {
-                    code: CLOSE_DELETED.into(),
-                    reason: "room deleted".into(),
+                    code: code.into(),
+                    reason: reason.into(),
                 }))
                 .unwrap();
                 while ws.read().is_ok() {}
-                // Longer than the first backoff: a host that reconnects shows up here.
                 l.set_nonblocking(true).unwrap();
                 let until = Instant::now() + Duration::from_millis(2500);
                 while Instant::now() < until {
@@ -947,9 +954,37 @@ mod tests {
             );
             relay.join().unwrap()
         });
+        (reconnected, room)
+    }
+
+    #[test]
+    fn a_deleted_room_is_forgotten_and_never_reconnected() {
+        let d = tempfile::tempdir().unwrap();
+        let h = host_room(d.path());
+        let saved = crate::room::path(d.path(), &h.room.project);
+        assert!(saved.exists());
+        let (reconnected, room) = closed_once(h, CLOSE_DELETED, "room deleted");
         assert!(!reconnected, "a deleted room was reconnected");
         assert!(room.lock().unwrap().is_closed());
         assert!(!saved.exists(), "its record and key are forgotten");
+    }
+
+    #[test]
+    fn a_host_out_of_the_rooms_organization_stops_reconnecting_and_keeps_the_room() {
+        let d = tempfile::tempdir().unwrap();
+        let h = host_room(d.path());
+        let saved = crate::room::path(d.path(), &h.room.project);
+        let (reconnected, room) = closed_once(h, 4004, "not a member");
+        assert!(
+            !reconnected,
+            "a host out of the organization was reconnected"
+        );
+        let h = room.lock().unwrap();
+        assert!(h.is_cut_off() && !h.is_closed());
+        assert!(
+            saved.exists(),
+            "rejoining the organization can open it again"
+        );
     }
 
     #[test]
