@@ -302,7 +302,7 @@ impl Threads {
                         .get(name)
                         .is_some_and(|new| new.execution == entry.execution)
                 {
-                    record(AgentActivity::ClockedOut, &entry.execution, "sous", name, "This agent execution left the project roster. Observed by Yoke; Kitchen does not retain the exact clock-out time.".into(), None);
+                    record(AgentActivity::ClockedOut, &entry.execution, "sous", name, "This agent execution left the project roster. Observed by Yoke; the swarm runtime does not retain the exact stop time.".into(), None);
                 }
             }
             for (name, entry) in &roster {
@@ -313,7 +313,7 @@ impl Threads {
                         .get(name)
                         .is_some_and(|old| old.execution == entry.execution && old.ready)
                 {
-                    record(AgentActivity::Hired, &entry.execution, "sous", name, "A new agent execution joined the project roster. Observed by Yoke; Kitchen does not retain the exact hire time.".into(), None);
+                    record(AgentActivity::Hired, &entry.execution, "sous", name, "A new agent execution joined the project roster. Observed by Yoke; the swarm runtime does not retain the exact start time.".into(), None);
                 }
             }
         }
@@ -442,6 +442,16 @@ mod tests {
                 ..
             }
         ));
+        for event in &events {
+            let Event::AgentChat { text, .. } = event else {
+                unreachable!()
+            };
+            assert_eq!(
+                crate::preamble::kitchen_words(text),
+                Vec::<String>::new(),
+                "{text}"
+            );
+        }
         let reopened = Threads::new(rig.bridge.store().dir());
         ingest(&reopened, &p, v.clone()).unwrap();
         assert_eq!(reopened.load(&p.id).unwrap(), events);

@@ -302,7 +302,7 @@ if (params.has("agentactivity") && !thread(seed[0].id).some((e) => e.id === "01A
     { type: "agent_chat", id: "01ACTIVITYTICKET", at: at + 60_000, from: ad, to: cook, activity: "ticket", text: "Build the Memory map out · task-n7hv\n\nKeep the source message beside each memory and verify the compact layout.\n\nDone when: the dev mock is verified and the change ships with tests." },
     { type: "agent_chat", id: "01ACTIVITYREPORT", at: at + 2 * 60_000, from: cook, to: ad, activity: "report", text: "Done · PR #350 · tests passed\n\nThe map and source message fit at desktop and compact widths. All tests passed." },
     { type: "agent_chat", id: "01ACTIVITYHIRE", at: at + 3 * 60_000, from: ad, to: { name: "cx-z", project }, activity: "hired", text: "Codex · project Yoke\n\nAdded to the project’s agent team with Codex." },
-    { type: "agent_chat", id: "01ACTIVITYOUT", at: at + 4 * 60_000, from: ad, to: { name: "cx-old", project }, activity: "clocked_out", text: "Work complete\n\nThe agent finished its ticket and clocked out." },
+    { type: "agent_chat", id: "01ACTIVITYOUT", at: at + 4 * 60_000, from: ad, to: { name: "cx-old", project }, activity: "clocked_out", text: "Work complete\n\nThe agent finished its ticket and stopped." },
     { type: "agent_chat", id: "01ACTIVITYREMOTE", at: at + 5 * 60_000, from: ad, to: ap, text: "Verify relay delivery across both Macs\n\nKeep your replies in this project chat." },
     { type: "agent_chat", id: "01ACTIVITYNEEDS", at: at + 6 * 60_000, from: ap, to: ad, text: "<!-- yoke:needs-answer -->\nAP is waiting on a permission prompt on Pool House iMac. Review the request on that Mac to let it continue." },
   ];
