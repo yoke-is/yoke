@@ -161,6 +161,11 @@ mod tests {
     /// which serves them to a real browser in order.
     #[test]
     fn protocol_response_is_scoped_single_use_and_refused_while_stopped() {
+        let fixture_path = std::env::var("YOKE_PREVIEW_FIXTURE").ok();
+        // A run that fails below must not leave an earlier recording for the browser check to replay.
+        if let Some(path) = &fixture_path {
+            let _ = std::fs::remove_file(path);
+        }
         let previews = Previews::default();
         let url = std::env::var("YOKE_PREVIEW_TEST_URL")
             .unwrap_or_else(|_| "https://example.test/page".into());
@@ -188,8 +193,9 @@ mod tests {
         );
         let unused = previews.open(&url, "tauri://localhost").unwrap();
         let stopped = previews.response(&unused, true);
+        // Stopped and repeated tokens get the same 404 on purpose: a page can't tell why it was refused.
         assert_eq!(stopped.status(), 404);
-        if let Ok(path) = std::env::var("YOKE_PREVIEW_FIXTURE") {
+        if let Some(path) = fixture_path {
             let fixture = serde_json::json!({
                 "url": url,
                 "responses": [recorded(&first), recorded(&repeat)],
