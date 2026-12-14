@@ -1089,7 +1089,7 @@ async fn chat_poll(
         }));
     }
     let t = Arc::clone(t.inner());
-    blocking(&b, move |b| Ok(t.poll(b, &id)?)).await
+    blocking(&b, move |b| Ok(t.poll_with_activity(b, &id)?)).await
 }
 
 /// Post what the project's Concierge left in its outbox; returns the whole thread.
@@ -1108,8 +1108,12 @@ async fn chat_outbox(
         }));
     }
     let t = Arc::clone(t.inner());
-    let stop = Arc::clone(s.inner());
-    blocking(&b, move |b| Ok(t.outbox(b, &id, || !stop.is_stopped())?)).await
+    let s = Arc::clone(s.inner());
+    blocking(
+        &b,
+        move |b| Ok(t.outbox_while(b, &id, &|| !s.is_stopped())?),
+    )
+    .await
 }
 
 #[tauri::command]
