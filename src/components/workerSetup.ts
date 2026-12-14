@@ -1,6 +1,6 @@
 import { call } from "../app";
 import { button, h } from "../dom";
-import { workerProblem, type NearbyMac, type WorkerTarget, type WorkerCheck } from "../workerSetupLogic";
+import { parentFolder, workerProblem, type NearbyMac, type WorkerFolders, type WorkerTarget, type WorkerCheck } from "../workerSetupLogic";
 import "../workerSetup.css";
 
 /** The form stays attached to its own operation while the Swarms page refreshes. */
@@ -57,7 +57,41 @@ export function workerSetup(): HTMLElement {
     paint();
   }
   const picker = h("fieldset", { class: "worker-picker" }, h("legend", {}, "Which Mac?"), finding, macs, h("div", { class: "worker-picker-links" }, lookAgain, typeInstead), host.label);
-  const form = h("form", { class: "worker-form" }, picker, folder.label, name.label);
+  const browser = h("div", { class: "worker-browser", "aria-label": "Folders on that Mac" });
+  browser.hidden = true;
+  let browsing = 0;
+  const closeBrowser = () => { browsing++; browser.hidden = true; browser.replaceChildren(); };
+  async function openFolder(path: string) {
+    const where = host.input.value.trim();
+    if (!where) { error.textContent = "Pick a Mac first."; return; }
+    const mine = ++browsing;
+    error.textContent = "";
+    browser.hidden = false;
+    browser.replaceChildren(h("p", { class: "note" }, "Opening folders on that Mac…"));
+    try {
+      const got = await call<WorkerFolders>("worker_folders", { host: where, path: path.startsWith("/") ? path : "" });
+      if (mine !== browsing) return;
+      const up = parentFolder(got.path);
+      const inside = (f: string) => `${got.path === "/" ? "" : got.path}/${f}`;
+      browser.replaceChildren(
+        h("p", { class: "worker-path" }, got.path),
+        h("div", { class: "worker-folders" },
+          up ? button("Up one folder", () => void openFolder(up), "worker-folder worker-up") : null,
+          ...got.folders.map(f => button(f, () => void openFolder(inside(f)), "worker-folder"))),
+        ...(got.folders.length ? [] : [h("p", { class: "note" }, "No folders inside this one.")]),
+        h("div", { class: "worker-browser-actions" },
+          button("Use this folder", () => { folder.input.value = got.path; closeBrowser(); }, "btn primary"),
+          button("Close", closeBrowser, "link")));
+    } catch {
+      if (mine !== browsing) return;
+      browser.replaceChildren(
+        h("p", {}, "Yoke couldn't open folders on that Mac. Check that it's on and Remote Login is turned on, or type the folder's path."),
+        button("Try again", () => void openFolder(path), "link"),
+        button("Close", closeBrowser, "link"));
+    }
+  }
+  const browse = button("Choose a folder", () => void openFolder(folder.input.value.trim()), "btn");
+  const form = h("form", { class: "worker-form" }, picker, folder.label, h("div", { class: "worker-browse" }, browse, browser), name.label);
   let target: WorkerTarget;
   let current: WorkerCheck | null = null;
   let busy = false;
@@ -73,7 +107,8 @@ export function workerSetup(): HTMLElement {
   const paint = () => {
     check.disabled = busy;
     for (const input of [host.input, folder.input, name.input, ...macs.querySelectorAll<HTMLInputElement>("input")]) input.disabled = busy || !!current;
-    lookAgain.disabled = typeInstead.disabled = busy || !!current;
+    lookAgain.disabled = typeInstead.disabled = browse.disabled = busy || !!current;
+    if (busy || current) closeBrowser();
     cancel.hidden = !busy && !signing && (!current || current.phase === "running");
     if (!current) return;
     const c = current;
