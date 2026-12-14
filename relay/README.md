@@ -29,6 +29,10 @@ npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
 npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/orgs/*, /api/health and /join/*
 ```
 
+The Clerk and APNs settings live in the Cloudflare dashboard. `keep_vars = true` in `wrangler.toml` keeps
+them through a deploy; without it a deploy would replace them with the file's (none) and switch room
+sign-in off.
+
 ## Identity (Clerk)
 
 Every route but the join page takes a Clerk OAuth access token, as
@@ -168,6 +172,9 @@ a held member may have at most 20 `send` frames waiting.
 The backlog keeps the last 500 frames or 24 hours, whichever is smaller, with
 `yjs` updates counted apart: the last 500 of them, so a burst of canvas edits
 can't push a guest's `send` out before the host replays it.
+Frames past the 24 hours are deleted by the room's alarm even when nobody
+connects again, and an expired invite is deleted 30 days after it expired
+(until then, redeeming it still answers 410).
 Revoking a member removes all their frames, including `yjs` updates. Replay can
 therefore miss updates, whether they expired or were removed by a revoke, so a
 future `yjs` client must exchange full state after every `hello`.
@@ -279,6 +286,28 @@ The Mac checks AI Enabled and project consent before every data request, includi
 custom-moment pagination. Switching off blocks subsequent requests and preserves
 cached memories. An already admitted request can finish; revocation/settlement
 send accounting metadata only. No relay deployment or real provisioning was run.
+
+### Account deletion (not deployed)
+
+`DELETE /api/account` deletes the caller's Yoke account and cannot be undone. It
+requires a valid Clerk OAuth bearer token; the verified subject is the account,
+and any id in the URL or body is ignored. Requests are rate-limited per person.
+Both the `SPARKLE_PARTNER_KEY` and `CLERK_SECRET_KEY` Worker secrets are required;
+without either the route answers 503 `account_deletion_unavailable` and calls no one.
+
+1. The person's Memory is purged first, through their `CreditAccount` (the same path
+   as `DELETE /api/memory/member`). If that fails the answer is 502
+   `memory_purge_failed` and Clerk is not touched, so the same token can retry.
+2. Only then is the Clerk user deleted (`DELETE {CLERK_API_URL}/v1/users/<user>`,
+   default `https://api.clerk.com`), which ends their sessions and memberships. A 404
+   counts as already deleted, so a retry after a lost answer succeeds. Any other
+   failure is 502 `account_deletion_failed`; retrying purges again (a no-op) and
+   tries Clerk again.
+
+Success is 204, no-store. Upstream bodies and exceptions are never returned. The
+credit ledger's receipts stay; with the Clerk user gone nobody can sign in as that
+subject to spend what is left. The app then clears the person's Memory cache on
+that Mac and signs out there.
 
 ### Credit accounts (not deployed)
 

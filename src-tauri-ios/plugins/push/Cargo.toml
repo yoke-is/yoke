@@ -1,0 +1,14 @@
+[package]
+name = "tauri-plugin-yoke-push"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+links = "tauri-plugin-yoke-push"
+
+[dependencies]
+tauri = { version = "2" }
+serde = { version = "1", features = ["derive"] }
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }

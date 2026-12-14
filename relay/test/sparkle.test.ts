@@ -60,7 +60,7 @@ describe("Sparkle provisioning through the relay", () => {
     expect(await response.json()).toMatchObject({ raw_key: raw, operation, seconds: 2000 });
     expect(seen.every((r) => r.path.startsWith("/public/v1/partner/members/user_owner"))).toBe(true);
     expect(seen.filter((r) => r.method === "PUT").map((r) => r.body)).toEqual([
-      { monthly_minutes: 0, total_seconds: 0 }, { monthly_minutes: 1_000_000, total_seconds: 2000 },
+      { total_seconds: 0 }, { total_seconds: 2000 },
     ]);
     expect((await call("/settle", "POST", { operation, seconds: 999999 })).status).toBe(200);
   });
