@@ -386,14 +386,31 @@ fn shared_by_choice(b: &KitchenBridge, projects: &[Project]) -> Result<Vec<Strin
                 .iter()
                 .rev()
                 .find(|a| a.project == p.id)
-                .is_some_and(|a| {
-                    a.kind == ActionKind::OwnTeam
-                        && a.undone
-                        && a.before.as_ref() == Some(&p.kitchen)
-                })
+                .is_some_and(|a| chose_to_share(a, p))
         })
         .map(|p| p.id.clone())
         .collect())
+}
+
+/// Whether `a`, the latest action on `p`, is a separation the person undid and `p` still
+/// points at the swarm it went back to.
+fn chose_to_share(a: &ProjectAction, p: &Project) -> bool {
+    a.kind == ActionKind::OwnTeam && a.undone && a.before.as_ref() == Some(&p.kitchen)
+}
+
+/// The undone separation that left project `id` sharing its previous swarm by choice,
+/// or None when it doesn't (so the UI offers its own swarm again only then).
+pub fn shared_choice(b: &KitchenBridge, id: &str) -> Result<Option<ProjectAction>> {
+    let projects = b.store().load_projects()?.unwrap_or_default();
+    let Some(p) = projects.iter().find(|p| p.id == id) else {
+        return Ok(None);
+    };
+    Ok(b.store()
+        .actions()?
+        .into_iter()
+        .rev()
+        .find(|a| a.project == id)
+        .filter(|a| chose_to_share(a, p)))
 }
 
 /// Undo logged action `action`: an own team points back at the kitchen before; an
@@ -591,14 +608,27 @@ mod tests {
             Some(a.clone())
         );
 
+        assert_eq!(shared_choice(&rig.bridge, "drodio").unwrap(), None);
+
         let undone = undo(&rig.bridge, &a.id).unwrap();
         assert!(undone.undone);
         assert_eq!(store.get_project("drodio").unwrap().kitchen.name, "yoke");
         assert_eq!(last_undoable(&rig.bridge, "drodio").unwrap(), None);
+        // Undo leaves it sharing by choice, which the UI offers to reverse.
+        assert_eq!(
+            shared_choice(&rig.bridge, "drodio").unwrap(),
+            Some(undone.clone())
+        );
+        assert_eq!(shared_choice(&rig.bridge, "yoke").unwrap(), None);
+        assert_eq!(shared_choice(&rig.bridge, "nope").unwrap(), None);
         let again = undo(&rig.bridge, &a.id).unwrap_err().to_string();
         assert!(again.contains("already undone"), "{again}");
         let unknown = undo(&rig.bridge, "nope").unwrap_err().to_string();
         assert!(unknown.contains("there's nothing to undo"), "{unknown}");
+
+        // Choosing its own swarm again logs a newer action, so it no longer shares by choice.
+        give_own_team(&rig.bridge, "drodio").unwrap();
+        assert_eq!(shared_choice(&rig.bridge, "drodio").unwrap(), None);
     }
 
     #[test]

@@ -995,6 +995,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "kitchens_overview",
     "team_offer",
     "last_project_action",
+    "team_shared_choice",
     "undo_project_action",
     "dismiss_project_action",
     "chat_history",

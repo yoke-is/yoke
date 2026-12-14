@@ -138,6 +138,7 @@ const HOST_ONLY: &[&str] = &[
     "team_offer",
     "give_own_team",
     "last_project_action",
+    "team_shared_choice",
     "undo_project_action",
     "dismiss_project_action",
     "bead_show",
@@ -991,6 +992,12 @@ async fn give_own_team(b: State<'_, Bridge>, id: String) -> R<store::ProjectActi
 #[tauri::command]
 async fn last_project_action(b: State<'_, Bridge>, id: String) -> R<Option<store::ProjectAction>> {
     blocking(&b, move |b| Ok(team::last_undoable(b, &id)?)).await
+}
+
+/// The undone separation that left project `id` sharing its previous swarm by choice.
+#[tauri::command]
+async fn team_shared_choice(b: State<'_, Bridge>, id: String) -> R<Option<store::ProjectAction>> {
+    blocking(&b, move |b| Ok(team::shared_choice(b, &id)?)).await
 }
 
 #[tauri::command]
@@ -3312,6 +3319,7 @@ pub fn run() {
             team_offer,
             give_own_team,
             last_project_action,
+            team_shared_choice,
             undo_project_action,
             dismiss_project_action,
             chat_history,
