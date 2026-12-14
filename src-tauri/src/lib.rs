@@ -26,6 +26,7 @@ pub mod envrestore;
 pub mod exec;
 pub mod guest;
 pub mod hired_on;
+pub mod instruction_scan;
 pub mod instruction_updates;
 pub mod instructions;
 pub mod kitchens;
@@ -42,6 +43,9 @@ pub mod presence;
 mod presence_media;
 pub mod quote;
 pub mod relay;
+mod remote_recovery;
+#[cfg(test)]
+mod remote_recovery_tests;
 pub mod replacements;
 pub mod report;
 pub mod risk;
@@ -59,6 +63,7 @@ pub mod stop;
 pub mod store;
 pub mod team;
 pub mod terminal;
+pub mod unblocker;
 pub mod updater;
 #[cfg(feature = "voice")]
 pub mod voice;
@@ -70,7 +75,7 @@ use bridge::{BridgeError, KitchenBridge, KitchenInfo};
 use chat::{Event, Polled, Threads};
 use serde::Serialize;
 use std::sync::Arc;
-use store::{KitchenRef, Project, Store};
+use store::{Project, Store};
 use tauri::State;
 
 type Bridge = Arc<KitchenBridge>;
@@ -120,6 +125,7 @@ const HOST_ONLY: &[&str] = &[
     "terminal_resize",
     "terminal_close",
     "add_project",
+    "ensure_project_swarms",
     "rename_project",
     "set_chief",
     "set_remote_agent",
@@ -163,6 +169,7 @@ const HOST_ONLY: &[&str] = &[
     "agent_instructions_set",
     "agent_instructions_reset",
     "set_default_instructions",
+    "instruction_scan_status",
     "instruction_updates",
     "instruction_update_accept",
     "instruction_update_skip",
@@ -356,6 +363,23 @@ async fn list_projects(b: State<'_, Bridge>, g: GuestState<'_>) -> R<Vec<Project
         return Ok(g.projects());
     }
     blocking(&b, |b| Ok(b.ensure_seeded()?)).await
+}
+
+#[tauri::command]
+async fn ensure_project_swarms(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+) -> R<team::SwarmReport> {
+    let s = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        let report = team::prepare_swarms(b, &|| !s.is_stopped())?;
+        // A pass cut short by Stop left the rest unchecked, not failed.
+        match stopped_refusal(s.is_stopped(), "ensure_project_swarms") {
+            Some(stopped) => Err(stopped),
+            None => Ok(report),
+        }
+    })
+    .await
 }
 
 /// What this copy of Yoke is, and the joined room if it is a guest.
@@ -721,18 +745,14 @@ async fn add_project(
         } else {
             host.trim().to_string()
         };
-        // A project on this Mac always gets its own kitchen, so its own sous.
-        if host == store::LOCAL {
-            return Ok(setup::open_named(b, folder.trim(), &name)?);
-        }
-        Ok(b.add_remote_project(
-            &name,
-            folder.trim(),
-            KitchenRef {
-                host,
-                name: kitchen.trim().to_string(),
-            },
-        )?)
+        let _ = kitchen;
+        // A remote Mac is saved by the address the connection check actually reached.
+        let host = if host == store::LOCAL {
+            host
+        } else {
+            b.reachable_host(&host)?
+        };
+        Ok(setup::open_named_on(b, &host, folder.trim(), &name)?)
     })
     .await
 }
@@ -743,9 +763,16 @@ async fn rename_project(
     id: String,
     name: String,
     subtitle: Option<String>,
+    folder: Option<String>,
 ) -> R<Project> {
     blocking(&b, move |b| {
-        Ok(b.store().rename_project(&id, &name, subtitle.as_deref())?)
+        Ok(setup::edit_project(
+            b,
+            &id,
+            &name,
+            subtitle.as_deref(),
+            folder.as_deref(),
+        )?)
     })
     .await
 }
@@ -1228,6 +1255,7 @@ async fn chat_poll(
 /// cursor `since`, or the whole thread without one.
 #[tauri::command]
 async fn chat_outbox(
+    app: tauri::AppHandle,
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
     t: State<'_, Arc<Threads>>,
@@ -1239,10 +1267,19 @@ async fn chat_outbox(
         return from_room(g.with(&id, |r| Polled::whole(r.thread())));
     }
     let t = Arc::clone(t.inner());
-    let s = Arc::clone(s.inner());
+    let stop = Arc::clone(s.inner());
+    use tauri::Manager as _;
+    // No controller means automatic reviews never started, so none can be in flight.
+    let reviews = app
+        .try_state::<Arc<unblocker::Controller>>()
+        .map(|r| Arc::clone(r.inner()));
     blocking(&b, move |b| {
-        Ok(t.outbox_since(b, &id, &|| !s.is_stopped(), since)?
-            .refer_images(&id))
+        let may = || reviews.as_ref().is_none_or(|r| r.may_hand_off(&id));
+        // Checked again right before each send: a review can start or be superseded mid-poll.
+        Ok(
+            t.outbox_holding(b, &id, !may(), &|| !stop.is_stopped() && may(), since)?
+                .refer_images(&id),
+        )
     })
     .await
 }
@@ -2722,6 +2759,12 @@ async fn set_default_instructions(b: State<'_, Bridge>, text: String) -> R<()> {
     .await
 }
 
+/// Exa setup metadata only; never a credential value.
+#[tauri::command]
+async fn instruction_scan_status(b: State<'_, Bridge>) -> R<instruction_scan::Status> {
+    blocking(&b, |_| Ok(instruction_scan::status())).await
+}
+
 /// Recommended updates from the weekly instructions scan, for Settings → Agents.
 #[tauri::command]
 async fn instruction_updates(b: State<'_, Bridge>) -> R<Vec<instruction_updates::UpdateView>> {
@@ -3150,6 +3193,18 @@ pub fn run() {
                 move || held.is_stopped(),
             );
             stop_key_and_menu(app, &stop);
+            match unblocker::Controller::new(
+                Arc::clone(app.state::<Bridge>().inner()),
+                Arc::clone(&joined),
+                Arc::clone(&stop),
+            ) {
+                Ok(reviews) => {
+                    let reviews = Arc::new(reviews);
+                    app.manage(Arc::clone(&reviews));
+                    stop.govern(reviews);
+                }
+                Err(e) => eprintln!("yoke: automatic unblock reviews disabled: {e}"),
+            }
             // Before anything connects, so a launch while stopped connects nothing.
             stop.govern(Arc::clone(&started) as Arc<dyn stop::Halt>);
             stop.govern(Arc::clone(&paired) as Arc<dyn stop::Halt>);
@@ -3211,6 +3266,7 @@ pub fn run() {
             attention::notify,
             list_projects,
             add_project,
+            ensure_project_swarms,
             rename_project,
             set_chief,
             set_remote_agent,
@@ -3323,6 +3379,7 @@ pub fn run() {
             agent_instructions_set,
             agent_instructions_reset,
             set_default_instructions,
+            instruction_scan_status,
             instruction_updates,
             instruction_update_accept,
             instruction_update_skip,

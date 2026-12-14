@@ -10,7 +10,8 @@ import voiceEvents from "./voice-events.json";
 import { version } from "../package.json";
 import { WHATS_NEW_NOTES } from "./whatsNewFixture";
 import releasedNotes from "./whatsNewReleaseFixture.json";
-import { agentMock, conciergeAtPrompt, defaultInstructions, instructionUpdates, setDefaultInstructions } from "./mockAgents";
+import { slugAlias } from "../src/addAgent";
+import { mockAgentAliases, registerMockAgent, agentMock, conciergeAtPrompt, defaultInstructions, instructionUpdates, setDefaultInstructions } from "./mockAgents";
 import { terminalMock } from "./mockTerminal";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
 import type { SavedMemory } from "../src/memoryLogic";
@@ -53,7 +54,10 @@ const mockChats = [
 // Add agent's Claude and Codex tiles: `?hire=signedout`, `?hire=missing` or `?hire=error`; otherwise
 // the cook is hired and joins the mock's status.
 const hireMode = params.get("hire") ?? "hired";
-const hiredCooks: { name: string; backend: string }[] = [];
+const hiredCooks: { name: string; backend: string; swarm: string }[] = params.has("agentnames")
+  ? [{ name: "Atlas", backend: "claude" }, { name: "Cedar", backend: "codex" }, { name: "Finch", backend: "claude" }]
+      .map((cook) => ({ ...cook, swarm: JSON.stringify(["local", "yoke"]) })) : [];
+for (const cook of hiredCooks) registerMockAgent("01SEEDLOCAL", cook.name, cook.backend);
 // Add agent's account sign-in: `?signin=fail` ends in an error, `?signin=noemail` asks for a
 // name; the link stays up until a code is sent or a few polls pass. `?accounts` seeds saved ones.
 const signinMode = params.get("signin") ?? "ok";
@@ -182,6 +186,7 @@ let mockStop: {
   saved: boolean;
   global_key: boolean;
   not_reopened?: string[];
+  not_reopened_at?: number;
 } = {
   stopped: params.has("stopped"),
   at: params.has("stopped") ? Date.now() - 4 * 60_000 : undefined,
@@ -289,6 +294,22 @@ const status: KitchenStatus = {
     { name: "guest", role: "eng", state: "blocked", active: null, queued: 1, backend: "claude", blocked: { reason: "Claude stopped picking up tickets; ticket requeued; restart the agent." } },
   ],
 };
+// `?remotecooks`: AP plus four cooks; the hook changes the next polled snapshot.
+const remoteSample = (id: string) => params.has("remotecooks") && id === "01SEEDREMOTE";
+const remoteStatus: KitchenStatus = { kitchen_id: "mock-remote", agents: [
+  { name: "sous", role: "sous", state: "busy", active: null, backend: "claude", owner: DROdio },
+  { name: "ph-1", role: "eng", state: "busy", active: "remote-1", backend: "codex", owner: DROdio },
+  { name: "ph-2", role: "eng", state: "busy", active: "remote-2", backend: "claude", queued: 2, owner: DROdio },
+  { name: "ph-3", role: "eng", state: "idle", active: null, backend: "codex", owner: DROdio },
+  { name: "ph-4", role: "eng", state: "blocked", active: "remote-4", backend: "claude", blocked: { reason: "permission prompt" }, owner: DROdio },
+] };
+const remoteTasks = remoteStatus.agents.filter((a) => a.role !== "sous").map((a, i) => bead({ id: `yoke-ph${i + 1}`, title: `Remote work for ${a.name}`, status: "in_progress", issue_type: "task", assignee: a.name }));
+const remoteBrief = { tickets: { "remote-1": "yoke-ph1: Build the remote feature", "remote-2": "yoke-ph2: Review the changes", "remote-4": "yoke-ph4: Check permissions" }, last_reports: {} };
+if (params.has("remotecooks")) (window as unknown as { __remoteCookState: (name: string, state: string | null) => void }).__remoteCookState = (name, state) => {
+  if (state === null) remoteStatus.agents = remoteStatus.agents.filter((a) => a.name !== name);
+  else { const a = remoteStatus.agents.find((a) => a.name === name); if (a) a.state = state; }
+};
+
 /** Each project's room, once Invite people opens one. */
 const rooms = new Map<string, unknown>();
 let phones = [{ id: "0123456789abcdef", name: "iPhone 16 Pro", env: "production", created: 1 }];
@@ -298,7 +319,7 @@ let ownedRooms = [
   { room: "fedcba9876543210fedcba9876543210", created: Date.UTC(2026, 8, 14), project: null, name: null },
 ];
 /** Cooks `agent_retire` clocked out; they leave the mock's status. */
-const retired = new Set<string>();
+const retired = new Set<string>(params.has("agentnames") ? ["app", "mock", "ops", "guest", "reviewer"] : []);
 
 const threadKey = (id: string) => `yoke-mock-thread-${id}`;
 // `?realthread`: the local project's thread is `dev/thread.local.jsonl` (a real
@@ -395,6 +416,19 @@ function agentRequests(id: string): AgentRequestState[] {
 }
 /** A poll's answer with the host's request controls, as `chat_poll` and `chat_agent_action` send it. */
 const agentSnapshot = (cmd: string, id: string, events: ChatEvent[], since?: unknown) => ({ ...polled(cmd, id, events, since), agent_requests: agentRequests(id) });
+// `?remote-recovery`: a fake remote permission recovery, with no network calls.
+if (params.has("remote-recovery") && !thread(seed[0].id).some((e) => e.id === "01RECOVERYDONE")) {
+  const at = Date.now() - 60_000;
+  const from = { name: "Yoke", project: seed[0].id };
+  const to = { name: "AP · Fake worker", project: seed[1].id };
+  record(seed[0].id, { type: "posted", id: "01RECOVERYPREVIEW", at, file: "remote-preview.md", text: "Browser preview · fake remote only. No Mac contacted." });
+  for (const [i, text] of [
+    "AP is waiting on a permission prompt on Fake worker. Checking the refusal option.",
+    "Sent Escape to decline the permission request. Yoke sent no approval key.",
+    "The permission prompt cleared after Escape.",
+    "Message queued for AP: Continue with the fake fixture; leave the protected file alone.",
+  ].entries()) record(seed[0].id, { type: "agent_chat", id: i === 3 ? "01RECOVERYDONE" : `01RECOVERY${i}`, at: at + (i + 1) * 1000, from, to, text });
+}
 
 // `?agentactivity`: routine activity is collapsible; a marked permission question stays visible.
 if (params.has("agentactivity") && !thread(seed[0].id).some((e) => e.id === "01ACTIVITYTICKET")) {
@@ -416,6 +450,16 @@ if (params.has("agentactivity") && !thread(seed[0].id).some((e) => e.id === "01A
   for (const e of events) record(project, e);
 }
 
+// `?lifecycle`: source-backed history survives after the short-lived agent is gone.
+if (params.has("lifecycle") && !thread(seed[0].id).some((e) => e.id === "01SOURCESTART")) {
+  const project = seed[0].id;
+  const from = { name: "Yoke", project };
+  const to = { name: "flash", project };
+  const at = Date.now() - 60_000;
+  record(project, { type: "agent_chat", id: "01SOURCESTART", at, from, to, activity: "hired", observed: false, text: "This agent was added to the project roster.\n\nRecorded by the swarm runtime at the time of the change. The requester was not recorded." });
+  record(project, { type: "agent_chat", id: "01SOURCESTOP", at: at + 1000, from, to, activity: "clocked_out", observed: false, text: "This agent was removed from the project roster.\n\nRecorded by the swarm runtime at the time of the change. The requester was not recorded." });
+}
+
 // `?agentchats`: both directions of an agent exchange among human-facing messages.
 if (params.has("agentchats") && !thread(seed[0].id).some((e) => e.type === "agent_chat")) {
   const project = seed[0].id;
@@ -430,6 +474,15 @@ if (params.has("agentchats") && !thread(seed[0].id).some((e) => e.type === "agen
     { type: "posted", id: "01AGENTUPDATE", at: at + 4 * 60_000, file: "agent-chat-update.md", text: "AP is checking delivery. I’ll bring you the result." },
   ];
   for (const e of events) record(project, e);
+}
+// `?agentnames`: one naming pool across runtimes, visible in chat and agent terminals.
+if (params.has("agentnames") && !thread(seed[0].id).some((e) => e.id === "01NAMEDATLAS")) {
+  const p = seed[0].id;
+  const at = Date.now() - 120_000;
+  record(p, { type: "sent", id: "01NAMEDATLAS", at, to: p, label: "Atlas", cook: "Atlas", text: "@Atlas make the map easier to scan." });
+  record(p, { type: "reply", id: "01NAMEDATLAS", at: at + 30_000, file: "atlas.md", seq: null, is_final: true, text: "The map is ready for a look. Cedar is checking the tests." });
+  record(p, { type: "sent", id: "01NAMEDCEDAR", at: at + 60_000, to: p, label: "Cedar", cook: "Cedar", text: "@Cedar check the compact layout and keyboard navigation." });
+  record(p, { type: "reply", id: "01NAMEDCEDAR", at: at + 90_000, file: "cedar.md", seq: null, is_final: true, text: "Both checks passed. Finch is reviewing the change." });
 }
 
 // `?prompts=120`: the local project's thread starts with that many answered prompts, for the prompt rail.
@@ -529,6 +582,7 @@ const tickets: { to: string; body: string }[] = [];
 const load = (): Project[] => JSON.parse(localStorage.getItem(KEY) ?? "null") ?? seed;
 const save = (p: Project[]) => localStorage.setItem(KEY, JSON.stringify(p));
 const find = (id: unknown) => load().find((p) => p.id === id);
+const swarmOf = (p: Project | undefined) => p ? JSON.stringify([p.kitchen.host, p.kitchen.name]) : "";
 
 // `?voice=1`: a build with voice; the mic replays dev/voice-events.json (see dev/voice.ts).
 // `?voice=denied`: the mic fails to start, as when access was refused.
@@ -595,6 +649,7 @@ mockIPC(async (cmd, args) => {
     retired.add(a.cook);
     return null;
   }
+  if (cmd === "agent_brief" && remoteSample(a.id)) return remoteBrief;
   if ((cmd.startsWith("agent_") && cmd !== "agent_hire") || cmd === "set_agent_alias") return agentMock(cmd, a);
   if (cmd.startsWith("terminal_")) return terminalMock(cmd, args as Record<string, unknown>);
   switch (cmd) {
@@ -639,9 +694,11 @@ mockIPC(async (cmd, args) => {
         kitchens: [],
         saved: true,
         not_reopened: params.has("reopenfails") ? ["api on studio: ssh: connect to host studio: timed out"] : [],
+        // A failure saved by yesterday's run.
+        not_reopened_at: params.has("reopenfails") ? Date.now() - 86_400_000 : undefined,
       });
     case "stop_retry_reopen":
-      return (mockStop = { ...mockStop, not_reopened: [] });
+      return (mockStop = { ...mockStop, not_reopened: [], not_reopened_at: undefined });
     // ?mode=guest: a guest in a room on the first project, as Sam.
     case "app_mode":
       if (params.get("mode") === "guest") return { mode: "guest", room: guestView() };
@@ -656,6 +713,10 @@ mockIPC(async (cmd, args) => {
     }
     case "relay_up":
       return params.get("relay") === "up";
+    case "ensure_project_swarms": {
+      const projects = load().map(p => ({ ...p, kitchen: { host: p.kitchen.host, name: p.folder.split("/").filter(Boolean).pop() || p.id } }));
+      save(projects); return projects;
+    }
     case "list_projects": {
       const p = load();
       save(p);
@@ -663,15 +724,15 @@ mockIPC(async (cmd, args) => {
     }
     case "add_project": {
       // On this Mac the project gets its own kitchen, named after its folder.
-      const kitchen = a.host === "local" ? (a.folder.split("/").filter(Boolean).pop() ?? "project") : a.kitchen;
+      const kitchen = a.folder.split("/").filter(Boolean).pop() ?? "project";
       const p: Project = { id: `01MOCK${Date.now()}`, name: a.name, folder: a.folder, kitchen: { host: a.host, name: kitchen } };
       save([...load(), p]);
       if (a.host === "local")
-        actions.push({ id: `01ACT${Date.now()}`, at: Date.now(), project: p.id, kind: "added", summary: `Added ${p.name} with its own Concierge in ${p.folder}, and set up beads there.`, after: p.kitchen, undone: false });
+        actions.push({ id: `01ACT${Date.now()}`, at: Date.now(), project: p.id, kind: "added", summary: `Added ${p.name} with its own swarm in ${p.folder}, and set up beads there.`, after: p.kitchen, undone: false });
       return p;
     }
     case "rename_project": {
-      save(load().map((p) => (p.id === a.id ? { ...p, name: a.name, subtitle: a.subtitle ?? p.subtitle } : p)));
+      save(load().map((p) => (p.id === a.id ? { ...p, name: a.name, subtitle: a.subtitle ?? p.subtitle, folder: a.folder ?? p.folder } : p)));
       return find(a.id);
     }
     case "set_improving": {
@@ -745,15 +806,23 @@ mockIPC(async (cmd, args) => {
       // Remote outage fixtures retain an earlier confirmed sighting, without real SSH.
       if (p && p.kitchen.host !== "local" && params.has("remote")) {
         rememberRemote(p, remoteLastSeen);
+        if (params.get("remote") === "identity") throw { kind: "unreachable", message: "REMOTE HOST IDENTIFICATION HAS CHANGED! Host key verification failed." };
+        if (params.get("remote") === "local-access") throw { kind: "unreachable", message: "couldn't execute ssh: Permission denied (os error 13)" };
+        if (params.get("remote") === "local-key") throw { kind: "unreachable", message: 'Load key "/Users/me/.ssh/key": Permission denied\nuser@imac: Permission denied (publickey)' };
+        if (params.get("remote") === "login") throw { kind: "unreachable", message: "user@imac: Permission denied (publickey,password)." };
         if (params.get("remote") === "refused") throw { kind: "unreachable", message: "ssh: connect to host imac port 22: Connection refused" };
         if (params.get("remote") === "dns") throw { kind: "unreachable", message: "ssh: Could not resolve hostname imac" };
+        if (params.get("remote") === "identity") throw { kind: "unreachable", message: "imac: Yoke couldn't confirm that the Mac answering is the one this Mac knows as imac. If it is, connect once in Terminal with `ssh -o HostKeyAlias=imac imac.local` and accept its key, then try again." };
         if (params.get("remote") === "swarm-down") throw { kind: "failed", message: "kitchen daemon is not running" };
         throw { kind: "unreachable", message: "ssh: connect to host imac port 22: No route to host" };
       }
       if (p && p.kitchen.host !== "local" && unreachable) {
         throw { kind: "unreachable", message: `can't reach ${p.kitchen.host}: ssh: connect to host ${p.kitchen.host} port 22: Operation timed out` };
       }
-      const joined = hiredCooks.map((c) => ({ name: c.name, role: "eng", state: "idle", active: null, backend: c.backend, owner: DROdio }));
+      const joined = hiredCooks.filter((c) => c.swarm === swarmOf(p)).map((c) => {
+        registerMockAgent(a.id, c.name, c.backend);
+        return { name: c.name, role: "eng", state: "idle", active: null, backend: c.backend, owner: DROdio };
+      });
       // `?calm`: no agent is blocked, so a project's light shows its board and its working agents.
       const calm = (x: object) => !params.has("calm") || !("blocked" in x && x.blocked);
       const atPrompt = (x: KitchenStatus["agents"][number]) => (x.role === "sous" && conciergeAtPrompt() ? { ...x, state: "busy", blocked: { reason: "Claude blocked, needs approval: Bash" } } : x);
@@ -762,14 +831,16 @@ mockIPC(async (cmd, args) => {
       const resting = (x: KitchenStatus["agents"][number]) => (suspended ? { ...x, state: "stopped" } : x);
       // `?limitpause`: kitchen's pause on a spend limit, as the 2026-12 one read, for the red banner.
       const limitPaused = (x: KitchenStatus["agents"][number]) => (params.has("limitpause") && x.role !== "sous" ? { ...x, state: "paused", paused: "rate_limit: You've hit your monthly spend limit · your weekly limit resets 3pm" } : x);
-      return { ...status, agents: [...status.agents, ...joined].filter((x) => !retired.has(x.name) && calm(x)).map(atPrompt).map(resting).map(limitPaused) };
+      const listed = remoteSample(a.id) ? remoteStatus.agents : [...status.agents, ...joined];
+      return { ...(remoteSample(a.id) ? remoteStatus : status), agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(atPrompt).map(resting).map(limitPaused) };
     }
     case "has_beads":
-      return find(a.id)?.kitchen.host === "local";
+      return remoteSample(a.id) || find(a.id)?.kitchen.host === "local";
     case "nearby_macs": await new Promise((r) => setTimeout(r, 400)); return params.has("worker-no-macs") ? [] : params.has("worker-one-mac") ? [{name:"Pool House iMac",host:"Pool-House-iMac.local"}] : [{name:"Pool House iMac",host:"Pool-House-iMac.local"},{name:"Studio Mac mini",host:"Studio-Mac-mini.local"}];
     case "worker_folders": { const tree: Record<string,string[]> = {"/Users/drodio":["Desktop","Documents","Downloads","Projects"],"/Users/drodio/Projects":["shop-app","yoke","notes-site"],"/Users":["drodio","Shared"],"/":["Applications","Library","Users"]}; const path = a.path || "/Users/drodio"; await new Promise((r) => setTimeout(r, 200)); return {path, folders: tree[path] ?? []}; }
+    case "worker_repair_history": return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Set aside setup history Yoke couldn't read (pending cleanups), keeping copies of the originals in Yoke's data folder. The supervisor may still be running. Retry setup or disconnect this worker to confirm it stopped.",demo:true};
     case "worker_cleanup": return {phase:"missing",free_gb:8.4,tools:[{id:"Codex",ready:false},{id:"Rust",ready:false},{id:"Node.js",ready:false}],detail:"Old setup downloads were cleaned. Your files were kept.",demo:true};
-    case "worker_check": if (params.has("worker-cleanup-pending")) return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Setup cleanup needs attention. Retry setup or disconnect this worker to confirm the supervisor stopped.",demo:true}; return { phase: params.has("worker-low-disk") ? "blocked" : "missing", free_gb: params.has("worker-low-disk") ? 2 : 42.8, detail: "Yoke will install the missing tools on this Mac.", tools: [{id:"Codex",ready:false},{id:"Rust",ready:false},{id:"Node.js",ready:false},{id:"Swarm engine",ready:false},{id:"Session host",ready:false},{id:"Supervisor",ready:false}], demo: true };
+    case "worker_check": if (params.has("worker-history-unreadable")) return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Worker cleanup history couldn't be read. Existing agents were kept.",demo:true}; if (params.has("worker-cleanup-pending")) return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Setup cleanup needs attention. Retry setup or disconnect this worker to confirm the supervisor stopped.",demo:true}; return { phase: params.has("worker-low-disk") ? "blocked" : "missing", free_gb: params.has("worker-low-disk") ? 2 : 42.8, detail: "Yoke will install the missing tools on this Mac.", tools: [{id:"Codex",ready:false},{id:"Rust",ready:false},{id:"Node.js",ready:false},{id:"Swarm engine",ready:false},{id:"Session host",ready:false},{id:"Supervisor",ready:false}], demo: true };
     case "worker_install": workerSupervisorSigned = false; return { provider:"claude",phase:"signin",free_gb:39.6,tools:[{id:"Codex",ready:true},{id:"Rust",ready:true},{id:"Node.js",ready:true},{id:"Swarm engine",ready:true},{id:"Session host",ready:true},{id:"Supervisor",ready:true}],detail:"Tools are ready. Sign in to Claude for the supervisor, then Codex for workers.",demo:true };
     case "worker_login": return workerSupervisorSigned ? { phase:"signin",free_gb:39.6,tools:[],detail:"Waiting for you to sign in to Codex in your browser.",code:"DEMO-CODE",url:"https://auth.openai.com/codex/device",provider:"codex",demo:true } : {provider:"claude",phase:"signin",free_gb:39.6,tools:[],detail:"Sign in to Claude for the supervisor, then Codex for workers.",url:"https://claude.ai/oauth/authorize?browser-preview=1",demo:true};
     case "worker_login_code": workerSupervisorSigned = true; return {provider:"codex",phase:"signin",free_gb:39.6,tools:[],detail:"Supervisor sign-in complete. Sign in to Codex for workers.",demo:true};
@@ -786,7 +857,7 @@ mockIPC(async (cmd, args) => {
       const context = a.context?.trim() || undefined;
       // A cook answers under its name, like the Concierge.
       const cook = a.cook as string | undefined;
-      if (cook && !status.agents.some((x) => x.name === cook && x.role !== "sous") && !hiredCooks.some((x) => x.name === cook)) throw { kind: "invalid", message: `${cook} isn't an agent in ${to?.name} any more.` };
+      if (cook && !status.agents.some((x) => x.name === cook && x.role !== "sous") && !hiredCooks.some((x) => x.swarm === swarmOf(to) && x.name === cook)) throw { kind: "invalid", message: `${cook} isn't an agent in ${to?.name} any more.` };
       const e: ChatEvent = { type: "sent", id: `01MSG${Date.now()}`, at: Date.now(), text: a.text, to: a.to, label: cook ?? (to?.chief || to?.name || "?"), ...(context ? { context } : {}), ...(cook ? { cook } : {}) };
       // As preamble::with_context places it after the preamble.
       tickets.push({ to: a.to, body: context ? `${context}\n\n${a.text.trimStart()}` : a.text });
@@ -836,6 +907,7 @@ mockIPC(async (cmd, args) => {
       return null;
     }
     case "beads_list":
+      if (remoteSample(a.id)) return remoteTasks;
       if (find(a.id)?.kitchen.host !== "local") throw { kind: "failed", message: "command failed: bd list: Error: no beads database found" };
       if (a.id === SHARED) return sharedBeads().map((b) => bead(b as Record<string, unknown>));
       return (await beads()).map((b) => {
@@ -893,7 +965,7 @@ mockIPC(async (cmd, args) => {
       ((window as unknown as { __opened?: string[] }).__opened ??= []).push(String(a.url));
       return null;
     case "bead_show": {
-      const b = (await beads()).find((x) => (x as { id: string }).id === a.bead);
+      const b = (remoteSample(a.id) ? remoteTasks : await beads()).find((x) => (x as { id: string }).id === a.bead);
       if (!b) throw { kind: "failed", message: `no bead ${a.bead}` };
       return { bead: bead(b as Record<string, unknown>), comments: [{ author: "AD", text: params.has("media") && a.bead === "yoke-7k2.4" ? `Filed from the Yoke chat.\n\n![Comment image](${mockThumb(240)})` : "Filed from the Yoke chat.", created_at: "2026-12-11T07:55:00Z" }, ...(comments.get(a.bead) ?? [])] };
     }
@@ -902,7 +974,10 @@ mockIPC(async (cmd, args) => {
       const b = SAMPLE_BEADS.find((x) => x.id === a.bead) as Record<string, unknown> | undefined;
       const w = (args as { write: { kind: string; title?: string; text?: string; status?: string } }).write;
       if (b && w.kind === "title") b.title = w.title;
-      if (b && w.kind === "status") b.status = w.status;
+      if (b && w.kind === "status") {
+        b.status = w.status;
+        if (w.status !== "blocked") b.labels = ((b.labels ?? []) as string[]).filter((label) => label !== "needs-you");
+      }
       if (b && w.kind === "rank") b.rank = (w as { rank?: number | null }).rank ?? null;
       if (w.kind === "comment") comments.set(a.bead, [...(comments.get(a.bead) ?? []), { author: "Me", text: w.text!, created_at: new Date().toISOString() }]);
       return "Me";
@@ -1217,6 +1292,8 @@ mockIPC(async (cmd, args) => {
       localStorage.setItem(REPLACEMENTS_KEY, JSON.stringify(rows));
       return rows;
     }
+    case "instruction_scan_status":
+      return { state: "missing-key", message: "The weekly scan needs an Exa API key in your Yoke vault." };
     case "instruction_updates":
       return instructionUpdates.list();
     case "instruction_update_accept":
@@ -1303,7 +1380,17 @@ mockIPC(async (cmd, args) => {
         return codex
           ? { state: "problem", message: "Yoke can't find Codex on this Mac. If it isn't installed, run these in Terminal on this Mac, one at a time, to install it and sign in. Then click Add again.", commands: ["npm install -g @openai/codex", "codex login"], setup: null }
           : { state: "problem", message: "Yoke can't find Claude Code on this Mac. Install it, sign in, then click Add again.", commands: [], setup: "claude" };
-      hiredCooks.push({ name: a.name, backend: a.backend });
+      const project = find(a.id);
+      if (!project) throw { kind: "invalid", message: "That project is no longer here." };
+      const swarm = swarmOf(project);
+      const roster = [...status.agents.filter((agent) => !retired.has(agent.name)), ...hiredCooks.filter((cook) => cook.swarm === swarm)];
+      const aliases = mockAgentAliases()[a.id] ?? {};
+      const occupied = [...roster.flatMap((agent) => [agent.name, aliases[agent.name] ?? ""]), "sous", "Concierge",
+        ...load().flatMap((p) => [p.chief ?? "", p.name, slugAlias(p.name)])];
+      if (occupied.some((name) => name.toLowerCase() === a.name.toLowerCase()))
+        return { state: "problem", message: `${a.name} is already used or reserved here: choose another name.`, commands: [], setup: null };
+      hiredCooks.push({ name: a.name, backend: a.backend, swarm });
+      registerMockAgent(a.id, a.name, a.backend);
       return { state: "hired" };
     }
     case "plugin:dialog|open":
@@ -1349,6 +1436,11 @@ mockIPC(async (cmd, args) => {
       const thumb = /\/(Drawing|Sketch)-/.test(path) && drawn ? `data:image/png;base64,${drawn}` : mockThumb();
       return { path, name: path.split("/").pop(), ...(/\.(png|jpe?g|gif|heic|webp)$/i.test(path) ? { thumb, image: thumb } : {}) };
     }
+    // `?nocapacity`: the estimate can't tell, so the person types the total.
+    case "capacity_estimate":
+      return params.has("nocapacity")
+        ? { agents: null, complete: false, hosts: [{ host: "local", agents: null }] }
+        : { agents: 12, complete: true, hosts: [{ host: "local", agents: 8 }, { host: "imac", agents: 4 }] };
     case "deploy_inspect":
       if (params.get("shipping") === "error") throw { kind: "failed", message: "mock offline" };
       return {

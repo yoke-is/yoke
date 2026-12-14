@@ -182,23 +182,23 @@ describe("agents panel", () => {
     try {
       const el = await panel();
       const color = (name: string) => [...row(el, name).classList].find((c) => c.startsWith("mark-"));
-      expect([color("Concierge"), color("app"), color("asker"), color("stuck"), color("ops")]).toEqual(["mark-gray", "mark-green", "mark-amber", "mark-red", "mark-red"]);
+      expect([color("Concierge"), color("app"), color("asker"), color("stuck"), color("ops")]).toEqual(["mark-gray", "mark-green", "mark-red", "mark-amber", "mark-red"]);
       expect(row(el, "asker").querySelector(".kind")!.getAttribute("title")).toBe("working, its task needs you");
       expect(row(el, "stuck").querySelector(".kind")!.getAttribute("title")).toBe("idle, its task is blocked");
       // A question the Concierge asked in the thread waits on the person's answer.
       const ask = "<!-- yoke:needs-answer -->\nWhich account should I bill?";
       chat.threads.set("p", [{ type: "posted", id: "o1", at: 1, file: "o1.md", text: ask }]);
       const asked = await panel();
-      expect(row(asked, "Concierge").classList.contains("mark-amber")).toBe(true);
+      expect(row(asked, "Concierge").classList.contains("mark-red")).toBe(true);
       expect(row(asked, "Concierge").querySelector(".kind")!.getAttribute("title")).toBe("idle, waiting on your answer");
       // A cook's answer to a message sent to it: that cook's row, not the Concierge's.
       chat.threads.set("p", [{ type: "sent", id: "m1", at: 1, text: "q", to: "p", label: "app", cook: "app" }, { type: "reply", id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: ask }]);
       const cookAsked = await panel();
-      expect([row(cookAsked, "app").classList.contains("mark-amber"), row(cookAsked, "Concierge").classList.contains("mark-amber")]).toEqual([true, false]);
+      expect([row(cookAsked, "app").classList.contains("mark-red"), row(cookAsked, "Concierge").classList.contains("mark-red")]).toEqual([true, false]);
       chat.threads.delete("p");
       const lv = await import("./liveView");
       lv.openLive(p as never, "stuck");
-      expect(lv.liveOverlay()!.querySelector(".live-name")!.className).toBe("live-name idle mark-red");
+      expect(lv.liveOverlay()!.querySelector(".live-name")!.className).toBe("live-name idle mark-amber");
       lv.closeLive();
     } finally {
       call.mockImplementation(async () => null);
@@ -427,18 +427,18 @@ describe("agents panel", () => {
     mark = toolbar().querySelector(".concierge-mark")!;
     expect([mark.classList.contains("mark-red"), mark.querySelector(".kind")!.getAttribute("title")]).toEqual([true, "Concierge, blocked"]);
     delete (status.agents[0] as { blocked?: unknown }).blocked;
-    // Like its agents-panel row, it takes red or amber from its task bead too.
+    // Like its agents-panel row, it takes amber (blocked) or red (needs you) from its task bead too.
     status.agents[0].state = "idle";
     const { chat } = await import("../chat");
     chat.beadIds.set("p", new Set(["yoke-9rp"]));
     chat.beadClaims.set("p", new Map([[(status.agents[0] as unknown as { name: string }).name, "yoke-9rp"]]));
     chat.beadColumns.set("p", new Map([["yoke-9rp", "blocked"]]));
     mark = toolbar().querySelector(".concierge-mark")!;
-    expect([mark.classList.contains("mark-red"), mark.querySelector(".kind")!.getAttribute("title")]).toEqual([true, "Concierge, idle, its task is blocked"]);
+    expect([mark.classList.contains("mark-amber"), mark.querySelector(".kind")!.getAttribute("title")]).toEqual([true, "Concierge, idle, its task is blocked"]);
     chat.beadColumns.set("p", new Map([["yoke-9rp", "backlog"]]));
     chat.beadNeedsYou.set("p", new Set(["yoke-9rp"]));
     mark = toolbar().querySelector(".concierge-mark")!;
-    expect([mark.classList.contains("mark-amber"), mark.querySelector(".kind")!.getAttribute("title")]).toEqual([true, "Concierge, idle, its task needs you"]);
+    expect([mark.classList.contains("mark-red"), mark.querySelector(".kind")!.getAttribute("title")]).toEqual([true, "Concierge, idle, its task needs you"]);
     chat.beadNeedsYou.delete("p");
     mark = toolbar().querySelector(".concierge-mark")!;
     expect([mark.classList.contains("mark-gray"), mark.querySelector(".kind")!.getAttribute("title")]).toEqual([true, "Concierge, idle"]);

@@ -240,6 +240,19 @@ async function authed(room: string, token: string, since?: number): Promise<Clie
   return { ...c, hello };
 }
 
+/** Waits until the room has stored every frame up to `seq`: a sleep can end before a loaded runner has handled them. */
+async function stored(room: string, seq: number) {
+  const end = Date.now() + 5000;
+  for (;;) {
+    const at = await runInDurableObject(stub(room), (_: Room, state) =>
+      state.storage.sql.exec<{ s: number | null }>("SELECT max(seq) AS s FROM frames").one().s,
+    );
+    if (at !== null && at >= seq) return;
+    if (Date.now() > end) throw new Error(`room stored up to seq ${at}, not ${seq}`);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
 /** Makes cached memberships in the room (all, or one user's) older than their TTL. */
 async function ageCache(room: string, user?: string) {
   await runInDurableObject(stub(room), (_: Room, state) => {
@@ -777,7 +790,8 @@ describe("sockets", () => {
     const host = await authed(room, hostToken, 1);
     for (const body of ["one", "two", "three"]) host.send({ type: "event", body });
     host.send({ type: "presence", body: "online" });
-    await host.quiet(100);
+    await stored(room, 3);
+    await host.quiet();
 
     const gc = await connect(room);
     gc.send({ type: "auth", token: g.token, since: 2 });
@@ -790,7 +804,8 @@ describe("sockets", () => {
     host.ws.close(1000);
     gc.send({ type: "send", body: "while you were out" });
     gc.send({ type: "send", body: "and this" });
-    await gc.quiet(100);
+    await stored(room, 6);
+    await gc.quiet();
     const back = await connect(room);
     back.send({ type: "auth", token: hostToken, since: 4 });
     expect(await back.next()).toMatchObject({ type: "hello", seq: 6 });
@@ -806,7 +821,7 @@ describe("sockets", () => {
     const host = await authed(room, hostToken, 1);
     host.send({ type: "event", body: "old" });
     host.send({ type: "event", body: "new" });
-    await host.quiet(100);
+    await stored(room, 2);
     await runInDurableObject(env.ROOMS.get(env.ROOMS.idFromName(room)), (_: Room, state) => {
       state.storage.sql.exec("UPDATE frames SET ts = ? WHERE seq = 2", Date.now() - BACKLOG_MS - 1000);
     });
@@ -1019,7 +1034,8 @@ describe("idle storage", () => {
     const host = await authed(r.room, r.hostToken);
     host.send({ type: "event", body: "old" });
     host.send({ type: "event", body: "new" });
-    await host.quiet(100);
+    // The relay drops messages it handles after the socket closed, so both frames must be stored first.
+    await stored(r.room, 2);
     host.ws.close(1000);
     await host.closed;
     await runInDurableObject(stub(r.room), async (relay: Room, state) => {

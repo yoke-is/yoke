@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
-import { agentChatLog, interleaveByTime, projectChatEvents, type AgentChat } from "./agentChatLogic";
+import { agentChatLog, agentChatMac, agentChatMacs, interleaveByTime, projectChatEvents, type AgentChat } from "./agentChatLogic";
 import { HOST, isMine, mergePolled, turns, type ChatEvent } from "./thread";
 import { itemsIn } from "./attention";
 
@@ -125,5 +125,33 @@ describe("interleaveByTime", () => {
     const items = Array.from({ length: 3000 }, (_, i) => ({ at: i }));
     interleaveByTime(rows, items);
     expect(reads).toBeLessThan(2 * (rows.length + items.length));
+  });
+});
+
+describe("agentChatMacs", () => {
+  const hosts = [{ id: "yoke", kitchen: { host: "local" } }, { id: "pool", kitchen: { host: "imac" } }, { id: "site", kitchen: { host: "local" } }];
+  const chat = (from: AgentChat["from"], to: AgentChat["to"]): AgentChat => ({ type: "agent_chat", id: "m", at: 1, from, to, text: "hi" });
+  it("names each end's Mac from its project when the record carries none", () => {
+    expect(agentChatMacs(chat({ name: "AD", project: "yoke" }, { name: "AP", project: "pool" }), hosts)).toBe("this Mac → imac");
+    expect(agentChatMacs(chat({ name: "AP", project: "pool" }, { name: "AD", project: "yoke" }), hosts)).toBe("imac → this Mac");
+  });
+  it("prefers a Mac the record names", () => {
+    expect(agentChatMacs(chat({ name: "AD", project: "yoke", mac: "MacBook Pro" }, { name: "AP", project: "pool", mac: "Pool House iMac" }), hosts)).toBe("MacBook Pro → Pool House iMac");
+  });
+  it("says nothing when both ends are on one Mac or one end is unknown", () => {
+    expect(agentChatMacs(chat({ name: "AD", project: "yoke" }, { name: "cook", project: "site" }), hosts)).toBe("");
+    expect(agentChatMacs(chat({ name: "AD", project: "yoke" }, { name: "x", project: "gone" }), hosts)).toBe("");
+    expect(agentChatMacs(chat({ name: "AD", project: "yoke", mac: "MacBook Pro" }, { name: "x", project: "gone" }), hosts)).toBe("");
+  });
+  it("decides from the projects' hosts, so a recorded name and this Mac on one host aren't two Macs", () => {
+    expect(agentChatMacs(chat({ name: "AD", project: "yoke", mac: "MacBook Pro" }, { name: "cook", project: "site" }), hosts)).toBe("");
+    expect(agentChatMacs(chat({ name: "AD", project: "yoke", mac: "MacBook Pro" }, { name: "AP", project: "pool" }), hosts)).toBe("MacBook Pro → imac");
+    expect(agentChatMacs(chat({ name: "AD", project: "gone", mac: "MacBook Pro" }, { name: "AP", project: "elsewhere", mac: "Pool House iMac" }), hosts)).toBe("MacBook Pro → Pool House iMac");
+  });
+  it("treats an empty recorded name as none, and never shows one name on both sides", () => {
+    expect(agentChatMacs(chat({ name: "AD", project: "yoke", mac: "" }, { name: "AP", project: "pool" }), hosts)).toBe("this Mac → imac");
+    expect(agentChatMacs(chat({ name: "AD", project: "yoke", mac: "Studio" }, { name: "AP", project: "pool", mac: "Studio" }), hosts)).toBe("");
+    expect(agentChatMac({ name: "AP", project: "pool" }, hosts)).toBe("imac");
+    expect(agentChatMac({ name: "x", project: "gone" }, hosts)).toBeUndefined();
   });
 });

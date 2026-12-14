@@ -596,7 +596,7 @@ mod tests {
         fs::write(
             rig.dir.path().join("kitchen"),
             format!(
-                "#!/bin/sh\nprintf 'attempt\\n' >> {}\nexit 1\n",
+                "#!/bin/sh\n[ \"$1\" = peek ] && echo '{{\"agent\":\"ap\",\"state\":\"idle\",\"lines\":[\"ready\"]}}' && exit 0\nprintf 'attempt\\n' >> {}\nexit 1\n",
                 quote(&attempts)
             ),
         )

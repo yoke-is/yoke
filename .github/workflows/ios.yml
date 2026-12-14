@@ -51,6 +51,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri-ios
+          # A run on main (by hand) saves the cache every pull request restores; caches
+          # saved per pull request (over 1 GB each) evicted main's desktop caches.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: npm ci
       # Built first: the Rust build embeds it (tauri::generate_context! reads dist-mobile/).
       - name: Phone page

@@ -1,3 +1,4 @@
+import namePool from "../src-tauri/agent-names.txt?raw";
 // Add agent's logic, without DOM: the aliases it suggests and the words for
 // each state of the Plow chat list.
 
@@ -107,10 +108,17 @@ export const AGENT_TYPES: AgentType[] = [
   { key: "muse", label: "Muse", blurb: "Coming soon", action: { kind: "soon" } },
 ];
 
-/** The first of "codex-1", "codex-2"… that isn't one of `taken`. */
-export function nextCookName(backend: HireBackend, taken: Iterable<string>): string {
-  const used = new Set(taken);
-  for (let n = 1; ; n++) if (!used.has(`${backend}-${n}`)) return `${backend}-${n}`;
+export const AGENT_NAMES: readonly string[] = Object.freeze(namePool.trim().split(/\s+/));
+
+/** One shared pool across runtimes; names stay unique without relying on letter case. */
+export function nextCookName(taken: Iterable<string>): string {
+  const used = new Set([...taken].map((name) => name.trim().toLowerCase()));
+  for (let n = 1; ; n++) {
+    for (const name of AGENT_NAMES) {
+      const candidate = n === 1 ? name : `${name}-${n}`;
+      if (!used.has(candidate.toLowerCase())) return candidate;
+    }
+  }
 }
 
 /** What `agent_hire` came to: started, or something to fix first. The fix is a Host setup step Yoke
