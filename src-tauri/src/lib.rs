@@ -1172,25 +1172,25 @@ async fn presence_retry(
     })
     .await
 }
-/// Collect replies to the thread's open messages; returns the whole thread.
+/// Collect replies to the thread's open messages; returns what was recorded after cursor
+/// `since` (the `cursor` a poll returned), or the whole thread without one.
 #[tauri::command]
 async fn chat_poll(
     b: State<'_, Bridge>,
     t: State<'_, Arc<Threads>>,
     g: GuestState<'_>,
     id: String,
+    since: Option<u64>,
 ) -> R<Polled> {
     if g.mode() != guest::Mode::Host {
-        return from_room(g.with(&id, |r| Polled {
-            events: r.thread(),
-            errors: Vec::new(),
-        }));
+        return from_room(g.with(&id, |r| Polled::whole(r.thread())));
     }
     let t = Arc::clone(t.inner());
-    blocking(&b, move |b| Ok(t.poll_with_activity(b, &id)?)).await
+    blocking(&b, move |b| Ok(t.poll_with_activity(b, &id, since)?)).await
 }
 
-/// Post what the project's Concierge left in its outbox; returns the whole thread.
+/// Post what the project's Concierge left in its outbox; returns what was recorded after
+/// cursor `since`, or the whole thread without one.
 #[tauri::command]
 async fn chat_outbox(
     b: State<'_, Bridge>,
@@ -1198,19 +1198,16 @@ async fn chat_outbox(
     t: State<'_, Arc<Threads>>,
     g: GuestState<'_>,
     id: String,
+    since: Option<u64>,
 ) -> R<Polled> {
     if g.mode() != guest::Mode::Host {
-        return from_room(g.with(&id, |r| Polled {
-            events: r.thread(),
-            errors: Vec::new(),
-        }));
+        return from_room(g.with(&id, |r| Polled::whole(r.thread())));
     }
     let t = Arc::clone(t.inner());
     let s = Arc::clone(s.inner());
-    blocking(
-        &b,
-        move |b| Ok(t.outbox_while(b, &id, &|| !s.is_stopped())?),
-    )
+    blocking(&b, move |b| {
+        Ok(t.outbox_since(b, &id, &|| !s.is_stopped(), since)?)
+    })
     .await
 }
 

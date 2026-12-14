@@ -183,12 +183,29 @@ pub enum Event {
     Cancelled { id: String, at: u64 },
 }
 
-/// A thread after a poll: everything recorded, plus the messages whose
-/// replies couldn't be checked this time (message id → why).
+/// A thread after a poll: what was recorded after the caller's cursor (or all of it, `full`),
+/// plus the messages whose replies couldn't be checked this time (message id → why).
 #[derive(Debug, Serialize)]
 pub struct Polled {
     pub events: Vec<Event>,
     pub errors: Vec<(String, String)>,
+    /// Where the next poll picks up: a byte offset into the thread's file, just past its last
+    /// whole line. None when there is no file to point into (a guest's room).
+    pub cursor: Option<u64>,
+    /// `events` is the whole thread, not only what followed the cursor.
+    pub full: bool,
+}
+
+impl Polled {
+    /// The whole thread, with no cursor to resume from.
+    pub fn whole(events: Vec<Event>) -> Polled {
+        Polled {
+            events,
+            errors: Vec::new(),
+            cursor: None,
+            full: true,
+        }
+    }
 }
 
 /// Image bytes, including code examples, stay out of text-only exports and shell arguments.
@@ -288,6 +305,59 @@ impl Threads {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(e) => Err(e),
         }
+    }
+
+    /// The thread's whole lines after byte `since` of its file, the cursor just past the last of
+    /// them, and whether they are the whole thread instead: when there is no `since`, or it no
+    /// longer starts a line of the file. A line still being written waits for the next read.
+    pub fn read_since(
+        &self,
+        thread: &str,
+        since: Option<u64>,
+    ) -> io::Result<(Vec<Event>, u64, bool)> {
+        check_name(thread)?;
+        let mut f = match fs::File::open(self.path(thread)) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Ok((Vec::new(), 0, since != Some(0)))
+            }
+            Err(e) => return Err(e),
+        };
+        let start = match since {
+            Some(0) => Some(0),
+            Some(c) if c <= f.metadata()?.len() => {
+                let mut last = [0u8];
+                f.seek(SeekFrom::Start(c - 1))?;
+                f.read_exact(&mut last)?;
+                (last[0] == b'\n').then_some(c)
+            }
+            _ => None,
+        };
+        let from = start.unwrap_or(0);
+        f.seek(SeekFrom::Start(from))?;
+        let mut buf = Vec::new();
+        f.read_to_end(&mut buf)?;
+        let end = buf.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+        let events = String::from_utf8_lossy(&buf[..end])
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect();
+        Ok((events, from + end as u64, start.is_none()))
+    }
+
+    fn polled(
+        &self,
+        thread: &str,
+        since: Option<u64>,
+        errors: Vec<(String, String)>,
+    ) -> io::Result<Polled> {
+        let (events, cursor, full) = self.read_since(thread, since)?;
+        Ok(Polled {
+            events,
+            errors,
+            cursor: Some(cursor),
+            full,
+        })
     }
 
     fn append(&self, thread: &str, events: &[Event]) -> io::Result<()> {
@@ -525,16 +595,23 @@ impl Threads {
     /// gone) doesn't hold back the others. A second poll of the same thread
     /// while one runs returns what is recorded without polling.
     pub fn poll(&self, bridge: &KitchenBridge, thread: &str) -> Result<Polled> {
+        self.poll_since(bridge, thread, None)
+    }
+
+    /// `poll`, returning only what was recorded after cursor `since`.
+    pub fn poll_since(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        since: Option<u64>,
+    ) -> Result<Polled> {
         if !self
             .polling
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(thread.to_string())
         {
-            return Ok(Polled {
-                events: self.load(thread)?,
-                errors: Vec::new(),
-            });
+            return Ok(self.polled(thread, since, Vec::new())?);
         }
         struct Done<'a>(&'a Mutex<HashSet<String>>, &'a str);
         impl Drop for Done<'_> {
@@ -563,10 +640,7 @@ impl Threads {
                 errors.push((id, e.to_string()));
             }
         }
-        Ok(Polled {
-            events: self.load(thread)?,
-            errors,
-        })
+        Ok(self.polled(thread, since, errors)?)
     }
 
     /// Post the project's outbox files into its thread (a thread is its project's; one that
@@ -594,15 +668,23 @@ impl Threads {
         thread: &str,
         deliver: &dyn Fn() -> bool,
     ) -> Result<Polled> {
+        self.outbox_since(bridge, thread, deliver, None)
+    }
+
+    /// `outbox_while`, returning only what was recorded after cursor `since`.
+    pub fn outbox_since(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        deliver: &dyn Fn() -> bool,
+        since: Option<u64>,
+    ) -> Result<Polled> {
         // Outbox reads claim files on the source Mac. Serialize through dispatch
         // and acknowledgment as well, so overlapping polls cannot ticket twice.
         let key = format!("outbox/{thread}");
         let mut polling = self.polling.lock().unwrap_or_else(|e| e.into_inner());
         if !polling.insert(key.clone()) {
-            return Ok(Polled {
-                events: self.load(thread)?,
-                errors: Vec::new(),
-            });
+            return Ok(self.polled(thread, since, Vec::new())?);
         }
         drop(polling);
         struct Done<'a>(&'a Mutex<HashSet<String>>, String);
@@ -626,10 +708,7 @@ impl Threads {
                 );
             }
         }
-        Ok(Polled {
-            events: self.load(thread)?,
-            errors: Vec::new(),
-        })
+        Ok(self.polled(thread, since, Vec::new())?)
     }
 
     /// Record the thread's outbox outcome; whether it's a new error worth logging.
@@ -1768,6 +1847,98 @@ exit 5
             posted(&Threads::new(rig.bridge.store().dir()).load(&p.id).unwrap()).len(),
             2
         );
+    }
+
+    #[test]
+    fn a_cursor_reads_only_whole_lines_recorded_after_it() {
+        let d = tempfile::tempdir().unwrap();
+        let t = Threads::new(d.path());
+        let line = |id: &str| Event::Cancelled {
+            id: id.into(),
+            at: 1,
+        };
+        let ids = |ev: &[Event]| {
+            ev.iter()
+                .map(|e| match e {
+                    Event::Cancelled { id, .. } => id.clone(),
+                    e => panic!("{e:?}"),
+                })
+                .collect::<Vec<_>>()
+        };
+        // No file yet: nothing, from the start.
+        assert_eq!(t.read_since("T", None).unwrap(), (vec![], 0, true));
+        assert_eq!(t.read_since("T", Some(0)).unwrap(), (vec![], 0, false));
+
+        t.append("T", &[line("A")]).unwrap();
+        t.append("T", &[line("B")]).unwrap();
+        let (all, cursor, full) = t.read_since("T", None).unwrap();
+        assert_eq!((ids(&all), full), (vec!["A".to_string(), "B".into()], true));
+        assert_eq!(cursor, fs::metadata(t.path("T")).unwrap().len());
+        assert_eq!(
+            t.read_since("T", Some(cursor)).unwrap(),
+            (vec![], cursor, false)
+        );
+
+        t.append("T", &[line("C")]).unwrap();
+        let (new, next, full) = t.read_since("T", Some(cursor)).unwrap();
+        assert_eq!((ids(&new), full), (vec!["C".to_string()], false));
+
+        // A line still being written is left for the next read.
+        let mut f = OpenOptions::new().append(true).open(t.path("T")).unwrap();
+        f.write_all(br#"{"type":"cancelled","id":"D""#).unwrap();
+        assert_eq!(
+            t.read_since("T", Some(next)).unwrap(),
+            (vec![], next, false)
+        );
+        f.write_all(b",\"at\":1}\n").unwrap();
+        let (new, _, _) = t.read_since("T", Some(next)).unwrap();
+        assert_eq!(ids(&new), vec!["D".to_string()]);
+
+        // A cursor that doesn't start a line of this file (past its end, or mid-line) reads it all.
+        for bad in [next + 1000, next - 3] {
+            let (all, _, full) = t.read_since("T", Some(bad)).unwrap();
+            assert_eq!((all.len(), full), (4, true), "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_outbox_poll_with_a_cursor_does_not_resend_an_image_already_read() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "k", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let image = format!("![shot](data:image/png;base64,{})", "A".repeat(2 << 20));
+        t.append(
+            &p.id,
+            &[Event::Posted {
+                id: "01IMAGE".into(),
+                at: 1,
+                file: "shot.md".into(),
+                text: image,
+            }],
+        )
+        .unwrap();
+        let first = t.outbox_since(&rig.bridge, &p.id, &|| true, None).unwrap();
+        assert!(first.full && first.events.len() == 1);
+
+        let outbox = rig.dir.path().join(".yoke/outbox").join(&p.id);
+        fs::create_dir_all(&outbox).unwrap();
+        fs::write(outbox.join("note.md"), "Done.").unwrap();
+        let next = t
+            .outbox_since(&rig.bridge, &p.id, &|| true, first.cursor)
+            .unwrap();
+        assert!(!next.full);
+        assert!(
+            matches!(&next.events[..], [Event::Posted { text, .. }] if text == "Done."),
+            "{:?}",
+            next.events
+        );
+        // What crosses to the window is the new line, not the 2 MB thread.
+        let bytes = serde_json::to_vec(&next).unwrap().len();
+        assert!(bytes < 1024, "{bytes} bytes");
+        let idle = t
+            .outbox_since(&rig.bridge, &p.id, &|| true, next.cursor)
+            .unwrap();
+        assert!(idle.events.is_empty() && !idle.full);
     }
 
     #[test]
