@@ -14,6 +14,7 @@ Built for teams of 2–100 people and 2–100 agents to swarm together effective
 - **Share the work.** Invite teammates to a room and collaborate with everyone's agents.
 - **Keep tasks in view.** Follow the board from open work to completion; see who owns each task and what needs a person.
 - **Remember the decisions.** Memory, powered by [Sparkle](https://sparkle.ai), connects moments from your project's conversations to the work.
+- **Recognize your agents.** New agents get short names such as Atlas, Cedar and Finch, shared across runtimes. [Naming scheme](docs/agent-names.md).
 - **Follow agent activity.** Show local tickets, reports, and observed team changes in project chat. [How capture works](docs/local-agent-activity.md).
 - **Keep your tools.** Yoke builds on [beads](https://github.com/gastownhall/beads) for task tracking and [the swarm runtime](https://github.com/plow-pbc/kitchen) for running coding agents.
 
