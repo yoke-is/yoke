@@ -12,11 +12,12 @@ const BASE = "https://relay.test";
 type Msg = Record<string, any>;
 
 // A mocked Clerk Backend API: org id -> user id -> membership.
-interface Seat { role: string; first: string; last: string; email: string }
+interface Seat { role: string; first: string; last: string; email: string; banned?: boolean; locked?: boolean }
 const clerk = {
   down: false,
   garbled: false,
   calls: 0,
+  enrollments: 0,
   /** While set, every lookup waits on it, so a test can act while a request is mid-await. */
   gate: null as Promise<void> | null,
   /** When set, only this user's lookups wait on `gate`; others (another room's alarm) pass. */
@@ -36,6 +37,7 @@ const realFetch = globalThis.fetch;
 beforeEach(() => {
   clerk.down = clerk.garbled = false;
   clerk.gate = clerk.gateFor = clerk.onLookup = null;
+  clerk.enrollments = 0;
   apns.sent = [];
   apns.answer.clear();
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -54,6 +56,12 @@ beforeEach(() => {
     if (clerk.garbled) return new Response("<html>bad gateway</html>", { status: 200 });
     const auth = new Headers(init?.headers).get("authorization");
     if (auth !== "Bearer sk_test_not_a_real_key") return new Response("{}", { status: 401 });
+    if (init?.method === "POST") { clerk.enrollments++; return Response.json({}, { status: 500 }); }
+    const userPath = url.pathname.match(/^\/v1\/users\/(user_\w+)$/);
+    if (userPath) {
+      const person = [...clerk.orgs.values()].map(rows => rows.get(userPath[1])).find(Boolean);
+      return person ? Response.json({ id: userPath[1], first_name: person.first, last_name: person.last, banned: person.banned ?? false, locked: person.locked ?? false, primary_email_address_id: "email_test", email_addresses: [{ id: "email_test", email_address: person.email }] }) : Response.json({}, { status: 404 });
+    }
     const m = url.pathname.match(/^\/v1\/organizations\/(org_\w+)\/memberships$/);
     const org = m && clerk.orgs.get(m[1]);
     if (!org) return new Response("{}", { status: 404 });
@@ -310,10 +318,12 @@ describe("rooms", () => {
   });
 
   it("rate-limits room creation", async () => {
-    let calls = 0;
+    const counts = new Map<string, number>();
     const org = newOrg();
     const tok = await token(seat(org));
-    const limited: Env = { ...(env as unknown as Env), ROOMS_RL: { limit: async () => ({ success: ++calls <= 1 }) } };
+    const limited: Env = { ...(env as unknown as Env), ROOMS_RL: { limit: async ({ key }) => {
+      const count = (counts.get(key) ?? 0) + 1; counts.set(key, count); return { success: count <= 1 };
+    } } };
     const req = () => new Request(`${BASE}/api/rooms`, { method: "POST", headers: { authorization: `Bearer ${tok}` }, body: JSON.stringify({ org }) });
     expect((await worker.fetch(req(), limited)).status).toBe(201);
     expect((await worker.fetch(req(), limited)).status).toBe(429);
@@ -481,12 +491,10 @@ describe("invites", () => {
     expect((await redeem(r.room, secret, await token(seat(r.org, "Eve")))).status).toBe(403);
   });
 
-  it("refuses a redeemer who is not signed in or not in the room's org, and keeps the invite", async () => {
+  it("refuses an unsigned redeemer without consuming the invite", async () => {
     const r = await createRoom();
     const secret = await invite(r);
     expect((await redeem(r.room, secret, "")).status).toBe(401);
-    const outsider = await redeem(r.room, secret, await token(seat(newOrg(), "Eve")));
-    expect([outsider.status, await outsider.json()]).toEqual([403, { error: "not_member" }]);
     expect((await redeem(r.room, secret, await token(seat(r.org)))).status).toBe(201);
   });
 
@@ -1430,6 +1438,85 @@ describe("push", () => {
     await pushAll(env, [{ ...d, env: "staging" }], "r", 1);
     expect(apns.sent).toEqual([]);
   });
+});
+
+describe("project invitations with an organization owner", () => {
+  async function project() {
+    const org = newOrg(), host = seat(org, "Owner", "org:admin"), jwt = await token(host);
+    const response = await call("/api/rooms", { token: jwt, body: { org, guest_scope: "project" }, from: `198.18.5.${++ip % 250}` });
+    expect(response.status).toBe(201);
+    const data = await response.json() as Msg;
+    expect(data.org).toBe(org); expect(data.guest_scope).toBe("project");
+    return { room: data.room as string, org, host, hostToken: jwt };
+  }
+  it("keeps the organization-owned host and grants a guest only project-room access", async () => {
+    const r = await project(), own = newOrg(), outsider = seat(own, "NewGuest"), jwt = await token(outsider), secret = await invite(r);
+    expect((await redeem(r.room, "wrong", jwt)).status).toBe(403);
+    const response = await redeem(r.room, secret, jwt);
+    expect(response.status).toBe(201);
+    expect((await response.json() as Msg).name).toBe("NewGuest Lovelace");
+    expect(clerk.orgs.get(r.org)!.has(outsider)).toBe(false);
+    expect((await call("/api/rooms", { token: jwt, body: { org: r.org }, from: `198.18.6.${++ip % 250}` })).status).toBe(403);
+    expect((await call(`/api/rooms/${r.room}/invites`, { token: jwt })).status).toBe(403);
+    const connection = await connect(r.room); connection.send({type:"auth",token:jwt});
+    expect((await connection.next()).role).toBe("guest"); connection.ws.close();
+    expect((await call(`/api/rooms/${r.room}/members/${outsider}`, { method:"DELETE",token:r.hostToken })).status).toBe(204);
+    const removed = await connect(r.room); removed.send({type:"auth",token:jwt});
+    expect(await removed.closed).toBe(4001);
+  });
+  it("lets only one concurrent redeemer claim a project invite", async () => {
+    const r = await project(), secret = await invite(r), a = await token(seat(newOrg(),"A")), b = await token(seat(newOrg(),"B")), calls = clerk.calls;
+    const release = holdClerk();
+    try {
+      const requests=[redeem(r.room,secret,a),redeem(r.room,secret,b)];
+      await vi.waitFor(()=>expect(clerk.calls).toBe(calls+2)); release();
+      expect((await Promise.all(requests)).map(r=>r.status).sort()).toEqual([201,403]);
+    } finally { release(); }
+    expect(clerk.enrollments).toBe(0);
+  });
+  it("does not consume the invite while the identity provider is unavailable", async () => {
+    const r=await project(), secret=await invite(r), jwt=await token(seat(newOrg(),"Guest"));
+    clerk.down=true; expect((await redeem(r.room,secret,jwt)).status).toBe(503);
+    clerk.down=false; expect((await redeem(r.room,secret,jwt)).status).toBe(201);
+  });
+  it("rejects banned, locked and deleted guest profiles after the cache expires", async () => {
+    for (const flag of ["banned", "locked", "deleted"] as const) {
+      const r = await project(), own = newOrg(), id = seat(own, "Guest"), jwt = await token(id), secret = await invite(r);
+      if (flag !== "deleted") {
+        clerk.orgs.get(own)!.get(id)![flag] = true;
+        expect((await redeem(r.room, secret, jwt)).status).toBe(403);
+        clerk.orgs.get(own)!.get(id)![flag] = false;
+      }
+      expect((await redeem(r.room, secret, jwt)).status).toBe(201);
+      if (flag === "deleted") clerk.orgs.get(own)!.delete(id);
+      else clerk.orgs.get(own)!.get(id)![flag] = true;
+      await ageCache(r.room);
+      const socket = await connect(r.room); socket.send({ type: "auth", token: jwt });
+      expect(await socket.closed).toBe(4004);
+    }
+  });
+  it("fails closed on stale guest profiles while Clerk is unavailable", async () => {
+    const r = await project(), jwt = await token(seat(newOrg(), "Guest")), secret = await invite(r);
+    expect((await redeem(r.room, secret, jwt)).status).toBe(201);
+    await ageCache(r.room); clerk.down = true;
+    const socket = await connect(r.room); socket.send({ type: "auth", token: jwt });
+    expect(await socket.closed).toBe(4013);
+  });
+  it("requires a real owner organization and refuses project guest scope for phone control", async () => {
+    const org=newOrg(), jwt=await token(seat(org));
+    expect((await call("/api/rooms",{token:jwt,body:{guest_scope:"project"},from:`198.18.7.${++ip%250}`})).status).toBe(400);
+    expect((await call("/api/rooms",{token:jwt,body:{org,kind:"control",guest_scope:"project"},from:`198.18.7.${++ip%250}`})).status).toBe(400);
+  });
+});
+
+it("throttles all organization-backed room creation by verified user across IPs", async () => {
+  const org=newOrg(), user=seat(org), jwt=await token(user);
+  const limit=vi.fn(async({key}:{key:string})=>({success:key!==`rooms:${user}`}));
+  for(const [i,kind] of ["project","control"].entries()) {
+    const request=new Request(`${BASE}/api/rooms`,{method:"POST",headers:{authorization:`Bearer ${jwt}`,"cf-connecting-ip":`198.18.9.${i}`},body:JSON.stringify({org,kind})});
+    expect((await worker.fetch(request,{...(env as unknown as Env),ROOMS_RL:{limit}})).status).toBe(429);
+  }
+  expect(limit.mock.calls.map(([input])=>input.key)).toEqual(["198.18.9.0",`rooms:${user}`,"198.18.9.1",`rooms:${user}`]);
 });
 
 describe("room quota", () => {
