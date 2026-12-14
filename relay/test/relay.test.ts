@@ -1507,4 +1507,22 @@ describe("room quota", () => {
     expect(listed.rooms.map((x: Msg) => x.room)).not.toContain(room);
     expect((await make(tok, org)).status).toBe(201);
   });
+
+  it("a client that reconnects after the delete is told the room was deleted, not given a 404", async () => {
+    const org = newOrg();
+    const user = seat(org);
+    const tok = await token(user);
+    const room = ((await (await make(tok, org)).json()) as Msg).room;
+    expect((await call(`/api/rooms/${room}`, { method: "DELETE", token: tok })).status).toBe(204);
+
+    const late = await connect(room);
+    expect(await late.closed).toBe(4005);
+    // Nothing was stored by answering it: the room stays gone.
+    const tables = await runInDurableObject(stub(room), (_: Room, state) =>
+      state.storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_%' ESCAPE '\\'").toArray(),
+    );
+    expect(tables).toEqual([]);
+    // A plain request still gets a 404.
+    expect((await SELF.fetch(`${BASE}/api/rooms/${room}/ws`)).status).toBe(404);
+  });
 });
