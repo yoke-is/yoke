@@ -1,6 +1,6 @@
 import { call } from "../app";
 import { button, h } from "../dom";
-import { macLabel, parentFolder, signinStep, workerProblem, type NearbyMac, type WorkerFolders, type WorkerTarget, type WorkerCheck } from "../workerSetupLogic";
+import { macLabel, parentFolder, signinStep, workerProblem, type NearbyMac, type WorkerFolders, type WorkerTarget, type WorkerCheck, unreadableHistory } from "../workerSetupLogic";
 import "../workerSetup.css";
 
 /** The worker's own refusals are worded for the person; anything else may be raw tool output. */
@@ -155,6 +155,7 @@ export function workerSetup(): HTMLElement {
       // The sign-in step says what the Mac's own line would, naming the app and the Mac.
       step ? null : h("p", {}, c.detail),
       c.phase === "blocked" && c.tools.length > 0 && c.free_gb < 6 ? button("Clean old setup downloads", () => void run("worker_cleanup"), "btn") : null,
+      unreadableHistory(c.detail) || unreadableHistory(error.textContent) ? button("Repair setup history", () => void run("worker_repair_history"), "btn") : null,
       c.cleanup_pending ? button("Retry setup", () => void run("worker_start"), "btn primary") : null,
       c.phase === "missing" ? button("Set up this Mac", () => void run("worker_install"), "btn primary") : null,
       step ? h("div", { class: "worker-signin" },

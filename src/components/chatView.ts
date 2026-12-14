@@ -1,5 +1,5 @@
 import { agentRequestControls } from "./agentRequestControls";
-import { agentChatLog, agentPreview, interleaveByTime, projectChatEvents, type AgentChat } from "../agentChatLogic";
+import { agentChatLog, agentChatMac, agentChatMacs, agentPreview, interleaveByTime, projectChatEvents, type AgentChat } from "../agentChatLogic";
 import { chatPreferencePerson } from "../agentChatPreference";
 import { agentReferences } from "./agentReference";
 import { agents, autoRetire } from "../agents";
@@ -18,12 +18,13 @@ import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
 import { cookMentionables, elapsed, notFiled, mentionables, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
-import { composer } from "./composer";
+import { composer, replyTo, writeDecisionChange } from "./composer";
+import { unblockDecision } from "./unblockDecision";
 import { runAction, terminalDrawer } from "./terminalDrawer";
 import { helpCard, helpName } from "./helpCard";
 import { HELP, isHelpTurn, pendingTicket, withoutTicket } from "../help";
 import { markdown } from "./markdownView";
-import { selectionTagLine } from "../drag/tag";
+import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { teamLine } from "./team";
 import { promptRail, type Rail, type RailPrompt } from "./promptRail";
@@ -31,8 +32,8 @@ import { promptCards } from "./promptCard";
 import { copyButton, copyableReply } from "./copyButton";
 import { withImages } from "../chatImages";
 import { iconButton } from "./icons";
-import { Trash2 } from "lucide";
 import { msgMenu } from "./msgMenu";
+import { Trash2 } from "lucide";
 import { memoryPill } from "./memoryReference";
 import { unwrapPills } from "./pillParens";
 import { splitMemoryKeys } from "../memoryLogic";
@@ -143,12 +144,12 @@ function chatMessages(p: Project, turns: Turn[], known: Mentionable[], prompts: 
 export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache = new Map<string, HTMLDetailsElement>()): HTMLElement {
   const text = stripMarkers(e.text);
   const context = { kind: "chat-message" as const, project: p.name, id: e.id, from: e.from.name, to: e.to.name, text };
-  const pill = (agent: AgentChat["from"]) => h("span", { class: "chat-agent-pill", title: [agent.name, agent.mac, state.projects.find((p) => p.id === agent.project)?.name].filter(Boolean).join(" · ") }, agent.name);
+  const pill = (agent: AgentChat["from"]) => h("span", { class: "chat-agent-pill", title: [agent.name, agentChatMac(agent, state.projects), state.projects.find((p) => p.id === agent.project)?.name].filter(Boolean).join(" · ") }, agent.name);
   // "hired" and "clocked_out" are the stored activity names; people read "added" and "stopped".
-  const direction = () => e.observed && (e.activity === "hired" || e.activity === "clocked_out")
+  const direction = () => typeof e.observed === "boolean" && (e.activity === "hired" || e.activity === "clocked_out")
     ? h("span", { class: "agent-chat-direction" }, pill(e.to), h("span", {}, e.activity === "hired" ? "joined the roster" : "left the roster"))
     : h("span", { class: "agent-chat-direction" }, pill(e.from), h("span", {}, e.activity === "hired" ? "added" : e.activity === "clocked_out" ? "stopped" : "→"), pill(e.to));
-  const where = [...new Set([e.from.mac, e.to.mac].filter(Boolean))].join(" → ");
+  const where = agentChatMacs(e, state.projects);
   const header = () => h("div", { class: "who" }, h("span", {}, [where, time(e.at)].filter(Boolean).join(" · ")), copyButton(() => withImages(p.id, text), "Copy message"), msgMenu(() => withImages(p.id, text)));
   if (needsYou) {
     return withContext(h("div", { class: "msg agent-needs-you", "data-msg": e.id },
@@ -204,6 +205,11 @@ function time(at: number): string {
 
 function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]): DocumentFragment {
   const f = document.createDocumentFragment();
+  const replies: ReplyThread = {
+    events: () => chat.threads.get(p.id) ?? [],
+    choose: (ref) => replyTo(p, ref),
+    show: (key) => showInChat(p.id, key),
+  };
   // A posted message has no asker: it is this project's Concierge speaking.
   const target = t.posted ? p : state.projects.find((x) => x.id === t.to);
   // Help's greeting is a bot line with no project, but it answers here.
@@ -214,14 +220,14 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
   const sent = h(
     "div",
     { class: mine ? "msg me" : "msg them", "data-msg": t.id },
-    mine ? null : h("div", { class: "who" }, h("b", {}, authorName(t.author)), h("span", {}, `${t.author.role}, ${time(t.at)}`), copyButton(() => withImages(p.id, t.text), "Copy message"), msgMenu(() => withImages(p.id, t.text))),
-    t.context ? selectionTagLine(t.context) : null,
+    mine ? null : h("div", { class: "who" }, h("b", {}, authorName(t.author)), h("span", {}, `${t.author.role}, ${time(t.at)}`), copyButton(() => withImages(p.id, t.text), "Copy message"), ...replyActions(t.id, () => withImages(p.id, t.text), replies)),
+    t.context ? quotedContext(t.context, replies) : null,
     h(
       "div",
       { class: "bubble" },
       ...markdown(t.text, (run) => splitMentions(run, known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : agentRuns(p, unwrapPills(beadRuns(p, r.text))))), undefined, `${p.id}:${t.id}`),
       mine ? copyButton(() => withImages(p.id, t.text), "Copy message") : null,
-      mine ? msgMenu(() => withImages(p.id, t.text)) : null,
+      ...(mine ? replyActions(t.id, () => withImages(p.id, t.text), replies) : []),
     ),
   );
   if (!t.posted) {
@@ -242,8 +248,9 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
     const msg = h(
       "div",
       { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}`, "data-msg": `${t.id}#${n}` },
-      h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), copyButton(() => withImages(p.id, copyableReply(r.text)), "Copy message"), msgMenu(() => withImages(p.id, copyableReply(r.text)))),
+      h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), copyButton(() => withImages(p.id, copyableReply(r.text)), "Copy message"), ...replyActions(`${t.id}#${n}`, () => withImages(p.id, copyableReply(r.text)), replies)),
       ...paragraphs(p, withoutTicket(stripMarkers(r.text)), `${p.id}:${t.id}#${n}`),
+      state.role === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, `${t.id}#${n}`, summary)) : null,
     );
     f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: withoutTicket(stripMarkers(r.text)) }));
   }
@@ -357,15 +364,14 @@ function paragraphs(p: Project, text: string, scope: string): HTMLElement[] {
  *  in its detail. The host's opens it in the Memory view to edit; a guest has no Memory view
  *  (nor the project's memories), so theirs is only a label. */
 export function memoryChip(key: string, project: string): HTMLElement {
-  if (state.role === "guest") return memoryPill(key);
-  const pill = memoryPill(key, () => {
-    focusMemory(key);
-    setView("memory");
-  });
+  if (state.role === "guest") return memoryPill(key, undefined, { project });
   const m = savedMemory(project, key);
-  const trail = m && savedTrail(m);
-  pill.title = m ? `mem-${key}, from ${trail ?? "someone not on record"}. Open in Memory.` : `mem-${key}. Open in Memory.`;
-  return withContext(pill, controlContext(`Open memory mem-${key} in the Memory view`));
+  const stored = m?.key ?? key;
+  const pill = memoryPill(stored, () => {
+    focusMemory(stored);
+    setView("memory");
+  }, { project, text: m?.text, trail: m ? `From ${savedTrail(m) ?? "someone not on record"}.` : null });
+  return withContext(pill, controlContext(`Open memory ${pill.textContent} in the Memory view`));
 }
 
 function sendProblem(p: Project): HTMLElement | null {

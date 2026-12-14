@@ -23,8 +23,8 @@ describe("validateNewProject", () => {
     expect(validateNewProject({ name: " ", folder: "", host: "local", kitchen: "" })).toHaveLength(2);
     expect(validateNewProject({ ...form, kitchen: "" })).toEqual([]);
   });
-  it("lets a remote project discover its kitchen and folder", () => {
-    expect(validateNewProject({ name: "R", folder: "", host: "imac", kitchen: "" })).toEqual([]);
+  it("requires an explicit remote folder so a project cannot share an arbitrary swarm", () => {
+    expect(validateNewProject({ name: "R", folder: "", host: "imac", kitchen: "" })).toEqual(["Pick the project's folder."]);
   });
   it("rejects relative folders and hosts with spaces", () => {
     expect(validateNewProject({ ...form, folder: "rel/p" })).toEqual(["The folder must be an absolute path."]);

@@ -104,4 +104,49 @@ describe("task panel resizing", () => {
     expect(document.activeElement).toBe(handle);
   });
 
+  it("reports the half-window default once mounted and resizes from it first", async () => {
+    const {el}=await open();
+    vi.spyOn(el,"getBoundingClientRect").mockReturnValue({width:1400} as DOMRect);
+    const drawer=el.querySelector<HTMLElement>('.drawer')!;
+    vi.spyOn(drawer,"getBoundingClientRect").mockReturnValue({width:700} as DOMRect);
+    const handle=el.querySelector<HTMLElement>('[aria-label="Resize the task panel"]')!;
+    handle.dispatchEvent(new FocusEvent("focus"));
+    expect(handle.getAttribute("aria-valuenow")).toBe("700");
+    handle.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowLeft",bubbles:true}));
+    expect(el.style.getPropertyValue("--task-panel-w")).toBe("716px");
+  });
+
+  it("keeps the announced range valid when the default panel is wider than a drag may reach", async () => {
+    const {el}=await open();
+    vi.spyOn(el,"getBoundingClientRect").mockReturnValue({width:300} as DOMRect);
+    vi.spyOn(el.querySelector<HTMLElement>('.drawer')!,"getBoundingClientRect").mockReturnValue({width:300} as DOMRect);
+    const handle=el.querySelector<HTMLElement>('[aria-label="Resize the task panel"]')!;
+    handle.dispatchEvent(new FocusEvent("focus"));
+    expect(handle.getAttribute("aria-valuenow")).toBe("300");
+    expect(handle.getAttribute("aria-valuemax")).toBe("300");
+  });
+
+  it("caps a remembered width at the same 90% of the Board that drags use", async () => {
+    const {el}=await open();
+    expect(el.style.getPropertyValue("--task-panel-cap")).toBe("");
+    vi.spyOn(el,"getBoundingClientRect").mockReturnValue({width:1000} as DOMRect);
+    el.querySelector<HTMLElement>('[aria-label="Resize the task panel"]')!.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowLeft",bubbles:true}));
+    expect(el.style.getPropertyValue("--task-panel-cap")).toBe("90%");
+  });
+
+  it("announces the width shown, not a remembered width the Board can't fit", async () => {
+    localStorage.setItem("yoke.task-panel-width.main","900");
+    const {el}=await open();
+    expect(el.style.getPropertyValue("--task-panel-w")).toBe("900px");
+    vi.spyOn(el.querySelector<HTMLElement>('.drawer')!,"getBoundingClientRect").mockReturnValue({width:421} as DOMRect);
+    const handle=el.querySelector<HTMLElement>('[aria-label="Resize the task panel"]')!;
+    vi.spyOn(el,"getBoundingClientRect").mockReturnValue({width:468} as DOMRect);
+    expect(el.style.getPropertyValue("--task-panel-cap")).toBe("90%");
+    handle.dispatchEvent(new FocusEvent("focus"));
+    expect(handle.getAttribute("aria-valuenow")).toBe("421");
+    expect(handle.getAttribute("aria-valuemax")).toBe("421");
+    handle.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowRight",bubbles:true}));
+    expect(el.style.getPropertyValue("--task-panel-w")).toBe("405px");
+  });
+
 });

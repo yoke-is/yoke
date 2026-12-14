@@ -10,7 +10,8 @@ import { controlContext, withContext } from "./context";
 import { button, h, img } from "./dom";
 import type { KitchenStatus, Project, UiError } from "./logic";
 import { authorName, queuedBehind, type Author, type ChatEvent } from "./thread";
-import { selectionTagLine } from "./drag/tag";
+import { quotedContext } from "./components/chatReply";
+import { showInChat } from "./components/chatView";
 import { SETUP_PENDING, startSetup } from "./setup";
 import { AUTO_KEY } from "./voice/controller";
 import { shownName, signedIn, signedInPerson } from "./signin";
@@ -253,7 +254,9 @@ export function pendingTurns(p: Project): HTMLElement[] {
     return h(
       "div",
       { class: "msg me pending" },
-      m.context ? selectionTagLine(m.context) : null,
+      m.context
+        ? quotedContext(m.context, { events: () => chat.threads.get(p.id) ?? [], show: (k) => showInChat(p.id, k), choose: () => {} })
+        : null,
       h("div", { class: "bubble" }, m.text),
       h(
         "div",
