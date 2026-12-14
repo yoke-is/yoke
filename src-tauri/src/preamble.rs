@@ -1156,6 +1156,24 @@ mod tests {
     }
 
     #[test]
+    fn every_agent_is_told_to_coordinate_through_yoke_never_over_plow() {
+        const RULE: &str = "Coordinate with other agents through Yoke: this project's thread and its\n  outbox, never over Plow or iMessage.";
+        // Every agent gets the rule in the preamble, with or without Plow agents set up; the Plow
+        // block itself is pinned by the_concierge_learns_the_plow_agents_but_not_from_a_guest.
+        let plain = render("01J", "P", &host("Pat"), "hi");
+        let (head, _) = plain.split_once("[End of Yoke preamble").unwrap();
+        assert!(head.contains(RULE), "{plain}");
+        let mut s = scope("P");
+        s.plow = Some(PlowAgents {
+            command: "'/bin/plow'".into(),
+            agents: vec![("cedar".into(), "cht_a".into())],
+        });
+        let t = render_with("01J", &s, &host("Pat"), "", "hi", 0);
+        let (head, _) = t.split_once("[End of Yoke preamble").unwrap();
+        assert!(head.contains(RULE), "{t}");
+    }
+
+    #[test]
     fn the_concierge_learns_the_plow_agents_but_not_from_a_guest() {
         let mut s = scope("P");
         s.plow = Some(PlowAgents {
