@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { mapGraph } from "../memoryMapLogic";
 import { savedItems } from "../memoryLogic";
 import { memoryMap, disposeMemoryMap } from "./memoryMap";
+import { closeSidePanel } from "./sidePanel";
 
 const items = savedItems([{ key: "limit", text: "A complete saved thought", priority: null, said: null }], new Set());
 afterEach(() => { disposeMemoryMap(); document.body.replaceChildren(); });
@@ -39,8 +40,18 @@ it("opens a group in a closable side panel that lists every member", () => {
   expect(select).toHaveBeenCalledWith("item:mem:prefer-clear");
   panel.querySelector<HTMLButtonElement>('[aria-label="Close Preferences panel"]')!.click();
   expect(close).toHaveBeenCalledOnce();
-  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  expect(closeSidePanel()).toBe(true);
   expect(close).toHaveBeenCalledTimes(2);
+});
+
+it("keeps keyboard focus on the panel's resize edge through a redraw", async () => {
+  const graph = mapGraph(items, [], [], []);
+  const nav = { focus: "item:mem:limit", contextOnly: false };
+  const draw = () => memoryMap(graph, nav, () => {}, () => {}, () => document.createElement("button"));
+  const old = draw(); document.body.append(old);
+  old.querySelector<HTMLElement>(".side-panel-resize")!.focus();
+  const next = draw(); document.body.replaceChildren(next);
+  await vi.waitFor(() => expect(document.activeElement).toBe(next.querySelector(".side-panel-resize")));
 });
 
 it("shows no side panel for the whole project", () => {
