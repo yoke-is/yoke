@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cooksOf, enterFailed, typedOutcome, agentName, retireQuestion, agentTone, blockReason, heldLine, notTakingTickets, stateWord, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, toneColor, agentColor, colorWhy, unknownTickets, workingLine, leadingBead, taskBead, claimsOf } from "./agentLogic";
+import { cooksOf, enterFailed, typedOutcome, agentName, retireQuestion, agentTone, blockReason, heldLine, inYokeWords, notTakingTickets, stateWord, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, toneColor, agentColor, colorWhy, unknownTickets, workingLine, leadingBead, taskBead, claimsOf } from "./agentLogic";
 import { readFileSync } from "node:fs";
 import type { AgentState } from "./logic";
 
@@ -209,7 +209,7 @@ describe("an agent kitchen stopped handing tickets to", () => {
     expect(notTakingTickets(GUEST_STALL)).toBe(true);
     expect(agentTone(GUEST_STALL)).toBe("problem");
     expect(stateWord(GUEST_STALL)).toBe("not taking tickets");
-    expect(heldLine(GUEST_STALL)).toBe("Not taking tickets: Claude stopped picking up tickets; ticket requeued; restart the cook.");
+    expect(heldLine(GUEST_STALL)).toBe("Not taking tickets: Claude stopped picking up tickets; ticket requeued; restart the agent.");
   });
 
   it("leaves a real block blocked, with kitchen's reason when it gives one", () => {
@@ -393,5 +393,22 @@ describe("an agent's mark colour", () => {
     // Already amber from kitchen: a blocked task still turns it red and says so; needs-you adds nothing.
     expect(colorWhy(stalled, { column: "blocked" })).toBe("not taking tickets, its task is blocked");
     expect(colorWhy(stalled, { needsYou: true })).toBe("not taking tickets");
+  });
+});
+
+describe("inYokeWords", () => {
+  it("rewrites the runtime's own status phrases", () => {
+    expect(inYokeWords("Claude stopped picking up tickets; ticket requeued; restart the cook.")).toBe("Claude stopped picking up tickets; ticket requeued; restart the agent.");
+    expect(inYokeWords("Interrupted: cook clocked out")).toBe("Interrupted: agent stopped");
+    expect(inYokeWords("Ticket released by the sous")).toBe("Ticket released by the lead agent");
+    expect(inYokeWords("Restart the Cook")).toBe("Restart the agent");
+  });
+
+  it("passes unknown text through unchanged", () => {
+    for (const text of ["Claude blocked, needs approval: Bash(rm -rf build)", "the cookbook is open", ""]) expect(inYokeWords(text)).toBe(text);
+  });
+
+  it("applies to the live view's last report", () => {
+    expect(liveHeader({ busy: false, ticket: null, seconds: null, lastReport: "Cook clocked out" })).toBe("Waiting for work · last did agent stopped");
   });
 });

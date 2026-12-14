@@ -25,12 +25,24 @@ export function stateWord(a: AgentState): string {
   return a.blocked ? "blocked" : a.state;
 }
 
-/** Kitchen's words for why it holds an agent; empty when it doesn't say. */
+/** Status phrases the swarm runtime writes in its own vocabulary, and what Yoke says instead. */
+const RUNTIME_PHRASES: [RegExp, string][] = [
+  [/\brestart the cook\b/gi, "restart the agent"],
+  [/\bcook clocked out\b/gi, "agent stopped"],
+  [/\breleased by the sous\b/gi, "released by the lead agent"],
+];
+
+/** `text` from the runtime, with its known status phrases in Yoke's words; anything else is unchanged. */
+export function inYokeWords(text: string): string {
+  const cased = (found: string, ours: string) => (/^[A-Z]/.test(found) ? ours[0].toUpperCase() + ours.slice(1) : ours);
+  return RUNTIME_PHRASES.reduce((t, [phrase, ours]) => t.replace(phrase, (found) => cased(found, ours)), text);
+}
+
+/** Why the runtime holds an agent, in Yoke's words; empty when it doesn't say. */
 export function blockReason(a: Pick<AgentState, "blocked">): string {
   const b = a.blocked;
-  if (typeof b === "string") return b.trim();
-  const reason = b && typeof b === "object" ? (b as { reason?: unknown }).reason : null;
-  return typeof reason === "string" ? reason.trim() : "";
+  const reason = typeof b === "string" ? b : b && typeof b === "object" ? (b as { reason?: unknown }).reason : null;
+  return typeof reason === "string" ? inYokeWords(reason.trim()) : "";
 }
 
 /**
@@ -183,7 +195,7 @@ export function liveHeader(f: HeaderFacts): string {
     parts.push(f.ticket ? `Working on ${f.ticket}` : "Working");
     if (f.seconds !== null) parts.push(duration(f.seconds));
   } else parts.push("Waiting for work");
-  if (f.lastReport) parts.push(`last did ${lowerFirst(f.lastReport)}`);
+  if (f.lastReport) parts.push(`last did ${lowerFirst(inYokeWords(f.lastReport))}`);
   return parts.join(" · ");
 }
 

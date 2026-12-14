@@ -231,7 +231,7 @@ describe("agents panel", () => {
     const guest = row(el, "guest");
     expect([guest.classList.contains("problem"), guest.classList.contains("blocked")]).toEqual([true, false]);
     expect(guest.querySelector(".kind")!.getAttribute("title")).toBe("Claude Code, not taking tickets");
-    expect(guest.querySelector(".now")!.textContent).toBe("Not taking tickets: Claude stopped picking up tickets; ticket requeued; restart the cook.");
+    expect(guest.querySelector(".now")!.textContent).toBe("Not taking tickets: Claude stopped picking up tickets; ticket requeued; restart the agent.");
     expect(row(el, "ops").querySelector(".now")!.textContent).toBe("Blocked: login");
   });
 
