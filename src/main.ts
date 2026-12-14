@@ -1,5 +1,6 @@
+import { installCommandPalette } from "./commandPalette";
 import { watchRelay, watchRooms } from "./room";
-import { call, loadProjects, onRender, setMode, refreshProject, selectedProject, state, type GuestView } from "./app";
+import { call, loadProjects, onRender, refreshProject, selectedProject, state, type GuestView } from "./app";
 import { becomeGuest, watchGuest, watchJoinLinks, welcome } from "./guest";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
 import { button, h, keepingFocus } from "./dom";
@@ -11,6 +12,7 @@ import { boardView } from "./components/boardView";
 import { leaveMemory, memoryView } from "./components/memoryView";
 import { chatView, dropScrollers, tickClocks } from "./components/chatView";
 import { composerShown, dropComposers } from "./components/composer";
+import { startAvailability } from "./availability";
 import { chat, loadBots, startPolling } from "./chat";
 import { noteSeen, watchBanners } from "./attention";
 import { stopBoard } from "./board";
@@ -27,10 +29,11 @@ import { updateSafety } from "./updateSafety";
 import { startUpdates, updatePrompt, whatsNewModal } from "./components/versionLabel";
 import { reportModal } from "./components/reportProblem";
 import { dialogOverlay } from "./components/dialogs";
-import { loadPanes, paneHandle } from "./components/panes";
+import { loadPanes, paneHandle, showPanel } from "./components/panes";
 import { loadPerson, signInOverlay } from "./signin";
 import { logUiErrors } from "./uiErrors";
 import { stopBar, watchStop } from "./stop";
+import { installShortcuts, shortcutSheet } from "./shortcuts";
 
 const root = document.getElementById("app")!;
 let inSettings = false;
@@ -40,7 +43,7 @@ function render() {
   keepingScroll(root, () => {
     renderWindow();
     const p = state.selected ?? "none";
-    const screen = state.role === "fresh" ? "welcome" : state.setup ? "setup" : ["settings", "add", "kitchens"].includes(state.mode.kind) ? state.mode.kind : `${state.view}:${p}`;
+    const screen = state.mode.kind === "settings" ? "settings" : state.role === "fresh" ? "welcome" : state.setup ? "setup" : ["settings", "add", "kitchens"].includes(state.mode.kind) ? state.mode.kind : `${state.view}:${p}`;
     const main = root.querySelector<HTMLElement>("main");
     if (main) main.dataset.scrollScope = screen;
     const side = root.querySelector<HTMLElement>(".side");
@@ -59,12 +62,20 @@ function renderWindow() {
   const bar = stopBar();
   root.classList.toggle("is-stopped", bar !== null);
   const top = bar ? [bar] : [];
-  if (state.role === "fresh") {
+  if (state.mode.kind !== "settings" && inSettings) {
+    // However Settings was left (the breadcrumb, a project, Add project), pick up its bots;
+    // a send that finds no bot checks again, in case a save was still landing.
+    closeSettings();
+    settingsMain = null;
+    void loadBots();
+  }
+  inSettings = state.mode.kind === "settings";
+  if (state.role === "fresh" && state.mode.kind !== "settings") {
     // The form's fields are kept between renders; so is the focus and caret in them.
     keepingFocus(() => root.replaceChildren(...top, ...[welcome(start), signInOverlay()].filter((x) => x !== null)));
     return;
   }
-  if (state.setup) {
+  if (state.setup && state.mode.kind !== "settings") {
     root.replaceChildren(...top, h("main", { class: "form-view welcome" }, setupView()));
     return;
   }
@@ -80,16 +91,8 @@ function draw(top: HTMLElement[]) {
   const p = selectedProject();
   let main: HTMLElement;
   let panel: HTMLElement | null = null;
-  if (state.mode.kind !== "settings" && inSettings) {
-    // However Settings was left (Done, a project, Add project), pick up its bots;
-    // a send that finds no bot checks again, in case a save was still landing.
-    closeSettings();
-    settingsMain = null;
-    void loadBots();
-  }
-  inSettings = state.mode.kind === "settings";
   if (state.mode.kind === "settings") {
-    main = settingsMain ??= h("main", { class: "form-view" }, settingsView(call, () => setMode({ kind: "view" })));
+    main = settingsMain ??= h("main", { class: "form-view" }, settingsView(call));
   } else if (state.mode.kind === "add") main = h("main", { class: "form-view" }, cachedForm("add", addForm));
   else if (state.mode.kind === "kitchens") main = h("main", { class: "form-view" }, kitchensView());
   else if (!p)
@@ -114,14 +117,18 @@ function draw(top: HTMLElement[]) {
   const ids = new Set(state.projects.map((x) => x.id));
   dropComposers(ids);
   dropScrollers(ids);
+  showPanel(!!panel);
+  // Pause toolbar dialogs during Settings without discarding their drafts; its own modals remain available.
   root.replaceChildren(
     ...top,
-    h("div", { class: `window${panel ? "" : " no-panel"}` }, sidebar(), toolbar(), main, panel, paneHandle("side"), panel ? paneHandle("panel") : null, liveOverlay(), dialogOverlay(), updatePrompt(), whatsNewModal(), reportModal(), signInOverlay()),
+    h("div", { class: `window${panel ? "" : " no-panel"}` }, sidebar(), toolbar(), main, panel, paneHandle("side"), panel ? paneHandle("panel") : null, liveOverlay(), state.mode.kind === "settings" ? null : dialogOverlay(), updatePrompt(), whatsNewModal(), reportModal(), shortcutSheet(), signInOverlay()),
   );
 }
 
+installCommandPalette();
 logUiErrors();
 onRender(render);
+installShortcuts();
 loadPanes();
 
 /** Start the window as a host or a guest; nothing reaches for tools before the mode is known. */
@@ -131,6 +138,7 @@ function start() {
   startPolling();
   if (state.role === "guest") watchGuest();
   else {
+    startAvailability();
     void loadAliases();
     // Its first sweep needs the project list.
     void loaded.then(startAutoRetire);
