@@ -145,14 +145,15 @@ pub struct SwarmReport {
 
 #[cfg(test)]
 pub fn ensure_swarms(b: &KitchenBridge) -> Result<Vec<Project>> {
-    let report = prepare_swarms(b)?;
+    let report = prepare_swarms(b, &|| true)?;
     match report.message {
         Some(message) => Err(BridgeError::Failed(message)),
         None => Ok(report.projects),
     }
 }
 
-pub fn prepare_swarms(b: &KitchenBridge) -> Result<SwarmReport> {
+/// `running` is false once the global Stop is pressed; no further swarm is opened after that.
+pub fn prepare_swarms(b: &KitchenBridge, running: &dyn Fn() -> bool) -> Result<SwarmReport> {
     let _pass = b.swarm_pass();
     let mut ready = Vec::new();
     let mut failed = Vec::new();
@@ -161,6 +162,9 @@ pub fn prepare_swarms(b: &KitchenBridge) -> Result<SwarmReport> {
     let mut unreachable = Vec::new();
     let mut hosts = std::collections::BTreeMap::new();
     for seed in initial {
+        if !running() {
+            break;
+        }
         let id = seed.id.clone();
         let outcome = (|| -> Result<()> {
             if !b
@@ -283,6 +287,9 @@ pub fn prepare_swarms(b: &KitchenBridge) -> Result<SwarmReport> {
                     return Ok(());
                 }
                 let _guard = b.swarm_lock();
+                if !running() {
+                    return Ok(());
+                }
                 if !offer(b, &id)? {
                     project = b.store().get_project(&id)?;
                 } else {
@@ -737,6 +744,32 @@ mod automatic_tests {
             improving: false,
         }
     }
+    // One key stops everything: separation can open a swarm per project, each taking up to
+    // minutes, so it checks Stop before each project and again before opening anything.
+    #[test]
+    fn stop_before_separation_opens_no_swarm() {
+        let rig = Rig::new();
+        let projects = vec![
+            project("first", "local", "/work/chef"),
+            project("anchor", "local", "/anchor"),
+        ];
+        rig.bridge.store().save_projects(&projects).unwrap();
+        prepare_swarms(&rig.bridge, &|| false).unwrap();
+        assert!(rig.bridge.store().actions().unwrap().is_empty());
+        assert_eq!(
+            rig.bridge
+                .store()
+                .get_project("first")
+                .unwrap()
+                .kitchen
+                .name,
+            "shared"
+        );
+        assert!(!rig
+            .calls()
+            .iter()
+            .any(|call| call.first().is_some_and(|c| c == "open" || c == "hire")));
+    }
     #[test]
     fn automatic_swarm_separation_preserves_project_identity_and_repeats_safely() {
         let rig = Rig::new();
@@ -1059,7 +1092,7 @@ mod report_tests {
         let rig = Rig::new();
         let good = rig.project("local", "chef", "/work/chef");
         let bad = rig.project("down", "", "/missing");
-        let report = prepare_swarms(&rig.bridge).unwrap();
+        let report = prepare_swarms(&rig.bridge, &|| true).unwrap();
         assert!(report.ready.iter().any(|p| p.id == good.id));
         assert!(report.failed.contains(&bad.id));
         assert!(!report.blocked.contains(&good.id));
@@ -1071,8 +1104,8 @@ mod report_tests {
         let rig = Rig::new();
         let p = rig.project("local", "wrong", "/work/chef");
         std::thread::scope(|scope| {
-            let a = scope.spawn(|| prepare_swarms(&rig.bridge));
-            let b = scope.spawn(|| prepare_swarms(&rig.bridge));
+            let a = scope.spawn(|| prepare_swarms(&rig.bridge, &|| true));
+            let b = scope.spawn(|| prepare_swarms(&rig.bridge, &|| true));
             assert!(a.join().unwrap().unwrap().failed.is_empty());
             assert!(b.join().unwrap().unwrap().failed.is_empty());
         });
@@ -1091,7 +1124,7 @@ mod listing_failure_tests {
     fn an_unreachable_mac_leaves_a_unique_unverified_route_usable() {
         let rig = Rig::new();
         let p = rig.project("down", "known", "/project");
-        let report = prepare_swarms(&rig.bridge).unwrap();
+        let report = prepare_swarms(&rig.bridge, &|| true).unwrap();
         assert!(report.failed.contains(&p.id));
         assert!(!report.blocked.contains(&p.id));
         assert_eq!(rig.bridge.kitchen_of(&p).unwrap(), p.kitchen);
@@ -1113,9 +1146,12 @@ mod listing_failure_tests {
     fn a_verified_route_remains_usable_during_a_transient_listing_failure() {
         let rig = Rig::new();
         let p = rig.project("local", "chef", "/work/chef");
-        assert!(prepare_swarms(&rig.bridge).unwrap().failed.is_empty());
+        assert!(prepare_swarms(&rig.bridge, &|| true)
+            .unwrap()
+            .failed
+            .is_empty());
         std::fs::write(rig.dir.path().join("kitchen"), "#!/bin/sh\nexit 1\n").unwrap();
-        let report = prepare_swarms(&rig.bridge).unwrap();
+        let report = prepare_swarms(&rig.bridge, &|| true).unwrap();
         assert!(report.failed.contains(&p.id));
         assert!(!report.blocked.contains(&p.id));
         assert_eq!(rig.bridge.kitchen_of(&p).unwrap(), p.kitchen);
@@ -1126,7 +1162,7 @@ mod listing_failure_tests {
         let a = rig.project("local", "chef", "/work/chef");
         let b = rig.project("local", "other", "/work/chef");
         std::fs::write(rig.dir.path().join("kitchen"), "#!/bin/sh\nprintf '%s\\n' '{\"kitchens\":[{\"id\":\"chef\",\"name\":\"chef\",\"cwd\":\"/work/chef\",\"running\":true},{\"id\":\"other\",\"name\":\"other\",\"cwd\":\"/work/chef\",\"running\":true}]}'\n").unwrap();
-        let report = prepare_swarms(&rig.bridge).unwrap();
+        let report = prepare_swarms(&rig.bridge, &|| true).unwrap();
         assert!(report.ready.iter().any(|p| p.id == a.id));
         assert!(report.blocked.contains(&b.id));
         assert!(rig.bridge.kitchen_of(&b).is_err());

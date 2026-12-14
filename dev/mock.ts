@@ -415,6 +415,19 @@ function agentRequests(id: string): AgentRequestState[] {
 }
 /** A poll's answer with the host's request controls, as `chat_poll` and `chat_agent_action` send it. */
 const agentSnapshot = (cmd: string, id: string, events: ChatEvent[], since?: unknown) => ({ ...polled(cmd, id, events, since), agent_requests: agentRequests(id) });
+// `?remote-recovery`: a fake remote permission recovery, with no network calls.
+if (params.has("remote-recovery") && !thread(seed[0].id).some((e) => e.id === "01RECOVERYDONE")) {
+  const at = Date.now() - 60_000;
+  const from = { name: "Yoke", project: seed[0].id };
+  const to = { name: "AP · Fake worker", project: seed[1].id };
+  record(seed[0].id, { type: "posted", id: "01RECOVERYPREVIEW", at, file: "remote-preview.md", text: "Browser preview · fake remote only. No Mac contacted." });
+  for (const [i, text] of [
+    "AP is waiting on a permission prompt on Fake worker. Checking the refusal option.",
+    "Sent Escape to decline the permission request. Yoke sent no approval key.",
+    "The permission prompt cleared after Escape.",
+    "Message queued for AP: Continue with the fake fixture; leave the protected file alone.",
+  ].entries()) record(seed[0].id, { type: "agent_chat", id: i === 3 ? "01RECOVERYDONE" : `01RECOVERY${i}`, at: at + (i + 1) * 1000, from, to, text });
+}
 
 // `?agentactivity`: routine activity is collapsible; a marked permission question stays visible.
 if (params.has("agentactivity") && !thread(seed[0].id).some((e) => e.id === "01ACTIVITYTICKET")) {
@@ -434,6 +447,16 @@ if (params.has("agentactivity") && !thread(seed[0].id).some((e) => e.id === "01A
     { type: "agent_chat", id: "01ACTIVITYNEEDS", at: at + 6 * 60_000, from: ap, to: ad, text: "<!-- yoke:needs-answer -->\nAP is waiting on a permission prompt on Pool House iMac. Review the request on that Mac to let it continue." },
   ];
   for (const e of events) record(project, e);
+}
+
+// `?lifecycle`: source-backed history survives after the short-lived agent is gone.
+if (params.has("lifecycle") && !thread(seed[0].id).some((e) => e.id === "01SOURCESTART")) {
+  const project = seed[0].id;
+  const from = { name: "Yoke", project };
+  const to = { name: "flash", project };
+  const at = Date.now() - 60_000;
+  record(project, { type: "agent_chat", id: "01SOURCESTART", at, from, to, activity: "hired", observed: false, text: "This agent was added to the project roster.\n\nRecorded by the swarm runtime at the time of the change. The requester was not recorded." });
+  record(project, { type: "agent_chat", id: "01SOURCESTOP", at: at + 1000, from, to, activity: "clocked_out", observed: false, text: "This agent was removed from the project roster.\n\nRecorded by the swarm runtime at the time of the change. The requester was not recorded." });
 }
 
 // `?agentchats`: both directions of an agent exchange among human-facing messages.
@@ -808,8 +831,9 @@ mockIPC(async (cmd, args) => {
       return remoteSample(a.id) || find(a.id)?.kitchen.host === "local";
     case "nearby_macs": await new Promise((r) => setTimeout(r, 400)); return params.has("worker-no-macs") ? [] : params.has("worker-one-mac") ? [{name:"Pool House iMac",host:"Pool-House-iMac.local"}] : [{name:"Pool House iMac",host:"Pool-House-iMac.local"},{name:"Studio Mac mini",host:"Studio-Mac-mini.local"}];
     case "worker_folders": { const tree: Record<string,string[]> = {"/Users/drodio":["Desktop","Documents","Downloads","Projects"],"/Users/drodio/Projects":["shop-app","yoke","notes-site"],"/Users":["drodio","Shared"],"/":["Applications","Library","Users"]}; const path = a.path || "/Users/drodio"; await new Promise((r) => setTimeout(r, 200)); return {path, folders: tree[path] ?? []}; }
+    case "worker_repair_history": return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Set aside unreadable setup history (worker-cleanup.json) as .unreadable copies. The supervisor may still be running. Retry setup or disconnect this worker to confirm it stopped.",demo:true};
     case "worker_cleanup": return {phase:"missing",free_gb:8.4,tools:[{id:"Codex",ready:false},{id:"Rust",ready:false},{id:"Node.js",ready:false}],detail:"Old setup downloads were cleaned. Your files were kept.",demo:true};
-    case "worker_check": if (params.has("worker-cleanup-pending")) return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Setup cleanup needs attention. Retry setup or disconnect this worker to confirm the supervisor stopped.",demo:true}; return { phase: params.has("worker-low-disk") ? "blocked" : "missing", free_gb: params.has("worker-low-disk") ? 2 : 42.8, detail: "Yoke will install the missing tools on this Mac.", tools: [{id:"Codex",ready:false},{id:"Rust",ready:false},{id:"Node.js",ready:false},{id:"Swarm engine",ready:false},{id:"Session host",ready:false},{id:"Supervisor",ready:false}], demo: true };
+    case "worker_check": if (params.has("worker-history-unreadable")) return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Worker cleanup history couldn't be read. Existing agents were kept.",demo:true}; if (params.has("worker-cleanup-pending")) return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Setup cleanup needs attention. Retry setup or disconnect this worker to confirm the supervisor stopped.",demo:true}; return { phase: params.has("worker-low-disk") ? "blocked" : "missing", free_gb: params.has("worker-low-disk") ? 2 : 42.8, detail: "Yoke will install the missing tools on this Mac.", tools: [{id:"Codex",ready:false},{id:"Rust",ready:false},{id:"Node.js",ready:false},{id:"Swarm engine",ready:false},{id:"Session host",ready:false},{id:"Supervisor",ready:false}], demo: true };
     case "worker_install": workerSupervisorSigned = false; return { provider:"claude",phase:"signin",free_gb:39.6,tools:[{id:"Codex",ready:true},{id:"Rust",ready:true},{id:"Node.js",ready:true},{id:"Swarm engine",ready:true},{id:"Session host",ready:true},{id:"Supervisor",ready:true}],detail:"Tools are ready. Sign in to Claude for the supervisor, then Codex for workers.",demo:true };
     case "worker_login": return workerSupervisorSigned ? { phase:"signin",free_gb:39.6,tools:[],detail:"Waiting for you to sign in to Codex in your browser.",code:"DEMO-CODE",url:"https://auth.openai.com/codex/device",provider:"codex",demo:true } : {provider:"claude",phase:"signin",free_gb:39.6,tools:[],detail:"Sign in to Claude for the supervisor, then Codex for workers.",url:"https://claude.ai/oauth/authorize?browser-preview=1",demo:true};
     case "worker_login_code": workerSupervisorSigned = true; return {provider:"codex",phase:"signin",free_gb:39.6,tools:[],detail:"Supervisor sign-in complete. Sign in to Codex for workers.",demo:true};
@@ -1261,6 +1285,8 @@ mockIPC(async (cmd, args) => {
       localStorage.setItem(REPLACEMENTS_KEY, JSON.stringify(rows));
       return rows;
     }
+    case "instruction_scan_status":
+      return { state: "missing-key", message: "The weekly scan needs an Exa API key in your Yoke vault." };
     case "instruction_updates":
       return instructionUpdates.list();
     case "instruction_update_accept":

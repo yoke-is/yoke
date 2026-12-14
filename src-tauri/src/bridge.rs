@@ -12,11 +12,12 @@ use crate::preamble;
 use crate::quote::{sh_join, sh_quote};
 use crate::store::{self, Config, KitchenRef, Project, Store, ToolPaths, LOCAL};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -44,6 +45,8 @@ pub enum BridgeError {
     /// Output didn't look like what the tool documents.
     Parse(String),
     Invalid(String),
+    /// Recovery stopped before a ticket could be dispatched.
+    NotDelivered(String),
     Store(String),
     /// A refusal worded for the person; the UI may show it as is.
     Refused(String),
@@ -58,6 +61,7 @@ impl std::fmt::Display for BridgeError {
             BridgeError::Timeout(d) => write!(f, "timed out: {d}"),
             BridgeError::Parse(d) => write!(f, "unexpected output: {d}"),
             BridgeError::Invalid(d) => write!(f, "{d}"),
+            BridgeError::NotDelivered(d) => write!(f, "{d}"),
             BridgeError::Store(d) => write!(f, "settings: {d}"),
             BridgeError::Refused(d) => write!(f, "{d}"),
         }
@@ -194,6 +198,8 @@ pub fn chief_of_staff(project: &Project) -> (&KitchenRef, &'static str) {
     (&project.kitchen, "sous")
 }
 
+type RecoveryLocks = HashMap<(String, String, String), Arc<Mutex<()>>>;
+
 pub struct KitchenBridge {
     store: Store,
     config: Mutex<Config>,
@@ -215,6 +221,7 @@ pub struct KitchenBridge {
     /// in this app. It serializes all of them; each is one file copy with the
     /// call timeout.
     canvas_lock: Mutex<()>,
+    recovery_locks: Mutex<RecoveryLocks>,
 }
 
 impl KitchenBridge {
@@ -263,6 +270,7 @@ impl KitchenBridge {
             last_lookup: Mutex::new(None),
             guest: AtomicBool::new(false),
             canvas_lock: Mutex::new(()),
+            recovery_locks: Mutex::new(HashMap::new()),
         }
     }
 
@@ -653,7 +661,7 @@ impl KitchenBridge {
     ) -> Result<(Output, String)> {
         self.no_guest()?;
         let started = Instant::now();
-        let alias = self.ssh_key_alias(host);
+        let mut alias = self.ssh_key_alias(host);
         let mut out = attempt(host, alias.as_deref(), timeout)?;
         let mut address = host.to_string();
         if out.code == Some(SSH_UNREACHABLE) && ssh_name_not_found(host, &out.stderr) {
@@ -664,7 +672,8 @@ impl KitchenBridge {
                     .ok_or_else(|| {
                         BridgeError::Timeout(format!("{host}: SSH lookup used the call timeout"))
                     })?;
-                out = attempt(&fallback, Some(ssh_hostname(host)), remaining)?;
+                alias = Some(ssh_hostname(host).to_string());
+                out = attempt(&fallback, alias.as_deref(), remaining)?;
                 if out.code.is_some_and(|code| code != SSH_UNREACHABLE) {
                     let mut c = self.config.lock().unwrap();
                     c.ssh_host_key_aliases.insert(
@@ -681,10 +690,12 @@ impl KitchenBridge {
             }
         }
         if out.code == Some(SSH_UNREACHABLE) {
-            return Err(BridgeError::Unreachable(format!(
-                "{host}: {}",
-                out.stderr.trim()
-            )));
+            let why = if out.stderr.contains("Host key verification failed") {
+                host_key_unconfirmed(host, &address, alias.as_deref())
+            } else {
+                out.stderr.trim().to_string()
+            };
+            return Err(BridgeError::Unreachable(format!("{host}: {why}")));
         }
         Ok((out, address))
     }
@@ -1006,12 +1017,69 @@ impl KitchenBridge {
         author: &Author,
         id: &str,
     ) -> Result<Sent> {
+        let threads = crate::chat::Threads::new(self.store.dir());
+        self.send_ticket_in_thread(
+            project,
+            agent,
+            text,
+            context,
+            author,
+            id,
+            &project.id,
+            &threads,
+        )
+    }
+
+    /// Preserve recovery activity in the project that initiated the message.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn send_ticket_in_thread(
+        &self,
+        project: &Project,
+        agent: &str,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+        id: &str,
+        thread: &str,
+        threads: &crate::chat::Threads,
+    ) -> Result<Sent> {
         check_id(id)?;
         crate::agents::check_cook(agent)?;
         if text.trim().is_empty() {
             return Err(BridgeError::Invalid("empty message".into()));
         }
         let k = self.kitchen_of(project)?;
+        let target_lock = (k.host != LOCAL).then(|| {
+            self.recovery_locks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry((k.host.clone(), k.name.clone(), agent.into()))
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone()
+        });
+        // Serialize screen recovery only; ticket sends retain their existing async order.
+        let recovered = {
+            let _guard = target_lock
+                .as_ref()
+                .map(|lock| lock.lock().unwrap_or_else(|e| e.into_inner()));
+            if author.role != Role::Guest {
+                match crate::remote_recovery::prepare(self, threads, thread, project, agent) {
+                    Ok(recovered) => recovered,
+                    Err(error) => {
+                        if author.role != Role::Agent
+                            && crate::remote_recovery::running(self).is_ok()
+                        {
+                            if let Err(note_error) = crate::remote_recovery::note(threads, thread, project, agent, "<!-- yoke:needs-answer -->\nRemote recovery could not finish. Message not delivered; review the remote agent in Yoke.") {
+                                crate::report::record(&format!("remote recovery activity could not be saved: {note_error}"));
+                            }
+                        }
+                        return Err(BridgeError::NotDelivered(error.to_string()));
+                    }
+                }
+            } else {
+                false
+            }
+        };
         let guidelines = self.store.guidelines_or_empty();
         let scope = self.scope(project);
         let body = preamble::render_with_risks(
@@ -1023,7 +1091,25 @@ impl KitchenBridge {
             crate::chat::now_ms(),
             &crate::risk::for_ticket(self.store.dir()).map_err(BridgeError::Invalid)?,
         );
+        if project.kitchen.host != LOCAL {
+            crate::remote_recovery::running(self)
+                .map_err(|e| BridgeError::NotDelivered(e.to_string()))?;
+        }
         let out = self.kitchen_call(&k.host, &k.name, &["ticket", "--", agent, &body])?;
+        if recovered {
+            // Delivery already happened. A failed activity write must not invite a retry.
+            if let Err(e) = crate::remote_recovery::note(
+                threads,
+                thread,
+                project,
+                agent,
+                "Message queued for the remote agent after declining its permission request.",
+            ) {
+                crate::report::record(&format!(
+                    "remote recovery delivery activity could not be saved: {e}"
+                ));
+            }
+        }
         Ok(Sent {
             message_id: id.to_string(),
             ticket: out.trim().to_string(),
@@ -1723,6 +1809,10 @@ fn ssh_args(control_dir: &Path, host: &str) -> Vec<String> {
     vec![
         "-o".into(),
         "BatchMode=yes".into(),
+        // ssh keeps an option's first value, so a personal config that accepts new or changed
+        // host keys can't apply to Yoke's background calls.
+        "-o".into(),
+        "StrictHostKeyChecking=yes".into(),
         "-o".into(),
         "ConnectTimeout=8".into(),
         "-o".into(),
@@ -1768,18 +1858,24 @@ fn ssh_name_not_found(host: &str, stderr: &str) -> bool {
         .any(|line| line.to_ascii_lowercase().starts_with(&prefix))
 }
 
+/// What to do when ssh refuses a Mac whose key this Mac hasn't saved, or saved differently:
+/// the person confirms it once, by the same address and key name Yoke checks it by.
+fn host_key_unconfirmed(host: &str, address: &str, alias: Option<&str>) -> String {
+    let command = match alias {
+        Some(alias) => format!("ssh -o HostKeyAlias={alias} {address}"),
+        None => format!("ssh {address}"),
+    };
+    format!(
+        "Yoke couldn't confirm that the Mac answering is the one this Mac knows as {}. If it \
+         is, connect once in Terminal with `{command}` and accept its key, then try again.",
+        ssh_hostname(host)
+    )
+}
+
 fn ssh_key_args(mut args: Vec<String>, alias: Option<&str>) -> Vec<String> {
     if let Some(alias) = alias {
-        // Refuse an unknown or changed key even if the person's ssh config would accept it.
-        args.splice(
-            0..0,
-            [
-                "-o".to_string(),
-                format!("HostKeyAlias={alias}"),
-                "-o".to_string(),
-                "StrictHostKeyChecking=yes".to_string(),
-            ],
-        );
+        // `ssh_args` already refuses an unknown or changed key under this alias.
+        args.splice(0..0, ["-o".to_string(), format!("HostKeyAlias={alias}")]);
     }
     args
 }
@@ -2189,6 +2285,9 @@ pub(crate) mod tests {
         assert!(j.contains("ControlMaster=auto"));
         assert!(j.contains("ControlPath=/h/.yoke/ssh/cm-%C"));
         assert_eq!(&a[a.len() - 3..], &["--", "imac", "/bin/sh -s"]);
+        // Ahead of the person's ssh config, which can't make Yoke accept a new or changed key.
+        let strict = a.iter().position(|x| x == "StrictHostKeyChecking=yes");
+        assert!(strict.is_some_and(|i| i > 0 && a[i - 1] == "-o" && i < a.len() - 3));
     }
 
     #[test]
@@ -2318,9 +2417,9 @@ HOME={root} exec /bin/sh -s
         assert!(calls[1]
             .iter()
             .any(|arg| arg == "StrictHostKeyChecking=yes"));
-        assert!(!calls[0]
+        assert!(calls[0]
             .iter()
-            .any(|arg| arg.starts_with("StrictHostKeyChecking")));
+            .any(|arg| arg == "StrictHostKeyChecking=yes"));
         assert!(rig.bridge.list_kitchens("box").is_ok());
         assert_eq!(ssh_calls(&rig).len(), 4);
         assert_eq!(ssh_calls(&rig)[2], calls[0]);
@@ -2554,12 +2653,18 @@ HOME={root} exec /bin/sh -s
         assert_eq!(ssh_calls(&rig).len(), 1);
         let rig = mdns_rig();
         fs::write(rig.dir.path().join("key-error"), "").unwrap();
-        assert!(rig
-            .bridge
-            .list_kitchens("box")
-            .unwrap_err()
-            .to_string()
-            .contains("Host key verification failed"));
+        let err = rig.bridge.list_kitchens("box").unwrap_err();
+        assert!(matches!(err, BridgeError::Unreachable(_)), "{err:?}");
+        // ssh's own wording doesn't say what to do; the message names the one command that
+        // records this Mac's key under the name Yoke checks it by.
+        let err = err.to_string();
+        assert!(!err.contains("Host key verification failed"), "{err}");
+        // src/remoteStatus.ts reads this phrase to label the project 'Mac identity unverified'.
+        assert!(
+            err.contains("couldn't confirm that the Mac answering"),
+            "{err}"
+        );
+        assert!(err.contains("ssh -o HostKeyAlias=box box.local"), "{err}");
         assert_eq!(ssh_calls(&rig).len(), 2);
     }
 
@@ -3257,7 +3362,7 @@ esac
                 .unwrap();
             assert!(sent.ticket.contains("t1"));
             let calls = rig.calls();
-            let argv = &calls[0];
+            let argv = calls.iter().find(|call| call[0] == "ticket").unwrap();
             assert_eq!(
                 &argv[..5],
                 &["ticket", "--kitchen", "chef", "--", "sous"],

@@ -104,6 +104,21 @@ it('shows recovery actions when supervisor cleanup needs attention',async()=>{
  expect(app.call.mock.calls.at(-1)?.[1].action).toBe('start');
  expect(view.textContent).toContain('Worker running');
 });
+it('offers to repair setup history Yoke cannot read, from a check or a refused step',async()=>{
+ const view=await form();
+ const repair=()=>[...view.querySelectorAll('button')].find(b=>b.textContent==='Repair setup history');
+ app.call.mockResolvedValueOnce({phase:'blocked',cleanup_pending:true,free_gb:0,tools:[],detail:"Worker cleanup history couldn't be read. Existing agents were kept."});
+ click(view,'Check this Mac');await flush();
+ expect(repair()).toBeDefined();
+ app.call.mockResolvedValueOnce({phase:'blocked',cleanup_pending:true,free_gb:0,tools:[],detail:'Set aside unreadable setup history (worker-cleanup.json). The supervisor may still be running.'});
+ repair()!.click();await flush();
+ expect(app.call.mock.calls.at(-1)?.[1].action).toBe('repair_history');
+ expect(view.textContent).toContain('Set aside unreadable setup history');
+ expect(repair()).toBeUndefined();
+ app.call.mockRejectedValueOnce({kind:'refused',message:"Worker engine history couldn't be read."}).mockRejectedValueOnce(new Error('no status'));
+ click(view,'Retry setup');await flush();
+ expect(repair()).toBeDefined();
+});
 async function opened(macs:unknown){const {workerSetup,workerSetupShown}=await import('./workerSetup');app.call.mockImplementation(async(cmd:string)=>{if(cmd!=='nearby_macs')return undefined;if(macs instanceof Error)throw macs;return macs;});const view=workerSetup();document.body.append(view);workerSetupShown();await flush();return view;}
 const address=(view:HTMLElement)=>view.querySelector<HTMLInputElement>('input[placeholder="you@worker-mac.local"]')!;
 it('lists the Macs on this network by name and checks the one picked, named after it',async()=>{

@@ -1,15 +1,15 @@
 # Coding moments
 
-`src/memory/momentCatalog.json` is the shared catalog for Memory labels and
-Sparkle synchronization. Version 1 contains 101 definitions; 12 starters are
+`src/memory/momentCatalog.json` is the catalog that Memory's labels and Sparkle
+synchronization will read; neither reads it yet. Version 1 contains 101 definitions; 12 starters are
 enabled and the rest are catalogued, switched off until Memory shows demand.
 Every entry has a complete rubric, at least three positive examples and two
-negative examples, and a distinct icon in Memory. The catalog retains all 100
+negative examples. A distinct icon per kind in Memory is planned. The catalog retains all 100
 Chief brainstorm names plus the general `preference` kind.
 
 Each entry has `name`, `label`, `fires_when`, `not_when`, `examples`, `negatives`,
-`timing`, `confidence`, and `enabled`. Synchronization creates only the enabled
-entries: `memory`, `coding_rule`, `gotcha`, `lesson_learned`, `preference`,
+`timing`, `confidence`, and `enabled`. Synchronization, once built, will create
+only the enabled entries: `memory`, `coding_rule`, `gotcha`, `lesson_learned`, `preference`,
 `human_correction`, `approval_needed`, `risky_action_flagged`, `unverified_claim`,
 `blocker`, `bug_report` and `feature_request`. Turn another on by setting its
 `enabled` to true, keeping the total within Sparkle's live limit below. An explicit choice to disable an existing organization
