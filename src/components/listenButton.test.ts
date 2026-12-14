@@ -1,0 +1,109 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn() }));
+vi.mock("../app", () => app);
+const events = vi.hoisted(() => ({ handlers: new Map<string, (e: { payload: unknown }) => void>() }));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: async (name: string, fn: (e: { payload: unknown }) => void) => (events.handlers.set(name, fn), () => events.handlers.delete(name)),
+}));
+
+const ON = { enabled: true, active: true, balance_units: 100, units_per_credit: 1, problem: null };
+const flush = () => new Promise((r) => setTimeout(r, 0));
+
+function body(text: string) {
+  const el = document.createElement("div");
+  el.innerHTML = `<p>${text}</p>`;
+  return el;
+}
+
+/** A fresh module (its availability is read once per window), answering `ai_status` with `status`. */
+async function load(status: unknown) {
+  vi.resetModules();
+  app.call.mockReset();
+  app.render.mockReset();
+  events.handlers.clear();
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd === "ai_status") {
+      if (status instanceof Error) throw status;
+      return status;
+    }
+    if (cmd === "tts_charge") return { status: "ok", balance_units: 1 };
+    return null;
+  });
+  const mod = await import("./listenButton");
+  // The first ask starts the read; the window re-renders once it arrives.
+  expect(mod.listenButton("p:t#0", () => body("Hi."))).toBeNull();
+  await flush();
+  return mod;
+}
+
+const spoken = () => app.call.mock.calls.filter(([cmd]) => cmd === "tts_speak");
+
+describe("listenButton", () => {
+  beforeEach(() => document.body.replaceChildren());
+
+  it("shows Listen once AI Enabled is on with active credits", async () => {
+    const { listenButton } = await load(ON);
+    expect(app.render).toHaveBeenCalled();
+    const b = listenButton("p:t#0", () => body("Hi."))!;
+    const button = b.querySelector("button")!;
+    expect(button.getAttribute("aria-label")).toBe("Listen");
+    // The hover tip shared with the Copy button reads data-tip; empty, it draws a blank bar.
+    expect(button.dataset.tip).toBe("Listen");
+    expect(button.title).toBe("Read this reply aloud (uses your Mac's voice)");
+  });
+
+  it.each([
+    ["AI Enabled off", { ...ON, enabled: false, active: false }],
+    ["no active credits", { ...ON, active: false, balance_units: 0 }],
+    ["an unreadable status", new Error("offline")],
+  ])("shows no Listen button with %s", async (_, status) => {
+    const { listenButton } = await load(status);
+    expect(listenButton("p:t#0", () => body("Hi."))).toBeNull();
+    expect(spoken()).toEqual([]);
+  });
+
+  it("plays the reply body, flips to Stop, and stops on a second press", async () => {
+    const { listenButton } = await load(ON);
+    const wrap = listenButton("p:t#0", () => body("Hello there."))!;
+    document.body.append(wrap);
+    const button = wrap.querySelector("button")!;
+    button.click();
+    await flush();
+    await flush();
+    expect(app.call.mock.calls.map(([cmd]) => cmd)).toEqual(expect.arrayContaining(["tts_charge", "tts_speak"]));
+    expect(spoken()[0][1]).toMatchObject({ text: "Hello there.", replyKey: "p:t#0" });
+    expect(button.getAttribute("aria-label")).toBe("Stop");
+    expect(button.dataset.tip).toBe("Stop");
+    button.click();
+    await flush();
+    expect(app.call.mock.calls.at(-1)?.[0]).toBe("tts_stop");
+    expect(button.getAttribute("aria-label")).toBe("Listen");
+  });
+
+  it("re-reads availability on press and never speaks once AI Enabled turned off", async () => {
+    const { listenButton } = await load(ON);
+    const wrap = listenButton("p:t#0", () => body("Hello."))!;
+    document.body.append(wrap);
+    app.call.mockImplementation(async (cmd: string) => (cmd === "ai_status" ? { ...ON, enabled: false, active: false } : null));
+    wrap.querySelector("button")!.click();
+    await flush();
+    await flush();
+    expect(spoken()).toEqual([]);
+    expect(app.call.mock.calls.map(([cmd]) => cmd)).not.toContain("tts_charge");
+    expect(listenButton("p:t#0", () => body("Hello."))).toBeNull();
+  });
+
+  it("shows the meter's notice beside the button when a reading is refused", async () => {
+    const { listenButton } = await load(ON);
+    app.call.mockImplementation(async (cmd: string) => (cmd === "ai_status" ? ON : cmd === "tts_charge" ? { status: "no_credits" } : null));
+    const wrap = listenButton("p:t#0", () => body("Hello."))!;
+    document.body.append(wrap);
+    wrap.querySelector("button")!.click();
+    await flush();
+    await flush();
+    expect(spoken()).toEqual([]);
+    expect(wrap.querySelector(".listen-notice")?.textContent).toBe("No credits left. Read aloud resumes when credits are added.");
+  });
+});
