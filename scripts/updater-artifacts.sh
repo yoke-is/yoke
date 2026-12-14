@@ -20,6 +20,10 @@ cd "$(dirname "$0")/.."
 app="${1%/}"
 out="$2"
 [ -f "$app/Contents/Info.plist" ] || { echo "updater-artifacts: not an app bundle: $app" >&2; exit 1; }
+# Validate public copy before touching output or invoking the signer.
+if [ -n "${NOTES_FILE:-}" ]; then
+  node scripts/changelog/release-copy.mjs "$NOTES_FILE"
+fi
 version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")"
 base="${3:-https://github.com/yoke-is/yoke/releases/download/v$version}"
 name="Yoke_${version}_aarch64.app.tar.gz"

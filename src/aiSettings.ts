@@ -84,7 +84,7 @@ export function aiSettings(call: Call): { element: HTMLElement; dispose: () => v
       h("p", { role: "status", "aria-label": "Credit balance" }, balanceText),
       h("p", { class: "help", "aria-live": "polite" }, notice),
       h("p", { class: "help" }, "On by default on this Mac. Credit-based AI pauses at zero credits. Turning it off here keeps it off when credits return. 1 credit = $0.01."),
-      h("p", { class: "help" }, "Memory charging is not active yet."),
+      h("p", { class: "help" }, "Memory costs 3 credits per minute of Sparkle’s measured chat use. Unused reserved credits are returned after each reading."),
       ...(message ? [h("p", { role: "status" }, message)] : []),
       refresh,
     );
