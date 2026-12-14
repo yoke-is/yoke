@@ -4,7 +4,8 @@
 //! CLIs themselves report. Claude Code reports to its status line, which kitchen shows per cook in
 //! `kitchen status`; for Claude sessions outside kitchen an opt-in tap copies it to
 //! `yoke-usage.json`. Codex reports into its session logs. Credentials, the CLIs' keychain items
-//! and `auth.json`'s contents are never read. A Claude account signed in from Add agent is a
+//! and `auth.json`'s contents are never read here; [`crate::spend`] alone reads a Claude login's
+//! access token, to ask for its monthly spend. A Claude account signed in from Add agent is a
 //! `claude setup-token` token that Yoke files in the Keychain itself ([`crate::account_launch`]);
 //! only the launcher reads it back, to start that account's agents.
 
@@ -153,6 +154,9 @@ pub struct AccountView {
     /// Claude only: whether the status-line tap that feeds the meter is installed.
     pub tap: bool,
     pub pending: bool,
+    /// Claude only: the monthly spend cap's use, read by [`crate::spend`]; `None` when there is no
+    /// cap or Yoke hasn't asked yet.
+    pub spend: Option<crate::spend::Spend>,
 }
 
 fn load(store: &Store) -> io::Result<Accounts> {
@@ -434,6 +438,7 @@ pub fn list(store: &Store, readings: &[(Option<String>, Value)]) -> io::Result<V
             meter,
             tap,
             pending: false,
+            spend: None,
         });
     }
     for v in views.iter_mut() {
