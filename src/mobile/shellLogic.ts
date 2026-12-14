@@ -27,7 +27,9 @@ export type Link =
   /** The relay no longer recognizes the account signed in on the phone. */
   | { kind: "removed"; mac: string }
   /** The Mac unpaired its phones, so this pairing opens nothing. */
-  | { kind: "retired"; mac: string };
+  | { kind: "retired"; mac: string }
+  /** The Mac's owner deleted its control room, so this pairing opens nothing. */
+  | { kind: "deleted"; mac: string };
 
 export interface Empty {
   title: string;
@@ -57,6 +59,11 @@ export function emptyState(tab: Tab, link: Link, control: Mirror | null = null):
       return {
         title: `${link.mac} unpaired this phone`,
         body: "In Settings, unpair, then scan the new code on your Mac.",
+      };
+    case "deleted":
+      return {
+        title: `${link.mac}'s room was deleted`,
+        body: "This phone's room on the Mac was deleted, so it won't reconnect. In Settings, unpair, then pair again from Yoke on your Mac.",
       };
     case "mismatch":
       return {
@@ -105,6 +112,8 @@ export function linkLine(link: Link): string {
       return `Signed out, paired with ${link.mac}`;
     case "retired":
       return `Unpaired by ${link.mac}`;
+    case "deleted":
+      return `Room deleted on ${link.mac}`;
     case "removed":
       return `Can't reach ${link.mac}`;
     case "incompatible":

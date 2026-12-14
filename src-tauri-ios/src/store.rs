@@ -29,7 +29,8 @@ pub fn forget(s: &dyn Secret) -> Result<(), String> {
 
 /// A generic password in the Keychain, readable only by this app, kept on this
 /// device only (no iCloud Keychain, no move to a new phone), and readable after
-/// the first unlock. Like any Keychain item it outlives deleting the app.
+/// the first unlock. Like any Keychain item it outlives deleting the app, so the
+/// first launch after a reinstall forgets it (`reinstall.rs`).
 #[cfg(any(target_os = "ios", target_os = "macos"))]
 pub struct Keychain {
     pub service: &'static str,

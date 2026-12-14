@@ -60,14 +60,17 @@ impl Threads {
             .join(format!("{id}.json"))
     }
 
-    pub(super) fn snapshot(&self, thread: &str, errors: Vec<(String, String)>) -> Result<Polled> {
-        let events = self.load(thread)?;
-        let agent_requests = self.agent_requests(thread, &events);
-        Ok(Polled {
-            events,
-            errors,
-            agent_requests,
-        })
+    /// What followed cursor `since` (the whole thread without one), with the host's request
+    /// controls, which depend on the whole thread.
+    pub(super) fn snapshot(
+        &self,
+        thread: &str,
+        since: Option<u64>,
+        errors: Vec<(String, String)>,
+    ) -> Result<Polled> {
+        let mut polled = self.polled(thread, since, errors)?;
+        polled.agent_requests = self.agent_requests(thread, &self.load(thread)?);
+        Ok(polled)
     }
 
     pub fn agent_requests(&self, thread: &str, events: &[Event]) -> Vec<AgentRequestState> {
@@ -108,7 +111,7 @@ impl Threads {
         let result = self.perform_agent_action(bridge, thread, message, action, confirm, deliver);
         drop(active);
         result?;
-        self.snapshot(thread, Vec::new())
+        self.snapshot(thread, None, Vec::new())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -243,7 +246,7 @@ mod tests {
         rig.calls().iter().filter(|a| a[0] == "ticket").count()
     }
     fn state(t: &Threads, p: &Project, id: &str) -> AgentRequestState {
-        t.snapshot(&p.id, vec![])
+        t.snapshot(&p.id, None, vec![])
             .unwrap()
             .agent_requests
             .into_iter()
@@ -296,7 +299,7 @@ mod tests {
         assert!(notice[0].iter().any(|s| s == "ap"));
         assert!(notice[0].last().unwrap().contains(&id));
         assert!(notice[0].last().unwrap().contains("Agent request from AD"));
-        let result = reopened.snapshot(&p.id, vec![]).unwrap();
+        let result = reopened.snapshot(&p.id, None, vec![]).unwrap();
         assert_eq!(
             result
                 .events

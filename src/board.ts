@@ -4,7 +4,10 @@
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
 import "./board.css";
+import { markdownTable } from "./components/markdownTable";
+import { taskIdPill, type TaskPillOptions } from "./components/taskIdPill";
 import { riskOf } from "./riskLogic";
+import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
 import { keepingScroll } from "./scroll";
 import { taskTextRuns } from "./taskTextLogic";
 import { chiclet } from "./components/chiclet";
@@ -41,13 +44,10 @@ import {
   type EpicSummary,
   type RankWrite,
   beadMark,
-  needsYou,
-  pillDot,
-  pillWords,
   unblockPlan,
   APPROVED,
 } from "./boardLogic";
-import { icon } from "./components/icons";
+import { CanvasIcon, icon } from "./components/icons";
 import { codeBlock, codeChip, codeRuns } from "./components/codeSnippet";
 import { isDrag } from "./drag/selection";
 import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
@@ -62,7 +62,9 @@ import { messageImage } from "./components/messageImage";
 import { messageReferences } from "./components/messageReference";
 import { memoryReferences } from "./components/memoryReference";
 import { decorateMessageReferences } from "./components/messageReference";
-import { taskMedia, type ChatImage } from "./taskMediaLogic";
+import { taskMedia, type TaskMedia } from "./taskMediaLogic";
+import { pageSummary } from "./pageMediaLogic";
+import { connectionsRunning } from "./stopSignal";
 import { taskMediaGrid } from "./components/taskMedia";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -73,7 +75,7 @@ export const TOAST_MS = 8000;
 
 /** The chat messages that name a bead, and a way to show one in the chat. */
 export interface ChatLinks {
-  media?: (id: string, sources: string[]) => ChatImage[];
+  media?: (id: string, sources: string[]) => TaskMedia[];
   mentions: (id: string) => BeadMention[];
   show: (key: string) => void;
   /** Start a chat message about a bead ("re: <id> "), shown in the chat. */
@@ -112,6 +114,7 @@ function asUiError(e: unknown): UiError {
 
 class Board {
   readonly el = h("section", { class: "board-view", "aria-label": "Board" });
+  private readonly resize = taskPanelResize(this.el);
   /** What each render redraws. The canvas sits beside it, so a render never remounts the editor. */
   private readonly content = h("div", { class: "board-content" });
   /** The open card's canvas, if its Canvas tab is open. */
@@ -156,7 +159,7 @@ class Board {
   private expandedMentions = new Set<string>();
   /** The mentions the open panel last drew, keyed, so a new one in the chat redraws it. */
   private drawnMentions: BeadMention[] = [];
-  private drawnMedia: ChatImage[] = [];
+  private drawnMedia: TaskMedia[] = [];
   /** The panel's half-typed comment, kept across re-renders. */
   private draft = "";
   private note: { text: string; undo?: () => void; timer?: number } | null = null;
@@ -199,7 +202,7 @@ class Board {
     this.el.addEventListener("click", (ev) => {
       if (this.menu && !(ev.target as Element).closest?.(".prio-menu, .prio")) this.closeMenu();
       if (this.rankMenu && !(ev.target as Element).closest?.(".rank-menu, .rank")) this.closeMenu();
-    });
+    }, true);
     this.el.addEventListener("keydown", (ev) => {
       if ((this.menu || this.rankMenu) && ev.key === "Escape") this.closeMenu();
     });
@@ -215,6 +218,7 @@ class Board {
 
   stop() {
     this.stopped = true;
+    stopTaskPanelResize(this.el);
     window.clearInterval(this.timer);
     // The board is going away: save what it can, and close the canvas whatever the answer.
     void this.closeCanvas(true);
@@ -583,7 +587,7 @@ class Board {
 
   private tabs(id: string, on: "details" | "canvas"): HTMLElement {
     const tab = (key: "details" | "canvas", label: string, go: () => void) => {
-      const b = h("button", { type: "button", role: "tab", "aria-selected": String(key === on) }, label);
+      const b = h("button", { type: "button", role: "tab", "aria-selected": String(key === on) }, key === "canvas" ? icon(CanvasIcon, 14) : null, label);
       b.addEventListener("click", go);
       return b;
     };
@@ -643,10 +647,12 @@ class Board {
   }
 
   private renderContent() {
+    if (!this.detail) stopTaskPanelResize(this.el);
     this.onCards = this.workers();
     this.onCardsKey = workersKey(this.onCards);
     this.drawnStartReason = this.startReason();
     const active = document.activeElement;
+    const focusedResize = active === this.resize;
     const focusedClose = active instanceof HTMLElement && this.el.contains(active) && active.matches(".drawer button.close");
     // A field being typed in is drawn anew: put the caret back where it was.
     const field = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? active : null;
@@ -662,12 +668,13 @@ class Board {
     if (drawer) {
       const close = drawer.querySelector<HTMLElement>("button.close");
       if (this.focusDrawer || (focusedClose && !again)) close?.focus({ preventScroll: true });
+      else if (focusedResize && !again) this.resize.focus({ preventScroll: true });
       this.focusDrawer = false;
     }
   }
 
   private body(): Node[] {
-    if (!this.project.folder && !this.room) return [this.state("This project has no folder yet.", "Yoke learns it from the kitchen once it can reach it.")];
+    if (!this.project.folder && !this.room) return [this.state("This project has no folder yet.", "Yoke learns it from the swarm once it can reach it.")];
     if (this.error) return [this.errorState(this.error)];
     if (!this.beads) return [this.state("Loading tasks…")];
     const model = buildBoard(this.beads, this.filter, this.labelFilter);
@@ -713,7 +720,7 @@ class Board {
     }
     if (this.menu) nodes.push(this.priorityMenu(this.menu));
     if (this.rankMenu) nodes.push(this.rankChoices(this.rankMenu, model.epics));
-    if (this.detail) nodes.push(this.drawer(this.detail.id, this.room ? this.shared(this.detail.id) : this.detail.data));
+    if (this.detail) nodes.push(h("div", { class: "task-panel-shade", "aria-hidden": "true" }), this.drawer(this.detail.id, this.room ? this.shared(this.detail.id) : this.detail.data));
     if (this.blocking) nodes.push(this.reasonPrompt(this.blocking));
     if (this.note) {
       const n = this.note;
@@ -780,6 +787,7 @@ class Board {
       // The epic's layered icon in its status colour, as its pills in chat draw it.
       h("p", { class: "kind", title: mark.words }, markIcon(mark), "Epic", s.p0 ? h("span", { class: "p0-inside", title: "It holds an open P0 task, so it shows first. Its rank is unchanged." }, "P0 inside") : null),
       h("p", { class: "t" }, s.epic.title),
+      this.identityPill(s.epic, byId, { passive: true }),
       this.riskPill(s.epic),
       epicBoard(s.strip, (id) => void this.open(id)),
       h("p", { class: "s" }, s.line, h("span", { class: "n" }, ` · ${s.done}/${s.total}`)),
@@ -971,14 +979,16 @@ class Board {
     return codeRuns(text, (plain) => memoryReferences(plain, this.links.memory, (part) => taskTextRuns(part, new Set(byId.keys())).map((run) => {
       if (run.kind === "text") return run.text;
       if (run.kind === "code") return codeChip(run.text);
-      const mark = run.kind === "bead" ? beadMark(byId.get(run.text)!, beads, byId) : null;
-      const label = mark ? beadLabel(run.text, mark.epic) : run.text;
-      const pill = h("button", { type: "button", class: `chip task-reference ${mark ? "bead-pill" : "pr-pill"}`, title: mark ? `${run.text} · ${mark.words} · open on the board` : `Open ${run.text} on GitHub` }, mark ? markIcon(mark) : icon(GitPullRequest, 12), label);
+      if (run.kind === "bead") {
+        const pill = this.identityPill(byId.get(run.text)!, byId);
+        pill.classList.add("task-reference");
+        return pill;
+      }
+      const pill = h("button", { type: "button", class: "chip task-reference pr-pill", title: `Open ${run.text} on GitHub` }, icon(GitPullRequest, 12), run.text);
       pill.addEventListener("pointerdown", (e) => e.stopPropagation());
       pill.addEventListener("click", (e) => {
         e.stopPropagation();
-        if (run.kind === "bead") void this.open(run.text);
-        else if (run.kind === "pr") void this.call("open_url", { url: run.url }).catch((err) => this.toast(`Couldn't open the link: ${asUiError(err).message}`));
+        if (run.kind === "pr") void this.call("open_url", { url: run.url }).catch((err) => this.toast(`Couldn't open the link: ${asUiError(err).message}`));
       });
       return pill;
     })));
@@ -988,8 +998,6 @@ class Board {
     const column = columnOf(b, byId);
     const blocked = column === "blocked";
     const epic = b.parent ? byId.get(b.parent) : undefined;
-    const size = sizeOf(b);
-    const needs = needsYou(b);
     const el = h(
       "article",
       {
@@ -1006,11 +1014,9 @@ class Board {
       h(
         "div",
         { class: "s" },
-        h("span", { class: "chip", style: `--dot: ${pillDot(column, needs)}`, title: pillWords(column, needs) }, beadLabel(b.id, isEpic(b))),
-        this.pill(b),
+        this.identityPill(b, byId, { priorityControl: this.pill(b) }),
         this.riskPill(b),
         ...this.assignee(b),
-        size ? h("span", { class: "size", title: `Size ${size.code}: ${size.meaning}` }, size.code) : null,
       ),
     );
     el.addEventListener("click", () => this.open(b.id));
@@ -1216,7 +1222,7 @@ class Board {
     }
     const actions = h("span", { class: "drawer-actions" }, talk, close);
     const head = h("div", { class: "drawer-head" }, this.idChip(id, data), canvas ? this.tabs(id, "details") : "", actions);
-    const panel = h("aside", { class: "drawer", "aria-label": "Task details", "data-scroll-scope": `task:${this.project.id}:${id}` }, head, ...body);
+    const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, this.resize, h("div", { class: "task-panel-content", "data-scroll-scope": `task:${this.project.id}:${id}` }, head, ...body));
     for (const text of panel.querySelectorAll<HTMLElement>(".desc, .comment p, .comment .text")) decorateMessageReferences(text, (id) => this.links.show(id));
     panel.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") this.close();
@@ -1224,18 +1230,27 @@ class Board {
     return panel;
   }
 
-  /** The card's id with the same status dot as its card on the board. */
+  private identityPill(b: Bead, byId: Map<string, Bead>, options: TaskPillOptions & { open?: () => void } = {}): HTMLElement {
+    const size = sizeOf(b);
+    const { open, ...pillOptions } = options;
+    const pill = taskIdPill({ id: b.id, column: columnOf(b, byId), mark: beadMark(b, this.beads ?? [], byId), priority: b.priority, size: size?.code }, open ?? (() => void this.open(b.id)), { stopPropagation: true, ...pillOptions });
+    if (size) pill.querySelector<HTMLElement>(".pill-size")!.title = `Size ${size.code}: ${size.meaning}`;
+    return pill;
+  }
+
+  /** The header uses the same identity and metadata as a Board card. */
   private idChip(id: string, data: BeadDetail | UiError | null): HTMLElement {
-    if (!data || "kind" in data) return h("span", { class: "chip" }, beadLabel(id));
-    const byId = new Map((this.beads ?? []).map((x) => [x.id, x]));
-    const known = byId.get(data.bead.id) ?? data.bead;
-    if (isEpic(known)) {
-      const mark = beadMark(known, this.beads ?? [], byId);
-      return h("span", { class: "chip", "data-epic-pill": "", title: `${id} · ${mark.words}` }, markIcon(mark), beadLabel(id, true));
-    }
-    const column = columnOf(known, byId);
-    const needs = needsYou(known);
-    return h("span", { class: "chip", style: `--dot: ${pillDot(column, needs)}`, title: pillWords(column, needs) }, beadLabel(id, isEpic(known)));
+    const focus = () => {
+      const target = this.el.querySelector<HTMLElement>(".drawer .title-edit, .drawer h2, .drawer .error, .task-panel-content > p.muted");
+      if (target && !target.matches("input, textarea")) target.tabIndex = -1;
+      target?.focus({ preventScroll: true });
+    };
+    const action = data && !("kind" in data) ? "Focus task title" : "Focus task status";
+    const byId = new Map((this.beads ?? []).map(b => [b.id, b]));
+    const known = byId.get(id) ?? (data && !("kind" in data) ? data.bead : undefined);
+    return known
+      ? this.identityPill(known, byId, { open: focus, action })
+      : taskIdPill({ id }, focus, { action });
   }
 
   /** A blocked card, or one that needs you, says why and how to get it moving, above its description.
@@ -1297,13 +1312,15 @@ class Board {
     return blocks.flatMap((b): HTMLElement[] => {
       if (b.kind === "image") return [];
       if (b.kind === "p") return [h("p", {}, ...inline(b.inline))];
+      if (b.kind === "code" && b.lang === "preview") return [];
       if (b.kind === "code") return [codeBlock(b.text)];
+      if (b.kind === "table") return [markdownTable(b, inline)];
       const items = b.items.map((item) => h("li", {}, ...inline(item)));
       return [b.kind === "ul" ? h("ul", {}, ...items) : h("ol", { start: String(b.start) }, ...items)];
     });
   }
 
-  private mediaFor(data: BeadDetail): ChatImage[] {
+  private mediaFor(data: BeadDetail): TaskMedia[] {
     const sources = [data.bead.description ?? "", ...data.comments.map((c) => c.text)];
     return this.links.media?.(data.bead.id, sources)
       ?? taskMedia([], data.bead.id, [...sources, ...this.links.mentions(data.bead.id).map((m) => m.text)]);
@@ -1312,7 +1329,7 @@ class Board {
   private mediaSection(data: BeadDetail): HTMLElement | null {
     const images = this.mediaFor(data);
     this.drawnMedia = images.map((image) => ({ ...image }));
-    return taskMediaGrid(images);
+    return taskMediaGrid(images, { scope: `${this.project.id}:${data.bead.id}:task-media`, guest: this.room, running: () => connectionsRunning(), open: url => this.call("open_url", { url }), frame: url => this.call<string>("page_preview_open", { url }), show: key => this.links.show(key) });
   }
 
   /** The chat messages that name this card, newest first, behind a toggle; expand locally or jump to chat. */
@@ -1359,13 +1376,14 @@ class Board {
     return h("section", { class: "mentions-in-chat" }, toggle, list);
   }
 
-  /** Full message blocks, with the same passive inline formatting as the excerpt. */
+  /** Full message blocks can open their references; collapsed excerpts remain one expand control. */
   private mentionBody(text: string): HTMLElement[] {
-    const inline = this.snippetPills();
+    const inline = this.snippetPills(true);
     return parseMarkdown(text).map((block) => {
+      if (block.kind === "table") return markdownTable(block, inline);
       if (block.kind === "image") return h("p", {}, block.alt);
       if (block.kind === "p") return h("p", {}, ...inline(block.inline));
-      if (block.kind === "code") return h("pre", {}, h("code", {}, block.text));
+      if (block.kind === "code") return h("pre", {}, h("code", {}, pageSummary(block) ?? block.text));
       const items = block.items.map((item) => h("li", {}, ...inline(item)));
       return block.kind === "ul" ? h("ul", {}, ...items) : h("ol", { start: String(block.start) }, ...items);
     });
@@ -1373,19 +1391,18 @@ class Board {
 
   /** Draws a message's words as they read in the chat: bold, italic and code kept, the board's
    *  bead ids as pills. Nothing in the collapsed excerpt is a control of its own. */
-  private snippetPills(): (xs: Inline[]) => (Node | string)[] {
+  private snippetPills(interactive = false): (xs: Inline[]) => (Node | string)[] {
     const beads = this.beads ?? [];
     const byId = new Map(beads.map((b) => [b.id, b]));
     const known = new Set(byId.keys());
     const runs = (x: Inline): (Node | string)[] => {
       switch (x.kind) {
         case "text":
-          return messageReferences(x.text, () => {}, (text) => splitBeadIds(text, known).map((r) => {
+          return messageReferences(x.text, (id) => this.links.show(id), (text) => splitBeadIds(text, known).map((r) => {
             if (!r.bead) return r.text;
-            const mark = beadMark(byId.get(r.text)!, beads, byId);
-            return h("span", { class: "bead-pill", title: mark.words }, markIcon(mark), beadLabel(r.text, mark.epic));
-          })).map((node) => node instanceof HTMLButtonElement
-            ? h("span", { class: node.className, title: node.title }, ...Array.from(node.childNodes))
+            return this.identityPill(byId.get(r.text)!, byId, { passive: !interactive });
+          })).map((node) => !interactive && node instanceof HTMLButtonElement
+            ? h("span", { class: node.className, title: node.title, role: "img", "aria-label": node.getAttribute("aria-label") ?? node.title }, ...Array.from(node.childNodes))
             : node);
         case "code":
           return [h("code", {}, x.text)];
@@ -1411,7 +1428,7 @@ class Board {
     if (!id || !this.el.querySelector(".drawer .mentions-in-chat, .drawer .mentions-none")) return;
     const data = this.room ? this.shared(id) : this.detail?.data;
     const media = data && !("kind" in data) ? this.mediaFor(data) : [];
-    const sameMedia = media.length === this.drawnMedia.length && media.every((image, i) => image.src === this.drawnMedia[i].src && image.alt === this.drawnMedia[i].alt);
+    const sameMedia = media.length === this.drawnMedia.length && media.every((image, i) => Object.keys(image).length === Object.keys(this.drawnMedia[i]).length && Object.entries(image).every(([key, value]) => key === "source" ? JSON.stringify(value) === JSON.stringify(this.drawnMedia[i].source) : value === this.drawnMedia[i][key as keyof TaskMedia]));
     if (sameMentions(this.links.mentions(id), this.drawnMentions) && sameMedia) return;
     const focused = document.activeElement as HTMLElement | null;
     const onToggle = focused?.classList.contains("mentions-toggle");
