@@ -280,6 +280,16 @@ describe("toolbar", () => {
     stop.state = null;
   });
 
+  it("names each action button for screen readers, so a narrow bar can show it as an icon", async () => {
+    const { stop } = await import("../stop");
+    stop.state = { stopped: false, running: [], saved: true, global_key: true };
+    const bar = (await import("./toolbar")).toolbar();
+    const names = [...bar.querySelectorAll(".bar-act")].map((b) => [b.getAttribute("aria-label"), b.querySelector(".bar-word")?.textContent]);
+    expect(names).toContainEqual(["Add agent", "Add agent"]);
+    expect(names).toContainEqual(["Stop", "Stop"]);
+    stop.state = null;
+  });
+
   it("puts the Chat, Board and Memory tabs right after the project name, each an icon and its name", async () => {
     const bar = (await import("./toolbar")).toolbar();
     const toggle = bar.querySelector("h1 + .view-toggle")!;
