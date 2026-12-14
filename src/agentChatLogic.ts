@@ -14,17 +14,16 @@ export interface AgentChat {
   observed?: boolean;
 }
 
-/** "this Mac → imac": where each end of an exchange runs, when they're on different Macs. A Mac
- *  the record names wins; otherwise it's the Mac running that end's project. An end whose project
- *  isn't known here gives no label rather than a guess. */
+/** "this Mac → imac": where each end of an exchange runs, when they're on different Macs. Whether
+ *  they differ comes from the hosts running their projects; a Mac the record names is only how it's
+ *  shown. Without both hosts, only two recorded names can tell; otherwise no label, not a guess. */
 export function agentChatMacs(e: AgentChat, projects: { id: string; kitchen: { host: string } }[]): string {
-  const mac = (end: AgentChat["from"]) => {
-    if (end.mac) return end.mac;
-    const host = projects.find((p) => p.id === end.project)?.kitchen.host;
-    return host === undefined ? null : host === LOCAL ? "this Mac" : host;
-  };
-  const from = mac(e.from), to = mac(e.to);
-  return from && to && from !== to ? `${from} → ${to}` : "";
+  const host = (end: AgentChat["from"]) => projects.find((p) => p.id === end.project)?.kitchen.host;
+  const [fromHost, toHost] = [host(e.from), host(e.to)];
+  const apart = fromHost !== undefined && toHost !== undefined ? fromHost !== toHost : !!e.from.mac && !!e.to.mac && e.from.mac !== e.to.mac;
+  if (!apart) return "";
+  const shown = (end: AgentChat["from"], h: string | undefined) => end.mac ?? (h === LOCAL ? "this Mac" : h);
+  return `${shown(e.from, fromHost)} → ${shown(e.to, toHost)}`;
 }
 
 /** Routine activity is opt-in; questions still waiting on this viewer remain visible. */
