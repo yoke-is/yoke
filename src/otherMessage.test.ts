@@ -21,7 +21,11 @@ function leftWidth(value: string): string {
   return v[v.length === 4 ? 3 : v.length === 1 ? 0 : 1];
 }
 
-/** Declarations that draw a left edge on a rule whose selector names `.msg.other`. */
+/**
+ * Declarations that draw a left edge on a rule whose selector names `.msg.other`: borders,
+ * an inset shadow and a pseudo-element's background, as this app writes them. Best effort,
+ * not a CSS parser: a bar written as a negative-offset outer shadow would slip through.
+ */
 function otherMessageEdges(css: string): string[] {
   const found: string[] = [];
   for (const [, selector, body] of css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]*)\{([^{}]*)\}/g)) {
@@ -30,7 +34,7 @@ function otherMessageEdges(css: string): string[] {
     for (const decl of body.split(";")) {
       const [prop, ...rest] = decl.split(":");
       const name = prop.trim();
-      const value = rest.join(":").trim();
+      const value = rest.join(":").replace(/!important/, "").trim();
       const zero = /^(0(\.0+)?[a-z]*|none|transparent)(\s|$)/.test(value);
       const edge =
         (/^border-(left|inline-start)(-width|-style|-color)?$/.test(name) && !zero) ||
@@ -50,7 +54,13 @@ describe("a reply from another project", () => {
     expect(otherMessageEdges(".msg.other { box-shadow: inset 2px 0 0 var(--rule); }")).toHaveLength(1);
     expect(otherMessageEdges(".msg.other { border-left: 0.5px solid var(--rule); }")).toHaveLength(1);
     expect(otherMessageEdges(".msg.other { border-width: 0 0 0 2px; }")).toHaveLength(1);
+    expect(otherMessageEdges(".msg.other { border-width: 2px; }")).toHaveLength(1);
+    expect(otherMessageEdges(".msg.other { border-width: 2px 0; }")).toEqual([]);
+    expect(otherMessageEdges(".msg.other { border-left-style: solid; }")).toHaveLength(1);
+    expect(otherMessageEdges(".msg.other { border-left: 0 !important; }")).toEqual([]);
+    expect(otherMessageEdges(".msg.other { box-shadow: inset 0.5px 0 0 var(--rule); }")).toHaveLength(1);
     expect(otherMessageEdges(".msg.other::before { background: var(--rule); }")).toHaveLength(1);
+    expect(otherMessageEdges(".msg.other::after { background-color: var(--rule); }")).toHaveLength(1);
     expect(otherMessageEdges(".msg.other { border-left: 0; padding-left: 0; border-width: 0; }")).toEqual([]);
     expect(otherMessageEdges(".msg.other-note { border-left: 2px solid var(--rule); }")).toEqual([]);
     expect(otherMessageEdges(".msg.me { border-left: 2px solid var(--rule); }")).toEqual([]);
