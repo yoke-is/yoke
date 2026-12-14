@@ -95,6 +95,29 @@ done
 classify_case workflow_dispatch src/main.ts true
 classify_case schedule "" true
 
+# A cache saved from a PR or queue ref is visible only to that ref, so it fills the repository's
+# cache quota without warming any later run. Caches save only on main: setup-node's `cache:`
+# input saves on every ref, and every actions/cache/save step needs a main-only condition.
+wf=.github/workflows/ci.yml
+if grep -nE '^[[:space:]]+cache:[[:space:]]' "$wf"; then
+  echo "FAIL $wf uses setup-node's cache input, which saves on every ref"
+  fail=1
+else
+  echo "ok   $wf leaves setup-node's per-ref cache off"
+fi
+unguarded=$(awk '
+  /^      - / { if (save && !main) print start; save = 0; main = 0; start = NR }
+  /uses: actions\/cache\/save@/ { save = 1 }
+  /^        if: .*github\.ref == .refs\/heads\/main./ { main = 1 }
+  END { if (save && !main) print start }
+' "$wf" | paste -sd, -)
+if [ -n "$unguarded" ]; then
+  echo "FAIL $wf saves a cache on any ref (steps at lines $unguarded)"
+  fail=1
+else
+  echo "ok   $wf saves caches only on main"
+fi
+
 # ci.yml names each release-script test, so one added to scripts/tests/ without a line there would
 # never run. Every test file must have its own `bash <file>` line (present, not proven to run).
 # Read once, not piped into grep -q: under pipefail, grep exiting at its match can fail the writer.

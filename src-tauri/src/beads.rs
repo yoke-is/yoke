@@ -326,13 +326,30 @@ pub enum Write {
 
 /// Apply `w` to bead `id` as `actor`.
 pub fn write(b: &KitchenBridge, project: &Project, id: &str, w: &Write, actor: &str) -> Result<()> {
-    let args = write_args(id, w, actor)?;
-    bd(
-        b,
-        project,
-        &args.iter().map(String::as_str).collect::<Vec<_>>(),
-    )
-    .map(|_| ())
+    let commands = write_commands(id, w, actor)?;
+    for args in commands {
+        bd(
+            b,
+            project,
+            &args.iter().map(String::as_str).collect::<Vec<_>>(),
+        )?;
+    }
+    Ok(())
+}
+
+fn write_commands(id: &str, w: &Write, actor: &str) -> Result<Vec<Vec<String>>> {
+    let mut commands = vec![write_args(id, w, actor)?];
+    if matches!(w, Write::Status { status } if status == "closed") {
+        commands.push(vec![
+            "update".into(),
+            id.into(),
+            "--remove-label".into(),
+            "needs-you".into(),
+            "--actor".into(),
+            actor.into(),
+        ]);
+    }
+    Ok(commands)
 }
 
 const STATUSES: &[&str] = &["open", "blocked", "in_progress", "closed"];
@@ -353,7 +370,18 @@ fn write_args(id: &str, w: &Write, actor: &str) -> Result<Vec<String>> {
         }
         Write::Status { status } if status == "closed" => s(&["close", id]),
         Write::Status { status } if STATUSES.contains(&status.as_str()) => {
-            s(&["update", id, "--status", status])
+            if status == "blocked" {
+                s(&["update", id, "--status", status])
+            } else {
+                s(&[
+                    "update",
+                    id,
+                    "--status",
+                    status,
+                    "--remove-label",
+                    "needs-you",
+                ])
+            }
         }
         Write::Status { status } => {
             return Err(BridgeError::Invalid(format!("unknown status: {status:?}")))
@@ -662,6 +690,58 @@ mod tests {
     }
 
     #[test]
+    fn closing_uses_close_before_removing_needs_you() {
+        let commands = write_commands(
+            "b-1",
+            &Write::Status {
+                status: "closed".into(),
+            },
+            "Pat",
+        )
+        .unwrap();
+        assert_eq!(
+            commands,
+            vec![
+                vec!["close", "b-1", "--actor", "Pat"],
+                vec![
+                    "update",
+                    "b-1",
+                    "--remove-label",
+                    "needs-you",
+                    "--actor",
+                    "Pat"
+                ]
+            ]
+        );
+    }
+
+    #[test]
+    fn moving_out_of_blocked_clears_needs_you_with_the_status() {
+        for status in ["open", "in_progress"] {
+            let args = write_args(
+                "b-1",
+                &Write::Status {
+                    status: status.into(),
+                },
+                "Pat",
+            )
+            .unwrap();
+            assert!(args
+                .windows(2)
+                .any(|pair| pair == ["--remove-label", "needs-you"]));
+        }
+        let args = write_args(
+            "b-1",
+            &Write::Status {
+                status: "blocked".into(),
+            },
+            "Pat",
+        )
+        .unwrap();
+        assert!(!args.iter().any(|arg| arg == "--remove-label"));
+    }
+
+    #[test]
     fn a_label_write_adds_one_lowercase_label() {
         let w = |l: &str| Write::Label { label: l.into() };
         assert_eq!(
@@ -817,7 +897,7 @@ mod tests {
                 status: "open".into()
             })
             .unwrap(),
-            "update yoke-5si.6 --status open --actor Pat"
+            "update yoke-5si.6 --status open --remove-label needs-you --actor Pat"
         );
         // A title may start with a dash: it rides in the same argument as its flag.
         assert_eq!(
