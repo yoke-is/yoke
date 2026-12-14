@@ -17,6 +17,8 @@ export interface Project {
   subtitle?: string;
   /** The human's choice to show it as a remote agent (true) or a project (false). */
   remote_agent?: boolean;
+  /** Keep improving: tickets end with a retro, and an improver works its lessons. */
+  improving?: boolean;
 }
 
 export interface AgentState {

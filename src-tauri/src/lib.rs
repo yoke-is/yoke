@@ -12,6 +12,7 @@ pub mod bots;
 pub mod bridge;
 pub mod canvas;
 pub mod canvas_room;
+pub mod capacity;
 pub mod capture;
 pub mod chat;
 pub mod control;
@@ -29,6 +30,7 @@ pub mod instructions;
 pub mod kitchens;
 pub mod links;
 mod memory_credits;
+pub mod moment_noise;
 pub mod onepassword;
 pub mod owners;
 pub mod preamble;
@@ -55,6 +57,7 @@ pub mod updater;
 #[cfg(feature = "voice")]
 pub mod voice;
 pub mod whatsnew;
+pub mod worker;
 
 use bridge::{BridgeError, KitchenBridge, KitchenInfo};
 use chat::{Event, Polled, Threads};
@@ -72,6 +75,7 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 /// since a guest may run exactly what GUEST_SAFE lists.
 #[cfg(test)]
 const HOST_ONLY: &[&str] = &[
+    "worker_setup",
     "deploy_inspect",
     "presence_state",
     "presence_set",
@@ -79,6 +83,7 @@ const HOST_ONLY: &[&str] = &[
     "presence_destinations",
     "presence_tick",
     "presence_retry",
+    "capacity_estimate",
     "set_risk_levels",
     // The host's own project kitchens.
     "stop_suspended_kitchens",
@@ -106,6 +111,7 @@ const HOST_ONLY: &[&str] = &[
     "rename_project",
     "set_chief",
     "set_remote_agent",
+    "set_improving",
     "remove_project",
     "list_kitchens",
     "bd_init",
@@ -170,6 +176,8 @@ const HOST_ONLY: &[&str] = &[
     "memory_read",
     "memories_list",
     "memory_save",
+    "memory_feedback",
+    "memory_noise",
     "set_sparkle",
     "set_sparkle_key",
     "ai_status",
@@ -264,10 +272,18 @@ fn guest_may(cmd: &str) -> bool {
     GUEST_SAFE.contains(&cmd)
 }
 
+fn sharing_error_kind(message: &str) -> &'static str {
+    if message == relay::SHARING_THROTTLED {
+        "sharing_throttled"
+    } else {
+        "failed"
+    }
+}
+
 /// A guest's answers come from the joined room, never from tools.
 fn from_room<T>(r: Result<T, String>) -> R<T> {
     r.map_err(|message| UiError {
-        kind: "failed".into(),
+        kind: sharing_error_kind(&message).into(),
         message,
     })
 }
@@ -688,6 +704,11 @@ async fn set_remote_agent(b: State<'_, Bridge>, id: String, agent: bool) -> R<Pr
 }
 
 #[tauri::command]
+async fn set_improving(b: State<'_, Bridge>, id: String, on: bool) -> R<Project> {
+    blocking(&b, move |b| Ok(b.store().set_improving(&id, on)?)).await
+}
+
+#[tauri::command]
 async fn remove_project(
     b: State<'_, Bridge>,
     r: State<'_, Arc<rooms::Rooms>>,
@@ -793,6 +814,27 @@ async fn setup_install(b: State<'_, Bridge>, step: String) -> R<()> {
         Ok(setup::install(b, &step).map_err(bridge::BridgeError::Failed)?)
     })
     .await
+}
+
+/// Inspect, prepare and connect a worker only at the host's explicit request.
+#[tauri::command]
+async fn worker_setup(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    target: worker::Target,
+    action: worker::Action,
+) -> R<worker::Check> {
+    let bridge = Arc::clone(b.inner());
+    let stop = Arc::clone(s.inner());
+    // one-shot: a bounded worker action; its SSH child observes cancellation and Stop.
+    tauri::async_runtime::spawn_blocking(move || {
+        worker::act(bridge, stop, target, action).map_err(UiError::from)
+    })
+    .await
+    .map_err(|_| UiError {
+        kind: "failed".into(),
+        message: "Worker setup didn't finish.".into(),
+    })?
 }
 
 /// One card per kitchen, for the Kitchens view.
@@ -1329,6 +1371,11 @@ struct SparkleView {
 }
 
 #[tauri::command]
+async fn capacity_estimate(b: State<'_, Bridge>) -> R<capacity::Estimate> {
+    blocking(&b, |b| Ok(capacity::read(b)?)).await
+}
+
+#[tauri::command]
 async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
     blocking(&b, |b| {
         let c = b.config();
@@ -1750,6 +1797,46 @@ async fn memory_save(
     .await
 }
 
+/// Local per-kind counts across the projects currently opted in.
+#[tauri::command]
+async fn memory_noise(b: State<'_, Bridge>) -> R<sparkle::Noise> {
+    blocking(&b, |b| {
+        Ok(sparkle::noise(
+            b.store().dir(),
+            &b.config().sparkle_projects,
+        ))
+    })
+    .await
+}
+
+/// Hide or restore one found moment, with a durable human-attributed local log.
+#[tauri::command]
+async fn memory_feedback(
+    b: State<'_, Bridge>,
+    id: String,
+    moment: String,
+    dismissed: bool,
+    expected: Option<u64>,
+) -> R<Vec<moment_noise::Feedback>> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        if !b.config().sparkle_projects.contains(&id) {
+            return Err(BridgeError::Invalid("Memory is off for this project.".into()).into());
+        }
+        Ok(sparkle::feedback(
+            b.store().dir(),
+            &id,
+            &moment,
+            dismissed,
+            expected,
+            &b.host_author().name,
+            &|| b.config().sparkle_projects.contains(&id),
+        )
+        .map_err(BridgeError::Invalid)?)
+    })
+    .await
+}
+
 /// The Memory view's moments for project `id`: nothing is sent unless the project is opted in.
 #[tauri::command]
 async fn memory_read(
@@ -1794,7 +1881,11 @@ async fn memory_read(
                 sparkle::WAIT,
                 &|| b.config().sparkle_projects.contains(&id),
             ) {
-                Ok(sparkle::Read { moments, reading }) => {
+                Ok(sparkle::Read {
+                    moments,
+                    reading,
+                    feedback,
+                }) => {
                     // A read that found no memories may be one that can't: Sparkle has no built-in
                     // memory kind. Asked only while none are found; a check that fails, or a list
                     // it can't read whole, says nothing rather than guess.
@@ -1804,6 +1895,7 @@ async fn memory_read(
                         http.missing()
                     };
                     sparkle::MemoryState::Ready {
+                        feedback,
                         moments,
                         missing,
                         reading,
@@ -2018,7 +2110,7 @@ async fn on_rooms<T: Send + 'static>(
             kind: if message == rooms::UNREADABLE || message == rooms::UNTRUSTED {
                 "unreadable_room"
             } else {
-                "failed"
+                sharing_error_kind(&message)
             }
             .into(),
             message,
@@ -2803,12 +2895,14 @@ pub fn run() {
             rename_project,
             set_chief,
             set_remote_agent,
+            set_improving,
             remove_project,
             list_kitchens,
             kitchen_status,
             has_beads,
             bd_init,
             kitchens_overview,
+            worker_setup,
             team_offer,
             give_own_team,
             last_project_action,
@@ -2839,6 +2933,7 @@ pub fn run() {
             open_url,
             open_in_app,
             get_settings,
+            capacity_estimate,
             ai_status,
             set_ai_enabled,
             set_guidelines,
@@ -2859,6 +2954,8 @@ pub fn run() {
             memory_read,
             memories_list,
             memory_save,
+            memory_feedback,
+            memory_noise,
             remove_bot_alias,
             rename_bot_alias,
             list_plow_chats,
@@ -2980,6 +3077,18 @@ mod tests {
         assert!(super::presence_host(crate::guest::Mode::Host).is_ok());
         assert!(super::presence_host(crate::guest::Mode::Guest).is_err());
         assert!(super::presence_host(crate::guest::Mode::Fresh).is_err());
+    }
+
+    #[test]
+    fn throttled_sharing_errors_keep_their_retry_kind_for_the_ui() {
+        let error = crate::from_room::<()>(Err(
+            "Sharing is busy right now. Wait a minute, then try again.".into(),
+        ))
+        .unwrap_err();
+        assert_eq!(error.kind, "sharing_throttled");
+        assert!(!error.message.contains("429"));
+        let other = crate::from_room::<()>(Err("Sign in again.".into())).unwrap_err();
+        assert_eq!(other.kind, "failed");
     }
 
     #[test]

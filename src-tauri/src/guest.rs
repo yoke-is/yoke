@@ -842,6 +842,7 @@ impl GuestRoom {
             chief: chief.unwrap_or_default(),
             subtitle: String::new(),
             remote_agent: None,
+            improving: false,
         }
     }
 
