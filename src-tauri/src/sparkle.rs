@@ -20,6 +20,9 @@ const NOT_FOUND: i32 = -25300;
 
 /// Only the latest turns are considered: a line older than these is never sent.
 pub const MAX_TURNS: usize = 300;
+/// At most this many of those turns come from the agents' own conversation, so a busy
+/// swarm can't push the people's lines out of what Sparkle reads.
+pub const MAX_AGENT_TURNS: usize = 100;
 /// Seconds between turns as sent. Chat times can span weeks; Sparkle only needs order and
 /// enough quiet between turns for its timing rules, so each turn gets its own slot.
 const SLOT: f64 = 20.0;
@@ -362,10 +365,54 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 };
                 said.push((tid, key, text.clone(), *at, id.clone(), human));
             }
+            // The agents' own conversation: requests, final replies, and the tickets and
+            // reports Yoke records from the swarm. Progress notes and roster notes Yoke wrote
+            // itself are left out.
+            Event::AgentChat {
+                id,
+                at,
+                from,
+                text,
+                reply_to,
+                is_final,
+                activity,
+                ..
+            } => {
+                use crate::chat::AgentActivity;
+                let keep = match activity {
+                    Some(AgentActivity::Ticket | AgentActivity::Report) => true,
+                    Some(AgentActivity::Hired | AgentActivity::ClockedOut) => false,
+                    None => reply_to.is_none() || *is_final,
+                };
+                if keep {
+                    said.push((
+                        format!("agent-{id}"),
+                        format!("agent:{}", from.name),
+                        text.strip_suffix(crate::chat::OBSERVED_NOTE)
+                            .unwrap_or(text)
+                            .to_string(),
+                        *at,
+                        id.clone(),
+                        None,
+                    ));
+                }
+            }
             _ => {}
         }
     }
     said.retain(|(_, _, t, ..)| !t.trim().is_empty());
+    let agent_turns = said
+        .iter()
+        .filter(|(id, ..)| id.starts_with("agent-"))
+        .count();
+    let mut older_agent_turns = agent_turns.saturating_sub(MAX_AGENT_TURNS);
+    said.retain(|(id, ..)| {
+        if older_agent_turns > 0 && id.starts_with("agent-") {
+            older_agent_turns -= 1;
+            return false;
+        }
+        true
+    });
     let skip = said.len().saturating_sub(MAX_TURNS);
     let mut origins = HashMap::new();
     let turns = said
@@ -1139,6 +1186,205 @@ mod tests {
         let (out, _) = turns(&events, "You");
         assert!(!out[0].text.contains(&token[..12]));
         assert!(matches!(&events[0], Event::Sent { text: original, .. } if original == &text));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn agent_chat(
+        id: &str,
+        at: u64,
+        from: &str,
+        to: &str,
+        text: &str,
+        reply_to: Option<&str>,
+        is_final: bool,
+        activity: Option<crate::chat::AgentActivity>,
+    ) -> Event {
+        let peer = |name: &str| crate::chat::AgentPeer {
+            name: name.into(),
+            project: "p".into(),
+            mac: None,
+        };
+        Event::AgentChat {
+            id: id.into(),
+            at,
+            from: peer(from),
+            to: peer(to),
+            text: text.into(),
+            file: None,
+            reply_to: reply_to.map(String::from),
+            is_final,
+            request_hash: None,
+            activity,
+            observed: activity
+                .is_some_and(|a| {
+                    matches!(
+                        a,
+                        crate::chat::AgentActivity::Hired | crate::chat::AgentActivity::ClockedOut
+                    )
+                })
+                .then_some(true),
+        }
+    }
+
+    #[test]
+    fn agent_conversations_tickets_and_reports_become_agent_turns() {
+        use crate::chat::AgentActivity::{ClockedOut, Hired, Report, Ticket};
+        let events = vec![
+            sent("m1", 1_000, "Ship it at 5%", Author::default(), None),
+            agent_chat(
+                "a1",
+                2_000,
+                "Concierge",
+                "ranker",
+                "Rank fresher pages first",
+                None,
+                false,
+                None,
+            ),
+            agent_chat(
+                "a2",
+                3_000,
+                "ranker",
+                "Concierge",
+                "Halfway there",
+                Some("a1"),
+                false,
+                None,
+            ),
+            agent_chat(
+                "a3",
+                4_000,
+                "ranker",
+                "Concierge",
+                "Decided: boost is capped at 2x",
+                Some("a1"),
+                true,
+                None,
+            ),
+            agent_chat(
+                "t1",
+                5_000,
+                "Concierge",
+                "tests",
+                "Cover the empty query",
+                None,
+                true,
+                Some(Ticket),
+            ),
+            agent_chat(
+                "r1",
+                6_000,
+                "tests",
+                "Concierge",
+                "Covered; the empty query returns 400",
+                None,
+                true,
+                Some(Report),
+            ),
+            agent_chat(
+                "h1",
+                7_000,
+                "Yoke",
+                "crawler",
+                "A new agent execution joined the project roster.",
+                None,
+                true,
+                Some(Hired),
+            ),
+            agent_chat(
+                "c1",
+                8_000,
+                "Yoke",
+                "crawler",
+                "An agent execution left the project roster.",
+                None,
+                true,
+                Some(ClockedOut),
+            ),
+        ];
+        let (t, origins) = turns(&events, "Marcus Webb");
+        let got: Vec<(&str, &str)> = t
+            .iter()
+            .map(|t| (t.speaker.as_str(), t.text.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("person:Marcus Webb", "Ship it at 5%"),
+                ("agent:Concierge", "Rank fresher pages first"),
+                ("agent:ranker", "Decided: boost is capped at 2x"),
+                ("agent:Concierge", "Cover the empty query"),
+                ("agent:tests", "Covered; the empty query returns 400"),
+            ]
+        );
+        let ids: HashSet<&str> = t.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids.len(), t.len(), "every turn keeps its own id");
+        assert_eq!(origins[&t[2].id].message, "a3");
+        assert_eq!(origins[&t[4].id].at, 6_000);
+        assert_eq!(origins[&t[3].id].human, None);
+    }
+
+    #[test]
+    fn a_busy_swarm_keeps_the_peoples_lines_and_its_own_latest_turns() {
+        use crate::chat::AgentActivity::Report;
+        let mut events = vec![sent(
+            "m1",
+            1,
+            "Keep the boost small",
+            Author::default(),
+            None,
+        )];
+        for i in 0..400u64 {
+            events.push(agent_chat(
+                &format!("r{i}"),
+                10 + i,
+                "tests",
+                "Concierge",
+                &format!("report {i}"),
+                None,
+                true,
+                Some(Report),
+            ));
+        }
+        events.push(sent("m2", 1_000, "Ship it", Author::default(), None));
+        let (t, _) = turns(&events, "Marcus Webb");
+        let agents: Vec<&str> = t
+            .iter()
+            .filter(|t| t.id.starts_with("agent-"))
+            .map(|t| t.text.as_str())
+            .collect();
+        assert_eq!(agents.len(), MAX_AGENT_TURNS);
+        assert_eq!(agents.first(), Some(&"report 300"));
+        assert_eq!(agents.last(), Some(&"report 399"));
+        let people: Vec<&str> = t
+            .iter()
+            .filter(|t| t.speaker.starts_with("person:"))
+            .map(|t| t.text.as_str())
+            .collect();
+        assert_eq!(people, vec!["Keep the boost small", "Ship it"]);
+    }
+
+    #[test]
+    fn yokes_own_note_on_a_record_isnt_sent_and_agent_lines_count_toward_the_allowance() {
+        use crate::chat::AgentActivity::Ticket;
+        let noted = format!("Cover the empty query{}", crate::chat::OBSERVED_NOTE);
+        let events = vec![agent_chat(
+            "t1",
+            5_000,
+            "Concierge",
+            "tests",
+            &noted,
+            None,
+            true,
+            Some(Ticket),
+        )];
+        let (t, _) = turns(&events, "Marcus Webb");
+        assert_eq!(t[0].text, "Cover the empty query");
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            needed_seconds(dir.path(), "p", &events, "Marcus Webb"),
+            Some(3)
+        );
     }
 
     #[test]
