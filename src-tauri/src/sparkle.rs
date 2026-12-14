@@ -476,6 +476,18 @@ pub struct Read {
 pub type StillOn<'a> = &'a dyn Fn() -> bool;
 
 /// `got` placed in the chat and merged into `kept` by moment id.
+impl Cache {
+    /// Keep what Sparkle found and count each new find for its moment's noise rate.
+    fn found(&mut self, got: Vec<RawMoment>, origins: &HashMap<String, Origin>) {
+        merge(&mut self.moments, got, origins);
+        self.noise.observe(
+            self.moments
+                .iter()
+                .map(|m| (m.id.as_str(), m.kind.as_str())),
+        );
+    }
+}
+
 fn merge(kept: &mut Vec<Moment>, got: Vec<RawMoment>, origins: &HashMap<String, Origin>) {
     for m in place(got, origins) {
         match kept.iter_mut().find(|k| k.id == m.id) {
@@ -582,7 +594,7 @@ pub fn read(
         // that fails, it goes anyway: those moments are not read again.
         if let Ok(got) = api.follow(&old.id, old.last_event.as_deref(), CATCH_UP) {
             changed |= !got.moments.is_empty();
-            merge(&mut cache.moments, got.moments, &origins);
+            cache.found(got.moments, &origins);
         }
     }
     if new.is_empty() && cache.open.is_none() {
@@ -670,13 +682,7 @@ pub fn read(
     if got.ended {
         cache.open = None;
     }
-    merge(&mut cache.moments, got.moments, &origins);
-    cache.noise.observe(
-        cache
-            .moments
-            .iter()
-            .map(|m| (m.id.as_str(), m.kind.as_str())),
-    );
+    cache.found(got.moments, &origins);
     keep(&cache)?;
     Ok(Read {
         reading: !new.is_empty() && !got.ended,
@@ -1408,6 +1414,15 @@ mod tests {
         let actions = feedback(dir.path(), "p1", "mom_1", true, None, "Ada", ON).unwrap();
         assert_eq!(actions.len(), 1);
         assert_eq!(go(&api, dir.path(), &events).unwrap().feedback, actions);
+        for state in [
+            cached(dir.path(), "p1"),
+            paused(dir.path(), "p1", "Paused."),
+        ] {
+            match state {
+                MemoryState::Ready { feedback, .. } => assert_eq!(feedback, actions),
+                other => panic!("{other:?}"),
+            }
+        }
         let rates = noise(dir.path(), &["p1".into()]).rates;
         assert_eq!((rates[0].fires, rates[0].dismissed), (1, 1));
         std::fs::copy(
