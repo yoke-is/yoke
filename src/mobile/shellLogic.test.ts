@@ -42,6 +42,15 @@ describe("the phone shell", () => {
     });
   });
 
+  it("says when the Mac's owner deleted this phone's room, and what to do", () => {
+    const link = { kind: "deleted", mac: "imac" } as const;
+    expect(linkLine(link)).toBe("Room deleted on imac");
+    expect(emptyState("projects", link)).toEqual({
+      title: "imac's room was deleted",
+      body: "This phone's room on the Mac was deleted, so it won't reconnect. In Settings, unpair, then pair again from Yoke on your Mac.",
+    });
+  });
+
   it("names the Mac once paired", () => {
     expect(linkLine({ kind: "connected", mac: "Dan's MacBook" })).toBe("Connected to Dan's MacBook");
     expect(linkLine({ kind: "offline", mac: "imac" })).toBe("Not connected to imac");
