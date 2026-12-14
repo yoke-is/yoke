@@ -114,7 +114,11 @@ export function workerSetup(): HTMLElement {
   let signing = false;
   let awaitingExchange = false;
   let deadline = 0;
+  /** Yoke stopped polling a sign-in (ten minutes passed, or a check failed) and says so. */
   let timedOut = false;
+  const WAIT_MS = 600_000;
+  const wait = () => { signing = true; timedOut = false; deadline = Date.now() + WAIT_MS; };
+  const openSignin = (url: string) => call("open_url", { url }).catch(() => { error.textContent = "Yoke couldn't open your browser. Use “Open the sign-in page again”."; });
   let mac = "";
   let attemptedStart = false;
   const check = button("Check this Mac", () => void run("worker_check"), "btn");
@@ -155,10 +159,10 @@ export function workerSetup(): HTMLElement {
         h("p", {}, step.say),
         step.stage === "waiting" && c.code ? h("code", { class: "worker-code", "aria-label": "Sign-in code" }, c.code) : null,
         step.stage === "start" || step.stage === "timedOut" ? button(step.title, () => void run("worker_login"), step.stage === "start" ? "btn primary" : "btn") : null,
-        step.stage === "timedOut" ? button("Keep checking", () => { timedOut = false; signing = true; deadline = Date.now() + 600_000; void run("worker_status"); }, "btn primary") : null,
+        step.stage === "timedOut" ? button("Keep checking", () => { wait(); void run("worker_status"); }, "btn primary") : null,
         // A code corrected while the first one was being exchanged stays in reach.
         ...(step.stage === "paste" || (step.stage === "exchanging" && authCode.value) ? [h("label", {}, "Code from the Claude page", authCode), button("Complete Claude sign-in", submitCode, "btn primary")] : []),
-        step.stage === "waiting" || step.stage === "paste" ? button("Open the sign-in page again", () => void call("open_url", { url: c.url }), "link") : null) : null,
+        step.stage === "waiting" || step.stage === "paste" ? button("Open the sign-in page again", () => void openSignin(c.url!), "link") : null) : null,
       c.phase === "ready" ? button("Start worker agents", () => void run("worker_start"), "btn primary") : null,
       !busy && c.phase !== "running" && c.phase !== "signin" ? button("Check again", () => void run("worker_check"), "link") : null,
       c.phase === "running" || c.project || attemptedStart || c.cleanup_pending ? button("Disconnect worker", () => void run("worker_disconnect"), "btn") : null,
@@ -187,7 +191,7 @@ export function workerSetup(): HTMLElement {
     const previousProvider = current?.provider;
     let succeeded = false;
     try { const next = await call<WorkerCheck>("worker_setup", { target: signinCode ? {...target, signin_code: signinCode} : target, action: command.slice(7) }); if (mine !== generation) return; current = next; if (command === "worker_disconnect") attemptedStart = false; succeeded = true; error.textContent = ""; }
-    catch (e) { if (mine !== generation) return; signing = false; awaitingExchange = false;
+    catch (e) { if (mine !== generation) return; if (signing && command === "worker_status") timedOut = true; signing = false; awaitingExchange = false;
       const revealed = command === "worker_check" && !host.input.value.includes("@");
       if (command === "worker_check") showAddress();
       if (command === "worker_start") { try { const recovered = await call<WorkerCheck>("worker_setup", {target,action:"status"}); if (mine !== generation) return; current = recovered; } catch { /* Keep the last confirmed facts. */ } }
@@ -197,10 +201,10 @@ export function workerSetup(): HTMLElement {
     if (previousProvider && current?.provider !== previousProvider) { signing = false; awaitingExchange = false; }
     // A code corrected while the Mac was answering is newer than the one accepted, so keep it.
     if (command === "worker_login_code" && succeeded && authCode.value.trim() === signinCode) authCode.value = "";
-    if (command === "worker_login_code" && succeeded && current?.provider === "claude") { signing = true; awaitingExchange = true; deadline = Date.now() + 600_000; }
-    if (command === "worker_login" && succeeded) { awaitingExchange = false; signing = true; deadline = Date.now() + 600_000; if (current?.url) void call("open_url", { url: current.url }); }
+    if (command === "worker_login_code" && succeeded && current?.provider === "claude") { wait(); awaitingExchange = true; }
+    if (command === "worker_login" && succeeded) { awaitingExchange = false; wait(); if (current?.url) void openSignin(current.url); }
     // A sign-in already under way when the Mac is checked is waited on the same way.
-    if (succeeded && !signing && !timedOut && current?.phase === "signin" && current.url && current.provider !== "claude") { signing = true; deadline = Date.now() + 600_000; }
+    if (succeeded && !signing && !timedOut && current?.phase === "signin" && current.url && current.provider !== "claude") wait();
     if (succeeded && current?.phase === "ready" && ["worker_status", "worker_install"].includes(command)) { signing = false; void run("worker_start"); }
     else if (signing && current?.phase === "signin" && !(current.provider === "claude" && current.url && !awaitingExchange)) setTimeout(() => {
       if (mine !== generation) return;
