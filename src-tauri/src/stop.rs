@@ -421,7 +421,7 @@ impl Stop {
         let mut saved = self.saved();
         if let Some(s) = saved.as_mut() {
             s.checked = false;
-            s.kitchens_problem = Some("Yoke's check of the kitchens broke off".into());
+            s.kitchens_problem = Some("Yoke's check of the swarms broke off".into());
         }
         self.save(&saved);
     }
@@ -553,7 +553,7 @@ impl Stop {
 
     fn suspend_one(&self, k: &dyn Kitchens, m: &KitchenStop, info: Option<KitchenInfo>) {
         if m.name.is_empty() {
-            let why = format!("Yoke couldn't find this project's kitchen on {}", m.host);
+            let why = format!("Yoke couldn't find this project's swarm on {}", m.host);
             self.record(m, None, None, Outcome::Unreachable, Some(why));
             return;
         }
@@ -642,7 +642,7 @@ impl Stop {
             if self.passing.load(Ordering::SeqCst) > 0
                 || s.kitchens.iter().any(|k| k.result == Outcome::Pending)
             {
-                return Err("Wait until every kitchen has answered, then Resume.".into());
+                return Err("Wait until every swarm has answered, then Resume.".into());
             }
             let mut r: Vec<KitchenStop> =
                 s.kitchens.iter().filter(|k| k.reopens()).cloned().collect();
@@ -820,7 +820,7 @@ impl Stop {
     /// while stopped: the next Resume reopens them.
     pub fn retry_reopen(self: &Arc<Self>) -> Result<StopState, String> {
         if self.is_stopped() {
-            return Err("Resume first: Resume reopens these kitchens too.".into());
+            return Err("Resume first: Resume reopens these swarms too.".into());
         }
         let retry: Vec<KitchenStop> = {
             let mut list = self.reopening();
@@ -841,7 +841,7 @@ impl Stop {
             Some(k) => (Arc::clone(self), Arc::clone(k)),
             None => {
                 for e in &retry {
-                    self.reopened(e, Err("Yoke can't reach kitchens".into()));
+                    self.reopened(e, Err("Yoke can't reach swarms".into()));
                 }
                 return Ok(self.state());
             }
@@ -916,7 +916,7 @@ pub const REFUSED: &[(&str, &str)] = &[
         "check a canvas file for edits made outside Yoke",
     ),
     ("env_restore", "restore from 1Password"),
-    ("stop_retry_reopen", "reopen a kitchen"),
+    ("stop_retry_reopen", "reopen a swarm"),
 ];
 
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
@@ -1796,14 +1796,12 @@ mod tests {
         s.stop("key");
         until("the suspend started", || !fake.calls().is_empty());
         assert!(!s.state().settled);
-        assert!(s
-            .resume(&[])
-            .unwrap_err()
-            .starts_with("Wait until every kitchen"));
+        let message = s.resume(&[]).unwrap_err();
         assert!(s.is_stopped());
         gate.wait();
         until("every kitchen answered", || s.state().settled);
         assert!(!s.resume(&[]).unwrap().stopped);
+        assert!(message.starts_with("Wait until every swarm"));
     }
 
     #[test]
