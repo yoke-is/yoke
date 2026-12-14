@@ -126,6 +126,8 @@ mod tests {
                     Err(e) => panic!("{e}"),
                 }
             };
+            // On macOS the accepted socket inherits the listener's non-blocking mode.
+            socket.set_nonblocking(false).unwrap();
             socket
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();
@@ -135,6 +137,26 @@ mod tests {
             socket.write_all(response.as_bytes()).unwrap();
         });
         base
+    }
+
+    #[test]
+    fn the_fake_server_waits_for_a_request_that_arrives_late() {
+        // macOS hands accept() a socket that inherits the listener's non-blocking mode, so a
+        // request still in flight would make the fake's read fail instead of wait.
+        let base = serve("200 OK", "late", |request| {
+            assert!(request.starts_with("GET /"))
+        });
+        let mut client = std::net::TcpStream::connect(base.trim_start_matches("http://")).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        client
+            .write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+            .unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        assert!(response.ends_with("late"), "{response:?}");
     }
 
     #[test]
