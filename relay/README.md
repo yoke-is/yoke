@@ -237,7 +237,7 @@ closes it when the token expires.
 Production routes `yoke.is/api/memory/*` to the relay; without a token it answers
 401 (checked 2026-12-14). `SPARKLE_PARTNER_KEY` is not set on the production
 Worker (see Account deletion below), so no key can be issued there: `authorize`
-fails with 502 `memory_unavailable` before taking a hold, and the `DELETE` routes
+fails with 409 `memory_unavailable` before taking a hold, and the `DELETE` routes
 answer 503 `memory_not_configured`.
 
 The relay's `SPARKLE_PARTNER_KEY` Worker secret must be a Sparkle partner key
