@@ -1723,6 +1723,10 @@ fn ssh_args(control_dir: &Path, host: &str) -> Vec<String> {
     vec![
         "-o".into(),
         "BatchMode=yes".into(),
+        // ssh keeps an option's first value, so a personal config that accepts new or changed
+        // host keys can't apply to Yoke's background calls.
+        "-o".into(),
+        "StrictHostKeyChecking=yes".into(),
         "-o".into(),
         "ConnectTimeout=8".into(),
         "-o".into(),
@@ -1770,16 +1774,8 @@ fn ssh_name_not_found(host: &str, stderr: &str) -> bool {
 
 fn ssh_key_args(mut args: Vec<String>, alias: Option<&str>) -> Vec<String> {
     if let Some(alias) = alias {
-        // Refuse an unknown or changed key even if the person's ssh config would accept it.
-        args.splice(
-            0..0,
-            [
-                "-o".to_string(),
-                format!("HostKeyAlias={alias}"),
-                "-o".to_string(),
-                "StrictHostKeyChecking=yes".to_string(),
-            ],
-        );
+        // `ssh_args` already refuses an unknown or changed key under this alias.
+        args.splice(0..0, ["-o".to_string(), format!("HostKeyAlias={alias}")]);
     }
     args
 }
@@ -2189,6 +2185,9 @@ pub(crate) mod tests {
         assert!(j.contains("ControlMaster=auto"));
         assert!(j.contains("ControlPath=/h/.yoke/ssh/cm-%C"));
         assert_eq!(&a[a.len() - 3..], &["--", "imac", "/bin/sh -s"]);
+        // Ahead of the person's ssh config, which can't make Yoke accept a new or changed key.
+        let strict = a.iter().position(|x| x == "StrictHostKeyChecking=yes");
+        assert!(strict.is_some_and(|i| i > 0 && a[i - 1] == "-o" && i < a.len() - 3));
     }
 
     #[test]
@@ -2318,9 +2317,9 @@ HOME={root} exec /bin/sh -s
         assert!(calls[1]
             .iter()
             .any(|arg| arg == "StrictHostKeyChecking=yes"));
-        assert!(!calls[0]
+        assert!(calls[0]
             .iter()
-            .any(|arg| arg.starts_with("StrictHostKeyChecking")));
+            .any(|arg| arg == "StrictHostKeyChecking=yes"));
         assert!(rig.bridge.list_kitchens("box").is_ok());
         assert_eq!(ssh_calls(&rig).len(), 4);
         assert_eq!(ssh_calls(&rig)[2], calls[0]);
