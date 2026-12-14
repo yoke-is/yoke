@@ -18,6 +18,52 @@ pub struct AgentRequestState {
     pub resend_id: Option<String>,
 }
 
+/// What request states need from a thread, kept up to date from the lines appended after
+/// byte `read`, so a poll reads only the new end of the file.
+#[derive(Default)]
+pub(super) struct RequestIndex {
+    read: u64,
+    /// Eligible outgoing requests (id, sent at), oldest first.
+    requests: Vec<(String, u64)>,
+    finished: HashSet<String>,
+    cancelled: HashSet<String>,
+    /// Original request id → the first resend of it.
+    resends: HashMap<String, String>,
+}
+
+impl RequestIndex {
+    fn add(&mut self, event: &Event, thread: &str) {
+        if eligible(event, thread) {
+            if let Event::AgentChat { id, at, .. } = event {
+                self.requests.push((id.clone(), *at));
+            }
+        }
+        match event {
+            Event::AgentChat {
+                reply_to: Some(request),
+                is_final: true,
+                ..
+            } => {
+                self.finished.insert(request.clone());
+            }
+            Event::Cancelled { id, .. } => {
+                self.cancelled.insert(id.clone());
+            }
+            _ => {}
+        }
+        if let Event::AgentChat {
+            id,
+            resend_of: Some(old),
+            ..
+        } = event
+        {
+            self.resends
+                .entry(old.clone())
+                .or_insert_with(|| id.clone());
+        }
+    }
+}
+
 pub(super) struct Active<'a> {
     set: &'a Mutex<HashSet<String>>,
     key: String,
@@ -69,23 +115,75 @@ impl Threads {
         errors: Vec<(String, String)>,
     ) -> Result<Polled> {
         let mut polled = self.polled(thread, since, errors)?;
-        polled.agent_requests = self.agent_requests(thread, &self.load(thread)?);
+        polled.agent_requests = self.agent_requests(thread)?;
         Ok(polled)
     }
 
-    pub fn agent_requests(&self, thread: &str, events: &[Event]) -> Vec<AgentRequestState> {
-        events.iter().filter(|event|eligible(event,thread)).filter_map(|event| {
-            let Event::AgentChat {id,at,..}=event else {return None};
-            let finished=events.iter().any(|e|matches!(e,Event::AgentChat {reply_to:Some(request),is_final:true,..} if request==id));
-            let cancelled=events.iter().any(|e|matches!(e,Event::Cancelled {id:request,..} if request==id));
-            let busy=self.cancelling.lock().unwrap_or_else(|e|e.into_inner()).contains(&format!("{thread}/{id}"));
-            let resend_id=events.iter().find_map(|e|match e {Event::AgentChat {id:new,resend_of:Some(old),..} if old==id=>Some(new.clone()),_=>None});
-            let state=if finished {"finished"} else if cancelled {
-                if busy {"cancelling"} else if fs::read(self.cancellation_path(id)).ok().and_then(|bytes|serde_json::from_slice::<bool>(&bytes).ok())==Some(true) {"cancel_requested"} else {"cancel_unconfirmed"}
-            } else if now_ms().saturating_sub(*at)>=POLL_FOR_MS {"expired"} else if busy {"sending"} else if self.dispatch_confirmed(id) {"open"} else {"uncertain"};
-            let active=matches!(state,"open"|"uncertain");
-            Some(AgentRequestState {id:id.clone(),state,can_cancel:active,can_resend:state=="uncertain"&&resend_id.is_none(),can_poll:active||state=="sending",resend_id})
-        }).collect()
+    /// The thread's outgoing requests and their controls. Only lines appended since the last
+    /// call are read; a file that no longer continues where it left off is read again whole.
+    pub fn agent_requests(&self, thread: &str) -> io::Result<Vec<AgentRequestState>> {
+        let mut indexes = self.requests.lock().unwrap_or_else(|e| e.into_inner());
+        let index = indexes.entry(thread.to_string()).or_default();
+        let (lines, read, full) = self.read_lines(thread, Some(index.read))?;
+        if full {
+            *index = RequestIndex::default();
+        }
+        for (_, event) in &lines {
+            index.add(event, thread);
+        }
+        index.read = read;
+        Ok(index
+            .requests
+            .iter()
+            .map(|(id, at)| self.request_state(thread, index, id, *at))
+            .collect())
+    }
+
+    fn request_state(
+        &self,
+        thread: &str,
+        index: &RequestIndex,
+        id: &str,
+        at: u64,
+    ) -> AgentRequestState {
+        let busy = self
+            .cancelling
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&format!("{thread}/{id}"));
+        let resend_id = index.resends.get(id).cloned();
+        let state = if index.finished.contains(id) {
+            "finished"
+        } else if index.cancelled.contains(id) {
+            if busy {
+                "cancelling"
+            } else if fs::read(self.cancellation_path(id))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<bool>(&bytes).ok())
+                == Some(true)
+            {
+                "cancel_requested"
+            } else {
+                "cancel_unconfirmed"
+            }
+        } else if now_ms().saturating_sub(at) >= POLL_FOR_MS {
+            "expired"
+        } else if busy {
+            "sending"
+        } else if self.dispatch_confirmed(id) {
+            "open"
+        } else {
+            "uncertain"
+        };
+        let active = matches!(state, "open" | "uncertain");
+        AgentRequestState {
+            id: id.to_string(),
+            state,
+            can_cancel: active,
+            can_resend: state == "uncertain" && resend_id.is_none(),
+            can_poll: active || state == "sending",
+            resend_id,
+        }
     }
 
     /// A host action is reserved in the log before external work. Restart never
@@ -252,6 +350,61 @@ mod tests {
             .into_iter()
             .find(|s| s.id == id)
             .unwrap()
+    }
+
+    #[test]
+    fn an_idle_poll_keeps_request_states_without_rereading_the_thread() {
+        let (rig, p, t, id) = setup();
+        let image = format!("![shot](data:image/png;base64,{})", "A".repeat(2 << 20));
+        t.append(
+            &p.id,
+            &[Event::Posted {
+                id: "01IMAGE".into(),
+                at: 1,
+                file: "shot.md".into(),
+                text: image,
+            }],
+        )
+        .unwrap();
+        let first = t.outbox_since(&rig.bridge, &p.id, &|| true, None).unwrap();
+        let read = || t.read.swap(0, std::sync::atomic::Ordering::Relaxed);
+        read();
+        let idle = t
+            .outbox_since(&rig.bridge, &p.id, &|| true, first.cursor)
+            .unwrap();
+        assert!(idle.events.is_empty());
+        assert_eq!(idle.agent_requests[0].state, "open");
+        assert!(read() < 1024, "an idle poll read the 2 MB thread");
+
+        t.append(
+            &p.id,
+            &[Event::Cancelled {
+                id: id.clone(),
+                at: now_ms(),
+            }],
+        )
+        .unwrap();
+        let next = t
+            .outbox_since(&rig.bridge, &p.id, &|| true, idle.cursor)
+            .unwrap();
+        assert_eq!(next.agent_requests[0].state, "cancel_unconfirmed");
+        assert!(
+            read() < 1024,
+            "a poll with one new line read the 2 MB thread"
+        );
+        // A window without a cursor still gets every request.
+        let whole = t.outbox_since(&rig.bridge, &p.id, &|| true, None).unwrap();
+        assert_eq!(whole.agent_requests.len(), 1);
+    }
+
+    #[test]
+    fn request_states_follow_a_thread_file_that_was_replaced() {
+        let (_rig, p, t, id) = setup();
+        assert_eq!(t.agent_requests(&p.id).unwrap()[0].id, id);
+        fs::remove_file(t.path(&p.id)).unwrap();
+        assert!(t.agent_requests(&p.id).unwrap().is_empty());
+        t.append(&p.id, &[Event::Cancelled { id, at: 1 }]).unwrap();
+        assert!(t.agent_requests(&p.id).unwrap().is_empty());
     }
 
     #[test]

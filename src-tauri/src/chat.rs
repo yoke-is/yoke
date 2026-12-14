@@ -507,6 +507,11 @@ pub struct Threads {
     cancelling: Mutex<HashSet<String>>,
     /// Each thread's last outbox error, so a kitchen that stays down is logged once.
     outbox_errors: Mutex<HashMap<String, String>>,
+    /// Each thread's outgoing agent requests, read up to a byte of its append-only file.
+    requests: Mutex<HashMap<String, agent_control::RequestIndex>>,
+    /// Bytes read from thread files, for the poll cost tests.
+    #[cfg(test)]
+    read: std::sync::atomic::AtomicU64,
 }
 
 impl Threads {
@@ -518,7 +523,16 @@ impl Threads {
             polling: Mutex::new(HashSet::new()),
             cancelling: Mutex::new(HashSet::new()),
             outbox_errors: Mutex::new(HashMap::new()),
+            requests: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            read: Default::default(),
         }
+    }
+
+    #[cfg(test)]
+    fn count_read(&self, bytes: usize) {
+        self.read
+            .fetch_add(bytes as u64, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn path(&self, thread: &str) -> PathBuf {
@@ -529,10 +543,13 @@ impl Threads {
     pub fn load(&self, thread: &str) -> io::Result<Vec<Event>> {
         check_name(thread)?;
         match fs::read_to_string(self.path(thread)) {
-            Ok(s) => Ok(s
-                .lines()
-                .filter_map(|l| serde_json::from_str(l).ok())
-                .collect()),
+            Ok(s) => {
+                #[cfg(test)]
+                self.count_read(s.len());
+                Ok(s.lines()
+                    .filter_map(|l| serde_json::from_str(l).ok())
+                    .collect())
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(e) => Err(e),
         }
@@ -574,6 +591,8 @@ impl Threads {
         f.seek(SeekFrom::Start(from))?;
         let mut buf = Vec::new();
         f.read_to_end(&mut buf)?;
+        #[cfg(test)]
+        self.count_read(buf.len());
         let end = buf.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
         let mut events = Vec::new();
         let mut at = from;
