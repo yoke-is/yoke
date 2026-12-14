@@ -21,6 +21,8 @@ mod agent;
 pub struct AgentPeer {
     pub name: String,
     pub project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac: Option<String>,
 }
 
 /// Unanswered messages older than this are no longer polled.

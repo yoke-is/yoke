@@ -165,6 +165,7 @@ impl Threads {
                 name.into()
             },
             project: project.id.clone(),
+            mac: None,
         };
         let now = now_ms();
         let mut fresh = Vec::new();
