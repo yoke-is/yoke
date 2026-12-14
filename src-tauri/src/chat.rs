@@ -606,20 +606,26 @@ impl Threads {
         deliver: &dyn Fn() -> bool,
     ) -> Result<()> {
         let mut posts = Vec::new();
+        // Read once: an unreadable project list holds back only Plow handoffs, which stay in
+        // the outbox for the next poll, never the ordinary posts beside them.
+        let concierge = bridge.store().load_projects().map(|ps| {
+            ps.unwrap_or_default()
+                .first()
+                .is_some_and(|p| p.id == project.id)
+        });
+        let mut held_back = false;
         for post in bridge.poll_outbox(project)? {
             if let Some((alias, body)) = plow_request(&post.text) {
                 if !deliver() {
                     continue;
                 }
-                let concierge = bridge
-                    .store()
-                    .load_projects()?
-                    .unwrap_or_default()
-                    .first()
-                    .is_some_and(|p| p.id == project.id);
+                let Some(concierge) = concierge.as_ref().ok().copied() else {
+                    held_back = true;
+                    continue;
+                };
                 let id = format!("plow-outbox-{}", post.file);
-                let event = |role: &str, text: String| Event::Bot {
-                    id: id.clone(),
+                let event = |id: &str, role: &str, text: String| Event::Bot {
+                    id: id.to_string(),
                     at: now_ms(),
                     alias: alias.clone(),
                     role: role.into(),
@@ -630,32 +636,67 @@ impl Threads {
                         ..Default::default()
                     },
                 };
+                let request = format!("@{alias} {body}");
                 if !concierge {
-                    self.record(
-                        thread,
-                        &event(
-                            "note",
-                            "Not sent: only the Concierge can hand off Plow work.".into(),
-                        ),
-                    )?;
+                    // Keyed by request, so a new request under the same name is refused aloud too.
+                    let refused = format!("{id}-refused-{}", short_hash(&request));
+                    {
+                        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+                        // A failed move re-reads the file; it was already explained.
+                        if !self
+                            .load(thread)?
+                            .iter()
+                            .any(|e| matches!(e, Event::Bot { id: old, .. } if old == &refused))
+                        {
+                            self.append(
+                                thread,
+                                &[event(
+                                    &refused,
+                                    "note",
+                                    "Not sent: only the Concierge can hand off Plow work.".into(),
+                                )],
+                            )?;
+                        }
+                    }
                     bridge.ack_outbox(project, &[post.file])?;
                     continue;
                 }
                 let fresh = {
                     let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
-                    let seen = self
-                        .load(thread)?
-                        .iter()
-                        .any(|e| matches!(e, Event::Bot { id: old, .. } if old == &id));
-                    if !seen {
-                        self.append(thread, &[event("me", format!("@{alias} {body}")), event("note", "Attempting Plow send once. If no result follows, delivery is unknown; Yoke will not resend automatically.".into())])?;
-                        // Persist the attempt before crossing the outward-send boundary.
-                        OpenOptions::new()
-                            .write(true)
-                            .open(self.path(thread))?
-                            .sync_all()?;
+                    let events = self.load(thread)?;
+                    let earlier = events.iter().find_map(|e| match e {
+                        Event::Bot {
+                            id: old,
+                            role,
+                            text,
+                            ..
+                        } if old == &id && role == "me" => Some(text),
+                        _ => None,
+                    });
+                    match earlier {
+                        None => {
+                            self.append(thread, &[event(&id, "me", request), event(&id, "note", "Attempting Plow send once. If no result follows, delivery is unknown; Yoke will not resend automatically.".into())])?;
+                            // Persist the attempt before crossing the outward-send boundary.
+                            OpenOptions::new()
+                                .write(true)
+                                .open(self.path(thread))?
+                                .sync_all()?;
+                            true
+                        }
+                        // The same request read again (a failed move, a restart): already handled.
+                        Some(text) if *text == request => false,
+                        // A new request under a used name: never sent, but said once per request.
+                        Some(_) => {
+                            let reused = format!("{id}-reused-{}", short_hash(&request));
+                            if !events
+                                .iter()
+                                .any(|e| matches!(e, Event::Bot { id: old, .. } if old == &reused))
+                            {
+                                self.append(thread, &[event(&reused, "note", format!("Not sent: an earlier handoff already used the file name {}, and Yoke sends each file name only once. To send this request, save it again under a new file name.", post.file))])?;
+                            }
+                            false
+                        }
                     }
-                    !seen
                 };
                 if fresh {
                     let text = match crate::bots::for_alias(bridge, &alias) {
@@ -668,47 +709,49 @@ impl Threads {
                             _ => "Yoke can't confirm delivery through Plow. Check the chat before trying again; Yoke will not resend automatically.",
                         },
                     };
-                    self.record(thread, &event("note", text.into()))?;
+                    self.record(thread, &event(&id, "note", text.into()))?;
                 }
                 bridge.ack_outbox(project, &[post.file])?;
             } else {
                 posts.push(post);
             }
         }
-        if posts.is_empty() {
-            return Ok(());
-        }
-        let mut files = Vec::new();
-        let mut ordinary = Vec::new();
         let mut failed = None;
-        for post in posts {
-            if post.text.starts_with(agent::MARKER) {
-                if !deliver() {
-                    continue;
-                }
-                match self.agent_outbox(bridge, project, &post, deliver) {
-                    Ok(true) => {}
-                    Ok(false) => continue,
-                    Err(error) => {
-                        failed.get_or_insert(error);
+        if !posts.is_empty() {
+            let mut files = Vec::new();
+            let mut ordinary = Vec::new();
+            for post in posts {
+                if post.text.starts_with(agent::MARKER) {
+                    if !deliver() {
                         continue;
                     }
+                    match self.agent_outbox(bridge, project, &post, deliver) {
+                        Ok(true) => {}
+                        Ok(false) => continue,
+                        Err(error) => {
+                            failed.get_or_insert(error);
+                            continue;
+                        }
+                    }
+                } else {
+                    ordinary.push(post.clone());
                 }
-            } else {
-                ordinary.push(post.clone());
+                files.push(post.file);
             }
-            files.push(post.file);
+            {
+                let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+                let fresh = new_posts(&self.load(thread)?, ordinary, now_ms());
+                self.append(thread, &fresh)?;
+            }
+            // Every file read is recorded now; one a failed move leaves won't show twice.
+            bridge.ack_outbox(project, &files)?;
         }
-        {
-            let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
-            let fresh = new_posts(&self.load(thread)?, ordinary, now_ms());
-            self.append(thread, &fresh)?;
+        if let Some(error) = failed {
+            return Err(error);
         }
-        // Every file read is recorded now; one a failed move leaves won't show twice.
-        bridge.ack_outbox(project, &files)?;
-        match failed {
-            Some(error) => Err(error),
-            None => Ok(()),
+        match concierge {
+            Err(e) if held_back => Err(e.into()),
+            _ => Ok(()),
         }
     }
 
@@ -805,6 +848,14 @@ pub fn new_replies(events: &[Event], id: &str, replies: Vec<Reply>, now: u64) ->
             is_final: r.is_final,
             text: r.text,
         })
+        .collect()
+}
+
+fn short_hash(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes())[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
         .collect()
 }
 
@@ -1496,6 +1547,105 @@ exit 5
             .iter()
             .any(|e| matches!(e, Event::Posted { text, .. } if text == "Research finished.")));
         assert!(outbox.join("sent/work.md").exists());
+    }
+
+    fn plow_rig() -> (crate::bridge::tests::Rig, Project, PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "k", "/");
+        crate::bots::set_alias(rig.bridge.store(), "cedar", "cht_test").unwrap();
+        let program = rig.dir.path().join("plow");
+        let calls = rig.dir.path().join("sends");
+        fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\nif [ \"$2\" = read ]; then echo '{{\"messages\":[]}}'; exit 0; fi\ncat >> '{}'\necho >> '{}'\necho '{{\"message\":{{\"uid\":\"msg_sent\"}}}}'\n",
+                calls.display(),
+                calls.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        rig.bridge.set_tool("plow", program.to_str()).unwrap();
+        let outbox = rig.dir.path().join(".yoke/outbox").join(&p.id);
+        fs::create_dir_all(&outbox).unwrap();
+        (rig, p, outbox, calls)
+    }
+
+    fn notes(events: &[Event], start: &str) -> usize {
+        events
+            .iter()
+            .filter(|e| matches!(e, Event::Bot { text, .. } if text.starts_with(start)))
+            .count()
+    }
+
+    #[test]
+    fn a_new_request_under_a_used_file_name_is_explained_once_and_never_sent() {
+        let (rig, p, outbox, calls) = plow_rig();
+        let t = Threads::new(rig.bridge.store().dir());
+        let poll = |text: &str| {
+            fs::write(outbox.join("work.md"), text).unwrap();
+            t.outbox_while(&rig.bridge, &p.id, &|| true).unwrap().events
+        };
+        poll("<!-- yoke:plow cedar -->\nfirst");
+        let reused = "Not sent: an earlier handoff already used the file name work.md";
+        let events = poll("<!-- yoke:plow cedar -->\nsecond");
+        assert_eq!(notes(&events, reused), 1, "{events:?}");
+        assert!(events.iter().any(|e| matches!(e, Event::Bot { text, .. } if text.contains("save it again under a new file name"))));
+        // The same rewrite read again (a failed move) says nothing new; a different one does.
+        assert_eq!(notes(&poll("<!-- yoke:plow cedar -->\nsecond"), reused), 1);
+        assert_eq!(notes(&poll("<!-- yoke:plow cedar -->\nfirst"), reused), 1);
+        assert_eq!(notes(&poll("<!-- yoke:plow cedar -->\nthird"), reused), 2);
+        assert_eq!(fs::read_to_string(&calls).unwrap(), "first\n");
+        assert!(!outbox.join("work.md").exists());
+        fs::write(outbox.join("work-2.md"), "<!-- yoke:plow cedar -->\nsecond").unwrap();
+        t.outbox_while(&rig.bridge, &p.id, &|| true).unwrap();
+        assert_eq!(fs::read_to_string(calls).unwrap(), "first\nsecond\n");
+    }
+
+    #[test]
+    fn a_rejected_handoff_read_again_is_not_explained_twice() {
+        let rig = crate::bridge::tests::Rig::new();
+        rig.project("box", "first", "/");
+        let p = rig.project("box", "second", "/second");
+        let outbox = rig.dir.path().join(".yoke/outbox").join(&p.id);
+        fs::create_dir_all(&outbox).unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        let poll = |text: &str| {
+            fs::write(outbox.join("work.md"), text).unwrap();
+            t.poll_outbox(&rig.bridge, &p.id, &p, &|| true).unwrap();
+            notes(&t.load(&p.id).unwrap(), "Not sent: only the Concierge")
+        };
+        assert_eq!(poll("<!-- yoke:plow cedar -->\nwork"), 1);
+        assert_eq!(poll("<!-- yoke:plow cedar -->\nwork"), 1);
+        assert_eq!(poll("<!-- yoke:plow cedar -->\nother work"), 2);
+    }
+
+    #[test]
+    fn an_unreadable_project_list_is_not_an_outbox_error_without_a_handoff() {
+        let (rig, p, outbox, _) = plow_rig();
+        fs::write(rig.bridge.store().dir().join("projects.json"), "{broken").unwrap();
+        fs::write(outbox.join("note.md"), "Research finished.").unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        t.poll_outbox(&rig.bridge, &p.id, &p, &|| true).unwrap();
+        assert!(outbox.join("sent/note.md").exists());
+    }
+
+    #[test]
+    fn an_unreadable_project_list_holds_back_only_plow_handoffs() {
+        let (rig, p, outbox, calls) = plow_rig();
+        fs::write(rig.bridge.store().dir().join("projects.json"), "{broken").unwrap();
+        fs::write(outbox.join("a-work.md"), "<!-- yoke:plow cedar -->\nwork").unwrap();
+        fs::write(outbox.join("b-note.md"), "Research finished.").unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        assert!(t.poll_outbox(&rig.bridge, &p.id, &p, &|| true).is_err());
+        let events = t.load(&p.id).unwrap();
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, Event::Posted { text, .. } if text == "Research finished.")));
+        assert!(!events.iter().any(|e| matches!(e, Event::Bot { .. })));
+        assert!(!calls.exists());
+        assert!(!outbox.join("sent/a-work.md").exists());
     }
 
     #[test]
