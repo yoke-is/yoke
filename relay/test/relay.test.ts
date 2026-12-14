@@ -387,10 +387,10 @@ describe("org names", () => {
 
   it("tells a member their org's name, which Clerk's token leaves out with one org", async () => {
     const org = newOrg();
-    clerk.names.set(org, "  Zight hackathon ");
+    clerk.names.set(org, "  Hooli hackathon ");
     const res = await ask(org, await token(seat(org)));
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ org, name: "Zight hackathon" });
+    expect(await res.json()).toEqual({ org, name: "Hooli hackathon" });
   });
 
   it("answers null when Clerk gives the org no name", async () => {
