@@ -187,7 +187,7 @@ describe("the Memory view", () => {
     try {
       const el = await drawn();
       const ask = el.querySelector<HTMLElement>('[aria-label="Agent conversations"]')!;
-      expect(ask.textContent).toContain("Until you allow it, only people's chat is sent.");
+      expect(ask.textContent).toContain("Until you allow it, Memory sends this project's chat as before, without those.");
       allowFails = true;
       [...ask.querySelectorAll("button")].find((b) => b.textContent === "Send agent conversations too")!.click();
       await flush();

@@ -135,14 +135,14 @@ impl Config {
     }
 
     /// What Memory may send for `project`, and whether it still has to ask: while the host
-    /// hasn't allowed agents' conversations, only people's chat.
+    /// hasn't allowed agents' conversations with each other, its chat without them.
     pub fn sparkle_events(
         &self,
         project: &str,
         events: Vec<crate::chat::Event>,
     ) -> (Vec<crate::chat::Event>, bool) {
         if self.sparkle_agents_pending(project) {
-            (crate::sparkle::people_only(events), true)
+            (crate::sparkle::without_agent_chat(events), true)
         } else {
             (events, false)
         }

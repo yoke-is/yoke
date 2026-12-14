@@ -232,7 +232,7 @@ describe("Settings: Memory", () => {
     try {
       await flush();
       const label = (id: string) => el.querySelector<HTMLInputElement>(`input[name="sparkle_${id}"]`)!.closest("label")!.textContent;
-      expect(label("p1")).toMatch(/chat to Sparkle \(agent conversations wait for your OK in Memory\)$/);
+      expect(label("p1")).toMatch(/chat to Sparkle \(agents' conversations with each other wait for your OK in Memory\)$/);
       expect(label("p2")).toMatch(/chat and agent conversations to Sparkle$/);
     } finally {
       el.remove();
