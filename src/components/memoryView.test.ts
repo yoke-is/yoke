@@ -153,7 +153,7 @@ describe("the Memory view", () => {
     memory = { state: "ready", moments: [], key: "own" };
     let el = await drawn();
     const note = el.querySelector(".mem-notice")!;
-    expect(note.textContent).toBe("Using your own Sparkle key: Yoke credits aren't available for Memory yet.");
+    expect(note.textContent).toBe("Using your own Sparkle key instead of Yoke credits.");
     expect(note.querySelector("button")).toBeNull();
     document.body.replaceChildren();
     resetMemory();
