@@ -4,7 +4,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { call, select, setMode, setView, state } from "./app";
 import { conciergeName } from "./agentLogic";
-import { authorName, isMine, isRoomConversation, stripMarkers, turns, type Author, type ChatEvent } from "./thread";
+import { authorName, isMine, isRoomConversation, needsAnswer, stripMarkers, turns, type Author, type ChatEvent } from "./thread";
 
 export interface Item {
   key: string;
@@ -27,6 +27,7 @@ export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concie
     .filter((t) => !isMine(t, viewer))
     .map((t) => (t.posted ? { key: `posted|${t.id}`, who: concierge, text: t.replies[0]?.text ?? "" } : { key: `sent|${t.id}`, who: authorName(t.author), text: t.text }));
   for (const e of events) {
+    if (e.type === "agent_chat" && needsAnswer(e.text)) out.push({ key: `agent_chat|${e.id}`, who: e.from.name, text: e.text });
     const t = mine.get(e.id);
     if (!t) continue;
     if (e.type === "reply" && e.is_final && !isRoomConversation(e.text)) out.push({ key: `reply|${e.id}|${e.file}`, who: t.label, text: e.text });

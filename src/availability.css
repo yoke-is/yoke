@@ -1,0 +1,16 @@
+.availability { position: relative; display: inline-flex; align-items: center; gap: 3px; flex: none; margin-left: 4px; }
+.availability-modes { display: inline-flex; padding: 2px; border: 1px solid var(--rule); border-radius: 6px; }
+.availability-modes button { padding: 4px 8px; border-radius: 4px; color: var(--muted); font-size: 12px; }
+.availability-modes button[aria-pressed="true"] { background: var(--side-sel); color: var(--ink); font-weight: 600; }
+.availability-modes button:disabled { opacity: .65; }
+.availability-settings { padding: 5px 2px; display: flex; color: var(--muted); }
+.availability-note { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); max-width: 120px; text-align: left; }
+.availability-note.problem { color: var(--danger); }
+.availability-popover { position: absolute; top: 35px; right: 0; z-index: 35; width: 320px; padding: 14px; background: var(--white); color: var(--ink); border: 1px solid var(--rule); border-radius: 8px; box-shadow: 0 6px 24px #0002; font-size: 12px; line-height: 1.5; white-space: normal; }
+.availability-heading { display: flex; align-items: center; justify-content: space-between; }
+.availability-popover h3, .availability-popover h4 { margin: 0; font-size: 12px; }
+.availability-popover h4 { margin-top: 12px; }
+.availability-popover p { margin: 6px 0; }
+.availability-popover label { display: grid; gap: 4px; margin: 12px 0 6px; }
+.availability-popover select { padding: 5px; color: var(--ink); background: var(--white); border: 1px solid var(--rule); border-radius: 4px; }
+.availability-error { color: var(--danger); }

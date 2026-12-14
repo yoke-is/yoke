@@ -2,7 +2,7 @@
 // the message box, images as thumbnails), and the notes above the box about attaching. Each
 // project keeps its own, like its draft.
 import { open } from "@tauri-apps/plugin-dialog";
-import { Paperclip, PenLine, SquareDashed, X } from "lucide";
+import { Paperclip, SquareDashed, X } from "lucide";
 import { loadAdapter, type CanvasAdapter, type CanvasEditor } from "../canvas/adapter";
 import { openInlineSketch, dropSketches } from "./inlineSketch";
 import { connectionsRunning } from "../stopSignal";
@@ -13,7 +13,7 @@ import { blobToBase64 } from "../base64";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
 import type { UiError } from "../logic";
-import { iconButton } from "./icons";
+import { CanvasIcon, iconButton } from "./icons";
 
 const files = new Map<string, Attachment[]>();
 /** What the strip says besides the files: why something failed, or the Screen Recording card. */
@@ -267,7 +267,7 @@ export function attachIcons(project: () => Project | null): HTMLButtonElement[] 
   return [
     iconButton(Paperclip, "Attach a file", on(attachFile), "vc-tool"),
     iconButton(SquareDashed, "Take a screenshot", on(screenshot), "vc-tool"),
-    iconButton(PenLine, "Draw on a canvas", on(draw), "vc-tool"),
+    iconButton(CanvasIcon, "Draw on a canvas", on(draw), "vc-tool"),
   ];
 }
 

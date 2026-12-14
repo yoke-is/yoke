@@ -4,6 +4,9 @@ import type { Project } from "../logic";
 
 const calls: [string, Record<string, unknown> | undefined][] = [];
 let memory: unknown = { state: "off" };
+let holdFeedback: Promise<void> | null = null;
+let feedbackFails = false;
+let allowFails = false;
 let listFails = false;
 let holdSave: Promise<void> | null = null;
 let saveFails = false;
@@ -21,7 +24,19 @@ vi.mock("../board", () => ({ openBead }));
 vi.mock("../app", () => ({
   call: vi.fn(async (cmd: string, a?: Record<string, unknown>) => {
     calls.push([cmd, a]);
-    if (cmd === "memory_read") return memory;
+    if (cmd === "memory_read") return structuredClone(memory);
+    if (cmd === "allow_memory_agents") {
+      if (allowFails) throw { kind: "failed", message: "Couldn't save Settings" };
+      memory = { ...(memory as object), ask_agents: false };
+      return null;
+    }
+    if (cmd === "memory_feedback") {
+      if (holdFeedback) await holdFeedback;
+      if (feedbackFails) throw { kind: "failed", message: "Could not keep feedback" };
+      const current = memory as { feedback?: unknown[] };
+      current.feedback = a?.dismissed ? [{ action: 1, moment: a.moment, dismissed: true, actor: "Ada", at: 1000 }] : [];
+      return current.feedback;
+    }
     if (cmd === "memories_list") {
       if (listFails) throw { kind: "failed", message: "bd is busy" };
       return saved;
@@ -42,7 +57,7 @@ vi.mock("../app", () => ({
   state: { projects: [], role: "host" },
 }));
 
-const { focusMemory, memoryView, resetMemory } = await import("./memoryView");
+const { focusMemory, memoryView, resetMemory, leaveMemory } = await import("./memoryView");
 const p: Project = { id: "p1", name: "Search", folder: "/x", kitchen: { host: "local", name: "search" } };
 const flush = () => new Promise((r) => setTimeout(r, 0));
 const moment = (id: string, kind: string, text: string, key: string, at: number, human?: string | null, message?: string) => ({ id, kind, title: null, text, speaker: { key, name: key.split(":")[1] }, at, turn_ids: [], human, message });
@@ -58,6 +73,9 @@ async function drawn(): Promise<HTMLElement> {
 
 afterEach(() => {
   resetMemory();
+  holdFeedback = null;
+  feedbackFails = false;
+  allowFails = false;
   calls.length = 0;
   document.body.replaceChildren();
 });
@@ -138,6 +156,19 @@ describe("the Memory view", () => {
     expect(el.textContent).toContain("may miss secrets");
   });
 
+  it("says when Memory read with the person's own Sparkle key, without offering Try again", async () => {
+    memory = { state: "ready", moments: [], key: "own" };
+    let el = await drawn();
+    const note = el.querySelector(".mem-notice")!;
+    expect(note.textContent).toBe("Using your own Sparkle key instead of Yoke credits.");
+    expect(note.querySelector("button")).toBeNull();
+    document.body.replaceChildren();
+    resetMemory();
+    memory = { state: "ready", moments: [] };
+    el = await drawn();
+    expect(el.querySelector(".mem-notice")).toBeNull();
+  });
+
   it("says Sparkle is still reading lines just sent, and says nothing once it isn't", async () => {
     memory = { state: "ready", moments: [], reading: true };
     let el = await drawn();
@@ -147,6 +178,34 @@ describe("the Memory view", () => {
     memory = { state: "ready", moments: [], reading: false };
     el = await drawn();
     expect(el.querySelector(".mem-notice")).toBeNull();
+  });
+
+  it("asks once before sending a project's agent conversations, and stops asking once allowed", async () => {
+    memory = { state: "ready", moments: [], ask_agents: true };
+    const { render } = await import("../app");
+    vi.mocked(render).mockImplementation(() => document.body.replaceChildren(memoryView(p)));
+    try {
+      const el = await drawn();
+      const ask = el.querySelector<HTMLElement>('[aria-label="Agent conversations"]')!;
+      expect(ask.textContent).toContain("Until you allow it, Memory sends this project's chat as before, without those.");
+      allowFails = true;
+      [...ask.querySelectorAll("button")].find((b) => b.textContent === "Send agent conversations too")!.click();
+      await flush();
+      expect(document.querySelector('[aria-label="Agent conversations"] [role="alert"]')!.textContent).toBe("Couldn't save Settings");
+      allowFails = false;
+      [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Agent conversations"] button')].find((b) => b.textContent === "Send agent conversations too")!.click();
+      await flush();
+      await flush();
+      expect(calls.filter(([c]) => c === "allow_memory_agents")).toEqual([["allow_memory_agents", { id: "p1" }], ["allow_memory_agents", { id: "p1" }]]);
+      expect(calls.filter(([c]) => c === "memory_read")).toHaveLength(2);
+      expect(document.querySelector('[aria-label="Agent conversations"]')).toBeNull();
+    } finally { vi.mocked(render).mockReset(); }
+  });
+
+  it("asks nothing about agent conversations for a project already allowed", async () => {
+    memory = { state: "ready", moments: [] };
+    const el = await drawn();
+    expect(el.querySelector('[aria-label="Agent conversations"]')).toBeNull();
   });
 
   it("says Sparkle is off and points to Settings, and still shows saved memories", async () => {
@@ -590,4 +649,53 @@ it("keeps the focused thought while the history author filter changes", async ()
   [...pane.querySelectorAll<HTMLButtonElement>(".mem-filter button")].find((b) => b.textContent === "All")!.click();
   pane = draw();
   expect(pane.querySelector('[data-id="filter-person"]')?.classList.contains("on")).toBe(true);
+});
+
+it("dismisses a found moment and restores persistent Undo after reopening Memory", async () => {
+  memory = { state: "ready", moments: [moment("found-a", "memory", "Keep release receipts", "person:Ada", 1000)], feedback: [] };
+  let el = await drawn();
+  const dismiss = [...el.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Dismiss find");
+  expect(dismiss).toBeDefined();
+  dismiss!.click();
+  await flush();
+  el = memoryView(p);
+  expect(el.querySelector('[data-id="found-a"]')).toBeNull();
+  resetMemory();
+  el = await drawn();
+  expect(el.textContent).toContain("Dismissed finds (1)");
+  expect(el.textContent).toContain("dismissed by Ada");
+  const undo = [...el.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Undo dismissal");
+  expect(undo).toBeDefined();
+  undo!.click();
+  await flush();
+  el = memoryView(p);
+  expect(el.querySelector('[data-id="found-a"]')).not.toBeNull();
+  expect(calls).toContainEqual(["memory_feedback", { id: "p1", moment: "found-a", dismissed: false, expected: 1 }]);
+});
+
+it("waits for pending feedback before reopening and keeps failed dismissals visible", async () => {
+  memory = { state: "ready", moments: [moment("found-a", "memory", "Keep release receipts", "person:Ada", 1000)], feedback: [] };
+  let el = await drawn();
+  feedbackFails = true;
+  [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Dismiss find")!.click();
+  await flush();
+  el = memoryView(p);
+  expect(el.querySelector('[data-id="found-a"]')).not.toBeNull();
+  expect(el.textContent).toContain("Could not keep feedback");
+  feedbackFails = false;
+  let release!: () => void;
+  holdFeedback = new Promise<void>((resolve) => { release = resolve; });
+  [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Dismiss find")!.click();
+  await flush();
+  const reads = calls.filter(([cmd]) => cmd === "memory_read").length;
+  leaveMemory();
+  memoryView(p);
+  await flush();
+  expect(calls.filter(([cmd]) => cmd === "memory_read")).toHaveLength(reads);
+  release();
+  await flush();
+  await flush();
+  el = memoryView(p);
+  expect(el.querySelector('[data-id="found-a"]')).toBeNull();
+  expect(el.textContent).toContain("Dismissed finds (1)");
 });
