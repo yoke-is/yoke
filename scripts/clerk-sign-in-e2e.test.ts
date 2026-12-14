@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 // @ts-expect-error: plain .mjs script without type declarations
-import { authorizeUrl, checkTarget, claims, SCOPES, verdict } from "./clerk-sign-in-e2e.mjs";
+import { authorizeUrl, checkTarget, claims, SCOPES, signInStart, verdict } from "./clerk-sign-in-e2e.mjs";
 
 const jwt = (body: string) => ["h", Buffer.from(body).toString("base64url"), "s"].join(".");
 
@@ -55,5 +55,17 @@ describe("clerk sign-in e2e harness", () => {
     expect(verdict(claims(jwt('{"org_id":"org_1"}'))).pass).toBe(true);
     expect(verdict(claims(jwt('{"sub":"user_1"}')))).toEqual({ pass: false, why: expect.stringMatching(/Project access is not ready yet/) });
     expect(verdict(null).pass).toBe(false);
+  });
+
+  it("starts a sharing sign-in at the relay's page with resume=, as auth.rs does, and a join directly", () => {
+    const authorize = authorizeUrl("https://x.clerk.accounts.dev", "cid", "http://127.0.0.1:5/callback", "ch", "st");
+    const start = new URL(signInStart("app", "https://relay-staging.yoke.is/", authorize));
+    expect(start.origin + start.pathname).toBe("https://relay-staging.yoke.is/sign-in");
+    expect([...start.searchParams.keys()]).toEqual(["resume"]);
+    expect(start.searchParams.get("resume")).toBe(authorize);
+    expect(start.search).not.toMatch(/resume=.*[&?=]/);
+    expect(signInStart("join", "https://relay-staging.yoke.is", authorize)).toBe(authorize);
+    const rs = readFileSync(new URL("../src-tauri/src/auth.rs", import.meta.url), "utf8");
+    expect(rs).toContain('"{}/sign-in?resume={}"');
   });
 });
