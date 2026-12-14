@@ -807,6 +807,10 @@ mockIPC(async (cmd, args) => {
       // Remote outage fixtures retain an earlier confirmed sighting, without real SSH.
       if (p && p.kitchen.host !== "local" && params.has("remote")) {
         rememberRemote(p, remoteLastSeen);
+        if (params.get("remote") === "identity") throw { kind: "unreachable", message: "REMOTE HOST IDENTIFICATION HAS CHANGED! Host key verification failed." };
+        if (params.get("remote") === "local-access") throw { kind: "unreachable", message: "couldn't execute ssh: Permission denied (os error 13)" };
+        if (params.get("remote") === "local-key") throw { kind: "unreachable", message: 'Load key "/Users/me/.ssh/key": Permission denied\nuser@imac: Permission denied (publickey)' };
+        if (params.get("remote") === "login") throw { kind: "unreachable", message: "user@imac: Permission denied (publickey,password)." };
         if (params.get("remote") === "refused") throw { kind: "unreachable", message: "ssh: connect to host imac port 22: Connection refused" };
         if (params.get("remote") === "dns") throw { kind: "unreachable", message: "ssh: Could not resolve hostname imac" };
         if (params.get("remote") === "swarm-down") throw { kind: "failed", message: "kitchen daemon is not running" };
