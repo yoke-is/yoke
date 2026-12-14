@@ -191,3 +191,54 @@ it("describes roster observations without attributing an unrecorded lifecycle ac
   expect([...document.querySelectorAll('.agent-chat-direction')].map((n) => n.textContent)).toEqual(["engjoined the roster", "engleft the roster"]);
   expect(document.querySelector('details.agent-chat')?.hasAttribute('open')).toBe(false);
 });
+
+/** A long project's log: `n` agent lines, oldest first. */
+const longLog = (n: number, from = 0) => Array.from({ length: n }, (_, i) => ({ type: "agent_chat" as const, id: `L${from + i}`, at: from + i + 1, from: { name: "AD", project: "long" }, to: { name: "AP", project: "remote" }, text: `Line **${from + i}** with a [link](https://example.com)` }));
+
+async function openLog(id: string) {
+  const log = await import("./agentChatLogPanel");
+  if (!log.agentChatLogOpen(id)) log.toggleAgentChatLog(id);
+  return log;
+}
+
+it("draws a bounded window of a long agent log, so a redraw costs the same at 3,000 lines as at 200", async () => {
+  const { chat } = await import("../chat");
+  const log = await openLog("long");
+  const long = { ...p, id: "long" };
+  chat.threads.set("long", longLog(3000));
+  const panel = log.agentChatLogPanel(long as never)!;
+  const list = panel.querySelector<HTMLElement>(".agent-chat-log")!;
+  const rows = [...list.querySelectorAll<HTMLElement>("details.agent-chat")];
+  expect(rows).toHaveLength(log.LOG_PAGE);
+  expect(rows.at(-1)!.dataset.msg).toBe("L2999");
+  expect(rows[0].dataset.msg).toBe(`L${3000 - log.LOG_PAGE}`);
+  // The DOM a redraw re-attaches stays small: about a dozen nodes per drawn row.
+  expect(list.getElementsByTagName("*").length).toBeLessThan(log.LOG_PAGE * 15);
+  expect(list.querySelector(".agent-log-earlier")?.textContent).toBe(`Show ${log.LOG_PAGE} earlier (${3000 - log.LOG_PAGE} more)`);
+});
+
+it("draws earlier lines on request and keeps the window still while scrolled up as new lines arrive", async () => {
+  const { chat } = await import("../chat");
+  const log = await openLog("long2");
+  const long = { ...p, id: "long2" };
+  chat.threads.set("long2", longLog(500));
+  const ids = () => [...log.agentChatLogPanel(long as never)!.querySelectorAll<HTMLElement>("details.agent-chat")].map((r) => r.dataset.msg);
+  expect(ids()).toHaveLength(log.LOG_PAGE);
+  const list = log.agentChatLogPanel(long as never)!.querySelector<HTMLElement>(".agent-chat-log")!;
+  document.body.replaceChildren(list);
+  list.querySelector<HTMLButtonElement>(".agent-log-earlier")!.click();
+  expect(app.render).toHaveBeenCalled();
+  let drawn = ids();
+  expect(drawn).toHaveLength(2 * log.LOG_PAGE);
+  expect(drawn[0]).toBe(`L${500 - 2 * log.LOG_PAGE}`);
+  // Scrolled up reading: new lines append below without dropping the oldest drawn line.
+  chat.threads.set("long2", [...longLog(500), ...longLog(5, 500)]);
+  drawn = ids();
+  expect(drawn[0]).toBe(`L${500 - 2 * log.LOG_PAGE}`);
+  expect(drawn.at(-1)).toBe("L504");
+  // The last press reveals only what is left, then the button goes.
+  list.querySelector<HTMLButtonElement>(".agent-log-earlier")!.click();
+  drawn = ids();
+  expect(drawn).toHaveLength(505);
+  expect(log.agentChatLogPanel(long as never)!.querySelector(".agent-log-earlier")).toBeNull();
+});
