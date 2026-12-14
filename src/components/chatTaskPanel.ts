@@ -7,6 +7,8 @@ import { taskDetailsView } from "./boardView";
 interface Request { project: string; id: string; back: HTMLElement | null }
 let requested: Request | null = null;
 let mounted: Request | null = null;
+/** The Board element the open task was shown in; a new one has no task open yet. */
+let mountedEl: HTMLElement | null = null;
 
 export function openChatTask(project: string, id: string, back: HTMLElement | null) {
   requested = {project, id, back};
@@ -17,6 +19,7 @@ export function openChatTask(project: string, id: string, back: HTMLElement | nu
 export function clearChatTask() {
   requested = null;
   mounted = null;
+  mountedEl = null;
 }
 
 function close() {
@@ -38,8 +41,11 @@ export function chatTaskPanel(p: Project): HTMLElement | null {
     setView("board");
     filterBoardLabel(label);
   });
-  if (mounted !== request) {
+  // The agent chat log can take this column, which stops the Board; when the panel comes back
+  // its Board is new and must open the task again.
+  if (mounted !== request || mountedEl !== el) {
     mounted = request;
+    mountedEl = el;
     queueMicrotask(() => {
       if (requested === request) openBead(request.id);
     });

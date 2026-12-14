@@ -73,10 +73,12 @@ const meterOf = (...used: number[]) => ({ windows: used.map((u, i) => ({ name: i
 // The plan-limit banner: `?accounts&limit=96` sets the first account's 5-hour use; `&solo` leaves
 // it the only Claude account, so the banner says Yoke will stop soon.
 const limitPct = Number(params.get("limit") ?? 62);
+// `?spend=92` gives this Mac's Claude login a monthly spend cap at 92% used; the work account's reads unknown.
+const spendOf = params.has("spend") ? { used_percent: Number(params.get("spend")) || 0, as_of: Math.floor(Date.now() / 1000) } : null;
 const savedAccounts: Record<string, unknown>[] = params.has("accounts")
   ? [
-      mockAccount("claude-default", "claude", "This Mac's Claude login", { email: "me@example.com", meter: meterOf(limitPct, 81) }),
-      ...(params.has("solo") ? [] : [mockAccount("01jwork", "claude", "work@example.com", { email: "work@example.com", meter: meterOf(12, 34) })]),
+      mockAccount("claude-default", "claude", "This Mac's Claude login", { email: "me@example.com", meter: meterOf(limitPct, 81), spend: spendOf }),
+      ...(params.has("solo") ? [] : [mockAccount("01jwork", "claude", "work@example.com", { email: "work@example.com", meter: meterOf(12, 34), spend: params.has("spend") ? { used_percent: null, as_of: Math.floor(Date.now() / 1000) } : null })]),
       mockAccount("codex-default", "codex", "This Mac's Codex login"),
     ]
   : [];
@@ -208,7 +210,7 @@ const bead = (b: Record<string, unknown>) => ({
   description: "", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...b,
 });
 
-const MOCK_PERSON = { user_id: "user_mock", name: "Ana Lee", email: "ana@example.com", org: "org_mock", org_name: "Hooli hackathon" };
+const MOCK_PERSON = { user_id: "user_mock", name: params.has("firstsignin") ? "DROdio" : "Ana Lee", email: "ana@example.com", org: "org_mock", org_name: params.has("firstsignin") ? "Yoke project" : "Hooli hackathon" };
 let person: typeof MOCK_PERSON | null = params.has("signedin") ? MOCK_PERSON : null;
 let inviteTaken = false;
 
@@ -670,7 +672,6 @@ mockIPC(async (cmd, args) => {
       if (a.expectedUser !== person?.user_id) throw { kind: "account", message: "A different account is signed in now. Close this and try again." };
       return (person = null);
     case "auth_cancel_sign_in":
-    case "auth_manage_team":
       return null;
     // `?stopped`: the window opens stopped, as after a relaunch.
     case "stop_state":
