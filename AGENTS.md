@@ -121,7 +121,7 @@ A release is cut on a person's Mac with `scripts/release-local.sh --notes FILE` 
 - Fix a gap in yoke-is/yoke-site, or let it through with `--waive KEY=REASON` (`docs`, `docs-release`, `features`, `changelog:SHA7`) and a reason a reader would accept. The reason is kept in the gate's report (`release-gate.log` next to the bundle).
 - The docs page must say it covers the release being cut ("These docs cover the current release, vX.Y.Z"); a stale version there is a `docs-release` gap.
 - Post-publish: the docs stamp and the Features page describe only shipped releases, so they're updated right after publishing, not before. When the release's only site gaps are these, waive `docs-release` and `features` with that reason, then open the yoke-site PR as soon as the release is published: the stamp moves to vX.Y.Z, and Features gains the release's new features.
-- Changelog gaps only warn while changelog-sync's latest run on main failed, and block again once it succeeds. A commit changelog-sync judged not user-facing has no entry, so it needs a `changelog:SHA7` waiver.
+- Changelog gaps only warn while changelog-sync's latest run on main failed, and block again once it succeeds. A commit changelog-sync judged not user-facing has no entry, but yoke.is/changelog/handled.json lists it as handled, so it needs no waiver; the gate lists those commits in its report.
 - The release notes (`--notes`) are plain language, with a "What's new" section; they also feed the in-app What's new and latest.json.
 - In What's new, each `###` section gets a banner, and a bullet ending in `<!-- demo:ID -->` gets that demo's thumbnail (ids in `src/components/whatsNewDemos.ts`; GitHub doesn't show the comment). A bullet for a feature with no demo yet gets none.
 
