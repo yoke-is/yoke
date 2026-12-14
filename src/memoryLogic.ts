@@ -258,5 +258,5 @@ export function splitMemoryKeys(text: string, known: (key: string) => boolean = 
 export function missingNote(missing: string[] | undefined): string | null {
   if (!missing?.length) return null;
   const names = missing.map((k) => `"${k}"`).join(" and ");
-  return `Sparkle is missing these live custom moments in your organization: ${names}. Memory can show other moments while these are unavailable.`;
+  return `The Sparkle account Memory reads with has no ${names} finder switched on, so Sparkle won't find those here. Its other finds and your saved memories still show.`;
 }

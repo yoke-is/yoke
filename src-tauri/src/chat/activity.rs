@@ -86,9 +86,14 @@ fn key(project: &str, kitchen: &str, kind: &str, source: &str) -> String {
 impl Threads {
     /// Host-only local observation. A capture failure is visible and does not
     /// discard replies arriving through their normal channel.
-    pub fn poll_with_activity(&self, bridge: &KitchenBridge, thread: &str) -> Result<Polled> {
+    pub fn poll_with_activity(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        since: Option<u64>,
+    ) -> Result<Polled> {
         let capture = self.capture_activity(bridge, thread);
-        let mut result = self.poll(bridge, thread)?;
+        let mut result = self.poll_since(bridge, thread, since)?;
         if let Err(error) = capture {
             result.errors.push((
                 thread.into(),
@@ -534,20 +539,20 @@ mod tests {
         let t = Threads::new(rig.bridge.store().dir());
         // The default rig returns compact status, not full history: reject it
         // rather than treating missing arrays as an empty roster.
-        let polled = t.poll_with_activity(&rig.bridge, &p.id).unwrap();
+        let polled = t.poll_with_activity(&rig.bridge, &p.id, None).unwrap();
         assert_eq!(polled.errors.len(), 1);
         assert!(polled.events.is_empty());
         let remote = rig.project("box", "remote", "/");
         let calls = rig.calls().len();
         assert!(t
-            .poll_with_activity(&rig.bridge, &remote.id)
+            .poll_with_activity(&rig.bridge, &remote.id, None)
             .unwrap()
             .errors
             .is_empty());
         assert_eq!(rig.calls().len(), calls);
         let unattached = rig.project(LOCAL, "", "/");
         assert!(t
-            .poll_with_activity(&rig.bridge, &unattached.id)
+            .poll_with_activity(&rig.bridge, &unattached.id, None)
             .unwrap()
             .errors
             .is_empty());
@@ -573,7 +578,7 @@ mod polling_tests {
         let rig = Rig::with_status(&value.to_string());
         let p = rig.project(LOCAL, "local", "/");
         let t = Threads::new(rig.bridge.store().dir());
-        let first = t.poll_with_activity(&rig.bridge, &p.id).unwrap();
+        let first = t.poll_with_activity(&rig.bridge, &p.id, None).unwrap();
         assert!(first.errors.is_empty());
         assert_eq!(first.events.len(), 1);
         let script = rig.dir.path().join("kitchen");
@@ -583,7 +588,9 @@ mod polling_tests {
         assert_ne!(expired, text);
         fs::write(&script, expired).unwrap();
         let reopened = Threads::new(rig.bridge.store().dir());
-        let again = reopened.poll_with_activity(&rig.bridge, &p.id).unwrap();
+        let again = reopened
+            .poll_with_activity(&rig.bridge, &p.id, None)
+            .unwrap();
         assert!(again.errors.is_empty());
         assert_eq!(again.events, first.events);
         let calls = rig.calls();
@@ -603,7 +610,7 @@ mod polling_tests {
         let p = rig.project(LOCAL, "local", "/");
         let p = rig.bridge.store().set_chief(&p.id, "AD").unwrap();
         let t = Threads::new(rig.bridge.store().dir());
-        let captured = t.poll_with_activity(&rig.bridge, &p.id).unwrap();
+        let captured = t.poll_with_activity(&rig.bridge, &p.id, None).unwrap();
         assert!(captured.errors.is_empty(), "{:?}", captured.errors);
         assert!(captured.events.iter().any(|event| matches!(
             event,
@@ -625,7 +632,7 @@ mod polling_tests {
         let reopened = Threads::new(rig.bridge.store().dir());
         assert_eq!(
             reopened
-                .poll_with_activity(&rig.bridge, &p.id)
+                .poll_with_activity(&rig.bridge, &p.id, None)
                 .unwrap()
                 .events,
             captured.events

@@ -1,4 +1,4 @@
-import { agentPreview, showsAgentChats, visibleChatEvents, type AgentChat } from "../agentChatLogic";
+import { agentChatLog, agentPreview, interleaveByTime, projectChatEvents, type AgentChat } from "../agentChatLogic";
 import { chatPreferencePerson } from "../agentChatPreference";
 import { agentReferences } from "./agentReference";
 import { agents } from "../agents";
@@ -13,7 +13,7 @@ import { button, h } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
 import { conciergeName } from "../agentLogic";
 import { retireText } from "../autoRetire";
-import { cookMentionables, elapsed, notFiled, mentionables, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, splitBeadIds, splitMentions, stripMarkers, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { composer } from "./composer";
 import { runAction, terminalDrawer } from "./terminalDrawer";
@@ -30,12 +30,13 @@ import { iconButton } from "./icons";
 import { Trash2 } from "lucide";
 import { msgMenu } from "./msgMenu";
 import { memoryPill } from "./memoryReference";
+import { unwrapPills } from "./pillParens";
 import { splitMemoryKeys } from "../memoryLogic";
 import { focusMemory, savedMemory, savedTrail } from "./memoryView";
 
 // The thread's scroll box and its prompt rail are kept per project: a render re-attaches
 // them, and the browser resets a detached box's scroll, so its position is put back after.
-const scrollers = new Map<string, { el: HTMLElement; rail: Rail; top: number; atBottom: boolean; mine: number; agents: Map<string, HTMLDetailsElement> }>();
+const scrollers = new Map<string, { el: HTMLElement; rail: Rail; top: number; atBottom: boolean; mine: number }>();
 
 /** A message to bring into view at the next draw of its project's thread (see `showInChat`). */
 let jump: { project: string; key: string; until: number } | null = null;
@@ -105,21 +106,14 @@ function chatMessages(p: Project, turns: Turn[], known: Mentionable[], prompts: 
       rows.push({ at, node });
     }
   }
+  // Routine agent traffic lives in the agent-to-agent chat log; only lines waiting on this viewer stay here.
   const stored = chat.threads.get(p.id) ?? [];
-  const ids = new Set(stored.filter((e) => e.type === "agent_chat").map((e) => e.id));
-  const cache = scroller(p.id).agents;
-  for (const [key, row] of cache) if (!ids.has(row.dataset.msg!)) cache.delete(key);
-  const waiting = new Set(waitingAsks(stored, chat.viewer).filter((e) => e.type === "agent_chat").map((e) => e.id));
-  const events = visibleChatEvents(stored, showsAgentChats(chatPreferencePerson()), chat.viewer);
-  const agents = events.filter((e): e is AgentChat => e.type === "agent_chat").sort((a, b) => a.at - b.at);
-  for (const e of agents) {
-    const before = rows.findIndex((row) => row.at > e.at);
-    rows.splice(before < 0 ? rows.length : before, 0, { at: e.at, node: agentMessage(p, e, waiting.has(e.id)) });
-  }
-  return rows.map((r) => r.node);
+  const asks = agentChatLog(projectChatEvents(stored, chat.viewer));
+  return interleaveByTime(rows, asks.map((e) => ({ at: e.at, node: agentMessage(p, e, true) }))).map((r) => r.node);
 }
 
-function agentMessage(p: Project, e: AgentChat, needsYou: boolean): HTMLElement {
+/** One agent line; `cache` keeps each collapsed row's element, so its open state and focus survive redraws. */
+export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache = new Map<string, HTMLDetailsElement>()): HTMLElement {
   const text = stripMarkers(e.text);
   const context = { kind: "chat-message" as const, project: p.name, id: e.id, from: e.from.name, to: e.to.name, text };
   const pill = (agent: AgentChat["from"]) => h("span", { class: "chat-agent-pill", title: [agent.name, agent.mac, state.projects.find((p) => p.id === agent.project)?.name].filter(Boolean).join(" · ") }, agent.name);
@@ -134,7 +128,6 @@ function agentMessage(p: Project, e: AgentChat, needsYou: boolean): HTMLElement 
       h("div", { class: "who" }, h("b", { class: "agent-needs-label" }, "Needs you"), direction()), header(), ...paragraphs(p, text, `${p.id}:${e.id}`)), context);
   }
   // Reuse the native disclosure: its open state and keyboard focus survive polling redraws.
-  const cache = scroller(p.id).agents;
   const key = JSON.stringify([chatPreferencePerson(), e.id]);
   let row = cache.get(key);
   if (!row) {
@@ -155,7 +148,7 @@ function scroller(id: string) {
   let s = scrollers.get(id);
   if (!s) {
     const el = h("div", { class: "thread" });
-    const made = { el, rail: promptRail(el, []), top: 0, atBottom: true, mine: 0, agents: new Map<string, HTMLDetailsElement>() };
+    const made = { el, rail: promptRail(el, []), top: 0, atBottom: true, mine: 0 };
     el.addEventListener("scroll", () => {
       if (!el.isConnected) return;
       made.top = el.scrollTop;
@@ -192,7 +185,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
     h(
       "div",
       { class: "bubble" },
-      ...markdown(t.text, (run) => splitMentions(run, known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : agentRuns(p, beadRuns(p, r.text)))), undefined, `${p.id}:${t.id}`),
+      ...markdown(t.text, (run) => splitMentions(run, known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : agentRuns(p, unwrapPills(beadRuns(p, r.text))))), undefined, `${p.id}:${t.id}`),
       mine ? copyButton(() => t.text, "Copy message") : null,
       mine ? msgMenu(() => t.text) : null,
     ),
@@ -318,9 +311,9 @@ function paragraphs(p: Project, text: string, scope: string): HTMLElement[] {
     (t) =>
       // Memory keys first: a key may be a bead id (mem:srch-44), and then it's the key.
       // Plain confirmation phrases only; Markdown code remains literal.
-      splitMemoryKeys(t.replace(/(?:Saved as|added to memory)\s+(mem:([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?))/gi, (whole, ref: string, key: string) => savedMemory(p.id, key) ? `Memory saved ${ref}` : whole)).flatMap((m) =>
-        m.key ? [memoryChip(m.key, p.id)] : agentRuns(p, beadRuns(p, m.text)),
-      ),
+      agentRuns(p, unwrapPills(splitMemoryKeys(t.replace(/(?:Saved as|added to memory)\s+(mem:([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?))/gi, (whole, ref: string, key: string) => savedMemory(p.id, key) ? `Memory saved ${ref}` : whole)).flatMap((m) =>
+        m.key ? [memoryChip(m.key, p.id)] : beadRuns(p, m.text),
+      ))),
     runAction(p),
     scope,
   );
