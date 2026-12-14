@@ -123,7 +123,7 @@ function agentMessage(p: Project, e: AgentChat, needsYou: boolean): HTMLElement 
   const text = stripMarkers(e.text);
   const context = { kind: "chat-message" as const, project: p.name, id: e.id, from: e.from.name, to: e.to.name, text };
   const pill = (agent: AgentChat["from"]) => h("span", { class: "chat-agent-pill", title: [agent.name, agent.mac, state.projects.find((p) => p.id === agent.project)?.name].filter(Boolean).join(" · ") }, agent.name);
-  // "hired" and "clocked_out" are the stored activity names; people read "started" and "stopped".
+  // "hired" and "clocked_out" are the stored activity names; people read "added" and "stopped".
   const direction = () => e.observed && (e.activity === "hired" || e.activity === "clocked_out")
     ? h("span", { class: "agent-chat-direction" }, pill(e.to), h("span", {}, e.activity === "hired" ? "joined the roster" : "left the roster"))
     : h("span", { class: "agent-chat-direction" }, pill(e.from), h("span", {}, e.activity === "hired" ? "added" : e.activity === "clocked_out" ? "stopped" : "→"), pill(e.to));
