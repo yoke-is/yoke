@@ -993,6 +993,22 @@ describe("idle storage", () => {
     });
   });
 
+  it("prunes while a socket is open, and still wakes first for that socket", async () => {
+    const r = await createRoom();
+    const host = await authed(r.room, r.hostToken);
+    host.send({ type: "event", body: "old" });
+    await host.quiet(100);
+    await runInDurableObject(stub(r.room), async (relay: Room, state) => {
+      state.storage.sql.exec("UPDATE frames SET ts = ?", Date.now() - BACKLOG_MS - 1000);
+      await relay.alarm();
+      expect(state.storage.sql.exec("SELECT seq FROM frames").toArray()).toEqual([]);
+      // The open socket's membership recheck is due well before any cleanup could be.
+      const at = await state.storage.getAlarm();
+      expect(at).not.toBeNull();
+      expect(at!).toBeLessThanOrEqual(Date.now() + MEMBER_TTL_MS);
+    });
+  });
+
   it("a room with no frames, invites or sockets sets no alarm", async () => {
     const r = await createRoom();
     await runInDurableObject(stub(r.room), async (relay: Room, state) => {
