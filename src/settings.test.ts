@@ -207,75 +207,34 @@ describe("Settings: Memory", () => {
       expect(call).toHaveBeenCalledWith("set_sparkle", { id: "p1", on: true });
       expect(el.querySelector<HTMLInputElement>('input[name="sparkle_p1"]')!.checked).toBe(true);
 
-      const key = el.querySelector<HTMLInputElement>('input[name="sparkle_key"]')!;
-      expect(key.type).toBe("password");
-      key.value = "spk_test_abc";
-      key.dispatchEvent(new Event("input"));
-      [...key.parentElement!.querySelectorAll("button")].find((b) => b.textContent === "Save")!.click();
-      await flush();
-      expect(call).toHaveBeenCalledWith("set_sparkle_key", { key: "spk_test_abc" });
-      expect(key.value).toBe("");
-      expect(el.textContent).not.toContain("spk_test_abc");
       expect(el.querySelector('input[name="sparkle_key"]')).toBeNull();
-      expect(el.querySelector('[role="status"][aria-label="Sparkle API key status"]')?.textContent).toBe("Saved in Keychain");
+      expect(el.textContent).toContain("3 credits per minute");
+      expect(call).not.toHaveBeenCalledWith("set_sparkle_key", expect.anything());
     } finally {
       el.remove();
     }
   });
 
-  it("shows a saved key, replaces only on Save, and removes it explicitly", async () => {
+  it("lets a person remove a legacy key without offering an unmetered replacement", async () => {
     let hasKey = true;
-    const writes: string[] = [];
-    const call = vi.fn(async (cmd: string, a?: Record<string, unknown>) => {
+    const call = vi.fn(async (cmd: string) => {
       if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "", sparkle: { projects: [], has_key: hasKey } };
       if (cmd === "accounts_list") return [];
-      if (cmd === "set_sparkle_key") { writes.push(String(a?.key)); hasKey = !!a?.key; }
+      if (cmd === "set_sparkle_key") hasKey = false;
       return null;
     });
     const { closeSettings, settingsView } = await import("./settings");
     closeSettings();
     const el = settingsView(call as never);
     document.body.append(el);
-    const status = () => el.querySelector('[aria-label="Sparkle API key status"]');
-    const press = (text: string) => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === text)!.click();
     try {
       await flush();
-      expect(status()?.textContent).toBe("Saved in Keychain");
+      expect(el.textContent).toContain("Memory uses credits");
       expect(el.querySelector('input[name="sparkle_key"]')).toBeNull();
-      press("Replace");
-      const key = el.querySelector<HTMLInputElement>('input[name="sparkle_key"]')!;
-      expect(key.type).toBe("password");
-      expect(key.value).toBe("");
-      expect([...key.parentElement!.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Save")!.disabled).toBe(true);
-      key.value = "   ";
-      key.dispatchEvent(new Event("input"));
-      expect([...key.parentElement!.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Save")!.disabled).toBe(true);
-      key.value = "discarded-placeholder-key";
-      key.focus();
-      press("Cancel");
-      expect(document.activeElement?.textContent).toBe("Replace");
-      expect(writes).toEqual([]);
-      expect(status()?.textContent).toBe("Saved in Keychain");
-      press("Replace");
-      expect(key.value).toBe("");
-      key.value = "  replacement-placeholder-key  ";
-      key.focus();
-      key.dispatchEvent(new Event("input"));
-      key.blur(); // WebKit can blur to the body before a button click lands.
-      [...key.parentElement!.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Save")!.click();
+      [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Remove")!.click();
       await flush();
-      expect(writes).toEqual(["replacement-placeholder-key"]);
-      expect(document.activeElement?.textContent).toBe("Replace");
-      expect(status()?.textContent).toBe("Saved in Keychain");
-      expect(el.querySelector('input[name="sparkle_key"]')).toBeNull();
-      expect(key.value).toBe("");
-      [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Remove")!.focus();
-      press("Remove");
-      await flush();
-      expect(document.activeElement).toBe(el.querySelector('input[name="sparkle_key"]'));
-      expect(writes).toEqual(["replacement-placeholder-key", ""]);
-      expect(status()).toBeNull();
-      expect(el.querySelector<HTMLInputElement>('input[name="sparkle_key"]')!.value).toBe("");
+      expect(call).toHaveBeenCalledWith("set_sparkle_key", { key: "" });
+      expect(el.querySelector('[aria-label="Sparkle API key status"]')).toBeNull();
     } finally { el.remove(); closeSettings(); }
   });
 
@@ -295,7 +254,7 @@ describe("Settings: Memory", () => {
       [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Remove")!.click();
       await flush();
       expect(el.textContent).toContain("Keychain is unavailable.");
-      expect(el.querySelector('[aria-label="Sparkle API key status"]')?.textContent).toBe("Saved in Keychain");
+      expect(el.querySelector('[aria-label="Sparkle API key status"]')?.textContent).toBe("Saved in Keychain; Memory uses credits");
       expect(el.querySelector('input[name="sparkle_key"]')).toBeNull();
     } finally { el.remove(); closeSettings(); }
   });

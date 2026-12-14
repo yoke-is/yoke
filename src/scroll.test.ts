@@ -32,6 +32,7 @@ it.each([
   ['.epics', '<nav class="epics"></nav>'],
   ['.lane-cards', '<div data-column="backlog"><div class="lane-cards"></div></div>'],
   ['.drawer', '<aside class="drawer"></aside>'],
+  ['.task-panel-content', '<aside class="drawer"><div class="task-panel-content"></div></aside>'],
   ['.rank-menu', '<div class="rank-menu"></div>'],
   ['.mem-saved', '<ul class="mem-saved"></ul>'],
   ['.mem-timeline', '<ol class="mem-timeline"></ol>'],

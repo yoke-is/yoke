@@ -21,6 +21,8 @@ pub struct Scope {
     /// Agents in Plow chats the concierge's sous can message itself. None for every
     /// other project, or when none are set up.
     pub plow: Option<PlowAgents>,
+    /// Keep improving is on: tickets end with a retro whose lessons become retro beads.
+    pub improving: bool,
 }
 
 /// The agents a sous reaches through `plow`, and the shell command that runs it.
@@ -46,15 +48,32 @@ const PEERS: &str = "- These projects have their own kitchen and sous on this ma
   and never file its beads here:
 ";
 
+/// The retro line for a project with Keep improving on.
+const IMPROVING: &str = "- Keep improving is on for this project. End every ticket you give a cook
+  (except the improver's) by asking for a short retro: what would have made the
+  work faster, safer or clearer. The cook searches first (bd search), then files
+  each actionable lesson as a bead labeled retro (bd create -l retro), or
+  comments on the open bead it matches. The improver cook works those beads, so
+  the work order leaves them out.
+";
+
 /// How the Plow-chat agents sit in the preamble; `{{plow}}` is the command that runs plow.
 const PLOW_AGENTS: &str =
-    "- These agents answer in Plow chats that this Mac's Plow agent line is in. To
-  hand one a task, write the task to a file, send it, then read the answer:
-  {{plow}} chat send CHAT - < TASK_FILE
+    "- You may hand project work to these Plow-chat agents without an @-mention
+  from the person. Every send must go through Yoke: write a new Markdown file
+  to ~/.yoke/outbox/{{project}}/<unique-name>.md using tmp-then-rename. Its first
+  line must be <!-- yoke:plow ALIAS --> (replace ALIAS with the alias below,
+  without @); put the task text on the following lines. Yoke logs the attempt
+  in this thread before sending once through this Mac's Plow line, then records
+  the outcome.
+  Wait for the outcome in Yoke before claiming delivery. A filename is one send:
+  never reuse it. Delivery can be unknown; read the chat before deciding to retry.
+  Never use plow chat send directly: it bypasses Yoke's log and global stop.
+  To read an answer, use:
   {{plow}} chat read CHAT --limit 20
   The read is JSON, newest first; messages with \"direction\": \"outbound\" are yours.
-  A send is tried once: if it exits 5, read the chat before sending again. Name
-  the agent you asked in your reply.
+  The chat may include other people or their agents. Delivered work cannot be
+  recalled. Name the agent you asked in your reply.
 ";
 
 /// Free text that goes inside a preamble line: one line.
@@ -171,6 +190,7 @@ fn scope(id: &str) -> Scope {
         folder: "/work/proj".into(),
         peers: Vec::new(),
         plow: None,
+        improving: false,
     }
 }
 
@@ -228,6 +248,7 @@ pub fn render_with_risks(
     };
     let guest = if guest { GUEST } else { "" };
     let help = if is_help(text) { HELP } else { "" };
+    let improving = if project.improving { IMPROVING } else { "" };
     let guidelines = match guidelines.trim() {
         "" => String::new(),
         g => {
@@ -265,7 +286,10 @@ pub fn render_with_risks(
                 .collect();
             format!(
                 "{}{}\n",
-                fill(PLOW_AGENTS, &[("plow", &inline(&p.command))]),
+                fill(
+                    PLOW_AGENTS,
+                    &[("plow", &inline(&p.command)), ("project", &project.id)]
+                ),
                 lines.join("\n")
             )
         }
@@ -288,6 +312,7 @@ pub fn render_with_risks(
             ("name", &inline(&project.name)),
             ("folder", &inline(&project.folder)),
             ("guidelines", &guidelines),
+            ("improving", improving),
             ("risks", &risks),
             ("work_order", WORK_ORDER),
             ("room_ok", ROOM_OK),
@@ -385,7 +410,17 @@ mod tests {
         let body = "Attached:\n- /work/a.png\n\n![A](data:image/png;base64,aGVsbG8=)";
         let ticket = render("01JTEST", "P", &host("Pat"), body);
         assert!(ticket.contains("/work/a.png"));
-        assert!(!ticket.contains("base64,"));
+        assert!(!ticket.contains("aGVsbG8="));
+    }
+
+    #[test]
+    fn choices_arrive_as_images_in_the_reply_and_task() {
+        let t = render("01JTEST", "P", &host("Pat"), "Show the options");
+        assert!(t.contains("attach a labeled image for every option"));
+        assert!(t.contains("in both your reply and the task's comment"));
+        assert!(t.contains("![Option A](data:image/png;base64,BASE64_BYTES)"));
+        assert!(t.contains("bd comment TASK_ID --file COMMENT_FILE"));
+        assert!(t.contains("Never substitute local file paths for the images"));
     }
 
     #[test]
@@ -430,6 +465,18 @@ mod tests {
         // boardLogic.ts unblockPlan reads a comment that starts with this.
         assert!(t.contains(r#"comment on it with "Unblock: ""#));
         assert!(t.contains(r#""Unblock: approve" and Yoke offers an Approve button"#));
+    }
+
+    #[test]
+    fn a_request_to_the_person_is_labelled_and_the_label_goes_when_work_resumes() {
+        let t = render("01J", "P", &host("Pat"), "x");
+        // The Board reads needs-you as "waiting on the person", whatever the status says.
+        assert!(t.contains("bd update ID --add-label needs-you"));
+        assert!(t.contains("bd update ID --claim --remove-label needs-you"));
+        assert!(t.contains("bd update ID --status in_progress --remove-label needs-you"));
+        assert!(t.contains("never keeps needs-you"));
+        // Unblock text is for the person: no internal ids or field names.
+        assert!(t.contains("no internal ids, field names or tool jargon"));
     }
 
     #[test]
@@ -670,6 +717,34 @@ mod tests {
     }
 
     #[test]
+    fn keep_improving_adds_the_retro_line_only_when_on() {
+        let off = render("01J", "P", &host("Pat"), "x");
+        assert!(!off.contains("Keep improving"));
+        let on = render_with(
+            "01J",
+            &Scope {
+                improving: true,
+                ..scope("P")
+            },
+            &host("Pat"),
+            "",
+            "x",
+            0,
+        );
+        assert!(on.contains("- Keep improving is on for this project."));
+        assert!(on.contains("bd create -l retro"));
+        assert!(
+            on.contains("(except the improver's)"),
+            "its own work can't feed itself"
+        );
+        let (head, _) = on.split_once("[End of Yoke preamble.").unwrap();
+        assert!(
+            head.contains("Keep improving"),
+            "the line sits inside the preamble"
+        );
+    }
+
+    #[test]
     fn message_text_is_not_template_expanded() {
         let t = render("01J", "P", &host("Pat"), "literal {{id}} and {{user}}");
         assert!(t.ends_with("literal {{id}} and {{user}}\n"));
@@ -846,10 +921,7 @@ mod tests {
         });
         let t = render_with("01J", &s, &host("Pat"), "", "hi", 0);
         let (head, _) = t.split_once("[End of Yoke preamble").unwrap();
-        assert!(
-            head.contains("  PLOW_HOME='/h' '/bin/plow' chat send CHAT - < TASK_FILE\n"),
-            "{t}"
-        );
+        assert!(head.contains("~/.yoke/outbox/P/<unique-name>.md"), "{t}");
         // Preamble lines are indented, and an indented heredoc terminator never ends one.
         assert!(!head.contains("<<"), "{t}");
         assert!(
