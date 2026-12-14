@@ -1,4 +1,4 @@
-import { selectedProject, setView, state } from "../app";
+import { selectedProject, setMode, setView, state } from "../app";
 import { controlContext, withContext, type View } from "../context";
 import { button, h } from "../dom";
 import { chat } from "../chat";
@@ -15,9 +15,19 @@ import { BotPlus, MessageSquare, SquareKanban, UserPlus, Rocket } from "lucide";
  *  host's Invite people and Add agent. The Yoke logo stays in the sidebar. */
 export function toolbar(): HTMLElement {
   const p = selectedProject();
-  if (state.mode.kind === "add" || state.mode.kind === "settings") {
-    return h("header", { class: "app-bar" }, h("h1", {}, state.mode.kind === "add" ? "Add a project" : "Settings"));
+  if (state.mode.kind === "kitchens") {
+    const back = withContext(button("Yoke", () => setMode({ kind: "view" }), "breadcrumb-back"), controlContext("Return from Swarms to Yoke"));
+    return h("header", { class: "app-bar" }, h("nav", { class: "swarms-breadcrumb", "aria-label": "Breadcrumb" },
+      back, h("span", { "aria-hidden": "true" }, " › "), h("span", { role: "heading", "aria-level": "1", "aria-current": "page" }, "Swarms"),
+    ), h("span", { class: "spacer" }), stopButton());
   }
+  if (state.mode.kind === "settings") {
+    const back = withContext(button("Yoke", () => setMode({ kind: "view" }), "breadcrumb-back"), controlContext("Return from Settings to Yoke"));
+    return h("header", { class: "app-bar" }, h("nav", { class: "settings-breadcrumb", "aria-label": "Breadcrumb" },
+      back, h("span", { "aria-hidden": "true" }, " › "), h("span", { role: "heading", "aria-level": "1", "aria-current": "page" }, "Settings"),
+    ));
+  }
+  if (state.mode.kind === "add") return h("header", { class: "app-bar" }, h("h1", {}, "Add a project"));
   if (!p) return h("header", { class: "app-bar" }, h("h1", {}, "Yoke"));
 
   const toggle = h("div", { class: "modes view-toggle", role: "group", "aria-label": "View" });

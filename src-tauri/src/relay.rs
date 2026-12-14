@@ -127,7 +127,10 @@ fn bearer(token: &Token) -> Result<String, String> {
     Ok(format!("Bearer {}", token()?))
 }
 
-/// The relay's word on an identity problem, for a 401 or 403; anything else as `why`.
+/// Shared with UI error classification so only rejected sharing requests offer Retry.
+pub const SHARING_THROTTLED: &str = "Sharing is busy right now. Wait a minute, then try again.";
+
+/// Known sign-in, permission and temporary sharing problems; other errors as `why`.
 fn identity(e: ureq::Error) -> String {
     match e {
         ureq::Error::Status(401, _) => {
@@ -140,6 +143,7 @@ fn identity(e: ureq::Error) -> String {
                 other => format!("the relay refused this ({})", other.unwrap_or("403")),
             }
         }
+        ureq::Error::Status(429, _) => SHARING_THROTTLED.into(),
         ureq::Error::Status(503, _) => {
             "Yoke's sign-in service can't be reached right now. Try again in a minute.".into()
         }
@@ -561,6 +565,26 @@ mod tests {
     use crate::room::Ack;
     use std::net::TcpListener;
     use std::sync::mpsc;
+
+    #[test]
+    fn sharing_throttle_is_explained_without_raw_http_details() {
+        for body in [
+            r#"{"error":"rate_limited"}"#,
+            "upstream HTTP 429 Too Many Requests",
+        ] {
+            let message = identity(ureq::Error::Status(
+                429,
+                ureq::Response::new(429, "Too Many Requests", body).unwrap(),
+            ));
+            assert_eq!(
+                message,
+                "Sharing is busy right now. Wait a minute, then try again."
+            );
+            assert!(!message.contains("429"));
+            assert!(!message.contains("HTTP"));
+            assert!(!message.contains("rate_limited"));
+        }
+    }
 
     #[test]
     fn only_yokes_relays_and_the_configured_one_are_trusted() {

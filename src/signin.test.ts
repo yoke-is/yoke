@@ -20,7 +20,7 @@ const ANA: { user_id: string; name: string; email: string; org: string | null; o
   name: "Ana Lee",
   email: "ana@example.com",
   org: "org_9",
-  org_name: "Zight hackathon",
+  org_name: "Hooli hackathon",
 };
 const project = { id: "p1", name: "Site", folder: "/x", kitchen: { host: "local", name: "site" } };
 const calls = () => app.call.mock.calls.map((c) => c[0]);
