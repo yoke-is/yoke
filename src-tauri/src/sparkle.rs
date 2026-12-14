@@ -20,6 +20,13 @@ const NOT_FOUND: i32 = -25300;
 
 /// Only the latest turns are considered: a line older than these is never sent.
 pub const MAX_TURNS: usize = 300;
+/// At most this many of those turns come from the agents' own conversation, so a busy
+/// swarm can't push the people's lines out of what Sparkle reads.
+pub const MAX_AGENT_TURNS: usize = 100;
+/// The note Yoke adds to a ticket or report whose source time is unknown; Yoke's words, not
+/// the agent's, so Sparkle isn't sent them.
+const OBSERVED_NOTE: &str =
+    "\n\nSource time unavailable; the shown time is when Yoke first observed this record.";
 /// Seconds between turns as sent. Chat times can span weeks; Sparkle only needs order and
 /// enough quiet between turns for its timing rules, so each turn gets its own slot.
 const SLOT: f64 = 20.0;
@@ -385,7 +392,7 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                     said.push((
                         format!("agent-{id}"),
                         format!("agent:{}", from.name),
-                        text.clone(),
+                        text.strip_suffix(OBSERVED_NOTE).unwrap_or(text).to_string(),
                         *at,
                         id.clone(),
                         None,
@@ -396,6 +403,18 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
         }
     }
     said.retain(|(_, _, t, ..)| !t.trim().is_empty());
+    let agent_turns = said
+        .iter()
+        .filter(|(id, ..)| id.starts_with("agent-"))
+        .count();
+    let mut older_agent_turns = agent_turns.saturating_sub(MAX_AGENT_TURNS);
+    said.retain(|(id, ..)| {
+        if older_agent_turns > 0 && id.starts_with("agent-") {
+            older_agent_turns -= 1;
+            return false;
+        }
+        true
+    });
     let skip = said.len().saturating_sub(MAX_TURNS);
     let mut origins = HashMap::new();
     let turns = said
@@ -1275,6 +1294,69 @@ mod tests {
         assert_eq!(origins[&t[2].id].message, "a3");
         assert_eq!(origins[&t[4].id].at, 6_000);
         assert_eq!(origins[&t[3].id].human, None);
+    }
+
+    #[test]
+    fn a_busy_swarm_keeps_the_peoples_lines_and_its_own_latest_turns() {
+        use crate::chat::AgentActivity::Report;
+        let mut events = vec![sent(
+            "m1",
+            1,
+            "Keep the boost small",
+            Author::default(),
+            None,
+        )];
+        for i in 0..400u64 {
+            events.push(agent_chat(
+                &format!("r{i}"),
+                10 + i,
+                "tests",
+                "Concierge",
+                &format!("report {i}"),
+                None,
+                true,
+                Some(Report),
+            ));
+        }
+        events.push(sent("m2", 1_000, "Ship it", Author::default(), None));
+        let (t, _) = turns(&events, "Marcus Webb");
+        let agents: Vec<&str> = t
+            .iter()
+            .filter(|t| t.id.starts_with("agent-"))
+            .map(|t| t.text.as_str())
+            .collect();
+        assert_eq!(agents.len(), MAX_AGENT_TURNS);
+        assert_eq!(agents.first(), Some(&"report 300"));
+        assert_eq!(agents.last(), Some(&"report 399"));
+        let people: Vec<&str> = t
+            .iter()
+            .filter(|t| t.speaker.starts_with("person:"))
+            .map(|t| t.text.as_str())
+            .collect();
+        assert_eq!(people, vec!["Keep the boost small", "Ship it"]);
+    }
+
+    #[test]
+    fn yokes_own_note_on_a_record_isnt_sent_and_agent_lines_count_toward_the_allowance() {
+        use crate::chat::AgentActivity::Ticket;
+        let noted = format!("Cover the empty query{OBSERVED_NOTE}");
+        let events = vec![agent_chat(
+            "t1",
+            5_000,
+            "Concierge",
+            "tests",
+            &noted,
+            None,
+            true,
+            Some(Ticket),
+        )];
+        let (t, _) = turns(&events, "Marcus Webb");
+        assert_eq!(t[0].text, "Cover the empty query");
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            needed_seconds(dir.path(), "p", &events, "Marcus Webb"),
+            Some(3)
+        );
     }
 
     #[test]
