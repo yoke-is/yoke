@@ -49,7 +49,6 @@ function readFailed(id: string, error: unknown) {
 }
 
 async function run(p: Project, f: RoomAction) {
-  failedReads.delete(p.id);
   notes.delete(p.id);
   retries.delete(p.id);
   unreadable.delete(p.id);
@@ -63,6 +62,8 @@ async function run(p: Project, f: RoomAction) {
     // Part of it may have happened (an admit whose message failed): show the room as it is.
     rooms.set(p.id, await call<RoomView | null>("room_view", { id: p.id }).catch(() => rooms.get(p.id) ?? null));
   }
+  // Only now that the room is known: earlier, a redraw would start a fresh read mid-action.
+  failedReads.delete(p.id);
   render();
 }
 
