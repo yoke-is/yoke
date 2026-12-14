@@ -2061,6 +2061,62 @@ mod tests {
     }
 
     #[test]
+    fn agent_conversations_go_once_as_live_turns_of_the_projects_conversation_once_allowed() {
+        use crate::chat::AgentActivity::Report;
+        let dir = tempfile::tempdir().unwrap();
+        let api = fake();
+        let events = vec![
+            sent("m1", 1_000, "Ship it at 5%", Author::default(), None),
+            agent_chat(
+                "a1",
+                2_000,
+                "Concierge",
+                "ranker",
+                "Rank fresher pages first",
+                None,
+                false,
+                None,
+            ),
+            agent_chat(
+                "r1",
+                3_000,
+                "ranker",
+                "Concierge",
+                "Ranked",
+                None,
+                false,
+                Some(Report),
+            ),
+        ];
+        let mut config: crate::store::Config =
+            serde_json::from_str(r#"{"sparkle_projects":["p1"]}"#).unwrap();
+        let read_as_memory_does = |config: &crate::store::Config| {
+            let (events, _) = config.sparkle_events("p1", events.clone());
+            go(&api, dir.path(), &events).unwrap();
+        };
+        // Ticked before agents' conversations were sent: only the chat line goes.
+        read_as_memory_does(&config);
+        read_as_memory_does(&config);
+        assert_eq!(api.sent_ids(), [["sent-m1"]]);
+        // Allowed: the agents' lines go once, as turns of the same live conversation, after it.
+        assert!(config.allow_sparkle_agents("p1"));
+        read_as_memory_does(&config);
+        read_as_memory_does(&config);
+        assert_eq!(*api.opened.borrow(), 1, "one conversation per project");
+        let added = api.added.borrow();
+        assert_eq!(added.len(), 2, "each line goes once");
+        assert_eq!(added[1].0, "cnv_1");
+        let ids: Vec<&str> = added[1].1.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["agent-a1", "agent-r1"]);
+        assert_eq!(added[1].1[0].speaker, "agent:Concierge");
+        assert_eq!(
+            added[1].1[0].start, SLOT,
+            "the next slot after the chat line"
+        );
+        assert_eq!(added[1].1[1].start, 2.0 * SLOT);
+    }
+
+    #[test]
     fn a_conversation_sparkle_ended_takes_no_more_lines_and_the_next_line_opens_another() {
         let dir = tempfile::tempdir().unwrap();
         let api = fake();
