@@ -19,7 +19,8 @@
 // depends on the site answering.
 // Each missing one is a gap. A gap blocks the release (exit 1) unless it is waived with
 // --waive KEY=REASON, whose reason goes into the report. A commit changelog-sync judged not
-// user-facing (a refactor under src/, say) has no entry either, so it needs a waiver too.
+// user-facing (a refactor under src/, say) has no entry, but yoke.is/changelog/handled.json lists
+// it as handled, so it needs no waiver; the report lists those commits.
 // Changelog gaps only warn while changelog-sync's latest finished run on main is not a success,
 // since entries can't arrive then; once it is green they block like the others. A check that
 // can't run (no network, gh not signed in) blocks: an unknown is not a pass. The report goes to
@@ -33,6 +34,7 @@ import { choreReason } from "../changelog/build-changelog.mjs";
 const SITE_REPO = "yoke-is/yoke-site";
 const APP_REPO = "yoke-is/yoke";
 const CHANGELOG_URL = "https://yoke.is/changelog";
+const HANDLED_URL = "https://yoke.is/changelog/handled.json";
 export const DOCS_PATHS = ["public/docs"];
 export const DOCS_PAGE = "public/docs.html";
 export const FEATURES_PATHS = ["public/features.html", "public/features.css", "public/features.js", "public/features-demo.css"];
@@ -43,6 +45,16 @@ const entryId = (short) => `id="${short}`;
 export function checkChangelogPage(html) {
   if (!/id="[0-9a-f]{7}(?:[0-9a-f]{33})?["-]/.test(html)) throw new Error("yoke.is/changelog: no entries in the format this gate reads (an id starting with a commit's short sha)");
   return html;
+}
+
+// Every commit changelog-sync has handled, as an entry or as a skip: { shas: [full sha, ...] }.
+// Anything else is refused, so a broken answer never reads as "nothing handled" or as a pass.
+export function readHandled(json) {
+  const shas = json?.shas;
+  if (!Array.isArray(shas) || !shas.every((s) => typeof s === "string" && /^[0-9a-f]{40}$/i.test(s))) {
+    throw new Error(`${HANDLED_URL}: not a list of full commit shas`);
+  }
+  return new Set(shas.map((s) => s.toLowerCase()));
 }
 
 // The release the docs page says it covers, or null when it no longer says.
@@ -78,7 +90,7 @@ export function parseWaivers(values) {
 
 // The decision, from facts already gathered. Returns the gaps (each covered by a waiver, a
 // warning, or blocking), the report text, and whether the release is blocked.
-export function evaluate({ since, release, docsRelease: covers, commits, docsCommits, featuresExists, featuresCommits, changelogHtml, changelogStrict, waivers = new Map() }) {
+export function evaluate({ since, release, docsRelease: covers, commits, docsCommits, featuresExists, featuresCommits, changelogHtml, changelogStrict, changelogHandled = new Set(), waivers = new Map() }) {
   const visible = commits.filter((c) => !choreReason(c));
   if (!visible.length) {
     const report = [`Release gate: changes since ${since}`, "", "User-visible commits (0):", "  none", "",
@@ -92,9 +104,12 @@ export function evaluate({ since, release, docsRelease: covers, commits, docsCom
     ? `yoke.is/docs says it covers v${covers}, but this release is v${release}`
     : "yoke.is/docs no longer says which release it covers (\"These docs cover the current release, vX.Y.Z\")" });
   if (featuresExists && !featuresCommits.length) gaps.push({ key: "features", what: `no Features page change on ${SITE_REPO} since ${since}`, strict: true });
+  const skipped = [];
   for (const c of visible) {
     const short = c.sha.slice(0, 7);
-    if (!changelogHtml.includes(entryId(short))) gaps.push({ key: `changelog:${short}`, what: `no entry on yoke.is/changelog for "${c.subject}"`, strict: changelogStrict });
+    if (changelogHtml.includes(entryId(short))) continue;
+    if (changelogHandled.has(c.sha.toLowerCase())) skipped.push(c);
+    else gaps.push({ key: `changelog:${short}`, what: `no entry on yoke.is/changelog for "${c.subject}"`, strict: changelogStrict });
   }
   for (const g of gaps) g.state = waivers.has(g.key) ? "waived" : g.strict ? "blocking" : "warning";
   const unused = [...waivers.keys()].filter((k) => !gaps.some((g) => g.key === k));
@@ -106,6 +121,7 @@ export function evaluate({ since, release, docsRelease: covers, commits, docsCom
   if (featuresExists) lines.push(`Features page changes on ${SITE_REPO} (${featuresCommits.length}):`, ...(featuresCommits.length ? featuresCommits.map((c) => `  ${c}`) : ["  none"]), "");
   else lines.push("Features page: NOT CHECKED: public/features.html is not on yoke-site's main", "");
   lines.push(`Changelog: ${changelogStrict ? "checked strictly (changelog-sync's last run on main succeeded)" : "WARNING ONLY: changelog-sync's last run on main did not succeed, so missing entries can't be expected"}`, "");
+  if (skipped.length) lines.push(`Judged not user-facing by changelog-sync (${skipped.length}):`, ...skipped.map((c) => `  ${c.sha.slice(0, 7)} ${c.subject}`), "");
   lines.push(gaps.length ? "Gaps:" : "Gaps: none");
   for (const g of gaps) {
     if (g.state === "waived") lines.push(`  WAIVED   ${g.key}: ${g.what}. Reason: ${waivers.get(g.key)}`);
@@ -157,6 +173,17 @@ function changelogSyncGreen() {
   return out.trim() === "success";
 }
 
+async function fetchJson(url) {
+  let res;
+  try {
+    res = await fetch(url, { headers: { "user-agent": "yoke-release-gate" }, signal: AbortSignal.timeout(30_000) });
+  } catch (err) {
+    throw new Error(`${url}: ${err.name === "TimeoutError" ? "no response within 30 s" : err.cause?.code ?? err.cause?.message ?? err.message}`);
+  }
+  if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
+  try { return await res.json(); } catch { throw new Error(`${url}: not JSON`); }
+}
+
 async function main(argv) {
   let since = "", log = "";
   const waiveArgs = [];
@@ -185,6 +212,7 @@ async function main(argv) {
   }
   if (!res.ok) throw new Error(`${CHANGELOG_URL}: HTTP ${res.status}`);
   const changelogHtml = checkChangelogPage(await res.text());
+  const changelogHandled = readHandled(await fetchJson(HANDLED_URL));
   const featuresExists = featuresOnSite();
   const result = evaluate({
     since, commits, waivers, featuresExists,
@@ -194,6 +222,7 @@ async function main(argv) {
     docsCommits: siteCommits(sinceDate, DOCS_PATHS),
     featuresCommits: featuresExists ? siteCommits(sinceDate, FEATURES_PATHS) : [],
     changelogHtml,
+    changelogHandled,
     changelogStrict: changelogSyncGreen(),
   });
   console.log(result.report);
