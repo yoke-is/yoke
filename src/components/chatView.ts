@@ -1,3 +1,6 @@
+import { agentReferences } from "./agentReference";
+import { agents } from "../agents";
+import { openLive } from "./liveView";
 import { messageReferences } from "./messageReference";
 import { initBeads, setView, state } from "../app";
 import { beadIdsIn } from "../boardLogic";
@@ -130,7 +133,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
     h(
       "div",
       { class: "bubble" },
-      ...markdown(t.text, (run) => splitMentions(run, known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : beadRuns(p, r.text)))),
+      ...markdown(t.text, (run) => splitMentions(run, known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : agentRuns(p, beadRuns(p, r.text))))),
       mine ? copyButton(() => t.text, "Copy message") : null,
       mine ? msgMenu(() => t.text) : null,
     ),
@@ -205,7 +208,7 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
     // A cook works its tickets in turn: busy may be on something else, so this says only that.
     const cook = all?.find((a) => a.name === t.cook);
     const err = chat.pollError.get(t.id);
-    const lead = !all ? `Waiting for ${name}` : !cook ? `${name} isn't in this project's kitchen any more` : cook.state === "busy" ? `Waiting for ${name}, who is busy` : `Waiting for ${name} to pick it up`;
+    const lead = !all ? `Waiting for ${name}` : !cook ? `${name} isn't in this project's swarm any more` : cook.state === "busy" ? `Waiting for ${name}, who is busy` : `Waiting for ${name} to pick it up`;
     return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null, cancel);
   }
   const sous = all?.find((a) => a.role === "sous");
@@ -241,6 +244,13 @@ function beadRuns(p: Project, text: string): (Node | string)[] {
   return splitMemoryKeys(text, (key) => state.role !== "guest" && !!savedMemory(p.id, key)).flatMap((m) => m.key ? [memoryChip(m.key, p.id)] : messageReferences(m.text, (id) => showInChat(p.id, id), (t) => splitBeadIds(t, known).map((r) => (r.bead ? beadChip(r.text, p.id) : r.text))));
 }
 
+/** Decorate only prose left over after task, memory and message references. */
+function agentRuns(p: Project, runs: (Node | string)[]): (Node | string)[] {
+  const status = state.status.get(p.id);
+  const roster = status && typeof status === "object" && "agents" in status ? status.agents : [];
+  return runs.flatMap(run => typeof run === "string" ? agentReferences(p, run, roster, agents.aliases[p.id], openLive) : [run]);
+}
+
 /** Reply text as Markdown, with the project's bead ids as chips that open the card and
  *  `mem:<key>` as memory pills that open it in the Memory view. */
 function paragraphs(p: Project, text: string): HTMLElement[] {
@@ -250,7 +260,7 @@ function paragraphs(p: Project, text: string): HTMLElement[] {
       // Memory keys first: a key may be a bead id (mem:srch-44), and then it's the key.
       // Plain confirmation phrases only; Markdown code remains literal.
       splitMemoryKeys(t.replace(/(?:Saved as|added to memory)\s+(mem:([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?))/gi, (whole, ref: string, key: string) => savedMemory(p.id, key) ? `Memory saved ${ref}` : whole)).flatMap((m) =>
-        m.key ? [memoryChip(m.key, p.id)] : beadRuns(p, m.text),
+        m.key ? [memoryChip(m.key, p.id)] : agentRuns(p, beadRuns(p, m.text)),
       ),
     runAction(p),
   );
