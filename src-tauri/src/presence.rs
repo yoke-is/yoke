@@ -614,6 +614,68 @@ fn feedback<'a>(events: &[Event], e: &'a Event) -> Option<Feedback<'a>> {
     }
 }
 
+/// How often the background loop ticks presence.
+pub const TICK_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Ticks presence on its own thread, so Away copies and automatic Away don't wait on a window
+/// that is hidden or napping. Halts on the global stop within a tick and starts again on Resume.
+pub struct PresenceLoop {
+    tick: Box<dyn Fn() + Send + Sync>,
+    every: std::time::Duration,
+    halted: AtomicBool,
+    loops: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    me: std::sync::Weak<Self>,
+}
+
+impl PresenceLoop {
+    pub fn new(
+        every: std::time::Duration,
+        tick: impl Fn() + Send + Sync + 'static,
+    ) -> std::sync::Arc<Self> {
+        std::sync::Arc::new_cyclic(|me| Self {
+            tick: Box::new(tick),
+            every,
+            halted: AtomicBool::new(false),
+            loops: Mutex::new(Vec::new()),
+            me: me.clone(),
+        })
+    }
+
+    /// Start ticking; a halted loop ends before its first tick.
+    pub fn start(&self) {
+        let Some(me) = self.me.upgrade() else { return };
+        let t = crate::stop::spawn("presence", move || me.run());
+        crate::stop::keep(&self.loops, t);
+    }
+
+    fn run(&self) {
+        let step = std::time::Duration::from_millis(50).min(self.every);
+        while !self.halted.load(Ordering::SeqCst) {
+            (self.tick)();
+            let until = std::time::Instant::now() + self.every;
+            while std::time::Instant::now() < until && !self.halted.load(Ordering::SeqCst) {
+                std::thread::sleep(step);
+            }
+        }
+    }
+}
+
+impl crate::stop::Halt for PresenceLoop {
+    fn halt(&self) {
+        self.halted.store(true, Ordering::SeqCst);
+    }
+
+    /// Waits for the halted loop to end, so two never tick side by side.
+    fn settle(&self) {
+        crate::stop::wait_ended(&self.loops, crate::stop::SETTLE_LIMIT);
+    }
+
+    fn resume(&self) {
+        self.halted.store(false, Ordering::SeqCst);
+        self.start();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -951,5 +1013,78 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         // As the message says, a reply in Yoke clears it.
         host_says(&s, "m1", 5_000);
         assert!(tick(&s, 6_000, true).problem.is_none());
+    }
+
+    fn wait_for(what: impl Fn() -> bool) -> bool {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < until {
+            if what() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        what()
+    }
+
+    #[test]
+    fn the_background_loop_sends_an_away_copy_with_no_window_asking() {
+        use crate::stop::Halt;
+        let s = std::sync::Arc::new(setup());
+        s.presence
+            .set(Mode::Away, crate::chat::now_ms(), false)
+            .unwrap();
+        post(&s, "o1", crate::chat::now_ms(), "Finished the build");
+        let t = std::sync::Arc::clone(&s);
+        let looping = PresenceLoop::new(std::time::Duration::from_millis(20), move || {
+            t.presence
+                .tick(&t.rig.bridge, &t.threads, crate::chat::now_ms(), &|| true)
+                .unwrap();
+        });
+        looping.start();
+        let started = || fs::read_dir(s.plow.join("sends")).unwrap().count();
+        assert!(wait_for(|| started() == 1));
+        looping.halt();
+        looping.settle();
+        assert_eq!(sends(&s.plow).len(), 1, "never sent twice");
+        assert!(sends(&s.plow)[0].1.contains("Finished the build"));
+    }
+
+    #[test]
+    fn a_stop_halts_the_loop_within_a_tick_and_resume_starts_it_again() {
+        use crate::stop::Halt;
+        use std::sync::atomic::AtomicUsize;
+        let ticks = std::sync::Arc::new(AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&ticks);
+        let every = std::time::Duration::from_secs(60);
+        let looping = PresenceLoop::new(every, move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+        looping.start();
+        assert!(wait_for(|| ticks.load(Ordering::SeqCst) == 1));
+
+        // Mid-wait, a tick being far longer than the test: the halt still ends the loop now.
+        let halted_at = std::time::Instant::now();
+        looping.halt();
+        assert!(crate::stop::wait_ended(
+            &looping.loops,
+            std::time::Duration::from_secs(2)
+        ));
+        assert!(halted_at.elapsed() < std::time::Duration::from_secs(1));
+        looping.start();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(
+            ticks.load(Ordering::SeqCst),
+            1,
+            "a halted loop doesn't start"
+        );
+
+        looping.settle();
+        looping.resume();
+        assert!(
+            wait_for(|| ticks.load(Ordering::SeqCst) == 2),
+            "Resume ticks again"
+        );
+        looping.halt();
+        looping.settle();
     }
 }
