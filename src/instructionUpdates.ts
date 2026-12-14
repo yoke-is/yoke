@@ -38,13 +38,15 @@ export function waitingLine(updates: InstructionUpdate[]): string {
   return `${n} recommended ${n === 1 ? "update" : "updates"} to your agents' instructions. Nothing changes until you accept one.`;
 }
 
-/** The list, hidden until a scan has posted something. `defaultChanged` runs after an accept or undo
+/** Weekly scan setup and reviewable recommendations. `defaultChanged` runs after an accept or undo
  *  that changed the instructions for new agents, so the editor above can show the new text. */
 export function instructionUpdatesSection(call: Call, defaultChanged: () => void): HTMLElement {
   const el = h("div", { class: "instruction-updates" });
   el.hidden = true;
   let updates: InstructionUpdate[] = [];
   let status = "";
+  // Empty until the host reports something to say; a Mac without the scan set up says nothing.
+  let scanMessage = "";
   let busy = false;
 
   const act = async (cmd: string, u: InstructionUpdate, done: string) => {
@@ -90,9 +92,10 @@ export function instructionUpdatesSection(call: Call, defaultChanged: () => void
   };
 
   function draw() {
-    el.hidden = updates.length === 0;
+    el.hidden = updates.length === 0 && !scanMessage && !status;
     el.replaceChildren(
-      h("h3", {}, "Recommended updates"),
+      h("h3", {}, "Weekly instructions review"),
+      scanMessage ? h("p", { class: "help", "data-scan-status": "" }, scanMessage) : h("span"),
       h("p", { class: "help" }, waitingLine(updates)),
       h("ol", {}, ...updates.map(row)),
       status ? h("p", { class: "notice", role: "status" }, status) : h("span"),
@@ -110,5 +113,10 @@ export function instructionUpdatesSection(call: Call, defaultChanged: () => void
       el.hidden = false;
     }
   })();
+  void call<{ state: string; message: string }>("instruction_scan_status").then((scan) => {
+    scanMessage = typeof scan?.message === "string" ? scan.message : "";
+    draw();
+  }).catch(() => {});
+  draw();
   return el;
 }

@@ -128,7 +128,7 @@ impl Threads {
             source,
             post,
             deliver,
-            &crate::agent_transport::Ssh::new(bridge),
+            &crate::agent_transport::Ssh::in_threads(bridge, self),
         )
     }
 
@@ -154,7 +154,17 @@ impl Threads {
             } if file == &post.file && old.as_ref().is_none_or(|old| old == &hash) => Some(id),
             _ => None,
         }) {
-            if !self.dispatch_confirmed(id) {
+            let result_id = format!("not-delivered-{id}");
+            if events
+                .iter()
+                .any(|event| matches!(event, Event::AgentChat { id, .. } if id == &result_id))
+            {
+                self.not_delivered_note(
+                    &source.id,
+                    id,
+                    crate::remote_recovery::running(bridge).is_ok(),
+                )?;
+            } else if !self.dispatch_confirmed(id) {
                 self.uncertain_note(&source.id, id)?;
             } else {
                 self.agent_note(
@@ -197,9 +207,34 @@ impl Threads {
                 )
                 .map(|()| true);
         }
+        self.dispatch_agent(
+            source,
+            post,
+            (request, (target, cook, to)),
+            None,
+            deliver,
+            transport,
+        )
+    }
+
+    fn dispatch_agent(
+        &self,
+        source: &Project,
+        post: &Outgoing,
+        routed: (Request, (Project, String, AgentPeer)),
+        resend_of: Option<String>,
+        deliver: &dyn Fn() -> bool,
+        transport: &dyn crate::agent_transport::Transport,
+    ) -> Result<bool> {
+        let (request, (target, cook, to)) = routed;
+        let events = self.load(&source.id)?;
+        let hash = format!("{:x}", Sha256::digest(post.text.as_bytes()));
         let open = open_messages(&events, now_ms());
         let in_flight = events.iter().filter(|event| matches!(event, Event::AgentChat { id, reply_to: None, .. } if open.iter().any(|(pending, _)| pending == id))).count();
         if in_flight >= MAX_IN_FLIGHT {
+            if resend_of.is_some() {
+                return Err(invalid("wait for an answer before sending another request"));
+            }
             return self.agent_note(&source.id, &post.file, "Agent request was not sent: this project already has eight unanswered agent requests. Wait for an answer before submitting another request.").map(|()| true);
         }
         // Checking a cook's roster may have waited on SSH. A stop that landed
@@ -213,12 +248,14 @@ impl Threads {
             project: source.id.clone(),
             mac: None,
         };
+        let _active = self.agent_enter(&source.id, &id)?;
         let message = crate::agent_transport::Message {
             id: id.clone(),
             at: now_ms(),
             from: from.clone(),
             to: to.clone(),
             text: request.text.clone(),
+            resend_of: resend_of.clone(),
         };
         let event = Event::AgentChat {
             id: message.id.clone(),
@@ -232,18 +269,90 @@ impl Threads {
             request_hash: Some(hash),
             activity: None,
             observed: None,
+            resend_of: resend_of.clone(),
         };
         {
             let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
+            let fresh = self.load(&source.id)?;
+            if let Some(original) = &resend_of {
+                if fresh.iter().any(
+                    |e| matches!(e, Event::AgentChat {resend_of:Some(old),..} if old==original),
+                ) {
+                    return Ok(true);
+                }
+                if !open_messages(&fresh, now_ms())
+                    .iter()
+                    .any(|(id, _)| id == original)
+                {
+                    return Err(invalid("this request is no longer open"));
+                }
+            }
+            let fresh_open = open_messages(&fresh, now_ms());
+            if fresh.iter().filter(|e|matches!(e,Event::AgentChat {id,reply_to:None,..} if fresh_open.iter().any(|(pending,_)|pending==id))).count() >= MAX_IN_FLIGHT {
+                return Err(invalid("wait for an answer before sending another request"));
+            }
             self.append(&source.id, &[event])?;
         }
         if let Err(error) = transport.send(&target, &cook, &message) {
             eprintln!("yoke: agent request {id}: {error}");
-            self.uncertain_note(&source.id, &id)?;
+            if matches!(error, BridgeError::NotDelivered(_)) {
+                self.not_delivered_note(&source.id, &id, deliver())?;
+                if let Err(error) = crate::store::write_json(&self.dispatch_path(&id), &false) {
+                    crate::report::record(&format!(
+                        "not-delivered receipt could not be saved: {error}"
+                    ));
+                }
+            } else {
+                self.uncertain_note(&source.id, &id)?;
+                crate::store::write_json(&self.dispatch_path(&id), &false)?;
+            }
         } else {
             crate::store::write_json(&self.dispatch_path(&id), &true)?;
         }
         Ok(true)
+    }
+
+    pub(super) fn resend_agent(
+        &self,
+        bridge: &KitchenBridge,
+        source: &Project,
+        original: &Event,
+        deliver: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        let Event::AgentChat {
+            id, from, to, text, ..
+        } = original
+        else {
+            return Err(invalid("not an agent request"));
+        };
+        let request = Request {
+            from: from.name.clone(),
+            text: text.clone(),
+        };
+        let routed = route(bridge, source, &request)?;
+        if &routed.2 != to {
+            return Err(invalid(
+                "the recipient changed; check the request before sending again",
+            ));
+        }
+        let post = Outgoing {
+            file: format!("host-resend-{}.md", crate::store::new_id()),
+            text: format!(
+                "{MARKER}\n{}",
+                serde_json::json!({"from":from.name,"text":text})
+            ),
+        };
+        if !self.dispatch_agent(
+            source,
+            &post,
+            (request, routed),
+            Some(id.clone()),
+            deliver,
+            &crate::agent_transport::Ssh::in_threads(bridge, self),
+        )? {
+            return Err(invalid("requests are paused by Stop"));
+        }
+        Ok(())
     }
 
     fn agent_note(&self, thread: &str, file: &str, text: &str) -> Result<()> {
@@ -261,11 +370,42 @@ impl Threads {
         Ok(())
     }
 
-    fn dispatch_path(&self, id: &str) -> PathBuf {
+    /// Where an attempt's outcome is kept: true once delivery was confirmed, false when the
+    /// attempt ended unconfirmed. Missing while the attempt is under way.
+    pub(super) fn dispatch_path(&self, id: &str) -> PathBuf {
         self.dir.join("agent-dispatches").join(format!("{id}.json"))
     }
 
-    fn dispatch_confirmed(&self, id: &str) -> bool {
+    fn not_delivered_note(&self, thread: &str, request: &str, attention: bool) -> Result<()> {
+        let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        let events = self.load(thread)?;
+        let id = format!("not-delivered-{request}");
+        if events
+            .iter()
+            .any(|event| matches!(event, Event::AgentChat { id: old, .. } if old == &id))
+        {
+            return Ok(());
+        }
+        let Some(to) = events.iter().find_map(|event| match event {
+            Event::AgentChat {
+                id,
+                from,
+                reply_to: None,
+                ..
+            } if id == request => Some(from.clone()),
+            _ => None,
+        }) else {
+            return Err(invalid("missing agent request"));
+        };
+        self.append(thread, &[Event::AgentChat {
+            id, at: now_ms(), from: AgentPeer { name: "Yoke".into(), project: thread.into(), mac: None }, to,
+            text: format!("{}Agent message was not delivered. Review the remote agent before submitting a new request. It was not resent automatically.", if attention { "<!-- yoke:needs-answer -->\n" } else { "" }),
+            file: None, reply_to: Some(request.into()), is_final: true, request_hash: None, activity: None, observed: None, resend_of: None,
+        }])?;
+        Ok(())
+    }
+
+    pub(super) fn dispatch_confirmed(&self, id: &str) -> bool {
         fs::read(self.dispatch_path(id))
             .ok()
             .and_then(|bytes| serde_json::from_slice::<bool>(&bytes).ok())
@@ -315,6 +455,7 @@ pub(super) fn replies(events: &[Event], id: &str, replies: &[Reply]) -> Option<V
                 request_hash: None,
                 activity: None,
                 observed: None,
+                resend_of: None,
             })
             .collect(),
     )
@@ -678,7 +819,7 @@ mod tests {
     }
 
     #[test]
-    fn uncertain_delivery_is_not_retried_after_a_restart() {
+    fn failed_remote_preflight_is_not_retried_after_a_restart() {
         let rig = crate::bridge::tests::Rig::new();
         let source = rig.project("box", "ad", "/");
         let source = rig.bridge.store().set_chief(&source.id, "AD").unwrap();
@@ -687,9 +828,12 @@ mod tests {
         request(&rig, &source, "ask.md", "AD", "@AP hello");
         let t = Threads::new(rig.bridge.store().dir());
         let first = t.outbox(&rig.bridge, &source.id).unwrap();
-        assert!(
-            matches!(&first.events[..], [Event::AgentChat { .. }, Event::Posted { text, .. }] if text.contains("could not confirm delivery") && text.contains("will not resend automatically"))
-        );
+        assert!(matches!(
+            first.events.first(),
+            Some(Event::AgentChat { .. })
+        ));
+        assert!(first.events.iter().any(|event| matches!(event, Event::AgentChat { text, .. } if text.contains("was not delivered") && text.contains("not resent automatically"))));
+        assert!(open_messages(&first.events, now_ms()).is_empty());
         // The outbox ack may have failed; the same claimed filename still must
         // not cause a second dispatch or duplicate the explanation.
         request(&rig, &source, "ask.md", "AD", "@AP hello");
@@ -697,6 +841,80 @@ mod tests {
         assert_eq!(
             reopened.outbox(&rig.bridge, &source.id).unwrap().events,
             first.events
+        );
+    }
+
+    #[test]
+    fn an_unconfirmed_attempt_explains_itself_even_if_its_outcome_cannot_be_saved() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = rig.project("box", "ad", "/");
+        let source = rig.bridge.store().set_chief(&source.id, "AD").unwrap();
+        let target = rig.project("box", "ap", "/");
+        rig.bridge.store().set_chief(&target.id, "AP").unwrap();
+        // The remote agent is reachable, but the ticket's outcome is unknown.
+        let tool = rig.dir.path().join("kitchen");
+        let original = fs::read_to_string(&tool).unwrap();
+        let line = original
+            .lines()
+            .find(|line| line.trim_start().starts_with("ticket)"))
+            .unwrap();
+        fs::write(
+            &tool,
+            original.replace(
+                line,
+                "  ticket) echo 'connection closed after write' >&2; exit 1 ;;",
+            ),
+        )
+        .unwrap();
+        request(&rig, &source, "ask.md", "AD", "@AP hello");
+        let t = Threads::new(rig.bridge.store().dir());
+        fs::create_dir_all(&t.dir).unwrap();
+        // Outcomes can't be written under a file.
+        fs::write(t.dir.join("agent-dispatches"), "").unwrap();
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        assert!(
+            matches!(&t.load(&source.id).unwrap()[..], [Event::AgentChat { .. }, Event::Posted { text, .. }] if text.contains("could not confirm delivery"))
+        );
+    }
+
+    #[test]
+    fn uncertain_ticket_failure_is_not_retried_after_restart() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = rig.project("box", "ad", "/");
+        let source = rig.bridge.store().set_chief(&source.id, "AD").unwrap();
+        let target = rig.project("box", "ap", "/");
+        rig.bridge.store().set_chief(&target.id, "AP").unwrap();
+        let tool = rig.dir.path().join("kitchen");
+        let original = fs::read_to_string(&tool).unwrap();
+        let line = original
+            .lines()
+            .find(|line| line.trim_start().starts_with("ticket)"))
+            .unwrap();
+        assert!(line.trim_end().ends_with(";;"));
+        let modified = original.replace(
+            line,
+            "  ticket) echo 'connection closed after write' >&2; exit 1 ;;",
+        );
+        assert_ne!(modified, original);
+        fs::write(tool, modified).unwrap();
+        request(&rig, &source, "ask.md", "AD", "@AP hello");
+        let t = Threads::new(rig.bridge.store().dir());
+        let first = t.outbox(&rig.bridge, &source.id).unwrap().events;
+        assert!(first.iter().any(|event| matches!(event, Event::Posted { text, .. } if text.contains("could not confirm delivery"))));
+        request(&rig, &source, "ask.md", "AD", "@AP hello");
+        assert_eq!(
+            Threads::new(rig.bridge.store().dir())
+                .outbox(&rig.bridge, &source.id)
+                .unwrap()
+                .events,
+            first
+        );
+        assert_eq!(
+            rig.calls()
+                .iter()
+                .filter(|call| call[0] == "ticket")
+                .count(),
+            1
         );
     }
 

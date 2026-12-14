@@ -115,6 +115,27 @@ describe("pauseBanner", () => {
     expect(pauseBanner(codex, [{ paused: spend, backend: "codex" }], NOW)!.moveTo).toBeUndefined();
   });
 
+  it("counts only limit errors as limit pauses: a spend or billing limit, not another error that mentions a limit", () => {
+    const main = [acct("claude-default", "Main", [["5h", 6]])];
+    expect(pauseBanner(main, [{ paused: "invalid_request: input length and max_tokens exceed context limit" }], NOW)).toBeNull();
+    expect(pauseBanner(main, [{ paused: "server_error: rate limiter unavailable" }], NOW)).toBeNull();
+    expect(pauseBanner(main, [{ paused: "billing_error: Your credit balance is too low" }], NOW)!.text).toMatch(/^Agents paused: “Main” hit its limit\./);
+    expect(pauseBanner(main, [{ paused: '{"kind":"rate_limit"}' }], NOW)).not.toBeNull();
+    const codex = (said: string) => `${said}\nCodex error: {"message":"You've hit your usage limit. Try again at 3:00 PM."}`;
+    expect(pauseBanner([], [{ paused: codex("Done."), backend: "codex" }], NOW)).not.toBeNull();
+    expect(pauseBanner([], [{ paused: 'Fixed the usage limit banner.\nCodex error: {"message":"stream disconnected"}', backend: "codex" }], NOW)).toBeNull();
+    expect(pauseBanner([], [{ paused: "You've hit your usage limit.", backend: "claude" }], NOW)).toBeNull();
+  });
+
+  it("names a remote kitchen's own login, never this Mac's, for a cook with no saved account", () => {
+    const main = [acct("claude-default", "Main", [["5h", 6]]), acct("w", "Work", [["5h", 10]])];
+    const remote = pauseBanner(main, [{ paused: spend, host: "mini" }, { paused: spend }], NOW)!;
+    expect(remote.text).toBe("Agents paused: “The Claude login on mini” hit its limit. 1 agent on it is paused until someone resumes it. 1 more paused on other accounts.");
+    expect(pauseBanner(main, [{ paused: spend, host: "local" }], NOW)!.text).toMatch(/^Agents paused: “Main” hit its limit/);
+    expect(pauseBanner(main, [{ paused: spend, host: "mini", account: "w" }], NOW)!.text).toMatch(/^Agents paused: “Work” hit its limit/);
+    expect(pauseBanner(main, [{ paused: spend, backend: "agy" }], NOW)!.text).toMatch(/^Agents paused: “This Mac's agy login” hit its limit\. 1 agent on it is paused until someone resumes it\.$/);
+  });
+
   it("falls back to the login's name when Accounts hasn't been read", () => {
     expect(pauseBanner([], [{ paused: spend, backend: "codex" }], NOW)!.text).toBe("Agents paused: “This Mac's Codex login” hit its limit. 1 agent on it is paused until someone resumes it.");
   });

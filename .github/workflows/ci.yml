@@ -36,6 +36,7 @@ jobs:
         run: |
           bash scripts/tests/needs-macos.test.sh
           bash scripts/tests/ci-triggers.test.sh
+          bash scripts/tests/cache-warm-plan.test.sh
       - id: classify
         env:
           # The base-branch commit a PR or merge group is compared with; the shallow clone lacks it.
@@ -71,9 +72,22 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: relay/package-lock.json
+      # setup-node's npm cache saves a copy per PR and queue ref that no later run can read, so
+      # only main runs save it; every run restores main's copy (or the newest one for this OS).
+      - name: Restore the npm cache
+        id: npm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.npm
+          key: npm-relay-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('relay/package-lock.json') }}
+          restore-keys: npm-relay-${{ runner.os }}-${{ runner.arch }}-
       - run: npm ci
+      - name: Save the npm cache on main
+        if: github.ref == 'refs/heads/main' && steps.npm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.npm
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - run: npm run typecheck
       - run: npm test
       - run: npm run check:bundle
@@ -86,8 +100,20 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
+      - name: Restore the npm cache
+        id: npm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: npm-${{ runner.os }}-${{ runner.arch }}-
       - run: npm ci
+      - name: Save the npm cache on main
+        if: github.ref == 'refs/heads/main' && steps.npm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.npm
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - name: UI build (typecheck + bundle)
         run: npm run build
       - name: UI tests
@@ -118,7 +144,14 @@ jobs:
         if: matrix.ui
         with:
           node-version: 22
-          cache: npm
+      - name: Restore the npm cache
+        if: matrix.ui
+        id: npm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: npm-${{ runner.os }}-${{ runner.arch }}-
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -130,6 +163,12 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: npm ci
         if: matrix.ui
+      - name: Save the npm cache on main
+        if: matrix.ui && github.ref == 'refs/heads/main' && steps.npm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.npm
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - name: Release script tests
         if: matrix.ui
         run: |

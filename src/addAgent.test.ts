@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AGENT_TYPES, accountChoices, aliasFor, andList, deriveAlias, listCommand, listProblem, busyByAccount, nextCookName, preselect, reachesPeople, signinText, slugAlias, type PickableAccount, type PlowChat } from "./addAgent";
+import { AGENT_NAMES, AGENT_TYPES, accountChoices, aliasFor, andList, deriveAlias, listCommand, listProblem, busyByAccount, nextCookName, preselect, reachesPeople, signinText, slugAlias, type PickableAccount, type PlowChat } from "./addAgent";
 
 describe("the alias Add agent suggests", () => {
   it("is the chat's name, lowercased, with anything but letters and digits as one dash", () => {
@@ -95,9 +95,15 @@ describe("the agent types Add agent offers", () => {
     ]);
   });
 
-  it("names a new cook after its runtime, with the first number not taken", () => {
-    expect(nextCookName("claude", [])).toBe("claude-1");
-    expect(nextCookName("codex", ["codex-1", "codex-3", "claude-2"])).toBe("codex-2");
+  it("uses numeric suffixes only after the shared name pool is occupied", () => {
+    expect(nextCookName(AGENT_NAMES)).toBe("Atlas-2");
+    expect(nextCookName([...AGENT_NAMES, "ATLAS-2"])).toBe("Cedar-2");
+  });
+
+  it("keeps the shared pool short, distinct and valid as actual agent names", () => {
+    expect(AGENT_NAMES.length).toBeGreaterThanOrEqual(24);
+    expect(new Set(AGENT_NAMES.map((name) => name.toLowerCase())).size).toBe(AGENT_NAMES.length);
+    expect(AGENT_NAMES.every((name) => /^[A-Z][a-z]{2,7}$/.test(name))).toBe(true);
   });
 });
 
@@ -203,4 +209,9 @@ describe("Add agent's account picker", () => {
     expect(signinText({ state: "saved", account: { id: "1", provider: "claude", label: "w@x.com" } })).toBe("Saved w@x.com. New agents can use it from now on.");
     expect(signinText({ state: "saved", account: { id: "2", provider: "codex", label: "Second" } })).toContain("once multiple Codex accounts are supported");
   });
+});
+
+it("proposes short memorable names from one pool across runtimes", () => {
+  expect(nextCookName([])).toBe("Atlas");
+  expect(nextCookName(["atlas", "CEDAR"])).toBe("Finch");
 });

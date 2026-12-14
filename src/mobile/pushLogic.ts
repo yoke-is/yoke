@@ -16,7 +16,7 @@ export function createPushRegistration(register: () => Promise<unknown>, now = D
     const previous = latest.kind;
     latest = link;
     if (link.kind !== "connected" && link.kind !== "away") {
-      if (previous !== link.kind && ["unpaired", "signed_out", "mismatch", "removed", "retired"].includes(link.kind)) reset();
+      if (previous !== link.kind && ["unpaired", "signed_out", "mismatch", "removed", "retired", "deleted"].includes(link.kind)) reset();
       return;
     }
     if (attempted || inFlight || attempts >= 3 || now() < retryAfter) return;

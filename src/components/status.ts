@@ -3,6 +3,7 @@ import { refreshProject, state } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { isUnreachable, problemDetail, type Project, type UiError } from "../logic";
+import { codeRuns } from "./codeSnippet";
 
 /** The last action's result; shown in whichever view is open. */
 export function noticeLine(): HTMLElement | null {
@@ -20,7 +21,7 @@ export function unreachableBanner(p: Project, e: UiError): HTMLElement {
     h(
       "div",
       { class: "banner" },
-      h("span", {}, h("strong", {}, `Can't reach ${p.kitchen.host}.`), " ", problemDetail(p.kitchen.host, e.message)),
+      h("span", {}, h("strong", {}, `Can't reach ${p.kitchen.host}.`), " ", ...codeRuns(problemDetail(p.kitchen.host, e.message))),
       h("span", { class: "spacer" }),
       withContext(button("Try again", () => refreshProject(p.id), "btn"), controlContext(`Retry reaching ${p.kitchen.host}`, p)),
     ),

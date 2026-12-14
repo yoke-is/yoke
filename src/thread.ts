@@ -323,27 +323,31 @@ export const stripMarkers = (text: string) => leadingMarkers(text).rest;
 /** Agents' messages marked as needing an answer that came after anything `viewer` last wrote in
  *  the thread: a final answer, a message posted unasked, or a bot's reply. Thread order decides,
  *  not timestamps, which come from more than one clock. */
-export function waitingOnYou(events: ChatEvent[], viewer: Author): number {
-  return waitingAsks(events, viewer).length;
+export function waitingOnYou(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): number {
+  return waitingAsks(events, viewer, reachable).length;
 }
 
 /**
  * The marked questions the viewer hasn't answered, newest first. The viewer's last message answers
- * every question before it, except that a message to one agent answers only that agent's questions.
+ * the Concierge's and bots' questions before it. An agent's question in agent chat stays open until
+ * the viewer writes to that agent; `reachable` names the agents the viewer can write to (the
+ * project's current ones). A question from any other agent, one since retired or from another
+ * project, is answered by the viewer's next message to no agent instead.
  */
-export function waitingAsks(events: ChatEvent[], viewer: Author): ChatEvent[] {
+export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ChatEvent[] {
   const asks: ChatEvent[] = [];
   const answeredAgents = new Set<string>();
   let wrote = false;
+  let wroteToNoAgent = false;
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
     if ((e.type === "sent" || (e.type === "bot" && e.role === "me")) && sameAuthor(e.author ?? HOST, viewer)) {
-      if (e.type !== "sent" || e.cook === undefined) break;
       wrote = true;
-      answeredAgents.add(e.cook);
+      if (e.type === "sent" && e.cook !== undefined) answeredAgents.add(e.cook);
+      else wroteToNoAgent = true;
       continue;
     }
-    const open = e.type === "agent_chat" ? !answeredAgents.has(e.from.name) : !wrote && ((e.type === "reply" && e.is_final) || e.type === "posted" || (e.type === "bot" && e.role === "bot"));
+    const open = e.type === "agent_chat" ? !answeredAgents.has(e.from.name) && !(wroteToNoAgent && !reachable.has(e.from.name)) : !wrote && ((e.type === "reply" && e.is_final) || e.type === "posted" || (e.type === "bot" && e.role === "bot"));
     if (open && "text" in e && needsAnswer(e.text)) asks.push(e);
   }
   return asks;
@@ -358,10 +362,10 @@ export const CONCIERGE = "";
  * reply isn't an agent's in the panel, and an answer whose message isn't in the thread can't be
  * placed, so neither names anyone.
  */
-export function askersWaiting(events: ChatEvent[], viewer: Author): Set<string> {
+export function askersWaiting(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): Set<string> {
   const to = new Map(events.flatMap((e) => (e.type === "sent" ? [[e.id, e.cook ?? CONCIERGE] as const] : [])));
   const who = new Set<string>();
-  for (const e of waitingAsks(events, viewer)) {
+  for (const e of waitingAsks(events, viewer, reachable)) {
     if (e.type === "posted") who.add(CONCIERGE);
     else if (e.type === "reply") {
       // Its message is gone from the thread: who was asked isn't known, so no one is named.
@@ -395,6 +399,35 @@ export function mergePolled(polled: ChatEvent[], shown: ChatEvent[]): { thread: 
   });
   const thread = [...polled, ...extra];
   return { thread, grew: thread.length !== shown.length };
+}
+
+/** A thread's backend copy, and the cursor the backend sent with it: the next poll asks only for
+ *  what was recorded after it. */
+export interface Held {
+  cursor: number;
+  events: ChatEvent[];
+}
+
+/** A poll's answer: what followed the cursor sent, or the whole thread when `full`. */
+export interface Polled {
+  events: ChatEvent[];
+  errors: [string, string][];
+  cursor?: number | null;
+  full?: boolean;
+}
+
+/**
+ * The backend's copy of a thread after a poll that sent `sent`'s cursor, and what to hold next.
+ * A whole answer is the copy. A partial one extends `sent`, if that is still what's held; if a
+ * newer answer moved the cursor on meanwhile, it is dropped, as its lines come with the next
+ * poll. `copy` is null when there is nothing new to show.
+ */
+export function takePolled(held: Held | undefined, sent: Held | undefined, p: Polled): { copy: ChatEvent[] | null; held: Held | undefined } {
+  if (p.full !== false) return { copy: p.events, held: typeof p.cursor === "number" ? { cursor: p.cursor, events: p.events } : undefined };
+  if (!sent || held !== sent || typeof p.cursor !== "number") return { copy: null, held };
+  if (!p.events.length) return { copy: null, held: p.cursor === sent.cursor ? sent : { cursor: p.cursor, events: sent.events } };
+  const copy = [...sent.events, ...p.events];
+  return { copy, held: { cursor: p.cursor, events: copy } };
 }
 
 /**

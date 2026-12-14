@@ -7,6 +7,9 @@ import { openDialog } from "./components/dialogs";
 import { confirmEmergencyStop } from "./components/emergencyStop";
 import { closeX } from "./components/closeX";
 import { closeCommandPalette } from "./commandPalette";
+import { escapeReport } from "./components/reportProblem";
+import { closeSidePanel } from "./components/sidePanel";
+import { escapeWhatsNew } from "./components/versionLabel";
 import { stop, stopAll } from "./stop";
 import { ariaKeys, glyphs, sheetRows, shortcut, shortcutFor, stepProject } from "./shortcutsLogic";
 
@@ -116,15 +119,26 @@ function run(id: string, source: "key" | "menu"): boolean {
 
 const editable = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || t.matches("input, textarea, select") || !!t.closest(".xterm"));
 
+/** A dialog or menu on screen. Every chat message keeps a closed menu in its <details>, and some
+ *  menus wait with `hidden`; neither is open. The Update ready prompt is a corner notice that can
+ *  stay up for hours, so it doesn't count. */
+const shownPopup = () => [...document.querySelectorAll("[role=dialog]:not(.update-prompt), [role=menu]")].some((el) => !el.closest("[hidden], details:not([open])"));
+
 /** Escape leaves a full-window panel (Settings, Swarms, Add project) once nothing nearer claimed it:
  *  a dialog, a field, the terminal, a menu. */
 function closePanel(e: KeyboardEvent): boolean {
+  // A native modal (the emergency-stop confirmation) cancels itself on Escape; taking the key
+  // here would stop that.
+  if ((e.target as Element | null)?.closest?.("dialog[open]")) return false;
+  // Top layer first: the shortcut sheet can open over the overlays, the report sits above What's new.
   if (sheetOpen) {
     sheetOpen = false;
     render();
     return true;
   }
-  if (e.defaultPrevented || editable(e.target) || document.querySelector("[role=dialog], [role=menu]")) return false;
+  if (escapeReport() || escapeWhatsNew()) return true;
+  if (e.defaultPrevented || editable(e.target) || shownPopup()) return false;
+  if (closeSidePanel()) return true;
   if (!["settings", "kitchens", "add"].includes(state.mode.kind)) return false;
   setMode({ kind: "view" });
   return true;

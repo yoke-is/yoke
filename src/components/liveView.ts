@@ -162,7 +162,7 @@ function paint() {
   if (!live) return;
   const a = agentOf(live);
   const kind = kindOf(a?.backend);
-  live.title.className = `live-name ${a ? `${agentTone(a)} mark-${markColor(live.project.id, a).color}` : "idle mark-gray"}`;
+  live.title.className = `live-name ${a ? `${agentTone(a)} mark-${markColor(live.project, a).color}` : "idle mark-gray"}`;
   const shown = agentName(live.project, a ?? { name: live.cook }, agents.aliases[live.project.id]);
   const owned = liveOwnerLine(a?.owner, live.project.kitchen.host, state.role === "guest");
   live.title.replaceChildren(kind ? kindIcon(kind) : "", h("b", shown === live.cook ? {} : { title: `Agent name: ${live.cook}` }, shown), owned && a?.owner ? h("span", { class: "live-owner", title: ownerTitle(a.owner, state.role === "guest") }, ` · ${owned}`) : "");

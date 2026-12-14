@@ -331,9 +331,32 @@ fn hire_in(
             setup: None,
         })
     };
-    if b.status(project)?.agents.iter().any(|a| a.name == name) {
+    let roster = b.status(project)?;
+    let aliases = load_aliases(b.store())?;
+    let aliases = aliases.projects.get(&project.id);
+    let projects = b.store().load_projects()?.unwrap_or_default();
+    let reserved_project = projects.iter().any(|p| {
+        let handle = p
+            .name
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("-");
+        name.eq_ignore_ascii_case(&p.chief) || name.eq_ignore_ascii_case(&handle)
+    });
+    if name.eq_ignore_ascii_case("sous")
+        || name.eq_ignore_ascii_case("Concierge")
+        || name.eq_ignore_ascii_case(&project.chief)
+        || reserved_project
+        || roster.agents.iter().any(|a| {
+            a.name.eq_ignore_ascii_case(name)
+                || aliases
+                    .and_then(|aliases| aliases.get(&a.name))
+                    .is_some_and(|alias| alias.eq_ignore_ascii_case(name))
+        })
+    {
         return problem(format!(
-            "{name} is already an agent here: choose another name."
+            "{name} is already used or reserved here: choose another name."
         ));
     }
     let account = match accounts::saved_id(account) {
@@ -588,7 +611,11 @@ pub fn attach_command(b: &KitchenBridge, project: &Project, cook: &str) -> Resul
             where_(&k.host)
         ))
     })?;
-    attach_line(&k.host, &kitchen, &k.name, cook)
+    if k.host == LOCAL {
+        return attach_line(LOCAL, None, &kitchen, &k.name, cook);
+    }
+    let (address, key_alias) = b.ssh_route(&k.host)?;
+    attach_line(&address, key_alias.as_deref(), &kitchen, &k.name, cook)
 }
 
 fn where_(host: &str) -> String {
@@ -600,8 +627,15 @@ fn where_(host: &str) -> String {
 }
 
 /// `kitchen attach` for `cook` of kitchen `name`, run by `kitchen` (an absolute path), wrapped in
-/// `ssh -t` for another Mac.
-fn attach_line(host: &str, kitchen: &str, name: &str, cook: &str) -> Result<String> {
+/// `ssh -t` for another Mac, checking its host key as `key_alias` when Yoke reaches it by
+/// another address.
+fn attach_line(
+    host: &str,
+    key_alias: Option<&str>,
+    kitchen: &str,
+    name: &str,
+    cook: &str,
+) -> Result<String> {
     if name.is_empty() {
         return Err(BridgeError::Invalid(
             "Yoke hasn't found this project's swarm yet.".into(),
@@ -609,7 +643,7 @@ fn attach_line(host: &str, kitchen: &str, name: &str, cook: &str) -> Result<Stri
     }
     // Quoting makes a word safe for sh, but a newline pasted into a terminal still runs the line
     // without the person pressing Return.
-    if [host, kitchen, name, cook]
+    if [host, key_alias.unwrap_or(""), kitchen, name, cook]
         .iter()
         .any(|w| w.chars().any(char::is_control))
     {
@@ -622,7 +656,15 @@ fn attach_line(host: &str, kitchen: &str, name: &str, cook: &str) -> Result<Stri
         return Ok(attach);
     }
     // A host is never read as an ssh option, whatever it starts with.
-    Ok(sh_join(&["ssh", "-t", "--", host, &attach]))
+    let key = key_alias.map(|a| format!("HostKeyAlias={a}"));
+    let mut ssh = vec!["ssh", "-t"];
+    if let Some(key) = &key {
+        // The alias's known key must match; a relaxed personal ssh config would otherwise
+        // trust whichever machine answers on .local.
+        ssh.extend(["-o", "StrictHostKeyChecking=yes", "-o", key]);
+    }
+    ssh.extend(["--", host, &attach]);
+    Ok(sh_join(&ssh))
 }
 
 /// Press Enter in `cook` to finish `text`, a line typed whose Enter failed.
@@ -872,10 +914,10 @@ mod tests {
     fn attach_runs_kitchen_by_its_resolved_path_here_and_over_ssh() {
         let k = "/Users/me/.local/bin/kitchen";
         assert_eq!(
-            attach_line(LOCAL, k, "yoke", "app").unwrap(),
+            attach_line(LOCAL, None, k, "yoke", "app").unwrap(),
             "/Users/me/.local/bin/kitchen attach --kitchen yoke -- app"
         );
-        let remote = attach_line("me@imac", k, "site", "eng-2").unwrap();
+        let remote = attach_line("me@imac", None, k, "site", "eng-2").unwrap();
         let outer = words(&remote);
         assert_eq!(outer[..4], ["ssh", "-t", "--", "me@imac"]);
         assert_eq!(outer.len(), 5, "the remote command is one ssh argument");
@@ -887,9 +929,34 @@ mod tests {
     }
 
     #[test]
+    fn attach_reaches_a_short_mac_name_by_the_address_every_other_call_uses() {
+        let rig = crate::bridge::tests::mdns_rig();
+        let project = rig.project("box", "site", "/work/site");
+        let line = attach_command(&rig.bridge, &project, "eng-2").unwrap();
+        let outer = words(&line);
+        // Whichever Mac answers on .local must hold the short name's known key, whatever the
+        // person's own ssh config says about unknown or changed keys.
+        assert_eq!(
+            outer[..8],
+            [
+                "ssh",
+                "-t",
+                "-o",
+                "StrictHostKeyChecking=yes",
+                "-o",
+                "HostKeyAlias=box",
+                "--",
+                "box.local"
+            ]
+        );
+        assert_eq!(outer.len(), 9, "the remote command is one ssh argument");
+        assert_eq!(words(&outer[8])[1..3], ["attach", "--kitchen"]);
+    }
+
+    #[test]
     fn attach_quotes_odd_paths_and_names_and_refuses_an_unknown_kitchen() {
         let k = "/Users/a b/bin/kit'chen";
-        let line = attach_line("-oProxyCommand=x", k, "my kitchen;rm", "app").unwrap();
+        let line = attach_line("-oProxyCommand=x", None, k, "my kitchen;rm", "app").unwrap();
         let outer = words(&line);
         assert_eq!(outer[..4], ["ssh", "-t", "--", "-oProxyCommand=x"]);
         assert_eq!(
@@ -897,12 +964,15 @@ mod tests {
             [k, "attach", "--kitchen", "my kitchen;rm", "--", "app"]
         );
         assert_eq!(
-            attach_line(LOCAL, k, "", "app").unwrap_err().to_string(),
+            attach_line(LOCAL, None, k, "", "app")
+                .unwrap_err()
+                .to_string(),
             "Yoke hasn't found this project's swarm yet."
         );
-        assert!(attach_line("imac\n", k, "site", "app").is_err());
-        assert!(attach_line(LOCAL, k, "site\rx", "app").is_err());
-        assert!(attach_line(LOCAL, "/bin/kit\tchen", "site", "app").is_err());
+        assert!(attach_line("imac\n", None, k, "site", "app").is_err());
+        assert!(attach_line(LOCAL, None, k, "site\rx", "app").is_err());
+        assert!(attach_line(LOCAL, None, "/bin/kit\tchen", "site", "app").is_err());
+        assert!(attach_line("box.local", Some("box\n"), k, "site", "app").is_err());
     }
 
     #[test]
@@ -1437,6 +1507,33 @@ mod tests {
     }
 
     #[test]
+    fn new_names_reserve_roster_aliases_and_concierge_case_insensitively() {
+        let rig = Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"Atlas","role":"eng","state":"idle","active":null}]}"#,
+        );
+        runtimes(&rig);
+        let p = rig.project(LOCAL, "chef", "/");
+        let p = rig.bridge.store().set_chief(&p.id, "AD").unwrap();
+        set_alias(rig.bridge.store(), &p.id, "Atlas", "Maple").unwrap();
+        let other = rig.project("box", "other", "/");
+        rig.bridge
+            .store()
+            .rename_project(&other.id, "Cedar 2", None)
+            .unwrap();
+        let folder = rig.dir.path().to_str().unwrap();
+        for name in ["atlas", "aTlAs", "maple", "ad", "SOUS", "cedar-2"] {
+            assert!(
+                matches!(
+                    hire_t(&rig, &p, name, folder, "codex", None).unwrap(),
+                    Hire::Problem { .. }
+                ),
+                "{name} must be reserved"
+            );
+        }
+        assert!(!rig.calls().iter().any(|args| args[0] == "hire"));
+    }
+
+    #[test]
     fn hire_names_what_to_fix_instead_of_hiring() {
         let rig = Rig::new();
         runtimes(&rig);
@@ -1452,7 +1549,7 @@ mod tests {
             Hire::Hired => panic!("hired"),
         };
         let (m, c, _) = problem(hire_t(&rig, &p, "sous", &folder, "claude", None).unwrap());
-        assert!(m.contains("sous is already an agent here"), "{m}");
+        assert!(m.contains("sous is already used"), "{m}");
         assert!(c.is_empty());
         let (m, _, _) =
             problem(hire_t(&rig, &p, "eng1", "/no/such/folder", "codex", None).unwrap());

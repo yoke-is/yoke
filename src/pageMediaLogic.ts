@@ -41,12 +41,18 @@ export function pageUrl(text: string): URL | null {
   return url;
 }
 
+/** Name suffixes that only resolve on a local or intranet resolver. Kept in step with page_preview.rs. */
+const LOCAL_SUFFIXES = [".localhost", ".local", ".lan", ".internal", ".home", ".home.arpa"];
+
 /** A remote window cannot reach the host's loopback, private network or local-name server. */
 export function hostOnlyPage(src: string): boolean {
-  const host = new URL(src).hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  return host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host === "host.docker.internal"
-    || host === "::1" || host.startsWith("::ffff:") || (host.includes(":") && /^(fc|fd|fe80:)/.test(host))
-    || /^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host);
+  const host = new URL(src).hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (host.includes(":")) return host === "::1" || host === "::" || host.startsWith("::ffff:") || /^(fc|fd|fe[89ab])/.test(host);
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
+    return /^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+      || /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host);
+  }
+  return !host.includes(".") || LOCAL_SUFFIXES.some((suffix) => host.endsWith(suffix) || host === suffix.slice(1));
 }
 
 /** Text-only destinations carry the reference, never an encoded snapshot. */

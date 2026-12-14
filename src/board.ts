@@ -4,8 +4,10 @@
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
 import "./board.css";
+import "./boardEpicPills.css";
 import { markdownTable } from "./components/markdownTable";
 import { taskIdPill, type TaskPillOptions } from "./components/taskIdPill";
+import { watchEpicPillOverflow } from "./epicPillOverflow";
 import { riskOf } from "./riskLogic";
 import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
 import { keepingScroll } from "./scroll";
@@ -13,6 +15,7 @@ import { taskTextRuns } from "./taskTextLogic";
 import { chiclet } from "./components/chiclet";
 import { markIcon } from "./components/beadMark";
 import { epicBoard } from "./components/epicBoard";
+import { closesOnEscape } from "./components/sidePanel";
 import { ChevronDown, ChevronRight, GitPullRequest, MessageSquare, Send, Undo2, X } from "lucide";
 import {
   beadLabel,
@@ -22,10 +25,12 @@ import {
   isEpic,
   summarizeEpic,
   blockedWhy,
+  needsYou,
   buildBoard,
   columnOf,
   columnTitle,
   commentTicket,
+  newestComments,
   moveComment,
   moveTicket,
   moveTo,
@@ -183,6 +188,7 @@ class Board {
   private onCards: ReadonlyMap<string, Worker[]> = new Map();
   private onCardsKey = "";
   private drawnStartReason: string | null = null;
+  private stopPillOverflow = () => {};
 
   constructor(
     readonly project: Project,
@@ -204,7 +210,9 @@ class Board {
       if (this.rankMenu && !(ev.target as Element).closest?.(".rank-menu, .rank")) this.closeMenu();
     }, true);
     this.el.addEventListener("keydown", (ev) => {
-      if ((this.menu || this.rankMenu) && ev.key === "Escape") this.closeMenu();
+      if (!(this.menu || this.rankMenu) || ev.key !== "Escape") return;
+      ev.preventDefault();
+      this.closeMenu();
     });
     this.render();
   }
@@ -219,6 +227,7 @@ class Board {
   stop() {
     this.stopped = true;
     stopTaskPanelResize(this.el);
+    this.stopPillOverflow();
     window.clearInterval(this.timer);
     // The board is going away: save what it can, and close the canvas whatever the answer.
     void this.closeCanvas(true);
@@ -316,7 +325,7 @@ class Board {
     const from = columnOf(b, byId);
     if (from === to) return false;
     // A blocker or a blocked/stalled label keeps the card in Blocked whatever its status says.
-    if (columnOf({ ...b, status: DROP_STATUS[to] }, byId) !== to) {
+    if (columnOf({ ...b, status: DROP_STATUS[to], labels: to === "blocked" ? b.labels : b.labels.filter((l) => l !== "needs-you") }, byId) !== to) {
       this.toast(`Can't move ${b.id} to ${columnTitle(to)}: ${blockedWhy(b, byId)}.`);
       return false;
     }
@@ -657,7 +666,9 @@ class Board {
     // A field being typed in is drawn anew: put the caret back where it was.
     const field = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? active : null;
     const keep = field && this.el.contains(field) ? { name: field.name, value: field.value, at: field.selectionStart } : null;
+    this.stopPillOverflow();
     this.content.replaceChildren(...this.body());
+    this.stopPillOverflow = watchEpicPillOverflow(this.content);
     const again = keep && this.el.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[name="${keep.name}"]`);
     if (again && keep) {
       again.value = keep.value;
@@ -760,7 +771,11 @@ class Board {
       e.preventDefault();
       go(true);
     });
-    form.addEventListener("keydown", (e) => e.key === "Escape" && go(false));
+    form.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      go(false);
+    });
     queueMicrotask(() => reason.isConnected && document.activeElement !== reason && reason.focus());
     return form;
   }
@@ -991,7 +1006,7 @@ class Board {
         if (run.kind === "pr") void this.call("open_url", { url: run.url }).catch((err) => this.toast(`Couldn't open the link: ${asUiError(err).message}`));
       });
       return pill;
-    })));
+    }), this.project.id));
   }
 
   private card(b: Bead, byId: Map<string, Bead>): HTMLElement {
@@ -1010,7 +1025,7 @@ class Board {
         [CONTEXT_ATTR]: JSON.stringify(beadContext(b, COLUMNS.find((c) => c.key === column)?.title ?? column, epic?.title ?? null)),
       },
       h("button", { type: "button", class: "t" }, b.title || b.id),
-      blocked ? h("p", { class: "why" }, ...this.references(blockedWhy(b, byId))) : null,
+      blocked ? h("p", { class: needsYou(b) ? "why needs-you" : "why" }, ...this.references(blockedWhy(b, byId))) : null,
       h(
         "div",
         { class: "s" },
@@ -1171,7 +1186,7 @@ class Board {
       const on = this.onCards.get(b.id);
       const worked = on?.length ? workerLine(on) : null;
       const size = sizeOf(b);
-      const labels = plainLabels(b);
+      const labels = plainLabels(known);
       const risk = this.riskPill(b);
       body = [
         this.room ? h("h2", {}, b.title) : this.titleField(b),
@@ -1200,16 +1215,21 @@ class Board {
 
         this.mediaSection(data),
         this.mentionsSection(b.id),
-        // An epic's tasks as a mini board, a bar per task that opens it.
-        isEpic(known) ? epicBoard(summarizeEpic(known, this.beads ?? [], byId).strip, (task) => void this.open(task), true) : null,
+        // Each child as its task ID pill, under its status column.
+        isEpic(known) ? epicBoard(summarizeEpic(known, this.beads ?? [], byId).strip, (task) => void this.open(task), (id, open) => {
+          const child = byId.get(id)!;
+          const pill = this.identityPill(child, byId, { open });
+          pill.title = `${child.title}\n${pill.title}`;
+          return pill;
+        }) : null,
         this.room ? (hasCanvas(b.issue_type) ? this.hostCanvasesSection(b.id) : null) : this.canvasesSection(b.id, data.comments),
         // The host's snapshot carries no comments: say so rather than count none.
         this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : h("h3", {}, `Comments (${data.comments.length})`),
-        ...data.comments.map((c) =>
+        this.room ? null : this.commentBox(b),
+        ...newestComments(data.comments).map((c) =>
           h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("div", { class: "text" }, ...this.mediaProse(c.text))),
 
         ),
-        this.room ? null : this.commentBox(b),
       ].filter((n): n is HTMLElement => n !== null);
     }
     // A guest's canvas arrives with live rooms; until then only the host draws.
@@ -1224,9 +1244,7 @@ class Board {
     const head = h("div", { class: "drawer-head" }, this.idChip(id, data), canvas ? this.tabs(id, "details") : "", actions);
     const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, this.resize, h("div", { class: "task-panel-content", "data-scroll-scope": `task:${this.project.id}:${id}` }, head, ...body));
     for (const text of panel.querySelectorAll<HTMLElement>(".desc, .comment p, .comment .text")) decorateMessageReferences(text, (id) => this.links.show(id));
-    panel.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape") this.close();
-    });
+    closesOnEscape(panel, () => void this.close());
     return panel;
   }
 
@@ -1272,10 +1290,11 @@ class Board {
     }
     return h(
       "section",
-      { class: plan.blocked ? "unblock" : "unblock needs-you", "aria-label": plan.blocked ? "Why it's blocked" : "What it needs from you" },
-      h("h3", {}, plan.blocked ? "Blocked" : "Needs you"),
+      { class: needsYou(b) ? "unblock needs-you" : "unblock", "aria-label": needsYou(b) ? "What it needs from you" : "Why it's blocked" },
+      h("h3", {}, needsYou(b) ? "Needs you" : "Blocked"),
       // "Needs you" is already the whole reason; a blocked card says what blocks it.
       plan.blocked ? h("div", { class: "why" }, ...this.references(plan.why)) : null,
+      plan.needsExplanation ? h("p", { class: "muted" }, "This request uses internal terms. Ask the Concierge to explain the steps in plain words.") : null,
       h("div", { class: "how" }, h("b", {}, "To unblock: "), ...this.references(plan.how)),
       actions.length ? h("div", { class: "unblock-actions" }, ...actions) : null,
     );

@@ -49,13 +49,21 @@ export function limitBanner(accounts: AccountView[], nowSec: number): LimitBanne
   const pct = Math.min(100, Math.round(w.used_percent));
   const head = `${kind} account “${a.label}” is at ${pct}% of its ${WINDOW_NAMES[w.name] ?? w.name} limit.`;
   // Kitchen un-pauses an agent only when someone releases or prompts it, not when the limit resets.
-  const resets = `The limit resets in ${span(w.resets_at - nowSec)}.`;
+  const resets = `${RESETS}${span(w.resets_at - nowSec)}.`;
   const next =
     level === "info"
       ? `Agents keep working; at 100% they pause until someone resumes them. ${resets}`
       : `Agents on it pause at 100% and stay paused until someone resumes them. ${resets}`;
   const other = otherAccount(accounts, a, nowSec, level === "info" ? "hint" : "stop");
   return { level, text: `${head} ${next} ${other}` };
+}
+
+const RESETS = "The limit resets in ";
+
+/** What a screen reader is told: the banner without its countdown, which changes every minute and
+ * isn't news on its own. */
+export function announcement(b: LimitBanner | null): string {
+  return b ? b.text.replace(new RegExp(` ?${RESETS}[^.]*\\.`), "") : "";
 }
 
 /** Where agents could go instead of `a`: a same-kind signed-in account with room, one whose
@@ -91,6 +99,8 @@ export interface PausedCook {
   backend?: string | null;
   /** Yoke's saved account id; absent for the kitchen's usual login. */
   account?: string | null;
+  /** The kitchen's host when it isn't this Mac; its usual login is that host's, not this Mac's. */
+  host?: string | null;
   /** Its project and name, to match the agents Yoke's watcher leaves alone. */
   project?: string;
   name?: string;
@@ -102,20 +112,36 @@ export interface HeldCook {
   cook: string;
 }
 
-/** Kitchen's pause reasons that mean a plan, rate or spend limit, not any other stop. */
-const LIMIT_PAUSE = /limit/i;
+/** Kitchen's pause text starts with the CLI's error type ("rate_limit: You've hit…"), or is that
+ * reason as JSON. A plan or spend limit is `rate_limit` or `billing_error`; other errors ("exceed
+ * context limit") aren't limits whatever they say. A Codex pause is the agent's last message, then
+ * "Codex error:" and the error; only the error part can say it hit a usage limit. */
+const LIMIT_TYPE = /^(rate_limit|billing_error)\b|"(rate_limit|billing_error)"/;
+const codexError = (text: string) => { const i = text.lastIndexOf("Codex error:"); return i < 0 ? "" : text.slice(i); };
+const isLimit = (c: PausedCook) => LIMIT_TYPE.test(c.paused) || (c.backend === "codex" && /\busage limit\b/i.test(codexError(c.paused)));
+const NAMES: Record<string, AccountView["provider"]> = { claude: "claude", codex: "codex" };
+/** Kitchen's default backend is Claude, so a cook that doesn't say is on Claude. */
+const providerOf = (c: PausedCook): AccountView["provider"] | null => NAMES[c.backend ?? "claude"] ?? null;
+const remoteOf = (c: PausedCook) => (c.host && c.host !== "local" ? c.host : null);
+/** The account a cook's limit counts against: a saved one, or its kitchen host's usual login. */
+const keyOf = (c: PausedCook) => c.account ?? `${remoteOf(c) ? `${remoteOf(c)}:` : ""}${providerOf(c) ?? c.backend}-default`;
+function loginName(c: PausedCook): string {
+  const p = providerOf(c);
+  const kind = p ? PROVIDER[p] : c.backend!;
+  const host = remoteOf(c);
+  return host ? `The ${kind} login on ${host}` : `This Mac's ${kind} login`;
+}
 
 /** The red banner when kitchen has paused cooks on a limit; it outranks the usage banner, since
  * a spend limit shows nowhere else. Null when no cook is paused on one. */
 export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec: number, held: HeldCook[] = []): LimitBanner | null {
-  const hit = cooks.filter((c) => LIMIT_PAUSE.test(c.paused));
+  const hit = cooks.filter(isLimit);
   if (!hit.length) return null;
-  const providerOf = (x: PausedCook): AccountView["provider"] => (x.backend === "codex" ? "codex" : "claude");
-  const keyOf = (x: PausedCook) => x.account ?? `${providerOf(x)}-default`;
   const c = hit[0];
   const id = keyOf(c);
-  const a = accounts.find((x) => x.id === id);
-  const label = a?.label ?? (c.account ? "an account" : `This Mac's ${PROVIDER[providerOf(c)]} login`);
+  // Accounts lists this Mac's logins; a remote kitchen's usual login is none of them.
+  const a = c.account || !remoteOf(c) ? accounts.find((x) => x.id === id) : undefined;
+  const label = a?.label ?? (c.account ? "an account" : loginName(c));
   const same = hit.filter((x) => keyOf(x) === id).length;
   const waiting = same === 1 ? "1 agent on it is paused until someone resumes it" : `${same} agents on it are paused until someone resumes them`;
   const head = `Agents paused: “${label}” hit its limit. ${waiting}.`;
