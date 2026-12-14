@@ -27,9 +27,9 @@ export function stateWord(a: AgentState): string {
 
 /** Status phrases the swarm runtime writes in its own vocabulary, and what Yoke says instead. */
 const RUNTIME_PHRASES: [RegExp, string][] = [
-  [/\brestart the cook\b/gi, "restart the agent"],
-  [/\bcook clocked out\b/gi, "agent stopped"],
-  [/\breleased by the sous\b/gi, "released by the lead agent"],
+  [/\brestart the cook(?![\w-])/gi, "restart the agent"],
+  [/\bcook clocked out(?![\w-])/gi, "agent stopped"],
+  [/\breleased by the sous(?![\w-])/gi, "released by the lead agent"],
 ];
 
 /** `text` from the runtime, with its known status phrases in Yoke's words; anything else is unchanged. */
@@ -38,11 +38,11 @@ export function inYokeWords(text: string): string {
   return RUNTIME_PHRASES.reduce((t, [phrase, ours]) => t.replace(phrase, (found) => cased(found, ours)), text);
 }
 
-/** Why the runtime holds an agent, in Yoke's words; empty when it doesn't say. */
+/** The runtime's own words for why it holds an agent, for matching; empty when it doesn't say. */
 export function blockReason(a: Pick<AgentState, "blocked">): string {
   const b = a.blocked;
   const reason = typeof b === "string" ? b : b && typeof b === "object" ? (b as { reason?: unknown }).reason : null;
-  return typeof reason === "string" ? inYokeWords(reason.trim()) : "";
+  return typeof reason === "string" ? reason.trim() : "";
 }
 
 /**
@@ -58,7 +58,7 @@ export function notTakingTickets(a: Pick<AgentState, "blocked">): boolean {
 /** The row's second line for a held agent: what kitchen says is wrong. */
 export function heldLine(a: Pick<AgentState, "blocked">): string {
   if (!a.blocked) return "";
-  const reason = blockReason(a);
+  const reason = inYokeWords(blockReason(a));
   if (notTakingTickets(a)) return `Not taking tickets: ${reason}`;
   return reason ? `Blocked: ${reason}` : "";
 }
