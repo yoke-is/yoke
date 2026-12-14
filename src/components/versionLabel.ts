@@ -100,10 +100,6 @@ export async function startUpdates(safety: () => UpdateSafety = () => unavailabl
     return;
   }
   render();
-  document.addEventListener("keydown", (e) => {
-    // Escape closes an enlarged demo first, then the dialog.
-    if (e.key === "Escape" && updates.whatsNew && !closeDemo()) closeWhatsNew();
-  }, { signal });
   void showWhatsNew(false);
   void listen<Outcome>("update-ready", (e) => {
     if (signal.aborted) return;
@@ -120,6 +116,14 @@ async function showWhatsNew(again: boolean) {
     return;
   }
   render();
+}
+
+/** Escape, from the app's one Escape handler (shortcuts.ts): an enlarged demo closes first,
+ *  then the dialog. True when What's new was open. */
+export function escapeWhatsNew(): boolean {
+  if (!updates.whatsNew) return false;
+  if (!closeDemo()) closeWhatsNew();
+  return true;
 }
 
 function closeWhatsNew() {
