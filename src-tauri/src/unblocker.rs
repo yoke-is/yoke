@@ -67,7 +67,14 @@ impl Review {
     /// review wrote them, so while a cancelled or superseded review may still be writing, or
     /// a review is in flight with no running unblocker to vouch for it, every handoff waits.
     fn holds_handoffs(&self, policy: &str, generation: u64, active: bool, now: u64) -> bool {
-        let pending = self.pending.is_some() && now < self.at.saturating_add(KEEP_LATE_REPLIES);
+        // Nothing polls a review while the unblocker is inactive, so it can't be seen to end;
+        // hold no longer than a review may run.
+        let window = if active {
+            KEEP_LATE_REPLIES
+        } else {
+            PENDING_FOR
+        };
+        let pending = self.pending.is_some() && now < self.at.saturating_add(window);
         self.retired.iter().any(|r| now < r.expires)
             || (pending
                 && (!active || self.generation.is_none() || self.superseded(policy, generation)))
@@ -342,7 +349,7 @@ impl Port for LivePort<'_> {
     fn posts(&self, p: &Project, hold: bool) -> Result<()> {
         self.live
             .threads
-            .outbox(&self.live.bridge, &p.id, || !hold && self.active())
+            .outbox_holding(&self.live.bridge, &p.id, hold, || !hold && self.active())
             .map(|_| ())
     }
     fn save(&self, state: &State) -> Result<()> {
@@ -645,6 +652,9 @@ mod tests {
         };
         assert!(!review.holds_handoffs("current", 2, true, 200));
         assert!(review.holds_handoffs("current", 2, false, 200));
+        // With nothing polling it, an inactive unblocker holds no longer than a review may run.
+        assert!(!review.holds_handoffs("current", 2, false, 100 + PENDING_FOR));
+        assert!(review.holds_handoffs("current", 3, true, 100 + PENDING_FOR));
         assert!(review.holds_handoffs("current", 3, true, 200));
         // An unreadable policy is no policy at all.
         assert!(review.holds_handoffs("", 2, true, 200));

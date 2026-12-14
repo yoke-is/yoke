@@ -960,9 +960,8 @@ async fn chat_outbox(
         .try_state::<Arc<unblocker::Controller>>()
         .map(|r| Arc::clone(r.inner()));
     blocking(&b, move |b| {
-        Ok(t.outbox(b, &id, || {
-            !stop.is_stopped() && reviews.as_ref().is_none_or(|r| r.may_hand_off(&id))
-        })?)
+        let held = reviews.as_ref().is_some_and(|r| !r.may_hand_off(&id));
+        Ok(t.outbox_holding(b, &id, held, || !held && !stop.is_stopped())?)
     })
     .await
 }

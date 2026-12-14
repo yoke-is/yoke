@@ -492,8 +492,22 @@ impl Threads {
         thread: &str,
         can_send: impl Fn() -> bool,
     ) -> Result<Polled> {
+        self.outbox_holding(bridge, thread, false, can_send)
+    }
+
+    /// `outbox`, where `held` says an automatic review is holding the project's Plow
+    /// handoffs: each one kept back gets a note saying so, once.
+    pub fn outbox_holding(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        held: bool,
+        can_send: impl Fn() -> bool,
+    ) -> Result<Polled> {
         if let Ok(project) = bridge.store().get_project(thread) {
-            let why = self.poll_outbox(bridge, thread, &project, &can_send).err();
+            let why = self
+                .poll_outbox(bridge, thread, &project, held, &can_send)
+                .err();
             let why = why.map(|e| e.to_string());
             // Only an error returns true, so `why` is set when this logs.
             if self.outbox_failed(thread, why.as_deref()) {
@@ -526,12 +540,35 @@ impl Threads {
         bridge: &KitchenBridge,
         thread: &str,
         project: &Project,
+        held: bool,
         can_send: &impl Fn() -> bool,
     ) -> Result<()> {
         let mut posts = Vec::new();
         for post in bridge.poll_outbox(project)? {
             if let Some((alias, body)) = plow_request(&post.text) {
                 if !can_send() {
+                    if held {
+                        let id = format!("plow-outbox-{}-held", post.file);
+                        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+                        if !self
+                            .load(thread)?
+                            .iter()
+                            .any(|e| matches!(e, Event::Bot { id: old, .. } if old == &id))
+                        {
+                            self.append(thread, &[Event::Bot {
+                                id,
+                                at: now_ms(),
+                                alias: alias.clone(),
+                                role: "note".into(),
+                                from: "Concierge".into(),
+                                text: format!("Held: an automatic review of this project may still be running, so Yoke is keeping this handoff to @{alias} for now. It sends once the review ends or within 30 minutes."),
+                                author: Author {
+                                    name: "Concierge".into(),
+                                    ..Default::default()
+                                },
+                            }])?;
+                        }
+                    }
                     continue;
                 }
                 let concierge = bridge
@@ -1039,6 +1076,18 @@ exit 5
         assert!(stopped.events.is_empty());
         assert!(!calls.exists());
         assert!(outbox.join("claimed/research.md").exists());
+        let threads = Threads::new(rig.bridge.store().dir());
+        for _ in 0..2 {
+            threads
+                .outbox_holding(&rig.bridge, &p.id, true, || false)
+                .unwrap();
+        }
+        let held = threads.load(&p.id).unwrap();
+        assert_eq!(held.len(), 1);
+        assert!(
+            matches!(&held[0], Event::Bot { text, .. } if text.starts_with("Held: an automatic review"))
+        );
+        assert!(!calls.exists());
         let first = Threads::new(rig.bridge.store().dir())
             .outbox(&rig.bridge, &p.id, || true)
             .unwrap();
@@ -1202,7 +1251,8 @@ exit 5
         fs::write(outbox.join("work.md"), "<!-- yoke:plow cedar -->\nwork").unwrap();
         let t = Threads::new(rig.bridge.store().dir());
         fs::write(outbox.join("normal.md"), "Research finished.").unwrap();
-        t.poll_outbox(&rig.bridge, &p.id, &p, &|| true).unwrap();
+        t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
+            .unwrap();
         let events = t.load(&p.id).unwrap();
         assert!(events.iter().any(|e| matches!(e, Event::Bot { text, .. } if text.starts_with("Not sent: only the Concierge"))));
         assert!(events
