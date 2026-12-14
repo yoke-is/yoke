@@ -47,6 +47,16 @@ pub struct Move {
     pub to_label: String,
     #[serde(default)]
     pub active: Option<String>,
+    /// The agent's name after the move, when a replacement took over under a new one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renamed: Option<String>,
+}
+
+impl Move {
+    /// What the agent is called once this move is done.
+    pub fn name_after(&self) -> &str {
+        self.renamed.as_deref().unwrap_or(&self.cook)
+    }
 }
 
 /// Kitchen's pause reasons for a plan, spend or rate limit.
@@ -114,6 +124,7 @@ pub fn pick(cooks: &[Cook], accts: &[AccountView], me: Option<&Who>, now: i64) -
         to: to.account.id.clone(),
         to_label: to.account.label.clone(),
         active: cook.active.clone(),
+        renamed: None,
     })
 }
 
@@ -130,15 +141,15 @@ fn same_person(a: &Who, b: &Who) -> bool {
 pub trait Mover {
     /// Whether the global Stop is on.
     fn stopped(&self) -> bool;
-    /// Agents (project, name) a person moved back, which the watcher leaves where they are.
+    /// Agents (project, name) the watcher leaves where they are ([`held_agents`]).
     fn held(&self) -> Result<BTreeSet<(String, String)>> {
         Ok(BTreeSet::new())
     }
     /// The planner's inputs, read now.
     fn read(&self) -> Result<(Vec<Cook>, Vec<AccountView>, Option<Who>)>;
-    /// Move one agent; kitchen's own move when it has one, else clock-out, hire on the new
-    /// account and a hand-off ticket.
-    fn apply(&self, m: &Move) -> Result<()>;
+    /// Move one agent: kitchen's own move when it has one, else [`rehire`]. Returns the
+    /// agent's new name when a replacement took over under one.
+    fn apply(&self, m: &Move) -> Result<Option<String>>;
     /// Record the move.
     fn log(&self, m: &Move, how: &str) -> Result<()>;
 }
@@ -170,20 +181,43 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
     if m.stopped() {
         return Ok(Outcome::Stopped);
     }
-    m.apply(&mv)?;
+    let mv = attempt(m, mv)?;
     m.log(&mv, how)?;
     Ok(Outcome::Moved { moved: mv })
+}
+
+/// Apply `mv`; a failure is logged, so the watcher leaves that agent alone until a person acts.
+fn attempt(m: &dyn Mover, mut mv: Move) -> Result<Move> {
+    match m.apply(&mv) {
+        Ok(renamed) => {
+            mv.renamed = renamed;
+            Ok(mv)
+        }
+        Err(e) => {
+            if let Err(le) = m.log(&mv, "failed") {
+                eprintln!("yoke: couldn't log a failed move of {}: {le}", mv.cook);
+            }
+            Err(e)
+        }
+    }
 }
 
 /// Append one line to `limit-moves.jsonl`: when, how (`auto` or `button`), the
 /// agent, and its old and new account by id and label.
 pub fn log_move(store: &Store, m: &Move, how: &str, at: i64) -> Result<()> {
     let _g = store.lock();
-    let line = serde_json::json!({
+    let mut line = serde_json::json!({
         "at": at, "how": how, "project": m.project, "cook": m.cook,
         "from": m.from, "from_label": m.from_label, "to": m.to, "to_label": m.to_label,
-        "undo": format!("move {} back to {}", m.cook, m.from_label),
     });
+    if how == "failed" {
+        line["outcome"] = format!("{} stays paused on {}", m.cook, m.from_label).into();
+    } else {
+        line["undo"] = format!("move {} back to {}", m.name_after(), m.from_label).into();
+        if let Some(r) = &m.renamed {
+            line["renamed"] = r.clone().into();
+        }
+    }
     let mut f = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -200,7 +234,8 @@ pub struct LastMove {
     pub moved: Move,
 }
 
-/// The log's latest move, unless it was a move back. A line Yoke can't read is skipped.
+/// The log's latest move, unless it was a move back. Failed attempts and lines Yoke can't read
+/// are skipped.
 pub fn last_move(store: &Store) -> Result<Option<LastMove>> {
     let text = match std::fs::read_to_string(store.dir().join(LOG)) {
         Ok(t) => t,
@@ -210,7 +245,8 @@ pub fn last_move(store: &Store) -> Result<Option<LastMove>> {
     let Some(line) = text
         .lines()
         .rev()
-        .find_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .find(|v| v["how"] != "failed")
     else {
         return Ok(None);
     };
@@ -220,8 +256,9 @@ pub fn last_move(store: &Store) -> Result<Option<LastMove>> {
     Ok(serde_json::from_value(line).ok())
 }
 
-/// Agents whose latest logged move is a move back.
-pub fn moved_back(store: &Store) -> Result<BTreeSet<(String, String)>> {
+/// Agents the watcher leaves alone: their latest logged move was a person's move back, or a
+/// failed attempt. A person's own press of Move paused agents still moves them.
+pub fn held_agents(store: &Store) -> Result<BTreeSet<(String, String)>> {
     let text = match std::fs::read_to_string(store.dir().join(LOG)) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
@@ -232,8 +269,16 @@ pub fn moved_back(store: &Store) -> Result<BTreeSet<(String, String)>> {
         .lines()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
     {
-        if let (Some(p), Some(c)) = (v["project"].as_str(), v["cook"].as_str()) {
-            latest.insert((p.to_string(), c.to_string()), v["how"] == "undo");
+        // A failed attempt left the agent under its old name; a move, under its new one.
+        let name = match v["how"].as_str() {
+            Some("failed") => v["cook"].as_str(),
+            _ => v["renamed"].as_str().or(v["cook"].as_str()),
+        };
+        if let (Some(p), Some(c)) = (v["project"].as_str(), name) {
+            latest.insert(
+                (p.to_string(), c.to_string()),
+                v["how"] == "undo" || v["how"] == "failed",
+            );
         }
     }
     Ok(latest
@@ -253,30 +298,34 @@ pub fn move_back(m: &dyn Mover, last: &Move) -> Result<Outcome> {
     let (cooks, _, me) = m.read()?;
     let cook = cooks
         .iter()
-        .find(|c| c.project == last.project && c.name == last.cook && account_of(c) == last.to)
+        .find(|c| {
+            c.project == last.project && c.name == last.name_after() && account_of(c) == last.to
+        })
         .ok_or_else(|| {
             failed(&format!(
                 "{} isn't on \"{}\" any more",
-                last.cook, last.to_label
+                last.name_after(),
+                last.to_label
             ))
         })?;
     let mine = matches!((&cook.owner, &me), (Some(o), Some(me)) if same_person(o, me));
     if !mine {
-        return Err(failed(&format!("{} isn't your agent", last.cook)));
+        return Err(failed(&format!("{} isn't your agent", last.name_after())));
     }
     let back = Move {
         project: last.project.clone(),
-        cook: last.cook.clone(),
+        cook: last.name_after().to_string(),
         from: last.to.clone(),
         from_label: last.to_label.clone(),
         to: last.from.clone(),
         to_label: last.from_label.clone(),
         active: cook.active.clone(),
+        renamed: None,
     };
     if m.stopped() {
         return Ok(Outcome::Stopped);
     }
-    m.apply(&back)?;
+    let back = attempt(m, back)?;
     m.log(&back, "undo")?;
     Ok(Outcome::Moved { moved: back })
 }
@@ -293,6 +342,69 @@ pub fn handoff_text(m: &Move) -> String {
         from = m.from_label,
         to = m.to_label,
     )
+}
+
+/// The steps of a move where kitchen can't move an agent in place.
+pub trait Hands {
+    /// The names of the agents in the project now.
+    fn names(&self) -> Result<Vec<String>>;
+    /// Hire `name` on the move's new account; `Some` is a problem in plain words.
+    fn hire(&self, name: &str) -> Result<Option<String>>;
+    fn retire(&self, name: &str) -> Result<()>;
+    fn hand_off(&self, name: &str, text: &str) -> Result<()>;
+}
+
+/// Move `m`'s agent by hiring a replacement on the new account, under a free name, and retiring
+/// the old agent only once the replacement is hired and has its hand-off ticket. A failed hire
+/// leaves the old agent paused where it is. Returns the replacement's name.
+pub fn rehire(h: &dyn Hands, m: &Move) -> Result<String> {
+    let name = free_name(&m.cook, &h.names()?);
+    let stays = |why: String| {
+        failed(&format!(
+            "{} stays paused on \"{}\": its replacement couldn't start ({why})",
+            m.cook, m.from_label
+        ))
+    };
+    match h.hire(&name) {
+        Ok(None) => {}
+        Ok(Some(problem)) => return Err(stays(problem)),
+        Err(e) => return Err(stays(e.to_string())),
+    }
+    h.hand_off(&name, &handoff_text(m))?;
+    h.retire(&m.cook).map_err(|e| {
+        failed(&format!(
+            "{name} took over, but {} couldn't be retired ({e}); retire it yourself",
+            m.cook
+        ))
+    })?;
+    Ok(name)
+}
+
+/// A name for a replacement of `cook` that no agent in `taken` has: its base name (without an
+/// earlier `-moved` suffix) when free, as after a move back, else `<base>-moved`, `-moved2`, …
+pub fn free_name(cook: &str, taken: &[String]) -> String {
+    let base = match cook.rfind("-moved") {
+        Some(i) if cook[i + 6..].chars().all(|c| c.is_ascii_digit()) && i > 0 => &cook[..i],
+        _ => cook,
+    };
+    let free = |n: &String| !taken.contains(n);
+    let mut candidates = std::iter::once(base.to_string()).chain(
+        (1..)
+            .map(|i| {
+                if i == 1 {
+                    "-moved".to_string()
+                } else {
+                    format!("-moved{i}")
+                }
+            })
+            .map(|suffix| {
+                let keep = 64usize.saturating_sub(suffix.len()).min(base.len());
+                format!("{}{suffix}", &base[..keep])
+            }),
+    );
+    candidates
+        .find(|n| free(n))
+        .unwrap_or_else(|| base.to_string())
 }
 
 /// Whether this kitchen has `kitchen move`.
@@ -318,7 +430,7 @@ impl Mover for Live<'_> {
     }
 
     fn held(&self) -> Result<BTreeSet<(String, String)>> {
-        moved_back(self.b.store())
+        held_agents(self.b.store())
     }
 
     /// Agents of this Mac's projects (saved accounts are for agents on this Mac), with the
@@ -355,7 +467,7 @@ impl Mover for Live<'_> {
         Ok((cooks, accts, crate::owners::current(self.b)))
     }
 
-    fn apply(&self, m: &Move) -> Result<()> {
+    fn apply(&self, m: &Move) -> Result<Option<String>> {
         let (b, store) = (self.b, self.b.store());
         let p = store.get_project(&m.project)?;
         let k = b.kitchen_of(&p)?;
@@ -367,35 +479,73 @@ impl Mover for Live<'_> {
                 &k.name,
                 &["move", "--account", to.unwrap_or("-"), "--", &m.cook],
             )?;
-            return crate::hired_on::hired(store, &m.project, &m.cook, to);
+            crate::hired_on::hired(store, &m.project, &m.cook, to)?;
+            return Ok(None);
         }
-        // Without kitchen's move, a new agent of the same name takes over on the other account.
         let full = b
             .kitchen_call(&k.host, &k.name, &["status", "--full"])
             .unwrap_or_default();
-        let folder = rehire_folder(&full, &m.cook, &p.folder);
-        let owner = crate::owners::current(b);
-        crate::agents::clock_out(b, &p, &m.cook, true)?;
-        if let crate::agents::Hire::Problem { message, .. } =
-            crate::agents::hire(b, &p, &m.cook, &folder, "claude", Some(&m.to))?
-        {
-            return Err(failed(&format!(
-                "{} was retired but not hired again: {message}",
-                m.cook
-            )));
-        }
-        crate::owners::hired(store, &m.project, &m.cook, owner)?;
-        crate::hired_on::hired(store, &m.project, &m.cook, to)?;
-        b.kitchen_call(
-            &k.host,
-            &k.name,
-            &["ticket", "--", &m.cook, &handoff_text(m)],
-        )?;
-        Ok(())
+        let hands = LiveHands {
+            b,
+            project: &p,
+            kitchen: &k,
+            folder: rehire_folder(&full, &m.cook, &p.folder),
+            to: &m.to,
+            owner: crate::owners::current(b),
+        };
+        rehire(&hands, m).map(Some)
     }
 
     fn log(&self, m: &Move, how: &str) -> Result<()> {
         log_move(self.b.store(), m, how, now_secs())
+    }
+}
+
+/// [`Hands`] on a real kitchen, recording the replacement's owner and account as Add agent does.
+struct LiveHands<'a> {
+    b: &'a KitchenBridge,
+    project: &'a crate::store::Project,
+    kitchen: &'a crate::store::KitchenRef,
+    folder: String,
+    to: &'a str,
+    owner: Option<Who>,
+}
+
+impl Hands for LiveHands<'_> {
+    fn names(&self) -> Result<Vec<String>> {
+        Ok(self
+            .b
+            .status(self.project)?
+            .agents
+            .into_iter()
+            .map(|a| a.name)
+            .collect())
+    }
+
+    fn hire(&self, name: &str) -> Result<Option<String>> {
+        let (b, store, id) = (self.b, self.b.store(), &self.project.id);
+        match crate::agents::hire(b, self.project, name, &self.folder, "claude", Some(self.to))? {
+            crate::agents::Hire::Problem { message, .. } => Ok(Some(message)),
+            crate::agents::Hire::Hired => {
+                crate::owners::hired(store, id, name, self.owner.clone())?;
+                crate::hired_on::hired(store, id, name, accounts::saved_id(Some(self.to)))?;
+                Ok(None)
+            }
+        }
+    }
+
+    fn retire(&self, name: &str) -> Result<()> {
+        crate::agents::clock_out(self.b, self.project, name, true)?;
+        let store = self.b.store();
+        crate::owners::retired(store, &self.project.id, name)?;
+        crate::hired_on::retired(store, &self.project.id, name)
+    }
+
+    fn hand_off(&self, name: &str, text: &str) -> Result<()> {
+        let k = self.kitchen;
+        self.b
+            .kitchen_call(&k.host, &k.name, &["ticket", "--", name, text])
+            .map(|_| ())
     }
 }
 
@@ -634,9 +784,9 @@ mod tests {
                 Some(me()),
             ))
         }
-        fn apply(&self, m: &Move) -> Result<()> {
+        fn apply(&self, m: &Move) -> Result<Option<String>> {
             self.applied.borrow_mut().push(m.clone());
-            Ok(())
+            Ok(None)
         }
         fn log(&self, m: &Move, how: &str) -> Result<()> {
             self.logged
@@ -692,7 +842,7 @@ mod tests {
         let store = Store::new(dir.path().to_path_buf());
         let m = eng_to_work();
         log_move(&store, &m, "auto", NOW).unwrap();
-        assert!(moved_back(&store).unwrap().is_empty());
+        assert!(held_agents(&store).unwrap().is_empty());
         let back = Move {
             from: m.to.clone(),
             to: m.from.clone(),
@@ -700,11 +850,11 @@ mod tests {
         };
         log_move(&store, &back, "undo", NOW + 1).unwrap();
         assert_eq!(
-            moved_back(&store).unwrap(),
+            held_agents(&store).unwrap(),
             [("p".to_string(), "eng".to_string())].into()
         );
         log_move(&store, &m, "button", NOW + 2).unwrap();
-        assert!(moved_back(&store).unwrap().is_empty());
+        assert!(held_agents(&store).unwrap().is_empty());
     }
 
     #[test]
@@ -743,9 +893,9 @@ mod tests {
                 Some(me()),
             ))
         }
-        fn apply(&self, m: &Move) -> Result<()> {
+        fn apply(&self, m: &Move) -> Result<Option<String>> {
             self.applied.borrow_mut().push(m.clone());
-            Ok(())
+            Ok(None)
         }
         fn log(&self, m: &Move, how: &str) -> Result<()> {
             self.logged
@@ -773,6 +923,7 @@ mod tests {
             to: "w".into(),
             to_label: "Work".into(),
             active: None,
+            renamed: None,
         }
     }
 
@@ -837,6 +988,124 @@ mod tests {
         assert_eq!(rehire_folder(full, "qa", "/work/app"), "/work/app");
         assert_eq!(rehire_folder(full, "gone", "/work/app"), "/work/app");
         assert_eq!(rehire_folder("", "eng", "/work/app"), "/work/app");
+    }
+
+    /// Records the fallback's steps in order; `hire` answers with `hire_says`.
+    struct FakeHands {
+        names: Vec<String>,
+        hire_says: std::result::Result<Option<String>, String>,
+        steps: RefCell<Vec<String>>,
+    }
+
+    impl Hands for FakeHands {
+        fn names(&self) -> Result<Vec<String>> {
+            Ok(self.names.clone())
+        }
+        fn hire(&self, name: &str) -> Result<Option<String>> {
+            self.steps.borrow_mut().push(format!("hire {name}"));
+            self.hire_says.clone().map_err(BridgeError::Failed)
+        }
+        fn retire(&self, name: &str) -> Result<()> {
+            self.steps.borrow_mut().push(format!("retire {name}"));
+            Ok(())
+        }
+        fn hand_off(&self, name: &str, _text: &str) -> Result<()> {
+            self.steps.borrow_mut().push(format!("ticket {name}"));
+            Ok(())
+        }
+    }
+
+    fn hands(hire_says: std::result::Result<Option<String>, String>) -> FakeHands {
+        FakeHands {
+            names: vec!["eng".into(), "qa".into()],
+            hire_says,
+            steps: RefCell::default(),
+        }
+    }
+
+    #[test]
+    fn the_replacement_is_hired_and_briefed_before_the_old_agent_is_retired() {
+        let h = hands(Ok(None));
+        assert_eq!(rehire(&h, &eng_to_work()).unwrap(), "eng-moved");
+        assert_eq!(
+            *h.steps.borrow(),
+            ["hire eng-moved", "ticket eng-moved", "retire eng"]
+        );
+    }
+
+    #[test]
+    fn a_failed_hire_leaves_the_old_agent_where_it_is() {
+        for says in [
+            Ok(Some("Work isn't signed in any more".to_string())),
+            Err("kitchen refused".to_string()),
+        ] {
+            let h = hands(says);
+            let e = rehire(&h, &eng_to_work()).unwrap_err().to_string();
+            assert!(e.contains("eng stays paused"), "{e}");
+            assert_eq!(*h.steps.borrow(), ["hire eng-moved"]);
+        }
+    }
+
+    #[test]
+    fn a_replacement_takes_a_free_name_and_a_move_back_takes_the_old_one_again() {
+        let taken = |n: &[&str]| n.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(free_name("eng", &taken(&["eng"])), "eng-moved");
+        assert_eq!(
+            free_name("eng", &taken(&["eng", "eng-moved"])),
+            "eng-moved2"
+        );
+        assert_eq!(free_name("eng-moved", &taken(&["eng-moved"])), "eng");
+        assert_eq!(
+            free_name("eng-moved2", &taken(&["eng-moved2", "eng"])),
+            "eng-moved"
+        );
+        let long = "a".repeat(64);
+        assert!(free_name(&long, &taken(&[&long])).len() <= 64);
+    }
+
+    #[test]
+    fn a_failed_move_is_logged_and_the_watcher_leaves_that_agent_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let m = eng_to_work();
+        log_move(&store, &m, "failed", NOW).unwrap();
+        assert_eq!(
+            held_agents(&store).unwrap(),
+            [("p".to_string(), "eng".to_string())].into()
+        );
+        assert_eq!(last_move(&store).unwrap(), None);
+        let f = Failing {
+            logged: RefCell::default(),
+        };
+        assert!(move_next(&f, NOW, "auto").is_err());
+        assert_eq!(*f.logged.borrow(), ["failed eng"]);
+    }
+
+    struct Failing {
+        logged: RefCell<Vec<String>>,
+    }
+
+    impl Mover for Failing {
+        fn stopped(&self) -> bool {
+            false
+        }
+        fn read(&self) -> Result<(Vec<Cook>, Vec<AccountView>, Option<Who>)> {
+            Ok((
+                vec![cook("eng", None, Some(SPEND), Some(me()))],
+                vec![
+                    acct("claude-default", "Main", Some(100.0)),
+                    acct("w", "Work", Some(5.0)),
+                ],
+                Some(me()),
+            ))
+        }
+        fn apply(&self, _m: &Move) -> Result<Option<String>> {
+            Err(failed("eng stays paused"))
+        }
+        fn log(&self, m: &Move, how: &str) -> Result<()> {
+            self.logged.borrow_mut().push(format!("{how} {}", m.cook));
+            Ok(())
+        }
     }
 
     #[test]

@@ -128,6 +128,8 @@ export interface LastMove {
   from_label: string;
   to: string;
   to_label: string;
+  /** The replacement's name, when one took over under a new name. */
+  renamed?: string;
 }
 
 /** How long after a move the banner offers Move back. */
@@ -136,5 +138,6 @@ const MOVED_FOR_SEC = 24 * 3600;
 /** The line above Move back, for a day after the move; null when there is none to offer. */
 export function movedLine(last: LastMove | null, nowSec: number): string | null {
   if (!last || nowSec - last.at > MOVED_FOR_SEC) return null;
-  return `Yoke moved ${last.cook} from “${last.from_label}” to “${last.to_label}” when “${last.from_label}” hit its limit.`;
+  const moved = `Yoke moved ${last.cook} from “${last.from_label}” to “${last.to_label}” when “${last.from_label}” hit its limit.`;
+  return last.renamed ? `${moved} It continues there as ${last.renamed}.` : moved;
 }
