@@ -7,7 +7,7 @@ import { button, h, keepingFocus } from "./dom";
 import { keepingScroll } from "./scroll";
 import { addForm } from "./components/addForm";
 import { agentsPanel } from "./components/agentsPanel";
-import { agentChatLogPanel } from "./components/agentChatLogPanel";
+import { agentChatLogPanel, dropAgentChatLogs } from "./components/agentChatLogPanel";
 import { deployView } from "./components/deployView";
 import { boardView } from "./components/boardView";
 import { leaveMemory, memoryView } from "./components/memoryView";
@@ -121,6 +121,7 @@ function draw(top: HTMLElement[]) {
   const ids = new Set(state.projects.map((x) => x.id));
   dropComposers(ids);
   dropScrollers(ids);
+  dropAgentChatLogs(ids);
   showPanel(!!panel && !side);
   // Pause toolbar dialogs during Settings without discarding their drafts; its own modals remain available.
   root.replaceChildren(

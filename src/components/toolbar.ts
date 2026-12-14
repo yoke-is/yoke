@@ -88,8 +88,15 @@ export function toolbar(): HTMLElement {
 }
 
 /** Opens and closes the agent-to-agent chat log beside the current view. */
+// One button per project, kept across redraws so keyboard focus stays on it.
+const logButtons = new Map<string, HTMLButtonElement>();
+
 function agentChatLogButton(p: Project): HTMLElement {
-  const b = iconButton(Monitor, AGENT_CHAT_LOG_TITLE, () => toggleAgentChatLog(p.id), "bar-icon agent-log-toggle");
+  let b = logButtons.get(p.id);
+  if (!b) {
+    b = iconButton(Monitor, AGENT_CHAT_LOG_TITLE, () => toggleAgentChatLog(p.id), "bar-icon agent-log-toggle");
+    logButtons.set(p.id, b);
+  }
   b.setAttribute("aria-pressed", String(agentChatLogOpen(p.id)));
   return withContext(b, controlContext("Show what the agents in this project said to each other", p));
 }

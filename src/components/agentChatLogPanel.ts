@@ -33,6 +33,8 @@ function closeAgentChatLog(): void {
 export const LOG_PAGE = 200;
 
 interface Log {
+  /** The panel, kept so its focus and any drag of its edge survive redraws. */
+  panel: HTMLElement | null;
   list: HTMLElement;
   rows: Map<string, HTMLDetailsElement>;
   top: number;
@@ -46,14 +48,21 @@ interface Log {
   earlier?: HTMLButtonElement;
 }
 
-/** Per project: the scrolling list, kept across redraws with its rows and scroll position. */
+/** Per project: the panel and its scrolling list, kept across redraws with their rows, scroll
+ *  position, focus and any drag of the edge in progress. */
 const logs = new Map<string, Log>();
+
+/** Forget the logs of projects that are gone. */
+export function dropAgentChatLogs(keep: Set<string>): void {
+  for (const id of logs.keys()) if (!keep.has(id)) logs.delete(id);
+  if (openFor && !keep.has(openFor)) openFor = null;
+}
 
 function log(id: string): Log {
   let l = logs.get(id);
   if (!l) {
     const list = h("div", { class: "agent-chat-log" });
-    const made: Log = { list, rows: new Map(), top: 0, atBottom: true, shown: LOG_PAGE, first: null, fromBottom: null };
+    const made: Log = { panel: null, list, rows: new Map(), top: 0, atBottom: true, shown: LOG_PAGE, first: null, fromBottom: null };
     list.addEventListener("scroll", () => {
       if (!list.isConnected) return;
       made.top = list.scrollTop;
@@ -105,5 +114,5 @@ export function agentChatLogPanel(p: Project): HTMLElement | null {
     else l.list.scrollTop = l.atBottom ? l.list.scrollHeight : l.top;
     l.fromBottom = null;
   });
-  return sidePanel({ name: "agent-chat-log", label: AGENT_CHAT_LOG_TITLE, title: AGENT_CHAT_LOG_TITLE, onClose: closeAgentChatLog }, l.list);
+  return (l.panel ??= sidePanel({ name: "agent-chat-log", label: AGENT_CHAT_LOG_TITLE, title: AGENT_CHAT_LOG_TITLE, onClose: closeAgentChatLog }, l.list));
 }

@@ -29,3 +29,16 @@ export function agentChatLog(events: ChatEvent[]): AgentChat[] {
 export function agentPreview(e: AgentChat): string {
   return parseMarkdown(stripMarkers(e.text)).map((b) => b.kind === "image" ? b.alt : b.kind === "code" ? b.text : b.kind === "p" ? inlineText(b.inline) : b.kind === "table" ? [b.header, ...b.rows].flat().map(inlineText).join(" ") : b.items.map(inlineText).join(" ")).join(" ").replace(/\s+/g, " ").trim();
 }
+
+/** Place each timed item before the first row later than it, in one pass. `items` must be in
+ *  time order; `rows` keep their own order even where their times are not sorted. */
+export function interleaveByTime<R extends { at: number }>(rows: R[], items: R[]): R[] {
+  const out: R[] = [];
+  let i = 0;
+  for (const item of items) {
+    while (i < rows.length && rows[i].at <= item.at) out.push(rows[i++]);
+    out.push(item);
+  }
+  while (i < rows.length) out.push(rows[i++]);
+  return out;
+}
