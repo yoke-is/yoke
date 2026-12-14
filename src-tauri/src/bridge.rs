@@ -961,6 +961,49 @@ impl KitchenBridge {
         self.ssh(host, script, CALL_TIMEOUT)
     }
 
+    /// Worker bootstrap uses the same SSH connection and quoting, with cancellation for Stop.
+    pub(crate) fn worker_script(
+        &self,
+        host: &str,
+        script: &str,
+        timeout: Duration,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Output> {
+        self.no_guest()?;
+        if host == LOCAL {
+            return Err(BridgeError::Invalid("Choose another Mac.".into()));
+        }
+        let ssh = self
+            .config
+            .lock()
+            .unwrap()
+            .tools
+            .ssh
+            .clone()
+            .unwrap_or_else(|| "/usr/bin/ssh".into());
+        fs::create_dir_all(&self.control_dir)?;
+        set_private(&self.control_dir);
+        let args = ssh_args(&self.control_dir, host);
+        let script = login_script(script);
+        let out = exec::run_until(
+            Spec {
+                program: &ssh,
+                args: &args,
+                cwd: Path::new("/"),
+                path: &exec::path_for(&[&ssh]),
+                stdin: Some(&script),
+                timeout,
+            },
+            cancelled,
+        )
+        .map_err(|_| BridgeError::Failed("Worker setup could not finish over SSH.".into()))?
+        .ok_or_else(|| BridgeError::Failed("Worker setup stopped.".into()))?;
+        if out.code == Some(255) {
+            return Err(BridgeError::Unreachable(host.into()));
+        }
+        Ok(out)
+    }
+
     /// The project's kitchen, discovering (and saving) it when not yet known.
     pub fn kitchen_of(&self, project: &Project) -> Result<KitchenRef> {
         if !project.kitchen.name.is_empty() {
@@ -2725,7 +2768,7 @@ esac
     }
 
     #[test]
-    fn remote_resume_inherits_the_login_path_for_agent_children() {
+    fn remote_resume_and_worker_setup_inherit_the_login_path_for_agent_children() {
         use std::os::unix::fs::PermissionsExt;
         let rig = Rig::new();
         let home = rig.dir.path();
@@ -2773,6 +2816,12 @@ esac
             )
             .unwrap();
         assert_eq!(fs::read_to_string(resumed).unwrap(), "fake Claude ready\n");
+        let worker = rig
+            .bridge
+            .worker_script("box", "claude --version", Duration::from_secs(3), &|| false)
+            .unwrap();
+        assert!(worker.success(), "{}", worker.stderr);
+        assert_eq!(worker.stdout, "fake Claude ready\n");
         let project = rig.project("box", "chef", "/work/chef");
         assert_eq!(
             rig.bridge.status(&project).unwrap().sous().unwrap().state,
