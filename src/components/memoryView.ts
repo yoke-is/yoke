@@ -313,7 +313,7 @@ export function memoryView(p: Project): HTMLElement {
     savedNotes(got, saved),
     historyItems.length ? timeline(p, nav.contextOnly ? scoped : historyItems, nav.focus) : h("p", { class: "mem-note" }, emptyNote(m)));
   const body = h("div", { class: "mem-body" }, memoryMap(graph, nav, (id) => explore(p.id, id), () => { goBack(nav, graph); requestedKey = null; focusKey = null; edit(null); render(); revealThought(nav.focus, true); }, (node) => destination(p, node)), history);
-  return h("main", { class: "memory" }, head(), h("p", { class: "mem-redaction" }, "When chat is sent to Sparkle, secret-looking strings are replaced with [REDACTED SECRET]. This screen may miss secrets and may also hide ordinary hashes, identifiers or paths."), sparkleNote(p, m), feedbackNotes(p, m), body);
+  return h("main", { class: "memory" }, head(), h("p", { class: "mem-redaction" }, "When chat is sent to Sparkle, secret-looking strings are replaced with [REDACTED SECRET]. This screen may miss secrets and may also hide ordinary hashes, identifiers or paths."), sparkleNote(p, m), agentsAsk(p, m), feedbackNotes(p, m), body);
 }
 
 /** What the empty timeline says: what is happening, or what would fill it. */
@@ -337,6 +337,31 @@ function sparkleNote(p: Project, m: MemoryState | "loading"): HTMLElement | null
       ? "Sparkle is off for this project, so only saved memories show. Turn it on in Settings, under Memory, to find the decisions, memories and actions in the chat."
       : "Sign in to Yoke and check AI Enabled and your credits in Settings to read this chat.";
   return h("div", { class: "mem-notice" }, h("span", {}, words), toSettings());
+}
+
+/** Why allowing agents' conversations failed, by project, until the next try. */
+const allowErrors = new Map<string, string>();
+
+/** The one-time question for a project ticked before agents' conversations went to Sparkle. */
+function agentsAsk(p: Project, m: MemoryState | "loading"): HTMLElement | null {
+  if (m === "loading" || m.state !== "ready" || !m.ask_agents) return null;
+  const failed = allowErrors.get(p.id);
+  return h("div", { class: "mem-notice", role: "group", "aria-label": "Agent conversations" },
+    h("span", {}, "Memory can now also send this project's agent conversations to Sparkle: the agents' requests, final replies, tickets and reports. Until you allow it, only people's chat is sent."),
+    failed ? h("span", { role: "alert" }, failed) : null,
+    button("Send agent conversations too", () => void allowAgents(p), ""));
+}
+
+async function allowAgents(p: Project) {
+  allowErrors.delete(p.id);
+  try {
+    await call("allow_memory_agents", { id: p.id });
+  } catch (e) {
+    allowErrors.set(p.id, (e as UiError).message);
+    render();
+    return;
+  }
+  await load(p);
 }
 
 const PRIORITIES: (number | null)[] = [null, 0, 1, 2, 3, 4];

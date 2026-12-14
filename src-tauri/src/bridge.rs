@@ -386,12 +386,20 @@ impl KitchenBridge {
     /// Let a project's chat go to Sparkle for the Memory view, or stop it (from Settings).
     pub fn set_sparkle(&self, project: &str, on: bool) -> Result<Vec<String>> {
         let mut c = self.config.lock().unwrap();
-        c.sparkle_projects.retain(|p| p != project);
-        if on {
-            c.sparkle_projects.push(project.to_string());
-        }
+        c.set_sparkle(project, on);
         self.save_config(&c)?;
         Ok(c.sparkle_projects.clone())
+    }
+
+    /// The host's one-time yes, from Memory, to sending a project's agents' conversations
+    /// too. False when the project isn't ticked.
+    pub fn allow_sparkle_agents(&self, project: &str) -> Result<bool> {
+        let mut c = self.config.lock().unwrap();
+        if !c.allow_sparkle_agents(project) {
+            return Ok(false);
+        }
+        self.save_config(&c)?;
+        Ok(true)
     }
 
     /// Point a tool on this Mac at `path` (from Settings), or clear it so it is
