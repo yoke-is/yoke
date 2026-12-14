@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 // @ts-expect-error: plain .mjs script without type declarations
-import { authorizeUrl, checkTarget, claims, SCOPES, verdict } from "./clerk-sign-in-e2e.mjs";
+import { authorizeUrl, checkSecret, checkTarget, claims, SCOPES, verdict, withTestingToken } from "./clerk-sign-in-e2e.mjs";
 
 const jwt = (body: string) => ["h", Buffer.from(body).toString("base64url"), "s"].join(".");
 
@@ -55,5 +55,16 @@ describe("clerk sign-in e2e harness", () => {
     expect(verdict(claims(jwt('{"org_id":"org_1"}'))).pass).toBe(true);
     expect(verdict(claims(jwt('{"sub":"user_1"}')))).toEqual({ pass: false, why: expect.stringMatching(/Project access is not ready yet/) });
     expect(verdict(null).pass).toBe(false);
+  });
+
+  it("adds a testing token to Frontend API calls, keeping their own parameters", () => {
+    const u = new URL(withTestingToken("https://x.clerk.accounts.dev/v1/client/sign_ups?_clerk_js_version=6.0.0", "tok"));
+    expect(u.searchParams.get("__clerk_testing_token")).toBe("tok");
+    expect(u.searchParams.get("_clerk_js_version")).toBe("6.0.0");
+  });
+
+  it("mints testing tokens only with a development secret key", () => {
+    expect(() => checkSecret("sk_test_abc")).not.toThrow();
+    for (const key of ["sk_live_abc", "", undefined]) expect(() => checkSecret(key)).toThrow(/development instance/);
   });
 });
