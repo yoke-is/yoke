@@ -37,7 +37,11 @@ impl Status {
     }
 }
 
-fn endpoint(base: &str) -> Result<String, String> {
+pub(crate) fn endpoint(base: &str) -> Result<String, String> {
+    endpoint_for(base, "/api/credits")
+}
+
+pub(crate) fn endpoint_for(base: &str, path: &str) -> Result<String, String> {
     let invalid = || "Credits are unavailable. Try again shortly.".to_string();
     let url = tauri::Url::parse(base).map_err(|_| invalid())?;
     let local_test = cfg!(test) && url.scheme() == "http" && url.host_str() == Some("127.0.0.1");
@@ -50,7 +54,7 @@ fn endpoint(base: &str) -> Result<String, String> {
     {
         return Err(invalid());
     }
-    Ok(format!("{}/api/credits", base.trim_end_matches('/')))
+    Ok(format!("{}{path}", base.trim_end_matches('/')))
 }
 
 pub fn status(enabled: bool) -> Status {
@@ -122,15 +126,47 @@ mod tests {
                     Err(e) => panic!("{e}"),
                 }
             };
+            // On macOS an accepted socket inherits the listener's non-blocking mode, where a
+            // read before the client has written fails at once and the timeout never applies.
+            socket.set_nonblocking(false).unwrap();
             socket
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();
-            let mut request = [0; 4096];
-            let n = socket.read(&mut request).unwrap();
-            check(std::str::from_utf8(&request[..n]).unwrap());
+            // The request may arrive in several reads; these GETs end with their headers.
+            let mut request = Vec::new();
+            let mut chunk = [0; 4096];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = socket.read(&mut chunk).unwrap();
+                assert!(n > 0, "the client closed before finishing its request");
+                request.extend_from_slice(&chunk[..n]);
+            }
+            check(std::str::from_utf8(&request).unwrap());
             socket.write_all(response.as_bytes()).unwrap();
         });
         base
+    }
+
+    #[test]
+    fn the_fake_server_waits_for_a_request_that_arrives_late_and_in_pieces() {
+        let (seen, request) = std::sync::mpsc::channel();
+        let base = serve("200 OK", "ok", move |r| seen.send(r.to_string()).unwrap());
+        let mut client = std::net::TcpStream::connect(base.trim_start_matches("http://")).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        client.write_all(b"GET /api/credits HTTP/1.1\r\n").unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        client
+            .write_all(b"Authorization: Bearer t\r\n\r\n")
+            .unwrap();
+        let mut reply = String::new();
+        let _ = client.read_to_string(&mut reply);
+        assert!(reply.ends_with("\r\n\r\nok"), "reply: {reply:?}");
+        assert_eq!(
+            request.recv_timeout(Duration::from_secs(5)).unwrap(),
+            "GET /api/credits HTTP/1.1\r\nAuthorization: Bearer t\r\n\r\n"
+        );
     }
 
     #[test]

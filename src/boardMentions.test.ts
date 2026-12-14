@@ -43,7 +43,7 @@ describe("a card's 'Mentioned in chat' list", () => {
       expect(toggle.textContent).toBe("Mentioned in chat (2)");
       expect(toggle.getAttribute("aria-expanded")).toBe("true");
       expect(document.activeElement).toBe(toggle);
-      expect([...el.querySelectorAll(".drawer .mentions-list .snippet")].map((n) => n.textContent)).toEqual(["Filed task-1.", "is task-1 done?"]);
+      expect([...el.querySelectorAll(".drawer .mentions-list .snippet")].map((n) => n.textContent)).toEqual(["Filed task-1 P1.", "is task-1 P1 done?"]);
       // Unchanged mentions leave the panel as it is.
       const panel = el.querySelector(".drawer");
       boardView(proj, call as never, false, undefined, undefined, links);
@@ -157,15 +157,15 @@ describe("a card's 'Mentioned in chat' list", () => {
       el.remove();
     }
     const items = [...el.querySelectorAll<HTMLButtonElement>(".drawer .mentions-list .mention-expand")];
-    expect(items.map((b) => b.querySelector(".snippet")?.textContent)).toEqual(["Filed task-1 for the blue button.", "is task-1 done?"]);
+    expect(items.map((b) => b.querySelector(".snippet")?.textContent)).toEqual(["Filed task-1 P1 for the blue button.", "is task-1 P1 done?"]);
     expect(items[1].closest("li")!.querySelector(".who b")?.textContent).toBe("Sam");
     expect(el.querySelector(".drawer .mentions-toggle")!.getAttribute("aria-expanded")).toBe("true");
     items[1].click();
     expect(show).not.toHaveBeenCalled();
     expect(items[1].getAttribute("aria-expanded")).toBe("true");
     const entry = items[1].closest("li")!;
-    expect(entry.querySelector(".mention-full")?.textContent).toContain("is task-1 done?");
-    expect(entry.querySelector(".mention-full .bead-pill")?.textContent).toBe("task-1");
+    expect(entry.querySelector(".mention-full")?.textContent).toContain("is task-1 P1 done?");
+    expect(entry.querySelector(".mention-full .pill-id")?.textContent).toBe("task-1");
     const jump = entry.querySelector<HTMLButtonElement>(".mention-jump")!;
     expect(jump.textContent).toBe("msg");
     jump.click();
@@ -206,11 +206,11 @@ describe("a card's 'Mentioned in chat' list", () => {
     await openBead("demo-1");
     el.querySelector<HTMLButtonElement>(".drawer .mentions-toggle")!.click();
     const snippet = el.querySelector(".drawer .mentions-list .snippet")!;
-    expect(snippet.textContent).toBe("Filed: task-1 and task-9, run npm test; demo-404 isn't one.");
+    expect(snippet.textContent).toBe("Filed: task-1 P1 and task-9 P1, run npm test; demo-404 isn't one.");
     expect(snippet.querySelector("strong")?.textContent).toBe("Filed:");
     expect(snippet.querySelector("code")?.textContent).toBe("npm test");
     const pills = [...snippet.querySelectorAll(".bead-pill")];
-    expect(pills.map((p) => p.textContent)).toEqual(["task-1", "task-9"]);
+    expect(pills.map((p) => p.querySelector(".pill-id")?.textContent)).toEqual(["task-1", "task-9"]);
     expect(pills[0].querySelector(".dot")).not.toBeNull();
     // The row is the one button: nothing clickable inside it.
     expect(snippet.querySelector("button, a")).toBeNull();
@@ -236,6 +236,14 @@ it("shows the message's images above its mention and updates them when only chat
     expect(entry.querySelector("strong")?.textContent).toBe("Choose");
     expect(entry.querySelector(".snippet .msg-pill")?.textContent).toBe("msg-BGMYF46");
     expect(entry.querySelector(".mention-expand button")).toBeNull();
+    expect(entry.querySelector(".snippet .msg-pill")?.getAttribute("aria-label")).toContain("01M9MAJBPEPKKS6V7RJBGMYF46");
+    expect(entry.querySelector(".snippet .task-id-pill .prio")?.textContent).toBe("P1");
+    entry.querySelector<HTMLButtonElement>(".mention-expand")!.click();
+    const message = entry.querySelector<HTMLButtonElement>(".mention-full button.msg-pill")!;
+    expect(message.textContent).toBe("msg-BGMYF46");
+    message.click();
+    expect(links.show).toHaveBeenCalledWith("01M9MAJBPEPKKS6V7RJBGMYF46");
+
     entry.querySelector<HTMLButtonElement>(".message-image")!.click();
     expect(document.querySelector(".image-dialog img")?.getAttribute("src")).toBe(picture);
     document.querySelector<HTMLButtonElement>(".image-dialog button")!.click();

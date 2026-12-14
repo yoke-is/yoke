@@ -187,11 +187,7 @@ pub fn type_line(b: &KitchenBridge, project: &Project, cook: &str, text: &str) -
 pub fn clock_out(b: &KitchenBridge, project: &Project, cook: &str, warned: bool) -> Result<()> {
     check_cook(cook)?;
     match b.status(project)?.agents.iter().find(|a| a.name == cook) {
-        None => {
-            return Err(BridgeError::Invalid(format!(
-                "{cook} isn't in this kitchen."
-            )))
-        }
+        None => return Err(BridgeError::Invalid(format!("{cook} isn't in this swarm."))),
         Some(a) if a.role == "sous" => {
             return Err(BridgeError::Invalid(
                 "The Concierge can't be retired.".into(),
@@ -319,7 +315,7 @@ fn hire_in(
             }
             if backend != "claude" {
                 return problem(
-                    format!("Kitchen runs every Codex agent on this Mac's Codex login for now, so Yoke can't start one on {}. Choose This Mac's Codex login.", acc.label),
+                    format!("Every Codex agent uses this Mac's Codex login for now, so Yoke can't start one on {}. Choose This Mac's Codex login.", acc.label),
                 );
             }
             if !project.is_local() {
@@ -405,7 +401,7 @@ fn hire_in(
             args.extend(["--account", &acc.id]);
         } else {
             let i = instance.as_ref().ok_or_else(|| {
-                BridgeError::Failed(format!("Yoke couldn't find kitchen {} on this Mac", k.name))
+                BridgeError::Failed(format!("Yoke couldn't find swarm {} on this Mac", k.name))
             })?;
             before = account_launch::set_cook_account(b.store(), i, name, Some(&launch))
                 .map_err(fail)?;
@@ -535,7 +531,10 @@ pub fn attach_command(b: &KitchenBridge, project: &Project, cook: &str) -> Resul
     check_cook(cook)?;
     let k = b.kitchen_of(project)?;
     let kitchen = b.tools(&k.host)?.kitchen.ok_or_else(|| {
-        BridgeError::Failed(format!("Yoke can't find kitchen on {}.", where_(&k.host)))
+        BridgeError::Failed(format!(
+            "Yoke can't find the swarm runtime on {}.",
+            where_(&k.host)
+        ))
     })?;
     attach_line(&k.host, &kitchen, &k.name, cook)
 }
@@ -553,7 +552,7 @@ fn where_(host: &str) -> String {
 fn attach_line(host: &str, kitchen: &str, name: &str, cook: &str) -> Result<String> {
     if name.is_empty() {
         return Err(BridgeError::Invalid(
-            "Yoke hasn't found this project's kitchen yet.".into(),
+            "Yoke hasn't found this project's swarm yet.".into(),
         ));
     }
     // Quoting makes a word safe for sh, but a newline pasted into a terminal still runs the line
@@ -845,7 +844,10 @@ mod tests {
             words(&outer[4]),
             [k, "attach", "--kitchen", "my kitchen;rm", "--", "app"]
         );
-        assert!(attach_line(LOCAL, k, "", "app").is_err());
+        assert_eq!(
+            attach_line(LOCAL, k, "", "app").unwrap_err().to_string(),
+            "Yoke hasn't found this project's swarm yet."
+        );
         assert!(attach_line("imac\n", k, "site", "app").is_err());
         assert!(attach_line(LOCAL, k, "site\rx", "app").is_err());
         assert!(attach_line(LOCAL, "/bin/kit\tchen", "site", "app").is_err());
@@ -1539,7 +1541,7 @@ mod tests {
             Some("01cdx"),
         ));
         assert!(
-            m.contains("every Codex agent on this Mac's Codex login"),
+            m.contains("Every Codex agent uses this Mac's Codex login"),
             "{m}"
         );
         let m = problem(hire_t(
