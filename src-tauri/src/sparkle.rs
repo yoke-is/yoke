@@ -479,6 +479,10 @@ pub struct Read {
 /// Whether a read may still keep what it got: the person can untick the project meanwhile.
 pub type StillOn<'a> = &'a dyn Fn() -> bool;
 
+/// Runs a change to the cache folder only while it still belongs to whoever started the read,
+/// and refuses it otherwise; holding that identity steady while the change is made.
+pub type Holder<'a> = &'a dyn Fn(&mut dyn FnMut() -> Result<(), String>) -> Result<(), String>;
+
 /// `got` placed in the chat and merged into `kept` by moment id.
 fn merge(kept: &mut Vec<Moment>, got: Vec<RawMoment>, origins: &HashMap<String, Origin>) {
     for m in place(got, origins) {
@@ -527,6 +531,33 @@ pub fn read(
     wait: Duration,
     still_on: StillOn,
 ) -> Result<Read, String> {
+    read_held(
+        api,
+        dir,
+        project,
+        title,
+        events,
+        host,
+        wait,
+        still_on,
+        &|change| change(),
+    )
+}
+
+/// `read`, with every change to `dir` made through `hold`, so nothing is written to (or
+/// deleted from) a person's folder once they are no longer the one reading.
+#[allow(clippy::too_many_arguments)]
+pub fn read_held(
+    api: &dyn Api,
+    dir: &Path,
+    project: &str,
+    title: &str,
+    events: &[Event],
+    host: &str,
+    wait: Duration,
+    still_on: StillOn,
+    hold: Holder,
+) -> Result<Read, String> {
     let path = dir.join("memory").join(format!("{project}.json"));
     let _one = Reading::take(&path);
     let (turns, origins) = turns(events, host);
@@ -542,13 +573,19 @@ pub fn read(
     }
     // Turned off: what was kept goes, and the read ends.
     let off = || -> Result<(), String> {
-        forget(dir, project);
+        hold(&mut || {
+            forget(dir, project);
+            Ok(())
+        })?;
         Err("Memory was turned off for this project.".into())
     };
     let keep = |c: &Cache| -> Result<(), String> {
-        if still_on() {
-            write_json(&path, c).map_err(|e| e.to_string())?;
-        }
+        hold(&mut || {
+            if still_on() {
+                write_json(&path, c).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })?;
         // Checked again after the write: an untick can land while it is being made.
         if still_on() {
             Ok(())
@@ -617,6 +654,10 @@ pub fn read(
         if !still_on() {
             off()?;
         }
+        // Nor once the person who started it is no longer the one signed in. Best effort: a
+        // sign-out landing after this check can still let this one send through, but what
+        // comes back is never kept for them.
+        hold(&mut || Ok(()))?;
         let reused = cache.open.is_some();
         let mut open = match cache.open.take() {
             Some(o) => o,
@@ -1871,6 +1912,75 @@ mod tests {
         );
         assert!(failed);
         assert!(!dir.path().join("memory/p-queued.json").exists());
+    }
+
+    #[test]
+    fn a_read_whose_reader_changed_sends_nothing_and_leaves_the_folder_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory/p1.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"turn_ids":[],"moments":[]}"#).unwrap();
+        let api = fake();
+        let events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
+        let changed: Holder = &|_| Err("changed".into());
+        let r = read_held(
+            &api,
+            dir.path(),
+            "p1",
+            "Search",
+            &events,
+            "",
+            WAIT,
+            &|| true,
+            changed,
+        );
+        assert_eq!(r.map(|_| ()), Err("changed".into()));
+        assert_eq!(*api.opened.borrow() as usize + api.added.borrow().len(), 0);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            r#"{"turn_ids":[],"moments":[]}"#,
+            "nothing written into, or deleted from, the folder it left"
+        );
+        // Turned off while changed: the other person's file still isn't touched.
+        let r = read_held(
+            &api,
+            dir.path(),
+            "p1",
+            "Search",
+            &events,
+            "",
+            WAIT,
+            &|| false,
+            changed,
+        );
+        assert!(r.is_err());
+        assert!(path.exists());
+        // Changed after the lines went but before they were kept: still nothing written.
+        let calls = std::cell::Cell::new(0);
+        let late: Holder = &|change| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 1 {
+                change()
+            } else {
+                Err("changed".into())
+            }
+        };
+        let r = read_held(
+            &api,
+            dir.path(),
+            "p1",
+            "Search",
+            &events,
+            "",
+            Duration::ZERO,
+            &|| true,
+            late,
+        );
+        assert_eq!(r.map(|_| ()), Err("changed".into()));
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            r#"{"turn_ids":[],"moments":[]}"#
+        );
     }
 
     #[test]

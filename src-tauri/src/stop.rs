@@ -955,6 +955,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "auth_available",
     "auth_sign_in",
     "auth_sign_out",
+    "auth_remove_mac",
+    "auth_delete_account",
     "auth_cancel_sign_in",
     "auth_manage_team",
     "set_badge",
