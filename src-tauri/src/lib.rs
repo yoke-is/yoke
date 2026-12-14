@@ -316,8 +316,8 @@ async fn list_projects(b: State<'_, Bridge>, g: GuestState<'_>) -> R<Vec<Project
 }
 
 #[tauri::command]
-async fn ensure_project_swarms(b: State<'_, Bridge>) -> R<Vec<Project>> {
-    blocking(&b, |b| Ok(team::ensure_swarms(b)?)).await
+async fn ensure_project_swarms(b: State<'_, Bridge>) -> R<team::SwarmReport> {
+    blocking(&b, |b| Ok(team::prepare_swarms(b)?)).await
 }
 
 /// What this copy of Yoke is, and the joined room if it is a guest.

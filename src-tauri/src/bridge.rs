@@ -188,6 +188,7 @@ pub struct KitchenBridge {
     control_dir: PathBuf,
     seed_lock: Mutex<()>,
     swarm_lock: Mutex<()>,
+    swarm_pass: Mutex<()>,
     pending_swarms: Mutex<std::collections::BTreeSet<String>>,
     swarm_failures: Mutex<std::collections::BTreeMap<String, Instant>>,
     /// False when config.json exists but couldn't be read: then it's never
@@ -241,6 +242,7 @@ impl KitchenBridge {
             control_dir,
             seed_lock: Mutex::new(()),
             swarm_lock: Mutex::new(()),
+            swarm_pass: Mutex::new(()),
             pending_swarms: Mutex::new(Default::default()),
             swarm_failures: Mutex::new(Default::default()),
             persist,
@@ -280,6 +282,18 @@ impl KitchenBridge {
         } else {
             ids.remove(id);
         }
+    }
+
+    pub(crate) fn swarm_pass(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.swarm_pass.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub(crate) fn pending_swarm_ids(&self) -> Vec<String> {
+        self.pending_swarms
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .cloned()
+            .collect()
     }
 
     pub(crate) fn swarm_lock(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -958,6 +972,11 @@ impl KitchenBridge {
         if !project.kitchen.name.is_empty() {
             return Ok(project.kitchen.clone());
         }
+        if project.folder.is_empty() {
+            return Err(BridgeError::Invalid(
+                "Edit this project's folder to prepare its own swarm.".into(),
+            ));
+        }
         let _guard = self.swarm_lock.try_lock().map_err(|_| {
             BridgeError::Invalid("The project's swarm is being prepared. Try again shortly.".into())
         })?;
@@ -1002,14 +1021,6 @@ impl KitchenBridge {
         Ok(p.kitchen)
     }
 
-    /// The running kitchen on `host` (the first, if several run).
-    pub fn discover(&self, host: &str) -> Result<KitchenInfo> {
-        self.list_kitchens(host)?
-            .into_iter()
-            .find(|k| k.running)
-            .ok_or_else(|| BridgeError::Failed(format!("no running kitchen on {host}")))
-    }
-
     /// Projects, writing the first-run set when there is none yet: `seed.json`
     /// in app support if present, else this Mac's running kitchens.
     pub fn ensure_seeded(&self) -> Result<Vec<Project>> {
@@ -1049,14 +1060,22 @@ impl KitchenBridge {
                 subtitle: String::new(),
                 remote_agent: None,
             };
-            // Best effort: an unreachable host keeps the project, unresolved.
+            // Resolve only explicit folder/name metadata; never adopt the first running swarm.
             if p.kitchen.name.is_empty() || p.folder.is_empty() {
-                if let Ok(k) = self.discover(&p.kitchen.host) {
-                    if p.kitchen.name.is_empty() {
-                        p.kitchen.name = k.name;
-                    }
-                    if p.folder.is_empty() {
-                        p.folder = k.cwd.unwrap_or_default();
+                if let Ok(kitchens) = self.list_kitchens(&p.kitchen.host) {
+                    let found = kitchens.into_iter().find(|k| {
+                        k.running
+                            && ((!p.kitchen.name.is_empty() && k.name == p.kitchen.name)
+                                || (!p.folder.is_empty()
+                                    && k.cwd.as_deref() == Some(p.folder.as_str())))
+                    });
+                    if let Some(k) = found {
+                        if p.kitchen.name.is_empty() {
+                            p.kitchen.name = k.name;
+                        }
+                        if p.folder.is_empty() {
+                            p.folder = k.cwd.unwrap_or_default();
+                        }
                     }
                 }
             }
@@ -3049,9 +3068,9 @@ esac
     }
 
     #[test]
-    fn kitchen_of_discovers_the_running_kitchen_and_keeps_a_rename() {
+    fn kitchen_of_resolves_only_the_project_folder_and_keeps_a_rename() {
         let rig = Rig::new();
-        let p = rig.project("box", "", "");
+        let p = rig.project("box", "", "/work/chef");
         rig.bridge
             .store()
             .rename_project(&p.id, "Renamed", None)
@@ -3088,11 +3107,7 @@ esac
             .collect();
         assert_eq!(
             view,
-            vec![
-                ("Here", "/here", "mine"),
-                ("Box", "/work/chef", "chef"),
-                ("Down", "", "")
-            ]
+            vec![("Here", "/here", "mine"), ("Box", "", ""), ("Down", "", "")]
         );
         // Seeding happens once: the saved list is returned from then on.
         let again = rig.bridge.ensure_seeded().unwrap();
