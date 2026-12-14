@@ -105,6 +105,25 @@ describe("startReply", () => {
     expect(out.spoken).toEqual([]);
   });
 
+  it("ignores a press while the reply is playing, and charges a start after it finished", async () => {
+    const relay = fakeRelay(paid);
+    let finish!: () => void;
+    const playing = startReply(relay.call, "reply-1", ["Hello."], () => new Promise<void>((r) => { finish = r; }));
+    await Promise.resolve(); await Promise.resolve();
+    expect(await startReply(relay.call, "reply-1", ["Hello."], async () => {})).toEqual({ played: false });
+    finish();
+    expect(await playing).toEqual({ played: true });
+    expect(await startReply(relay.call, "reply-1", ["Hello."], async () => {})).toEqual({ played: true });
+    expect(relay.seen).toHaveLength(2);
+  });
+
+  it("lets a reply start again after a refused or failed charge", async () => {
+    const relay = fakeRelay({ status: "no_credits" }, new Error("offline"), paid);
+    for (const played of [false, false, true]) {
+      expect((await startReply(relay.call, "reply-1", ["Hello."], async () => {})).played).toBe(played);
+    }
+  });
+
   it("says so when a charged reply fails to play", async () => {
     const result = await startReply(fakeRelay(paid).call, "r", ["Hello."], async () => { throw new Error("engine"); });
     expect(result).toEqual({ played: false, notice: PLAY_FAILED_NOTICE, settings: false });
