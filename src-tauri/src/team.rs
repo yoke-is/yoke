@@ -158,6 +158,7 @@ pub fn prepare_swarms(b: &KitchenBridge) -> Result<SwarmReport> {
     let mut failed = Vec::new();
     let initial = b.ensure_seeded()?;
     let mut failures = Vec::new();
+    let mut unreachable = Vec::new();
     let mut hosts = std::collections::BTreeMap::new();
     for seed in initial {
         let id = seed.id.clone();
@@ -176,11 +177,29 @@ pub fn prepare_swarms(b: &KitchenBridge) -> Result<SwarmReport> {
                 .entry(project.kitchen.host.clone())
                 .or_insert_with(|| b.list_kitchens(&project.kitchen.host).ok());
             let Some(kitchens) = listed else {
-                if !b.swarm_verified(&project) {
+                // An asleep or offline Mac must not block a route nothing else could be
+                // sharing: once the Mac answers, its commands work without a relaunch.
+                let shared = project.kitchen.name.is_empty()
+                    || project.folder.is_empty()
+                    || b.store()
+                        .load_projects()?
+                        .unwrap_or_default()
+                        .iter()
+                        .take_while(|p| p.id != id)
+                        .any(|p| {
+                            p.kitchen.host == project.kitchen.host
+                                && (p.kitchen.name == project.kitchen.name
+                                    || crate::setup::same_project_folder(
+                                        &project.kitchen.host,
+                                        &p.folder,
+                                        &project.folder,
+                                    ))
+                        });
+                if shared && !b.swarm_verified(&project) {
                     b.swarm_pending(&id, true);
                 }
                 failed.push(id.clone());
-                failures.push(project.name);
+                unreachable.push(project.name);
                 return Ok(());
             };
             if project.folder.is_empty() {
@@ -315,11 +334,17 @@ pub fn prepare_swarms(b: &KitchenBridge) -> Result<SwarmReport> {
             }
         }
     }
-    let message = if failures.is_empty() {
-        None
-    } else {
-        Some(format!("Could not prepare independent swarms for {}. Edit the project folder or check its setup, then retry.", failures.join("; ")))
-    };
+    let mut notes = Vec::new();
+    if !unreachable.is_empty() {
+        notes.push(format!(
+            "Could not reach the Mac for {}. Check that it's awake and connected.",
+            unreachable.join("; ")
+        ));
+    }
+    if !failures.is_empty() {
+        notes.push(format!("Could not prepare independent swarms for {}. Edit the project folder or check its setup, then retry.", failures.join("; ")));
+    }
+    let message = (!notes.is_empty()).then(|| notes.join(" "));
     Ok(SwarmReport {
         projects: b.store().load_projects()?.unwrap_or_default(),
         ready,
@@ -1063,13 +1088,26 @@ mod listing_failure_tests {
     use super::*;
     use crate::bridge::tests::Rig;
     #[test]
-    fn unverified_unique_route_is_blocked_when_the_host_cannot_be_checked() {
+    fn an_unreachable_mac_leaves_a_unique_unverified_route_usable() {
         let rig = Rig::new();
         let p = rig.project("down", "known", "/project");
         let report = prepare_swarms(&rig.bridge).unwrap();
         assert!(report.failed.contains(&p.id));
-        assert!(report.blocked.contains(&p.id));
-        assert!(rig.bridge.kitchen_of(&p).is_err());
+        assert!(!report.blocked.contains(&p.id));
+        assert_eq!(rig.bridge.kitchen_of(&p).unwrap(), p.kitchen);
+        let message = report.message.unwrap();
+        assert!(message.contains("awake"), "{message}");
+        assert!(!message.contains("Edit the project folder"), "{message}");
+    }
+    #[test]
+    fn an_unreachable_mac_still_blocks_a_second_project_on_the_same_swarm() {
+        let rig = Rig::new();
+        let a = rig.project("down", "known", "/project");
+        let b = rig.project("down", "known", "/other");
+        let report = prepare_swarms(&rig.bridge).unwrap();
+        assert!(!report.blocked.contains(&a.id));
+        assert!(report.blocked.contains(&b.id));
+        assert!(rig.bridge.kitchen_of(&b).is_err());
     }
     #[test]
     fn a_verified_route_remains_usable_during_a_transient_listing_failure() {
