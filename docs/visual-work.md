@@ -25,3 +25,9 @@ Draw on a canvas opens the existing editor inline in the conversation. Its norma
 **Keep draft** hides the editor without discarding it. Draft scene and note are kept per project as plain JSON under the app’s `sketches` folder and read again after restart. An attachment freezes one revision; edits made while its picture is exported remain a separate draft. Failed attachment or draft cleanup remains visible and retryable. The normal message log, cancellation and Stop rules apply to sending.
 
 Attached pictures and editable scenes remain together under the app’s `sketches` folder. Their generated file identity distinguishes revisions. Text-only snippets, agent tickets and Memory exports carry a page reference or image notice instead of encoded picture bytes.
+
+Generated attachment pairs are retained so earlier messages can still open their editable scene, following the existing screenshot attachment policy; removing a pending chip does not delete a source file.
+
+## Repeat the browser check
+
+Install the repo dependencies, start `npm run dev -- --host 127.0.0.1`, and run `scripts/slot.sh -- env PREVIEW_ORIGIN=http://127.0.0.1:5173 CHROME_PATH=/path/to/chrome SCREENSHOT_DIR=/private/tmp/visual-work node dev/visualWork.check.mjs`. The repo's Playwright dependency supplies `playwright-core`; install its matching Chromium and WebKit browsers before the run. The check uses the opt-in `/dev/mock.html?visual-work=1` fixture under the production CSP, never a desktop app window.

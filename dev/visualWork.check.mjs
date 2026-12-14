@@ -5,7 +5,7 @@ const out=process.env.SCREENSHOT_DIR||'/private/tmp/visual-work';await mkdir(out
 for (const engine of ['chromium','webkit']) {
 const browser=await (engine==='chromium'?chromium.launch({headless:true,executablePath:process.env.CHROME_PATH}):webkit.launch({headless:true}));
 try{
- const page=await browser.newPage({viewport:{width:1440,height:1100}});page.setDefaultTimeout(15000);const errors=[];page.on('pageerror',error=>errors.push(error.message));page.on('console',m=>{if(m.type()==='error')console.log(engine+' console: '+m.text());});
+ const page=await browser.newPage({viewport:{width:1440,height:1100}});page.setDefaultTimeout(15000);const errors=[];page.on('pageerror',error=>errors.push(error.message));
  const csp=JSON.parse(await readFile('src-tauri/tauri.conf.json','utf8')).app.security.csp;
  await page.route('**/dev/mock.html*',async route=>{const response=await route.fetch();await route.fulfill({response,headers:{...response.headers(),'content-security-policy':csp}});});
  await page.goto(process.env.PREVIEW_ORIGIN+'/dev/mock.html?visual-work=1&update=none');
@@ -50,18 +50,21 @@ try{
  await page.reload();await page.getByRole('button',{name:'Draw on a canvas',exact:true}).click();
  await sketch.getByLabel('Sketch note',{exact:true}).waitFor();
  await page.waitForFunction(()=>document.querySelector('.inline-sketch input')?.value==='Give the title more room');
+ await page.waitForTimeout(300);
  await page.screenshot({path:out+'/'+engine+'-sketch.png'});
  await sketch.getByRole('button',{name:'Attach sketch',exact:true}).click();
  await page.waitForFunction(()=>!document.querySelector('.inline-sketch'));
  assert.ok((await page.locator('.composer-wrap').innerText()).includes('.excalidraw'));
  await page.locator('.composer-wrap textarea').fill('re: yoke-7k2.6 Please use this sketch.');
  await page.locator('.composer-wrap .vc-send').click();
- await page.waitForFunction(()=>Object.keys(localStorage).some(k=>k.startsWith('yoke-mock-thread-')&&JSON.parse(localStorage.getItem(k)).some(e=>e.type==='sent'&&e.text.includes('Please use this sketch.')&&e.text.includes('.excalidraw'))));
+ const sent=page.locator('.msg.me').filter({hasText:'Please use this sketch.'});
+ await sent.waitFor();assert.ok((await sent.innerText()).includes('.excalidraw'));
+ await sent.locator('.message-image').waitFor();
  console.log(engine+': draft, matching attachments and normal Send passed; task media');
- await page.getByRole('button',{name:/^Board/}).click();
+ await page.getByRole('button',{name:/^Board(?:\s*\d+)?$/}).click();
  await page.locator('[data-bead="yoke-7k2.6"] button.t').click();
  const media=page.locator('.task-media');await media.waitFor();
- assert.equal(await media.locator('.message-image').count(),4);assert.equal(await media.locator('.page-preview').count(),1);
+ assert.equal(await media.locator('.message-image').count(),4,'three seeded alternatives plus the sent sketch');assert.equal(await media.locator('.page-preview').count(),1);
  await page.screenshot({path:out+'/'+engine+'-task-media.png'});
  await media.getByRole('button',{name:'Show source message',exact:true}).click();await card.waitFor();
  await page.setViewportSize({width:800,height:900});await page.screenshot({path:out+'/'+engine+'-compact.png'});

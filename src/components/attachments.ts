@@ -330,6 +330,7 @@ export function attachmentNote(p: Project): HTMLElement | null {
 
 /** Test hook: forget everything attached. */
 export function resetAttachments() {
-  dropSketches(new Set());  files.clear();
+  dropSketches(new Set());
+  files.clear();
   notes.clear();
 }

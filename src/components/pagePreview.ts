@@ -1,6 +1,6 @@
 import { button, h } from "../dom";
 import { hostOnlyPage, type PageMedia } from "../pageMediaLogic";
-import { onStop } from "../stopSignal";
+import { onStop, connectionPauseReason } from "../stopSignal";
 import "./pagePreview.css";
 
 export interface PageAccess {
@@ -20,13 +20,17 @@ function schedule() {
   scheduled = true;
   requestAnimationFrame(() => { scheduled = false; for (const viewer of [...live.values()]) viewer.sync(); });
 }
-let watching = false;
+let stopWatching: (() => void) | null = null;
 function watch() {
-  if (watching) return;
-  watching = true;
-  const sync = () => { for(const viewer of [...live.values()])viewer.sync(); };
-  new MutationObserver(sync).observe(document.body, {childList:true,subtree:true});
-  for (const event of ["resize","scroll","pointermove"]) window.addEventListener(event,sync,true);
+  if (stopWatching) return;
+  const observer=new MutationObserver(schedule);
+  observer.observe(document.body,{childList:true,subtree:true});
+  for(const event of ["resize","scroll"])window.addEventListener(event,schedule,true);
+  stopWatching=()=>{
+    observer.disconnect();
+    for(const event of ["resize","scroll"])window.removeEventListener(event,schedule,true);
+    stopWatching=null;
+  };
 }
 onStop(() => { generation++;for(const viewer of [...live.values()]) viewer.destroy("Stopped. Load the page again after Resume."); });
 const surfaces = (key: string) => [...document.querySelectorAll<HTMLElement>(".page-surface[data-page-key]")].filter(surface=>surface.dataset.pageKey===key);
@@ -67,7 +71,7 @@ class Viewer {
   }
 
   async load() {
-    if(!this.access.running()){this.destroy("Stopped. Resume before loading a page.");return;}
+    if(!this.access.running()){this.destroy(connectionPauseReason("loading a page"));return;}
     if(this.access.guest&&hostOnlyPage(this.page.src)){this.destroy("Host only");return;}
     const serial=++this.serial;const started=generation;
     this.frame?.remove();this.frame=null;
@@ -136,6 +140,7 @@ class Viewer {
 
   destroy(text?:string) {
     if(live.get(this.key)===this)live.delete(this.key);
+    if(!live.size)stopWatching?.();
     this.serial++;this.observer?.disconnect();this.frame?.remove();this.viewer.close();this.viewer.remove();
     for(const source of surfaces(this.key)){
       source.classList.remove("page-live");const card=source.closest(".page-preview")!;
@@ -151,7 +156,7 @@ export function pagePreview(page:PageMedia,access:PageAccess):HTMLElement {
   const hostOnly=access.guest&&hostOnlyPage(page.src);
   const status=h("p",{class:"page-status",role:"status"},hostOnly?"Host only · this server runs on the host's network.":page.snapshot?"Snapshot · not live":"No snapshot supplied. Load the page to view it.");
   const get=()=>live.get(key)??new Viewer(key,page,access);
-  const load=button("Load live page",()=>{if(!access.running()){write(status,"Stopped. Resume before loading a page.");return;}void get().load();},"btn page-load");load.disabled=hostOnly;
+  const load=button("Load live page",()=>{if(!access.running()){write(status,connectionPauseReason("loading a page"));return;}void get().load();},"btn page-load");load.disabled=hostOnly;
   const still=button("Snapshot",()=>{const viewer=live.get(key);if(viewer)viewer.snapshot();else write(status,page.snapshot?"Snapshot · not live":"No snapshot supplied.");},"btn");
   const reload=button("Reload",()=>{if(!hostOnly&&access.running())void get().load();},"btn");
   const expand=button("Expand",()=>get().expand(),"btn page-expand");
