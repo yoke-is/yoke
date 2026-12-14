@@ -174,7 +174,7 @@ export function workerSetup(): HTMLElement {
       if (problem) { error.textContent = problem; return; }
       mac = macLabel(target.host, picked);
     }
-    if (["worker_check", "worker_login"].includes(command)) timedOut = false;
+    if (command !== "worker_status") timedOut = false;
     if (command === "worker_start") attemptedStart = true;
     if (command === "worker_cancel") authCode.value = "";
     const mine = ++generation;
@@ -185,7 +185,9 @@ export function workerSetup(): HTMLElement {
     const previousProvider = current?.provider;
     let succeeded = false;
     try { const next = await call<WorkerCheck>("worker_setup", { target: signinCode ? {...target, signin_code: signinCode} : target, action: command.slice(7) }); if (mine !== generation) return; current = next; if (command === "worker_disconnect") attemptedStart = false; succeeded = true; error.textContent = ""; }
-    catch { if (mine !== generation) return; if (signing && command === "worker_status") timedOut = true; signing = false; awaitingExchange = false;
+    catch { if (mine !== generation) return; // A failed check while waiting says so and keeps the step it was on (an accepted Claude code stays accepted).
+      if (signing && command === "worker_status") timedOut = true; else awaitingExchange = false;
+      signing = false;
       const revealed = command === "worker_check" && !host.input.value.includes("@");
       if (command === "worker_check") showAddress();
       if (command === "worker_start") { try { const recovered = await call<WorkerCheck>("worker_setup", {target,action:"status"}); if (mine !== generation) return; current = recovered; } catch { /* Keep the last confirmed facts. */ } }

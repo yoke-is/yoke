@@ -301,6 +301,20 @@ describe('plain-words sign-in',()=>{
    expect(view.textContent).toContain('checks on its own');expect(poll.count()).toBe(2);
   } finally {poll.stop();}
  });
+ it('keeps an accepted Claude code accepted when a check fails during the exchange, and starts fresh after cancel',async()=>{
+  const poll=polls();
+  try {
+   const claude={...codex,provider:'claude',code:undefined};
+   const view=await form();app.call.mockResolvedValueOnce(claude);click(view,'Check this Mac');await flush();
+   view.querySelector<HTMLInputElement>('input[aria-label="Claude sign-in code"]')!.value='fake-once#state';
+   app.call.mockResolvedValueOnce(claude);click(view,'Complete Claude sign-in');await flush();
+   app.call.mockRejectedValueOnce(new Error('ssh dropped'));await poll.next();
+   expect(view.textContent).toContain('stopped checking for your sign-in');expect(buttons(view)).toContain('Keep checking');
+   app.call.mockResolvedValueOnce({phase:'missing',free_gb:40,tools:[],detail:'Cancelled'});click(view,'Cancel setup');await flush();
+   app.call.mockResolvedValueOnce(codex);click(view,'Set up this Mac');await flush();
+   expect(view.textContent).toContain('checks on its own');
+  } finally {poll.stop();}
+ });
  it('says so when the browser cannot be opened',async()=>{
   const poll=polls();
   try {
