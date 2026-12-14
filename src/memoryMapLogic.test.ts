@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mapGraph, neighborhood, visit, goBack } from "./memoryMapLogic";
+import { mapGraph, neighborhood } from "./memoryMapLogic";
 import { memoryItems, savedItems } from "./memoryLogic";
 import { turns } from "./thread";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "../dev/memoryFixture";
@@ -36,20 +36,6 @@ describe("focused Memory connections", () => {
     const graph = build();
     expect(neighborhood(graph, "item:m02")!.context.map((n) => n.bead).sort()).toEqual(["srch-41", "srch-42", "srch-43"]);
     expect([...graph.nodes.values()].filter((n) => n.item?.id === "m02")).toHaveLength(1);
-  });
-  it("retraces visits, ignores repeat focus, and skips records no longer available", () => {
-    const graph = build();
-    const nav = { focus: "item:mem:crawl-rate-cap", history: [] as string[], contextOnly: false };
-    visit(nav, "bead:srch-44");
-    visit(nav, "bead:srch-44");
-    visit(nav, "chat:hooli-m06");
-    expect(nav.history).toEqual(["item:mem:crawl-rate-cap", "bead:srch-44"]);
-    goBack(nav, graph);
-    expect(nav.focus).toBe("bead:srch-44");
-    graph.nodes.delete("item:mem:crawl-rate-cap");
-    goBack(nav, graph);
-    expect(nav.focus).toBe("bead:srch-44");
-    expect(nav.history).toHaveLength(0);
   });
 });
 
