@@ -104,6 +104,8 @@ describe("controls keep a 4-6px corner", () => {
   it("no button, field, chip, switch or focus ring declares a corner outside 4-6px", () => {
     const bad = cssRules()
       .filter(([, sel]) => isControl(sel))
+      // The chip's 7px status dot is a mark, not a control: a 4px corner would make it round again.
+      .filter(([, sel]) => sel !== ".board-view .chip::before")
       .flatMap(([f, sel, body]) => controlRadiusProblems(body).map((p) => `${f}: ${sel} → ${p}`));
     expect(bad).toEqual([]);
   });
