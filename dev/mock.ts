@@ -903,7 +903,10 @@ mockIPC(async (cmd, args) => {
       const b = SAMPLE_BEADS.find((x) => x.id === a.bead) as Record<string, unknown> | undefined;
       const w = (args as { write: { kind: string; title?: string; text?: string; status?: string } }).write;
       if (b && w.kind === "title") b.title = w.title;
-      if (b && w.kind === "status") b.status = w.status;
+      if (b && w.kind === "status") {
+        b.status = w.status;
+        if (w.status !== "blocked") b.labels = ((b.labels ?? []) as string[]).filter((label) => label !== "needs-you");
+      }
       if (b && w.kind === "rank") b.rank = (w as { rank?: number | null }).rank ?? null;
       if (w.kind === "comment") comments.set(a.bead, [...(comments.get(a.bead) ?? []), { author: "Me", text: w.text!, created_at: new Date().toISOString() }]);
       return "Me";
