@@ -53,6 +53,18 @@ describe("a task card", () => {
     expect(css).not.toMatch(/\.card[.\w-]*\s*\{[^}]*background:\s*var\(--b-wash/);
   });
 
+  it("says a task waiting on its person needs you, with an amber mark instead of red text", async () => {
+    const all = [{ ...beads[0], id: "w-1", labels: ["needs-you"] }, { ...beads[0], id: "w-2", labels: ["blocked"] }];
+    const el = boardView(room, vi.fn(async () => all) as never, true);
+    await vi.waitFor(() => expect(el.querySelectorAll(".card")).toHaveLength(2));
+    const why = (id: string) => el.querySelector<HTMLElement>(`[data-bead-id="${id}"] .why`)!;
+    expect([why("w-1").textContent, why("w-1").classList.contains("needs-you")]).toEqual(["Needs you", true]);
+    expect([why("w-2").textContent, why("w-2").classList.contains("needs-you")]).toEqual(["Marked blocked", false]);
+    const css = (await import("node:fs")).readFileSync(`${__dirname}/board.css`, "utf8");
+    expect(css).toMatch(/\.card \.why\.needs-you\s*\{[^}]*color:\s*var\(--ink/);
+    expect(css).toMatch(/\.card \.why\.needs-you::before\s*\{[^}]*background:\s*var\(--warn/);
+  });
+
   // A card class that another stylesheet pins with `position: fixed` turns the card into a
   // window-sized overlay: the board once rendered as one beige card covering everything.
   it("carries no class that any stylesheet positions fixed", async () => {
