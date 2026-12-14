@@ -1,7 +1,7 @@
 import { agentPreview, interleaveByTime, showsAgentChats, visibleChatEvents, type AgentChat } from "../agentChatLogic";
 import { chatPreferencePerson } from "../agentChatPreference";
 import { agentReferences } from "./agentReference";
-import { agents } from "../agents";
+import { agents, autoRetire } from "../agents";
 import { openLive } from "./liveView";
 import { messageReferences } from "./messageReference";
 import { initBeads, setView, state } from "../app";
@@ -13,6 +13,7 @@ import { button, h } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
 import { conciergeName } from "../agentLogic";
 import { retireText } from "../autoRetire";
+import { countdownRing } from "./agentsPanel";
 import { cookMentionables, elapsed, notFiled, mentionables, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { composer } from "./composer";
@@ -349,7 +350,11 @@ export function tickClocks() {
     el.textContent = elapsed(Date.now() - Number(el.dataset.since));
   }
   for (const el of document.querySelectorAll<HTMLElement>("[data-retires-at]")) {
-    el.textContent = retireText(Math.max(0, Number(el.dataset.retiresAt) - Date.now()), el.dataset.show === "ring");
+    const left = Math.max(0, Number(el.dataset.retiresAt) - Date.now());
+    el.textContent = retireText(left, el.dataset.show === "ring");
+    // The ring beside the count drains with it, without a whole-window redraw.
+    const ring = el.dataset.show === "ring" ? el.previousElementSibling : null;
+    if (ring?.classList.contains("ring")) ring.replaceWith(countdownRing(left / autoRetire.delayMs));
   }
 }
 
