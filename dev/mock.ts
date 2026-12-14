@@ -182,6 +182,7 @@ let mockStop: {
   saved: boolean;
   global_key: boolean;
   not_reopened?: string[];
+  not_reopened_at?: number;
 } = {
   stopped: params.has("stopped"),
   at: params.has("stopped") ? Date.now() - 4 * 60_000 : undefined,
@@ -640,9 +641,11 @@ mockIPC(async (cmd, args) => {
         kitchens: [],
         saved: true,
         not_reopened: params.has("reopenfails") ? ["api on studio: ssh: connect to host studio: timed out"] : [],
+        // A failure saved by yesterday's run.
+        not_reopened_at: params.has("reopenfails") ? Date.now() - 86_400_000 : undefined,
       });
     case "stop_retry_reopen":
-      return (mockStop = { ...mockStop, not_reopened: [] });
+      return (mockStop = { ...mockStop, not_reopened: [], not_reopened_at: undefined });
     // ?mode=guest: a guest in a room on the first project, as Sam.
     case "app_mode":
       if (params.get("mode") === "guest") return { mode: "guest", room: guestView() };

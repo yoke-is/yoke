@@ -79,6 +79,10 @@ pub struct KitchenStop {
     pub result: Outcome,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// When a reopen last failed, in milliseconds since the epoch, so a failure saved before a
+    /// relaunch or an update shows its age.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_at: Option<u64>,
 }
 
 impl KitchenStop {
@@ -140,6 +144,9 @@ pub struct StopState {
     /// Kitchens the last Resume couldn't reopen, with why.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub not_reopened: Vec<String>,
+    /// When the oldest of those failed, in milliseconds since the epoch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_reopened_at: Option<u64>,
     /// Kitchens Yoke stopped and left suspended because no project uses them any more.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub left_suspended: Vec<String>,
@@ -310,6 +317,7 @@ impl Stop {
         let kitchens_problem = saved.as_ref().and_then(|s| s.kitchens_problem.clone());
         let settled = self.passing.load(Ordering::SeqCst) == 0
             && kitchens.iter().all(|k| k.result != Outcome::Pending);
+        let reopening = self.reopening().clone();
         StopState {
             stopped: saved.is_some(),
             at: saved.as_ref().map(|s| s.at),
@@ -319,11 +327,15 @@ impl Stop {
             settled,
             checked,
             kitchens_problem,
-            not_reopened: self
-                .reopening()
+            not_reopened: reopening
                 .iter()
                 .filter_map(|e| Some(format!("{} on {}: {}", e.name, e.host, e.problem.as_ref()?)))
                 .collect(),
+            not_reopened_at: reopening
+                .iter()
+                .filter(|e| e.problem.is_some())
+                .filter_map(|e| e.failed_at)
+                .min(),
             left_suspended: self.dropped.lock().unwrap().clone(),
             saved: !self.unsaved.load(Ordering::SeqCst),
             global_key: self.global_key.load(Ordering::SeqCst),
@@ -509,6 +521,7 @@ impl Stop {
                         before: None,
                         result: Outcome::Pending,
                         problem: None,
+                        failed_at: None,
                     });
                 }
             }
@@ -674,6 +687,7 @@ impl Stop {
                         before: None,
                         result: Outcome::Suspended,
                         problem: None,
+                        failed_at: None,
                     });
                 }
             }
@@ -687,6 +701,7 @@ impl Stop {
             }
             for e in r.iter_mut() {
                 e.problem = None;
+                e.failed_at = None;
             }
             // Saved before the stop is removed, so a quit from here on still reopens them. A
             // list that can't be saved doesn't hold Resume up: it is kept in memory.
@@ -802,8 +817,10 @@ impl Stop {
         match answer {
             Ok(()) => list.retain(|r| !r.is(&e.kitchen())),
             Err(why) => {
+                let at = now();
                 for r in list.iter_mut().filter(|r| r.is(&e.kitchen())) {
                     r.problem = Some(why.clone());
+                    r.failed_at = Some(at);
                 }
             }
         }
@@ -845,6 +862,7 @@ impl Stop {
                 .collect();
             for e in list.iter_mut() {
                 e.problem = None;
+                e.failed_at = None;
             }
             failed
         };
@@ -1183,14 +1201,26 @@ pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> std::thread::Join
 }
 
 /// The kitchens `dir`'s last Resume left to reopen. One still unanswered when Yoke quit counts
-/// as failed, so the bar names it; an unreadable list is kept aside and read as empty.
+/// as failed, so the bar names it; an unreadable list is kept aside and read as empty. A failure
+/// with no time of its own (unanswered, or saved by a Yoke that kept none) dates from when the
+/// list was last saved.
 fn load_reopening(dir: &Path) -> Vec<KitchenStop> {
     let path = dir.join(REOPEN_FILE);
     match crate::store::read_json::<Vec<KitchenStop>>(&path) {
         Ok(list) => {
             let mut list = list.unwrap_or_default();
-            for e in list.iter_mut().filter(|e| e.problem.is_none()) {
-                e.problem = Some("Yoke quit before it reopened".into());
+            let saved_at = std::fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64);
+            for e in list.iter_mut() {
+                if e.problem.is_none() {
+                    e.problem = Some("Yoke quit before it reopened".into());
+                }
+                if e.failed_at.is_none() {
+                    e.failed_at = saved_at;
+                }
             }
             list
         }
@@ -1866,6 +1896,7 @@ mod tests {
                     before: Some(Before::Running),
                     result: Outcome::Pending,
                     problem: None,
+                    failed_at: None,
                 },
                 KitchenStop {
                     host: "local".into(),
@@ -1874,6 +1905,7 @@ mod tests {
                     before: Some(Before::Running),
                     result: Outcome::Suspended,
                     problem: None,
+                    failed_at: None,
                 },
             ],
         };
@@ -2235,6 +2267,52 @@ mod tests {
         );
         assert!(!d.path().join(REOPEN_FILE).exists());
         assert!(stop_with(d.path(), &fake).state().not_reopened.is_empty());
+    }
+
+    #[test]
+    fn a_failed_reopen_keeps_when_it_failed_across_a_relaunch() {
+        let fake = Arc::new(Fake::with(
+            &[("local", "yoke")],
+            &[("local", vec![info("k1", "yoke", true)])],
+        ));
+        fake.refuse_reopen.lock().unwrap().push("yoke".into());
+        let d = tempfile::tempdir().unwrap();
+        let s = stop_with(d.path(), &fake);
+        s.stop("key");
+        until("every kitchen answered", || s.state().settled);
+        let before = now();
+        s.resume(&[]).unwrap();
+        until("the reopen ran", || {
+            !s.state().not_reopened.is_empty() && s.kitchen_turn_free()
+        });
+        let at = s.state().not_reopened_at.expect("a failure has a time");
+        assert!(before <= at && at <= now());
+        assert_eq!(Stop::load(d.path()).state().not_reopened_at, Some(at));
+    }
+
+    #[test]
+    fn a_failure_saved_without_a_time_dates_from_the_saved_list() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join(REOPEN_FILE);
+        std::fs::write(
+            &path,
+            r#"[{"host":"local","name":"yoke","result":"suspended","problem":"timed out"}]"#,
+        )
+        .unwrap();
+        let day_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(day_ago)
+            .unwrap();
+        let expected = day_ago
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let st = Stop::load(d.path()).state();
+        assert_eq!(st.not_reopened, ["yoke on local: timed out"]);
+        assert_eq!(st.not_reopened_at, Some(expected));
     }
 
     #[test]
