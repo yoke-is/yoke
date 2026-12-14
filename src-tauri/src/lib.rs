@@ -1792,7 +1792,7 @@ fn session_same_person(scope: &SessionScope, now: &SessionNow) -> bool {
         (None, SessionNow::Unmanaged) => true,
         (Some(u), SessionNow::Person { user, .. }) => u == user,
         // The account couldn't be read: it may well still be this person's.
-        (Some(_), SessionNow::Unknown) => true,
+        (_, SessionNow::Unknown) => true,
         _ => false,
     }
 }
@@ -3323,6 +3323,10 @@ mod tests {
             Paused
         );
         assert!(session_same_person(&ada, &SessionNow::Unknown));
+        assert!(session_same_person(
+            &scope(None, None),
+            &SessionNow::Unknown
+        ));
         assert_eq!(
             session_state(&ada, &SessionNow::Unmanaged, Some(true)),
             Paused

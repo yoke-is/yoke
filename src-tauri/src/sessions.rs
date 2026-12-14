@@ -1507,7 +1507,56 @@ mod tests {
     }
 
     #[test]
-    fn a_paused_round_never_recreates_a_removed_log() {
+    fn a_round_that_pauses_after_its_log_was_removed_never_recreates_it() {
+        struct Removes<'a>(&'a LiveFake, std::path::PathBuf, &'a std::cell::Cell<bool>);
+        impl Api for Removes<'_> {
+            fn open(&self, t: &str) -> Result<String, String> {
+                self.0.open(t)
+            }
+            fn add(&self, id: &str, turns: &[Turn]) -> Result<(), String> {
+                // Device removal lands while the add is in flight.
+                std::fs::remove_file(&self.1).unwrap();
+                self.2.set(true);
+                self.0.add(id, turns)
+            }
+            fn follow(
+                &self,
+                id: &str,
+                after: Option<&str>,
+                wait: std::time::Duration,
+            ) -> Result<crate::sparkle::Followed, String> {
+                self.0.follow(id, after, wait)
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let api = LiveFake::default();
+        let paused = std::cell::Cell::new(false);
+        let removes = Removes(&api, path(dir.path(), "p1"), &paused);
+        let scope = || {
+            if paused.get() {
+                Scope::Paused
+            } else {
+                Scope::On
+            }
+        };
+        let agents = [agent(many(60), Some("DROdio"))];
+        let r = tick_in(
+            dir.path(),
+            "p1",
+            "Yoke",
+            &agents,
+            Some(&removes),
+            1000,
+            None,
+            &scope,
+        );
+        assert_eq!(r.unwrap_err(), SCOPE_PAUSED);
+        assert_eq!(api.adds.borrow().len(), 1);
+        assert!(!path(dir.path(), "p1").exists());
+    }
+
+    #[test]
+    fn a_round_that_starts_paused_takes_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let r = tick_in(
             dir.path(),
