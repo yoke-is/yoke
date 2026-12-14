@@ -176,10 +176,12 @@ function revealFocus() {
   if (!focusKey) return;
   const row = document.querySelector(`.memory [data-id="${CSS.escape(`mem:${focusKey}`)}"]`);
   if (!row) {
-    document.querySelector<HTMLButtonElement>(`.mem-timeline [data-id="${CSS.escape(focusKey)}"] .mem-pill`)?.click();
+    const pill = document.querySelector<HTMLButtonElement>(`.mem-timeline [data-id="${CSS.escape(focusKey)}"] .mem-pill`);
+    // A found memory is revealed once; later reads must not select it again.
+    if (pill) { focusKey = null; pill.click(); }
     return;
   }
-  row?.scrollIntoView({ block: "nearest" });
+  row.scrollIntoView({ block: "nearest" });
   document.querySelector<HTMLTextAreaElement>(".memory-panel textarea")?.focus();
 }
 

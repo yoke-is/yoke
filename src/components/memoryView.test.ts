@@ -597,6 +597,7 @@ it("keeps the focused thought while the history author filter changes", async ()
 describe("memory detail panel", () => {
   it("opens saved details outside the timeline with key, owner, links and the original save destination", async () => {
     const before = saved.map((m) => ({ ...m }));
+    try {
     const el = await drawn();
     const pill = el.querySelector<HTMLButtonElement>('.saved[data-id="mem:crawl-cap"] .mem-pill')!;
     const label = pill.textContent;
@@ -620,7 +621,7 @@ describe("memory detail panel", () => {
     await flush();
     expect(calls).toContainEqual(["memory_save", { id: p.id, key: "crawl-cap", text: "Updated detail", priority: 3 }]);
     expect(memoryView(p).querySelector('.saved[data-id="mem:crawl-cap"] .mem-pill')!.textContent).toBe(label);
-    saved = before;
+    } finally { saved = before; }
   });
 
   it("shows the full Sparkle text and storage id instead of editing a found headline", async () => {
