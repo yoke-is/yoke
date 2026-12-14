@@ -5,6 +5,7 @@ import { call, refreshProject, render, showNotice, state, statusWriter } from ".
 import { agentName, unknownTickets } from "./agentLogic";
 import { clockKey, loadAutoRetire, observe, saveAutoRetire, shortTime } from "./autoRetire";
 import type { AgentState, KitchenStatus, Project, UiError } from "./logic";
+import { shownStatus } from "./statusLights";
 
 export interface Brief {
   tickets: Record<string, string>;
@@ -81,6 +82,9 @@ export async function sweepIdle(now = Date.now()) {
   if (sweeping || state.role !== "host") return;
   sweeping = true;
   const said: string[] = [];
+  // When each idle clock started is on screen (the retire countdown); when it was last seen isn't.
+  const onScreen = () => JSON.stringify([state.projects.map(shownStatus), [...autoRetire.idleSince].map(([k, c]) => [k, c.since])]);
+  const before = onScreen();
   await Promise.allSettled(
     state.projects.map(async (p) => {
       const publish = statusWriter(p.id);
@@ -103,7 +107,7 @@ export async function sweepIdle(now = Date.now()) {
   );
   sweeping = false;
   if (said.length) showNotice(said.join(" · "));
-  render();
+  else if (onScreen() !== before) render();
 }
 
 export function startAutoRetire() {
