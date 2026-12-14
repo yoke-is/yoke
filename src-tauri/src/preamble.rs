@@ -54,8 +54,29 @@ const IMPROVING: &str = "- Keep improving is on for this project. End every tick
   work faster, safer or clearer. The cook searches first (bd search), then files
   each actionable lesson as a bead labeled retro (bd create -l retro), or
   comments on the open bead it matches. The improver cook works those beads, so
-  the work order leaves them out.
+  the work order leaves them out. Keep a cook named improver in this project's
+  kitchen and a schedule that wakes it only when a retro bead is ready; skip
+  either if it exists. Add the schedule with exactly:
+  {{schedule}}
 ";
+
+/// The improver schedule's check: quiet (exit 0) with no ready retro bead; otherwise it lists
+/// them and fails, which tickets the improver. A failing bd or jq exits 2, so a broken check
+/// isn't silent.
+const IMPROVE_CHECK: &str = "out=$(bd ready --label retro --limit 0 --json) || exit 2; \
+n=$(printf %s \"$out\" | jq length) || exit 2; \
+[ \"$n\" = 0 ] && exit 0; \
+bd ready --label retro --limit 0; exit 1";
+
+/// The command that adds the improver's schedule for the project in `folder`.
+fn improve_schedule(folder: &str) -> String {
+    use crate::quote::sh_quote;
+    format!(
+        "kitchen schedule add improve --every 1h --to improver --cwd {} --run {}",
+        sh_quote(folder),
+        sh_quote(IMPROVE_CHECK)
+    )
+}
 
 /// How the Plow-chat agents sit in the preamble; `{{plow}}` is the command that runs plow.
 const PLOW_AGENTS: &str =
@@ -248,7 +269,14 @@ pub fn render_with_risks(
     };
     let guest = if guest { GUEST } else { "" };
     let help = if is_help(text) { HELP } else { "" };
-    let improving = if project.improving { IMPROVING } else { "" };
+    let improving = if project.improving {
+        fill(
+            IMPROVING,
+            &[("schedule", &improve_schedule(&project.folder))],
+        )
+    } else {
+        String::new()
+    };
     let guidelines = match guidelines.trim() {
         "" => String::new(),
         g => {
@@ -312,7 +340,7 @@ pub fn render_with_risks(
             ("name", &inline(&project.name)),
             ("folder", &inline(&project.folder)),
             ("guidelines", &guidelines),
-            ("improving", improving),
+            ("improving", &improving),
             ("risks", &risks),
             ("work_order", WORK_ORDER),
             ("room_ok", ROOM_OK),
@@ -741,6 +769,80 @@ mod tests {
         assert!(
             head.contains("Keep improving"),
             "the line sits inside the preamble"
+        );
+    }
+
+    #[test]
+    fn keep_improving_gives_the_sous_the_exact_improver_schedule() {
+        let folder = "/work/it's here";
+        let on = render_with(
+            "01J",
+            &Scope {
+                improving: true,
+                folder: folder.into(),
+                ..scope("P")
+            },
+            &host("Pat"),
+            "",
+            "x",
+            0,
+        );
+        let (head, _) = on.split_once("[End of Yoke preamble.").unwrap();
+        assert!(head.contains(&format!("  {}\n", improve_schedule(folder))));
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!(
+                "kitchen() {{ printf '%s\\0' \"$@\"; }}; {}",
+                improve_schedule(folder)
+            ))
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        let args: Vec<&str> = text.split('\0').collect();
+        assert_eq!(
+            args[..7],
+            ["schedule", "add", "improve", "--every", "1h", "--to", "improver"]
+        );
+        let after = |flag: &str| args[args.iter().position(|a| *a == flag).unwrap() + 1];
+        assert_eq!(after("--cwd"), folder);
+        assert_eq!(after("--run"), IMPROVE_CHECK);
+        let off = render("01J", "P", &host("Pat"), "x");
+        assert!(!off.contains("schedule add"));
+    }
+
+    /// Runs IMPROVE_CHECK with a stub bd printing `ready` for --json and "listed" otherwise.
+    fn improve_check(ready: &str, bd_fails: bool, no_jq: bool) -> (i32, String) {
+        let bd = if bd_fails {
+            "bd() { echo boom >&2; return 1; }".to_string()
+        } else {
+            format!(
+                "bd() {{ case \" $* \" in *\" --json \"*) printf '%s' '{ready}';; *) echo listed;; esac; }}"
+            )
+        };
+        let jq = if no_jq { "jq() { return 127; }" } else { "" };
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!("{bd}; {jq}\n{IMPROVE_CHECK}"))
+            .output()
+            .unwrap();
+        (
+            out.status.code().unwrap(),
+            String::from_utf8(out.stdout).unwrap(),
+        )
+    }
+
+    #[test]
+    fn improve_check_wakes_the_improver_only_for_a_ready_retro_bead() {
+        assert_eq!(improve_check("[]", false, false), (0, String::new()));
+        assert_eq!(
+            improve_check(r#"[{"id":"x-1"}]"#, false, false),
+            (1, "listed\n".into())
+        );
+        assert_eq!(improve_check("", true, false).0, 2, "bd failing is loud");
+        assert_eq!(
+            improve_check("[]", false, true).0,
+            2,
+            "unreadable output never wakes the improver"
         );
     }
 
