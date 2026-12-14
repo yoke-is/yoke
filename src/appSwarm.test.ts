@@ -9,7 +9,7 @@ const {state,loadProjects,refreshProject}=await import("./app");
 const projects=[{id:"p",name:"P",folder:"/p",kitchen:{host:"local",name:"p"}}];
 beforeEach(()=>{
  invoke.mockReset(); invoke.mockImplementation(async(cmd:string)=>cmd==="list_projects"||cmd==="ensure_project_swarms"?projects:cmd==="has_beads"?true:{agents:[]});
- state.projects=projects;state.selected="p";state.notice=null;
+ state.projects=projects;state.selected="p";state.notice=null;state.swarmFailures.clear();
 });
 it("provisions once while loading host projects, never during refresh",async()=>{
  state.role="host";await loadProjects();await refreshProject("p");
@@ -32,4 +32,29 @@ it("shows projects while their first swarm setup is pending and blocks premature
  try { await expect((await import("./app")).call("chat_send",{id:"pending"})).rejects.toMatchObject({kind:"preparing"}); }
  finally {finish(pendingProjects);}
  await loading; expect(state.preparingSwarms).toBe(false);
+});
+
+it("keeps successful projects ready while a failed project is retried", async()=>{
+ const good={...projects[0],id:"good"}, bad={...projects[0],id:"bad",folder:""};
+ const rows=[good,bad], report={projects:rows,ready:[good],failed:[bad.id],blocked:[bad.id],message:"Choose Bad's folder"};
+ let count=0,finish!: (value:unknown)=>void;
+ invoke.mockImplementation(async(cmd:string)=>cmd==="list_projects"?rows:cmd==="ensure_project_swarms"?(++count===2?new Promise(resolve=>{finish=resolve;}):report):{});
+ state.role="host";state.selected="good";await loadProjects();
+ expect(state.swarmFailures.has("good")).toBe(false);expect(state.swarmFailures.has("bad")).toBe(true);
+ const retry=loadProjects();await vi.waitFor(()=>expect(state.preparingSwarms).toBe(true));
+ try {
+  await expect((await import("./app")).call("chat_send",{id:"good"})).resolves.toEqual({});
+  await expect((await import("./app")).call("chat_send",{id:"bad"})).rejects.toMatchObject({kind:"preparing"});
+ } finally {finish(report);}
+ await retry;expect(count).toBe(2);
+});
+it("does not block non-project ids, Stop, history or closing access during setup",async()=>{
+ state.role="host";state.projects=[{...projects[0],id:"unready"}];state.preparingSwarms=true;
+ try {
+  const {call}=await import("./app");
+  await expect(call("bead_show",{id:"bead-1"})).resolves.toBeDefined();
+  await expect(call("stop_all",{id:"unready"})).resolves.toBeDefined();
+  await expect(call("chat_history",{id:"unready"})).resolves.toBeDefined();
+  await expect(call("room_act",{id:"unready",act:"close"})).resolves.toBeDefined();
+ } finally {state.preparingSwarms=false;}
 });

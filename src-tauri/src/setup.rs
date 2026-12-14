@@ -424,7 +424,7 @@ pub fn edit_project(
     Ok(project)
 }
 
-fn same_project_folder(host: &str, a: &str, b: &str) -> bool {
+pub(crate) fn same_project_folder(host: &str, a: &str, b: &str) -> bool {
     if host != LOCAL {
         return Path::new(a.trim_end_matches('/')) == Path::new(b.trim_end_matches('/'));
     }

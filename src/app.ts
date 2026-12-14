@@ -56,6 +56,7 @@ export const state = {
   /** False until the first project list (or its error) arrives. */
   loaded: false,
   preparingSwarms: false,
+  swarmFailures: new Set<string>(),
   selected: null as string | null,
   view: (["board", "memory", "deploy"].includes(localStorage.getItem("yoke.view") ?? "") ? localStorage.getItem("yoke.view") : "chat") as View,
   mode: { kind: "view" } as Mode,
@@ -82,7 +83,9 @@ const swarmKey = (p: Project) => JSON.stringify([p.folder, p.kitchen.host, p.kit
 const swarmReady = (id: string) => { const p = state.projects.find(p => p.id === id); return p && readySwarms.get(id) === swarmKey(p); };
 
 export async function call<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
-  if (state.preparingSwarms && state.role !== "guest" && args.id && !swarmReady(String(args.id)) && !["rename_project", "remove_project"].includes(cmd)) {
+  const projectId = args.id === undefined ? undefined : state.projects.find(p => p.id === args.id)?.id;
+  const safe = cmd.startsWith("stop") || cmd.startsWith("resume") || ["rename_project", "remove_project", "set_chief", "set_remote_agent", "chat_history", "last_project_action"].includes(cmd) || (cmd === "room_act" && args.act === "close");
+  if (projectId && state.role !== "guest" && !safe && (state.swarmFailures.has(projectId) || (state.preparingSwarms && !swarmReady(projectId)))) {
     throw {kind:"preparing",message:"This project's swarm is being prepared. Try again shortly."} satisfies UiError;
   }
   try {
@@ -109,6 +112,8 @@ export function showNotice(msg: string) {
   render();
 }
 
+interface SwarmReport { projects: Project[]; ready: Project[]; failed: string[]; blocked: string[]; message: string | null }
+let swarmNotice: string | null = null;
 let projectLoad = 0;
 export async function loadProjects() {
   const generation = ++projectLoad;
@@ -123,11 +128,22 @@ export async function loadProjects() {
       for (const p of projects) if (!swarmReady(p.id)) { state.status.delete(p.id); state.beads.delete(p.id); }
       render();
       try {
-        const ready = await call<Project[]>("ensure_project_swarms");
-        if (Array.isArray(ready)) { projects = ready; for (const p of ready) readySwarms.set(p.id, swarmKey(p)); }
+        const result = await call<Project[] | SwarmReport>("ensure_project_swarms");
+        if (generation !== projectLoad) return;
+        if (Array.isArray(result)) {
+          projects = result; state.swarmFailures.clear();
+          for (const p of result) readySwarms.set(p.id, swarmKey(p));
+        } else if (result) {
+          projects = result.projects;
+          for (const p of result.ready) readySwarms.set(p.id, swarmKey(p));
+          state.swarmFailures = new Set(result.blocked);
+          for (const id of result.blocked) { readySwarms.delete(id); state.status.set(id, {kind:"swarm_unresolved",message:"Edit this project's folder or check its setup to prepare its own swarm."}); }
+          if (result.message) { swarmNotice = result.message; state.notice = result.message; }
+          else { if (state.notice === swarmNotice) state.notice = null; swarmNotice = null; }
+        }
       } catch (e) {
         projects = await call<Project[]>("list_projects");
-        if ((e as UiError).kind !== "stopped") state.notice = (e as UiError).message;
+        if (generation === projectLoad && (e as UiError).kind !== "stopped") state.notice = (e as UiError).message;
       }
     }
     if (generation !== projectLoad) return;
@@ -157,7 +173,7 @@ export function statusWriter(id: string) {
 }
 
 export async function refreshProject(id: string) {
-  if (state.preparingSwarms && !swarmReady(id)) return;
+  if (state.swarmFailures.has(id) || (state.preparingSwarms && !swarmReady(id))) return;
   const seq = (refreshSeq.get(id) ?? 0) + 1;
   refreshSeq.set(id, seq);
   if (!state.status.has(id)) state.status.set(id, "loading");
