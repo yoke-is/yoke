@@ -4,6 +4,7 @@
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
 import "./board.css";
+import { markdownTable } from "./components/markdownTable";
 import { taskIdPill, type TaskPillOptions } from "./components/taskIdPill";
 import { riskOf } from "./riskLogic";
 import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
@@ -1310,6 +1311,7 @@ class Board {
       if (b.kind === "image") return [];
       if (b.kind === "p") return [h("p", {}, ...inline(b.inline))];
       if (b.kind === "code") return [codeBlock(b.text)];
+      if (b.kind === "table") return [markdownTable(b, inline)];
       const items = b.items.map((item) => h("li", {}, ...inline(item)));
       return [b.kind === "ul" ? h("ul", {}, ...items) : h("ol", { start: String(b.start) }, ...items)];
     });
@@ -1375,6 +1377,7 @@ class Board {
   private mentionBody(text: string): HTMLElement[] {
     const inline = this.snippetPills(true);
     return parseMarkdown(text).map((block) => {
+      if (block.kind === "table") return markdownTable(block, inline);
       if (block.kind === "image") return h("p", {}, block.alt);
       if (block.kind === "p") return h("p", {}, ...inline(block.inline));
       if (block.kind === "code") return h("pre", {}, h("code", {}, block.text));
