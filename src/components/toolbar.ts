@@ -12,6 +12,7 @@ import { icon, MemoryIcon } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
 import { stopButton } from "../stop";
+import { withShortcut } from "../shortcuts";
 import { BotPlus, MessageSquare, SquareKanban, UserPlus, Rocket } from "lucide";
 
 // Keeping the checkbox itself lets the app's focus keeper restore it after polling redraws.
@@ -69,6 +70,7 @@ export function toolbar(): HTMLElement {
     const tab = button([icon(glyph), h("span", { class: "view-word" }, word)], () => setView(v), "");
     tab.setAttribute("aria-label", label);
     tab.setAttribute("title", label);
+    withShortcut(tab, v);
     const b = withContext(tab, controlContext(says, p));
     if (v === "board" && blocked) b.append(h("span", { class: "badge", "aria-hidden": "true" }, blocked > 99 ? "99+" : String(blocked)));
     b.setAttribute("aria-pressed", String(state.view === v));
@@ -96,10 +98,10 @@ export function toolbar(): HTMLElement {
           "span",
           { class: "bar-acts" },
           // Until the room relay answers, an invite could only fail.
-          state.relayUp ? withContext(button([icon(UserPlus), "Invite people"], () => openDialog("invite", p.id), "bar-act"), controlContext(`Invite someone to ${p.name}'s chat`, p)) : null,
-          withContext(button([icon(BotPlus), "Add agent"], () => openDialog("bots", p.id), "bar-act"), controlContext("Add a bot from a Plow chat, such as Grok or Codex", p)),
+          state.relayUp ? withContext(withShortcut(button([icon(UserPlus), "Invite people"], () => openDialog("invite", p.id), "bar-act"), "invite"), controlContext(`Invite someone to ${p.name}'s chat`, p)) : null,
+          withContext(withShortcut(button([icon(BotPlus), "Add agent"], () => openDialog("bots", p.id), "bar-act"), "add-agent"), controlContext("Add a bot from a Plow chat, such as Grok or Codex", p)),
         ),
-    stopButton(),
+    withStop(),
   );
   for (const action of bar.querySelectorAll<HTMLButtonElement>(".bar-acts button")) {
     const label = action.textContent?.trim() ?? "";
@@ -107,6 +109,11 @@ export function toolbar(): HTMLElement {
     action.setAttribute("aria-label", label);
   }
   return bar;
+}
+
+function withStop(): HTMLElement | null {
+  const b = stopButton();
+  return b && withShortcut(b, "emergency-stop");
 }
 
 /** The Concierge's own agent icon, in the colour of its agents-panel row (its task bead included); a plain gray dot until its status is known. */

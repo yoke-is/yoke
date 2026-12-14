@@ -47,6 +47,7 @@ pub mod said;
 pub mod seal;
 mod secrets;
 pub mod setup;
+pub mod shortcuts;
 pub mod sparkle;
 pub mod sparkle_live;
 pub mod stop;
@@ -350,6 +351,7 @@ struct AppMode {
 /// toolbar button and ⌘. in the window still work.
 fn stop_key_and_menu(app: &tauri::App, stop: &Arc<stop::Stop>) {
     use tauri::menu::{Menu, MenuItem, MenuItemKind, PredefinedMenuItem};
+    use tauri::{Emitter, Manager};
     use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
     let s = Arc::clone(stop);
     let key = app
@@ -373,11 +375,18 @@ fn stop_key_and_menu(app: &tauri::App, stop: &Arc<stop::Stop>) {
             // The same key as the global one; muda reads this string as the plugin does.
             Some(stop::GLOBAL_KEY),
         )?;
-        // Tauri's default macOS app menu is About, a separator, then Services: Stop goes after
-        // About's separator, with its own.
+        let settings = MenuItem::with_id(app, "settings", "Settings…", true, Some("CmdOrCtrl+,"))?;
+        // Keep Settings after About, followed by Stop and the standard Services group.
         if let Some(MenuItemKind::Submenu(first)) = menu.items()?.into_iter().next() {
-            first.insert(&item, 2)?;
+            first.insert(&settings, 2)?;
             first.insert(&PredefinedMenuItem::separator(app)?, 3)?;
+            first.insert(&item, 4)?;
+            first.insert(&PredefinedMenuItem::separator(app)?, 5)?;
+        }
+        // Emergency Stop… (asks first) goes right after Stop Everything. A failure here leaves
+        // the menu without shortcuts but keeps Settings… and Stop Everything.
+        if let Err(e) = shortcuts::add_to_menu(app, &menu, 5) {
+            eprintln!("couldn't add keyboard shortcuts to the menu: {e}");
         }
         app.set_menu(menu)?;
         tauri::Result::Ok(())
@@ -386,8 +395,26 @@ fn stop_key_and_menu(app: &tauri::App, stop: &Arc<stop::Stop>) {
         eprintln!("stop: couldn't add Stop Everything to the menu: {e}");
     }
     let s = Arc::clone(stop);
-    app.on_menu_event(move |_, e| {
-        if e.id() == stop::MENU_ID {
+    app.on_menu_event(move |app, e| {
+        if e.id() == "settings" {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+            if let Err(error) = app.emit("open-settings", ()) {
+                eprintln!("couldn't open Settings from the menu: {error}");
+            }
+        } else if let Some(id) = shortcuts::from_menu_id(e.id().as_ref()) {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+            if let Err(error) = app.emit(shortcuts::EVENT, id) {
+                eprintln!("couldn't run the {id} shortcut from the menu: {error}");
+            }
+        } else if e.id() == stop::MENU_ID {
             s.stop("menu");
         }
     });
