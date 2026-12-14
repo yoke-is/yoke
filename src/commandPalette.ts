@@ -139,7 +139,7 @@ function activate(entry: PaletteEntry) {
     else if (t.action === "swarms") setMode({ kind: "kitchens" });
     else if (t.action === "add-project") setMode({ kind: "add" });
     else if (t.action === "report") openReport();
-    else if (p && ["add-agent", "invite"].includes(t.action)) openDialog(t.action === "invite" ? "invite" : "bots", p.id);
+    else if (p && ["add-agent", "invite"].includes(t.action)) { setMode({ kind: "view" }); openDialog(t.action === "invite" ? "invite" : "bots", p.id); }
     else if (p && t.action === "message") { setMode({ kind: "view" }); setView("chat"); document.querySelector<HTMLTextAreaElement>(".composer-wrap textarea")?.focus(); }
   }
 }
