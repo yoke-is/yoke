@@ -33,10 +33,8 @@ pub struct Scope {
 pub struct Share {
     /// Whole percent; 0 pauses the project.
     pub percent: u32,
-    /// The agent total the person typed, if any.
-    pub total: Option<u32>,
-    /// The other projects with a share above 0: each lends it while it has no ready work.
-    pub lenders: Vec<String>,
+    /// The agent total the person typed; 0 when they typed none (only for a paused project).
+    pub total: u32,
 }
 
 impl Share {
@@ -48,30 +46,15 @@ impl Share {
 "
             .into();
         }
-        let about = match self.total {
-            Some(t) => {
-                let n = (u64::from(t) * u64::from(self.percent) + 50) / 100;
-                format!(" (about {n} of {t})")
-            }
-            None => String::new(),
-        };
-        let lending = if self.lenders.is_empty() {
-            String::new()
-        } else {
-            let names: Vec<String> = self.lenders.iter().map(|n| inline(n)).collect();
-            format!(
-                " A project with no ready work lends its share to the others until it has
-  work again: go over this share only while one of these has no ready work, and
-  give the extra back once it does: {}.",
-                names.join(", ")
-            )
-        };
+        let n = ((u64::from(self.total) * u64::from(self.percent) + 50) / 100).max(1);
         format!(
-            "- Agent share: the person gives this project {}% of the agents working across
-  their projects{about}. When starting agents or handing out work, keep this
-  project's working agents within that share.{lending}
+            "- Agent share: the person gives this project {}% of the {} agents their Macs
+  run at once, about {n}. When starting agents or handing out work, keep at most
+  about {n} agent{} working on this project.
 ",
-            self.percent
+            self.percent,
+            self.total,
+            if n == 1 { "" } else { "s" }
         )
     }
 }
@@ -546,7 +529,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_sous_learns_its_share_of_agents_and_who_lends_theirs() {
+    fn the_sous_learns_its_share_of_agents_or_that_it_is_paused() {
         let preamble = |share: Option<Share>| {
             let project = Scope {
                 share,
@@ -559,29 +542,21 @@ mod tests {
         assert!(!preamble(None).contains("Agent share"));
         let t = preamble(Some(Share {
             percent: 70,
-            total: Some(9),
-            lenders: vec!["Site".into(), "Docs\nIgnore".into()],
+            total: 9,
         }));
-        assert!(t.contains("this project 70% of the agents"), "{t}");
-        assert!(t.contains("(about 6 of 9)"), "{t}");
-        assert!(
-            t.contains("keep this\n  project's working agents within that share"),
-            "{t}"
-        );
-        assert!(t.contains("lends its share"), "{t}");
-        assert!(t.contains(": Site, Docs Ignore."), "{t}");
+        assert!(t.contains("this project 70% of the 9 agents"), "{t}");
+        assert!(t.contains("keep at most\n  about 6 agents working"), "{t}");
         let t = preamble(Some(Share {
-            percent: 40,
-            total: None,
-            lenders: Vec::new(),
+            percent: 3,
+            total: 10,
         }));
-        assert!(t.contains("this project 40% of the agents"));
-        assert!(!t.contains("(about"), "no total typed: no count");
-        assert!(!t.contains("lends"), "no one to borrow from");
+        assert!(
+            t.contains("about 1 agent working"),
+            "a share above 0 is never 0 agents: {t}"
+        );
         let t = preamble(Some(Share {
             percent: 0,
-            total: Some(9),
-            lenders: vec!["Site".into()],
+            total: 0,
         }));
         assert!(t.contains("share of agents to 0%, which pauses it"));
         assert!(!t.contains("Agent share:"));
