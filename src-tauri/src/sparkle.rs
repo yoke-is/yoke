@@ -8,7 +8,7 @@ use crate::store::{read_json, write_json};
 use security_framework::passwords;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -32,32 +32,39 @@ pub const WAIT: Duration = Duration::from_secs(30);
 const CATCH_UP: Duration = Duration::from_secs(3);
 /// Sparkle ends a live conversation after an hour with no turn; one this quiet is taken as over.
 const IDLE_MS: u64 = 55 * 60 * 1000;
-/// One read per project at a time, so two views or a retry never send the same line twice.
-static READING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// One read per project cache at a time, so two views or a retry never send the same line twice.
+/// Keyed by the cache file, so the same project name under another data directory reads freely.
+static READING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
-/// Holds `project`'s read slot until dropped.
-struct Reading<'a>(&'a str);
+/// Holds the read slot for the cache at `path` until dropped.
+struct Reading(PathBuf);
 
-impl<'a> Reading<'a> {
-    fn take(project: &'a str) -> Reading<'a> {
+impl Reading {
+    fn take(path: &Path) -> Reading {
         loop {
-            let mut busy = READING.lock().unwrap_or_else(|e| e.into_inner());
-            if !busy.iter().any(|p| p == project) {
-                busy.push(project.to_string());
-                return Reading(project);
+            if let Some(reading) = Self::try_take(path) {
+                return reading;
             }
-            drop(busy);
             std::thread::sleep(Duration::from_millis(200));
         }
     }
+
+    fn try_take(path: &Path) -> Option<Reading> {
+        let mut busy = READING.lock().unwrap_or_else(|e| e.into_inner());
+        if busy.iter().any(|p| p == path) {
+            return None;
+        }
+        busy.push(path.to_path_buf());
+        Some(Reading(path.to_path_buf()))
+    }
 }
 
-impl Drop for Reading<'_> {
+impl Drop for Reading {
     fn drop(&mut self) {
         READING
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .retain(|p| p != self.0);
+            .retain(|p| p != &self.0);
     }
 }
 
@@ -201,11 +208,15 @@ pub enum MemoryState {
     },
     Ready {
         moments: Vec<Moment>,
+        feedback: Vec<crate::moment_noise::Feedback>,
         /// Kinds Sparkle can't find for this key's organization: it defines no live moment for them.
         missing: Vec<String>,
         /// Lines were just sent and Sparkle may find more in them than it has so far.
         reading: bool,
         notice: Option<String>,
+        /// `"own"` when this read used the person's own saved Sparkle key instead of credits.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        key: Option<&'static str>,
     },
 }
 
@@ -219,6 +230,8 @@ struct Cache {
     #[serde(default, skip_serializing)]
     pending: Option<String>,
     moments: Vec<Moment>,
+    #[serde(default)]
+    noise: crate::moment_noise::Ledger,
     #[serde(default)]
     chat_metered: bool,
     /// The conversation new lines go to, while Sparkle keeps it open.
@@ -458,12 +471,17 @@ pub struct Followed {
 /// A project's moments, and whether Sparkle may still be reading lines this read sent.
 #[derive(Debug)]
 pub struct Read {
+    pub feedback: Vec<crate::moment_noise::Feedback>,
     pub moments: Vec<Moment>,
     pub reading: bool,
 }
 
 /// Whether a read may still keep what it got: the person can untick the project meanwhile.
 pub type StillOn<'a> = &'a dyn Fn() -> bool;
+
+/// Runs a change to the cache folder only while it still belongs to whoever started the read,
+/// and refuses it otherwise; holding that identity steady while the change is made.
+pub type Holder<'a> = &'a dyn Fn(&mut dyn FnMut() -> Result<(), String>) -> Result<(), String>;
 
 /// `got` placed in the chat and merged into `kept` by moment id.
 fn merge(kept: &mut Vec<Moment>, got: Vec<RawMoment>, origins: &HashMap<String, Origin>) {
@@ -485,6 +503,18 @@ fn merge(kept: &mut Vec<Moment>, got: Vec<RawMoment>, origins: &HashMap<String, 
     }
 }
 
+impl Cache {
+    /// Keep what Sparkle found and count each new find for its moment's noise rate.
+    fn found(&mut self, got: Vec<RawMoment>, origins: &HashMap<String, Origin>) {
+        merge(&mut self.moments, got, origins);
+        self.noise.observe(
+            self.moments
+                .iter()
+                .map(|m| (m.id.as_str(), m.kind.as_str())),
+        );
+    }
+}
+
 /// The project's moments. Lines Sparkle hasn't been sent go to the project's open conversation
 /// (a new one when there is none, or Sparkle has ended it), each line once; then the
 /// conversation's stream is followed for what Sparkle found, for `wait` after sending and
@@ -501,10 +531,39 @@ pub fn read(
     wait: Duration,
     still_on: StillOn,
 ) -> Result<Read, String> {
-    let _one = Reading::take(project);
-    let (turns, origins) = turns(events, host);
+    read_held(
+        api,
+        dir,
+        project,
+        title,
+        events,
+        host,
+        wait,
+        still_on,
+        &|change| change(),
+    )
+}
+
+/// `read`, with every change to `dir` made through `hold`, so nothing is written to (or
+/// deleted from) a person's folder once they are no longer the one reading.
+#[allow(clippy::too_many_arguments)]
+pub fn read_held(
+    api: &dyn Api,
+    dir: &Path,
+    project: &str,
+    title: &str,
+    events: &[Event],
+    host: &str,
+    wait: Duration,
+    still_on: StillOn,
+    hold: Holder,
+) -> Result<Read, String> {
     let path = dir.join("memory").join(format!("{project}.json"));
-    let mut cache = read_json::<Cache>(&path).ok().flatten().unwrap_or_default();
+    let _one = Reading::take(&path);
+    let (turns, origins) = turns(events, host);
+    let mut cache = read_json::<Cache>(&path)
+        .map_err(|_| "Couldn't read this project's local Memory history. In Settings, turn Memory off and on for this project to reset its local history. Sparkle keeps what it was sent.".to_string())?
+        .unwrap_or_default();
     if api.uses_chat_metering() && !cache.chat_metered {
         cache.open = None;
         cache.chat_metered = true;
@@ -514,13 +573,19 @@ pub fn read(
     }
     // Turned off: what was kept goes, and the read ends.
     let off = || -> Result<(), String> {
-        forget(dir, project);
+        hold(&mut || {
+            forget(dir, project);
+            Ok(())
+        })?;
         Err("Memory was turned off for this project.".into())
     };
     let keep = |c: &Cache| -> Result<(), String> {
-        if still_on() {
-            write_json(&path, c).map_err(|e| e.to_string())?;
-        }
+        hold(&mut || {
+            if still_on() {
+                write_json(&path, c).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })?;
         // Checked again after the write: an untick can land while it is being made.
         if still_on() {
             Ok(())
@@ -530,7 +595,12 @@ pub fn read(
     };
     // A moment kept from before moments carried their human is credited now. Only when that
     // changes something: a moment whose lines have scrolled out stays untraced.
-    let mut changed = false;
+    let mut changed = cache.noise.observe(
+        cache
+            .moments
+            .iter()
+            .map(|m| (m.id.as_str(), m.kind.as_str())),
+    );
     for m in cache.moments.iter_mut().filter(|m| m.message.is_none()) {
         if let Some(o) = first_origin(&m.turn_ids, &origins) {
             m.human = o.human.clone();
@@ -565,7 +635,7 @@ pub fn read(
         // that fails, it goes anyway: those moments are not read again.
         if let Ok(got) = api.follow(&old.id, old.last_event.as_deref(), CATCH_UP) {
             changed |= !got.moments.is_empty();
-            merge(&mut cache.moments, got.moments, &origins);
+            cache.found(got.moments, &origins);
         }
     }
     if new.is_empty() && cache.open.is_none() {
@@ -573,6 +643,7 @@ pub fn read(
             keep(&cache)?;
         }
         return Ok(Read {
+            feedback: cache.noise.dismissed(),
             moments: cache.moments,
             reading: false,
         });
@@ -583,6 +654,10 @@ pub fn read(
         if !still_on() {
             off()?;
         }
+        // Nor once the person who started it is no longer the one signed in. Best effort: a
+        // sign-out landing after this check can still let this one send through, but what
+        // comes back is never kept for them.
+        hold(&mut || Ok(()))?;
         let reused = cache.open.is_some();
         let mut open = match cache.open.take() {
             Some(o) => o,
@@ -638,6 +713,7 @@ pub fn read(
             // failure is reported while its acknowledgement remains checkpointed.
             if new.is_empty() {
                 return Ok(Read {
+                    feedback: cache.noise.dismissed(),
                     moments: cache.moments,
                     reading: false,
                 });
@@ -651,12 +727,124 @@ pub fn read(
     if got.ended {
         cache.open = None;
     }
-    merge(&mut cache.moments, got.moments, &origins);
+    cache.found(got.moments, &origins);
     keep(&cache)?;
     Ok(Read {
         reading: !new.is_empty() && !got.ended,
+        feedback: cache.noise.dismissed(),
         moments: cache.moments,
     })
+}
+
+#[derive(Debug, Serialize, Default)]
+pub struct Noise {
+    pub rates: Vec<crate::moment_noise::Rate>,
+    pub unavailable: Vec<String>,
+}
+
+/// Read atomic local checkpoints without waiting for the network reader.
+pub fn noise(dir: &Path, projects: &[String]) -> Noise {
+    let mut rows = std::collections::BTreeMap::<String, crate::moment_noise::Rate>::new();
+    let mut unavailable = Vec::new();
+    for project in projects {
+        let path = dir.join("memory").join(format!("{project}.json"));
+        let mut cache = match read_json::<Cache>(&path) {
+            Ok(Some(cache)) => cache,
+            Ok(None) => continue,
+            Err(_) => {
+                unavailable.push(project.clone());
+                continue;
+            }
+        };
+        cache.noise.observe(
+            cache
+                .moments
+                .iter()
+                .map(|m| (m.id.as_str(), m.kind.as_str())),
+        );
+        for rate in cache.noise.rates() {
+            let row = rows
+                .entry(rate.kind.clone())
+                .or_insert_with(|| crate::moment_noise::Rate {
+                    kind: rate.kind.clone(),
+                    ..Default::default()
+                });
+            row.fires += rate.fires;
+            row.dismissed += rate.dismissed;
+        }
+    }
+    Noise {
+        rates: rows.into_values().collect(),
+        unavailable,
+    }
+}
+
+/// Serialized with reading so feedback cannot be overwritten by a stream checkpoint.
+#[allow(clippy::too_many_arguments)]
+pub fn feedback(
+    dir: &Path,
+    project: &str,
+    moment: &str,
+    dismissed: bool,
+    expected: Option<u64>,
+    actor: &str,
+    still_on: StillOn,
+) -> Result<Vec<crate::moment_noise::Feedback>, String> {
+    feedback_held(
+        dir,
+        project,
+        moment,
+        dismissed,
+        expected,
+        actor,
+        still_on,
+        &|change| change(),
+    )
+}
+
+/// `feedback`, writing to or deleting from the folder only through `hold`, so a sign-out or
+/// Delete account can't clear the folder while a dismiss writes into it.
+#[allow(clippy::too_many_arguments)]
+pub fn feedback_held(
+    dir: &Path,
+    project: &str,
+    moment: &str,
+    dismissed: bool,
+    expected: Option<u64>,
+    actor: &str,
+    still_on: StillOn,
+    hold: Holder,
+) -> Result<Vec<crate::moment_noise::Feedback>, String> {
+    let path = dir.join("memory").join(format!("{project}.json"));
+    let _one = Reading::try_take(&path)
+        .ok_or("Memory is still reading this project. Try again in a moment.")?;
+    let mut cache = read_json::<Cache>(&path)
+        .map_err(|_| "Couldn't read this project's local Memory history. In Settings, turn Memory off and on for this project to reset its local history. Sparkle keeps what it was sent.".to_string())?
+        .ok_or("No found moments are available yet.")?;
+    cache.noise.observe(
+        cache
+            .moments
+            .iter()
+            .map(|m| (m.id.as_str(), m.kind.as_str())),
+    );
+    let off = || -> Result<Vec<crate::moment_noise::Feedback>, String> {
+        hold(&mut || {
+            forget(dir, project);
+            Ok(())
+        })?;
+        Err("Memory is off for this project.".into())
+    };
+    if !still_on() {
+        return off();
+    }
+    cache
+        .noise
+        .feedback(moment, dismissed, expected, actor, crate::chat::now_ms())?;
+    hold(&mut || write_json(&path, &cache).map_err(|e| e.to_string()))?;
+    if !still_on() {
+        return off();
+    }
+    Ok(cache.noise.dismissed())
 }
 
 /// Conservative content seconds needed by this read. No work means the completed cache can
@@ -688,10 +876,12 @@ pub fn cached(dir: &Path, project: &str) -> MemoryState {
         .flatten()
         .unwrap_or_default();
     MemoryState::Ready {
+        feedback: cache.noise.dismissed(),
         moments: cache.moments,
         missing: Vec::new(),
         reading: false,
         notice: None,
+        key: None,
     }
 }
 
@@ -1291,6 +1481,209 @@ mod tests {
             })
         }
     }
+    #[test]
+    fn feedback_survives_stream_replay_restart_and_opt_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = fake();
+        let events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
+        read(
+            &api,
+            dir.path(),
+            "p-feedback",
+            "Search",
+            &events,
+            "Marcus Webb",
+            WAIT,
+            ON,
+        )
+        .unwrap();
+        let actions = feedback(dir.path(), "p-feedback", "mom_1", true, None, "Ada", ON).unwrap();
+        assert_eq!(actions.len(), 1);
+        assert_eq!(
+            read(
+                &api,
+                dir.path(),
+                "p-feedback",
+                "Search",
+                &events,
+                "Marcus Webb",
+                WAIT,
+                ON
+            )
+            .unwrap()
+            .feedback,
+            actions
+        );
+        for state in [
+            cached(dir.path(), "p-feedback"),
+            paused(dir.path(), "p-feedback", "Paused."),
+        ] {
+            match state {
+                MemoryState::Ready { feedback, .. } => assert_eq!(feedback, actions),
+                other => panic!("{other:?}"),
+            }
+        }
+        let rates = noise(dir.path(), &["p-feedback".into()]).rates;
+        assert_eq!((rates[0].fires, rates[0].dismissed), (1, 1));
+        std::fs::copy(
+            dir.path().join("memory/p-feedback.json"),
+            dir.path().join("memory/p-feedback2.json"),
+        )
+        .unwrap();
+        let combined = noise(dir.path(), &["p-feedback".into(), "p-feedback2".into()]).rates;
+        assert_eq!(
+            (combined[0].fires, combined[0].dismissed),
+            (2, 2),
+            "IDs are unique per project"
+        );
+        forget(dir.path(), "p-feedback2");
+        assert!(feedback(
+            dir.path(),
+            "p-feedback",
+            "mom_1",
+            false,
+            Some(actions[0].action),
+            "Ada",
+            ON
+        )
+        .unwrap()
+        .is_empty());
+        assert_eq!(
+            noise(dir.path(), &["p-feedback".into()]).rates[0].dismissed,
+            0
+        );
+        let kept = read_json::<Cache>(&dir.path().join("memory/p-feedback.json"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept.noise.rates()[0].fires, 1);
+        forget(dir.path(), "p-feedback");
+        assert!(noise(dir.path(), &["p-feedback".into()]).rates.is_empty());
+        assert!(feedback(dir.path(), "p-feedback", "mom_1", true, None, "Ada", ON).is_err());
+    }
+
+    #[test]
+    fn unreadable_history_is_not_replaced_or_reported_as_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory/p1.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "not json").unwrap();
+        assert!(go(&fake(), dir.path(), &[]).is_err());
+        assert_eq!(noise(dir.path(), &["p1".into()]).unavailable, vec!["p1"]);
+        assert!(feedback(dir.path(), "p1", "mom_1", true, None, "Ada", ON).is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "not json");
+    }
+
+    #[test]
+    fn local_counts_do_not_wait_for_streams_and_feedback_is_busy_instead_of_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        go(
+            &fake(),
+            dir.path(),
+            &[sent("m1", 5, "Ship it", Author::default(), None)],
+        )
+        .unwrap();
+        std::fs::copy(
+            dir.path().join("memory/p1.json"),
+            dir.path().join("memory/local_busy.json"),
+        )
+        .unwrap();
+        let held = Reading::take(&dir.path().join("memory/local_busy.json"));
+        let (result_tx, result_rx) = std::sync::mpsc::channel();
+        let local_dir = dir.path().to_path_buf();
+        let worker = std::thread::spawn(move || {
+            let rates = noise(&local_dir, &["local_busy".into()]);
+            let result = feedback(&local_dir, "local_busy", "mom_1", true, None, "Ada", ON);
+            let _ = result_tx.send((rates, result));
+        });
+        // Release even on regression/timeout, so a blocked worker can finish before asserting.
+        let got = result_rx.recv_timeout(Duration::from_secs(10));
+        drop(held);
+        worker.join().unwrap();
+        let (rates, result) = got.expect("local operations waited for the stream lock");
+        assert_eq!(rates.rates[0].fires, 1);
+        assert!(result.unwrap_err().contains("still reading"));
+        std::fs::write(dir.path().join("memory/bad.json"), "bad cache").unwrap();
+        let mixed = noise(dir.path(), &["local_busy".into(), "bad".into()]);
+        assert_eq!(mixed.rates[0].fires, 1);
+        assert_eq!(mixed.unavailable, vec!["bad"]);
+    }
+
+    #[test]
+    fn opt_out_during_feedback_removes_both_history_and_feedback() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = fake();
+        go(
+            &api,
+            dir.path(),
+            &[sent("m1", 5, "Ship it", Author::default(), None)],
+        )
+        .unwrap();
+        let calls = std::cell::Cell::new(0);
+        let still_on = || {
+            calls.set(calls.get() + 1);
+            calls.get() == 1
+        };
+        assert!(feedback(dir.path(), "p1", "mom_1", true, None, "Ada", &still_on).is_err());
+        assert!(!dir.path().join("memory/p1.json").exists());
+    }
+
+    #[test]
+    fn a_dismiss_whose_reader_changed_leaves_the_folder_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        go(
+            &fake(),
+            dir.path(),
+            &[sent("m1", 5, "Ship it", Author::default(), None)],
+        )
+        .unwrap();
+        let path = dir.path().join("memory/p1.json");
+        let before = std::fs::read_to_string(&path).unwrap();
+        let changed: Holder = &|_| Err("changed".into());
+        let r = feedback_held(dir.path(), "p1", "mom_1", true, None, "Ada", ON, changed);
+        assert_eq!(r, Err("changed".into()));
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            before,
+            "nothing written into the folder it left"
+        );
+        // Turned off as well: the other person's file still isn't deleted.
+        let r = feedback_held(
+            dir.path(),
+            "p1",
+            "mom_1",
+            true,
+            None,
+            "Ada",
+            &|| false,
+            changed,
+        );
+        assert_eq!(r, Err("changed".into()));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        // A hold that lets it through carries the write, and the delete when turned off.
+        let calls = std::cell::Cell::new(0);
+        let counted: Holder = &|change| {
+            calls.set(calls.get() + 1);
+            change()
+        };
+        let r = feedback_held(dir.path(), "p1", "mom_1", true, None, "Ada", ON, counted);
+        assert_eq!(r.unwrap().len(), 1);
+        assert_eq!(calls.get(), 1);
+        assert_ne!(std::fs::read_to_string(&path).unwrap(), before);
+        let r = feedback_held(
+            dir.path(),
+            "p1",
+            "mom_1",
+            true,
+            None,
+            "Ada",
+            &|| false,
+            counted,
+        );
+        assert!(r.is_err());
+        assert_eq!(calls.get(), 2);
+        assert!(!path.exists());
+    }
+
     const ON: StillOn = &|| true;
     fn go(api: &Fake, dir: &Path, events: &[Event]) -> Result<Read, String> {
         read(api, dir, "p1", "Search", events, "Marcus Webb", WAIT, ON)
@@ -1581,7 +1974,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let on = Arc::new(AtomicBool::new(true));
         // Another read of the project holds its slot, so this one waits in line.
-        let busy = Reading::take("p-queued");
+        let busy = Reading::take(&dir.path().join("memory/p-queued.json"));
         let (d, flag) = (dir.path().to_path_buf(), Arc::clone(&on));
         let (started, waiting) = std::sync::mpsc::channel();
         let queued = std::thread::spawn(move || {
@@ -1606,6 +1999,95 @@ mod tests {
         );
         assert!(failed);
         assert!(!dir.path().join("memory/p-queued.json").exists());
+    }
+
+    #[test]
+    fn a_read_whose_reader_changed_sends_nothing_and_leaves_the_folder_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory/p1.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"turn_ids":[],"moments":[]}"#).unwrap();
+        let api = fake();
+        let events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
+        let changed: Holder = &|_| Err("changed".into());
+        let r = read_held(
+            &api,
+            dir.path(),
+            "p1",
+            "Search",
+            &events,
+            "",
+            WAIT,
+            &|| true,
+            changed,
+        );
+        assert_eq!(r.map(|_| ()), Err("changed".into()));
+        assert_eq!(*api.opened.borrow() as usize + api.added.borrow().len(), 0);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            r#"{"turn_ids":[],"moments":[]}"#,
+            "nothing written into, or deleted from, the folder it left"
+        );
+        // Turned off while changed: the other person's file still isn't touched.
+        let r = read_held(
+            &api,
+            dir.path(),
+            "p1",
+            "Search",
+            &events,
+            "",
+            WAIT,
+            &|| false,
+            changed,
+        );
+        assert!(r.is_err());
+        assert!(path.exists());
+        // Changed after the lines went but before they were kept: still nothing written.
+        let calls = std::cell::Cell::new(0);
+        let late: Holder = &|change| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 1 {
+                change()
+            } else {
+                Err("changed".into())
+            }
+        };
+        let r = read_held(
+            &api,
+            dir.path(),
+            "p1",
+            "Search",
+            &events,
+            "",
+            Duration::ZERO,
+            &|| true,
+            late,
+        );
+        assert_eq!(r.map(|_| ()), Err("changed".into()));
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            r#"{"turn_ids":[],"moments":[]}"#
+        );
+    }
+
+    #[test]
+    fn a_read_of_the_same_project_name_in_another_data_dir_does_not_wait() {
+        let held = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        // A read of "p-shared" under one data directory holds its slot.
+        let _busy = Reading::take(&held.path().join("memory/p-shared.json"));
+        let d = other.path().to_path_buf();
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let api = fake();
+            let events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
+            let r = read(&api, &d, "p-shared", "Search", &events, "", WAIT, &|| true);
+            done.send(r.is_ok()).unwrap();
+        });
+        let ok = finished
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a read under another data directory must not wait for this one");
+        assert!(ok);
     }
 
     #[test]

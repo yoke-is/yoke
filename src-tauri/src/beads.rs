@@ -696,6 +696,7 @@ mod tests {
             chief: String::new(),
             subtitle: String::new(),
             remote_agent: None,
+            improving: false,
         };
         let beads = list(&b, &p).unwrap();
         for x in &beads {
