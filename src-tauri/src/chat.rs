@@ -395,27 +395,9 @@ impl Threads {
         thread: &str,
         message: &str,
     ) -> Result<Vec<Event>> {
-        let key = format!("{thread}/{message}");
-        if !self
-            .cancelling
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(key.clone())
-        {
-            return Err(BridgeError::Invalid(
-                "that message is already being cancelled".into(),
-            ));
-        }
-        struct Done<'a>(&'a Mutex<HashSet<String>>, String);
-        impl Drop for Done<'_> {
-            fn drop(&mut self) {
-                self.0
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&self.1);
-            }
-        }
-        let _done = Done(&self.cancelling, key);
+        let _active = self
+            .agent_enter(thread, message)
+            .map_err(|_| BridgeError::Invalid("that message is already being cancelled".into()))?;
         let events = self.load(thread)?;
         let Some((to, text, at, role, to_cook)) = events.iter().find_map(|e| match e {
             Event::Sent {
@@ -1540,6 +1522,27 @@ exit 5
             posted(&Threads::new(rig.bridge.store().dir()).load(&p.id).unwrap()).len(),
             2
         );
+    }
+
+    #[test]
+    fn a_message_already_being_updated_cannot_be_cancelled_until_released() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "k", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let Event::Sent { id, .. } = t.send(&rig.bridge, &p.id, &p, "Rewrite the relay").unwrap()
+        else {
+            panic!("not a sent event")
+        };
+        let held = t.agent_enter(&p.id, &id).unwrap();
+        assert_eq!(
+            t.cancel(&rig.bridge, &p.id, &id).unwrap_err().to_string(),
+            BridgeError::Invalid("that message is already being cancelled".into()).to_string()
+        );
+        drop(held);
+        let events = t.cancel(&rig.bridge, &p.id, &id).unwrap();
+        assert!(matches!(events.last(), Some(Event::Cancelled { id: c, .. }) if *c == id));
+        // The cancel released its hold when it returned.
+        drop(t.agent_enter(&p.id, &id).unwrap());
     }
 
     #[test]
