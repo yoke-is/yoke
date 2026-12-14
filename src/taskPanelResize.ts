@@ -37,8 +37,13 @@ export function taskPanelResize(board: HTMLElement): HTMLElement {
   const save = () => { if (width !== null) try { localStorage.setItem(storageKey(), String(width)); } catch { /* Resizing still works without persistence. */ } };
   const edge = h("div", { class: "task-panel-resize", role: "separator", "aria-label": "Resize the task panel", "aria-orientation": "vertical", "data-resize-handle": "", "aria-valuemin": "280", "aria-valuemax": "900", tabindex: "0" });
   setWidth(width);
-  // Before the edge is in the drawer, current() can only guess; read the real width when it matters.
-  const announce = () => edge.setAttribute("aria-valuenow", String(Math.round(edge.parentElement?.getBoundingClientRect().width || current())));
+  // Before the edge is in the drawer, current() can only guess; read the real widths on focus.
+  // A window resize while the edge keeps focus isn't re-announced until the next focus or resize.
+  const announce = () => {
+    edge.setAttribute("aria-valuenow", String(Math.round(edge.parentElement?.getBoundingClientRect().width || current())));
+    const available = board.getBoundingClientRect().width;
+    edge.setAttribute("aria-valuemax", String(Math.round(Math.min(900, available > 0 ? available * .9 : 900))));
+  };
   announce();
   edge.addEventListener("focus", announce);
   edge.addEventListener("pointerdown", down => {

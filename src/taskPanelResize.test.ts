@@ -130,8 +130,13 @@ describe("task panel resizing", () => {
     expect(el.style.getPropertyValue("--task-panel-w")).toBe("900px");
     vi.spyOn(el.querySelector<HTMLElement>('.drawer')!,"getBoundingClientRect").mockReturnValue({width:421} as DOMRect);
     const handle=el.querySelector<HTMLElement>('[aria-label="Resize the task panel"]')!;
+    vi.spyOn(el,"getBoundingClientRect").mockReturnValue({width:468} as DOMRect);
+    expect(el.style.getPropertyValue("--task-panel-cap")).toBe("90%");
     handle.dispatchEvent(new FocusEvent("focus"));
     expect(handle.getAttribute("aria-valuenow")).toBe("421");
+    expect(handle.getAttribute("aria-valuemax")).toBe("421");
+    handle.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowRight",bubbles:true}));
+    expect(el.style.getPropertyValue("--task-panel-w")).toBe("405px");
   });
 
 });
