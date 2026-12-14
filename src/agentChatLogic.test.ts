@@ -8,6 +8,9 @@ const agent: AgentChat = { type: "agent_chat", id: "a", at: 2, from: { name: "AD
 const sent: ChatEvent = { type: "sent", id: "a", at: 1, to: "p", label: "AD", text: "Coordinate this" };
 const reply: ChatEvent = { type: "reply", id: "a", at: 3, file: "answer", seq: null, is_final: true, text: "Done" };
 
+/** The project's current agents: the ones the viewer can write to. */
+const here = new Set(["AD", "Cook A", "Cook B"]);
+
 vi.mock("./app", () => ({ state: {}, call: vi.fn(), render: vi.fn() }));
 
 describe("agent chat visibility", () => {
@@ -15,7 +18,7 @@ describe("agent chat visibility", () => {
     const back = { ...agent, id: "back", at: 1, from: agent.to, to: agent.from };
     const posted: ChatEvent = { type: "posted", id: "post", at: 4, file: "post.md", text: "Update for you" };
     const events = [sent, agent, reply, back, posted];
-    expect(projectChatEvents(events)).toEqual([sent, reply, posted]);
+    expect(projectChatEvents(events, HOST, here)).toEqual([sent, reply, posted]);
     expect(agentChatLog(events)).toEqual([back, agent]);
     expect(events).toHaveLength(5);
   });
@@ -33,19 +36,19 @@ describe("agent chat visibility", () => {
 it("keeps marked agent questions visible and in human attention in the project chat", async () => {
   const { NEEDS_ANSWER_MARKER, waitingOnYou } = await import("./thread");
   const urgent = { ...agent, id: "needs", text: `${NEEDS_ANSWER_MARKER}\nAP is waiting on a permission prompt` };
-  expect(projectChatEvents([agent, urgent])).toEqual([urgent]);
+  expect(projectChatEvents([agent, urgent], HOST, here)).toEqual([urgent]);
   expect(itemsIn([agent, urgent], HOST)).toEqual([{ key: "agent_chat|needs", who: "AD", text: urgent.text }]);
-  expect(waitingOnYou([agent, urgent], HOST)).toBe(1);
-  expect(waitingOnYou([urgent, { ...sent, cook: "AD" }], HOST)).toBe(0);
+  expect(waitingOnYou([agent, urgent], HOST, here)).toBe(1);
+  expect(waitingOnYou([urgent, { ...sent, cook: "AD" }], HOST, here)).toBe(0);
 });
 
 it("stops treating an agent question as open after the viewer replies, using thread order despite clock skew", async () => {
   const { NEEDS_ANSWER_MARKER } = await import("./thread");
   const urgent = { ...agent, id: "answered", at: 50, text: `${NEEDS_ANSWER_MARKER}\nReview this prompt` };
   const answer = { ...sent, id: "human-answer", at: 0, cook: "AD", text: "Reviewed" };
-  expect(projectChatEvents([urgent, answer])).toEqual([answer]);
+  expect(projectChatEvents([urgent, answer], HOST, here)).toEqual([answer]);
   const guest = { ...answer, author: { role: "guest" as const, id: "other", name: "Sam" } };
-  expect(projectChatEvents([urgent, guest])).toEqual([urgent, guest]);
+  expect(projectChatEvents([urgent, guest], HOST, here)).toEqual([urgent, guest]);
 });
 
 it("makes readable previews of formatted reports without exposing Markdown or image URLs", async () => {
@@ -64,8 +67,8 @@ it("keeps a second agent's question shown and counted after the viewer answers o
   const askB = { ...agent, id: "ask-b", from: { name: "Cook B", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nWhich branch?` };
   const toA: ChatEvent = { ...sent, id: "to-a", cook: "Cook A", label: "Cook A", text: "Approved" };
   const events = [askA, askB, toA];
-  expect(projectChatEvents(events)).toEqual([askB, toA]);
-  expect(waitingOnYou(events, HOST)).toBe(1);
+  expect(projectChatEvents(events, HOST, here)).toEqual([askB, toA]);
+  expect(waitingOnYou(events, HOST, here)).toBe(1);
 });
 
 it("keeps every agent's question shown and counted when the viewer then writes to the Concierge", async () => {
@@ -73,11 +76,25 @@ it("keeps every agent's question shown and counted when the viewer then writes t
   const askA = { ...agent, id: "ask-a", from: { name: "Cook A", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nApprove my prompt?` };
   const askB = { ...agent, id: "ask-b", from: { name: "Cook B", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nWhich branch?` };
   const concierge: ChatEvent = { ...sent, id: "general", text: "What's the status?" };
-  expect(projectChatEvents([askA, askB, concierge])).toEqual([askA, askB, concierge]);
-  expect(waitingOnYou([askA, askB, concierge], HOST)).toBe(2);
+  expect(projectChatEvents([askA, askB, concierge], HOST, here)).toEqual([askA, askB, concierge]);
+  expect(waitingOnYou([askA, askB, concierge], HOST, here)).toBe(2);
   const toA: ChatEvent = { ...sent, id: "to-a", cook: "Cook A", label: "Cook A", text: "Approved" };
-  expect(projectChatEvents([askA, askB, concierge, toA])).toEqual([askB, concierge, toA]);
-  expect(waitingOnYou([askA, toA, askB, concierge], HOST)).toBe(1);
+  expect(projectChatEvents([askA, askB, concierge, toA], HOST, here)).toEqual([askB, concierge, toA]);
+  expect(waitingOnYou([askA, toA, askB, concierge], HOST, here)).toBe(1);
+});
+
+it("lets a message to the Concierge answer a question from an agent the viewer can no longer write to", async () => {
+  const { NEEDS_ANSWER_MARKER, waitingOnYou } = await import("./thread");
+  const retired = { ...agent, id: "retired", from: { name: "Gone", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nShould I keep going?` };
+  const remote = { ...agent, id: "remote", from: { name: "AP", project: "remote" }, text: `${NEEDS_ANSWER_MARKER}\nCan I deploy?` };
+  const askA = { ...agent, id: "ask-a", from: { name: "Cook A", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nApprove my prompt?` };
+  expect(waitingOnYou([retired, remote, askA], HOST, here)).toBe(3);
+  const concierge: ChatEvent = { ...sent, id: "general", text: "Stop for today" };
+  expect(projectChatEvents([retired, remote, askA, concierge], HOST, here)).toEqual([askA, concierge]);
+  expect(waitingOnYou([retired, remote, askA, concierge], HOST, here)).toBe(1);
+  // A message to an agent here answers only that agent, not the ones no one can write to.
+  const toA: ChatEvent = { ...sent, id: "to-a", cook: "Cook A", label: "Cook A", text: "Approved" };
+  expect(projectChatEvents([retired, remote, askA, toA], HOST, here)).toEqual([retired, remote, toA]);
 });
 
 describe("interleaveByTime", () => {

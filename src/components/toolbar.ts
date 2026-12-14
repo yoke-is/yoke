@@ -112,7 +112,7 @@ function conciergeMark(p: Project): HTMLElement {
   const sous = st && typeof st === "object" && "agents" in st ? st.agents.find((a) => a.role === "sous") : undefined;
   const kind = kindOf(sous?.backend);
   const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
-  const shown = sous ? markColor(p.id, sous) : null;
+  const shown = sous ? markColor(p, sous) : null;
   const label = shown ? `${conciergeName(p)}, ${shown.why}` : conciergeName(p);
   mark.setAttribute("role", "img");
   mark.setAttribute("title", label);
