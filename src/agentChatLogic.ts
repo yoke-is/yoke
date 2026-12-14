@@ -34,3 +34,16 @@ export function showsAgentChats(person: string): boolean {
 export function saveAgentChats(person: string, on: boolean): void {
   localStorage.setItem(preferenceKey(person), String(on));
 }
+
+/** Place each timed item before the first row later than it, in one pass. `items` must be in
+ *  time order; `rows` keep their own order even where their times are not sorted. */
+export function interleaveByTime<R extends { at: number }>(rows: R[], items: R[]): R[] {
+  const out: R[] = [];
+  let i = 0;
+  for (const item of items) {
+    while (i < rows.length && rows[i].at <= item.at) out.push(rows[i++]);
+    out.push(item);
+  }
+  while (i < rows.length) out.push(rows[i++]);
+  return out;
+}
