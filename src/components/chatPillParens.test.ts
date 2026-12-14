@@ -26,6 +26,6 @@ it("shows a typed id pill in a chat message without the parentheses around it", 
   ]);
   const view = chatView(p);
   expect(prose(view.querySelector('[data-msg="ask"] .bubble p')!)).toBe("Why slow [pill]?");
-  const paras = [...view.querySelectorAll('[data-msg="ask#0"] > p')].map(prose);
+  const paras = [...view.querySelectorAll('[data-msg="ask#0"] > .reply-body > p')].map(prose);
   expect(paras).toEqual(["It is about speed [pill].", "Asked in [pill] today.", "Kept (as noted) for [pill]."]);
 });

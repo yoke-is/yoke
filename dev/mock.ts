@@ -594,6 +594,35 @@ let voiceTimers: number[] = [];
 // The recording is one utterance: a mic reopened later hears silence.
 let replayed = false;
 
+// Read-aloud: the Mac's speech engine, simulated. Each word of an utterance is reported every
+// 250 ms, then it ends. `window.__tts` records what was spoken and charged.
+let ttsTimers: number[] = [];
+const ttsLog: unknown[][] = ((window as unknown as { __tts: unknown[][] }).__tts = []);
+function ttsMock(cmd: string, a: Record<string, unknown>) {
+  ttsLog.push([cmd, a]);
+  const stopAll = () => { ttsTimers.forEach(clearTimeout); ttsTimers = []; };
+  switch (cmd) {
+    case "tts_charge":
+      if (localStorage.getItem("yoke-mock-ai") === "off") return { status: "ai_off" };
+      if (params.has("credits-unavailable")) return { status: "unavailable" };
+      return Number(params.get("credits") ?? 100) > 0 ? { status: "ok", balance_units: 1 } : { status: "no_credits" };
+    case "tts_speak": {
+      stopAll();
+      const id = String(a.id);
+      const words = [...String(a.text).matchAll(/\S+/g)];
+      ttsTimers = words.map((m, i) => window.setTimeout(() => void emit("tts_word", { id, start: m.index, len: m[0].length }), i * 250));
+      ttsTimers.push(window.setTimeout(() => void emit("tts_done", { id }), words.length * 250));
+      return null;
+    }
+    case "tts_stop":
+      stopAll();
+      return null;
+    case "tts_voices":
+      return [];
+  }
+  throw new Error(`mock: unknown ${cmd}`);
+}
+
 mockIPC(async (cmd, args) => {
   if (cmd === "worker_setup") {
     cmd = `worker_${(args as {action:string}).action}`;
@@ -605,6 +634,7 @@ mockIPC(async (cmd, args) => {
   const a = (args ?? {}) as Record<string, string>;
   const availability = availabilityMock(cmd, a);
   if (availability !== undefined) return availability;
+  if (cmd.startsWith("tts_")) return ttsMock(cmd, args as Record<string, unknown>);
   if (voice && cmd.startsWith("voice_")) {
     switch (cmd) {
       case "voice_status":
