@@ -3,7 +3,8 @@
 //! A Mac with Remote Login turned on advertises `_ssh._tcp` under its own name
 //! ("Pool House iMac"), so the person picks a name instead of typing an address.
 //! macOS's own `dns-sd` does the browsing; it never exits on its own, so each
-//! call reads for a bounded time and then stops it.
+//! call reads for a bounded time and then stops it. Browsing sends multicast
+//! DNS queries on the local network; it connects to no Mac.
 
 use serde::Serialize;
 use std::io::{BufRead, BufReader};
@@ -68,7 +69,8 @@ pub(crate) fn find_with(
     let own = format!("{own}.local");
     found.retain(|m| !own.eq_ignore_ascii_case(&m.host));
     found.sort_by_key(|m| m.name.to_lowercase());
-    found.dedup_by(|a, b| a.host.eq_ignore_ascii_case(&b.host));
+    let mut seen = std::collections::HashSet::new();
+    found.retain(|m| seen.insert(m.host.to_ascii_lowercase()));
     found
 }
 
@@ -159,6 +161,7 @@ Timestamp     A/R    Flags  if Domain               Service Type         Instanc
 16:00:00.102  Add        3  15 local.               _ssh._tcp.           Pool House iMac
 16:00:00.103  Add        3  14 local.               _ssh._tcp.           Studio Mac mini
 16:00:00.104  Add        3  14 local.               _ssh._tcp.           Odd Port Mac
+16:00:00.104  Add        3  14 local.               _ssh._tcp.           Zed iMac
 16:00:00.105  Add        2  14 local.               _ssh._tcp.           This MacBook
 16:00:00.106  Rmv        0  14 local.               _ssh._tcp.           Gone Mac
 ";
@@ -177,6 +180,7 @@ else
     "Pool House iMac") echo '16:00:00.200  Pool\032House\032iMac._ssh._tcp.local. can be reached at Pool-House-iMac.local.:22 (interface 14)' ;;
     "Studio Mac mini") echo '16:00:00.200  Studio\032Mac\032mini._ssh._tcp.local. can be reached at Studio-Mac-mini.local.:22 (interface 14)' ;;
     "Odd Port Mac") echo '16:00:00.200  Odd\032Port\032Mac._ssh._tcp.local. can be reached at Odd-Port-Mac.local.:2222 (interface 14)' ;;
+    "Zed iMac") echo '16:00:00.200  Zed\032iMac._ssh._tcp.local. can be reached at pool-house-imac.local.:22 (interface 14)' ;;
     "This MacBook") echo '16:00:00.200  This\032MacBook._ssh._tcp.local. can be reached at This-MacBook.local.:22 (interface 14)' ;;
   esac
 fi
