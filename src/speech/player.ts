@@ -36,7 +36,7 @@ export type Player = {
   bindKeys(target: Document): () => void;
 };
 
-const IDLE: PlayerState = { key: null, status: "idle", paragraphs: [], paragraph: 0, word: null, notice: null };
+export const IDLE: PlayerState = { key: null, status: "idle", paragraphs: [], paragraph: 0, word: null, notice: null };
 
 /** Spoken length in characters (code points), as the meter charges it. */
 const chars = (ps: SpokenParagraph[]) => ps.reduce((n, p) => n + [...p.text].length, 0);
@@ -90,7 +90,7 @@ export function createPlayer({ speaker, meter }: { speaker: Speaker; meter: Spee
     }
   }
 
-  return {
+  const api: Player = {
     get state() {
       return state;
     },
@@ -127,12 +127,13 @@ export function createPlayer({ speaker, meter }: { speaker: Speaker; meter: Spee
       return () => void listeners.delete(fn);
     },
     bindKeys(target) {
+      // Only while reading, and not when something else already handled this Escape.
       const onKey = (e: KeyboardEvent) => {
-        // Stopping when nothing plays only clears a notice; the speaker is left alone.
-        if (e.key === "Escape") this.stop();
+        if (e.key === "Escape" && !e.defaultPrevented && (state.status === "playing" || state.status === "charging")) api.stop();
       };
       target.addEventListener("keydown", onKey);
       return () => target.removeEventListener("keydown", onKey);
     },
   };
+  return api;
 }

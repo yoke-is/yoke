@@ -6,15 +6,24 @@ import { Square, Volume2, type IconNode } from "lucide";
 import { call, render } from "../app";
 import { AI_STATUS_CHANGED, type AiStatus } from "../aiSettings";
 import { chargeMeter, macSpeaker } from "../speech/macSpeaker";
-import { createPlayer, type Player, type PlayerState } from "../speech/player";
+import { createPlayer, IDLE, type Player, type PlayerState } from "../speech/player";
 import { readAloudOffered } from "../speech/speaker";
 import { onStop } from "../stopSignal";
 
-/** Undefined until first read; null when it couldn't be read (treated as off). */
+/** Undefined until first read; null when it couldn't be read. */
 let status: AiStatus | null | undefined;
 let reading: Promise<boolean> | null = null;
+/** Counts reads, so only the newest one's answer is kept. */
+let reads = 0;
 let player: Player | null = null;
-const bodies = new Map<string, () => Element | null>();
+/** Each button's reply body, held only as long as the button is. */
+const bodies = new WeakMap<HTMLElement, () => Element | null>();
+/** Replies pressed whose reading hasn't started yet, so a double press charges once. */
+const pending = new Set<string>();
+/** One live region for read-aloud notices: a status element inserted already filled is often
+ *  not announced, and each reply's notice is redrawn with the chat. */
+let announcer: HTMLElement | null = null;
+let announced: string | null = null;
 
 function shared(): Player {
   if (player) return player;
@@ -22,17 +31,23 @@ function shared(): Player {
   p.bindKeys(document);
   onStop(() => p.stop());
   p.subscribe(redraw);
+  p.subscribe(announce);
   return (player = p);
 }
 
 export { AI_STATUS_CHANGED };
-window.addEventListener(AI_STATUS_CHANGED, () => void readStatus());
+// A change in Settings needs a read made after it, not one already under way.
+window.addEventListener(AI_STATUS_CHANGED, () => void readStatus(true));
 
-/** Reads AI Enabled's status; turning it off stops any reading. */
-function readStatus(): Promise<boolean> {
-  return (reading ??= call<AiStatus>("ai_status")
+/** Reads AI Enabled's status (joining a read under way unless `fresh`); turning it off stops any
+ *  reading. */
+function readStatus(fresh = false): Promise<boolean> {
+  if (reading && !fresh) return reading;
+  const id = ++reads;
+  const read: Promise<boolean> = call<AiStatus>("ai_status")
     .then((s) => s, () => null)
     .then((s) => {
+      if (id !== reads) return reading ?? readAloudOffered(status);
       const was = readAloudOffered(status);
       status = s;
       reading = null;
@@ -40,7 +55,21 @@ function readStatus(): Promise<boolean> {
       if (!now) player?.stop();
       if (was !== now) render();
       return now;
-    }));
+    });
+  return (reading = read);
+}
+
+function announce(s: PlayerState) {
+  if (s.notice === announced) return;
+  announced = s.notice;
+  if (!s.notice) return;
+  if (!announcer?.isConnected) {
+    announcer = document.createElement("div");
+    announcer.className = "visually-hidden";
+    announcer.setAttribute("role", "status");
+    document.body.append(announcer);
+  }
+  announcer.textContent = s.notice;
 }
 
 const playing = (s: PlayerState, key: string) => s.key === key && (s.status === "playing" || s.status === "charging");
@@ -71,7 +100,6 @@ function draw(button: HTMLElement, s: PlayerState) {
   else {
     const notice = document.createElement("span");
     notice.className = "listen-notice";
-    notice.setAttribute("role", "status");
     notice.textContent = text;
     button.after(notice);
   }
@@ -84,10 +112,10 @@ function redraw(s: PlayerState) {
 /** A Listen button reading `body()` (the reply's own text, without its header), or null while
  *  AI Enabled is known to be off. `key` names the reply. */
 export function listenButton(key: string, body: () => Element | null): HTMLElement | null {
-  if (status === undefined && !reading) void readStatus();
+  if (status === undefined) void readStatus();
   if (!readAloudOffered(status)) return null;
-  bodies.set(key, body);
   const button = document.createElement("button");
+  bodies.set(button, body);
   button.type = "button";
   button.className = "listen-button";
   button.dataset.listen = key;
@@ -98,12 +126,16 @@ export function listenButton(key: string, body: () => Element | null): HTMLEleme
       p.stop();
       return;
     }
-    void readStatus().then((ok) => {
-      const root = bodies.get(key)?.();
-      if (ok && root) void p.play(key, root);
-    });
+    if (pending.has(key)) return;
+    pending.add(key);
+    void readStatus()
+      .then((ok) => {
+        const root = bodies.get(button)?.();
+        if (ok && root) return p.play(key, root);
+      })
+      .finally(() => pending.delete(key));
   });
-  const state = (): PlayerState => player?.state ?? { key: null, status: "idle", paragraphs: [], paragraph: 0, word: null, notice: null };
+  const state = (): PlayerState => player?.state ?? IDLE;
   draw(button, state());
   // The notice sits beside the button, which a render puts on the page only after this returns:
   // draw again once it is there, so a redraw keeps a refusal's notice.
