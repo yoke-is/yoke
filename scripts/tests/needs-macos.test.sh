@@ -63,7 +63,8 @@ while IFS=: read -r file rel; do
 done < <(grep -rEo --exclude-dir=target 'include_(str|bytes)!\("[^"]+"\)' src-tauri --include='*.rs' |
   sed -E 's/include_(str|bytes)!\("([^"]+)"\)/\2/')
 # The scan reads only a literal path on the same line; any other include form must fail, not pass unread.
-unread=$(grep -rnE --exclude-dir=target 'include_(str|bytes)!\(' src-tauri --include='*.rs' | grep -vE 'include_(str|bytes)!\("[^"]+"\)')
+unread=$(grep -rnE --exclude-dir=target 'include_(str|bytes)!\(' src-tauri --include='*.rs' |
+  sed -E 's/include_(str|bytes)!\("[^"]+"\)//g' | grep -E 'include_(str|bytes)!\(')
 [ -z "$unread" ] || { echo "FAIL can't read these includes (use a literal path on one line):"; echo "$unread"; fail=1; }
 # The Tauri configs bundle files from outside src-tauri/, and tauri_build fails if one is missing.
 # ../dist is the UI build output, which the web job checks.
