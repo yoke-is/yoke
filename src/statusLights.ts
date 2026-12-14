@@ -23,6 +23,7 @@ export function lightOf(p: Project): Light | null {
     waiting: waitingNames(p),
     waitingAgents: waitingAgents(p),
     blockedTasks: chat.blocked.get(p.id) ?? 0,
+    blockedForYou: [...(chat.beadNeedsYou.get(p.id) ?? [])].filter((id) => chat.beadColumns.get(p.id)?.get(id) === "blocked" && chat.beadMarks.get(p.id)?.get(id)?.epic === false).length,
     needsYou: chat.needsYou.get(p.id) ?? 0,
     questions: waitingOnYou(chat.threads.get(p.id) ?? [], chat.viewer, writableAgents(p)),
     inProgress: chat.inProgress.get(p.id),
