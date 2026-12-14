@@ -4,6 +4,7 @@
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
 import "./board.css";
+import { taskIdPill, type TaskPillOptions } from "./components/taskIdPill";
 import { riskOf } from "./riskLogic";
 import { keepingScroll } from "./scroll";
 import { taskTextRuns } from "./taskTextLogic";
@@ -41,14 +42,11 @@ import {
   type EpicSummary,
   type RankWrite,
   beadMark,
-  needsYou,
-  pillDot,
-  pillWords,
   unblockPlan,
   APPROVED,
 } from "./boardLogic";
-import { icon } from "./components/icons";
-import { codeChip, codeRuns } from "./components/codeSnippet";
+import { CanvasIcon, icon } from "./components/icons";
+import { codeBlock, codeChip, codeRuns } from "./components/codeSnippet";
 import { isDrag } from "./drag/selection";
 import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
 import { isUnreachable, type Project, type UiError } from "./logic";
@@ -56,10 +54,14 @@ import { attachedCanvases, canvasPath, hasCanvas, newCanvasId, sendTicket } from
 import { workerLine, type Worker } from "./ownerLogic";
 import type { CanvasPanel, LivePanel } from "./canvas/panel";
 import type { CanvasAdapter } from "./canvas/adapter";
-import { splitBeadIds, type BeadMention } from "./thread";
+import { inlineText, splitBeadIds, type BeadMention } from "./thread";
 import { parseMarkdown, type Inline } from "./markdown";
+import { messageImage } from "./components/messageImage";
+import { messageReferences } from "./components/messageReference";
 import { memoryReferences } from "./components/memoryReference";
 import { decorateMessageReferences } from "./components/messageReference";
+import { taskMedia, type ChatImage } from "./taskMediaLogic";
+import { taskMediaGrid } from "./components/taskMedia";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 /** Sends a ticket to the project's Concierge. */
@@ -69,6 +71,7 @@ export const TOAST_MS = 8000;
 
 /** The chat messages that name a bead, and a way to show one in the chat. */
 export interface ChatLinks {
+  media?: (id: string, sources: string[]) => ChatImage[];
   mentions: (id: string) => BeadMention[];
   show: (key: string) => void;
   /** Start a chat message about a bead ("re: <id> "), shown in the chat. */
@@ -150,7 +153,8 @@ class Board {
   private mentionsOpen = false;
   private expandedMentions = new Set<string>();
   /** The mentions the open panel last drew, keyed, so a new one in the chat redraws it. */
-  private drawnMentions = "";
+  private drawnMentions: BeadMention[] = [];
+  private drawnMedia: ChatImage[] = [];
   /** The panel's half-typed comment, kept across re-renders. */
   private draft = "";
   private note: { text: string; undo?: () => void; timer?: number } | null = null;
@@ -193,7 +197,7 @@ class Board {
     this.el.addEventListener("click", (ev) => {
       if (this.menu && !(ev.target as Element).closest?.(".prio-menu, .prio")) this.closeMenu();
       if (this.rankMenu && !(ev.target as Element).closest?.(".rank-menu, .rank")) this.closeMenu();
-    });
+    }, true);
     this.el.addEventListener("keydown", (ev) => {
       if ((this.menu || this.rankMenu) && ev.key === "Escape") this.closeMenu();
     });
@@ -577,7 +581,7 @@ class Board {
 
   private tabs(id: string, on: "details" | "canvas"): HTMLElement {
     const tab = (key: "details" | "canvas", label: string, go: () => void) => {
-      const b = h("button", { type: "button", role: "tab", "aria-selected": String(key === on) }, label);
+      const b = h("button", { type: "button", role: "tab", "aria-selected": String(key === on) }, key === "canvas" ? icon(CanvasIcon, 14) : null, label);
       b.addEventListener("click", go);
       return b;
     };
@@ -661,7 +665,7 @@ class Board {
   }
 
   private body(): Node[] {
-    if (!this.project.folder && !this.room) return [this.state("This project has no folder yet.", "Yoke learns it from the kitchen once it can reach it.")];
+    if (!this.project.folder && !this.room) return [this.state("This project has no folder yet.", "Yoke learns it from the swarm once it can reach it.")];
     if (this.error) return [this.errorState(this.error)];
     if (!this.beads) return [this.state("Loading tasks…")];
     const model = buildBoard(this.beads, this.filter, this.labelFilter);
@@ -774,6 +778,7 @@ class Board {
       // The epic's layered icon in its status colour, as its pills in chat draw it.
       h("p", { class: "kind", title: mark.words }, markIcon(mark), "Epic", s.p0 ? h("span", { class: "p0-inside", title: "It holds an open P0 task, so it shows first. Its rank is unchanged." }, "P0 inside") : null),
       h("p", { class: "t" }, s.epic.title),
+      this.identityPill(s.epic, byId, { passive: true }),
       this.riskPill(s.epic),
       epicBoard(s.strip, (id) => void this.open(id)),
       h("p", { class: "s" }, s.line, h("span", { class: "n" }, ` · ${s.done}/${s.total}`)),
@@ -965,14 +970,16 @@ class Board {
     return codeRuns(text, (plain) => memoryReferences(plain, this.links.memory, (part) => taskTextRuns(part, new Set(byId.keys())).map((run) => {
       if (run.kind === "text") return run.text;
       if (run.kind === "code") return codeChip(run.text);
-      const mark = run.kind === "bead" ? beadMark(byId.get(run.text)!, beads, byId) : null;
-      const label = mark ? beadLabel(run.text, mark.epic) : run.text;
-      const pill = h("button", { type: "button", class: `chip task-reference ${mark ? "bead-pill" : "pr-pill"}`, title: mark ? `${run.text} · ${mark.words} · open on the board` : `Open ${run.text} on GitHub` }, mark ? markIcon(mark) : icon(GitPullRequest, 12), label);
+      if (run.kind === "bead") {
+        const pill = this.identityPill(byId.get(run.text)!, byId);
+        pill.classList.add("task-reference");
+        return pill;
+      }
+      const pill = h("button", { type: "button", class: "chip task-reference pr-pill", title: `Open ${run.text} on GitHub` }, icon(GitPullRequest, 12), run.text);
       pill.addEventListener("pointerdown", (e) => e.stopPropagation());
       pill.addEventListener("click", (e) => {
         e.stopPropagation();
-        if (run.kind === "bead") void this.open(run.text);
-        else if (run.kind === "pr") void this.call("open_url", { url: run.url }).catch((err) => this.toast(`Couldn't open the link: ${asUiError(err).message}`));
+        if (run.kind === "pr") void this.call("open_url", { url: run.url }).catch((err) => this.toast(`Couldn't open the link: ${asUiError(err).message}`));
       });
       return pill;
     })));
@@ -982,8 +989,6 @@ class Board {
     const column = columnOf(b, byId);
     const blocked = column === "blocked";
     const epic = b.parent ? byId.get(b.parent) : undefined;
-    const size = sizeOf(b);
-    const needs = needsYou(b);
     const el = h(
       "article",
       {
@@ -1000,11 +1005,9 @@ class Board {
       h(
         "div",
         { class: "s" },
-        h("span", { class: "chip", style: `--dot: ${pillDot(column, needs)}`, title: pillWords(column, needs) }, beadLabel(b.id, isEpic(b))),
-        this.pill(b),
+        this.identityPill(b, byId, { priorityControl: this.pill(b) }),
         this.riskPill(b),
         ...this.assignee(b),
-        size ? h("span", { class: "size", title: `Size ${size.code}: ${size.meaning}` }, size.code) : null,
       ),
     );
     el.addEventListener("click", () => this.open(b.id));
@@ -1184,8 +1187,9 @@ class Board {
           labels.length ? h("dd", { class: "labels" }, ...labels.map((l) => this.labelChip(l))) : null,
         ),
         this.unblockSection(known, byId, data.comments),
-        b.description ? h("div", { class: "desc" }, ...this.references(b.description)) : h("p", { class: "muted" }, "No description."),
+        b.description ? h("div", { class: "desc" }, ...this.mediaProse(b.description)) : h("p", { class: "muted" }, "No description."),
 
+        this.mediaSection(data),
         this.mentionsSection(b.id),
         // An epic's tasks as a mini board, a bar per task that opens it.
         isEpic(known) ? epicBoard(summarizeEpic(known, this.beads ?? [], byId).strip, (task) => void this.open(task), true) : null,
@@ -1193,7 +1197,7 @@ class Board {
         // The host's snapshot carries no comments: say so rather than count none.
         this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : h("h3", {}, `Comments (${data.comments.length})`),
         ...data.comments.map((c) =>
-          h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("div", { class: "text" }, ...this.references(c.text))),
+          h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("div", { class: "text" }, ...this.mediaProse(c.text))),
 
         ),
         this.room ? null : this.commentBox(b),
@@ -1217,18 +1221,27 @@ class Board {
     return panel;
   }
 
-  /** The card's id with the same status dot as its card on the board. */
+  private identityPill(b: Bead, byId: Map<string, Bead>, options: TaskPillOptions & { open?: () => void } = {}): HTMLElement {
+    const size = sizeOf(b);
+    const { open, ...pillOptions } = options;
+    const pill = taskIdPill({ id: b.id, column: columnOf(b, byId), mark: beadMark(b, this.beads ?? [], byId), priority: b.priority, size: size?.code }, open ?? (() => void this.open(b.id)), { stopPropagation: true, ...pillOptions });
+    if (size) pill.querySelector<HTMLElement>(".pill-size")!.title = `Size ${size.code}: ${size.meaning}`;
+    return pill;
+  }
+
+  /** The header uses the same identity and metadata as a Board card. */
   private idChip(id: string, data: BeadDetail | UiError | null): HTMLElement {
-    if (!data || "kind" in data) return h("span", { class: "chip" }, beadLabel(id));
-    const byId = new Map((this.beads ?? []).map((x) => [x.id, x]));
-    const known = byId.get(data.bead.id) ?? data.bead;
-    if (isEpic(known)) {
-      const mark = beadMark(known, this.beads ?? [], byId);
-      return h("span", { class: "chip", "data-epic-pill": "", title: `${id} · ${mark.words}` }, markIcon(mark), beadLabel(id, true));
-    }
-    const column = columnOf(known, byId);
-    const needs = needsYou(known);
-    return h("span", { class: "chip", style: `--dot: ${pillDot(column, needs)}`, title: pillWords(column, needs) }, beadLabel(id, isEpic(known)));
+    const focus = () => {
+      const target = this.el.querySelector<HTMLElement>(".drawer .title-edit, .drawer h2, .drawer .error, .drawer > p.muted");
+      if (target && !target.matches("input, textarea")) target.tabIndex = -1;
+      target?.focus({ preventScroll: true });
+    };
+    const action = data && !("kind" in data) ? "Focus task title" : "Focus task status";
+    const byId = new Map((this.beads ?? []).map(b => [b.id, b]));
+    const known = byId.get(id) ?? (data && !("kind" in data) ? data.bead : undefined);
+    return known
+      ? this.identityPill(known, byId, { open: focus, action })
+      : taskIdPill({ id }, focus, { action });
   }
 
   /** A blocked card, or one that needs you, says why and how to get it moving, above its description.
@@ -1270,10 +1283,48 @@ class Board {
     return chip;
   }
 
+  /** Pictures live together in Media; their captions never expose encoded bytes in the prose. */
+  private mediaProse(text: string): HTMLElement[] {
+    const imageLine = text.includes("data:image/") && text.split("\n").some((line) => /^!\[[^\]\n]*\]\(data:image\//.test(line.trim()));
+    if (!imageLine) return [h("span", {}, ...this.references(text))];
+    const blocks = parseMarkdown(text);
+    const inline = (xs: Inline[]): (HTMLElement | string)[] => xs.flatMap((x): (HTMLElement | string)[] => {
+      if (x.kind === "text") return this.references(x.text);
+      if (x.kind === "code") return [codeChip(x.text)];
+      if (x.kind === "link") {
+        const link = h("a", { role: "link", tabindex: "0", title: x.href }, inlineText(x.children));
+        const open = () => void this.call("open_url", { url: x.href }).catch((err) => this.toast(`Couldn't open the link: ${asUiError(err).message}`));
+        link.addEventListener("click", open);
+        link.addEventListener("keydown", (e) => { if (e.key === "Enter") open(); });
+        return [link];
+      }
+      return [h(x.kind, {}, ...inline(x.children))];
+    });
+    return blocks.flatMap((b): HTMLElement[] => {
+      if (b.kind === "image") return [];
+      if (b.kind === "p") return [h("p", {}, ...inline(b.inline))];
+      if (b.kind === "code") return [codeBlock(b.text)];
+      const items = b.items.map((item) => h("li", {}, ...inline(item)));
+      return [b.kind === "ul" ? h("ul", {}, ...items) : h("ol", { start: String(b.start) }, ...items)];
+    });
+  }
+
+  private mediaFor(data: BeadDetail): ChatImage[] {
+    const sources = [data.bead.description ?? "", ...data.comments.map((c) => c.text)];
+    return this.links.media?.(data.bead.id, sources)
+      ?? taskMedia([], data.bead.id, [...sources, ...this.links.mentions(data.bead.id).map((m) => m.text)]);
+  }
+
+  private mediaSection(data: BeadDetail): HTMLElement | null {
+    const images = this.mediaFor(data);
+    this.drawnMedia = images.map((image) => ({ ...image }));
+    return taskMediaGrid(images);
+  }
+
   /** The chat messages that name this card, newest first, behind a toggle; expand locally or jump to chat. */
   private mentionsSection(id: string): HTMLElement {
     const found = this.links.mentions(id);
-    this.drawnMentions = mentionKeys(found);
+    this.drawnMentions = found.map((mention) => ({ ...mention }));
     if (!found.length) return h("p", { class: "muted mentions-none" }, "Not mentioned in chat.");
     const toggle = h("button", { type: "button", class: "mentions-toggle", "aria-expanded": String(this.mentionsOpen) }, icon(this.mentionsOpen ? ChevronDown : ChevronRight, 14), `Mentioned in chat (${found.length})`);
     toggle.addEventListener("click", () => {
@@ -1305,17 +1356,20 @@ class Board {
               full.hidden = !open;
               if (open) full.replaceChildren(...this.mentionBody(m.text));
             });
-            return h("li", {}, h("div", { class: "who" }, h("b", {}, m.who), ` ${when(new Date(m.at).toISOString())}`, jump), item, full);
+            const images = parseMarkdown(m.text).filter((b) => b.kind === "image");
+            const media = images.length ? h("div", { class: "mention-media" }, ...images.map((b) => messageImage(b.src, b.alt))) : null;
+            return h("li", {}, media, h("div", { class: "who" }, h("b", {}, m.who), ` ${when(new Date(m.at).toISOString())}`, jump), item, full);
           }),
         )
       : null;
     return h("section", { class: "mentions-in-chat" }, toggle, list);
   }
 
-  /** Full message blocks, with the same passive inline formatting as the excerpt. */
+  /** Full message blocks can open their references; collapsed excerpts remain one expand control. */
   private mentionBody(text: string): HTMLElement[] {
-    const inline = this.snippetPills();
+    const inline = this.snippetPills(true);
     return parseMarkdown(text).map((block) => {
+      if (block.kind === "image") return h("p", {}, block.alt);
       if (block.kind === "p") return h("p", {}, ...inline(block.inline));
       if (block.kind === "code") return h("pre", {}, h("code", {}, block.text));
       const items = block.items.map((item) => h("li", {}, ...inline(item)));
@@ -1325,18 +1379,19 @@ class Board {
 
   /** Draws a message's words as they read in the chat: bold, italic and code kept, the board's
    *  bead ids as pills. Nothing in the collapsed excerpt is a control of its own. */
-  private snippetPills(): (xs: Inline[]) => (Node | string)[] {
+  private snippetPills(interactive = false): (xs: Inline[]) => (Node | string)[] {
     const beads = this.beads ?? [];
     const byId = new Map(beads.map((b) => [b.id, b]));
     const known = new Set(byId.keys());
     const runs = (x: Inline): (Node | string)[] => {
       switch (x.kind) {
         case "text":
-          return splitBeadIds(x.text, known).map((r) => {
+          return messageReferences(x.text, (id) => this.links.show(id), (text) => splitBeadIds(text, known).map((r) => {
             if (!r.bead) return r.text;
-            const mark = beadMark(byId.get(r.text)!, beads, byId);
-            return h("span", { class: "bead-pill", title: mark.words }, markIcon(mark), beadLabel(r.text, mark.epic));
-          });
+            return this.identityPill(byId.get(r.text)!, byId, { passive: !interactive });
+          })).map((node) => !interactive && node instanceof HTMLButtonElement
+            ? h("span", { class: node.className, title: node.title, role: "img", "aria-label": node.getAttribute("aria-label") ?? node.title }, ...Array.from(node.childNodes))
+            : node);
         case "code":
           return [h("code", {}, x.text)];
         case "strong":
@@ -1359,7 +1414,10 @@ class Board {
     const id = this.detail?.id;
     // Only a panel that drew the section (not one still loading or failed) can be stale.
     if (!id || !this.el.querySelector(".drawer .mentions-in-chat, .drawer .mentions-none")) return;
-    if (mentionKeys(this.links.mentions(id)) === this.drawnMentions) return;
+    const data = this.room ? this.shared(id) : this.detail?.data;
+    const media = data && !("kind" in data) ? this.mediaFor(data) : [];
+    const sameMedia = media.length === this.drawnMedia.length && media.every((image, i) => image.src === this.drawnMedia[i].src && image.alt === this.drawnMedia[i].alt);
+    if (sameMentions(this.links.mentions(id), this.drawnMentions) && sameMedia) return;
     const focused = document.activeElement as HTMLElement | null;
     const onToggle = focused?.classList.contains("mentions-toggle");
     const onItem = focused?.closest(".mentions-list") ? focused.dataset.msg : undefined;
@@ -1468,8 +1526,8 @@ export function landOn(bead: string) {
   landing = bead;
 }
 
-function mentionKeys(found: BeadMention[]): string {
-  return JSON.stringify(found.map((m) => [m.key, m.text, m.who, m.at]));
+function sameMentions(found: BeadMention[], drawn: BeadMention[]): boolean {
+  return found.length === drawn.length && found.every((m, i) => m.key === drawn[i].key && m.text === drawn[i].text && m.who === drawn[i].who && m.at === drawn[i].at);
 }
 
 /** The board for `project`, polling while shown. Call `stopBoard` when it isn't. */

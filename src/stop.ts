@@ -6,6 +6,7 @@ import { icon } from "./components/icons";
 import type { KitchenRef, UiError } from "./logic";
 import { afterResume, canResume, canRetry, isStopKey, kitchenLine, kitchensUnchecked, stopLine, stopSince, stopTitle, type StopState } from "./stopLogic";
 import { stopped } from "./stopSignal";
+import { confirmEmergencyStop, dismissEmergencyStop } from "./components/emergencyStop";
 
 /** The global stop as the window knows it: null until the core has answered. `error` is a
  *  failed stop or resume, kept until the next one or Dismiss; `readError` lasts only until a
@@ -31,7 +32,7 @@ async function loadSuspended() {
   try {
     stop.suspended = await call<KitchenRef[]>("stop_suspended_kitchens");
   } catch (e) {
-    stop.error = `Couldn't read which kitchens are suspended: ${(e as UiError).message}`;
+    stop.error = `Couldn't read which swarms are suspended: ${(e as UiError).message}`;
   }
   render();
 }
@@ -40,6 +41,7 @@ async function loadSuspended() {
 function take(next: StopState) {
   const was = stop.state?.stopped ?? false;
   stop.state = next;
+  if (next.stopped) dismissEmergencyStop();
   if (next.stopped && !was) stopped();
   if (next.stopped && next.by === "unreadable") void loadSuspended();
   if (!next.stopped) {
@@ -131,7 +133,7 @@ export function stopBar(): HTMLElement | null {
   const resume = button("Resume", () => void resumeAll(), "stop-resume");
   if (!canResume(s)) {
     resume.setAttribute("disabled", "");
-    resume.setAttribute("title", "Waiting for every kitchen to answer");
+    resume.setAttribute("title", "Waiting for every swarm to answer");
   }
   const kitchens = (s.kitchens ?? []).map((k) =>
     h("li", {}, h("span", {}, kitchenLine(k)), canRetry(k) ? button("Retry", () => void stopAll("button"), "stop-retry") : null),
@@ -176,7 +178,7 @@ function suspendedPicks(): HTMLElement | null {
 /** The toolbar's Stop button (⌘.); hidden while stopped, where the bar has Resume. */
 export function stopButton(): HTMLElement | null {
   if (!stop.state || stop.state.stopped) return null;
-  const b = button([icon(OctagonX), "Stop"], () => void stopAll("button"), "bar-act stop-act");
-  b.setAttribute("title", "Stop every agent and connection (⌘.)");
+  const b = button([icon(OctagonX), "Stop"], () => confirmEmergencyStop(() => void stopAll("button")), "bar-act stop-act");
+  b.setAttribute("title", "Emergency stop — asks before stopping. ⌘. stops immediately.");
   return b;
 }

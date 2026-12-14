@@ -107,9 +107,9 @@ group("startsAsk: the cursor decides", () => {
     expect(startsAsk(at(".empty"), false)).toBe(true);
     expect(startsAsk(at(".lane"), false)).toBe(true);
   });
-  it("starts drag-to-ask anywhere with ⌥ held, but leaves text fields and the popover alone", () => {
+  it("starts drag-to-ask on cards with ⌥ held, but leaves resize handles, text fields and the popover alone", () => {
     expect(startsAsk(at(".card .t"), true)).toBe(true);
-    expect(startsAsk(at(".pane-handle"), true)).toBe(true);
+    expect(startsAsk(at(".pane-handle"), true)).toBe(false);
     expect(startsAsk(at("textarea"), true)).toBe(false);
     expect(startsAsk(at(".yk-pop button"), true)).toBe(false);
   });

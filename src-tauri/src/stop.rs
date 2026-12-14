@@ -21,10 +21,6 @@ pub const REOPEN_FILE: &str = "reopening.json";
 /// always keep running; agents stop with their kitchens, each shown in `StopState::kitchens`.
 pub const STILL_RUNNING: &[&str] = &["Terminals"];
 
-/// What the bar adds because nobody has yet shown it false: a suspended kitchen's schedules
-/// may still fire.
-pub const UNPROVEN: &[&str] = &["Schedules may still run"];
-
 /// How long one kitchen gets to suspend before it counts as unreachable.
 pub const SUSPEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
@@ -132,8 +128,6 @@ pub struct StopState {
     pub by: Option<String>,
     /// What keeps running while stopped.
     pub running: Vec<String>,
-    /// What may still run, unproven either way.
-    pub unproven: Vec<String>,
     /// Each project kitchen and where the stop left it.
     pub kitchens: Vec<KitchenStop>,
     /// Every kitchen has answered (or timed out): Resume may run.
@@ -321,7 +315,6 @@ impl Stop {
             at: saved.as_ref().map(|s| s.at),
             by: saved.map(|s| s.by),
             running: STILL_RUNNING.iter().map(|s| s.to_string()).collect(),
-            unproven: UNPROVEN.iter().map(|s| s.to_string()).collect(),
             kitchens,
             settled,
             checked,
@@ -428,7 +421,7 @@ impl Stop {
         let mut saved = self.saved();
         if let Some(s) = saved.as_mut() {
             s.checked = false;
-            s.kitchens_problem = Some("Yoke's check of the kitchens broke off".into());
+            s.kitchens_problem = Some("Yoke's check of the swarms broke off".into());
         }
         self.save(&saved);
     }
@@ -560,7 +553,7 @@ impl Stop {
 
     fn suspend_one(&self, k: &dyn Kitchens, m: &KitchenStop, info: Option<KitchenInfo>) {
         if m.name.is_empty() {
-            let why = format!("Yoke couldn't find this project's kitchen on {}", m.host);
+            let why = format!("Yoke couldn't find this project's swarm on {}", m.host);
             self.record(m, None, None, Outcome::Unreachable, Some(why));
             return;
         }
@@ -649,7 +642,7 @@ impl Stop {
             if self.passing.load(Ordering::SeqCst) > 0
                 || s.kitchens.iter().any(|k| k.result == Outcome::Pending)
             {
-                return Err("Wait until every kitchen has answered, then Resume.".into());
+                return Err("Wait until every swarm has answered, then Resume.".into());
             }
             let mut r: Vec<KitchenStop> =
                 s.kitchens.iter().filter(|k| k.reopens()).cloned().collect();
@@ -827,7 +820,7 @@ impl Stop {
     /// while stopped: the next Resume reopens them.
     pub fn retry_reopen(self: &Arc<Self>) -> Result<StopState, String> {
         if self.is_stopped() {
-            return Err("Resume first: Resume reopens these kitchens too.".into());
+            return Err("Resume first: Resume reopens these swarms too.".into());
         }
         let retry: Vec<KitchenStop> = {
             let mut list = self.reopening();
@@ -848,7 +841,7 @@ impl Stop {
             Some(k) => (Arc::clone(self), Arc::clone(k)),
             None => {
                 for e in &retry {
-                    self.reopened(e, Err("Yoke can't reach kitchens".into()));
+                    self.reopened(e, Err("Yoke can't reach swarms".into()));
                 }
                 return Ok(self.state());
             }
@@ -922,12 +915,13 @@ pub const REFUSED: &[(&str, &str)] = &[
         "check a canvas file for edits made outside Yoke",
     ),
     ("env_restore", "restore from 1Password"),
-    ("stop_retry_reopen", "reopen a kitchen"),
+    ("stop_retry_reopen", "reopen a swarm"),
 ];
 
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
 /// drawings, managing rooms (nothing is deleted on its own), and the stop itself.
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
+    "deploy_inspect",
     "stop_state",
     "stop_suspended_kitchens",
     "stop_all",
@@ -981,6 +975,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "ai_status",
     "set_ai_enabled",
     "set_guidelines",
+    "set_risk_levels",
     "set_replacements",
     "set_bot_alias",
     "set_sparkle",
@@ -1573,6 +1568,80 @@ mod tests {
     }
 
     #[test]
+    fn suspend_keeps_stub_schedules_silent_until_resume_with_a_fake_clock() {
+        let rig = crate::bridge::tests::Rig::new();
+        let root = rig.dir.path().to_path_buf();
+        std::fs::write(root.join("kitchen"), include_str!("stop/scheduled_cli.sh")).unwrap();
+        rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        std::fs::write(root.join("next"), "60").unwrap();
+        std::fs::write(root.join("fired"), "0").unwrap();
+        let tick = |now: u64| {
+            std::fs::write(root.join("now"), now.to_string()).unwrap();
+            let out = std::process::Command::new(root.join("kitchen"))
+                .arg("_tick")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            std::fs::read_to_string(root.join("fired"))
+                .unwrap()
+                .trim()
+                .parse::<u64>()
+                .unwrap()
+        };
+        assert_eq!(tick(60), 1, "control: the schedule fires before suspension");
+        let bridge = Arc::new(rig.bridge);
+        let stopped = Arc::new(Stop::load(&root.join("stop-state")));
+        stopped.set_kitchens(bridge as Arc<dyn Kitchens>);
+        stopped.stop("key");
+        until("the stub kitchen suspended", || {
+            stopped.state().settled && stopped.kitchen_turn_free()
+        });
+        assert_eq!(
+            result_of(&stopped, "chef"),
+            (Some(Before::Running), Outcome::Suspended)
+        );
+        assert!(root.join("suspended").exists());
+        for now in [120, 180, 240, 300, 360] {
+            assert_eq!(tick(now), 1, "no firing during five suspended minutes");
+        }
+        let stopped_view = serde_json::to_value(stopped.state()).unwrap();
+        stopped.resume(&[]).unwrap();
+        until("the stub kitchen reopened", || {
+            !root.join("suspended").exists() && stopped.kitchen_turn_free()
+        });
+        assert_eq!(tick(360), 2, "one overdue firing after resume");
+        assert_eq!(tick(360), 2, "no burst of missed firings");
+        assert_eq!(tick(420), 3, "normal cadence resumes");
+        let calls = std::fs::read_to_string(root.join("schedule-calls")).unwrap();
+        assert_eq!(
+            calls
+                .lines()
+                .filter(|line| line.starts_with("suspend "))
+                .count(),
+            1
+        );
+        assert_eq!(
+            calls
+                .lines()
+                .filter(|line| line.starts_with("open "))
+                .count(),
+            1
+        );
+        assert!(calls.lines().any(|line| line == "suspend --kitchen-id i1"));
+        assert!(calls
+            .lines()
+            .any(|line| line == "open --kitchen-id i1 --resume --detach --no-wait"));
+        assert!(
+            stopped_view.get("unproven").is_none(),
+            "verified suspension state has no schedule-disclaimer field"
+        );
+    }
+
+    #[test]
     fn stop_suspends_every_project_kitchen_once_in_parallel_and_records_them() {
         let mut fake = Fake::with(
             &[
@@ -1726,14 +1795,12 @@ mod tests {
         s.stop("key");
         until("the suspend started", || !fake.calls().is_empty());
         assert!(!s.state().settled);
-        assert!(s
-            .resume(&[])
-            .unwrap_err()
-            .starts_with("Wait until every kitchen"));
+        let message = s.resume(&[]).unwrap_err();
         assert!(s.is_stopped());
         gate.wait();
         until("every kitchen answered", || s.state().settled);
         assert!(!s.resume(&[]).unwrap().stopped);
+        assert!(message.starts_with("Wait until every swarm"));
     }
 
     #[test]

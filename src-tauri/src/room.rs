@@ -1136,6 +1136,17 @@ fn fit_event(mut e: Event) -> Option<Event> {
     if size(&e) <= MAX_PLAIN {
         return Some(e);
     }
+    if let Event::Sent { text, .. }
+    | Event::Reply { text, .. }
+    | Event::Posted { text, .. }
+    | Event::Bot { text, .. } = &mut e
+    {
+        *text =
+            crate::chat::text_with_image_notice(text, "[Image not shown: too large for this room]");
+    }
+    if size(&e) <= MAX_PLAIN {
+        return Some(e);
+    }
     let mut notes = String::new();
     if let Event::Sent {
         context: context @ Some(_),
@@ -1243,7 +1254,13 @@ impl Sous for AppSous<'_> {
 /// Being away longer than the backlog (500 frames or 24 h) still loses what scrolled out.
 /// `chief` is what the host calls the project's Concierge ("" for the default name).
 fn shared_agents(mut st: crate::bridge::KitchenStatus, chief: &str) -> serde_json::Value {
-    st.agents.iter_mut().for_each(|a| a.active_seconds = None);
+    st.agents.iter_mut().for_each(|a| {
+        a.active_seconds = None;
+        // Only the host uses the account id to hide its own local attribution.
+        if let Some(owner) = &mut a.owner {
+            owner.user_id = None;
+        }
+    });
     let mut v = serde_json::to_value(st).unwrap_or_default();
     if let Some(o) = v.as_object_mut() {
         o.insert("chief".into(), chief.trim().into());
@@ -1440,6 +1457,7 @@ pub(crate) mod tests {
                 name: "eng".into(),
                 owner: Some(crate::owners::OwnerView {
                     name: "DROdio".into(),
+                    user_id: Some("user_drodio".into()),
                     this_mac: false,
                 }),
                 ..Default::default()
@@ -1448,6 +1466,7 @@ pub(crate) mod tests {
         let v = shared_agents(st, "");
         assert_eq!(v["agents"][0]["owner"]["name"], "DROdio");
         assert_eq!(v["agents"][0]["owner"]["this_mac"], false);
+        assert!(v["agents"][0]["owner"].get("user_id").is_none());
     }
 
     #[test]
@@ -1986,6 +2005,24 @@ pub(crate) mod tests {
         );
         // Both too long: both notes survive the cut.
         assert!(texts[2].0.contains("Cut here") && texts[2].0.contains("context was too long"));
+    }
+
+    #[test]
+    fn oversized_room_images_become_notices_instead_of_partial_base64() {
+        let event = Event::Posted {
+            id: "M".into(),
+            at: 1,
+            file: "M.md".into(),
+            text: format!(
+                "Choose A\n\n![A](data:image/png;base64,{})",
+                "a".repeat(MAX_PLAIN)
+            ),
+        };
+        let Event::Posted { text, .. } = fit_event(event).unwrap() else {
+            panic!("posted event");
+        };
+        assert!(text.contains("[Image not shown: too large for this room]"));
+        assert!(!text.contains("base64,"));
     }
 
     #[test]

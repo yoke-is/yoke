@@ -1,7 +1,7 @@
 {
   "name": "yoke",
   "private": true,
-  "version": "0.1.11",
+  "version": "0.1.13",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -20,6 +20,7 @@
     "lucide": "1.90.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
+    "roughjs": "4.6.4",
     "yjs": "^13.6.33"
   },
   "devDependencies": {
@@ -27,6 +28,7 @@
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "happy-dom": "21.0.4",
+    "playwright-core": "1.61.1",
     "typescript": "^5.6",
     "vite": "^6",
     "vitest": "^3"

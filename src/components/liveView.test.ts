@@ -4,8 +4,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const call = vi.fn();
 const app = { call, render: vi.fn(), refreshProject: vi.fn(async () => {}), state: { selected: "p", view: "chat", mode: { kind: "view" }, status: new Map(), projects: [] as unknown[] } };
 vi.mock("../app", () => app);
-const runInTerminal = vi.fn(async (_p: unknown, _cmd: string) => ({ ok: true, text: "" }) as { ok: true; text: string } | { ok: false; why: string });
-vi.mock("./terminalDrawer", () => ({ runInTerminal }));
+const attachInTerminal = vi.fn(async (_p: unknown, _cmd: string) => ({ ok: true, text: "" }) as { ok: true; text: string } | { ok: false; why: string });
+vi.mock("./terminalDrawer", () => ({ attachInTerminal }));
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -50,27 +50,26 @@ describe("live view", () => {
   const REMOTE_LINE = "ssh -t -- imac '/Users/me/.local/bin/kitchen attach --kitchen site -- app'";
 
   it("pops out to the agent's own terminal: the host builds the attach line, which goes in the person's terminal drawer", async () => {
-    runInTerminal.mockClear();
+    attachInTerminal.mockClear();
     call.mockImplementation(async (cmd: string) => (cmd === "agent_attach_command" ? REMOTE_LINE : cmd === "agent_peek" ? { state: "busy", lines: ["one"] } : null));
     const { lv, el } = await open();
     el.querySelector<HTMLButtonElement>(".live-popout")!.click();
-    await vi.waitFor(() => expect(runInTerminal).toHaveBeenCalledWith(p, REMOTE_LINE, { ownTab: true }));
+    await vi.waitFor(() => expect(attachInTerminal).toHaveBeenCalledWith(p, REMOTE_LINE, "app"));
     expect(call).toHaveBeenCalledWith("agent_attach_command", { id: "p", cook: "app" });
-    runInTerminal.mockResolvedValueOnce({ ok: false, why: "The terminal isn't running. Open it and try again." });
+    await vi.waitFor(() => expect(lv.liveCook()).toBeNull());
+  });
+
+  it("keeps the live view open when attaching fails", async () => {
+    attachInTerminal.mockResolvedValueOnce({ ok: false, why: "The terminal isn't running. Open it and try again." });
+    const { lv, el } = await open();
     el.querySelector<HTMLButtonElement>(".live-popout")!.click();
-    const note = el.querySelector(".live-pop-note")!;
-    await vi.waitFor(() => expect(note.textContent).toBe("Couldn't open the terminal: The terminal isn't running. Open it and try again."));
-    // A screen read that works clears its own error line, not this note.
-    await new Promise((r) => setTimeout(r, 2100));
-    expect(note.textContent).toBe("Couldn't open the terminal: The terminal isn't running. Open it and try again.");
-    el.querySelector<HTMLButtonElement>(".live-popout")!.click();
-    await vi.waitFor(() => expect(note.textContent).toBe(""));
-    expect(runInTerminal).toHaveBeenCalledTimes(3);
+    await vi.waitFor(() => expect(el.querySelector(".live-pop-note")!.textContent).toContain("Couldn't open the terminal"));
+    expect(lv.liveCook()).not.toBeNull();
     lv.closeLive();
   });
 
   it("pastes nothing when the host can't build the line, and says why", async () => {
-    runInTerminal.mockClear();
+    attachInTerminal.mockClear();
     call.mockImplementation(async (cmd: string) => {
       if (cmd === "agent_attach_command") throw { kind: "failed", message: "Yoke can't find kitchen on imac." };
       return cmd === "agent_peek" ? { state: "busy", lines: ["one"] } : null;
@@ -78,7 +77,7 @@ describe("live view", () => {
     const { lv, el } = await open();
     el.querySelector<HTMLButtonElement>(".live-popout")!.click();
     await vi.waitFor(() => expect(el.querySelector(".live-pop-note")!.textContent).toBe("Couldn't open the terminal: Yoke can't find kitchen on imac."));
-    expect(runInTerminal).not.toHaveBeenCalled();
+    expect(attachInTerminal).not.toHaveBeenCalled();
     lv.closeLive();
   });
 
@@ -100,10 +99,56 @@ describe("live view", () => {
     lv.closeLive();
     lv.openLive(p as never, "app");
     const b = lv.liveOverlay()!.querySelector(".live-name b")!;
-    expect([b.textContent, b.getAttribute("title")]).toEqual(["Builder", "kitchen name: app"]);
+    expect([b.textContent, b.getAttribute("title")]).toEqual(["Builder", "Agent name: app"]);
     (await import("../agents")).agents.aliases = {};
     app.state.status.delete("p");
     lv.closeLive();
+  });
+
+  it("names the owner and actual machine in the live header", async () => {
+    app.state.status.set("p", { kitchen_id: "k", agents: [{ name: "app", role: "eng", state: "idle", active: null, owner: { name: "DROdio", this_mac: false } }] });
+    const { lv, el } = await open();
+    try {
+      expect(el.querySelector(".live-name")!.textContent).toContain("app · DROdio's agent on this Mac");
+      lv.closeLive();
+      lv.openLive({ ...p, kitchen: { ...p.kitchen, host: "imac" } } as never, "app");
+      expect(lv.liveOverlay()!.querySelector(".live-name")!.textContent).toContain("app · DROdio's agent on imac");
+      lv.closeLive();
+    } finally { lv.closeLive(); app.state.status.delete("p"); }
+  });
+
+  it("renders safe Markdown links in the status line and keeps the focused link across clock updates", async () => {
+    const report = "Finished **site** [PR #58](https://example.com/pull/58).";
+    call.mockImplementation(async (cmd: string) => cmd === "agent_brief" ? { tickets: {}, last_reports: { app: report } } : cmd === "agent_peek" ? { state: "busy", lines: ["one"] } : null);
+    const { lv, el } = await open();
+    try {
+      await vi.waitFor(() => { lv.liveOverlay(); expect(el.querySelector(".live-line a")).not.toBeNull(); });
+      const link = el.querySelector<HTMLAnchorElement>(".live-line a")!;
+      expect(link.textContent).toBe("PR #58");
+      expect(el.querySelector(".live-line strong")!.textContent).toBe("site");
+      expect(link.hasAttribute("href")).toBe(false);
+      link.focus();
+      const { agents } = await import("../agents");
+      agents.briefs.set("p", { tickets: {}, last_reports: { app: "Finished another thing. " + report } });
+      lv.liveOverlay();
+      expect(el.querySelector(".live-line a")).toBe(link);
+      expect(document.activeElement).toBe(link);
+      link.click();
+      expect(call).toHaveBeenLastCalledWith("open_url", { url: "https://example.com/pull/58" });
+      agents.briefs.set("p", { tickets: {}, last_reports: { app: "Unsafe [link](javascript:alert(1)) <img src=x onerror=alert(1)>" } });
+      lv.liveOverlay();
+      expect(el.querySelector(".live-line a, .live-line img")).toBeNull();
+      app.state.status.set("p", { kitchen_id: "k", agents: [{ name: "app", role: "eng", state: "busy", active: "ticket" }] });
+      agents.briefs.set("p", { tickets: { ticket: "fix *.rs globbing and snake_case_name [build](https://example.com/build)" }, last_reports: {} });
+      lv.liveOverlay();
+      expect(el.querySelector(".live-line")!.textContent).toContain("fix *.rs globbing and snake_case_name build");
+      expect(el.querySelector(".live-line em")).toBeNull();
+      expect(el.querySelector<HTMLElement>(".live-line a")!.dataset.href).toBe("https://example.com/build");
+      agents.briefs.set("p", { tickets: {}, last_reports: { app: "- first\n\n1. second\n```sh\nwhoami\n```" } });
+      lv.liveOverlay();
+      expect(el.querySelector(".live-line ul, .live-line ol, .live-line pre")).toBeNull();
+      expect(el.querySelector(".live-line")!.textContent).toContain("whoami");
+    } finally { lv.closeLive(); }
   });
 
   it("opens at the end of the screen and stays there when a render moves it", async () => {

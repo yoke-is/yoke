@@ -15,6 +15,7 @@ pub mod canvas_room;
 pub mod capture;
 pub mod chat;
 pub mod control;
+pub mod deploy;
 pub mod desktop;
 pub mod devserver;
 pub mod envbackup;
@@ -27,6 +28,7 @@ pub mod instruction_updates;
 pub mod instructions;
 pub mod kitchens;
 pub mod links;
+mod memory_credits;
 pub mod onepassword;
 pub mod owners;
 pub mod preamble;
@@ -34,6 +36,7 @@ pub mod quote;
 pub mod relay;
 pub mod replacements;
 pub mod report;
+pub mod risk;
 pub mod room;
 pub mod rooms;
 pub mod said;
@@ -66,6 +69,8 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 /// since a guest may run exactly what GUEST_SAFE lists.
 #[cfg(test)]
 const HOST_ONLY: &[&str] = &[
+    "deploy_inspect",
+    "set_risk_levels",
     // The host's own project kitchens.
     "stop_suspended_kitchens",
     "stop_retry_reopen",
@@ -708,6 +713,15 @@ async fn remove_project(
 }
 
 #[tauri::command]
+async fn deploy_inspect(b: State<'_, Bridge>, id: String) -> R<deploy::Discovery> {
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        Ok(deploy::inspect(b, &p))
+    })
+    .await
+}
+
+#[tauri::command]
 async fn list_kitchens(b: State<'_, Bridge>, host: String) -> R<Vec<KitchenInfo>> {
     blocking(&b, move |b| Ok(b.list_kitchens(&host)?)).await
 }
@@ -937,6 +951,7 @@ async fn chat_poll(
 #[tauri::command]
 async fn chat_outbox(
     b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
     t: State<'_, Arc<Threads>>,
     g: GuestState<'_>,
     id: String,
@@ -948,7 +963,8 @@ async fn chat_outbox(
         }));
     }
     let t = Arc::clone(t.inner());
-    blocking(&b, move |b| Ok(t.outbox(b, &id)?)).await
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| Ok(t.outbox(b, &id, || !stop.is_stopped())?)).await
 }
 
 #[tauri::command]
@@ -1169,6 +1185,8 @@ struct SettingsView {
     tools: store::ToolPaths,
     auto_update: bool,
     guidelines: String,
+    risk_levels: risk::Definitions,
+    risk_levels_error: Option<String>,
     replacements: Vec<replacements::Replacement>,
     /// Set when `replacements.json` couldn't be read and was moved aside to this file.
     replacements_moved: Option<String>,
@@ -1189,11 +1207,14 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
     blocking(&b, |b| {
         let c = b.config();
         let (table, moved) = replacements::load_or_move_aside(b.store().dir())?;
+        let (risk_levels, risk_levels_error) = risk::for_settings(b.store().dir());
         Ok(SettingsView {
             bots: bots::load(b.store())?,
             tools: c.tools,
             auto_update: !c.no_auto_update,
             guidelines: b.store().guidelines_or_empty(),
+            risk_levels,
+            risk_levels_error,
             replacements: table,
             replacements_moved: moved.map(|p| p.display().to_string()),
             instructions: instructions::default_text(b.store())?,
@@ -1209,6 +1230,11 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
 #[tauri::command]
 async fn set_guidelines(b: State<'_, Bridge>, text: String) -> R<()> {
     blocking(&b, move |b| Ok(b.store().set_guidelines(&text)?)).await
+}
+
+#[tauri::command]
+async fn set_risk_levels(b: State<'_, Bridge>, definitions: risk::Definitions) -> R<()> {
+    blocking(&b, move |b| Ok(risk::save(b.store().dir(), &definitions)?)).await
 }
 
 #[tauri::command]
@@ -1610,15 +1636,27 @@ async fn memory_read(
         if !b.config().sparkle_projects.contains(&id) {
             return Ok(sparkle::MemoryState::Off);
         }
-        let key = match sparkle::key() {
-            Ok(Some(k)) => k,
-            Ok(None) => return Ok(sparkle::MemoryState::NoKey),
-            Err(message) => return Ok(sparkle::MemoryState::Error { message }),
-        };
+        if b.config().no_ai_enabled {
+            return Ok(sparkle::paused(
+                b.store().dir(),
+                &id,
+                "AI Enabled is off on this Mac.",
+            ));
+        }
         let p = b.store().get_project(&id)?;
         let events = t.load(&id)?;
         let host = b.host_author().name;
-        let http = sparkle::Http::new(key);
+        let Some(seconds) = sparkle::needed_seconds(b.store().dir(), &id, &events, &host) else {
+            return Ok(sparkle::cached(b.store().dir(), &id));
+        };
+        let enabled = || {
+            let config = b.config();
+            !config.no_ai_enabled && config.sparkle_projects.contains(&id)
+        };
+        let http = match memory_credits::Funded::authorize(seconds, &enabled) {
+            Ok(http) => http,
+            Err(message) => return Ok(sparkle::paused(b.store().dir(), &id, &message)),
+        };
         Ok(
             match sparkle::read(
                 &http,
@@ -1637,17 +1675,16 @@ async fn memory_read(
                     let missing = if moments.iter().any(|m| m.kind == "memory") {
                         Vec::new()
                     } else {
-                        http.custom_moments()
-                            .map(|d| sparkle::missing_kinds(&d))
-                            .unwrap_or_default()
+                        http.missing()
                     };
                     sparkle::MemoryState::Ready {
                         moments,
                         missing,
                         reading,
+                        notice: None,
                     }
                 }
-                Err(message) => sparkle::MemoryState::Error { message },
+                Err(message) => sparkle::paused(b.store().dir(), &id, &message),
             },
         )
     })
@@ -2615,6 +2652,7 @@ pub fn run() {
     let (builder, voice_handler) = (builder.manage(voice::state()), voice::handler());
     let core_handler: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![
+            deploy_inspect,
             stop_state,
             stop_all,
             resume_all,
@@ -2670,6 +2708,7 @@ pub fn run() {
             ai_status,
             set_ai_enabled,
             set_guidelines,
+            set_risk_levels,
             set_replacements,
             set_bot_alias,
             set_sparkle,

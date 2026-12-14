@@ -10,12 +10,14 @@ import { agents, refreshBrief } from "../agents";
 import { enterFailed, typedOutcome, type Typed, agentName, agentTone, clockSeconds, kindOf, liveHeader, shouldFollow, tickClock, type Clock } from "../agentLogic";
 import { controlContext, withContext } from "../context";
 import { blobToBase64 } from "../base64";
-import { h } from "../dom";
+import { h, keepingFocus } from "../dom";
+import { liveOwnerLine, ownerTitle } from "../ownerLogic";
+import { markdown } from "./markdownView";
 import type { AgentState, Project, UiError } from "../logic";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
 import { withoutStatusLine } from "../previewLogic";
-import { runInTerminal } from "./terminalDrawer";
+import { attachInTerminal } from "./terminalDrawer";
 
 export const PEEK_MS = 2000;
 const BRIEF_MS = 15000;
@@ -31,6 +33,7 @@ interface Live {
   el: HTMLElement;
   screen: HTMLPreElement;
   header: HTMLElement;
+  headerText?: string;
   title: HTMLElement;
   error: HTMLElement;
   control: HTMLElement;
@@ -70,7 +73,7 @@ export function openLive(p: Project, cook: string) {
     live.follow = shouldFollow(screen.scrollTop, screen.clientHeight, screen.scrollHeight);
   });
   screen.textContent = "Reading the screen…";
-  const header = h("p", { class: "live-line" });
+  const header = h("div", { class: "live-line" });
   const title = h("span", { class: "live-name" });
   const error = h("p", { class: "live-error", role: "status" });
   // The pop-out's own note: each screen read clears `error`, which would wipe it.
@@ -161,13 +164,29 @@ function paint() {
   const kind = kindOf(a?.backend);
   live.title.className = `live-name ${a ? `${agentTone(a)} mark-${markColor(live.project.id, a).color}` : "idle mark-gray"}`;
   const shown = agentName(live.project, a ?? { name: live.cook }, agents.aliases[live.project.id]);
-  live.title.replaceChildren(kind ? kindIcon(kind) : "", h("b", shown === live.cook ? {} : { title: `kitchen name: ${live.cook}` }, shown));
+  const owned = liveOwnerLine(a?.owner, live.project.kitchen.host, state.role === "guest");
+  live.title.replaceChildren(kind ? kindIcon(kind) : "", h("b", shown === live.cook ? {} : { title: `Agent name: ${live.cook}` }, shown), owned && a?.owner ? h("span", { class: "live-owner", title: ownerTitle(a.owner, state.role === "guest") }, ` · ${owned}`) : "");
   const brief = agents.briefs.get(live.project.id);
   const busy = (live.lastState ?? a?.state) === "busy";
   const ticket = busy && a?.active ? brief?.tickets[a.active] || a.active : null;
   live.clock = live.fresh ? tickClock(live.clock, a?.active ?? null, a?.active_seconds, Date.now()) : null;
   const seconds = busy && live.clock ? clockSeconds(live.clock, Date.now()) : null;
-  live.header.textContent = liveHeader({ busy, ticket, seconds, lastReport: brief?.last_reports[live.cook] ?? null });
+  // Both fields summarize kitchen messages, so use the same Markdown renderer as chat.
+  const line = liveHeader({ busy, ticket, seconds, lastReport: brief?.last_reports[live.cook] ?? null }).replace(/[\r\n]+/g, " ");
+  if (line !== live.headerText) {
+    const header = live.header;
+    const next = h("div", {}, ...markdown(line));
+    // Clock updates keep an unchanged link's element and keyboard focus.
+    const links = [...header.querySelectorAll<HTMLElement>("a[data-href]")];
+    keepingFocus(() => {
+      for (const link of next.querySelectorAll<HTMLElement>("a[data-href]")) {
+        const at = links.findIndex((old) => old.dataset.href === link.dataset.href && old.innerHTML === link.innerHTML);
+        if (at !== -1) link.replaceWith(links.splice(at, 1)[0]);
+      }
+      header.replaceChildren(next);
+    });
+    live.headerText = line;
+  }
 }
 
 async function peek() {
@@ -197,14 +216,18 @@ async function peek() {
 }
 
 /**
- * Opens the agent's real terminal in the person's own terminal drawer: puts `kitchen attach`
- * for it at the prompt, and the person presses Return. A guest has no drawer, so no button.
+ * Opens the agent's session in a named terminal tab and closes this overlay after handoff.
+ * A guest has no drawer, so no button.
  * The host's core builds the line at the click: kitchen by the path it resolved on the agent's
  * Mac (a shell run by ssh has no ~/.local/bin on its PATH), every word quoted.
  */
 function popOut(opened: Project, cook: string, who: string, note: HTMLElement): HTMLElement | string {
   if (state.role === "guest") return "";
-  return iconButton(SquareTerminal, `Open ${who}'s terminal (pastes kitchen attach in your terminal; you press Return)`, () => {
+  let opening = false;
+  return iconButton(SquareTerminal, `Open ${who}'s terminal`, () => {
+    if (opening) return;
+    opening = true;
+    const source = live;
     const p = state.projects.find((x) => x.id === opened.id) ?? opened;
     void (async () => {
       let command: string;
@@ -212,10 +235,13 @@ function popOut(opened: Project, cook: string, who: string, note: HTMLElement): 
         command = await call<string>("agent_attach_command", { id: p.id, cook });
       } catch (e) {
         note.textContent = `Couldn't open the terminal: ${(e as UiError).message}`;
+        opening = false;
         return;
       }
-      const r = await runInTerminal(p, command, { ownTab: true });
-      note.textContent = r.ok ? "" : `Couldn't open the terminal: ${r.why}`;
+      const r = await attachInTerminal(p, command, who);
+      opening = false;
+      if (r.ok && live === source) { closeLive(); render(); }
+      else if (!r.ok) note.textContent = `Couldn't open the terminal: ${r.why}`;
     })();
   }, "live-close live-popout");
 }
