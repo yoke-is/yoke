@@ -12,8 +12,8 @@ export function unwrapPills<T>(runs: (T | string)[]): (T | string)[] {
     const before = merged[i - 1];
     const after = merged[i + 1];
     if (typeof merged[i] === "string" || typeof before !== "string" || typeof after !== "string") continue;
-    const open = before.match(/\(\s*$/);
-    const close = after.match(/^\s*\)/);
+    const open = before.match(/(?<!\w)\(\s*$/);
+    const close = after.match(/^\s*\)(?!\w)/);
     if (!open || !close) continue;
     merged[i - 1] = before.slice(0, open.index);
     merged[i + 1] = after.slice(close[0].length);
