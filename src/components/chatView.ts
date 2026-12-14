@@ -1,4 +1,4 @@
-import { agentChatLog, agentPreview, projectChatEvents, type AgentChat } from "../agentChatLogic";
+import { agentChatLog, agentPreview, interleaveByTime, projectChatEvents, type AgentChat } from "../agentChatLogic";
 import { chatPreferencePerson } from "../agentChatPreference";
 import { agentReferences } from "./agentReference";
 import { agents } from "../agents";
@@ -30,6 +30,7 @@ import { iconButton } from "./icons";
 import { Trash2 } from "lucide";
 import { msgMenu } from "./msgMenu";
 import { memoryPill } from "./memoryReference";
+import { unwrapPills } from "./pillParens";
 import { splitMemoryKeys } from "../memoryLogic";
 import { focusMemory, savedMemory, savedTrail } from "./memoryView";
 
@@ -108,11 +109,7 @@ function chatMessages(p: Project, turns: Turn[], known: Mentionable[], prompts: 
   // Routine agent traffic lives in the agent-to-agent chat log; only lines waiting on this viewer stay here.
   const stored = chat.threads.get(p.id) ?? [];
   const asks = agentChatLog(projectChatEvents(stored, chat.viewer));
-  for (const e of asks) {
-    const before = rows.findIndex((row) => row.at > e.at);
-    rows.splice(before < 0 ? rows.length : before, 0, { at: e.at, node: agentMessage(p, e, true) });
-  }
-  return rows.map((r) => r.node);
+  return interleaveByTime(rows, asks.map((e) => ({ at: e.at, node: agentMessage(p, e, true) }))).map((r) => r.node);
 }
 
 /** One agent line; `cache` keeps each collapsed row's element, so its open state and focus survive redraws. */
@@ -188,7 +185,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
     h(
       "div",
       { class: "bubble" },
-      ...markdown(t.text, (run) => splitMentions(run, known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : agentRuns(p, beadRuns(p, r.text)))), undefined, `${p.id}:${t.id}`),
+      ...markdown(t.text, (run) => splitMentions(run, known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : agentRuns(p, unwrapPills(beadRuns(p, r.text))))), undefined, `${p.id}:${t.id}`),
       mine ? copyButton(() => t.text, "Copy message") : null,
       mine ? msgMenu(() => t.text) : null,
     ),
@@ -314,9 +311,9 @@ function paragraphs(p: Project, text: string, scope: string): HTMLElement[] {
     (t) =>
       // Memory keys first: a key may be a bead id (mem:srch-44), and then it's the key.
       // Plain confirmation phrases only; Markdown code remains literal.
-      splitMemoryKeys(t.replace(/(?:Saved as|added to memory)\s+(mem:([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?))/gi, (whole, ref: string, key: string) => savedMemory(p.id, key) ? `Memory saved ${ref}` : whole)).flatMap((m) =>
-        m.key ? [memoryChip(m.key, p.id)] : agentRuns(p, beadRuns(p, m.text)),
-      ),
+      agentRuns(p, unwrapPills(splitMemoryKeys(t.replace(/(?:Saved as|added to memory)\s+(mem:([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?))/gi, (whole, ref: string, key: string) => savedMemory(p.id, key) ? `Memory saved ${ref}` : whole)).flatMap((m) =>
+        m.key ? [memoryChip(m.key, p.id)] : beadRuns(p, m.text),
+      ))),
     runAction(p),
     scope,
   );

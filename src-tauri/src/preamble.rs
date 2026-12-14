@@ -575,6 +575,7 @@ mod tests {
             assert!(prose.contains(kind));
         }
         assert!(prose.contains("Never write raw yoke-xxxx"));
+        assert!(prose.contains("Never put a typed id in parentheses"));
         let instructions = include_str!("../../AGENTS.md");
         assert!(instructions.contains("In every message a person reads"));
         assert!(instructions.contains("task-760w.1"));
