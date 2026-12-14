@@ -106,6 +106,10 @@ pub struct AgentState {
     /// Why kitchen is holding the agent; null when it isn't.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<serde_json::Value>,
+    /// Why the agent's CLI stopped taking turns, as kitchen reports it, e.g. a plan or spend
+    /// limit; null when it isn't paused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<String>,
     /// The human the agent belongs to: Yoke's own record (`owners.rs`), never
     /// read from kitchen.
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
@@ -1961,6 +1965,19 @@ pub(crate) mod tests {
         assert_eq!(t.bd, None);
         assert_eq!(t.plow, None);
         assert_eq!(t.ssh.as_deref(), Some("/usr/bin/ssh"));
+    }
+
+    #[test]
+    fn status_keeps_kitchens_pause_reason() {
+        let st = parse_status(
+            r#"{"agents":[{"name":"a","state":"paused","paused":"rate_limit: You've hit your limit"},{"name":"b","state":"idle","paused":null}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            st.agents[0].paused.as_deref(),
+            Some("rate_limit: You've hit your limit")
+        );
+        assert_eq!(st.agents[1].paused, None);
     }
 
     #[test]

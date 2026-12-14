@@ -46,20 +46,55 @@ export function limitBanner(accounts: AccountView[], nowSec: number): LimitBanne
   const pct = Math.min(100, Math.round(w.used_percent));
   const head = `${kind} account “${a.label}” is at ${pct}% of its ${WINDOW_NAMES[w.name] ?? w.name} limit.`;
   const resets = `resets in ${span(w.resets_at - nowSec)}`;
-  // Another signed-in account of the same kind under 80%; one with no reading yet is unknown, not empty.
-  const others = accounts.filter((o) => o.id !== a.id && o.provider === a.provider && o.logged_in);
-  const roomy = others.find((o) => o.meter && (worstWindow(o, nowSec)?.used_percent ?? 0) < 80);
-  const unread = others.find((o) => !o.meter);
   const next =
     level === "info"
       ? `Agents keep working; at 100% they pause until it ${resets}.`
       : `Agents on it pause at 100% until it ${resets}.`;
-  const other = roomy
-    ? `“${roomy.label}” is also signed in and has room.`
-    : unread
-      ? `“${unread.label}” is also signed in; its usage isn't known yet.`
-      : level === "info"
-      ? `There's no other ${kind} account to move to: add one in Settings → Accounts.`
-      : `There's no other ${kind} account signed in, so Yoke will stop working soon. Add one in Settings → Accounts.`;
+  const other = otherAccount(accounts, a, nowSec, level === "info" ? "move" : "stop");
   return { level, text: `${head} ${next} ${other}` };
+}
+
+/** Where agents could go instead of `a`: a same-kind signed-in account with room, one whose
+ * usage isn't known yet, or none, said as a soft hint (`move`) or as Yoke stopping (`stop`).
+ * Accounts in `full` have cooks paused on a limit, so they have no room whatever they read. */
+function otherAccount(accounts: AccountView[], a: AccountView, nowSec: number, none: "move" | "stop", full: Set<string> = new Set()): string {
+  const kind = PROVIDER[a.provider];
+  // One with no reading yet is unknown, not empty.
+  const others = accounts.filter((o) => o.id !== a.id && o.provider === a.provider && o.logged_in && !full.has(o.id));
+  const roomy = others.find((o) => o.meter && (worstWindow(o, nowSec)?.used_percent ?? 0) < 80);
+  const unread = others.find((o) => !o.meter);
+  if (roomy) return `“${roomy.label}” is also signed in and has room.`;
+  if (unread) return `“${unread.label}” is also signed in; its usage isn't known yet.`;
+  return none === "move"
+    ? `There's no other ${kind} account to move to: add one in Settings → Accounts.`
+    : `There's no other ${kind} account with room, so Yoke will stop working soon. Add one in Settings → Accounts.`;
+}
+
+/** A cook kitchen reports as paused: its pause reason and the account it runs on. */
+export interface PausedCook {
+  paused: string;
+  backend?: string | null;
+  /** Yoke's saved account id; absent for the kitchen's usual login. */
+  account?: string | null;
+}
+
+/** Kitchen's pause reasons that mean a plan, rate or spend limit, not any other stop. */
+const LIMIT_PAUSE = /limit/i;
+
+/** The red banner when kitchen has paused cooks on a limit; it outranks the usage banner, since
+ * a spend limit shows nowhere else. Null when no cook is paused on one. */
+export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec: number): LimitBanner | null {
+  const hit = cooks.filter((c) => LIMIT_PAUSE.test(c.paused));
+  if (!hit.length) return null;
+  const providerOf = (x: PausedCook): AccountView["provider"] => (x.backend === "codex" ? "codex" : "claude");
+  const keyOf = (x: PausedCook) => x.account ?? `${providerOf(x)}-default`;
+  const c = hit[0];
+  const id = keyOf(c);
+  const a = accounts.find((x) => x.id === id);
+  const label = a?.label ?? (c.account ? "an account" : `This Mac's ${PROVIDER[providerOf(c)]} login`);
+  const same = hit.filter((x) => keyOf(x) === id).length;
+  const waiting = same === 1 ? "1 agent on it is waiting" : `${same} agents on it are waiting`;
+  const head = `Yoke paused: “${label}” hit its limit. ${waiting} until it resets.`;
+  const others = hit.length > same ? ` ${hit.length - same} more paused on other accounts.` : "";
+  return { level: "danger", text: `${head}${others}${a ? ` ${otherAccount(accounts, a, nowSec, "stop", new Set(hit.map(keyOf)))}` : ""}` };
 }
