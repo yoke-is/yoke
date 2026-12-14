@@ -45,6 +45,8 @@ pub enum BridgeError {
     Parse(String),
     Invalid(String),
     Store(String),
+    /// A refusal worded for the person; the UI may show it as is.
+    Refused(String),
 }
 
 impl std::fmt::Display for BridgeError {
@@ -57,6 +59,7 @@ impl std::fmt::Display for BridgeError {
             BridgeError::Parse(d) => write!(f, "unexpected output: {d}"),
             BridgeError::Invalid(d) => write!(f, "{d}"),
             BridgeError::Store(d) => write!(f, "settings: {d}"),
+            BridgeError::Refused(d) => write!(f, "{d}"),
         }
     }
 }
@@ -812,15 +815,30 @@ impl KitchenBridge {
         context: Option<&str>,
         author: &Author,
     ) -> Result<Sent> {
+        self.send_ticket_with_id(project, agent, text, context, author, &store::new_id())
+    }
+
+    /// Use a previously saved request id. Callers must never automatically retry
+    /// an uncertain ticket: the remote kitchen may have accepted it already.
+    pub(crate) fn send_ticket_with_id(
+        &self,
+        project: &Project,
+        agent: &str,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+        id: &str,
+    ) -> Result<Sent> {
+        check_id(id)?;
+        crate::agents::check_cook(agent)?;
         if text.trim().is_empty() {
             return Err(BridgeError::Invalid("empty message".into()));
         }
         let k = self.kitchen_of(project)?;
-        let id = store::new_id();
         let guidelines = self.store.guidelines_or_empty();
         let scope = self.scope(project);
         let body = preamble::render_with_risks(
-            &id,
+            id,
             &scope,
             author,
             &guidelines,
@@ -830,7 +848,7 @@ impl KitchenBridge {
         );
         let out = self.kitchen_call(&k.host, &k.name, &["ticket", "--", agent, &body])?;
         Ok(Sent {
-            message_id: id,
+            message_id: id.to_string(),
             ticket: out.trim().to_string(),
         })
     }
@@ -2294,7 +2312,7 @@ done
 case "$1" in
   instructions) cat {dir}/instructions.json 2>/dev/null || echo '{{"instructions":null}}' ;;
   ls) echo '{{"kitchens":[{{"id":"i0","name":"old","cwd":"/old","running":false}},{{"id":"i1","name":"chef","cwd":"/work/chef","running":true}}]}}' ;;
-  status) echo {status} ;;
+  status) printf '%s\n' {status} ;;
   hire) case "$*" in
       *--help*) if [ -e {dir}/kitchen-accounts ]; then echo '      --account <ACCOUNT>  Run a Claude cook under a kitchen.json account'; fi ;;
       *failhire*) echo "no running kitchen" >&2; exit 1 ;;

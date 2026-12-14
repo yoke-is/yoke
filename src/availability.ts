@@ -35,12 +35,12 @@ async function update(command: string, args: Record<string, unknown> = {}) {
     if (mine === generation) { availability.busy = false; render(); }
   }
 }
-export async function refreshAvailability(tick = false) {
+export async function refreshAvailability() {
   if (state.role !== "host" || reading) return;
   reading = true;
   const mine = generation;
   try {
-    const value = await call<Availability>(tick ? "presence_tick" : "presence_state");
+    const value = await call<Availability>("presence_state");
     if (mine === generation) { availability.value = value; availability.error = null; render(); }
   } catch (e) {
     if (mine === generation) { availability.error = (e as UiError).message; render(); }
@@ -69,7 +69,8 @@ export async function configureAvailability(id: string | null, minutes: number) 
 }
 export function startAvailability() {
   void refreshAvailability();
-  window.setInterval(() => void refreshAvailability(true), 5000);
+  // Display only: Yoke sends Away copies from its own background loop.
+  window.setInterval(() => void refreshAvailability(), 5000);
 }
 
 export async function retryAvailability() { await update("presence_retry"); }
