@@ -17,7 +17,7 @@ expect() { # want, then the changed paths
 }
 
 expect false src/main.ts
-expect false src/agents.ts src/styles.css dev/mock.html docs/ci.md AGENTS.md
+expect false src/agents.ts src/styles.css dev/mock.html docs/ci.md README.md
 expect false scripts/changelog/build-changelog.mjs
 expect false scripts/changelog/build-changelog.test.mjs src/main.ts
 expect false src/voice/voiceLog.ts
@@ -38,7 +38,30 @@ expect true .github/workflows/ci.yml
 expect true scripts/notary.sh
 expect true scripts/tests/notary.test.sh
 expect true src/voice/voiceLog.json
+expect true AGENTS.md
+expect true test-fixtures/secret-redaction.json
 expect true package-lock.json
 expect true package.json
+
+# Every file outside src-tauri/ that the Rust code embeds must send a change to the macOS legs,
+# or a change to it alone could break the Rust build or tests without running them.
+root=$(pwd -P)
+found=0
+while IFS=: read -r file rel; do
+  dir=$(dirname "$file")
+  target="$(cd "$dir/$(dirname "$rel")" 2>/dev/null && pwd -P)/$(basename "$rel")"
+  [ -e "$target" ] || { echo "FAIL $file includes $rel, which does not exist"; fail=1; continue; }
+  target=${target#"$root"/}
+  case "$target" in src-tauri/*) continue ;; esac
+  found=1
+  if [ "$(printf '%s\n' "$target" | scripts/ci/needs-macos.sh)" = true ]; then
+    echo "ok   true: $target (embedded by $file)"
+  else
+    echo "FAIL $target is embedded by $file but does not run the macOS legs"
+    fail=1
+  fi
+done < <(grep -rEo 'include_(str|bytes)!\("[^"]+"\)' src-tauri --include='*.rs' |
+  sed -E 's/include_(str|bytes)!\("([^"]+)"\)/\2/')
+[ "$found" = 1 ] || { echo "FAIL found no file outside src-tauri/ embedded by the Rust code"; fail=1; }
 
 exit $fail
