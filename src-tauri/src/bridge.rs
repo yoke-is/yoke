@@ -1119,12 +1119,14 @@ impl KitchenBridge {
             let _guard = target_lock
                 .as_ref()
                 .map(|lock| lock.lock().unwrap_or_else(|e| e.into_inner()));
-            if author.role != Role::Guest {
+            // A guest or a scheduled review has no standing to decline a pending prompt;
+            // the message queues behind it instead.
+            if !matches!(author.role, Role::Guest | Role::Automatic) {
                 match crate::remote_recovery::prepare(self, threads, thread, project, agent) {
                     Ok(recovered) => recovered,
                     Err(error) => {
                         // Only a person's own message is theirs to follow up.
-                        if !matches!(author.role, Role::Agent | Role::Automatic)
+                        if author.role != Role::Agent
                             && crate::remote_recovery::running(self).is_ok()
                         {
                             if let Err(note_error) = crate::remote_recovery::note(threads, thread, project, agent, "<!-- yoke:needs-answer -->\nRemote recovery could not finish. Message not delivered; review the remote agent in Yoke.") {
