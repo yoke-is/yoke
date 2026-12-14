@@ -112,6 +112,8 @@ it("closes the command palette when ⌘, or ⌘/ opens something over it", () =>
   expect(shortcutSheet()).not.toBeNull();
   expect(palette.closeCommandPalette).toHaveBeenCalledTimes(2);
   menu("shortcuts");
+  expect(shortcutSheet()).toBeNull();
+  expect(palette.closeCommandPalette).toHaveBeenCalledTimes(2);
 });
 
 it("leaves the command palette open when ⌘, isn't offered", () => {

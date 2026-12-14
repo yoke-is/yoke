@@ -37,6 +37,12 @@ function host(mode: Mode): boolean {
   return true;
 }
 
+/** Settings and the sheet replace the command palette: left open, it would cover what they show. */
+function replacePalette(): true {
+  closeCommandPalette(false);
+  return true;
+}
+
 function dialog(kind: "bots" | "invite"): boolean {
   const p = selectedProject();
   // Settings and Add project have no toolbar and draw no dialogs.
@@ -49,7 +55,7 @@ function dialog(kind: "bots" | "invite"): boolean {
  *  where the control isn't offered (a guest's missing Settings, Invite while the relay is down)
  *  it does nothing and the key goes on to whatever else wants it. */
 const ACTIONS: Record<string, () => boolean> = {
-  settings: () => host({ kind: "settings" }),
+  settings: () => host({ kind: "settings" }) && replacePalette(),
   swarms: () => host({ kind: "kitchens" }),
   "previous-project": () => step(-1),
   "next-project": () => step(1),
@@ -68,6 +74,7 @@ const ACTIONS: Record<string, () => boolean> = {
   },
   shortcuts: () => {
     sheetOpen = !sheetOpen;
+    if (sheetOpen) replacePalette();
     render();
     return true;
   },
@@ -90,8 +97,6 @@ function step(by: 1 | -1): boolean {
 const REPEATABLE = new Set(["previous-project", "next-project"]);
 /** Shortcuts that still work while a modal is up: Settings and the stop answer to anything, and ⌘/ closes its own sheet. */
 const OVER_MODALS = new Set(["settings", "emergency-stop", "shortcuts"]);
-/** Settings and the sheet replace the command palette: left open, it would cover the view they show. */
-const CLOSES_PALETTE = new Set(["settings", "shortcuts"]);
 const modalOpen = () => !!document.querySelector('[aria-modal="true"], dialog[open]');
 
 /** A key press and the native menu item it also triggers arrive as two events: whichever comes
@@ -105,7 +110,6 @@ function run(id: string, source: "key" | "menu"): boolean {
   }
   if (modalOpen() && !OVER_MODALS.has(id)) return false;
   const ran = ACTIONS[id]?.() ?? false;
-  if (ran && CLOSES_PALETTE.has(id)) closeCommandPalette(false);
   if (ran) last = { id, source, at: now };
   return ran;
 }
