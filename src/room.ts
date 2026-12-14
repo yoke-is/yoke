@@ -161,7 +161,7 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
     if (!retry || retries.get(p.id) !== retry) return;
     retryButton!.disabled = true;
     void run(p, retry);
-  }), "link") : null;
+  }, true), "link") : null;
   const retryControl = retryButton ? tag(retryButton, "Retry sharing this project") : null;
   const noteAttrs: Record<string, string> = retry ? { class: "room-note", role: "alert" } : { class: "room-note" };
   if (!r) {
