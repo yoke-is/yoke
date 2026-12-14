@@ -36,6 +36,19 @@ describe("limitBanner", () => {
     expect(limitBanner([acct("a", "Main", [["5h", 95]])], NOW)?.level).toBe("danger");
   });
 
+  it("warns on the monthly spend cap like any window, with no countdown, and not when its use is unknown", () => {
+    const spend = (used_percent: number | null) => ({ spend: { used_percent, as_of: NOW } });
+    const b = limitBanner([acct("a", "Main", [["5h", 10]], spend(91)), acct("w", "Work", [["5h", 5]])], NOW)!;
+    expect(b.level).toBe("warn");
+    expect(b.text).toBe("Claude account “Main” is at 91% of its monthly spend limit. Agents on it pause at 100% and stay paused until someone resumes them. “Work” is also signed in and has room.");
+    expect(limitBanner([acct("a", "Main", null, spend(96))], NOW)?.level).toBe("danger");
+    expect(limitBanner([acct("a", "Main", [["5h", 10]], spend(null))], NOW)).toBeNull();
+    expect(limitBanner([acct("a", "Main", [["5h", 85]], spend(50))], NOW)!.text).toContain("of its 5-hour limit");
+    // A full cap leaves no room to move agents to.
+    const full = limitBanner([acct("a", "Main", [["5h", 96]]), acct("w", "Work", [["5h", 5]], spend(99))], NOW)!;
+    expect(full.text).not.toContain("“Work” is also signed in and has room");
+  });
+
   it("says Yoke will stop soon when there is no other account to use", () => {
     const b = limitBanner([acct("a", "Main", [["5h", 20], ["7d", 96.2]])], NOW);
     expect(b).toEqual({
