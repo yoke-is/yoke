@@ -128,6 +128,25 @@ describe("resizable panes", () => {
     expect(root.getPropertyValue("--side-w")).toBe("284px");
   });
 
+  it("resizes from the width a narrow window shows, not the saved one", async () => {
+    const { loadPanes, paneHandle } = await import("./panes");
+    loadPanes();
+    const root = document.documentElement.style;
+    const win = document.createElement("div");
+    const side = Object.assign(document.createElement("aside"), { className: "side" });
+    side.getBoundingClientRect = () => ({ width: 200 }) as DOMRect;
+    const handle = paneHandle("side");
+    win.append(side, handle);
+    document.body.append(win);
+    expect(root.getPropertyValue("--side-w")).toBe("232px");
+    handle.dispatchEvent(new PointerEvent("pointerdown", { clientX: 200, cancelable: true }));
+    window.dispatchEvent(new PointerEvent("pointermove", { clientX: 190 }));
+    window.dispatchEvent(new PointerEvent("pointerup", { clientX: 190 }));
+    expect(root.getPropertyValue("--side-w")).toBe("190px");
+    handle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+    expect(root.getPropertyValue("--side-w")).toBe("216px");
+  });
+
   it("ends a drag on pointercancel or when the window loses focus, and ignores other buttons", async () => {
     const { loadPanes, paneHandle } = await import("./panes");
     loadPanes();

@@ -5,12 +5,14 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const css = readFileSync(join(__dirname, "styles.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-const rule = css.match(/(?:^|\n)\.window\s*\{([^}]*)\}/)![1];
+const block = (selector: string) => css.match(new RegExp(`(?:^|\\n)${selector.replace(/\./g, "\\.")}\\s*\\{([^}]*)\\}`))![1];
 
 /** Pixel widths of the sidebar, chat and agents panel for a window `vw` wide and the saved widths. */
-function columns(vw: number, saved: { side?: number; panel?: number } = {}) {
+function columns(vw: number, saved: { side?: number; panel?: number } = {}, noPanel = false) {
   const vars: Record<string, string> = {};
-  for (const [, name, value] of rule.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)) vars[name] = value.trim();
+  const rules = noPanel ? [block(".window"), block(".window.no-panel")] : [block(".window")];
+  for (const r of rules) for (const [, name, value] of r.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)) vars[name] = value.trim();
+  const rule = rules[rules.length - 1];
   if (saved.side) vars["--side-w"] = `${saved.side}px`;
   if (saved.panel) vars["--panel-w"] = `${saved.panel}px`;
   const resolve = (expr: string): number => {
@@ -23,7 +25,7 @@ function columns(vw: number, saved: { side?: number; panel?: number } = {}) {
     return Function(`return ${js}`)() as number;
   };
   const tracks = rule.match(/grid-template-columns:\s*([^;]+);/)![1].trim().split(/\s+(?![^(]*\))/);
-  const [side, , panel] = tracks.map((t) => (t.startsWith("minmax") ? NaN : resolve(t)));
+  const [side, , panel = 0] = tracks.map((t) => (t.startsWith("minmax") ? NaN : resolve(t)));
   return { side, chat: vw - side - panel, panel };
 }
 
@@ -39,5 +41,9 @@ describe("window columns", () => {
     expect(narrow.side).toBeGreaterThanOrEqual(180);
     expect(narrow.panel).toBeGreaterThanOrEqual(200);
     expect(columns(1280, { side: 420, panel: 520 }).chat).toBeGreaterThanOrEqual(360);
+  });
+
+  it("keep the chosen sidebar width at the smallest window when there is no agents panel", () => {
+    expect(columns(760, {}, true)).toEqual({ side: 232, chat: 528, panel: 0 });
   });
 });
