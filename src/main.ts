@@ -1,3 +1,4 @@
+import { limitBar, watchLimits } from "./components/limitBanner";
 import { installCommandPalette } from "./commandPalette";
 import { watchRelay, watchRooms } from "./room";
 import { call, loadProjects, onRender, refreshProject, selectedProject, state, type GuestView } from "./app";
@@ -62,7 +63,9 @@ function renderWindow() {
   // On every screen: whatever the window shows, a stop and its Resume are on it.
   const bar = stopBar();
   root.classList.toggle("is-stopped", bar !== null);
-  const top = bar ? [bar] : [];
+  const limits = limitBar();
+  const top = [bar, limits].filter((x): x is HTMLElement => x !== null);
+  root.classList.toggle("has-bar", top.length > 0);
   if (state.mode.kind !== "settings" && inSettings) {
     // However Settings was left (the breadcrumb, a project, Add project), pick up its bots;
     // a send that finds no bot checks again, in case a save was still landing.
@@ -144,6 +147,7 @@ function start() {
   if (state.role === "guest") watchGuest();
   else {
     startAvailability();
+    watchLimits();
     void loadAliases();
     // Its first sweep needs the project list.
     void loaded.then(startAutoRetire);

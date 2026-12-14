@@ -65,10 +65,13 @@ const mockAccount = (id: string, provider: string, label: string, over: Record<s
   expected_email: null, keychain: !id.endsWith("-default") && provider === "claude", logged_in: true, email: null, warning: null, meter: null, tap: false, pending: false, ...over,
 });
 const meterOf = (...used: number[]) => ({ windows: used.map((u, i) => ({ name: i ? "7-day" : "5-hour", used_percent: u, resets_at: nowSec() + (i ? 400000 : 7200) })), plan: null, as_of: nowSec(), source: "kitchen" });
+// The plan-limit banner: `?accounts&limit=96` sets the first account's 5-hour use; `&solo` leaves
+// it the only Claude account, so the banner says Yoke will stop soon.
+const limitPct = Number(params.get("limit") ?? 62);
 const savedAccounts: Record<string, unknown>[] = params.has("accounts")
   ? [
-      mockAccount("claude-default", "claude", "This Mac's Claude login", { email: "me@example.com", meter: meterOf(62, 81) }),
-      mockAccount("01jwork", "claude", "work@example.com", { email: "work@example.com", meter: meterOf(12, 34) }),
+      mockAccount("claude-default", "claude", "This Mac's Claude login", { email: "me@example.com", meter: meterOf(limitPct, 81) }),
+      ...(params.has("solo") ? [] : [mockAccount("01jwork", "claude", "work@example.com", { email: "work@example.com", meter: meterOf(12, 34) })]),
       mockAccount("codex-default", "codex", "This Mac's Codex login"),
     ]
   : [];
@@ -676,7 +679,9 @@ mockIPC(async (cmd, args) => {
       // As the core does: a kitchen the stop suspended has its agents read "stopped".
       const suspended = mockStop.stopped && !!p && mockStop.kitchens.some((k) => k.host === p.kitchen.host && k.name === p.kitchen.name && k.result === "suspended");
       const resting = (x: KitchenStatus["agents"][number]) => (suspended ? { ...x, state: "stopped" } : x);
-      return { ...status, agents: [...status.agents, ...joined].filter((x) => !retired.has(x.name) && calm(x)).map(atPrompt).map(resting) };
+      // `?limitpause`: kitchen's pause on a spend limit, as the 2026-12 one read, for the red banner.
+      const limitPaused = (x: KitchenStatus["agents"][number]) => (params.has("limitpause") && x.role !== "sous" ? { ...x, state: "paused", paused: "rate_limit: You've hit your monthly spend limit · your weekly limit resets 3pm" } : x);
+      return { ...status, agents: [...status.agents, ...joined].filter((x) => !retired.has(x.name) && calm(x)).map(atPrompt).map(resting).map(limitPaused) };
     }
     case "has_beads":
       return find(a.id)?.kitchen.host === "local";
