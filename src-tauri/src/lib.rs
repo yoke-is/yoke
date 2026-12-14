@@ -3762,6 +3762,17 @@ mod tests {
     }
 
     #[test]
+    fn while_stopped_read_aloud_can_neither_charge_nor_speak_but_can_stop() {
+        for cmd in ["tts_charge", "tts_speak"] {
+            assert_eq!(
+                super::stopped_refusal(true, cmd).unwrap().message,
+                "Everything is stopped. Resume to read a reply aloud."
+            );
+        }
+        assert!(super::stopped_refusal(true, "tts_stop").is_none());
+    }
+
+    #[test]
     fn a_guest_may_only_run_what_is_listed_guest_safe() {
         for cmd in ["bead_write", "bead_set_priority", "bead_show", "agent_type"] {
             assert!(!guest_may(cmd), "{cmd}");
