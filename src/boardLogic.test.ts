@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { NEEDS_YOU_COLOR, STATUS_COLOR, beadMark, beadIdsIn, pillDot, pillWords, buildBoard, plainLabels, citedMessages, columnOf, epicLine, epicRankOrder, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, sizeOf, toggleFilter, undoRankWrites, unblockPlan, APPROVED, type Bead } from "./boardLogic";
+import { NEEDS_YOU_COLOR, STATUS_COLOR, beadMark, blockedWhy, summarizeEpic, beadIdsIn, pillDot, pillWords, buildBoard, plainLabels, citedMessages, columnOf, epicLine, epicRankOrder, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, sizeOf, toggleFilter, undoRankWrites, unblockPlan, APPROVED, type Bead } from "./boardLogic";
 
 function bead(id: string, over: Partial<Bead> = {}): Bead {
   return {
@@ -210,6 +210,27 @@ describe("priority and size", () => {
   });
 });
 
+describe("a task waiting on its person", () => {
+  it("says it needs you rather than blocked, naming any task it also waits on", () => {
+    const blocker = bead("y-1");
+    const byId = new Map([[blocker.id, blocker]]);
+    expect(blockedWhy(bead("y-2", { labels: ["needs-you"] }), byId)).toBe("Needs you");
+    expect(blockedWhy(bead("y-3", { labels: ["blocked", "needs-you"] }), byId)).toBe("Needs you");
+    expect(blockedWhy(bead("y-4", { labels: ["needs-you"], dependencies: [blocks("y-1")] }), byId)).toBe("Needs you; waiting on y-1");
+    expect(blockedWhy(bead("y-5", { labels: ["blocked"] }), byId)).toBe("Marked blocked");
+  });
+
+  it("is counted on its epic's line as needing you, not as blocked", () => {
+    const epic = bead("e", { issue_type: "epic" });
+    const kids = [bead("e.1", { parent: "e", labels: ["needs-you"] }), bead("e.2", { parent: "e", labels: ["blocked"] }), bead("e.3", { parent: "e", status: "closed" })];
+    const all = [epic, ...kids];
+    const s = summarizeEpic(epic, all, new Map(all.map((b) => [b.id, b])));
+    expect([s.blocked, s.needsYou]).toEqual([1, 1]);
+    expect(s.line).toBe("1 of 3 done, 1 blocked, 1 needs you");
+    expect(beadMark(epic, all, new Map(all.map((b) => [b.id, b]))).words).toBe("Epic, 1 blocked");
+  });
+});
+
 describe("epicLine", () => {
   it("reads naturally", () => {
     expect(epicLine({ total: 0, done: 0, working: 0, blocked: 0 })).toBe("No tasks yet");
@@ -218,6 +239,8 @@ describe("epicLine", () => {
     expect(epicLine({ total: 4, done: 1, working: 0, blocked: 0 })).toBe("1 of 4 done");
     expect(epicLine({ total: 4, done: 0, working: 1, blocked: 0 })).toBe("0 of 4 done");
     expect(epicLine({ total: 4, done: 4, working: 0, blocked: 0 })).toBe("All 4 done");
+    expect(epicLine({ total: 3, done: 0, working: 0, blocked: 0, needsYou: 2 })).toBe("Not started, 2 need you");
+    expect(epicLine({ total: 3, done: 1, working: 0, blocked: 1, needsYou: 1 })).toBe("1 of 3 done, 1 blocked, 1 needs you");
   });
 });
 

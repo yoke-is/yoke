@@ -70,6 +70,13 @@ export function columnOf(b: Bead, byId: Map<string, Bead>): Column {
 
 /** One-line reason a blocked card is blocked. */
 export function blockedWhy(b: Bead, byId: Map<string, Bead>): string {
+  if (!needsYou(b)) return heldWhy(b, byId);
+  const blockers = openBlockers(b, byId);
+  return blockers.length ? `Needs you; waiting on ${blockers.join(", ")}` : "Needs you";
+}
+
+/** Why it's in Blocked, setting aside whether it waits on its person. */
+function heldWhy(b: Bead, byId: Map<string, Bead>): string {
   const blockers = openBlockers(b, byId);
   if (blockers.length) return `Waiting on ${blockers.join(", ")}`;
   const label = b.labels.find((l) => BLOCK_LABELS.includes(l));
@@ -103,7 +110,7 @@ export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[
   const blocked = columnOf(b, byId) === "blocked";
   if (!blocked) return null;
   const blockers = openBlockers(b, byId);
-  const why = needsYou(b) ? `${blockedWhy(b, byId)}; it needs you` : blockedWhy(b, byId);
+  const why = needsYou(b) ? `${heldWhy(b, byId)}; it needs you` : heldWhy(b, byId);
   const texts = comments.map((c) => c.text.replace(/\r\n?/g, "\n"));
   let at = texts.length - 1;
   while (at >= 0 && !UNBLOCK.test(texts[at])) at--;
@@ -176,8 +183,7 @@ export function beadMark(b: Bead, all: Bead[], byId: Map<string, Bead>): BeadMar
   const mark = (color: string, words: string) => ({ epic: true, color, words: `Epic, ${words}` });
   if (column === "done" || (s.total > 0 && s.done === s.total)) return mark(STATUS_COLOR.done, "done");
   // A task waiting on its person sits in Blocked too, but it is amber, as the project light is.
-  const blocked = s.blocked - kids.filter((k) => needsYou(k) && columnOf(k, byId) === "blocked").length;
-  if ((column === "blocked" && !needsYou(b)) || blocked) return mark(STATUS_COLOR.blocked, blocked ? `${blocked} blocked` : "blocked");
+  if ((column === "blocked" && !needsYou(b)) || s.blocked) return mark(STATUS_COLOR.blocked, s.blocked ? `${s.blocked} blocked` : "blocked");
   if (needsYou(b) || kids.some(needsYou)) return mark(NEEDS_YOU_COLOR, "needs you");
   if (column === "in_progress" || s.working || s.done) return mark(STATUS_COLOR.in_progress, "on track");
   return mark(STATUS_COLOR.backlog, "not started");
@@ -200,7 +206,10 @@ export interface EpicSummary {
   total: number;
   done: number;
   working: number;
+  /** In Blocked, not counting the tasks waiting on their person. */
   blocked: number;
+  /** In Blocked because they wait on their person. */
+  needsYou: number;
   /** A mini board: every column, even an empty one, so the picture keeps its shape. */
   strip: StripGroup[];
   line: string;
@@ -218,17 +227,19 @@ export function summarizeEpic(epic: Bead, all: Bead[], byId: Map<string, Bead>):
   const tasks = (c: Column) => kids.filter((_, i) => cols[i] === c).map((k) => ({ id: k.id, title: k.title }));
   const p0 = kids.some((k) => k.priority === 0 && k.status !== "closed");
   const count = (c: Column) => cols.filter((x) => x === c).length;
-  const s = { total: cols.length, done: count("done"), working: count("in_progress"), blocked: count("blocked") };
+  const waiting = kids.filter((k, i) => cols[i] === "blocked" && needsYou(k)).length;
+  const s = { total: cols.length, done: count("done"), working: count("in_progress"), blocked: count("blocked") - waiting, needsYou: waiting };
   return { epic, ...s, strip: COLUMNS.map(({ key }) => ({ column: key, tasks: tasks(key) })), line: epicLine(s), p0 };
 }
 
-/** "3 of 5 done, 1 blocked" · "Not started" · "No tasks yet" · "All 4 done". */
-export function epicLine(s: { total: number; done: number; working: number; blocked: number }): string {
+/** "3 of 5 done, 1 blocked, 1 needs you" · "Not started" · "No tasks yet" · "All 4 done". */
+export function epicLine(s: { total: number; done: number; working: number; blocked: number; needsYou?: number }): string {
   if (s.total === 0) return "No tasks yet";
   if (s.done === s.total) return `All ${s.total} done`;
-  const blocked = s.blocked ? `, ${s.blocked} blocked` : "";
-  if (s.done === 0 && s.working === 0) return s.blocked ? `Not started${blocked}` : "Not started";
-  return `${s.done} of ${s.total} done${blocked}`;
+  const waiting = s.needsYou ?? 0;
+  const held = `${s.blocked ? `, ${s.blocked} blocked` : ""}${waiting ? `, ${waiting} ${waiting === 1 ? "needs" : "need"} you` : ""}`;
+  if (s.done === 0 && s.working === 0) return `Not started${held}`;
+  return `${s.done} of ${s.total} done${held}`;
 }
 
 export interface BoardModel {

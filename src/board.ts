@@ -1019,7 +1019,7 @@ class Board {
         [CONTEXT_ATTR]: JSON.stringify(beadContext(b, COLUMNS.find((c) => c.key === column)?.title ?? column, epic?.title ?? null)),
       },
       h("button", { type: "button", class: "t" }, b.title || b.id),
-      blocked ? h("p", { class: "why" }, ...this.references(blockedWhy(b, byId))) : null,
+      blocked ? h("p", { class: needsYou(b) ? "why needs-you" : "why" }, ...this.references(blockedWhy(b, byId))) : null,
       h(
         "div",
         { class: "s" },
