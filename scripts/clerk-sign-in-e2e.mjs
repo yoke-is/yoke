@@ -111,25 +111,39 @@ async function main([mode, email, profile, prefix]) {
     if (secret) {
       checkSecret(secret);
       // Testing tokens are short-lived: mint one, and a fresh one when it is within 20 s of expiring.
-      let t = null;
-      const token = async () => {
-        if (t && Date.now() / 1000 < t.expires_at - 20) return t.token;
+      let t = null, minting = null;
+      const mint = async () => {
         const next = await getJson("https://api.clerk.com/v1/testing_tokens", { method: "POST", headers: { authorization: `Bearer ${secret}` } });
         if (!next.token) throw new Error(`testing token refused: ${next.errors?.[0]?.code ?? next.error ?? "no token"}`);
-        t = { token: next.token, expires_at: Number.isFinite(next.expires_at) ? next.expires_at : Date.now() / 1000 + 60 };
+        const now = Date.now() / 1000;
+        // A missing or already-close expiry counts as a minute, so clock skew can't mint per request.
+        t = { token: next.token, expires_at: Number.isFinite(next.expires_at) && next.expires_at > now + 30 ? next.expires_at : now + 60 };
         log("TESTING TOKEN minted");
         return t.token;
       };
+      const token = async () => {
+        if (t && Date.now() / 1000 < t.expires_at - 20) return t.token;
+        return (minting ??= mint().finally(() => (minting = null)));
+      };
+      const redact = (e) => String(e?.message ?? e).split("\n")[0].replace(/__clerk_testing_token=[^&\s]*/g, "__clerk_testing_token=…").slice(0, 120);
       await token();
       // Every Frontend API call carries the token, and the bot check is waived in the answers.
       await ctx.route(`${issuer}/v1/**`, async (route) => {
+        let res;
         try {
-          const res = await route.fetch({ url: withTestingToken(route.request().url(), await token()) });
+          res = await route.fetch({ url: withTestingToken(route.request().url(), await token()) });
+        } catch (e) {
+          // Nothing was sent: let the request go as the page made it.
+          log("TESTING TOKEN not added:", redact(e));
+          return void (await route.continue().catch(() => {}));
+        }
+        // Sent once already: never resend; answer with Clerk's response, rewritten if possible.
+        try {
           const json = /json/.test(res.headers()["content-type"] ?? "");
           await route.fulfill(json ? { response: res, body: waiveCaptcha(await res.text()) } : { response: res });
         } catch (e) {
-          log("TESTING TOKEN route:", String(e?.message ?? e).split("\n")[0].slice(0, 120));
-          await route.continue().catch(() => {});
+          log("TESTING TOKEN rewrite failed:", redact(e));
+          await route.fulfill({ response: res }).catch((e2) => log("TESTING TOKEN answer lost:", redact(e2)));
         }
       });
     }
