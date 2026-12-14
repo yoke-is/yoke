@@ -1120,14 +1120,10 @@ pub fn act(
                         if let Some(k) =
                             matching_engine(&b, &listed, &target, canonical)?.filter(|k| k.running)
                         {
-                            let elsewhere = k
-                                .cwd
-                                .as_deref()
-                                .is_some_and(|cwd| cwd != canonical && cwd != target.folder);
-                            return Err(failed(if !elsewhere {
-                                "A supervisor is running in that folder. Existing agents were kept; retry setup to reconnect before disconnecting."
-                            } else {
-                                "The swarm saved for this project is running from another folder on that Mac. Existing agents were kept; retry setup to reconnect before disconnecting."
+                            return Err(failed(match k.cwd.as_deref() {
+                                Some(cwd) if cwd == canonical || cwd == target.folder => "A supervisor is running in that folder. Existing agents were kept; retry setup to reconnect before disconnecting.",
+                                Some(_) => "The swarm saved for this project is running from another folder on that Mac. Existing agents were kept; retry setup to reconnect before disconnecting.",
+                                None => "A swarm for this project is still running on that Mac. Existing agents were kept; retry setup to reconnect before disconnecting.",
                             }));
                         }
                         clear_cleanup(&b, &target)?;
