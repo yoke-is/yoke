@@ -525,7 +525,7 @@ async fn auth_delete_account(b: State<'_, Bridge>, expected_user: String) -> R<(
         auth::delete_account(
             &expected_user,
             |token| yoke_account::delete(&relay::base(), token),
-            |user| memory_store::clear(&store, user),
+            |user| memory_store::clear_deleted(&store, user),
         )
     })
     .await
@@ -1671,14 +1671,8 @@ async fn memory_read(
             Ok(found) => found,
             Err(message) => return Ok(sparkle::MemoryState::Error { message }),
         };
-        if let auth::LocalUser::Known(user) = &who {
-            let store = b.store().dir();
-            if let Err(e) = auth::while_user(&who, &mut || memory_store::adopt_legacy(store, user))
-            {
-                return Ok(sparkle::MemoryState::Error {
-                    message: e.to_string(),
-                });
-            }
+        if matches!(who, auth::LocalUser::Known(_)) {
+            memory_store::drop_legacy(b.store().dir());
         }
         if b.config().no_ai_enabled {
             return Ok(sparkle::paused(&dir, &id, "AI Enabled is off on this Mac."));

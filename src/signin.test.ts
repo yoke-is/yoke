@@ -339,6 +339,15 @@ describe("Remove this Mac and Delete account", () => {
     expect(calls()).not.toContain("auth_delete_account");
   });
 
+  it("says so when the person is signed out some other way while it is open", async () => {
+    click(await menu(), "Remove this Mac");
+    expect(dialog().textContent).not.toContain("signed out");
+    who = null;
+    await loadPerson();
+    expect(dialog().querySelector("[role=alert]")!.textContent).toBe("You're signed out now, so there's nothing here to do. Close this.");
+    expect(confirmButton("Remove this Mac").disabled).toBe(true);
+  });
+
   it("shows a plain error on failure, never the raw upstream text, and stays signed in to retry", async () => {
     click(await menu(), "Delete account");
     agree();
