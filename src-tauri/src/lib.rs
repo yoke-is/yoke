@@ -1725,17 +1725,24 @@ async fn memory_feedback(
         if !b.config().sparkle_projects.contains(&id) {
             return Err(BridgeError::Invalid("Memory is off for this project.".into()).into());
         }
-        let (dir, _) = memory_store::current(b.store().dir()).map_err(BridgeError::Invalid)?;
-        Ok(sparkle::feedback(
-            &dir,
-            &id,
-            &moment,
-            dismissed,
-            expected,
-            &b.host_author().name,
-            &|| b.config().sparkle_projects.contains(&id),
-        )
-        .map_err(BridgeError::Invalid)?)
+        let (dir, who) = memory_store::current(b.store().dir()).map_err(BridgeError::Invalid)?;
+        // Held like a read's writes: a sign-out or Delete account can't clear this folder
+        // while a dismiss is writing into it.
+        let mut done = Ok(Vec::new());
+        auth::while_user(&who, &mut || {
+            done = sparkle::feedback(
+                &dir,
+                &id,
+                &moment,
+                dismissed,
+                expected,
+                &b.host_author().name,
+                &|| b.config().sparkle_projects.contains(&id),
+            );
+            Ok(())
+        })
+        .map_err(|e| BridgeError::Invalid(e.to_string()))?;
+        Ok(done.map_err(BridgeError::Invalid)?)
     })
     .await
 }
