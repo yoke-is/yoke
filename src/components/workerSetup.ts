@@ -62,7 +62,8 @@ export function workerSetup(): HTMLElement {
     paint();
   }
   const picker = h("fieldset", { class: "worker-picker" }, h("legend", {}, "Which Mac?"), finding, macs, h("div", { class: "worker-picker-links" }, lookAgain, typeInstead), host.label);
-  async function openFolder(path: string) {
+  async function openFolder(typed: string) {
+    const path = typed.startsWith("/") ? typed : "";
     const where = host.input.value.trim();
     if (!where) { error.textContent = "Pick a Mac first."; return; }
     const mine = ++browsing;
@@ -70,7 +71,7 @@ export function workerSetup(): HTMLElement {
     browser.hidden = false;
     browser.replaceChildren(h("p", { class: "note" }, "Opening folders on that Mac…"));
     try {
-      const got = await call<WorkerFolders>("worker_folders", { host: where, path: path.startsWith("/") ? path : "" });
+      const got = await call<WorkerFolders>("worker_folders", { host: where, path });
       if (mine !== browsing) return;
       const up = parentFolder(got.path);
       const inside = (f: string) => `${got.path === "/" ? "" : got.path}/${f}`;
@@ -85,12 +86,13 @@ export function workerSetup(): HTMLElement {
           button("Close", closeBrowser, "link")));
     } catch {
       if (mine !== browsing) return;
+      const up = path ? parentFolder(path) : null;
       browser.replaceChildren(
         h("p", {}, path
           ? "Yoke couldn't open that folder. Check that the Mac is on with Remote Login turned on and that the folder exists there, or type the folder's path."
           : "Yoke couldn't open folders on that Mac. Check that it's on with Remote Login turned on, or type the folder's path."),
         button("Try again", () => void openFolder(path), "link"),
-        ...(path && parentFolder(path) ? [button("Up one folder", () => void openFolder(parentFolder(path)!), "link")] : []),
+        ...(up ? [button("Up one folder", () => void openFolder(up), "link")] : []),
         ...(path ? [button("Start from the home folder", () => void openFolder(""), "link")] : []),
         button("Close", closeBrowser, "link"));
     }
