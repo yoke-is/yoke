@@ -23,6 +23,6 @@ it.each(["Permission denied", "Permission denied (os error 42)", "No such file o
   const problem = remoteProblem(p, { kind: "unreachable", message });
   expect(problem?.action).not.toContain("Remote Login"); expect(problem?.help).toBe("access");
 });
-it.each(["Host key verification failed", "REMOTE HOST IDENTIFICATION HAS CHANGED!", "WARNING: POSSIBLE DNS SPOOFING DETECTED!", "No ED25519 host key is known for imac and you have requested strict checking."])("offers identity verification for %s", message => {
+it.each(["Host key verification failed", "REMOTE HOST IDENTIFICATION HAS CHANGED!", "WARNING: POSSIBLE DNS SPOOFING DETECTED!", "No ED25519 host key is known for imac and you have requested strict checking.", "imac: Yoke couldn't confirm that the Mac answering is the one this Mac knows as imac."])("offers identity verification for %s", message => {
   expect(remoteProblem(p, { kind: "unreachable", message })).toMatchObject({ label: "Mac identity unverified", help: "identity" });
 });
