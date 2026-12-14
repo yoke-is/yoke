@@ -86,3 +86,18 @@ it("concurrent invite actions create a missing room only once", async () => {
   finish({ online: true, hold: false, members: [], held: [] });
   await Promise.resolve();
 });
+
+it("a later successful read clears an earlier read error", async () => {
+  const { listen } = await import("@tauri-apps/api/event");
+  const { watchRooms } = await import("./room");
+  vi.mocked(listen).mockClear();
+  watchRooms();
+  const changed = vi.mocked(listen).mock.calls.find(([name]) => name === "room-changed")![1] as (e: { payload: string }) => Promise<void>;
+  app.call.mockReset(); app.call.mockRejectedValue(new Error("Sharing store is locked"));
+  const p = { id: "read-then-ok", name: "Yoke" } as any;
+  await prepareInvite(p);
+  expect(roomFacts(p).textContent).toContain("Could not read this project's sharing state.");
+  app.call.mockReset(); app.call.mockResolvedValue(null);
+  await changed({ payload: p.id });
+  expect(roomFacts(p).textContent).not.toContain("Could not read");
+});

@@ -38,6 +38,10 @@ const closing = new Set<string>();
 /** Projects with a saved room that can't be read or reopened, so none can be made. */
 const unreadable = new Set<string>();
 const failedReads = new Set<string>();
+/** A read succeeded: drop the error an earlier failed read left. */
+function readRecovered(id: string) {
+  if (failedReads.delete(id)) { notes.delete(id); unreadable.delete(id); }
+}
 function readFailed(id: string, error: unknown) {
   failedReads.add(id);
   notes.set(id, "Could not read this project's sharing state. Try again.");
@@ -66,6 +70,7 @@ async function load(id: string) {
   loading.add(id);
   try {
     rooms.set(id, await call<RoomView | null>("room_view", { id }));
+    readRecovered(id);
   } catch (e) {
     readFailed(id, e);
   } finally {
@@ -125,7 +130,7 @@ export async function prepareInvite(p: Project) {
     if (!rooms.has(p.id)) {
       const view = await call<RoomView | null>("room_view", { id: p.id });
       if (!rooms.has(p.id)) rooms.set(p.id, view);
-      if (failedReads.delete(p.id)) { notes.delete(p.id); unreadable.delete(p.id); }
+      readRecovered(p.id);
     }
   } catch (e) {
     readFailed(p.id, e);
