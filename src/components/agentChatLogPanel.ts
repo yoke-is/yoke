@@ -2,7 +2,7 @@
 // thread the chat already polls, so opening it starts no new polling.
 import { agentChatLog } from "../agentChatLogic";
 import { render } from "../app";
-import { chat } from "../chat";
+import { chat, writableAgents } from "../chat";
 import { button, h } from "../dom";
 import { drewAllAfterPress, earlierLabel, listWindow, showEarlier, windowStart, type ListWindow } from "../listWindow";
 import type { Project } from "../logic";
@@ -85,7 +85,7 @@ export function agentChatLogPanel(p: Project): HTMLElement | null {
   const drawn = lines.slice(windowStart(l.win, lines.map((e) => e.id)));
   const ids = new Set(drawn.map((e) => e.id));
   for (const [key, row] of l.rows) if (!ids.has(row.dataset.msg!)) l.rows.delete(key);
-  const waiting = new Set(waitingAsks(stored, chat.viewer).filter((e) => e.type === "agent_chat").map((e) => e.id));
+  const waiting = new Set(waitingAsks(stored, chat.viewer, writableAgents(p)).filter((e) => e.type === "agent_chat").map((e) => e.id));
   const hidden = lines.length - drawn.length;
   // One button per log, so keyboard focus stays on it across presses and redraws.
   l.earlier ??= button("", () => earlier(l), "link agent-log-earlier");

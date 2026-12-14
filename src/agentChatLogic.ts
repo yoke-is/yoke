@@ -1,4 +1,4 @@
-import { HOST, inlineText, stripMarkers, waitingAsks, type Author, type ChatEvent } from "./thread";
+import { inlineText, stripMarkers, waitingAsks, type Author, type ChatEvent } from "./thread";
 import { parseMarkdown } from "./markdown";
 
 /** A standalone agent activity record, optionally marked as needing a human answer. */
@@ -20,8 +20,8 @@ export interface AgentChat {
 
 /** The project chat: every human-facing event, plus agent lines still waiting on this viewer.
  *  Routine agent traffic belongs to the agent-to-agent chat log. */
-export function projectChatEvents(events: ChatEvent[], viewer: Author = HOST): ChatEvent[] {
-  const waiting = new Set(waitingAsks(events, viewer).filter((e) => e.type === "agent_chat").map((e) => e.id));
+export function projectChatEvents(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ChatEvent[] {
+  const waiting = new Set(waitingAsks(events, viewer, reachable).filter((e) => e.type === "agent_chat").map((e) => e.id));
   return events.filter((e) => e.type !== "agent_chat" || waiting.has(e.id));
 }
 

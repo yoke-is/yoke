@@ -368,6 +368,9 @@ export function projectCooks(p: Project) {
   return cooksOf(state.status.get(p.id), agents.aliases[p.id]);
 }
 
+/** The agents the person can write to in `p`: a message starting with one's name goes to it. */
+export const writableAgents = (p: Project): Set<string> => new Set(projectCooks(p).map((c) => c.name));
+
 async function sendTo(p: Project, to: string, text: string, context?: string, cook?: string): Promise<boolean> {
   chat.sendError.delete(p.id);
   try {
