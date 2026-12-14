@@ -111,7 +111,9 @@ describe("pauseBanner", () => {
     expect(pauseBanner(main, [{ paused: "server_error: rate limiter unavailable" }], NOW)).toBeNull();
     expect(pauseBanner(main, [{ paused: "billing_error: Your credit balance is too low" }], NOW)!.text).toMatch(/^Agents paused: “Main” hit its limit\./);
     expect(pauseBanner(main, [{ paused: '{"kind":"rate_limit"}' }], NOW)).not.toBeNull();
-    expect(pauseBanner([], [{ paused: "You've hit your usage limit. Try again at 3:00 PM.", backend: "codex" }], NOW)).not.toBeNull();
+    const codex = (said: string) => `${said}\nCodex error: {"message":"You've hit your usage limit. Try again at 3:00 PM."}`;
+    expect(pauseBanner([], [{ paused: codex("Done."), backend: "codex" }], NOW)).not.toBeNull();
+    expect(pauseBanner([], [{ paused: 'Fixed the usage limit banner.\nCodex error: {"message":"stream disconnected"}', backend: "codex" }], NOW)).toBeNull();
     expect(pauseBanner([], [{ paused: "You've hit your usage limit.", backend: "claude" }], NOW)).toBeNull();
   });
 
