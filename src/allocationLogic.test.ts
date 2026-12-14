@@ -29,12 +29,13 @@ describe("allocation", () => {
     for (const at of [-5, 0, 12.4, 50, 99.6, 140]) expect(sum(moveDivider(ids, s, 0, at))).toBe(100);
   });
 
-  it("says Paused at 0% and roughly how many agents otherwise", () => {
-    expect(badgeText(0)).toBe("Paused");
+  it("always shows the share, and says a 0% project gets no agents", () => {
+    expect(badgeText(0)).toBe("0%");
     expect(badgeText(25)).toBe("25%");
     expect(agentsFor(25, 10)).toBe(3);
     expect(agentsFor(25, null)).toBeNull();
-    expect(segmentNote(0, 10)).toBe("Paused");
+    expect(segmentNote(0, 10)).toBe("no agents");
+    expect(segmentNote(0, null)).toBe("no agents");
     expect(segmentNote(10, 10)).toBe("about 1 agent");
     expect(segmentNote(60, 10)).toBe("about 6 agents");
     expect(segmentNote(60, null)).toBe("");

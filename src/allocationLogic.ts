@@ -39,14 +39,14 @@ export function agentsFor(share: number, total: number | null): number | null {
   return total === null ? null : Math.round((total * share) / 100);
 }
 
-/** The badge beside a project's name: its share, or Paused at 0%. */
+/** The badge beside a project's name: its share, 0% included. */
 export function badgeText(share: number): string {
-  return share === 0 ? "Paused" : `${share}%`;
+  return `${share}%`;
 }
 
-/** The line under a segment: how many agents, or what 0% means. */
+/** The line under a segment: about how many agents that share is. */
 export function segmentNote(share: number, total: number | null): string {
-  if (share === 0) return "Paused";
+  if (share === 0) return "no agents";
   const n = agentsFor(share, total);
   return n === null ? "" : `about ${n} agent${n === 1 ? "" : "s"}`;
 }

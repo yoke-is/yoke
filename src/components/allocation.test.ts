@@ -37,7 +37,7 @@ describe("agent allocation", () => {
     expect(allocationBadge("a")).toBeNull();
   });
 
-  it("moves a divider with the keyboard, keeps 100%, and pauses a project at 0%", async () => {
+  it("moves a divider with the keyboard, keeps 100%, and shows a 0% share as it is", async () => {
     allocationBadge("a")!.click();
     await flush();
     let d = show();
@@ -48,8 +48,10 @@ describe("agent allocation", () => {
     expect(allocationBadge("a")!.textContent).toBe("55%");
     expect(allocationBadge("b")!.textContent).toBe("45%");
     localStorage.setItem("yoke.allocation", JSON.stringify({ shares: { a: 100, b: 0 }, agents: null }));
-    expect(allocationBadge("b")!.textContent).toBe("Paused");
-    expect(show().querySelector(".alloc-legend li:last-child")!.textContent).toBe("Site0%Paused");
+    expect(allocationBadge("b")!.textContent).toBe("0%");
+    expect(allocationBadge("b")!.getAttribute("aria-label")).toBe("Site: 0% of agents. Change the split");
+    expect(show().querySelector(".alloc-legend li:last-child")!.textContent).toBe("Site0%no agents");
+    expect(show().textContent).not.toContain("Paused");
   });
 
   it("lets the person type over the estimate, and asks for a number when there is none", async () => {
@@ -64,5 +66,7 @@ describe("agent allocation", () => {
     expect(JSON.parse(localStorage.getItem("yoke.allocation")!).agents).toBe(8);
     expect(show().querySelector(".alloc-legend li")!.textContent).toBe("Yoke50%about 4 agents");
     expect(d.textContent).toContain("Concierges don't follow this split yet");
+    expect(d.textContent).toContain("Once Concierges follow this split, 0% pauses a project and a project with no ready work lends its agents to the others.");
+    expect(d.querySelector(".alloc-rules")).toBeNull();
   });
 });

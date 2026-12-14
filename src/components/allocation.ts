@@ -41,8 +41,8 @@ export function allocationBadge(id: string): HTMLElement | null {
   if (projects().length < 2) return null;
   const share = currentShares()[id] ?? 0;
   const name = projects().find((p) => p.id === id)?.name ?? "";
-  const b = button(badgeText(share), () => openAllocation(), `alloc-badge${share === 0 ? " paused" : ""}`);
-  b.setAttribute("aria-label", `${name}: ${share === 0 ? "paused, 0%" : `${share}%`} of agents. Change the split`);
+  const b = button(badgeText(share), () => openAllocation(), "alloc-badge");
+  b.setAttribute("aria-label", `${name}: ${share}% of agents. Change the split`);
   b.setAttribute("title", "Share of agents. Click to change the split");
   return b;
 }
@@ -149,12 +149,10 @@ function draw(body: HTMLElement) {
     legend,
     h("label", { class: "alloc-total-row" }, "Agents your Macs can run at once ", input, " ", said),
     h(
-      "ul",
-      { class: "alloc-rules muted" },
-      h("li", {}, "A project with no ready work lends its agents to the others until it has work again."),
-      h("li", {}, "0% pauses a project without closing it: its chat and board stay open."),
+      "p",
+      { class: "alloc-pending" },
+      "Concierges don't follow this split yet; Yoke keeps it on this Mac. Once Concierges follow this split, 0% pauses a project and a project with no ready work lends its agents to the others.",
     ),
-    h("p", { class: "alloc-pending" }, "Concierges don't follow this split yet. Yoke keeps it on this Mac so they can once that ships."),
   );
 }
 
