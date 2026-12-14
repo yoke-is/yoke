@@ -1,4 +1,5 @@
 // Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the toolbar's Add agent.
+import { capacitySection } from "./capacity";
 import { aiSettings } from "./aiSettings";
 import "./settings.css";
 import { AUTONOMY_LEVELS, autonomyState, autonomyOverrides, type RiskCode, type RiskSettings } from "./autonomyLogic";
@@ -9,11 +10,13 @@ import { saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
 import { accountsSection } from "./accounts";
 import { phoneSection } from "./phone";
+import { roomListSection } from "./roomList";
 import { onePasswordSection } from "./onePassword";
 import { state } from "./app";
 import { voiceprintSection } from "./voiceprint";
 import { instructionUpdatesSection } from "./instructionUpdates";
 import { stop } from "./stop";
+import { momentNoise } from "./momentNoise";
 import { stopNote } from "./stopLogic";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -42,7 +45,7 @@ interface SettingsData {
   replacements_moved?: string | null;
   /** What new agents start with. */
   instructions: string;
-  sparkle?: { projects: string[]; has_key: boolean };
+  sparkle?: { projects: string[]; agent_projects?: string[]; has_key: boolean };
 }
 
 const TOOLS = ["kitchen", "bd", "plow", "ssh"] as const;
@@ -69,15 +72,26 @@ const msg = (e: unknown) => (e && typeof e === "object" && "message" in e ? Stri
 let view: HTMLElement | null = null;
 let removeScrollListener: (() => void) | null = null;
 let disposeAi: (() => void) | null = null;
+let cancelTry: (() => void) | null = null;
+
+let requestedSection: string | null = null;
+let revealSection: (() => void) | null = null;
+
+/** Select a Settings section, including one whose integration is still loading. */
+export function focusSettingsSection(label: string) {
+  requestedSection = label;
+  revealSection?.();
+}
 
 /** The Settings screen; built once while open so typing survives re-renders. */
-export function settingsView(call: Call, onClose: () => void): HTMLElement {
+export function settingsView(call: Call): HTMLElement {
   if (view) return view;
   const el = h("section", { class: "settings", "aria-label": "Settings" });
   view = el;
   const nav = h("nav", { class: "settings-nav", "aria-label": "Settings sections" });
   const content = h("div", { class: "settings-content" });
   let currentSection = "Autonomy";
+  let settingsLoaded = false;
   let sections: HTMLElement[] = [];
   const updateNav = () => {
     const next = [...content.children].filter((part): part is HTMLElement => part instanceof HTMLElement && part.tagName === "SECTION" && !part.hidden && !!part.querySelector("h2"));
@@ -95,6 +109,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
       return button;
     }));
     highlight(currentSection);
+    revealSection?.();
   };
   const highlight = (label: string) => {
     currentSection = label;
@@ -102,6 +117,21 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
       if (button.textContent === label) button.setAttribute("aria-current", "location");
       else button.removeAttribute("aria-current");
     }
+  };
+  revealSection = () => {
+    if (!settingsLoaded) return;
+    const target = sections.find((part) => part.querySelector("h2")?.textContent === requestedSection);
+    if (!target) return;
+    const label = requestedSection!;
+    queueMicrotask(() => {
+      if (!target.isConnected || requestedSection !== label) return;
+      requestedSection = null;
+      target.scrollIntoView({ block: "start" });
+      highlight(label);
+      const focus = target.querySelector<HTMLElement>("input:not([disabled]), textarea:not([disabled]), button:not([disabled]), select:not([disabled])") ?? target;
+      if (focus === target) target.setAttribute("tabindex", "-1");
+      focus.focus({ preventScroll: true });
+    });
   };
   const onScroll = (event: Event) => {
     const scroller = event.target;
@@ -124,7 +154,6 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
   let data: SettingsData | null = null;
   let status = "";
   const tryLog = h("ul", { class: "try-log", "aria-live": "polite" });
-  let cancelTry: (() => void) | null = null;
 
   const load = async (beforeDraw?: () => void) => {
     try {
@@ -132,6 +161,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
     } catch (e) {
       status = `Can't load settings: ${msg(e)}`;
     }
+    settingsLoaded = true;
     beforeDraw?.();
     draw();
   };
@@ -157,16 +187,13 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
   const ai = aiSettings(call);
   disposeAi = ai.dispose;
   const accounts = accountsSection(call);
+  const capacity = capacitySection(call);
   const phone = phoneSection(call);
+  const roomList = roomListSection(call);
   const onePassword = onePasswordSection(call);
   const yourVoice = voiceprintSection(call);
   const guidelines = h("textarea", { name: "guidelines", rows: "5", "aria-label": "Guidelines", placeholder: "For example: Lead with what needs me. Keep replies short." });
   const instructions = h("textarea", { name: "instructions", rows: "8", "aria-label": "Instructions for new agents", spellcheck: "false" });
-  const sparkleKey = h("input", { type: "password", name: "sparkle_key", "aria-label": "Sparkle API key", autocomplete: "off", spellcheck: "false" });
-  let replacingSparkleKey = false;
-  const focusSparkleKey = () => {
-    (el.querySelector<HTMLInputElement>('input[name="sparkle_key"]') ?? el.querySelector<HTMLButtonElement>("button.replace-sparkle-key"))?.focus({ preventScroll: true });
-  };
   const riskNames = { low: "Low", medium: "Medium", high: "High", very_high: "Very high" } as const;
   const riskInputs = Object.entries(riskNames).map(([key, name]) => ({ key: key as keyof typeof riskNames, name, input: h("textarea", { name: `risk-${key}`, rows: "3", maxlength: "8000", "aria-label": `${name} risk definition` }) }));
   const mergeThreshold = h("select", { "aria-label": "Ask before merging at" }, ...Object.entries(riskNames).map(([key, name]) => h("option", { value: key.replace("_", "-") }, name)));
@@ -373,55 +400,23 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
       box.checked = d?.sparkle?.projects.includes(p.id) ?? false;
       box.addEventListener("change", () => {
         const on = box.checked;
-        save(() => call("set_sparkle", { id: p.id, on }), on ? `${p.name}'s chat will go to Sparkle when you open Memory.` : `${p.name}'s chat no longer goes to Sparkle.`);
+        save(() => call("set_sparkle", { id: p.id, on }), on ? `${p.name}'s chat and agent conversations will go to Sparkle when you open Memory.` : `${p.name}'s chat and agent conversations no longer go to Sparkle.`);
       });
-      return h("label", { class: "check" }, box, `Send ${p.name}'s chat to Sparkle`);
+      // Ticked before agents' conversations with each other were sent: its chat goes without them until the host allows them in Memory.
+      const chatOnly = box.checked && !(d?.sparkle?.agent_projects ?? []).includes(p.id);
+      return h("label", { class: "check" }, box, chatOnly ? `Send ${p.name}'s chat to Sparkle (agents' conversations with each other wait for your OK in Memory)` : `Send ${p.name}'s chat and agent conversations to Sparkle`);
     });
-    sparkleKey.placeholder = "spk_live_…";
-    const saveKey = async (key: string, done: string) => {
-      // WebKit may blur to the body before a clicked button's handler runs.
-      const beganOnBody = document.activeElement === document.body;
-      let restoreFocus = false;
-      await save(async () => {
-        await call("set_sparkle_key", { key });
-        sparkleKey.value = "";
-        replacingSparkleKey = false;
-      }, done, () => {
-        // Capture focus after both calls settle, immediately before rebuilding the controls.
-        restoreFocus = keyControl.contains(document.activeElement) || (beganOnBody && document.activeElement === document.body);
-      });
-      if (restoreFocus && el.isConnected && document.activeElement === document.body) focusSparkleKey();
-    };
-    const saveSparkleKey = btn("Save", () => {
-      const key = sparkleKey.value.trim();
-      if (key) void saveKey(key, "Saved the Sparkle key in your Keychain.");
-    });
-    saveSparkleKey.disabled = !sparkleKey.value.trim();
-    sparkleKey.oninput = () => (saveSparkleKey.disabled = !sparkleKey.value.trim());
-    const keyControl = d?.sparkle?.has_key && !replacingSparkleKey
-      ? h("div", { class: "field" }, "Sparkle API key", h("div", { class: "row" },
-          h("span", { role: "status", "aria-label": "Sparkle API key status" }, "Saved in Keychain"),
-          btn("Replace", () => {
-            replacingSparkleKey = true;
-            sparkleKey.value = "";
-            draw();
-            sparkleKey.focus();
-          }, "replace-sparkle-key"),
-          btn("Remove", () => void saveKey("", "Removed the Sparkle key.")),
+    const keyControl = d?.sparkle?.has_key
+      ? h("div", { class: "field" }, "Legacy Sparkle key", h("div", { class: "row" },
+          h("span", { role: "status", "aria-label": "Sparkle API key status" }, "Saved in Keychain; used when credits aren't available"),
+          btn("Remove", () => void save(() => call("set_sparkle_key", { key: "" }), "Removed the legacy Sparkle key.")),
         ))
-      : h("label", { class: "field" }, "Sparkle API key", h("span", { class: "row" }, sparkleKey, saveSparkleKey,
-          d?.sparkle?.has_key ? btn("Cancel", () => {
-            replacingSparkleKey = false;
-            sparkleKey.value = "";
-            draw();
-            focusSparkleKey();
-          }) : null,
-        ));
+      : null;
 
     const parts: (Node | null)[] = [
-      h("header", { class: "settings-head" }, h("h1", {}, "Settings"), btn("Done", () => close())),
       status ? h("p", { class: "notice" }, status) : null,
       autonomySection,
+      ai.element,
       h(
         "section",
         {},
@@ -447,8 +442,8 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
         }, "save-risk-levels")),
       ),
       accounts,
-      ai.element,
       phone,
+      roomList,
       h(
         "section",
         {},
@@ -461,6 +456,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
         replacementTable,
         h("div", { class: "row" }, btn("Add replacement", addReplacement)),
       ),
+      capacity,
       yourVoice,
       h(
         "section",
@@ -482,9 +478,10 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
         "section",
         {},
         h("h2", {}, "Memory"),
-        h("p", { class: "help" }, "Memory sends a project's chat to Sparkle (sparkle.ai), which finds the decisions, memories and actions in it. Nothing is sent unless you turn a project on here. Sparkle keeps what it's sent, in your Sparkle account."),
+        h("p", { class: "help" }, "Memory sends a project's chat to Sparkle (sparkle.ai), including your agents' conversations, tickets and reports, and Sparkle finds the decisions, memories and actions in it. It sends only when someone opens Memory. Nothing is sent unless you turn a project on here, AI Enabled is on, and credits are available or you saved a Sparkle key in an earlier version. Memory costs 3 credits per minute of Sparkle's measured chat use; with your own key, Sparkle bills your own account instead. Sparkle keeps what it's sent."),
         ...sendBoxes,
         keyControl,
+        momentNoise(call, state.projects),
       ),
       onePassword,
       h("section", {},
@@ -559,20 +556,10 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
         ),
       ),
     ];
-    content.replaceChildren(...parts.slice(1).filter((x): x is Node => x !== null));
+    content.replaceChildren(...parts.filter((x): x is Node => x !== null));
     setRiskSaving(risksSaving);
     updateNav();
-    el.replaceChildren(parts[0]!, h("div", { class: "settings-layout" }, nav, content));
-  }
-
-  function close() {
-    cancelTry?.();
-    removeScrollListener?.();
-    removeScrollListener = null;
-    disposeAi?.();
-    disposeAi = null;
-    view = null;
-    onClose();
+    el.replaceChildren(h("div", { class: "settings-layout" }, nav, content));
   }
 
   draw();
@@ -582,6 +569,10 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
 
 /** Drop the cached screen (e.g. when navigating away). */
 export function closeSettings() {
+  cancelTry?.();
+  cancelTry = null;
+  requestedSection = null;
+  revealSection = null;
   disposeAi?.();
   disposeAi = null;
   removeScrollListener?.();

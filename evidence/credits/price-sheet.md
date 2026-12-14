@@ -1,24 +1,23 @@
 # Memory credit price sheet
 
-Checked 13 December 2026. **Recommend 3 credits per billable conversation minute,
-charged per second (0.05 credit/second).** One credit is $0.01. This is a provisional
+Checked 13 December 2026. **Approved: 3 credits per billable conversation minute,
+charged per second (0.05 credit/second).** One credit is $0.01. This is a published-price
 transfer-cost estimate, not a measurement of Sparkle’s underlying model/hosting cost.
 
 ## Unit and cost
 
-Memory sends text turns, not audio. Sparkle bills whole conversation seconds:
-`ceil(max(final-turn timestamp span, estimated speech seconds, longest audio stream))`.
-Speech is normally 150 words/minute, with language-aware counting. Updating a turn
-does not bill it twice; debit only incremental metered seconds. Reading the results
-stream is not streaming audio. Yoke spaces turns 20 seconds apart and gives each a
-10-second duration: N contiguous turns span `20N − 10` seconds; long text can dominate.
-A reopened conversation, replay or long gap needs its actual meter, not a flat turn fee.
+Memory sends text turns, not audio. It now opens explicit `medium: chat`:
+Sparkle bills chat words at **600 words/minute**, rounded up to whole cumulative
+conversation seconds, ignoring gaps between messages. Its language-aware speech
+estimator supplies the word count. Updating a turn charges only incremental
+metered seconds. Reading results is not streaming audio. Debit authoritative
+retained seconds, rather than estimating charges from timestamps or turn counts.
 
 | Basis | Cost to Yoke | Suggested sale price | Gross margin |
 | --- | ---: | ---: | ---: |
 | Pro marginal conversation minute | $0.015 | $0.03 = 3 credits | ($0.03 − $0.015) / $0.03 = 50% |
 | One billable second | $0.00025 | $0.0005 = 0.05 credit | 50% |
-| Typical additional short turn, 20 seconds (estimate) | $0.005 | 1 credit | 50% |
+| Illustrative 100-word chat turn, 10 seconds (estimate) | $0.0025 | 0.5 credit | 50% |
 | Future audio, one stream, Pro marginal | $0.015 + $0.012 = $0.027/min | 5.4 credits/min | 50% |
 
 Pro costs $29/month including 5,000 live minutes; thereafter $0.015/minute.
@@ -37,29 +36,28 @@ tax and future payment fees are excluded. 50% margin means doubling cost, not ad
 ## What the free 100 credits buys
 
 `100 / 3 = 33⅓ billable minutes = 2,000 seconds`, with estimated marginal cost $0.50.
-**Illustrative day, not observed usage:** 100 short turns in one conversation,
-at most 49 words each: `(20 × 100 − 10) / 60 = 33⅙ minutes`, costing
-99.5 credits, leaving 0.5. That is roughly 50 human/agent exchanges in a day.
-A light 30-turn day costs 29.5 credits. A 300-turn initial catch-up spans 99⅚ minutes
-and would cost 299.5 credits: the free grant cannot pay for that whole batch.
-Dense text or gaps can buy fewer turns; do not advertise a guaranteed turn count.
-The grant is once per new person, not renewed daily. Keep fractional credits in
-integer subunits (at least twentieths of a credit); do not round each request up.
+At 600 words/minute, that is approximately **20,000 chat words**, or **200
+100-word turns** (100 human/agent exchanges). These are illustrative estimates,
+not observed typical use; language-aware counting and per-conversation rounding
+can change them. A 30-turn day at 100 words/turn uses about 5 minutes = 15 credits;
+a 600-turn day uses 100 minutes = 300 credits, so the grant covers about one third
+of that day. The grant is once per person, never a daily refill. One credit has
+1,000,000 integer units, making the approved price exactly **50,000 units/second**.
+The earlier sheet's 20-second timestamp example described legacy speech-mode
+Memory; explicit chat mode supersedes it without changing the approved minute price.
 
 ## Sources and integration limits
 
 - [Public pricing](https://sparkle.ai/pricing), fetched directly on the date above:
   Pro/Scale rates, included minutes, per-second billing, span-or-speech rule and
   $0.012 per audio stream-minute surcharge. Text has no transcription charge.
-- [API meter](https://github.com/sparklecomputer/sparkle/blob/6309028b39204f7416e5b1ebd811eb5701cace08/go/internal/services/conversation/meter.go#L5)
-  and [billing rates](https://github.com/sparklecomputer/sparkle/blob/6309028b39204f7416e5b1ebd811eb5701cace08/go/internal/services/billing/pricing.go#L12).
-- [Partner contract, proposed PR 30](https://github.com/sparklecomputer/sparkle/pull/30)
-  (OPEN when checked), [member cap](https://github.com/sparklecomputer/sparkle/blob/afbe7266631ef0d3bf2148c94309cf52a831b44c/go/internal/services/partner/manager.go#L52):
-  `monthly_minutes` caps **conversation** usage per member per UTC month, including
-  text; it is not an audio-only cap or a dollar/credit ledger. Default Yoke cap is
-  300 minutes ([relay source](../../relay/src/sparkle.ts)); at our price that is
-  900 credits, not the 100-credit grant. Provisioning remains explicitly undeployed
-  pending payer/owner choice ([relay README](../../relay/README.md#memory-provisioning-not-deployed)).
+- [Current chat meter](https://github.com/sparklecomputer/sparkle/blob/d1b85dd3307992501ca8bdadac7e4a29d2273203/go/internal/services/conversation/meter.go#L11)
+  and [billing rates](https://github.com/sparklecomputer/sparkle/blob/d1b85dd3307992501ca8bdadac7e4a29d2273203/go/internal/services/billing/pricing.go#L12).
+- [Partner API](https://github.com/sparklecomputer/sparkle/pull/30) merged. Its
+  original `monthly_minutes` cap and whole-minute usage cannot enforce exact
+  credits across month resets. The funded relay additionally requires cumulative
+  second-level allowance/usage and narrow member-key scopes; an older API fails
+  closed before issuing a funded credential. No deployment is included.
 - [Memory turn construction](../../src-tauri/src/sparkle.rs) (`SLOT`, `MAX_TURNS`,
   live add) and [text-only API calls](../../src-tauri/src/sparkle_live.rs).
 - **Ticket source mismatch:** named `drodio/sparkle` at
@@ -67,5 +65,5 @@ integer subunits (at least twentieths of a credit); do not round each request up
   prices a coding-agent desktop app ($99 license), not Memory’s conversation API.
   Used `sparklecomputer/sparkle`, identified by Yoke’s relay README line 206, instead.
   No standalone spec section or Done-when clause exists in the bead; this sheet
-  follows the ticket’s explicit deliverables. Confirm partner deployment and actual
-  cost agreement before enabling paid metering; this sheet makes no deployment change.
+  follows the ticket’s explicit deliverables. Partner deployment remains an operational prerequisite; DROdio has approved the
+  3-credits/minute price. This sheet makes no deployment change.

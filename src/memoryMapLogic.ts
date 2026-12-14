@@ -24,7 +24,6 @@ export interface MemoryGraph {
 }
 export interface MemoryNavigation {
   focus: string | null;
-  history: string[];
   contextOnly: boolean;
   pages?: Record<string, number>;
 }
@@ -110,16 +109,7 @@ export function neighborhood(graph: MemoryGraph, id: string | null) {
 }
 
 export function visit(nav: MemoryNavigation, id: string) {
-  if (nav.focus === id) return;
-  if (nav.focus) nav.history.push(nav.focus);
   nav.focus = id;
-}
-
-export function goBack(nav: MemoryNavigation, graph: MemoryGraph) {
-  while (nav.history.length) {
-    const id = nav.history.pop()!;
-    if (graph.nodes.has(id)) { nav.focus = id; return; }
-  }
 }
 
 /** Compact labels preserve the recorded words; the detail always keeps the full text. */
