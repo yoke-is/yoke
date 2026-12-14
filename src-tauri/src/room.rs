@@ -214,6 +214,9 @@ pub struct HostRoom {
     path: PathBuf,
     /// Closed by the host: nothing more is handled, sent or saved.
     closed: bool,
+    /// The relay said the host is no longer in the room's organization (4004): not reconnected
+    /// until Yoke starts again, but kept, so rejoining the organization opens it again.
+    cut_off: bool,
     /// The project's bead ids from the last beads snapshot: a guest may draw on these canvases only.
     beads: Option<std::collections::HashSet<String>>,
     /// Canvas parts from guests, until the window takes them.
@@ -266,6 +269,7 @@ impl HostRoom {
             room,
             key,
             closed: false,
+            cut_off: false,
             beads: None,
             canvas: Vec::new(),
             on_canvas: None,
@@ -312,6 +316,10 @@ impl HostRoom {
 
     /// Stop handling anything and forget the record (token and key).
     pub fn close(&mut self) -> io::Result<()> {
+        // Closed already: the file at this path may now be a newer room's for the same project.
+        if self.closed {
+            return Ok(());
+        }
         self.closed = true;
         match std::fs::remove_file(&self.path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
@@ -971,6 +979,14 @@ impl HostRoom {
         self.closed
     }
 
+    pub fn cut_off(&mut self) {
+        self.cut_off = true;
+    }
+
+    pub fn is_cut_off(&self) -> bool {
+        self.cut_off
+    }
+
     /// Withdraw every invite, then remove every member on the relay, dropping
     /// each from the record once the relay confirms, then `close`. If the relay
     /// can't be told, the room stays open with its record (its token is the only
@@ -1016,6 +1032,11 @@ impl HostRoom {
         let from = self.room.shown.min(events.len());
         let mut out = Vec::new();
         for (i, e) in events[from..].iter().enumerate() {
+            // Agent coordination is private to the sending Mac. Older guests
+            // also cannot decode this additive event variant.
+            if matches!(e, Event::AgentChat { .. }) {
+                continue;
+            }
             match fit_event(e.clone()) {
                 Some(e) => out.push(self.out("event", &format!("e{}", from + i), &e)),
                 None => eprintln!("yoke: a thread event is too big to share with the room"),
@@ -1159,6 +1180,7 @@ fn fit_event(mut e: Event) -> Option<Event> {
     let (Event::Sent { text, .. }
     | Event::Reply { text, .. }
     | Event::Posted { text, .. }
+    | Event::AgentChat { text, .. }
     | Event::Bot { text, .. }) = &mut e
     else {
         // A cancel has no text and always fits.
@@ -1173,6 +1195,7 @@ fn fit_event(mut e: Event) -> Option<Event> {
         if let Event::Sent { text, .. }
         | Event::Reply { text, .. }
         | Event::Posted { text, .. }
+        | Event::AgentChat { text, .. }
         | Event::Bot { text, .. } = e
         {
             *text = format!("{body}{notes}");
@@ -2136,6 +2159,41 @@ pub(crate) mod tests {
         h.set_hold(true);
         assert!(!path(d.path(), "P").exists());
         assert_eq!(sous.sent.borrow().len(), 1);
+    }
+
+    #[test]
+    fn private_agent_chat_is_not_shared_with_room_guests() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host_room(d.path());
+        let agent: Event = serde_json::from_value(serde_json::json!({
+            "type":"agent_chat", "id":"a", "at":1,
+            "from":{"name":"AD","project":"P"}, "to":{"name":"AP","project":"R"},
+            "text":"private agent task", "file":"private-request.md"
+        }))
+        .unwrap();
+        let human = Event::Posted {
+            id: "human".into(),
+            at: 2,
+            file: "update.md".into(),
+            text: "Public update".into(),
+        };
+        let events = vec![agent, human];
+        let frames = h.broadcast(&events);
+        assert_eq!(frames.len(), 1);
+        let (_, bytes) = h
+            .key
+            .open(
+                Sender::Host,
+                "event",
+                "r1",
+                frames[0].body.as_deref().unwrap(),
+            )
+            .unwrap();
+        assert!(
+            matches!(serde_json::from_slice::<Event>(&bytes).unwrap(), Event::Posted { text, .. } if text == "Public update")
+        );
+        assert!(h.broadcast(&events).is_empty());
+        assert_eq!(h.room.shown, 2);
     }
 
     #[test]

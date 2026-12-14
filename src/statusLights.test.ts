@@ -8,6 +8,7 @@ const app = vi.hoisted(() => {
 vi.mock("./app", () => app);
 
 const { BEADS_EVERY, LIGHT_MS, lightOf, startLights } = await import("./statusLights");
+const { prompts, waitingAgents } = await import("./agentPrompts");
 const { chat, loadBeadIds, noteBeads } = await import("./chat");
 
 /** Kitchen status answers from `status`, in turn; beads from `beads`. */
@@ -25,10 +26,34 @@ afterEach(() => {
   chat.needsYou.clear();
   chat.inProgress.clear();
   chat.beadClaims.clear();
+  prompts.open.clear();
 });
 
 describe("status lights", () => {
-  it("turns red when a host that was fine stops answering, and stays put on other failures", async () => {
+  it("redraws after a background read only when what it shows changed", async () => {
+    vi.useFakeTimers();
+    const at = (seconds: number) => ({ kitchen_id: "k", agents: [{ name: "a", role: "eng", state: "busy", active: "t1", active_seconds: seconds }] });
+    app.state.status.set("p", at(10));
+    const failed = { kind: "failed", message: "kitchen daemon is not running" };
+    const reads: unknown[] = [at(25), failed, failed];
+    app.call.mockImplementation((async (cmd: string) => {
+      if (cmd !== "kitchen_status") return [];
+      const next = reads.shift();
+      if (next === failed) throw failed;
+      return next;
+    }) as never);
+    app.render.mockClear();
+    startLights();
+    // The ticket clock moves on every read; the live view keeps its own.
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(app.render).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(app.render).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(app.render).toHaveBeenCalledTimes(1);
+  });
+
+  it("surfaces remote failures and turns red when a host stops answering", async () => {
     vi.useFakeTimers();
     const p = app.state.projects[0] as never;
     app.state.status.set("p", { kitchen_id: "k", agents: [{ name: "a", role: "eng", state: "busy", active: "t1" }] });
@@ -36,12 +61,80 @@ describe("status lights", () => {
     answer([() => Promise.reject({ kind: "failed", message: "bd broke" }), () => Promise.reject({ kind: "unreachable", message: "can't reach imac" })]);
     startLights();
     await vi.advanceTimersByTimeAsync(LIGHT_MS);
-    expect(lightOf(p)?.color).toBe("green");
+    expect(app.state.status.get("p")).toEqual({ kind: "failed", message: "bd broke" });
     await vi.advanceTimersByTimeAsync(LIGHT_MS);
     expect(lightOf(p)).toEqual({ color: "red", why: "Can't reach imac" });
   });
 
-  it("turns red when the project's board has a blocked task, read every few rounds", async () => {
+  it("shows amber while another Mac is only slow to answer, and red once it keeps timing out", async () => {
+    vi.useFakeTimers();
+    const p = app.state.projects[0] as never;
+    app.state.status.set("p", busy);
+    const slow = () => Promise.reject({ kind: "timeout", message: "imac took too long to answer" });
+    answer([slow, () => Promise.resolve(busy), slow, slow, slow]);
+    startLights();
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(lightOf(p)).toEqual({ color: "amber", why: "imac is slow to answer" });
+    // An answer in between starts the count again.
+    await vi.advanceTimersByTimeAsync(LIGHT_MS * 2);
+    expect(lightOf(p)?.color).toBe("amber");
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(lightOf(p)?.color).toBe("amber");
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(lightOf(p)).toEqual({ color: "red", why: "Can't reach imac" });
+  });
+
+  it("stays red for items that need the person while another Mac is only slow to answer", async () => {
+    vi.useFakeTimers();
+    const p = app.state.projects[0] as never;
+    app.state.status.set("p", busy);
+    chat.needsYou.set("p", 2);
+    // A good read first, so the timeout below is the first in a row.
+    answer([() => Promise.resolve(busy), () => Promise.reject({ kind: "timeout", message: "imac took too long to answer" })]);
+    startLights();
+    await vi.advanceTimersByTimeAsync(LIGHT_MS * 2);
+    expect(app.state.status.get("p")).toMatchObject({ kind: "timeout" });
+    expect(lightOf(p)).toEqual({ color: "red", why: "2 items need you" });
+  });
+
+  it("replaces stale remote agents when their swarm stops answering", async () => {
+    vi.useFakeTimers();
+    app.state.status.set("p", busy);
+    answer([() => Promise.reject({ kind: "failed", message: "kitchen daemon is not running" })]);
+    startLights();
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(app.state.status.get("p")).toEqual({ kind: "failed", message: "kitchen daemon is not running" });
+  });
+
+  it("keeps known permission prompts through a transient remote failure and recovery", async () => {
+    vi.useFakeTimers();
+    const p = app.state.projects[0] as never;
+    const { promptCards } = await import("./components/promptCard");
+    const ask = { id: "ask", project: "p", agent: "a", question: "Proceed?", options: ["No"] };
+    const recovered = { ...busy, agents: [{ ...busy.agents[0], blocked: { reason: "waiting" } }] };
+    prompts.open.set("p", [ask]);
+    app.state.status.set("p", recovered);
+    let reads = 0;
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "kitchen_status") {
+        if (++reads === 1) throw { kind: "parse", message: "unexpected status" };
+        return recovered;
+      }
+      return cmd === "agent_prompts" ? [ask] : [];
+    });
+    startLights();
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(waitingAgents(p)).toEqual(["a"]);
+    expect(prompts.open.get("p")).toEqual([ask]);
+    expect(promptCards(p)[0].textContent).toContain("Proceed?");
+    expect(promptCards(p)[0].querySelectorAll("button")).toHaveLength(1);
+    expect(app.state.status.get("p")).toEqual({ kind: "parse", message: "unexpected status" });
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(waitingAgents(p)).toEqual(["a"]);
+    expect(app.state.status.get("p")).toEqual(recovered);
+  });
+
+  it("turns amber when the project's board has a task blocked on something else, read every few rounds", async () => {
     vi.useFakeTimers();
     const p = app.state.projects[0] as never;
     app.state.status.set("p", busy);
@@ -53,7 +146,7 @@ describe("status lights", () => {
     expect(lightOf(p)?.color).toBe("green");
     beads = blocked;
     await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY);
-    expect(lightOf(p)).toEqual({ color: "red", why: "1 task is blocked; 1 agent is working" });
+    expect(lightOf(p)).toEqual({ color: "amber", why: "1 task is blocked; 1 agent is working" });
     expect(chat.blocked.get("p")).toBe(1);
     // A board that can no longer be read doesn't keep claiming blocked tasks.
     answer(Array.from({ length: 20 }, () => () => Promise.resolve(busy)), () => Promise.reject({ kind: "failed", message: "bd broke" }));
@@ -96,7 +189,7 @@ describe("status lights", () => {
     expect(app.render).toHaveBeenCalled();
   });
 
-  it("goes amber for a task that needs the person, and green or gray from the project's own tasks, read every few rounds", async () => {
+  it("goes red for a task that needs the person, and green or gray from the project's own tasks, read every few rounds", async () => {
     vi.useFakeTimers();
     const p = app.state.projects[0] as never;
     app.state.status.set("p", busy);
@@ -112,18 +205,18 @@ describe("status lights", () => {
     expect(lightOf(p)).toEqual({ color: "green", why: "1 task is in progress; 1 agent is working" });
     beads = [task("w", "in_progress"), task("t", "open", ["needs-you"])];
     await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY);
-    expect(lightOf(p)).toEqual({ color: "amber", why: "1 item needs you; 1 agent is working" });
+    expect(lightOf(p)).toEqual({ color: "red", why: "1 task is blocked; 1 item needs you; 1 agent is working" });
     beads = [task("w", "in_progress"), task("t", "open", ["needs-you"]), task("b", "blocked")];
     await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY);
     expect(lightOf(p)?.color).toBe("red");
   });
 
-  it("goes amber while an agent's marked question waits on the person's answer", () => {
+  it("goes red while an agent's marked question waits on the person's answer", () => {
     const p = app.state.projects[0] as never;
     app.state.status.set("p", busy);
     const ask = "<!-- yoke:needs-answer -->\nWhich account should I bill?";
     chat.threads.set("p", [{ type: "posted", id: "o1", at: 2, file: "o1.md", text: ask }]);
-    expect(lightOf(p)).toEqual({ color: "amber", why: "1 question waits on your answer; 1 agent is working" });
+    expect(lightOf(p)).toEqual({ color: "red", why: "1 question waits on your answer; 1 agent is working" });
     chat.threads.set("p", [{ type: "posted", id: "o1", at: 2, file: "o1.md", text: ask }, { type: "sent", id: "m", at: 3, text: "The team one", to: "p", label: "Concierge" }]);
     expect(lightOf(p)?.color).toBe("green");
     chat.threads.delete("p");

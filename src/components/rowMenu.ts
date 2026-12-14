@@ -33,14 +33,18 @@ document.addEventListener(
   true,
 );
 
-/** A menu entry: closes the menu, then acts. */
-export function menuItem(label: string, act: () => void): HTMLElement {
-  const i = button(label, () => {
+/** A menu entry: closes the menu, then acts. A `hint` is a line under the label saying what it does. */
+export function menuItem(label: string, act: () => void, hint?: string): HTMLElement {
+  const i = button(hint ? [h("span", { class: "menu-label" }, label), h("span", { class: "menu-hint" }, hint)] : label, () => {
     openKey = null;
     act();
     render();
   });
   i.setAttribute("role", "menuitem");
+  if (hint) {
+    i.setAttribute("aria-label", label);
+    i.setAttribute("aria-description", hint);
+  }
   return i;
 }
 

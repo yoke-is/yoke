@@ -4,5 +4,7 @@
 <dict>
 	<key>NSCameraUsageDescription</key>
 	<string>Yoke uses the camera only to scan the pairing code your Mac shows.</string>
+	<key>YokeAPNsEnvironment</key>
+	<string>sandbox</string>
 </dict>
 </plist>

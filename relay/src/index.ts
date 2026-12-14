@@ -1,16 +1,18 @@
 import { CreditAccount, credits, type CreditEnv } from "./credits";
 import { memory, type SparkleEnv } from "./sparkle";
+import { deleteAccount } from "./account";
 import { joinResponse } from "./join";
+import { Directory, Mailbox, mail, type MailEnv } from "./mail";
 import { ClerkUnavailable, membership, verifyToken, type ClerkEnv } from "./clerk";
 import { Room, randomHex } from "./room";
 
-export { Room, CreditAccount };
+export { Room, CreditAccount, Directory, Mailbox };
 
 interface RateLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
-export interface Env extends ClerkEnv, SparkleEnv, CreditEnv {
+export interface Env extends ClerkEnv, SparkleEnv, CreditEnv, MailEnv {
   ROOMS: DurableObjectNamespace<Room>;
   ROOMS_RL?: RateLimiter;
   AUTH_TIMEOUT_MS?: string;
@@ -22,6 +24,11 @@ const PROTOCOL = 2;
 
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
+
+/** Project rooms one account may own at once; control rooms don't count. */
+export const ROOM_QUOTA = 50;
+/** What the app shows when POST /api/rooms answers room_quota. */
+export const ROOM_QUOTA_MESSAGE = `You've reached ${ROOM_QUOTA} rooms. Delete a room you no longer use to make a new one.`;
 
 async function createRoom(request: Request, env: Env): Promise<Response> {
   if (env.ROOMS_RL) {
@@ -46,9 +53,27 @@ async function createRoom(request: Request, env: Env): Promise<Response> {
   }
   if (!person) return json({ error: "not_member" }, 403);
   const room = randomHex(16);
-  const created = await env.ROOMS.get(env.ROOMS.idFromName(room)).init(org, token.user, person, kind, room);
+  const directory = env.DIRECTORY.get(env.DIRECTORY.idFromName(token.user));
+  if (!(await directory.claimRoom(room, org, kind, ROOM_QUOTA))) return json({ error: "room_quota", message: ROOM_QUOTA_MESSAGE }, 403);
+  let created = false;
+  try {
+    created = await env.ROOMS.get(env.ROOMS.idFromName(room)).init(org, token.user, person, kind, room);
+  } finally {
+    // A room that wasn't made must not hold one of the person's slots.
+    if (!created) await directory.releaseRoom(room);
+  }
   if (!created) return json({ error: "conflict" }, 409);
   return json({ room, org, kind }, 201);
+}
+
+/** The rooms the caller created and hasn't deleted, with the quota their project rooms count against. */
+async function listRooms(request: Request, env: Env): Promise<Response> {
+  const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
+  const token = await verifyToken(bearer, env);
+  if (!token) return json({ error: "unauthorized" }, 401);
+  if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `rooms:${token.user}` })).success) return json({ error: "rate_limited" }, 429);
+  const rooms = await env.DIRECTORY.get(env.DIRECTORY.idFromName(token.user)).rooms();
+  return json({ rooms, quota: ROOM_QUOTA });
 }
 
 /** The name of an org the caller belongs to: Clerk's token names it only when two or more orgs were granted. */
@@ -79,13 +104,27 @@ export default {
     }
 
     if (pathname === "/api/rooms") {
-      return request.method === "POST" ? createRoom(request, env) : json({ error: "method_not_allowed" }, 405);
+      if (request.method === "POST") return createRoom(request, env);
+      return request.method === "GET" ? listRooms(request, env) : json({ error: "method_not_allowed" }, 405);
+    }
+
+    // Deleting the room itself; the room checks that the caller is its host.
+    const d = pathname.match(/^\/api\/rooms\/([0-9a-f]{32})$/);
+    if (d) {
+      if (request.method !== "DELETE") return json({ error: "method_not_allowed" }, 405);
+      const url = new URL(request.url);
+      url.pathname = "/";
+      return env.ROOMS.get(env.ROOMS.idFromName(d[1])).fetch(new Request(url, request));
     }
 
     const o = pathname.match(/^\/api\/orgs\/(org_\w+)$/);
     if (o) return request.method === "GET" ? orgName(request, env, o[1]) : json({ error: "method_not_allowed" }, 405);
 
     if (pathname === "/api/credits") return credits(request, env);
+
+    if (pathname === "/api/account") return deleteAccount(request, env);
+
+    if (pathname.startsWith("/api/mail/")) return mail(request, env, pathname.slice("/api/mail".length));
 
     if (pathname.startsWith("/api/memory/")) return memory(request, env, pathname.slice("/api/memory".length));
 

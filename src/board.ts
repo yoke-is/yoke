@@ -4,13 +4,18 @@
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
 import "./board.css";
+import "./boardEpicPills.css";
+import { markdownTable } from "./components/markdownTable";
 import { taskIdPill, type TaskPillOptions } from "./components/taskIdPill";
+import { watchEpicPillOverflow } from "./epicPillOverflow";
 import { riskOf } from "./riskLogic";
+import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
 import { keepingScroll } from "./scroll";
 import { taskTextRuns } from "./taskTextLogic";
 import { chiclet } from "./components/chiclet";
 import { markIcon } from "./components/beadMark";
 import { epicBoard } from "./components/epicBoard";
+import { closesOnEscape } from "./components/sidePanel";
 import { ChevronDown, ChevronRight, GitPullRequest, MessageSquare, Send, Undo2, X } from "lucide";
 import {
   beadLabel,
@@ -20,10 +25,12 @@ import {
   isEpic,
   summarizeEpic,
   blockedWhy,
+  needsYou,
   buildBoard,
   columnOf,
   columnTitle,
   commentTicket,
+  newestComments,
   moveComment,
   moveTicket,
   moveTo,
@@ -45,7 +52,7 @@ import {
   unblockPlan,
   APPROVED,
 } from "./boardLogic";
-import { icon } from "./components/icons";
+import { CanvasIcon, icon } from "./components/icons";
 import { codeBlock, codeChip, codeRuns } from "./components/codeSnippet";
 import { isDrag } from "./drag/selection";
 import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
@@ -60,7 +67,9 @@ import { messageImage } from "./components/messageImage";
 import { messageReferences } from "./components/messageReference";
 import { memoryReferences } from "./components/memoryReference";
 import { decorateMessageReferences } from "./components/messageReference";
-import { taskMedia, type ChatImage } from "./taskMediaLogic";
+import { taskMedia, type TaskMedia } from "./taskMediaLogic";
+import { pageSummary } from "./pageMediaLogic";
+import { connectionsRunning } from "./stopSignal";
 import { taskMediaGrid } from "./components/taskMedia";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -71,7 +80,7 @@ export const TOAST_MS = 8000;
 
 /** The chat messages that name a bead, and a way to show one in the chat. */
 export interface ChatLinks {
-  media?: (id: string, sources: string[]) => ChatImage[];
+  media?: (id: string, sources: string[]) => TaskMedia[];
   mentions: (id: string) => BeadMention[];
   show: (key: string) => void;
   /** Start a chat message about a bead ("re: <id> "), shown in the chat. */
@@ -115,6 +124,7 @@ export interface DetailPresentation {
 
 class Board {
   readonly el = h("section", { class: "board-view", "aria-label": "Board" });
+  private readonly resize = taskPanelResize(this.el);
   /** What each render redraws. The canvas sits beside it, so a render never remounts the editor. */
   private readonly content = h("div", { class: "board-content" });
   /** The open card's canvas, if its Canvas tab is open. */
@@ -159,7 +169,7 @@ class Board {
   private expandedMentions = new Set<string>();
   /** The mentions the open panel last drew, keyed, so a new one in the chat redraws it. */
   private drawnMentions: BeadMention[] = [];
-  private drawnMedia: ChatImage[] = [];
+  private drawnMedia: TaskMedia[] = [];
   /** The panel's half-typed comment, kept across re-renders. */
   private draft = "";
   private note: { text: string; undo?: () => void; timer?: number } | null = null;
@@ -183,6 +193,7 @@ class Board {
   private onCards: ReadonlyMap<string, Worker[]> = new Map();
   private onCardsKey = "";
   private drawnStartReason: string | null = null;
+  private stopPillOverflow = () => {};
 
   constructor(
     readonly project: Project,
@@ -209,7 +220,9 @@ class Board {
       if (this.rankMenu && !(ev.target as Element).closest?.(".rank-menu, .rank")) this.closeMenu();
     }, true);
     this.el.addEventListener("keydown", (ev) => {
-      if ((this.menu || this.rankMenu) && ev.key === "Escape") this.closeMenu();
+      if (!(this.menu || this.rankMenu) || ev.key !== "Escape") return;
+      ev.preventDefault();
+      this.closeMenu();
     });
     this.render();
   }
@@ -223,6 +236,8 @@ class Board {
 
   stop() {
     this.stopped = true;
+    stopTaskPanelResize(this.el);
+    this.stopPillOverflow();
     window.clearInterval(this.timer);
     // The board is going away: save what it can, and close the canvas whatever the answer.
     void this.closeCanvas(true);
@@ -320,7 +335,7 @@ class Board {
     const from = columnOf(b, byId);
     if (from === to) return false;
     // A blocker or a blocked/stalled label keeps the card in Blocked whatever its status says.
-    if (columnOf({ ...b, status: DROP_STATUS[to] }, byId) !== to) {
+    if (columnOf({ ...b, status: DROP_STATUS[to], labels: to === "blocked" ? b.labels : b.labels.filter((l) => l !== "needs-you") }, byId) !== to) {
       this.toast(`Can't move ${b.id} to ${columnTitle(to)}: ${blockedWhy(b, byId)}.`);
       return false;
     }
@@ -592,7 +607,7 @@ class Board {
 
   private tabs(id: string, on: "details" | "canvas"): HTMLElement {
     const tab = (key: "details" | "canvas", label: string, go: () => void) => {
-      const b = h("button", { type: "button", role: "tab", "aria-selected": String(key === on) }, label);
+      const b = h("button", { type: "button", role: "tab", "aria-selected": String(key === on) }, key === "canvas" ? icon(CanvasIcon, 14) : null, label);
       b.addEventListener("click", go);
       return b;
     };
@@ -652,15 +667,19 @@ class Board {
   }
 
   private renderContent() {
+    if (!this.detail) stopTaskPanelResize(this.el);
     this.onCards = this.workers();
     this.onCardsKey = workersKey(this.onCards);
     this.drawnStartReason = this.startReason();
     const active = document.activeElement;
+    const focusedResize = active === this.resize;
     const focusedClose = active instanceof HTMLElement && this.el.contains(active) && active.matches(".drawer button.close");
     // A field being typed in is drawn anew: put the caret back where it was.
     const field = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? active : null;
     const keep = field && this.el.contains(field) ? { name: field.name, value: field.value, at: field.selectionStart } : null;
+    this.stopPillOverflow();
     this.content.replaceChildren(...this.body());
+    this.stopPillOverflow = watchEpicPillOverflow(this.content);
     const again = keep && this.el.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[name="${keep.name}"]`);
     if (again && keep) {
       again.value = keep.value;
@@ -671,12 +690,13 @@ class Board {
     if (drawer) {
       const close = drawer.querySelector<HTMLElement>("button.close");
       if (this.focusDrawer || (focusedClose && !again)) close?.focus({ preventScroll: true });
+      else if (focusedResize && !again) this.resize.focus({ preventScroll: true });
       this.focusDrawer = false;
     }
   }
 
   private body(): Node[] {
-    if (!this.presentation && !this.project.folder && !this.room) return [this.state("This project has no folder yet.", "Yoke learns it from the kitchen once it can reach it.")];
+    if (!this.presentation && !this.project.folder && !this.room) return [this.state("This project has no folder yet.", "Yoke learns it from the swarm once it can reach it.")];
     if (this.error && !this.presentation) return [this.errorState(this.error)];
     if (!this.beads && !this.presentation) return [this.state("Loading tasks…")];
     const known = this.beads ?? [];
@@ -724,7 +744,7 @@ class Board {
     if (this.presentation && this.error) nodes.push(this.errorState(this.error));
     if (this.menu) nodes.push(this.priorityMenu(this.menu));
     if (this.rankMenu) nodes.push(this.rankChoices(this.rankMenu, model.epics));
-    if (this.detail) nodes.push(this.drawer(this.detail.id, this.room ? this.shared(this.detail.id) : this.detail.data));
+    if (this.detail) nodes.push(h("div", { class: "task-panel-shade", "aria-hidden": "true" }), this.drawer(this.detail.id, this.room ? this.shared(this.detail.id) : this.detail.data));
     if (this.blocking) nodes.push(this.reasonPrompt(this.blocking));
     if (this.note) {
       const n = this.note;
@@ -769,7 +789,11 @@ class Board {
       e.preventDefault();
       go(true);
     });
-    form.addEventListener("keydown", (e) => e.key === "Escape" && go(false));
+    form.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      go(false);
+    });
     queueMicrotask(() => reason.isConnected && document.activeElement !== reason && reason.focus());
     return form;
   }
@@ -1000,7 +1024,7 @@ class Board {
         if (run.kind === "pr") void this.call("open_url", { url: run.url }).catch((err) => this.toast(`Couldn't open the link: ${asUiError(err).message}`));
       });
       return pill;
-    })));
+    }), this.project.id));
   }
 
   private card(b: Bead, byId: Map<string, Bead>): HTMLElement {
@@ -1019,7 +1043,7 @@ class Board {
         [CONTEXT_ATTR]: JSON.stringify(beadContext(b, COLUMNS.find((c) => c.key === column)?.title ?? column, epic?.title ?? null)),
       },
       h("button", { type: "button", class: "t" }, b.title || b.id),
-      blocked ? h("p", { class: "why" }, ...this.references(blockedWhy(b, byId))) : null,
+      blocked ? h("p", { class: needsYou(b) ? "why needs-you" : "why" }, ...this.references(blockedWhy(b, byId))) : null,
       h(
         "div",
         { class: "s" },
@@ -1180,7 +1204,7 @@ class Board {
       const on = this.onCards.get(b.id);
       const worked = on?.length ? workerLine(on) : null;
       const size = sizeOf(b);
-      const labels = plainLabels(b);
+      const labels = plainLabels(known);
       const risk = this.riskPill(b);
       body = [
         this.room ? h("h2", {}, b.title) : this.titleField(b),
@@ -1209,16 +1233,21 @@ class Board {
 
         this.mediaSection(data),
         this.mentionsSection(b.id),
-        // An epic's tasks as a mini board, a bar per task that opens it.
-        isEpic(known) ? epicBoard(summarizeEpic(known, this.beads ?? [], byId).strip, (task) => void this.open(task), true) : null,
+        // Each child as its task ID pill, under its status column.
+        isEpic(known) ? epicBoard(summarizeEpic(known, this.beads ?? [], byId).strip, (task) => void this.open(task), (id, open) => {
+          const child = byId.get(id)!;
+          const pill = this.identityPill(child, byId, { open });
+          pill.title = `${child.title}\n${pill.title}`;
+          return pill;
+        }) : null,
         this.room ? (hasCanvas(b.issue_type) ? this.hostCanvasesSection(b.id) : null) : this.canvasesSection(b.id, data.comments),
         // The host's snapshot carries no comments: say so rather than count none.
         this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : h("h3", {}, `Comments (${data.comments.length})`),
-        ...data.comments.map((c) =>
+        this.room ? null : this.commentBox(b),
+        ...newestComments(data.comments).map((c) =>
           h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("div", { class: "text" }, ...this.mediaProse(c.text))),
 
         ),
-        this.room ? null : this.commentBox(b),
       ].filter((n): n is HTMLElement => n !== null);
     }
     // A guest's canvas arrives with live rooms; until then only the host draws.
@@ -1231,11 +1260,9 @@ class Board {
     }
     const actions = h("span", { class: "drawer-actions" }, talk, close);
     const head = h("div", { class: "drawer-head" }, this.idChip(id, data), canvas ? this.tabs(id, "details") : "", actions);
-    const panel = h("aside", { class: "drawer", "aria-label": "Task details", "data-scroll-scope": `task:${this.project.id}:${id}` }, head, ...body);
+    const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, this.resize, h("div", { class: "task-panel-content", "data-scroll-scope": `task:${this.project.id}:${id}` }, head, ...body));
     for (const text of panel.querySelectorAll<HTMLElement>(".desc, .comment p, .comment .text")) decorateMessageReferences(text, (id) => this.links.show(id));
-    panel.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape") this.close();
-    });
+    closesOnEscape(panel, () => void this.close());
     return panel;
   }
 
@@ -1250,7 +1277,7 @@ class Board {
   /** The header uses the same identity and metadata as a Board card. */
   private idChip(id: string, data: BeadDetail | UiError | null): HTMLElement {
     const focus = () => {
-      const target = this.el.querySelector<HTMLElement>(".drawer .title-edit, .drawer h2, .drawer .error, .drawer > p.muted");
+      const target = this.el.querySelector<HTMLElement>(".drawer .title-edit, .drawer h2, .drawer .error, .task-panel-content > p.muted");
       if (target && !target.matches("input, textarea")) target.tabIndex = -1;
       target?.focus({ preventScroll: true });
     };
@@ -1281,10 +1308,11 @@ class Board {
     }
     return h(
       "section",
-      { class: plan.blocked ? "unblock" : "unblock needs-you", "aria-label": plan.blocked ? "Why it's blocked" : "What it needs from you" },
-      h("h3", {}, plan.blocked ? "Blocked" : "Needs you"),
+      { class: needsYou(b) ? "unblock needs-you" : "unblock", "aria-label": needsYou(b) ? "What it needs from you" : "Why it's blocked" },
+      h("h3", {}, needsYou(b) ? "Needs you" : "Blocked"),
       // "Needs you" is already the whole reason; a blocked card says what blocks it.
       plan.blocked ? h("div", { class: "why" }, ...this.references(plan.why)) : null,
+      plan.needsExplanation ? h("p", { class: "muted" }, "This request uses internal terms. Ask the Concierge to explain the steps in plain words.") : null,
       h("div", { class: "how" }, h("b", {}, "To unblock: "), ...this.references(plan.how)),
       actions.length ? h("div", { class: "unblock-actions" }, ...actions) : null,
     );
@@ -1323,13 +1351,15 @@ class Board {
     return blocks.flatMap((b): HTMLElement[] => {
       if (b.kind === "image") return [];
       if (b.kind === "p") return [h("p", {}, ...inline(b.inline))];
+      if (b.kind === "code" && b.lang === "preview") return [];
       if (b.kind === "code") return [codeBlock(b.text)];
+      if (b.kind === "table") return [markdownTable(b, inline)];
       const items = b.items.map((item) => h("li", {}, ...inline(item)));
       return [b.kind === "ul" ? h("ul", {}, ...items) : h("ol", { start: String(b.start) }, ...items)];
     });
   }
 
-  private mediaFor(data: BeadDetail): ChatImage[] {
+  private mediaFor(data: BeadDetail): TaskMedia[] {
     const sources = [data.bead.description ?? "", ...data.comments.map((c) => c.text)];
     return this.links.media?.(data.bead.id, sources)
       ?? taskMedia([], data.bead.id, [...sources, ...this.links.mentions(data.bead.id).map((m) => m.text)]);
@@ -1338,7 +1368,7 @@ class Board {
   private mediaSection(data: BeadDetail): HTMLElement | null {
     const images = this.mediaFor(data);
     this.drawnMedia = images.map((image) => ({ ...image }));
-    return taskMediaGrid(images);
+    return taskMediaGrid(images, { scope: `${this.project.id}:${data.bead.id}:task-media`, guest: this.room, running: () => connectionsRunning(), open: url => this.call("open_url", { url }), frame: url => this.call<string>("page_preview_open", { url }), show: key => this.links.show(key) });
   }
 
   /** The chat messages that name this card, newest first, behind a toggle; expand locally or jump to chat. */
@@ -1389,9 +1419,10 @@ class Board {
   private mentionBody(text: string): HTMLElement[] {
     const inline = this.snippetPills(true);
     return parseMarkdown(text).map((block) => {
+      if (block.kind === "table") return markdownTable(block, inline);
       if (block.kind === "image") return h("p", {}, block.alt);
       if (block.kind === "p") return h("p", {}, ...inline(block.inline));
-      if (block.kind === "code") return h("pre", {}, h("code", {}, block.text));
+      if (block.kind === "code") return h("pre", {}, h("code", {}, pageSummary(block) ?? block.text));
       const items = block.items.map((item) => h("li", {}, ...inline(item)));
       return block.kind === "ul" ? h("ul", {}, ...items) : h("ol", { start: String(block.start) }, ...items);
     });
@@ -1436,7 +1467,7 @@ class Board {
     if (!id || !this.el.querySelector(".drawer .mentions-in-chat, .drawer .mentions-none")) return;
     const data = this.room ? this.shared(id) : this.detail?.data;
     const media = data && !("kind" in data) ? this.mediaFor(data) : [];
-    const sameMedia = media.length === this.drawnMedia.length && media.every((image, i) => image.src === this.drawnMedia[i].src && image.alt === this.drawnMedia[i].alt);
+    const sameMedia = media.length === this.drawnMedia.length && media.every((image, i) => Object.keys(image).length === Object.keys(this.drawnMedia[i]).length && Object.entries(image).every(([key, value]) => key === "source" ? JSON.stringify(value) === JSON.stringify(this.drawnMedia[i].source) : value === this.drawnMedia[i][key as keyof TaskMedia]));
     if (sameMentions(this.links.mentions(id), this.drawnMentions) && sameMedia) return;
     const focused = document.activeElement as HTMLElement | null;
     const onToggle = focused?.classList.contains("mentions-toggle");

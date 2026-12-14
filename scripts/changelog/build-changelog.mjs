@@ -19,6 +19,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { upgradeNotice } from "./release-copy.mjs";
 
 export const MODEL = "claude-haiku-5-5";
 const BATCH = 8;
@@ -51,7 +52,8 @@ Skip only when there is genuinely nothing a user would notice.
 HARD RULES (never violate):
 1. NO PII. Never include a specific person's name, email, company, or handle, not even ones in the commit. Say "a user", "someone".
 2. NO secrets, credentials, keys, environment variable names, file paths, or infrastructure detail.
-3. NO ticket or bead IDs, PR numbers, or code symbols. Be honest and specific about the capability, but legible to a non-engineer.`;
+3. NO ticket or bead IDs, PR numbers, or code symbols. Be honest and specific about the capability, but legible to a non-engineer.
+4. NO operational rollout or coordinated upgrade instructions. Describe a product benefit, never tell everyone in a room to update or upgrade together. If coordination is the only change, skip the commit.`;
 
 // FF writes entries only for conventional "feat/fix/…" subjects. Yoke's subjects are plain English, so the
 // same cut is made on what a commit is: a chore by its subject, or a change to no product file.
@@ -128,7 +130,7 @@ export function partition(text, batch) {
       changeType: ["feature", "enhancement", "bug_fix"].includes(e.changeType) ? e.changeType : "enhancement",
       categories: (Array.isArray(e.categories) ? e.categories : []).filter((s) => CATEGORIES.includes(s)).slice(0, 3),
     };
-    const why = leak(entry, ids);
+    const why = leak(entry, ids) || ([entry.title, entry.summary, ...entry.bullets].some(upgradeNotice) ? "an operational upgrade notice" : null);
     if (why) { held.push({ sha: c.sha, why }); continue; }
     entries.push(entry);
   }

@@ -91,8 +91,8 @@ describe("the board's layout", () => {
     expect(el.querySelector(".epic.on")).toBeNull();
   });
 
-  it("draws the epic's mini board in its panel between the details and the comments; a bar opens its task", async () => {
-    const all = [epic, ...kids];
+  it("draws the epic's mini board in its panel between the details and the comments; a pill opens its task", async () => {
+    const all = [epic, ...kids.map((b) => ({ ...b, labels: [...b.labels, "size:S"] }))];
     const call = vi.fn(async (cmd: string, args?: { bead?: string }) =>
       cmd === "beads_list" ? all : cmd === "bead_show" ? { bead: all.find((b) => b.id === args!.bead), comments: [] } : null,
     );
@@ -104,11 +104,19 @@ describe("the board's layout", () => {
     const board = panel().querySelector(".epic-board")!;
     expect([...board.querySelectorAll(".col-name")].map((n) => n.textContent)).toEqual(["Backlog 0", "Blocked 0", "In progress 1", "Done 2"]);
     // After the description, before the comments.
-    const order = [...panel().children].map((c) => c.className || c.tagName);
+    const order = [...panel().querySelector(".task-panel-content")!.children].map((c) => c.className || c.tagName);
     expect(order.indexOf("desc")).toBeLessThan(order.indexOf("epic-board titled"));
     expect(order.indexOf("epic-board titled")).toBeLessThan(order.indexOf("H3"));
-    const bar = board.querySelector<HTMLButtonElement>(".col-done button.task-bar")!;
-    expect(bar.getAttribute("aria-label")).toBe("Open e-1.1: Make the button blue");
+    const pill = board.querySelector<HTMLElement>(".col-done .task-id-pill")!;
+    expect(board.querySelectorAll(".task-id-pill")).toHaveLength(3);
+    expect(pill.textContent).toContain("task-1.1");
+    expect(pill.title).toContain("Make the button blue");
+    expect(pill.querySelector(".pill-size")?.textContent).toBe("S");
+    expect(pill.querySelector(".dot")).not.toBeNull();
+    expect(pill.querySelector(".prio")).not.toBeNull();
+    const bar = pill.querySelector<HTMLButtonElement>("button.pill-open")!;
+    expect(bar.getAttribute("aria-label")).toContain("task-1.1 · Open on the board");
+    expect(bar.getAttribute("aria-label")).toContain("Done");
     bar.click();
     await vi.waitFor(() => expect(panel().querySelector(".chip")?.querySelector(".pill-id")?.textContent).toBe("task-1.1"));
     // A task's panel has no mini board.

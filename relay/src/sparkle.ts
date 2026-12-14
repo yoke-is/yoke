@@ -5,13 +5,11 @@ export interface SparkleEnv {
   /** Worker secret; never sent to a device or kept in a room. */
   SPARKLE_PARTNER_KEY?: string;
   SPARKLE_API_URL?: string;
-  SPARKLE_MONTHLY_MINUTES?: string;
 }
 
 const json = (data: unknown, status: number) => new Response(JSON.stringify(data), {
   status, headers: { "content-type": "application/json", "cache-control": "no-store" },
 });
-const identifier = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 
 /** A member is always the verified Clerk subject, never an id supplied by the app. */
 export async function memory(request: Request, env: Env, path: string): Promise<Response> {
@@ -20,19 +18,27 @@ export async function memory(request: Request, env: Env, path: string): Promise<
   if (!person) return json({ error: "unauthorized" }, 401);
   if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `memory:${person.user}` })).success) return json({ error: "rate_limited" }, 429);
 
-  const mint = path === "/keys" && request.method === "POST";
+  const account = env.CREDITS.get(env.CREDITS.idFromName(person.user));
+  if ((path === "/authorize" || path === "/settle") && request.method === "POST") {
+    const body = await request.json<{ operation?: unknown; seconds?: unknown }>().catch(() => null);
+    if (typeof body?.operation !== "string" || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(body.operation)) return json({ error: "invalid_operation" }, 400);
+    if (path === "/authorize" && (typeof body.seconds !== "number" || !Number.isSafeInteger(body.seconds) || body.seconds < 1 || body.seconds > 2000)) return json({ error: "invalid_allowance" }, 400);
+    try {
+      const result = path === "/authorize"
+        ? await account.authorizeMemory(person.user, body.operation, body.seconds as number)
+        : await account.settleMemory(body.operation);
+      return json(result, "error" in result ? 409 : 200);
+    } catch { return json({ error: "memory_unavailable" }, 502); }
+  }
+  // Old clients cannot mint an unmetered, long-lived key once charging is available.
+  if (path === "/keys" && request.method === "POST") return json({ error: "upgrade_required" }, 410);
   const single = path.match(/^\/keys\/([A-Za-z0-9_-]{1,128})$/);
   const remove = request.method === "DELETE" && (path === "/member" || path === "/keys" || single);
-  if (!mint && !remove) return json({ error: "method_not_allowed" }, 405);
-  const minutes = env.SPARKLE_MONTHLY_MINUTES ?? "300";
-  if (!env.SPARKLE_PARTNER_KEY || !/^\d+$/.test(minutes) || !Number.isSafeInteger(Number(minutes))) {
-    return json({ error: "memory_not_configured" }, 503);
-  }
-  let device: string | undefined;
-  if (mint) {
-    const body = await request.json<{ device?: unknown }>().catch(() => null);
-    if (!identifier(body?.device)) return json({ error: "bad_device" }, 400);
-    device = body.device;
+  if (!remove) return json({ error: "method_not_allowed" }, 405);
+  if (!env.SPARKLE_PARTNER_KEY) return json({ error: "memory_not_configured" }, 503);
+  if (path === "/member") {
+    const result = await account.purgeMemory(person.user);
+    return "error" in result ? json({ error: "memory_unavailable" }, 502) : new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
   }
   try {
     const base = new URL(env.SPARKLE_API_URL ?? "https://api.sparkle.ai/public/v1");
@@ -45,21 +51,12 @@ export async function memory(request: Request, env: Env, path: string): Promise<
       headers: { "X-API-Key": env.SPARKLE_PARTNER_KEY!, "content-type": "application/json", ...(id ? { "Idempotency-Key": id } : {}) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
-    if (mint) {
-      const provisioned = await send(member, "PUT", { monthly_minutes: Number(minutes) });
-      if (!provisioned.ok) return json({ error: "memory_unavailable" }, 502);
-      // Both pieces are allow-listed and ':' cannot occur in either, so pairs cannot collide.
-      const issued = await send(`${member}/keys`, "POST", {}, `${person.user}:${device}`);
-      if (!issued.ok) return json({ error: "memory_unavailable" }, 502);
-      const key = await issued.json<{ raw_key?: unknown; api_key?: { id?: unknown } }>();
-      if (typeof key.raw_key !== "string" || !/^spk_(test|live)_[A-Za-z0-9_-]+$/.test(key.raw_key) || !identifier(key.api_key?.id)) {
-        return json({ error: "memory_unavailable" }, 502);
-      }
-      // A retry behind the same verified session and member/device idempotency key
-      // intentionally recovers the same raw key if the first response was lost.
-      return json({ raw_key: key.raw_key, key_id: key.api_key.id }, 201);
+    // Close the funded allowance before erasing the counter or revoking device keys.
+    if (!single) {
+      const settled = await account.settleMemory();
+      if ("error" in settled) return json({ error: "memory_unavailable" }, 502);
     }
-    const suffix = path === "/member" ? "" : single ? `/keys/${single[1]}` : "/keys";
+    const suffix = single ? `/keys/${single[1]}` : "/keys";
     const removed = await send(`${member}${suffix}`, "DELETE");
     // A single key already revoked is gone; don't make a device retry its removal forever.
     if (!removed.ok && !(single && removed.status === 404)) return json({ error: "memory_unavailable" }, 502);

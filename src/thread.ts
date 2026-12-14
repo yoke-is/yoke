@@ -1,7 +1,9 @@
+import { pageSummary } from "./pageMediaLogic";
 // Pure chat logic: the thread's events folded into turns, and @-mention routing.
 
 import { beadReferences, referenceTokens } from "./beadReferenceLogic";
 import { conciergeName } from "./agentLogic";
+import type { AgentChat } from "./agentChatLogic";
 import { beadIdsIn } from "./boardLogic";
 import { routeBot, type BotSettings } from "./bots";
 import type { Project } from "./logic";
@@ -18,6 +20,7 @@ export interface Author {
 export const HOST: Author = { name: "", role: "host" };
 
 export type ChatEvent =
+  | AgentChat
   /** `context`: what the user had selected in the window, sent ahead of `text`. */
   /** `cook`: the cook in `to`'s kitchen it went to, when not that project's Concierge. */
   | { type: "sent"; id: string; at: number; text: string; to: string; label: string; context?: string; author?: Author; cook?: string }
@@ -284,6 +287,7 @@ export function splitBeadIds(text: string, known: Set<string>): { text: string; 
 }
 
 function eventKey(e: ChatEvent): string {
+  if (e.type === "agent_chat") return `agent_chat|${e.id}`;
   if (e.type === "reply") return `reply|${e.id}|${e.file}`;
   if (e.type === "bot") return `bot|${e.id}|${e.role}|${e.at}`;
   if (e.type === "posted") return `posted|${e.id}`;
@@ -319,17 +323,32 @@ export const stripMarkers = (text: string) => leadingMarkers(text).rest;
 /** Agents' messages marked as needing an answer that came after anything `viewer` last wrote in
  *  the thread: a final answer, a message posted unasked, or a bot's reply. Thread order decides,
  *  not timestamps, which come from more than one clock. */
-export function waitingOnYou(events: ChatEvent[], viewer: Author): number {
-  return waitingAsks(events, viewer).length;
+export function waitingOnYou(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): number {
+  return waitingAsks(events, viewer, reachable).length;
 }
 
-/** The marked questions newer than the viewer's last message in the thread, newest first. */
-function waitingAsks(events: ChatEvent[], viewer: Author): ChatEvent[] {
+/**
+ * The marked questions the viewer hasn't answered, newest first. The viewer's last message answers
+ * the Concierge's and bots' questions before it. An agent's question in agent chat stays open until
+ * the viewer writes to that agent; `reachable` names the agents the viewer can write to (the
+ * project's current ones). A question from any other agent, one since retired or from another
+ * project, is answered by the viewer's next message to no agent instead.
+ */
+export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ChatEvent[] {
   const asks: ChatEvent[] = [];
+  const answeredAgents = new Set<string>();
+  let wrote = false;
+  let wroteToNoAgent = false;
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
-    if ((e.type === "sent" || (e.type === "bot" && e.role === "me")) && sameAuthor(e.author ?? HOST, viewer)) break;
-    if (((e.type === "reply" && e.is_final) || e.type === "posted" || (e.type === "bot" && e.role === "bot")) && needsAnswer(e.text)) asks.push(e);
+    if ((e.type === "sent" || (e.type === "bot" && e.role === "me")) && sameAuthor(e.author ?? HOST, viewer)) {
+      wrote = true;
+      if (e.type === "sent" && e.cook !== undefined) answeredAgents.add(e.cook);
+      else wroteToNoAgent = true;
+      continue;
+    }
+    const open = e.type === "agent_chat" ? !answeredAgents.has(e.from.name) && !(wroteToNoAgent && !reachable.has(e.from.name)) : !wrote && ((e.type === "reply" && e.is_final) || e.type === "posted" || (e.type === "bot" && e.role === "bot"));
+    if (open && "text" in e && needsAnswer(e.text)) asks.push(e);
   }
   return asks;
 }
@@ -343,10 +362,10 @@ export const CONCIERGE = "";
  * reply isn't an agent's in the panel, and an answer whose message isn't in the thread can't be
  * placed, so neither names anyone.
  */
-export function askersWaiting(events: ChatEvent[], viewer: Author): Set<string> {
+export function askersWaiting(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): Set<string> {
   const to = new Map(events.flatMap((e) => (e.type === "sent" ? [[e.id, e.cook ?? CONCIERGE] as const] : [])));
   const who = new Set<string>();
-  for (const e of waitingAsks(events, viewer)) {
+  for (const e of waitingAsks(events, viewer, reachable)) {
     if (e.type === "posted") who.add(CONCIERGE);
     else if (e.type === "reply") {
       // Its message is gone from the thread: who was asked isn't known, so no one is named.
@@ -382,6 +401,35 @@ export function mergePolled(polled: ChatEvent[], shown: ChatEvent[]): { thread: 
   return { thread, grew: thread.length !== shown.length };
 }
 
+/** A thread's backend copy, and the cursor the backend sent with it: the next poll asks only for
+ *  what was recorded after it. */
+export interface Held {
+  cursor: number;
+  events: ChatEvent[];
+}
+
+/** A poll's answer: what followed the cursor sent, or the whole thread when `full`. */
+export interface Polled {
+  events: ChatEvent[];
+  errors: [string, string][];
+  cursor?: number | null;
+  full?: boolean;
+}
+
+/**
+ * The backend's copy of a thread after a poll that sent `sent`'s cursor, and what to hold next.
+ * A whole answer is the copy. A partial one extends `sent`, if that is still what's held; if a
+ * newer answer moved the cursor on meanwhile, it is dropped, as its lines come with the next
+ * poll. `copy` is null when there is nothing new to show.
+ */
+export function takePolled(held: Held | undefined, sent: Held | undefined, p: Polled): { copy: ChatEvent[] | null; held: Held | undefined } {
+  if (p.full !== false) return { copy: p.events, held: typeof p.cursor === "number" ? { cursor: p.cursor, events: p.events } : undefined };
+  if (!sent || held !== sent || typeof p.cursor !== "number") return { copy: null, held };
+  if (!p.events.length) return { copy: null, held: p.cursor === sent.cursor ? sent : { cursor: p.cursor, events: sent.events } };
+  const copy = [...sent.events, ...p.events];
+  return { copy, held: { cursor: p.cursor, events: copy } };
+}
+
 /**
  * Whether text may name a bead not yet known: a token shaped like a bead id
  * (as `beadIdsIn` reads them) that isn't known and starts with a prefix the
@@ -394,7 +442,7 @@ export function mayNameBeads(text: string, known: Iterable<string>): boolean {
   for (const { text: t } of referenceTokens(text)) {
     if (resolved.has(t)) continue;
     // Display aliases are evidence only after lookup; prose can share their shape.
-    if (/^(?:task|epic)-/.test(t) && !prefixes.includes(t.slice(0, t.indexOf("-")))) continue;
+    if (/^(?:task|epic|bug|feature|chore)-/.test(t) && !prefixes.includes(t.slice(0, t.indexOf("-")))) continue;
     if (prefixes.length ? prefixes.some((p) => t.startsWith(`${p}-`)) : /^[A-Za-z]/.test(t) && /\d/.test(t.slice(t.indexOf("-")))) return true;
   }
   return false;
@@ -449,7 +497,7 @@ const SNIPPET = 110;
  *  a code block as inline code, runs of whitespace as one space. */
 function oneLine(text: string): Inline[] {
   const runs: Inline[][] = parseMarkdown(text).flatMap((b) =>
-    b.kind === "image" ? [] : b.kind === "p" ? [b.inline] : b.kind === "code" ? [[{ kind: "code", text: b.text } as Inline]] : b.items,
+    b.kind === "table" ? [...b.header, ...b.rows.flat()] : b.kind === "image" ? [] : b.kind === "p" ? [b.inline] : b.kind === "code" ? [[{ kind: "code", text: pageSummary(b) ?? b.text } as Inline]] : b.items,
   );
   let space = true;
   const squash = (x: Inline): Inline | null => {
@@ -520,8 +568,10 @@ function snippetAround(text: string, id: string): Pick<BeadMention, "snippet" | 
 
 /** Every message and reply in `turns` whose words name `id` as a whole bead id, newest first. Status lines don't count. */
 export function beadMentions(turns: Turn[], id: string): BeadMention[] {
-  // Only a message holding the id somewhere is parsed: parsing every message's Markdown is the slow part.
-  const around = (text: string) => (text.includes(id) ? snippetAround(text, id) : null);
+  // Only a message holding the id's suffix is parsed (parsing Markdown is the slow part); the suffix also
+  // matches the kind aliases agents write (task-7k2 for yoke-7k2), which snippetAround resolves.
+  const tail = id.slice(id.lastIndexOf("-") + 1);
+  const around = (text: string) => (text.includes(tail) ? snippetAround(text, id) : null);
   const out: BeadMention[] = [];
   for (const t of turns) {
     const sent = t.posted ? null : around(t.text);

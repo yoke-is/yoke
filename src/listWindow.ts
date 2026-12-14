@@ -1,0 +1,51 @@
+// Which part of a long list to draw. A redraw costs about as much as the rows it draws, so a
+// long thread or log draws its newest rows and grows upward only when asked.
+
+export interface ListWindow {
+  /** Rows a fresh window draws, and the most each "Show earlier" press adds. */
+  page: number;
+  /** How many of the newest rows are drawn. */
+  shown: number;
+  /** The oldest drawn row: while the reader is scrolled up, the window stays put as rows arrive. */
+  first: string | null;
+  /** Whether the reader is at the bottom; there the window follows the newest rows. */
+  atBottom: boolean;
+  /** "Show earlier" was just pressed (see `drewAllAfterPress`). */
+  pressed: boolean;
+}
+
+export const listWindow = (page: number): ListWindow => ({ page, shown: page, first: null, atBottom: true, pressed: false });
+
+/** The index of the first row to draw. `include` lists rows that must be drawn, such as one the
+ *  person asked to be shown or a question still waiting on them; the window grows to reach the
+ *  oldest of them. */
+export function windowStart(w: ListWindow, ids: string[], include: string[] = []): number {
+  // Back at the bottom, the window shrinks to one page again (still reaching any `include`).
+  if (w.atBottom) w.shown = w.page;
+  const kept = w.atBottom || !w.first ? -1 : ids.indexOf(w.first);
+  let start = kept >= 0 ? kept : Math.max(0, ids.length - w.shown);
+  const wanted = new Set(include);
+  const needed = wanted.size ? ids.findIndex((id) => wanted.has(id)) : -1;
+  if (needed >= 0 && needed < start) start = needed;
+  w.shown = Math.max(w.page, ids.length - start);
+  w.first = ids[start] ?? null;
+  return start;
+}
+
+/** Draw one more page above. The caller keeps the reader's place on screen. */
+export function showEarlier(w: ListWindow): void {
+  w.first = null;
+  w.atBottom = false;
+  w.shown += w.page;
+  w.pressed = true;
+}
+
+/** Whether the press just made took the button away by drawing every row, so focus needs a new
+ *  home. Answers once per press. */
+export function drewAllAfterPress(w: ListWindow, hidden: number): boolean {
+  const pressed = w.pressed;
+  w.pressed = false;
+  return pressed && hidden === 0;
+}
+
+export const earlierLabel = (w: ListWindow, hidden: number) => `Show ${Math.min(w.page, hidden)} earlier (${hidden} more)`;

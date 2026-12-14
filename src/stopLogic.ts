@@ -19,8 +19,6 @@ export interface StopState {
   by?: string;
   /** What keeps running while stopped. */
   running: string[];
-  /** What may still run, unproven either way. */
-  unproven?: string[];
   /** Each project kitchen and where the stop left it. */
   kitchens?: KitchenStop[];
   /** Every kitchen has answered: Resume may run. */
@@ -31,6 +29,8 @@ export interface StopState {
   kitchens_problem?: string;
   /** Kitchens the last Resume couldn't reopen, with why. */
   not_reopened?: string[];
+  /** When the oldest of those failed, in milliseconds since the epoch. */
+  not_reopened_at?: number;
   /** Kitchens Yoke stopped and left suspended because no project uses them any more. */
   left_suspended?: string[];
   /** False when the stop couldn't be saved, so a relaunch won't stay stopped. */
@@ -42,7 +42,7 @@ export interface StopState {
 /** Settings' lines about stopping: how, what still runs, and whether macOS took the key. */
 export function stopNote(s: StopState | null): string[] {
   const rest =
-    "In Yoke's window ⌘. does the same, and so do Stop in the toolbar and Stop Everything in the Yoke menu. Pressing it again changes nothing; Resume is on the red bar, which names anything still running. Your own terminals keep running.";
+    "In Yoke's window ⌘. does the same. Stop in the toolbar asks you to confirm first; Stop Everything in the Yoke menu stops immediately. Pressing it again changes nothing; Resume is on the red bar, which names anything still running. Your own terminals keep running.";
   if (s && !s.global_key) {
     return [
       `⌃⌥⌘. stops everything Yoke runs while Yoke is in front. ${rest}`,
@@ -54,13 +54,28 @@ export function stopNote(s: StopState | null): string[] {
 
 /** After a Resume: the kitchens it couldn't reopen, and the ones it left suspended because no
  *  project uses them any more. */
-export function afterResume(s: StopState): string[] {
+export function afterResume(s: StopState, now = Date.now()): string[] {
   const lines: string[] = [];
   const failed = s.not_reopened ?? [];
-  if (failed.length) lines.push(`Resumed, but couldn't reopen: ${failed.join("; ")}`);
+  const when = s.not_reopened_at ? ` (${failedWhen(s.not_reopened_at, now)})` : "";
+  if (failed.length) lines.push(`Resumed, but couldn't reopen${when}: ${failed.join("; ")}`);
   const left = s.left_suspended ?? [];
   if (left.length) lines.push(`No project uses ${left.join(", ")} any more, so ${left.length === 1 ? "it stays" : "they stay"} suspended.`);
   return lines;
+}
+
+/** When a saved failure happened, by the local calendar: "today at 3:06 PM", "yesterday at
+ *  3:06 PM", or "Dec 12 at 3:06 PM" (with the year once it isn't this one). */
+export function failedWhen(at: number, now: number): string {
+  const then = new Date(at);
+  const time = then.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const today = new Date(now);
+  const days = Math.round((day(today) - day(then)) / 86_400_000);
+  if (days === 0) return `today at ${time}`;
+  if (days === 1) return `yesterday at ${time}`;
+  const date = then.toLocaleDateString([], { month: "short", day: "numeric", ...(then.getFullYear() === today.getFullYear() ? {} : { year: "numeric" }) });
+  return `${date} at ${time}`;
 }
 
 /** The bar's heading: everything only once nothing but the person's terminals still runs and
@@ -115,9 +130,8 @@ export function stopSince(at: number | undefined): string {
 export function stopLine(s: StopState): string {
   const why = s.by === "unreadable" ? "Yoke couldn't read its saved stop, so it stays stopped. " : "";
   const running = s.running.length ? ` Still running: ${listed(s.running)}.` : "";
-  const unproven = (s.unproven ?? []).map((u) => ` ${u}.`).join("");
   const unsaved = s.saved ? "" : " The stop couldn't be saved, so restarting Yoke won't keep it.";
-  return `${why}Nothing new starts.${running}${unproven}${unsaved}`;
+  return `${why}Nothing new starts.${running}${unsaved}`;
 }
 
 function listed(xs: string[]): string {

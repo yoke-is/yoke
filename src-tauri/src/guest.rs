@@ -223,6 +223,12 @@ pub struct Joined {
     /// The host removed this guest, or the guest left the host's organization.
     #[serde(default)]
     removed: bool,
+    /// The host deleted the room (it is also `removed`).
+    #[serde(default)]
+    deleted: bool,
+    /// The guest left the host's organization (it is also `removed`).
+    #[serde(default)]
+    left_org: bool,
     /// The host's thread events by their number (`e<n>`).
     #[serde(default)]
     events: BTreeMap<u64, Event>,
@@ -251,6 +257,10 @@ pub struct GuestView {
     pub host_online: bool,
     pub admitted: bool,
     pub removed: bool,
+    /// The host deleted the room: it is gone for everyone.
+    pub deleted: bool,
+    /// The guest is no longer in the host's organization.
+    pub left_org: bool,
     /// Why frames can't be read (a wrong room key), if so.
     pub problem: Option<String>,
     /// Beads the host's snapshot left out to fit a frame.
@@ -329,6 +339,8 @@ impl GuestRoom {
             last_seq: 0,
             admitted: false,
             removed: false,
+            deleted: false,
+            left_org: false,
             events: BTreeMap::new(),
             beads: None,
             agents: None,
@@ -427,7 +439,7 @@ impl GuestRoom {
             return Err("Say something first.".into());
         }
         if self.j.removed {
-            return Err("The host removed you from this room.".into());
+            return Err(self.ended().into());
         }
         self.j.outbox.push(Pending {
             id: new_id(),
@@ -540,6 +552,29 @@ impl GuestRoom {
     pub fn removed(&mut self) {
         self.j.removed = true;
         self.persist();
+    }
+
+    /// The host deleted the room on the relay: nothing more can reach it.
+    pub fn deleted(&mut self) {
+        self.j.deleted = true;
+        self.removed();
+    }
+
+    /// The relay says this guest is no longer in the host's organization.
+    pub fn left_org(&mut self) {
+        self.j.left_org = true;
+        self.removed();
+    }
+
+    /// Why nothing can be sent to a room this guest is out of.
+    fn ended(&self) -> &'static str {
+        if self.j.deleted {
+            "The host deleted this room."
+        } else if self.j.left_org {
+            "You're no longer in the host's organization."
+        } else {
+            "The host removed you from this room."
+        }
     }
 
     fn open_body<T: serde::de::DeserializeOwned>(
@@ -694,7 +729,7 @@ impl GuestRoom {
     /// none while disconnected or before the host admits us (the relay would refuse it).
     pub fn queue_cursor(&mut self, c: &Cursor) -> Result<(), String> {
         if self.j.removed {
-            return Err("The host removed you from this room.".into());
+            return Err(self.ended().into());
         }
         c.check()?;
         if self.connected && self.j.admitted {
@@ -714,7 +749,7 @@ impl GuestRoom {
     /// carried. Err only for parts that can't be sent at all.
     pub fn queue_canvas(&mut self, parts: &[Part]) -> Result<(), String> {
         if self.j.removed {
-            return Err("The host removed you from this room.".into());
+            return Err(self.ended().into());
         }
         let frames = parts
             .iter()
@@ -786,6 +821,8 @@ impl GuestRoom {
             host_online: self.host_online(now),
             admitted: self.j.admitted,
             removed: self.j.removed,
+            deleted: self.j.deleted,
+            left_org: self.j.left_org,
             problem: self.problem.clone(),
             omitted_beads: self
                 .j
@@ -842,6 +879,7 @@ impl GuestRoom {
             chief: chief.unwrap_or_default(),
             subtitle: String::new(),
             remote_agent: None,
+            improving: false,
         }
     }
 
@@ -967,10 +1005,19 @@ fn session(
                     }
                     Message::Close(c) => {
                         // 4003: the host removed us; 4001 "unauthorized": we're no longer in the
-                        // room; 4004: we left the host's organization. (4001 "auth timeout" is a
-                        // slow connection, 4002 an expired token and 4013 Clerk unreachable: try again.)
-                        if c.as_ref().is_some_and(|c| {
-                            matches!(u16::from(c.code), 4003 | 4004)
+                        // room; 4004: we left the host's organization; 4005: the host deleted the
+                        // room. (4001 "auth timeout" is a slow connection, 4002 an expired token
+                        // and 4013 Clerk unreachable: try again.)
+                        if c.as_ref()
+                            .is_some_and(|c| u16::from(c.code) == crate::relay::CLOSE_DELETED)
+                        {
+                            lock().deleted();
+                            changed();
+                        } else if c.as_ref().is_some_and(|c| u16::from(c.code) == 4004) {
+                            lock().left_org();
+                            changed();
+                        } else if c.as_ref().is_some_and(|c| {
+                            u16::from(c.code) == 4003
                                 || (u16::from(c.code) == 4001 && &*c.reason == "unauthorized")
                         }) {
                             lock().removed();
@@ -2372,7 +2419,108 @@ mod tests {
             relay.join().unwrap()
         });
         assert_eq!(signed, ["guest-2", "guest-3", "guest-4"]);
-        assert!(room.lock().unwrap().j.removed, "4004 ends the room");
+        let g = room.lock().unwrap();
+        assert!(g.j.removed, "4004 ends the room");
+        let v = g.view(Instant::now());
+        assert!(v.left_org && !v.deleted, "and says why");
+    }
+
+    #[test]
+    fn a_guest_the_host_removed_stops_and_is_told_so() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, g) = pair(d.path());
+        let room = Mutex::new(g);
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}/ws", l.local_addr().unwrap());
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let relay = s.spawn(|| {
+                stand_in(&l, |ws| close_with(ws, 4003, "revoked"));
+                // Stops a guest that wrongly reconnects, so the asserts below say why.
+                std::thread::sleep(Duration::from_millis(1500));
+                stop.store(true, Ordering::Relaxed);
+            });
+            let t = tokens();
+            let _ = t();
+            run(&room, &t, &url, &stop, &|| {});
+            relay.join().unwrap()
+        });
+        assert!(l.accept().is_err(), "the guest reconnected");
+        let v = room.lock().unwrap().view(Instant::now());
+        assert!(v.removed && !v.left_org && !v.deleted);
+    }
+
+    #[test]
+    fn a_deleted_room_ends_for_the_guest_without_reconnecting() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, g) = pair(d.path());
+        let room = Mutex::new(g);
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}/ws", l.local_addr().unwrap());
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let relay = s.spawn(|| {
+                stand_in(&l, |ws| close_with(ws, 4005, "room deleted"));
+                // Stops a guest that wrongly reconnects, so the asserts below say why.
+                std::thread::sleep(Duration::from_millis(1500));
+                stop.store(true, Ordering::Relaxed);
+            });
+            let t = tokens();
+            let _ = t();
+            run(&room, &t, &url, &stop, &|| {});
+            relay.join().unwrap()
+        });
+        assert!(l.accept().is_err(), "the guest reconnected");
+        let g = room.lock().unwrap();
+        assert!(g.j.removed && g.j.deleted, "4005 ends the room");
+        assert!(g.view(Instant::now()).deleted);
+    }
+
+    #[test]
+    fn a_full_room_quota_is_explained_in_the_relays_words() {
+        let tok: crate::relay::Token = Arc::new(|| Ok("host-tok".into()));
+        let (base, t) = http_once(
+            403,
+            r#"{"error":"room_quota","message":"You've reached 50 rooms. Delete a room you no longer use to make a new one."}"#,
+        );
+        let err = crate::relay::create(&base, &tok, "org_1").unwrap_err();
+        t.join().unwrap();
+        assert_eq!(
+            err,
+            "You've reached 50 rooms. Delete a room you no longer use to make a new one."
+        );
+        // A relay that gives no words still gets plain ones.
+        let (base, t) = http_once(403, r#"{"error":"room_quota"}"#);
+        let err = crate::relay::create(&base, &tok, "org_1").unwrap_err();
+        t.join().unwrap();
+        assert_eq!(err, crate::relay::ROOM_QUOTA);
+    }
+
+    #[test]
+    fn the_host_lists_and_deletes_its_rooms() {
+        let tok: crate::relay::Token = Arc::new(|| Ok("host-tok".into()));
+        let (base, t) = http_once(
+            200,
+            r#"{"rooms":[{"room":"0123456789abcdef0123456789abcdef","org":"org_1","kind":"project","created":5}],"quota":50}"#,
+        );
+        let got = crate::relay::owned_rooms(&base, &tok).unwrap();
+        let req = t.join().unwrap();
+        assert!(req.starts_with("GET /api/rooms "), "{req}");
+        assert!(req.contains("Authorization: Bearer host-tok\r\n"), "{req}");
+        assert_eq!(got.quota, 50);
+        assert_eq!(got.rooms[0].room, "0123456789abcdef0123456789abcdef");
+        let (base, t) = http_once(204, "");
+        crate::relay::delete_room(&base, &tok, "0123456789abcdef0123456789abcdef").unwrap();
+        let req = t.join().unwrap();
+        assert!(
+            req.starts_with("DELETE /api/rooms/0123456789abcdef0123456789abcdef "),
+            "{req}"
+        );
+        // Already gone is fine; an id that isn't one never reaches the relay.
+        let (base, t) = http_once(404, r#"{"error":"no_room"}"#);
+        crate::relay::delete_room(&base, &tok, "0123456789abcdef0123456789abcdef").unwrap();
+        t.join().unwrap();
+        assert!(crate::relay::delete_room(&base, &tok, "../members").is_err());
     }
 
     /// A one-request HTTP stand-in: answers `status` and `body`, and returns the request it read.

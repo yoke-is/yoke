@@ -1,0 +1,427 @@
+import { DurableObject } from "cloudflare:workers";
+import { verifyToken, type ClerkEnv } from "./clerk";
+import { AUTH_TIMEOUT_MS, cleanName } from "./room";
+
+/** Unacked mail waits this long for its Mac, then the sender is told it expired. */
+export const MAIL_MS = 7 * 24 * 60 * 60 * 1000;
+export const MAILBOX_MAX = 500;
+/** Unacked mail one sending Mac may have in one mailbox. */
+export const SENDER_MAX = 100;
+export const MAIL_BODY_MAX = 64 * 1024;
+export const SEND_PER_MIN = 30;
+export const SEND_PER_DAY = 1000;
+export const ENROLL_PER_DAY = 10;
+export const MACS_MAX = 20;
+export const GRANT_DAYS_MAX = 365;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+const MAC = /^[0-9a-f]{32}$/;
+
+export interface MailEnv extends ClerkEnv {
+  DIRECTORY: DurableObjectNamespace<Directory>;
+  MAILBOX: DurableObjectNamespace<Mailbox>;
+  AUTH_TIMEOUT_MS?: string;
+}
+
+export type MacRecord = {
+  id: string;
+  name: string;
+  sign_pub: string;
+  box_pub: string;
+  created: number;
+  revoked: number | null;
+}
+
+const json = (data: unknown, status = 200) =>
+  new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
+const error = (code: string, status: number) => json({ error: code }, status);
+
+function unb64(s: string): Uint8Array {
+  const t = s.replace(/-/g, "+").replace(/_/g, "/");
+  return Uint8Array.from(atob(t + "=".repeat((4 - (t.length % 4)) % 4)), (c) => c.charCodeAt(0));
+}
+
+/** A 32-byte key as unpadded base64url. */
+const isKey = (s: unknown): s is string => typeof s === "string" && /^[A-Za-z0-9_-]{43}$/.test(s);
+
+/** What a Mac signs to enroll: its owner and both public keys. */
+export const enrollMessage = (owner: string, signPub: string, boxPub: string) => `yoke-mac-v1\0${owner}\0${signPub}\0${boxPub}`;
+/** What a Mac signs to open its mailbox: the relay's one-time nonce for that socket. */
+export const authMessage = (mac: string, nonce: string) => `yoke-mail-auth-v1\0${mac}\0${nonce}`;
+
+export async function verifySig(signPub: string, sig: unknown, message: string): Promise<boolean> {
+  if (typeof sig !== "string" || !/^[A-Za-z0-9_-]{86}$/.test(sig)) return false;
+  try {
+    const key = await crypto.subtle.importKey("raw", unb64(signPub), { name: "Ed25519" }, false, ["verify"]);
+    return await crypto.subtle.verify("Ed25519", key, unb64(sig), new TextEncoder().encode(message));
+  } catch {
+    return false;
+  }
+}
+
+/** A Mac's id: the first 16 bytes of SHA-256 over its raw signing key, in hex. */
+export async function macId(signPub: string): Promise<string> {
+  const d = new Uint8Array(await crypto.subtle.digest("SHA-256", unb64(signPub)));
+  return [...d.slice(0, 16)].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+/** One per owner (a Clerk user): the Macs they enrolled and the other owners they let mail them. */
+export class Directory extends DurableObject<MailEnv> {
+  private sql: SqlStorage;
+
+  constructor(ctx: DurableObjectState, env: MailEnv) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS macs (id TEXT PRIMARY KEY, name TEXT NOT NULL, sign_pub TEXT NOT NULL UNIQUE, box_pub TEXT NOT NULL, created INTEGER NOT NULL, revoked INTEGER);
+      CREATE TABLE IF NOT EXISTS grants (grantee TEXT PRIMARY KEY, expires INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS rooms (id TEXT PRIMARY KEY, org TEXT NOT NULL, kind TEXT NOT NULL, created INTEGER NOT NULL);
+    `);
+  }
+
+  async enroll(owner: string, mac: Omit<MacRecord, "created" | "revoked">): Promise<{ id: string } | { error: string; status: number }> {
+    const prior = this.sql.exec<MacRecord>("SELECT * FROM macs WHERE id = ?", mac.id).toArray()[0];
+    if (prior) return prior.revoked ? { error: "mac_revoked", status: 409 } : { id: prior.id };
+    const now = Date.now();
+    const recent = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM macs WHERE created > ?", now - DAY_MS).one().n;
+    if (recent >= ENROLL_PER_DAY) return { error: "rate_limited", status: 429 };
+    const active = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM macs WHERE revoked IS NULL").one().n;
+    if (active >= MACS_MAX) return { error: "too_many_macs", status: 409 };
+    const box = this.env.MAILBOX.get(this.env.MAILBOX.idFromName(mac.id));
+    if (!(await box.init(owner, mac.id, mac.sign_pub))) return { error: "conflict", status: 409 };
+    this.sql.exec(
+      "INSERT INTO macs (id, name, sign_pub, box_pub, created) VALUES (?, ?, ?, ?, ?)",
+      mac.id, mac.name, mac.sign_pub, mac.box_pub, now,
+    );
+    return { id: mac.id };
+  }
+
+  async list(): Promise<MacRecord[]> {
+    return this.sql.exec<MacRecord>("SELECT * FROM macs ORDER BY created, id").toArray();
+  }
+
+  async mac(id: string): Promise<MacRecord | null> {
+    return this.sql.exec<MacRecord>("SELECT * FROM macs WHERE id = ? AND revoked IS NULL", id).toArray()[0] ?? null;
+  }
+
+  /** Marks the Mac revoked for good (its key can't enroll again) and wipes its mailbox. */
+  async revoke(id: string): Promise<boolean> {
+    const n = this.sql.exec("UPDATE macs SET revoked = ? WHERE id = ? AND revoked IS NULL", Date.now(), id).rowsWritten;
+    if (n) await this.env.MAILBOX.get(this.env.MAILBOX.idFromName(id)).wipe();
+    return n > 0;
+  }
+
+  async grant(grantee: string, expires: number): Promise<void> {
+    this.sql.exec("INSERT INTO grants (grantee, expires) VALUES (?1, ?2) ON CONFLICT (grantee) DO UPDATE SET expires = ?2", grantee, expires);
+  }
+
+  async ungrant(grantee: string): Promise<boolean> {
+    return this.sql.exec("DELETE FROM grants WHERE grantee = ?", grantee).rowsWritten > 0;
+  }
+
+  async grants(): Promise<{ grantee: string; expires: number }[]> {
+    return this.sql.exec<{ grantee: string; expires: number }>("SELECT grantee, expires FROM grants WHERE expires > ? ORDER BY grantee", Date.now()).toArray();
+  }
+
+  async granted(grantee: string): Promise<boolean> {
+    return this.sql.exec("SELECT 1 FROM grants WHERE grantee = ? AND expires > ?", grantee, Date.now()).toArray().length > 0;
+  }
+
+  /** Records a room this person is about to create. False, recording nothing, when it is a project
+   * room and they already own `max` of those; control rooms never count. One object per person runs
+   * one call at a time, so two creations at once can't both take the last slot. */
+  async claimRoom(room: string, org: string, kind: string, max: number): Promise<boolean> {
+    if (kind === "project" && this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM rooms WHERE kind = 'project'").one().n >= max) return false;
+    this.sql.exec("INSERT INTO rooms (id, org, kind, created) VALUES (?, ?, ?, ?)", room, org, kind, Date.now());
+    return true;
+  }
+
+  async releaseRoom(room: string): Promise<void> {
+    this.sql.exec("DELETE FROM rooms WHERE id = ?", room);
+  }
+
+  async rooms(): Promise<{ room: string; org: string; kind: string; created: number }[]> {
+    return this.sql.exec<{ room: string; org: string; kind: string; created: number }>("SELECT id AS room, org, kind, created FROM rooms ORDER BY created, rowid").toArray();
+  }
+}
+
+interface Attachment {
+  deadline: number;
+  nonce: string;
+  exp?: number;
+}
+
+type Delivery = "sent" | "no_mac" | "not_allowed" | "mailbox_full" | "sender_full";
+
+/** A row as the Mac receives it: mail from another Mac, or the relay's own `expired` notice. */
+type Row = {
+  seq: number;
+  type: "mail" | "expired";
+  id: string;
+  peer: string;
+  owner: string;
+  ts: number;
+  body: string | null;
+}
+
+/**
+ * One per Mac: mail sealed to that Mac waits here until the Mac acks it, at most MAIL_MS. The relay
+ * sees which Mac sent it, its owner, its id and size; the body is ciphertext it can't open.
+ */
+export class Mailbox extends DurableObject<MailEnv> {
+  private sql: SqlStorage;
+
+  constructor(ctx: DurableObjectState, env: MailEnv) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+  }
+
+  // A probe for a Mac that was never enrolled must not create storage. A removed Mac has no owner.
+  private meta(k: string): string | undefined {
+    if (!this.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'meta'").toArray().length) return undefined;
+    return this.sql.exec<{ v: string }>("SELECT v FROM meta WHERE k = ?", k).toArray()[0]?.v;
+  }
+
+  async init(owner: string, mac: string, signPub: string): Promise<boolean> {
+    // Removed for good: its key can't come back, under this owner or another.
+    if (this.meta("revoked")) return false;
+    const prior = this.meta("owner");
+    if (prior) return prior === owner;
+    this.sql.exec(`
+      CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+      CREATE TABLE mail (seq INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, id TEXT NOT NULL, peer TEXT NOT NULL, owner TEXT NOT NULL,
+        ts INTEGER NOT NULL, body TEXT, acked INTEGER NOT NULL DEFAULT 0, UNIQUE (type, peer, id));
+      CREATE TABLE sent (ts INTEGER NOT NULL);
+    `);
+    for (const [k, v] of [["owner", owner], ["mac", mac], ["sign_pub", signPub]]) this.sql.exec("INSERT INTO meta (k, v) VALUES (?, ?)", k, v);
+    return true;
+  }
+
+  async owner(): Promise<string | null> {
+    return this.meta("owner") ?? null;
+  }
+
+  /** Revocation: every socket closes with 4003 and every row is gone; only the mark that it was removed stays. */
+  async wipe(): Promise<void> {
+    for (const ws of this.ctx.getWebSockets()) {
+      ws.serializeAttachment({ deadline: 0, nonce: "" } satisfies Attachment);
+      ws.close(4003, "revoked");
+    }
+    await this.ctx.storage.deleteAlarm();
+    if (!this.meta("owner")) return;
+    this.sql.exec("DROP TABLE mail; DROP TABLE sent; DELETE FROM meta");
+    this.sql.exec("INSERT INTO meta (k, v) VALUES ('revoked', ?)", String(Date.now()));
+  }
+
+  /** Stores mail from `peer` (a Mac of `owner`), unless refused, and passes it to this Mac if it is connected. */
+  async deliver(peer: string, owner: string, id: string, body: string): Promise<Delivery> {
+    const mine = this.meta("owner");
+    if (!mine) return "no_mac";
+    if (owner !== mine && !(await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(mine)).granted(owner))) return "not_allowed";
+    // A resend of mail already here, acked or not, is taken and not stored again.
+    if (this.sql.exec("SELECT 1 FROM mail WHERE type = 'mail' AND peer = ? AND id = ?", peer, id).toArray().length) return "sent";
+    const count = (extra = "", ...args: string[]) =>
+      this.sql.exec<{ n: number }>(`SELECT count(*) AS n FROM mail WHERE acked = 0 ${extra}`, ...args).one().n;
+    if (count() >= MAILBOX_MAX) return "mailbox_full";
+    if (count("AND peer = ?", peer) >= SENDER_MAX) return "sender_full";
+    await this.store("mail", id, peer, owner, body);
+    return "sent";
+  }
+
+  /** Tells this Mac that mail `id` it sent to `to` expired unread. */
+  async expired(id: string, to: string): Promise<void> {
+    if (this.meta("owner")) await this.store("expired", id, to, "relay", null);
+  }
+
+  private async store(type: Row["type"], id: string, peer: string, owner: string, body: string | null) {
+    const row = this.sql
+      .exec<Row>(
+        "INSERT INTO mail (type, id, peer, owner, ts, body) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING seq, type, id, peer, owner, ts, body",
+        type, id, peer, owner, Date.now(), body,
+      )
+      .toArray()[0];
+    if (!row) return;
+    const text = frame(row);
+    for (const ws of this.ctx.getWebSockets()) if ((ws.deserializeAttachment() as Attachment).exp) post(ws, text);
+    await this.schedule();
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const upgrade = request.headers.get("upgrade")?.toLowerCase() === "websocket";
+    if (!this.meta("owner")) {
+      // A Mac that was away when it was removed reconnects here: close its socket the way the
+      // removal closed open ones, so it stops retrying. Nothing is stored for the socket.
+      if (upgrade && this.meta("revoked")) {
+        const [client, server] = Object.values(new WebSocketPair());
+        server.accept();
+        server.close(4003, "revoked");
+        return new Response(null, { status: 101, webSocket: client });
+      }
+      return error("no_mac", 404);
+    }
+    if (!upgrade) return error("upgrade_required", 426);
+    const [client, server] = Object.values(new WebSocketPair());
+    this.ctx.acceptWebSocket(server);
+    const nonce = crypto.randomUUID();
+    server.serializeAttachment({ deadline: Date.now() + (Number(this.env.AUTH_TIMEOUT_MS) || AUTH_TIMEOUT_MS), nonce } satisfies Attachment);
+    post(server, JSON.stringify({ v: 1, type: "challenge", nonce }));
+    await this.schedule();
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    if (ws.readyState !== WebSocket.OPEN) return;
+    const att = ws.deserializeAttachment() as Attachment;
+    let msg: Record<string, unknown>;
+    try {
+      msg = JSON.parse(typeof message === "string" ? message : "");
+      if (typeof msg !== "object" || msg === null) throw new Error("not an object");
+    } catch {
+      return ws.close(1007, "frames are JSON text");
+    }
+    const mac = this.meta("mac")!;
+
+    // A Clerk token proves the owner; the signature over this socket's nonce proves the Mac.
+    if (!att.exp) {
+      const token = msg.type === "auth" ? await verifyToken(msg.token, this.env) : null;
+      if (!token || token.user !== this.meta("owner")) return ws.close(4001, "unauthorized");
+      if (!(await verifySig(this.meta("sign_pub")!, msg.sig, authMessage(mac, att.nonce)))) return ws.close(4001, "unauthorized");
+      if (ws.readyState !== WebSocket.OPEN || !this.meta("owner")) return;
+      ws.serializeAttachment({ ...att, exp: token.exp } satisfies Attachment);
+      post(ws, JSON.stringify({ v: 1, type: "hello", mac }));
+      for (const row of this.sql.exec<Row>("SELECT seq, type, id, peer, owner, ts, body FROM mail WHERE acked = 0 ORDER BY seq")) post(ws, frame(row));
+      await this.schedule();
+      return;
+    }
+
+    if (msg.type === "ack") {
+      const seqs = Array.isArray(msg.seqs) ? msg.seqs.filter(Number.isSafeInteger).slice(0, MAILBOX_MAX) : [];
+      // Acked mail keeps only its id, so a late resend is still recognised until it ages out.
+      for (const seq of seqs) this.sql.exec("UPDATE mail SET acked = 1, body = NULL WHERE seq = ?", seq);
+      return;
+    }
+    if (msg.type !== "mail") return reject(ws, "bad_type");
+    const { to, id, body } = msg;
+    if (typeof id !== "string" || !ULID.test(id)) return reject(ws, "bad_id");
+    if (typeof to !== "string" || !MAC.test(to) || to === mac) return reject(ws, "bad_to", id);
+    if (typeof body !== "string" || !body || body.length > MAIL_BODY_MAX) return reject(ws, "bad_body", id);
+    const now = Date.now();
+    const sent = (since: number) => this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM sent WHERE ts > ?", since).one().n;
+    if (sent(now - 60_000) >= SEND_PER_MIN || sent(now - DAY_MS) >= SEND_PER_DAY) return reject(ws, "rate_limited", id);
+    this.sql.exec("INSERT INTO sent (ts) VALUES (?)", now);
+    const box = this.env.MAILBOX.get(this.env.MAILBOX.idFromName(to));
+    const result = await box.deliver(mac, this.meta("owner")!, id, body);
+    if (result !== "sent") return reject(ws, result, id);
+    post(ws, JSON.stringify({ v: 1, type: "sent", id, to }));
+  }
+
+  /** Wakes for the earliest auth deadline, token expiry, or mail due to expire. */
+  private async schedule() {
+    let next = Infinity;
+    for (const ws of this.ctx.getWebSockets()) {
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      const att = ws.deserializeAttachment() as Attachment;
+      next = Math.min(next, att.exp ?? att.deadline);
+    }
+    const oldest = this.meta("owner") && this.sql.exec<{ ts: number | null }>("SELECT min(ts) AS ts FROM mail").one().ts;
+    if (oldest) next = Math.min(next, oldest + MAIL_MS);
+    if (next !== Infinity) await this.ctx.storage.setAlarm(next);
+  }
+
+  async alarm(): Promise<void> {
+    const now = Date.now();
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment() as Attachment;
+      if (!att.exp && att.deadline <= now) ws.close(4001, "auth timeout");
+      else if (att.exp && att.exp <= now) ws.close(4002, "token expired");
+    }
+    if (!this.meta("owner")) return;
+    const cutoff = now - MAIL_MS;
+    const lapsed = this.sql.exec<{ id: string; peer: string }>("SELECT id, peer FROM mail WHERE type = 'mail' AND acked = 0 AND ts <= ?", cutoff).toArray();
+    const mac = this.meta("mac")!;
+    for (const { id, peer } of lapsed) {
+      try {
+        await this.env.MAILBOX.get(this.env.MAILBOX.idFromName(peer)).expired(id, mac);
+      } catch (e) {
+        console.error(`mail: expiry notice failed: ${e instanceof Error ? e.name : "error"}`);
+      }
+    }
+    this.sql.exec("DELETE FROM mail WHERE ts <= ?", cutoff);
+    this.sql.exec("DELETE FROM sent WHERE ts <= ?", now - DAY_MS);
+    await this.schedule();
+  }
+
+  async webSocketClose(ws: WebSocket, code: number): Promise<void> {
+    try {
+      ws.close(code === 1005 ? 1000 : code, "bye");
+    } catch {
+      // Already closed.
+    }
+  }
+}
+
+function frame(r: Row): string {
+  return r.type === "mail"
+    ? JSON.stringify({ v: 1, type: "mail", seq: r.seq, from: r.peer, owner: r.owner, id: r.id, ts: r.ts, body: r.body })
+    : JSON.stringify({ v: 1, type: "expired", seq: r.seq, id: r.id, to: r.peer });
+}
+
+function post(ws: WebSocket, text: string) {
+  if (ws.readyState !== WebSocket.OPEN) return;
+  try {
+    ws.send(text);
+  } catch {
+    // Closed between the check and the send; the row is replayed when the Mac reconnects.
+  }
+}
+
+function reject(ws: WebSocket, code: string, id?: string) {
+  post(ws, JSON.stringify({ v: 1, type: "error", error: code, ...(id && { id }) }));
+}
+
+/** `/api/mail/*`: enrolling and removing Macs, grants, and each Mac's mailbox socket. */
+export async function mail(request: Request, env: MailEnv, path: string): Promise<Response> {
+  const method = request.method;
+  const ws = path.match(/^\/macs\/([0-9a-f]{32})\/ws$/);
+  if (ws) return env.MAILBOX.get(env.MAILBOX.idFromName(ws[1])).fetch(request);
+
+  const token = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], env);
+  if (!token) return error("unauthorized", 401);
+  const user = token.user;
+  const dir = env.DIRECTORY.get(env.DIRECTORY.idFromName(user));
+
+  if (path === "/macs" && method === "POST") {
+    const b = await request.json<Record<string, unknown>>().catch(() => null);
+    if (!isKey(b?.sign_pub) || !isKey(b.box_pub)) return error("bad_key", 400);
+    const name = typeof b.name === "string" ? cleanName(b.name) : "";
+    if (!name) return error("bad_name", 400);
+    if (!(await verifySig(b.sign_pub, b.sig, enrollMessage(user, b.sign_pub, b.box_pub)))) return error("bad_signature", 400);
+    const r = await dir.enroll(user, { id: await macId(b.sign_pub), name, sign_pub: b.sign_pub, box_pub: b.box_pub });
+    return "error" in r ? error(r.error, r.status) : json(r, 201);
+  }
+  if (path === "/macs" && method === "GET") return json({ macs: await dir.list() });
+  let m = path.match(/^\/macs\/([0-9a-f]{32})$/);
+  if (m && method === "GET") {
+    // Another owner's Mac is visible only across a grant, either way (the grantor checks its grantee's
+    // signatures), so ids can't be probed.
+    const owner = await env.MAILBOX.get(env.MAILBOX.idFromName(m[1])).owner();
+    const granted = owner && (owner === user || (await dir.granted(owner)) || (await env.DIRECTORY.get(env.DIRECTORY.idFromName(owner)).granted(user)));
+    const mac = granted ? await env.DIRECTORY.get(env.DIRECTORY.idFromName(owner)).mac(m[1]) : null;
+    return mac ? json({ id: mac.id, owner, name: mac.name, sign_pub: mac.sign_pub, box_pub: mac.box_pub }) : error("no_mac", 404);
+  }
+  if (m && method === "DELETE") return (await dir.revoke(m[1])) ? new Response(null, { status: 204 }) : error("no_mac", 404);
+
+  if (path === "/grants" && method === "GET") return json({ grants: await dir.grants() });
+  if (path === "/grants" && method === "POST") {
+    const b = await request.json<Record<string, unknown>>().catch(() => null);
+    const days = b?.days ?? 30;
+    if (typeof b?.grantee !== "string" || !/^user_\w+$/.test(b.grantee) || b.grantee === user) return error("bad_grantee", 400);
+    if (!Number.isSafeInteger(days) || (days as number) < 1 || (days as number) > GRANT_DAYS_MAX) return error("bad_days", 400);
+    const expires = Date.now() + (days as number) * DAY_MS;
+    await dir.grant(b.grantee, expires);
+    return json({ grantee: b.grantee, expires }, 201);
+  }
+  m = path.match(/^\/grants\/(user_\w+)$/);
+  if (m && method === "DELETE") return (await dir.ungrant(m[1])) ? new Response(null, { status: 204 }) : error("no_grant", 404);
+  return error("not_found", 404);
+}

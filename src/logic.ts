@@ -17,6 +17,8 @@ export interface Project {
   subtitle?: string;
   /** The human's choice to show it as a remote agent (true) or a project (false). */
   remote_agent?: boolean;
+  /** Keep improving: tickets end with a retro, and an improver works its lessons. */
+  improving?: boolean;
 }
 
 export interface AgentState {
@@ -32,6 +34,8 @@ export interface AgentState {
   queued?: number | null;
   /** Why kitchen holds it, when it does. */
   blocked?: unknown;
+  /** Why the agent's CLI stopped taking turns (a plan or spend limit, say), as kitchen reports it. */
+  paused?: string | null;
   /** The human it belongs to, as Yoke recorded it; absent until known. */
   owner?: AgentOwner | null;
   /** The saved account Add agent hired it on; absent on its kitchen's usual login. */
@@ -61,8 +65,7 @@ export const LOCAL = "local";
 export function validateNewProject(f: NewProjectForm): string[] {
   const errs: string[] = [];
   if (!f.name.trim()) errs.push("Give the project a name.");
-  const remote = isRemote(f.host);
-  if (!remote && !f.folder.trim()) errs.push("Pick the project's folder.");
+  if (!f.folder.trim()) errs.push("Pick the project's folder.");
   if (f.folder.trim() && !f.folder.trim().startsWith("/")) errs.push("The folder must be an absolute path.");
   if (/\s/.test(f.host.trim())) errs.push("A host name has no spaces.");
   return errs;

@@ -99,7 +99,7 @@ describe("live view", () => {
     lv.closeLive();
     lv.openLive(p as never, "app");
     const b = lv.liveOverlay()!.querySelector(".live-name b")!;
-    expect([b.textContent, b.getAttribute("title")]).toEqual(["Builder", "kitchen name: app"]);
+    expect([b.textContent, b.getAttribute("title")]).toEqual(["Builder", "Agent name: app"]);
     (await import("../agents")).agents.aliases = {};
     app.state.status.delete("p");
     lv.closeLive();

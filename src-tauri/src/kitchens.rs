@@ -189,7 +189,7 @@ pub fn overview(b: &KitchenBridge) -> Result<Vec<KitchenCard>> {
             .map(|(h, t)| {
                 let read = t
                     .join()
-                    .unwrap_or_else(|_| Err(BridgeError::Failed("reading kitchens".into())));
+                    .unwrap_or_else(|_| Err(BridgeError::Failed("reading swarms".into())));
                 (h, read)
             })
             .collect()
@@ -229,7 +229,7 @@ fn read_host(b: &KitchenBridge, host: &str) -> HostRead {
                         cwd: None,
                         running: true,
                     };
-                    let e = BridgeError::Failed("reading the kitchen's status".into());
+                    let e = BridgeError::Failed("reading the swarm's status".into());
                     (lost, Some(Err(e)))
                 })
             })
@@ -254,6 +254,7 @@ mod tests {
             chief: String::new(),
             subtitle: String::new(),
             remote_agent: None,
+            improving: false,
         }
     }
 

@@ -17,7 +17,7 @@ it("puts the main swarm above every helper without dropping shared-host projects
   (tree.querySelector(".swarm-branches button.k-card") as HTMLButtonElement).click();
   expect(app.select).toHaveBeenCalledWith("p2");
 });
-it("opens setup steps from the dashed Add a swarm card and connects through Add project", () => {
+it("opens the worker setup form from the dashed Add a swarm card", () => {
   const first = swarmTree([]);
   const toggle = first.querySelector<HTMLButtonElement>(".swarm-add")!;
   toggle.click();
@@ -30,10 +30,10 @@ it("opens setup steps from the dashed Add a swarm card and connects through Add 
   const steps = tree.querySelector<HTMLElement>("#swarm-setup")!;
   expect(steps.hidden).toBe(false);
   expect(tree.querySelector(".swarm-add")?.getAttribute("aria-expanded")).toBe("true");
-  expect(steps.textContent).toContain("Remote Login");
-  expect(steps.textContent).toContain("One Mac can run several swarms");
-  steps.querySelector<HTMLButtonElement>("button")!.click();
-  expect(app.setMode).toHaveBeenCalledWith({ kind: "add" });
+  expect(steps.textContent).toContain("You only sign in");
+  expect(steps.querySelectorAll("input")).toHaveLength(3);
+  expect(steps.textContent).toContain("Check this Mac");
+  expect(steps.textContent).not.toContain("On the other Mac, open Yoke");
 });
 it("keeps a missing main explicit and labels loading/errors as swarms", async () => {
   expect(swarmTree([card({ concierge: false })]).textContent).toContain("No main swarm");
