@@ -119,6 +119,10 @@ function run(id: string, source: "key" | "menu"): boolean {
 
 const editable = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || t.matches("input, textarea, select") || !!t.closest(".xterm"));
 
+/** A dialog or menu on screen. Every chat message keeps a closed menu in its <details>, and some
+ *  menus wait with `hidden`; neither is open. */
+const shownPopup = () => [...document.querySelectorAll("[role=dialog], [role=menu]")].some((el) => !el.closest("[hidden], details:not([open])"));
+
 /** Escape leaves a full-window panel (Settings, Swarms, Add project) once nothing nearer claimed it:
  *  a dialog, a field, the terminal, a menu. */
 function closePanel(e: KeyboardEvent): boolean {
@@ -132,7 +136,7 @@ function closePanel(e: KeyboardEvent): boolean {
     return true;
   }
   if (escapeReport() || escapeWhatsNew()) return true;
-  if (e.defaultPrevented || editable(e.target) || document.querySelector("[role=dialog], [role=menu]")) return false;
+  if (e.defaultPrevented || editable(e.target) || shownPopup()) return false;
   if (closeSidePanel()) return true;
   if (!["settings", "kitchens", "add"].includes(state.mode.kind)) return false;
   setMode({ kind: "view" });
