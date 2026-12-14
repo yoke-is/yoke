@@ -18,4 +18,6 @@ it("keeps parentheses that hold more than the pill", () => {
   expect(show(unwrapPills(["(see ", pill, ")"]))).toBe("(see [task-kvgl.5])");
   expect(show(unwrapPills(["(", pill, ", ", pill, ")"]))).toBe("([task-kvgl.5], [task-kvgl.5])");
   expect(show(unwrapPills(["a (b) ", pill, " c"]))).toBe("a (b) [task-kvgl.5] c");
+  expect(show(unwrapPills(["call f(", pill, ")"]))).toBe("call f([task-kvgl.5])");
+  expect(show(unwrapPills(["(", pill, ")s"]))).toBe("([task-kvgl.5])s");
 });
