@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { clampPanelWidth, closeSidePanel, resetSidePanels, sidePanel } from "./sidePanel";
+import { VIEW_MIN, clampPanelWidth, closeSidePanel, resetSidePanels, sidePanel } from "./sidePanel";
 
 const store = new Map<string, string>();
 beforeEach(() => {
@@ -56,9 +57,38 @@ it("resizes from its inner edge by dragging and with the arrow keys, and remembe
   expect(mount().panel.style.getPropertyValue("--side-panel-w")).toBe("584px");
 });
 
-it("keeps the width between its limits and leaves room beside it", () => {
+it("keeps the width between its limits and leaves the view beside it its minimum", () => {
   expect(clampPanelWidth(100, 1200)).toBe(280);
-  expect(clampPanelWidth(2000, 1200)).toBe(900);
-  expect(clampPanelWidth(2000, 600)).toBe(540);
+  expect(clampPanelWidth(2000, 1400)).toBe(900);
+  expect(clampPanelWidth(2000, 1000)).toBe(1000 - VIEW_MIN);
+  // Too narrow for both: they split the space.
+  expect(clampPanelWidth(2000, 500)).toBe(250);
   expect(clampPanelWidth(400, 0)).toBe(400);
+});
+
+it("measures against the view it sits beside, not the whole window with the sidebar", () => {
+  // A 1000px window: a 232px sidebar, the main view, then the panel, as the chat log sits.
+  const win = document.createElement("div");
+  win.getBoundingClientRect = () => ({ width: 1000 }) as DOMRect;
+  const sidebar = document.createElement("nav");
+  sidebar.getBoundingClientRect = () => ({ width: 232 }) as DOMRect;
+  const main = document.createElement("main");
+  const panel = sidePanel({ name: "log", label: "Log", title: "Log", onClose: vi.fn() });
+  const panelWidth = () => Number.parseFloat(panel.style.getPropertyValue("--side-panel-w")) || 420;
+  panel.getBoundingClientRect = () => ({ width: panelWidth() }) as DOMRect;
+  main.getBoundingClientRect = () => ({ width: 1000 - 232 - panelWidth() }) as DOMRect;
+  win.append(sidebar, main, panel);
+  document.body.append(win);
+  const edge = panel.querySelector<HTMLElement>(".side-panel-resize")!;
+  edge.dispatchEvent(new PointerEvent("pointerdown", { button: 0, clientX: 600, bubbles: true }));
+  window.dispatchEvent(new PointerEvent("pointermove", { clientX: 100 }));
+  window.dispatchEvent(new PointerEvent("pointerup", {}));
+  expect(panel.style.getPropertyValue("--side-panel-w")).toBe(`${768 - VIEW_MIN}px`);
+  expect(1000 - 232 - panelWidth()).toBe(VIEW_MIN);
+});
+
+it("caps a saved width in the stylesheets with the same minimum for the view beside it", () => {
+  const css = (name: string) => readFileSync(`${__dirname}/../${name}`, "utf8");
+  expect(css("styles.css")).toContain(`.window > .side-panel { max-width: max(calc((100vw - var(--side-w, 232px)) / 2), calc(100vw - var(--side-w, 232px) - ${VIEW_MIN}px)); }`);
+  expect(css("memory.css")).toContain(`max-width: max(50%, calc(100% - ${VIEW_MIN}px));`);
 });

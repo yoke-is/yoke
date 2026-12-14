@@ -125,7 +125,7 @@
 .memory .mem-plex-more { color: var(--thought-color); font-size: 11px; text-decoration: underline; }
 .memory .mem-thought-kind { font-size: 10px; text-transform: capitalize; color: var(--muted); }
 .memory .mem-thought-credit { font-size: 11px; color: var(--muted); }
-.memory .side-panel { width: var(--side-panel-w, min(50vw, 100%)); }
+.memory .side-panel { width: var(--side-panel-w, min(50vw, 100%)); max-width: max(50%, calc(100% - 320px)); }
 .memory .mem-map-detail { overflow-wrap: anywhere; }
 .memory .mem-map-detail p { font-size: 12px; line-height: 1.6; white-space: pre-wrap; }
 .memory .mem-map-detail .mem-map-empty { color: var(--muted); }
@@ -150,7 +150,7 @@
   .memory .mem-plex { flex-direction: column; overflow: auto; }
   .memory .mem-plex-viewport { min-height: 360px; flex: none; }
   .memory .mem-project-plex { min-height: 540px; }
-  .memory .side-panel { width: auto; flex: none; border-left: 0; border-top: 1px solid var(--rule); }
+  .memory .side-panel { width: auto; max-width: none; flex: none; border-left: 0; border-top: 1px solid var(--rule); }
   .memory .side-panel-resize { display: none; }
   .memory .mem-history-head, .memory .mem-map-legend { flex-wrap: wrap; }
 }

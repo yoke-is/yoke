@@ -7,6 +7,9 @@ import { icon } from "./icons";
 
 export const PANEL_MIN = 280;
 export const PANEL_MAX = 900;
+/** The view beside a panel keeps at least this much width; styles.css and memory.css cap the
+ *  panel with the same number, so a saved width can't squeeze it in a smaller window either. */
+export const VIEW_MIN = 320;
 
 export interface SidePanelOptions {
   /** Names the remembered width, e.g. "memory". */
@@ -38,9 +41,10 @@ function savedWidth(name: string): number | null {
   return width;
 }
 
-/** A width within the panel's limits, leaving the view beside it at least a tenth of `available`. */
+/** A width within the panel's limits, leaving the view beside it `VIEW_MIN` of `available`, the
+ *  width the two share; in a space too narrow for both, they split it. */
 export function clampPanelWidth(px: number, available: number): number {
-  const max = Math.min(PANEL_MAX, available > 0 ? available * 0.9 : PANEL_MAX);
+  const max = Math.min(PANEL_MAX, available > 0 ? Math.max(available - VIEW_MIN, available / 2) : PANEL_MAX);
   return Math.round(Math.min(max, Math.max(Math.min(PANEL_MIN, max), px)));
 }
 
@@ -77,7 +81,14 @@ export function sidePanel(o: SidePanelOptions, ...content: (Node | null)[]): HTM
     el.querySelector(".side-panel-resize")?.setAttribute("aria-valuenow", String(Math.round(width ?? el.getBoundingClientRect().width)));
   };
   show(savedWidth(o.name));
-  const available = () => live(o.name, panel).parentElement?.getBoundingClientRect().width ?? 0;
+  // The space the panel shares with the view to its left (the main view, or Memory's map): not
+  // its parent, which for the chat log is the whole window, sidebar included.
+  const available = () => {
+    const el = live(o.name, panel);
+    const view = el.previousElementSibling;
+    if (!view) return el.parentElement?.getBoundingClientRect().width ?? 0;
+    return view.getBoundingClientRect().width + el.getBoundingClientRect().width;
+  };
   const current = () => widths.get(o.name) ?? live(o.name, panel).getBoundingClientRect().width;
   const apply = (px: number) => { const w = clampPanelWidth(px, available()); widths.set(o.name, w); show(w, live(o.name, panel)); };
   const save = () => { const w = widths.get(o.name); if (w != null) try { localStorage.setItem(storageKey(o.name), String(w)); } catch { /* Resizing still works without persistence. */ } };
