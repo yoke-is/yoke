@@ -144,9 +144,30 @@ describe("Clerk's bot protection check", () => {
     const load = vi.fn();
     const plain = { status: 'complete' };
     expect(await passProtectCheck(plain, document.createElement('div'), load)).toBe(plain);
-    for (const sdkUrl of ['https://evil.test/speed-bump/v1.js', 'http://specter.protect.clerk.com/v1.js', 'https://protect.clerk.com.evil.test/v1.js', 'https://user@specter.protect.clerk.com/v1.js', 'not a url'])
+    for (const sdkUrl of ['https://specter.protect.clerk.com:8443/v1.js', 'https://evil.test/speed-bump/v1.js', 'http://specter.protect.clerk.com/v1.js', 'https://protect.clerk.com.evil.test/v1.js', 'https://user@specter.protect.clerk.com/v1.js', 'not a url'])
       await expect(passProtectCheck({ protectCheck: { ...check, sdkUrl }, submitProtectCheck: vi.fn() }, document.createElement('div'), load)).rejects.toThrow('protect_check_invalid_sdk_url');
     expect(load).not.toHaveBeenCalled();
+  });
+  it('hides the challenge again whether it passes or fails, and refuses to run it without a place to show it', async () => {
+    const container = document.createElement('div'); container.hidden = true;
+    const showing = vi.fn(async (_el, { setWidgetVisible }) => { setWidgetVisible(true); return 'proof'; });
+    await passProtectCheck({ protectCheck: check, submitProtectCheck: vi.fn().mockResolvedValue({}) }, container, vi.fn().mockResolvedValue({ default: showing }));
+    expect(container.hidden).toBe(true);
+    const failing = vi.fn(async (_el, { setWidgetVisible }) => { setWidgetVisible(true); throw new Error('challenge failed'); });
+    await expect(passProtectCheck({ protectCheck: check, submitProtectCheck: vi.fn() }, container, vi.fn().mockResolvedValue({ default: failing }))).rejects.toThrow();
+    expect(container.hidden).toBe(true);
+    const load = vi.fn();
+    await expect(passProtectCheck({ protectCheck: check, submitProtectCheck: vi.fn() }, null, load)).rejects.toThrow('protect_check_no_container');
+    expect(load).not.toHaveBeenCalled();
+  });
+  it('passes the check Clerk puts on a sign-in before sending the code', async () => {
+    const prepareFirstFactor = vi.fn();
+    const checked = { supportedFirstFactors: [{ strategy: 'email_code', emailAddressId: 'email_test' }], prepareFirstFactor };
+    const create = vi.fn().mockResolvedValue({ status: 'needs_protect_check', protectCheck: check, submitProtectCheck: vi.fn().mockResolvedValue(checked) });
+    const load = vi.fn().mockResolvedValue({ default: vi.fn().mockResolvedValue('proof') });
+    const flow = await beginEmail({ client: { signIn: { create }, signUp: { create: vi.fn() } } }, 'person@example.test', { container: document.createElement('div'), load });
+    expect(flow).toMatchObject({ kind: 'sign_in', attempt: checked });
+    expect(prepareFirstFactor).toHaveBeenCalledWith({ strategy: 'email_code', emailAddressId: 'email_test' });
   });
   it('passes the check during sign-up verification before deciding what is still missing', async () => {
     const resolved = { status: 'complete', createdSessionId: 'session_test' };
