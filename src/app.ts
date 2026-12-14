@@ -38,6 +38,8 @@ export interface GuestView {
   host_online: boolean;
   admitted: boolean;
   removed: boolean;
+  /** The host deleted the room: it is gone for everyone. */
+  deleted?: boolean;
   problem: string | null;
   /** Beads the host's snapshot left out to fit. */
   omitted_beads: number;
