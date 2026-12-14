@@ -586,7 +586,7 @@ it("keeps newer typing back to the original value while a save is pending", asyn
 });
 
 describe("Memory map navigation", () => {
-  it("refocuses from rows, routes destination pills, and keeps Back history across tabs", async () => {
+  it("refocuses from rows, routes destination pills, and closes the detail panel back to the project", async () => {
     const { chat } = await import("../chat");
     const { leaveMemory } = await import("./memoryView");
     const before = saved;
@@ -610,7 +610,12 @@ describe("Memory map navigation", () => {
       leaveMemory();
       el = await drawn();
       expect(active(el)).toBe("bead:srch-44");
-      el.querySelector<HTMLButtonElement>('[aria-label="Back through Memory connections"]')!.click();
+      expect(el.querySelector(".side-panel h3")?.textContent).toBe("Raise the crawl rate");
+      el.querySelector<HTMLButtonElement>('[aria-label="Close Thought detail"]')!.click();
+      el = draw();
+      expect(active(el)).toBe("project");
+      expect(el.querySelector(".side-panel")).toBeNull();
+      el.querySelector<HTMLButtonElement>('[data-node="item:mem:cap"]')!.click();
       el = draw();
       expect(active(el)).toBe("item:mem:cap");
       el.querySelector<HTMLButtonElement>('[data-node="chat:source"]')!.click();

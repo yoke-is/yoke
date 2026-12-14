@@ -12,8 +12,7 @@ import { markColor } from "./agentColor";
 import { stopButton } from "../stop";
 import { withShortcut } from "../shortcuts";
 import { BotPlus, MessageSquare, Monitor, SquareKanban, UserPlus, Rocket } from "lucide";
-import { AGENT_CHAT_LOG, AGENT_CHAT_LOG_TITLE } from "./agentChatLogPanel";
-import { closeSidePanel, openSidePanel, sidePanelOpen } from "./sidePanel";
+import { AGENT_CHAT_LOG_TITLE, agentChatLogOpen, toggleAgentChatLog } from "./agentChatLogPanel";
 
 /** Shared by every view: the Concierge's mark + project, the Chat | Board | Memory icons, and the
  *  host's Invite people and Add agent. The Yoke logo stays in the sidebar. */
@@ -90,9 +89,8 @@ export function toolbar(): HTMLElement {
 
 /** Opens and closes the agent-to-agent chat log beside the current view. */
 function agentChatLogButton(p: Project): HTMLElement {
-  const on = sidePanelOpen(AGENT_CHAT_LOG, p.id);
-  const b = iconButton(Monitor, AGENT_CHAT_LOG_TITLE, () => on ? void closeSidePanel() : openSidePanel(AGENT_CHAT_LOG, p.id), "bar-icon agent-log-toggle");
-  b.setAttribute("aria-pressed", String(on));
+  const b = iconButton(Monitor, AGENT_CHAT_LOG_TITLE, () => toggleAgentChatLog(p.id), "bar-icon agent-log-toggle");
+  b.setAttribute("aria-pressed", String(agentChatLogOpen(p.id)));
   return withContext(b, controlContext("Show what the agents in this project said to each other", p));
 }
 

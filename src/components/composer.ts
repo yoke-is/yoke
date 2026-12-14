@@ -389,8 +389,6 @@ function build(): Built {
         e.stopPropagation();
         accept(choices[selected]);
       } else if (e.key === "Escape") {
-        // Closing the suggestions uses up the press; with none open it falls through to the window.
-        if (choices.length) e.preventDefault();
         hide();
       } else if (e.key === "Backspace" && text.selectionStart === 0 && text.selectionEnd === 0 && current && refs.has(current.id)) {
         // Backspace at the very start takes the pill away, as if it were the first word.
