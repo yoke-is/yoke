@@ -110,7 +110,6 @@ export function kitchensView(): HTMLElement {
     ? h("p", { class: "muted" }, problem ? `Swarms couldn't be read: ${problem}` : "Reading swarms…")
     : swarmTree(cards);
   return h("div", { class: "kitchens swarms" },
-    h("div", { class: "k-top" }, h("h2", {}, icon(SwarmIcon, 24), "Swarms"), button("Done", () => (stopKitchens(), setMode({ kind: "view" })), "btn")),
     h("p", { class: "swarm-explanation" }, "A swarm is a project's Concierge and agents, working together on one Mac."),
     list);
 }

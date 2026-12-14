@@ -168,6 +168,9 @@ a held member may have at most 20 `send` frames waiting.
 The backlog keeps the last 500 frames or 24 hours, whichever is smaller, with
 `yjs` updates counted apart: the last 500 of them, so a burst of canvas edits
 can't push a guest's `send` out before the host replays it.
+Frames past the 24 hours are deleted by the room's alarm even when nobody
+connects again, and an expired invite is deleted 30 days after it expired
+(until then, redeeming it still answers 410).
 Revoking a member removes all their frames, including `yjs` updates. Replay can
 therefore miss updates, whether they expired or were removed by a revoke, so a
 future `yjs` client must exchange full state after every `hello`.

@@ -341,6 +341,18 @@ describe("beadMentions", () => {
     expect(beadMentions(turns(events), "yoke-zzz")).toEqual([]);
   });
 
+  it("finds messages that write the id by kind (task-7k2, epic-7k2) as the chat pills them", () => {
+    const typed = [
+      ev({ type: "sent", id: "t1", at: 10, text: "what about task-7k2?", to: "p", label: "AD", author: me }),
+      ev({ type: "reply", id: "t1", at: 20, file: "a", seq: null, is_final: true, text: "Filed epic-7k2.4 and task-7k2 for this." }),
+      ev({ type: "sent", id: "t2", at: 30, text: "unrelated 7k2 talk", to: "p", label: "AD", author: me }),
+    ];
+    const found = beadMentions(turns(typed), "yoke-7k2");
+    expect(found.map((m) => m.key)).toEqual(["t1#0", "t1"]);
+    expect(found[0].snippet).toBe("Filed epic-7k2.4 and task-7k2 for this.");
+    expect(beadMentions(turns(typed), "yoke-7k2.4").map((m) => m.key)).toEqual(["t1#0"]);
+  });
+
   it("reads the message's Markdown: no ** or backticks in the snippet, even where it cuts a bold run", () => {
     const md = "**Done:** shipped yoke-7k2 with `npm test` green.\n\n- see [the PR](https://github.com/x/y/pull/1)\n- next: yoke-7k2.4";
     const [m] = beadMentions(turns([ev({ type: "sent", id: "m7", at: 1, text: md, to: "p", label: "AD", author: me })]), "yoke-7k2");
