@@ -95,7 +95,7 @@ acquire() {
       fi
     done
     if [ "$(date +%s)" -ge "$deadline" ]; then
-      echo "slot.sh: no slot came free in ${timeout}s; running anyway" >&2
+      echo "slot.sh: no slot came free in $(( $(date +%s) - began ))s; running anyway" >&2
       return 1
     fi
     if [ -z "$said" ]; then
