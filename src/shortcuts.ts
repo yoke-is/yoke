@@ -7,6 +7,9 @@ import { openDialog } from "./components/dialogs";
 import { confirmEmergencyStop } from "./components/emergencyStop";
 import { closeX } from "./components/closeX";
 import { closeCommandPalette } from "./commandPalette";
+import { escapeReport } from "./components/reportProblem";
+import { closeSidePanel } from "./components/sidePanel";
+import { escapeWhatsNew } from "./components/versionLabel";
 import { stop, stopAll } from "./stop";
 import { ariaKeys, glyphs, sheetRows, shortcut, shortcutFor, stepProject } from "./shortcutsLogic";
 
@@ -119,12 +122,18 @@ const editable = (t: EventTarget | null) => t instanceof HTMLElement && (t.isCon
 /** Escape leaves a full-window panel (Settings, Swarms, Add project) once nothing nearer claimed it:
  *  a dialog, a field, the terminal, a menu. */
 function closePanel(e: KeyboardEvent): boolean {
+  // A native modal (the emergency-stop confirmation) cancels itself on Escape; taking the key
+  // here would stop that.
+  if ((e.target as Element | null)?.closest?.("dialog[open]")) return false;
+  // Top layer first: the shortcut sheet can open over the overlays, the report sits above What's new.
   if (sheetOpen) {
     sheetOpen = false;
     render();
     return true;
   }
+  if (escapeReport() || escapeWhatsNew()) return true;
   if (e.defaultPrevented || editable(e.target) || document.querySelector("[role=dialog], [role=menu]")) return false;
+  if (closeSidePanel()) return true;
   if (!["settings", "kitchens", "add"].includes(state.mode.kind)) return false;
   setMode({ kind: "view" });
   return true;

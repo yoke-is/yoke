@@ -290,12 +290,34 @@ const status: KitchenStatus = {
 const rooms = new Map<string, unknown>();
 let phones = [{ id: "0123456789abcdef", name: "iPhone 16 Pro", env: "production", created: 1 }];
 let phonePaired = true;
+let ownedRooms = [
+  { room: "0123456789abcdef0123456789abcdef", created: Date.UTC(2026, 10, 2), project: "p1", name: "Yoke" },
+  { room: "fedcba9876543210fedcba9876543210", created: Date.UTC(2026, 8, 14), project: null, name: null },
+];
 /** Cooks `agent_retire` clocked out; they leave the mock's status. */
 const retired = new Set<string>();
 
 const threadKey = (id: string) => `yoke-mock-thread-${id}`;
-const thread = (id: string): ChatEvent[] => JSON.parse(localStorage.getItem(threadKey(id)) ?? "[]");
-const record = (id: string, e: ChatEvent) => localStorage.setItem(threadKey(id), JSON.stringify([...thread(id), e]));
+// `?realthread`: the local project's thread is `dev/thread.local.jsonl` (a real
+// `threads/<id>.jsonl`, not in git), held in memory: one that long outgrows localStorage.
+const heldThreads = new Map<string, ChatEvent[]>();
+if (params.has("realthread")) {
+  const r = await fetch("/dev/thread.local.jsonl").catch(() => null);
+  const lines = r?.ok ? (await r.text()).split("\n").filter(Boolean) : [];
+  heldThreads.set(seed[0].id, lines.map((l) => JSON.parse(l) as ChatEvent));
+}
+const thread = (id: string): ChatEvent[] => heldThreads.get(id)?.slice() ?? JSON.parse(localStorage.getItem(threadKey(id)) ?? "[]");
+const record = (id: string, e: ChatEvent) => {
+  const held = heldThreads.get(id);
+  if (held) held.push(e);
+  else localStorage.setItem(threadKey(id), JSON.stringify([...thread(id), e]));
+};
+/** A poll's answer as the backend sends it: what followed cursor `since` (here an index into
+ *  the thread), sent as JSON the way Tauri's IPC carries it, so its size costs what it would. */
+function polled(events: ChatEvent[], since: unknown) {
+  const from = typeof since === "number" && since <= events.length ? since : null;
+  return JSON.parse(JSON.stringify({ events: events.slice(from ?? 0), errors: [], cursor: events.length, full: from === null }));
+}
 // `?agentactivity`: routine activity is collapsible; a marked permission question stays visible.
 if (params.has("agentactivity") && !thread(seed[0].id).some((e) => e.id === "01ACTIVITYTICKET")) {
   const project = seed[0].id;
@@ -397,7 +419,7 @@ if (params.has("code") && !thread(seed[0].id).some((e) => e.id === "01CODE")) {
 
 function due(id: string): ChatEvent[] {
   const out = thread(id);
-  if (silent) return out;
+  if (silent || heldThreads.has(id)) return out;
   for (const e of out) {
     if (e.type !== "sent" || out.some((c) => c.type === "cancelled" && c.id === e.id)) continue;
     const age = Date.now() - e.at;
@@ -672,7 +694,7 @@ mockIPC(async (cmd, args) => {
     case "worker_cleanup": return {phase:"missing",free_gb:8.4,tools:[{id:"Codex",ready:false},{id:"Rust",ready:false},{id:"Node.js",ready:false}],detail:"Old setup downloads were cleaned. Your files were kept.",demo:true};
     case "worker_check": if (params.has("worker-cleanup-pending")) return {phase:"blocked",cleanup_pending:true,free_gb:0,tools:[],detail:"Setup cleanup needs attention. Retry setup or disconnect this worker to confirm the supervisor stopped.",demo:true}; return { phase: params.has("worker-low-disk") ? "blocked" : "missing", free_gb: params.has("worker-low-disk") ? 2 : 42.8, detail: "Yoke will install the missing tools on this Mac.", tools: [{id:"Codex",ready:false},{id:"Rust",ready:false},{id:"Node.js",ready:false},{id:"Swarm engine",ready:false},{id:"Session host",ready:false},{id:"Supervisor",ready:false}], demo: true };
     case "worker_install": workerSupervisorSigned = false; return { provider:"claude",phase:"signin",free_gb:39.6,tools:[{id:"Codex",ready:true},{id:"Rust",ready:true},{id:"Node.js",ready:true},{id:"Swarm engine",ready:true},{id:"Session host",ready:true},{id:"Supervisor",ready:true}],detail:"Tools are ready. Sign in to Claude for the supervisor, then Codex for workers.",demo:true };
-    case "worker_login": return workerSupervisorSigned ? { phase:"signin",free_gb:39.6,tools:[],detail:"Complete sign-in in your browser, then check sign-in here.",code:"DEMO-CODE",url:"https://auth.openai.com/codex/device",provider:"codex",demo:true } : {provider:"claude",phase:"signin",free_gb:39.6,tools:[],detail:"Sign in to Claude for the supervisor, then Codex for workers.",url:"https://claude.ai/oauth/authorize?browser-preview=1",demo:true};
+    case "worker_login": return workerSupervisorSigned ? { phase:"signin",free_gb:39.6,tools:[],detail:"Waiting for you to sign in to Codex in your browser.",code:"DEMO-CODE",url:"https://auth.openai.com/codex/device",provider:"codex",demo:true } : {provider:"claude",phase:"signin",free_gb:39.6,tools:[],detail:"Sign in to Claude for the supervisor, then Codex for workers.",url:"https://claude.ai/oauth/authorize?browser-preview=1",demo:true};
     case "worker_login_code": workerSupervisorSigned = true; return {provider:"codex",phase:"signin",free_gb:39.6,tools:[],detail:"Supervisor sign-in complete. Sign in to Codex for workers.",demo:true};
     case "worker_status": return !workerSupervisorSigned ? {provider:"claude",phase:"signin",free_gb:39.6,tools:[],detail:"Sign in to Claude for the supervisor.",url:"https://claude.ai/oauth/authorize?browser-preview=1",demo:true} : { phase:"ready",free_gb:39.6,tools:[],detail:"Signed in. Ready to start agents on your worker Mac.",demo:true };
     case "worker_start": return { phase:"running",free_gb:39.6,tools:[],detail:"Worker agents are running on the preview Mac.",demo:true };
@@ -699,7 +721,9 @@ mockIPC(async (cmd, args) => {
       record(a.id, (args as { event: ChatEvent }).event);
       return null;
     case "chat_poll":
-      return { events: due(a.id), errors: [] };
+      return polled(due(a.id), (args as { since?: unknown }).since);
+    case "chat_outbox":
+      return polled(thread(a.id), (args as { since?: unknown }).since);
     // The dock badge shows in the tab title; banners are kept in window.__banners, and
     // window.__clickBanner(i) stands in for a click on one.
     case "set_badge":
@@ -839,10 +863,18 @@ mockIPC(async (cmd, args) => {
     case "room_view":
       return rooms.get(a.id) ?? null;
     case "room_create": {
+      if (params.get("quota") === "full")
+        throw { kind: "failed", message: "You've reached 50 rooms. Delete a room you no longer use to make a new one." };
       const r = { online: true, hold: false, members: [{ id: "m1", name: "Sam", admitted: false }], held: [] };
       rooms.set(a.id, r);
       return r;
     }
+    // Your rooms: one for an open project, one opened elsewhere; ?quota=full refuses a new one.
+    case "room_owned":
+      return { rooms: ownedRooms, quota: 50 };
+    case "room_delete":
+      ownedRooms = ownedRooms.filter((r) => r.room !== a.room);
+      return null;
     case "room_invite":
       return `https://yoke.is/join#mock-invite${a.bead ? `&b=${a.bead}` : ""}`;
     // The mock room has no guests: what the host draws goes nowhere, and nothing comes in.
@@ -980,6 +1012,18 @@ mockIPC(async (cmd, args) => {
       const said = was?.said ?? { by: "AD", at: Math.floor(Date.now() / 60_000) * 60_000, message: null };
       const rest = memories().filter((m) => m.key !== a.key);
       localStorage.setItem(MEMORIES_KEY, JSON.stringify([...rest, { key: a.key, text, priority: a.priority ?? null, said }]));
+      return null;
+    }
+    case "memory_forget": {
+      const was = memories().find((m) => m.key === a.key);
+      if (!was) throw { kind: "invalid", message: `nothing is saved as mem:${a.key}` };
+      localStorage.setItem(MEMORIES_KEY, JSON.stringify(memories().filter((m) => m.key !== a.key)));
+      return was;
+    }
+    case "memory_restore": {
+      const m = a.memory as unknown as SavedMemory;
+      if (memories().some((x) => x.key === m.key)) throw { kind: "invalid", message: `mem:${m.key} was saved again after it was deleted; edit that one instead` };
+      localStorage.setItem(MEMORIES_KEY, JSON.stringify([...memories(), m]));
       return null;
     }
     case "memory_noise": {
