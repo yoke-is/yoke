@@ -22,7 +22,7 @@ export function visibleChatEvents(events: ChatEvent[], showAgents: boolean, view
 
 /** A readable one-line preview, with Markdown and protocol markers removed. */
 export function agentPreview(e: AgentChat): string {
-  return parseMarkdown(stripMarkers(e.text)).map((b) => b.kind === "image" ? b.alt : b.kind === "code" ? b.text : b.kind === "p" ? inlineText(b.inline) : b.items.map(inlineText).join(" ")).join(" ").replace(/\s+/g, " ").trim();
+  return parseMarkdown(stripMarkers(e.text)).map((b) => b.kind === "image" ? b.alt : b.kind === "code" ? b.text : b.kind === "p" ? inlineText(b.inline) : b.kind === "table" ? [b.header, ...b.rows].flat().map(inlineText).join(" ") : b.items.map(inlineText).join(" ")).join(" ").replace(/\s+/g, " ").trim();
 }
 
 const preferenceKey = (person: string) => `yoke.show-agent-chats.${encodeURIComponent(person)}`;

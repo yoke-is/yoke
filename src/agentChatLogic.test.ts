@@ -70,3 +70,8 @@ it("makes readable previews of formatted reports without exposing Markdown or im
   const { agentPreview } = await import("./agentChatLogic");
   expect(agentPreview({ ...agent, text: "# **Report**\n\n- one\n- two\n\n1. first\n2. second\n\n```sh\nnpm test\n```\n\n![diagram](data:image/png;base64,AQID)" })).toBe("Report one two first second npm test diagram");
 });
+
+it("previews a table as its cell text", async () => {
+  const { agentPreview } = await import("./agentChatLogic");
+  expect(agentPreview({ ...agent, text: "| Check | Result |\n| --- | --- |\n| **tests** | 12 passed |" })).toBe("Check Result tests 12 passed");
+});
