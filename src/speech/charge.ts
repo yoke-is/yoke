@@ -6,6 +6,12 @@ type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 /** What the core's tts_charge answers for one start of playback. */
 type Charge = { status: "ok"; balance_units: number } | { status: "ai_off" } | { status: "no_credits" } | { status: "unavailable" };
 
+/** Shown when a charged reply fails to play; a stopped playback is not refunded. */
+export const PLAY_FAILED_NOTICE = "Couldn't read this reply aloud.";
+
+/** Replies whose start is being charged, so a second press can't charge twice. */
+const starting = new Set<string>();
+
 /** A started reply either played, or didn't and says why; `settings` offers Open Settings. */
 export type Started = { played: true } | { played: false; notice?: string; settings?: boolean };
 
@@ -31,15 +37,22 @@ export async function startReply(
   speak: (paragraphs: string[]) => Promise<void>,
 ): Promise<Started> {
   const chars = spokenLength(paragraphs);
-  if (chars === 0) return { played: false };
+  if (chars === 0 || starting.has(replyKey)) return { played: false };
+  starting.add(replyKey);
   let charge: Charge;
   try {
     charge = await call<Charge>("tts_charge", { replyKey, chars });
   } catch (error) {
     return refusal(null, error);
+  } finally {
+    starting.delete(replyKey);
   }
   if (charge?.status !== "ok") return refusal(charge);
-  await speak(paragraphs);
+  try {
+    await speak(paragraphs);
+  } catch {
+    return { played: false, notice: PLAY_FAILED_NOTICE, settings: false };
+  }
   return { played: true };
 }
 
