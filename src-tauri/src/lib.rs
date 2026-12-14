@@ -63,6 +63,7 @@ pub mod stop;
 pub mod store;
 pub mod team;
 pub mod terminal;
+pub mod unblocker;
 pub mod updater;
 #[cfg(feature = "voice")]
 pub mod voice;
@@ -96,6 +97,7 @@ const HOST_ONLY: &[&str] = &[
     "presence_destinations",
     "presence_retry",
     "capacity_estimate",
+    "set_allocation",
     "set_risk_levels",
     // The host's own project kitchens.
     "stop_suspended_kitchens",
@@ -366,8 +368,20 @@ async fn list_projects(b: State<'_, Bridge>, g: GuestState<'_>) -> R<Vec<Project
 }
 
 #[tauri::command]
-async fn ensure_project_swarms(b: State<'_, Bridge>) -> R<team::SwarmReport> {
-    blocking(&b, |b| Ok(team::prepare_swarms(b)?)).await
+async fn ensure_project_swarms(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+) -> R<team::SwarmReport> {
+    let s = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        let report = team::prepare_swarms(b, &|| !s.is_stopped())?;
+        // A pass cut short by Stop left the rest unchecked, not failed.
+        match stopped_refusal(s.is_stopped(), "ensure_project_swarms") {
+            Some(stopped) => Err(stopped),
+            None => Ok(report),
+        }
+    })
+    .await
 }
 
 /// What this copy of Yoke is, and the joined room if it is a guest.
@@ -1262,6 +1276,7 @@ async fn chat_poll(
 /// cursor `since`, or the whole thread without one.
 #[tauri::command]
 async fn chat_outbox(
+    app: tauri::AppHandle,
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
     t: State<'_, Arc<Threads>>,
@@ -1273,10 +1288,19 @@ async fn chat_outbox(
         return from_room(g.with(&id, |r| Polled::whole(r.thread())));
     }
     let t = Arc::clone(t.inner());
-    let s = Arc::clone(s.inner());
+    let stop = Arc::clone(s.inner());
+    use tauri::Manager as _;
+    // No controller means automatic reviews never started, so none can be in flight.
+    let reviews = app
+        .try_state::<Arc<unblocker::Controller>>()
+        .map(|r| Arc::clone(r.inner()));
     blocking(&b, move |b| {
-        Ok(t.outbox_since(b, &id, &|| !s.is_stopped(), since)?
-            .refer_images(&id))
+        let may = || reviews.as_ref().is_none_or(|r| r.may_hand_off(&id));
+        // Checked again right before each send: a review can start or be superseded mid-poll.
+        Ok(
+            t.outbox_holding(b, &id, !may(), &|| !stop.is_stopped() && may(), since)?
+                .refer_images(&id),
+        )
     })
     .await
 }
@@ -1547,6 +1571,12 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
         })
     })
     .await
+}
+
+/// Save the person's split of agents across projects, which every sous's preamble reads.
+#[tauri::command]
+async fn set_allocation(b: State<'_, Bridge>, allocation: store::Allocation) -> R<()> {
+    blocking(&b, move |b| Ok(b.store().set_allocation(&allocation)?)).await
 }
 
 #[tauri::command]
@@ -3190,6 +3220,19 @@ pub fn run() {
                 move || held.is_stopped(),
             );
             stop_key_and_menu(app, &stop);
+            match unblocker::Controller::new(
+                Arc::clone(app.state::<Bridge>().inner()),
+                Arc::clone(app.state::<Arc<Threads>>().inner()),
+                Arc::clone(&joined),
+                Arc::clone(&stop),
+            ) {
+                Ok(reviews) => {
+                    let reviews = Arc::new(reviews);
+                    app.manage(Arc::clone(&reviews));
+                    stop.govern(reviews);
+                }
+                Err(e) => eprintln!("yoke: automatic unblock reviews disabled: {e}"),
+            }
             // Before anything connects, so a launch while stopped connects nothing.
             stop.govern(Arc::clone(&started) as Arc<dyn stop::Halt>);
             stop.govern(Arc::clone(&paired) as Arc<dyn stop::Halt>);
@@ -3298,6 +3341,7 @@ pub fn run() {
             open_in_app,
             get_settings,
             capacity_estimate,
+            set_allocation,
             ai_status,
             set_ai_enabled,
             set_guidelines,
