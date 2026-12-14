@@ -11,8 +11,11 @@ const KEY = "yoke.allocation";
 const FILLS = ["#FFB200", "#9FC5E8", "#B6D7A8", "#F4B6C2", "#C9B6E4", "#F9CB9C", "#A2D9D3", "#D9D2C5"];
 
 let open = false;
-/** What the capacity estimate last said: a number, null when it couldn't tell, undefined before it answers. */
-let estimate: number | null | undefined;
+/**
+ * Room for MORE agents (free memory and idle CPU), so it is a hint, never the total. Null when no
+ * Mac answered, undefined before the estimate arrives; `complete` is false when some Macs didn't answer.
+ */
+let estimate: { agents: number; complete: boolean } | null | undefined;
 
 function projects() {
   return state.projects.filter((p) => !isRemoteAgent(p));
@@ -50,8 +53,12 @@ export function allocationBadge(id: string): HTMLElement | null {
 export function openAllocation() {
   open = true;
   // Load changes, so ask again on every open; the last answer shows until this one arrives.
-  call<{ agents: number | null }>("capacity_estimate")
-    .then((r) => (estimate = typeof r?.agents === "number" ? r.agents : null))
+  call<{ agents: number | null; complete?: boolean }>("capacity_estimate")
+    .then((r) => {
+      const complete = r?.complete !== false;
+      const agents = typeof r?.agents === "number" ? r.agents : null;
+      estimate = agents === null || (agents === 0 && !complete) ? null : { agents, complete };
+    })
     .catch(() => (estimate = null))
     .finally(render);
   render();
@@ -95,7 +102,7 @@ function draw(body: HTMLElement) {
   const ids = list.map((p) => p.id);
   const saved = load();
   const shares = sharesFor(ids, saved.shares);
-  const total = saved.agents ?? estimate ?? null;
+  const total = saved.agents;
   const set = (next: Shares) => {
     save({ ...load(), shares: next });
     draw(body);
@@ -129,8 +136,7 @@ function draw(body: HTMLElement) {
     class: "alloc-total",
     inputmode: "numeric",
     "aria-label": "Agents your Macs can run at once",
-    placeholder: estimate === null ? "how many?" : "",
-    value: saved.agents === null ? (estimate ?? "").toString() : String(saved.agents),
+    value: saved.agents === null ? "" : String(saved.agents),
   }) as HTMLInputElement;
   const said = h("span", { class: "muted" }, totalHint(saved.agents, estimate));
   input.addEventListener("change", () => {
@@ -139,7 +145,7 @@ function draw(body: HTMLElement) {
       said.textContent = "A whole number from 1 to 500.";
       return;
     }
-    save({ ...load(), agents: n === estimate ? null : n });
+    save({ ...load(), agents: n });
     draw(body);
   });
 
@@ -156,10 +162,11 @@ function draw(body: HTMLElement) {
   );
 }
 
-function totalHint(typed: number | null, est: number | null | undefined): string {
+function totalHint(typed: number | null, est: typeof estimate): string {
   if (est === undefined) return "Estimating…";
-  if (typed !== null) return est === null ? "Your number." : `Your number; Yoke estimates about ${est}.`;
-  return est === null ? "Yoke couldn't estimate this; type a number." : "Yoke's estimate from memory, CPU and load. Type over it to change.";
+  if (est === null) return typed !== null ? "Your number." : "Yoke couldn't estimate this; type a number.";
+  const room = `Yoke estimates room for about ${est.agents} more agent${est.agents === 1 ? "" : "s"}${est.complete ? "" : " on the Macs that answered"}.`;
+  return typed !== null ? `Your number. ${room}` : `${room} Type how many your Macs can run at once.`;
 }
 
 function divider(ids: string[], shares: Shares, i: number, left: string, right: string, set: (s: Shares) => void): HTMLElement {

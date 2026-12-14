@@ -42,7 +42,7 @@ describe("agent allocation", () => {
     allocationBadge("a")!.click();
     await flush();
     let d = show();
-    expect([...d.querySelectorAll(".alloc-legend li")].map((l) => l.textContent)).toEqual(["Yoke50%about 5 agents", "Site50%about 5 agents"]);
+    expect([...d.querySelectorAll(".alloc-legend li")].map((l) => l.textContent)).toEqual(["Yoke50%", "Site50%"]);
     const divider = d.querySelector(".alloc-divider") as HTMLElement;
     divider.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", shiftKey: true, bubbles: true }));
     d = show();
@@ -53,6 +53,27 @@ describe("agent allocation", () => {
     expect(allocationBadge("b")!.getAttribute("aria-label")).toBe("Site: 0% of agents. Change the split");
     expect(show().querySelector(".alloc-legend li:last-child")!.textContent).toBe("Site0%no agents");
     expect(show().textContent).not.toContain("Paused");
+  });
+
+  it("shows the estimate as room for more agents, never as the total", async () => {
+    capacity = { agents: 2, complete: true, hosts: [] };
+    openAllocation();
+    await flush();
+    const d = show();
+    expect((d.querySelector(".alloc-total") as HTMLInputElement).value).toBe("");
+    expect(d.textContent).toContain("Yoke estimates room for about 2 more agents. Type how many your Macs can run at once.");
+    expect(d.querySelector(".alloc-legend li")!.textContent).toBe("Yoke50%");
+  });
+
+  it("says when some Macs didn't answer, and that none answering is no estimate", async () => {
+    capacity = { agents: 3, complete: false, hosts: [] };
+    openAllocation();
+    await flush();
+    expect(show().textContent).toContain("Yoke estimates room for about 3 more agents on the Macs that answered.");
+    capacity = { agents: 0, complete: false, hosts: [] };
+    openAllocation();
+    await flush();
+    expect(show().textContent).toContain("Yoke couldn't estimate this; type a number.");
   });
 
   it("lets the person type over the estimate, and asks for a number when there is none", async () => {
