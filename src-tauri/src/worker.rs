@@ -591,6 +591,25 @@ fn select_engine<'a>(
             )
         })
 }
+/// The engine setup would use for this folder: one whose cwd is the folder, or the one the
+/// saved project for that folder names. Setup check, Start and cleanup all decide from this.
+fn matching_engine<'a>(
+    b: &KitchenBridge,
+    kitchens: &'a [crate::bridge::KitchenInfo],
+    target: &Target,
+    canonical: &str,
+) -> Result<Option<&'a crate::bridge::KitchenInfo>> {
+    let projects = b.store().load_projects()?.unwrap_or_default();
+    let saved = projects.iter().find(|p| {
+        p.kitchen.host == target.host && (p.folder == target.folder || p.folder == canonical)
+    });
+    Ok(select_engine(
+        kitchens,
+        target,
+        canonical,
+        saved.map(|p| p.kitchen.name.as_str()),
+    ))
+}
 fn wait_for_engine(
     mut list: impl FnMut() -> Result<Vec<crate::bridge::KitchenInfo>>,
     target: &Target,
@@ -750,20 +769,10 @@ pub fn act(
     };
     // A failed read counts as no engine: the person is asked to sign in rather than misled.
     let running_engine = |canonical: &str| {
-        let Ok(kitchens) = b.list_kitchens(&target.host) else {
-            return false;
-        };
-        let projects = b.store().load_projects().ok().flatten().unwrap_or_default();
-        let saved = projects.iter().find(|p| {
-            p.kitchen.host == target.host && (p.folder == target.folder || p.folder == canonical)
-        });
-        select_engine(
-            &kitchens,
-            &target,
-            canonical,
-            saved.map(|p| p.kitchen.name.as_str()),
-        )
-        .is_some_and(|k| k.running)
+        b.list_kitchens(&target.host).is_ok_and(|kitchens| {
+            matching_engine(&b, &kitchens, &target, canonical)
+                .is_ok_and(|k| k.is_some_and(|k| k.running))
+        })
     };
     match action {
         Action::Cleanup => {
@@ -881,17 +890,7 @@ pub fn act(
             }
             // Distinguish an absent engine from a failed remote read; never open on an error.
             let kitchens = b.list_kitchens(&target.host)?;
-            let projects = b.store().load_projects()?.unwrap_or_default();
-            let saved = projects.iter().find(|p| {
-                p.kitchen.host == target.host
-                    && (p.folder == target.folder || p.folder == check.folder)
-            });
-            let matching = select_engine(
-                &kitchens,
-                &target,
-                &check.folder,
-                saved.map(|p| p.kitchen.name.as_str()),
-            );
+            let matching = matching_engine(&b, &kitchens, &target, &check.folder)?;
             let previous = load(&b)?;
             let engines_owned = owned_engines(&b)?;
             let owned = matching.is_some_and(|k| {
@@ -1118,24 +1117,14 @@ pub fn act(
                             return Err(failed("The project folder couldn't be checked. Cleanup attention was kept."));
                         }
                         let listed = b.list_kitchens(&target.host)?;
-                        let projects = b.store().load_projects()?.unwrap_or_default();
-                        let saved = projects.iter().find(|p| {
-                            p.kitchen.host == target.host
-                                && (p.folder == target.folder || p.folder == canonical)
-                        });
-                        if let Some(k) = select_engine(
-                            &listed,
-                            &target,
-                            canonical,
-                            saved.map(|p| p.kitchen.name.as_str()),
-                        )
-                        .filter(|k| k.running)
+                        if let Some(k) =
+                            matching_engine(&b, &listed, &target, canonical)?.filter(|k| k.running)
                         {
-                            let in_folder = k
+                            let elsewhere = k
                                 .cwd
                                 .as_deref()
-                                .is_some_and(|cwd| cwd == canonical || cwd == target.folder);
-                            return Err(failed(if in_folder {
+                                .is_some_and(|cwd| cwd != canonical && cwd != target.folder);
+                            return Err(failed(if !elsewhere {
                                 "A supervisor is running in that folder. Existing agents were kept; retry setup to reconnect before disconnecting."
                             } else {
                                 "The swarm saved for this project is running from another folder on that Mac. Existing agents were kept; retry setup to reconnect before disconnecting."
@@ -2518,7 +2507,7 @@ esac
             serde_json::json!({"kitchens":[{"id":"i1","name":"chef","cwd":target.folder,"running":running}]}).to_string()
         };
         let mut ls = String::from(
-            "n=$(wc -l < \"$calls\" 2>/dev/null || echo 0)\necho >> \"$calls\"\ncase $n in\n",
+            "n=$(( $(wc -l < \"$calls\" 2>/dev/null || echo 0) ))\necho >> \"$calls\"\ncase $n in\n",
         );
         if states.is_empty() {
             ls.push_str("*) echo '{\"kitchens\":[]}' ;;\n");
@@ -2588,6 +2577,62 @@ esac
                 "{actions}"
             );
         }
+    }
+    #[test]
+    fn an_unreadable_engine_list_still_asks_for_claude() {
+        let (dir, bridge, stop, target, _log) = reuse_rig(&[true]);
+        let kitchen = dir.path().join("kitchen");
+        let body = std::fs::read_to_string(&kitchen).unwrap().replacen(
+            "ls) ",
+            "ls) exit 3 ;;\nnever) ",
+            1,
+        );
+        std::fs::write(&kitchen, body).unwrap();
+        let check = act(bridge, stop, target, Action::Check).unwrap();
+        assert_eq!((check.phase, check.provider), ("signin", "claude"));
+    }
+    #[test]
+    fn a_saved_project_engine_from_another_folder_is_reused() {
+        let (dir, bridge, stop, target, log) = reuse_rig(&[true]);
+        let kitchen = dir.path().join("kitchen");
+        let body = std::fs::read_to_string(&kitchen).unwrap().replace(
+            &format!("\"cwd\":\"{}\"", target.folder),
+            "\"cwd\":\"/elsewhere\"",
+        );
+        std::fs::write(&kitchen, body).unwrap();
+        let unsaved = act(
+            Arc::clone(&bridge),
+            Arc::clone(&stop),
+            target.clone(),
+            Action::Check,
+        )
+        .unwrap();
+        assert_eq!(unsaved.provider, "claude");
+        bridge
+            .store()
+            .add_project(
+                "Worker",
+                &target.folder,
+                KitchenRef {
+                    host: "box".into(),
+                    name: "chef".into(),
+                },
+            )
+            .unwrap();
+        let check = act(
+            Arc::clone(&bridge),
+            Arc::clone(&stop),
+            target.clone(),
+            Action::Check,
+        )
+        .unwrap();
+        assert_eq!((check.phase, check.provider), ("ready", "codex"));
+        assert_eq!(
+            act(bridge, stop, target, Action::Start).unwrap().phase,
+            "running"
+        );
+        let actions = std::fs::read_to_string(&log).unwrap();
+        assert!(!actions.lines().any(|l| l == "open"), "{actions}");
     }
     #[test]
     fn an_engine_that_stops_before_start_is_not_reopened_without_claude() {
