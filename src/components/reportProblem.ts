@@ -114,7 +114,13 @@ async function send(email: string, subject: string, message: string, include: bo
   if (state === s) draw();
 }
 
-document.addEventListener("keydown", (e) => e.key === "Escape" && state && close());
+/** Escape, from the app's one Escape handler (shortcuts.ts): true when the report was open.
+ *  A report being sent stays open but still takes the key, so nothing beneath it closes. */
+export function escapeReport(): boolean {
+  if (!state) return false;
+  close();
+  return true;
+}
 
 export function reportModal(): HTMLElement | null {
   if (!state) return null;
