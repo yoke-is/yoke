@@ -25,8 +25,8 @@ const idle = Number(option("--idle", "30"));
 const profile = option("--profile", null);
 const log = flag("--log");
 
-// The mock keeps the seeded project's thread in localStorage, which can't hold a long thread
-// (DROdio's is 14.8 MB), so the page reads it from this route instead.
+// The mock keeps the seeded project's thread in localStorage, which can't hold a long one such
+// as a real 14.8 MB thread, so the page reads it from this route instead.
 const events = `[${readFileSync(file, "utf8").trim().split("\n").filter(Boolean).join(",")}]`;
 const given = option("--url", null) ?? process.env.YOKE_MOCK_URL?.replace(/\/dev\/mock\.html.*$/, "") ?? null;
 const server = given ? null : await createServer({ server: { port: 0, strictPort: false }, logLevel: "error" });

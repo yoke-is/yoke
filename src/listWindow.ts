@@ -16,14 +16,16 @@ export interface ListWindow {
 
 export const listWindow = (page: number): ListWindow => ({ page, shown: page, first: null, atBottom: true, pressed: false });
 
-/** The index of the first row to draw. `include` is a row that must be drawn, such as one the
- *  person asked to be shown; the window grows to reach it. */
-export function windowStart(w: ListWindow, ids: string[], include?: string): number {
-  // Back at the bottom with nothing to reach for, the window shrinks to one page again.
-  if (w.atBottom && !include) w.shown = w.page;
+/** The index of the first row to draw. `include` lists rows that must be drawn, such as one the
+ *  person asked to be shown or a question still waiting on them; the window grows to reach the
+ *  oldest of them. */
+export function windowStart(w: ListWindow, ids: string[], include: string[] = []): number {
+  // Back at the bottom, the window shrinks to one page again (still reaching any `include`).
+  if (w.atBottom) w.shown = w.page;
   const kept = w.atBottom || !w.first ? -1 : ids.indexOf(w.first);
   let start = kept >= 0 ? kept : Math.max(0, ids.length - w.shown);
-  const needed = include ? ids.indexOf(include) : -1;
+  const wanted = new Set(include);
+  const needed = wanted.size ? ids.findIndex((id) => wanted.has(id)) : -1;
   if (needed >= 0 && needed < start) start = needed;
   w.shown = Math.max(w.page, ids.length - start);
   w.first = ids[start] ?? null;
