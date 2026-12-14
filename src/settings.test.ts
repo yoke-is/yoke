@@ -201,6 +201,10 @@ describe("Settings: Memory", () => {
       const box = el.querySelector<HTMLInputElement>('input[name="sparkle_p1"]')!;
       expect(box.checked).toBe(false);
       expect(el.querySelector<HTMLInputElement>('input[name="sparkle_p2"]')!.checked).toBe(false);
+      // The consent names everything that goes: agents' conversations are sent too, and only on opening Memory.
+      expect(box.closest("label")!.textContent).toMatch(/chat and agent conversations to Sparkle$/);
+      expect(el.textContent).toContain("including your agents' conversations, tickets and reports");
+      expect(el.textContent).toContain("It sends only when someone opens Memory.");
       box.checked = true;
       box.dispatchEvent(new Event("change"));
       await flush();
