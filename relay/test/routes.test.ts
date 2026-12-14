@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import readme from "../README.md?raw";
 import wrangler from "../wrangler.toml?raw";
 
 // Production patterns from [env.production], up to the next table header.
@@ -42,4 +43,16 @@ describe("production routes on yoke.is", () => {
   it("reserves the /api/credits prefix for the relay, which answers unknown paths with 404", () => {
     expect(routed("https://yoke.is/api/credits-foo")).toBe(true);
   });
+});
+
+// Adding a production route ships that API on the next production deploy, so the README's deploy
+// line must say so; #303 and #321 added routes while the README still listed the old four.
+it("the README's production deploy comment names every production route", () => {
+  const lines = readme.split("\n");
+  const start = lines.findIndex((line) => line.includes("wrangler deploy --env production"));
+  expect(start).toBeGreaterThanOrEqual(0);
+  const rest = lines.slice(start + 1);
+  const more = rest.slice(0, rest.findIndex((line) => !/^\s+#/.test(line)));
+  const comment = [lines[start], ...more].map((line) => line.slice(line.indexOf("#") + 1)).join(" ");
+  for (const p of patterns) expect(comment, `README deploy comment is missing ${p}`).toContain(p.replace(/^yoke\.is/, ""));
 });
