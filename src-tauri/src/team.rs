@@ -302,7 +302,16 @@ pub fn prepare_swarms(b: &KitchenBridge, running: &dyn Fn() -> bool) -> Result<S
                     project = b.store().get_project(&id)?;
                 } else {
                     match give_own_swarm(b, &id) {
-                        Ok(_) => {
+                        Ok(action) => {
+                            // With no swarm before (a folder edit blanks it), Undo has
+                            // nothing to move the project back to.
+                            if action.before.as_ref().is_none_or(|k| k.name.is_empty()) {
+                                if let Err(error) = b.store().dismiss(&action.id) {
+                                    eprintln!(
+                                        "yoke: closing an Undo with no swarm before: {error}"
+                                    );
+                                }
+                            }
                             project = b.store().get_project(&id)?;
                             hosts.remove(&project.kitchen.host);
                         }
@@ -849,6 +858,17 @@ mod automatic_tests {
                 .name,
             "chef"
         );
+    }
+    #[test]
+    fn a_separation_with_no_previous_swarm_offers_no_undo() {
+        // A folder edit blanks the swarm name, as here.
+        let rig = Rig::new();
+        let mut p = project("first", "local", "/work/chef");
+        p.kitchen.name.clear();
+        rig.bridge.store().save_projects(&[p]).unwrap();
+        let ready = ensure_swarms(&rig.bridge).unwrap();
+        assert_eq!(ready[0].kitchen.name, "chef");
+        assert!(last_undoable(&rig.bridge, "first").unwrap().is_none());
     }
     #[test]
     fn remote_shared_project_uses_its_own_remote_swarm() {
