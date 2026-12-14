@@ -130,4 +130,18 @@ for t in scripts/tests/*.test.sh; do
     fail=1
   fi
 done
+
+# GitHub keeps 10 GB of caches per repository and evicts the oldest past that. A Rust cache saved
+# from a pull request or queue ref (about 1 GB each) helps no later run, but it can evict main's.
+# Every rust-cache step must save only on main.
+for wf in .github/workflows/*.yml; do
+  uses=$(grep -c 'uses: Swatinem/rust-cache@' "$wf")
+  scoped=$(grep -c "save-if: \${{ github.ref == 'refs/heads/main' }}" "$wf")
+  if [ "$uses" -le "$scoped" ]; then
+    echo "ok   $wf saves Rust caches on main only"
+  else
+    echo "FAIL $wf has $uses rust-cache step(s) but $scoped main-only save-if"
+    fail=1
+  fi
+done
 exit $fail
