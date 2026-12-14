@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { ClerkUnavailable, membership, verifyToken, type ClerkEnv, type Person } from "./clerk";
+import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
 
 export const FRAME_TYPES = ["send", "event", "beads", "agents", "presence", "ack", "yjs", "control", "ask", "notify"] as const;
@@ -35,6 +36,8 @@ export const HELD_MAX = 20;
 export const RELAY = "relay";
 /** Push devices a control room keeps. */
 export const DEVICES_MAX = 10;
+/** The close code every socket gets when the host deletes the room. */
+export const CLOSE_DELETED = 4005;
 
 export interface Frame {
   v: 1;
@@ -66,6 +69,7 @@ interface Attachment {
 
 interface RoomEnv extends ClerkEnv, PushEnv {
   AUTH_TIMEOUT_MS?: string;
+  DIRECTORY: DurableObjectNamespace<Directory>;
 }
 
 export function randomToken(bytes = 32): string {
@@ -179,8 +183,18 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   async fetch(request: Request): Promise<Response> {
-    if (!this.meta("owner")) return error("no_room", 404);
     const { pathname } = new URL(request.url);
+    if (!this.meta("owner")) {
+      // A client that was away when the room was deleted reconnects here: close its socket the
+      // way a delete closes open ones, so it stops retrying. Nothing is stored for the socket.
+      if (pathname === "/ws" && request.headers.get("upgrade")?.toLowerCase() === "websocket") {
+        const [client, server] = Object.values(new WebSocketPair());
+        server.accept();
+        server.close(CLOSE_DELETED, "room deleted");
+        return new Response(null, { status: 101, webSocket: client });
+      }
+      return error("no_room", 404);
+    }
     const method = request.method;
 
     if (pathname === "/ws") {
@@ -194,6 +208,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (caller instanceof Response) return caller;
     if (caller.user !== this.meta("owner")) return error("host_only", 403);
 
+    if (pathname === "/" && method === "DELETE") return this.destroy();
     const control = this.meta("kind") === "control";
     if (pathname === "/devices" || pathname.startsWith("/devices/")) {
       return control ? this.devices(request, pathname) : error("not_control_room", 409);
@@ -241,6 +256,21 @@ export class Room extends DurableObject<RoomEnv> {
       return new Response(null, { status: 204 });
     }
     return error("not_found", 404);
+  }
+
+  /** Deletes the whole room for good. The owner's slot is freed first: if wiping then fails, the
+   * room outlives its slot and a retried delete finishes it, rather than the slot outliving the room. */
+  private async destroy(): Promise<Response> {
+    const owner = this.meta("owner")!;
+    await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).releaseRoom(this.meta("room")!);
+    for (const ws of this.ctx.getWebSockets()) {
+      ws.serializeAttachment({ deadline: 0 } satisfies Attachment);
+      ws.close(CLOSE_DELETED, "room deleted");
+    }
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+    this.seq = 0;
+    return new Response(null, { status: 204 });
   }
 
   private async redeem(request: Request): Promise<Response> {

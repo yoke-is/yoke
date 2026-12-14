@@ -8,7 +8,7 @@ use crate::store::{read_json, write_json};
 use security_framework::passwords;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -20,6 +20,9 @@ const NOT_FOUND: i32 = -25300;
 
 /// Only the latest turns are considered: a line older than these is never sent.
 pub const MAX_TURNS: usize = 300;
+/// At most this many of those turns come from the agents' own conversation, so a busy
+/// swarm can't push the people's lines out of what Sparkle reads.
+pub const MAX_AGENT_TURNS: usize = 100;
 /// Seconds between turns as sent. Chat times can span weeks; Sparkle only needs order and
 /// enough quiet between turns for its timing rules, so each turn gets its own slot.
 const SLOT: f64 = 20.0;
@@ -32,38 +35,39 @@ pub const WAIT: Duration = Duration::from_secs(30);
 const CATCH_UP: Duration = Duration::from_secs(3);
 /// Sparkle ends a live conversation after an hour with no turn; one this quiet is taken as over.
 const IDLE_MS: u64 = 55 * 60 * 1000;
-/// One read per project at a time, so two views or a retry never send the same line twice.
-static READING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// One read per project cache at a time, so two views or a retry never send the same line twice.
+/// Keyed by the cache file, so the same project name under another data directory reads freely.
+static READING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
-/// Holds `project`'s read slot until dropped.
-struct Reading<'a>(&'a str);
+/// Holds the read slot for the cache at `path` until dropped.
+struct Reading(PathBuf);
 
-impl<'a> Reading<'a> {
-    fn take(project: &'a str) -> Reading<'a> {
+impl Reading {
+    fn take(path: &Path) -> Reading {
         loop {
-            if let Some(reading) = Self::try_take(project) {
+            if let Some(reading) = Self::try_take(path) {
                 return reading;
             }
             std::thread::sleep(Duration::from_millis(200));
         }
     }
 
-    fn try_take(project: &'a str) -> Option<Reading<'a>> {
+    fn try_take(path: &Path) -> Option<Reading> {
         let mut busy = READING.lock().unwrap_or_else(|e| e.into_inner());
-        if busy.iter().any(|p| p == project) {
+        if busy.iter().any(|p| p == path) {
             return None;
         }
-        busy.push(project.to_string());
-        Some(Reading(project))
+        busy.push(path.to_path_buf());
+        Some(Reading(path.to_path_buf()))
     }
 }
 
-impl Drop for Reading<'_> {
+impl Drop for Reading {
     fn drop(&mut self) {
         READING
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .retain(|p| p != self.0);
+            .retain(|p| p != &self.0);
     }
 }
 
@@ -213,6 +217,13 @@ pub enum MemoryState {
         /// Lines were just sent and Sparkle may find more in them than it has so far.
         reading: bool,
         notice: Option<String>,
+        /// `"own"` when this read used the person's own saved Sparkle key instead of credits.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        key: Option<&'static str>,
+        /// The project was ticked before the agents' conversations with each other went to
+        /// Sparkle: its chat goes without them until the host allows them, once, in Memory.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        ask_agents: bool,
     },
 }
 
@@ -358,10 +369,54 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 };
                 said.push((tid, key, text.clone(), *at, id.clone(), human));
             }
+            // The agents' own conversation: requests, final replies, and the tickets and
+            // reports Yoke records from the swarm. Progress notes and roster notes Yoke wrote
+            // itself are left out.
+            Event::AgentChat {
+                id,
+                at,
+                from,
+                text,
+                reply_to,
+                is_final,
+                activity,
+                ..
+            } => {
+                use crate::chat::AgentActivity;
+                let keep = match activity {
+                    Some(AgentActivity::Ticket | AgentActivity::Report) => true,
+                    Some(AgentActivity::Hired | AgentActivity::ClockedOut) => false,
+                    None => reply_to.is_none() || *is_final,
+                };
+                if keep {
+                    said.push((
+                        format!("agent-{id}"),
+                        format!("agent:{}", from.name),
+                        text.strip_suffix(crate::chat::OBSERVED_NOTE)
+                            .unwrap_or(text)
+                            .to_string(),
+                        *at,
+                        id.clone(),
+                        None,
+                    ));
+                }
+            }
             _ => {}
         }
     }
     said.retain(|(_, _, t, ..)| !t.trim().is_empty());
+    let agent_turns = said
+        .iter()
+        .filter(|(id, ..)| id.starts_with("agent-"))
+        .count();
+    let mut older_agent_turns = agent_turns.saturating_sub(MAX_AGENT_TURNS);
+    said.retain(|(id, ..)| {
+        if older_agent_turns > 0 && id.starts_with("agent-") {
+            older_agent_turns -= 1;
+            return false;
+        }
+        true
+    });
     let skip = said.len().saturating_sub(MAX_TURNS);
     let mut origins = HashMap::new();
     let turns = said
@@ -475,6 +530,10 @@ pub struct Read {
 /// Whether a read may still keep what it got: the person can untick the project meanwhile.
 pub type StillOn<'a> = &'a dyn Fn() -> bool;
 
+/// Runs a change to the cache folder only while it still belongs to whoever started the read,
+/// and refuses it otherwise; holding that identity steady while the change is made.
+pub type Holder<'a> = &'a dyn Fn(&mut dyn FnMut() -> Result<(), String>) -> Result<(), String>;
+
 /// `got` placed in the chat and merged into `kept` by moment id.
 fn merge(kept: &mut Vec<Moment>, got: Vec<RawMoment>, origins: &HashMap<String, Origin>) {
     for m in place(got, origins) {
@@ -523,9 +582,36 @@ pub fn read(
     wait: Duration,
     still_on: StillOn,
 ) -> Result<Read, String> {
-    let _one = Reading::take(project);
-    let (turns, origins) = turns(events, host);
+    read_held(
+        api,
+        dir,
+        project,
+        title,
+        events,
+        host,
+        wait,
+        still_on,
+        &|change| change(),
+    )
+}
+
+/// `read`, with every change to `dir` made through `hold`, so nothing is written to (or
+/// deleted from) a person's folder once they are no longer the one reading.
+#[allow(clippy::too_many_arguments)]
+pub fn read_held(
+    api: &dyn Api,
+    dir: &Path,
+    project: &str,
+    title: &str,
+    events: &[Event],
+    host: &str,
+    wait: Duration,
+    still_on: StillOn,
+    hold: Holder,
+) -> Result<Read, String> {
     let path = dir.join("memory").join(format!("{project}.json"));
+    let _one = Reading::take(&path);
+    let (turns, origins) = turns(events, host);
     let mut cache = read_json::<Cache>(&path)
         .map_err(|_| "Couldn't read this project's local Memory history. In Settings, turn Memory off and on for this project to reset its local history. Sparkle keeps what it was sent.".to_string())?
         .unwrap_or_default();
@@ -538,13 +624,19 @@ pub fn read(
     }
     // Turned off: what was kept goes, and the read ends.
     let off = || -> Result<(), String> {
-        forget(dir, project);
+        hold(&mut || {
+            forget(dir, project);
+            Ok(())
+        })?;
         Err("Memory was turned off for this project.".into())
     };
     let keep = |c: &Cache| -> Result<(), String> {
-        if still_on() {
-            write_json(&path, c).map_err(|e| e.to_string())?;
-        }
+        hold(&mut || {
+            if still_on() {
+                write_json(&path, c).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })?;
         // Checked again after the write: an untick can land while it is being made.
         if still_on() {
             Ok(())
@@ -613,6 +705,10 @@ pub fn read(
         if !still_on() {
             off()?;
         }
+        // Nor once the person who started it is no longer the one signed in. Best effort: a
+        // sign-out landing after this check can still let this one send through, but what
+        // comes back is never kept for them.
+        hold(&mut || Ok(()))?;
         let reused = cache.open.is_some();
         let mut open = match cache.open.take() {
             Some(o) => o,
@@ -745,9 +841,34 @@ pub fn feedback(
     actor: &str,
     still_on: StillOn,
 ) -> Result<Vec<crate::moment_noise::Feedback>, String> {
-    let _one = Reading::try_take(project)
-        .ok_or("Memory is still reading this project. Try again in a moment.")?;
+    feedback_held(
+        dir,
+        project,
+        moment,
+        dismissed,
+        expected,
+        actor,
+        still_on,
+        &|change| change(),
+    )
+}
+
+/// `feedback`, writing to or deleting from the folder only through `hold`, so a sign-out or
+/// Delete account can't clear the folder while a dismiss writes into it.
+#[allow(clippy::too_many_arguments)]
+pub fn feedback_held(
+    dir: &Path,
+    project: &str,
+    moment: &str,
+    dismissed: bool,
+    expected: Option<u64>,
+    actor: &str,
+    still_on: StillOn,
+    hold: Holder,
+) -> Result<Vec<crate::moment_noise::Feedback>, String> {
     let path = dir.join("memory").join(format!("{project}.json"));
+    let _one = Reading::try_take(&path)
+        .ok_or("Memory is still reading this project. Try again in a moment.")?;
     let mut cache = read_json::<Cache>(&path)
         .map_err(|_| "Couldn't read this project's local Memory history. In Settings, turn Memory off and on for this project to reset its local history. Sparkle keeps what it was sent.".to_string())?
         .ok_or("No found moments are available yet.")?;
@@ -757,17 +878,22 @@ pub fn feedback(
             .iter()
             .map(|m| (m.id.as_str(), m.kind.as_str())),
     );
+    let off = || -> Result<Vec<crate::moment_noise::Feedback>, String> {
+        hold(&mut || {
+            forget(dir, project);
+            Ok(())
+        })?;
+        Err("Memory is off for this project.".into())
+    };
     if !still_on() {
-        forget(dir, project);
-        return Err("Memory is off for this project.".into());
+        return off();
     }
     cache
         .noise
         .feedback(moment, dismissed, expected, actor, crate::chat::now_ms())?;
-    write_json(&path, &cache).map_err(|e| e.to_string())?;
+    hold(&mut || write_json(&path, &cache).map_err(|e| e.to_string()))?;
     if !still_on() {
-        forget(dir, project);
-        return Err("Memory is off for this project.".into());
+        return off();
     }
     Ok(cache.noise.dismissed())
 }
@@ -806,7 +932,18 @@ pub fn cached(dir: &Path, project: &str) -> MemoryState {
         missing: Vec::new(),
         reading: false,
         notice: None,
+        key: None,
+        ask_agents: false,
     }
+}
+
+/// The chat without the agents' conversations with each other: what goes for a project whose
+/// host hasn't allowed them to be sent. Replies in the project's own chat stay.
+pub fn without_agent_chat(events: Vec<Event>) -> Vec<Event> {
+    events
+        .into_iter()
+        .filter(|e| !matches!(e, Event::AgentChat { .. }))
+        .collect()
 }
 
 /// A global pause preserves the project's cached moments and upload checkpoints.
@@ -1063,6 +1200,275 @@ mod tests {
         let (out, _) = turns(&events, "You");
         assert!(!out[0].text.contains(&token[..12]));
         assert!(matches!(&events[0], Event::Sent { text: original, .. } if original == &text));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn agent_chat(
+        id: &str,
+        at: u64,
+        from: &str,
+        to: &str,
+        text: &str,
+        reply_to: Option<&str>,
+        is_final: bool,
+        activity: Option<crate::chat::AgentActivity>,
+    ) -> Event {
+        let peer = |name: &str| crate::chat::AgentPeer {
+            name: name.into(),
+            project: "p".into(),
+            mac: None,
+        };
+        Event::AgentChat {
+            id: id.into(),
+            at,
+            from: peer(from),
+            to: peer(to),
+            text: text.into(),
+            file: None,
+            reply_to: reply_to.map(String::from),
+            is_final,
+            request_hash: None,
+            resend_of: None,
+            activity,
+            observed: activity
+                .is_some_and(|a| {
+                    matches!(
+                        a,
+                        crate::chat::AgentActivity::Hired | crate::chat::AgentActivity::ClockedOut
+                    )
+                })
+                .then_some(true),
+        }
+    }
+
+    #[test]
+    fn agent_conversations_tickets_and_reports_become_agent_turns() {
+        use crate::chat::AgentActivity::{ClockedOut, Hired, Report, Ticket};
+        let events = vec![
+            sent("m1", 1_000, "Ship it at 5%", Author::default(), None),
+            agent_chat(
+                "a1",
+                2_000,
+                "Concierge",
+                "ranker",
+                "Rank fresher pages first",
+                None,
+                false,
+                None,
+            ),
+            agent_chat(
+                "a2",
+                3_000,
+                "ranker",
+                "Concierge",
+                "Halfway there",
+                Some("a1"),
+                false,
+                None,
+            ),
+            agent_chat(
+                "a3",
+                4_000,
+                "ranker",
+                "Concierge",
+                "Decided: boost is capped at 2x",
+                Some("a1"),
+                true,
+                None,
+            ),
+            agent_chat(
+                "t1",
+                5_000,
+                "Concierge",
+                "tests",
+                "Cover the empty query",
+                None,
+                true,
+                Some(Ticket),
+            ),
+            agent_chat(
+                "r1",
+                6_000,
+                "tests",
+                "Concierge",
+                "Covered; the empty query returns 400",
+                None,
+                true,
+                Some(Report),
+            ),
+            agent_chat(
+                "h1",
+                7_000,
+                "Yoke",
+                "crawler",
+                "A new agent execution joined the project roster.",
+                None,
+                true,
+                Some(Hired),
+            ),
+            agent_chat(
+                "c1",
+                8_000,
+                "Yoke",
+                "crawler",
+                "An agent execution left the project roster.",
+                None,
+                true,
+                Some(ClockedOut),
+            ),
+        ];
+        let (t, origins) = turns(&events, "Marcus Webb");
+        let got: Vec<(&str, &str)> = t
+            .iter()
+            .map(|t| (t.speaker.as_str(), t.text.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("person:Marcus Webb", "Ship it at 5%"),
+                ("agent:Concierge", "Rank fresher pages first"),
+                ("agent:ranker", "Decided: boost is capped at 2x"),
+                ("agent:Concierge", "Cover the empty query"),
+                ("agent:tests", "Covered; the empty query returns 400"),
+            ]
+        );
+        let ids: HashSet<&str> = t.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids.len(), t.len(), "every turn keeps its own id");
+        assert_eq!(origins[&t[2].id].message, "a3");
+        assert_eq!(origins[&t[4].id].at, 6_000);
+        assert_eq!(origins[&t[3].id].human, None);
+    }
+
+    #[test]
+    fn without_agent_chat_sends_no_agent_to_agent_turns() {
+        use crate::chat::AgentActivity::Report;
+        let events = vec![
+            sent("m1", 1_000, "Ship it at 5%", Author::default(), None),
+            agent_chat(
+                "a1",
+                2_000,
+                "Concierge",
+                "ranker",
+                "Rank fresher pages first",
+                None,
+                false,
+                None,
+            ),
+            agent_chat(
+                "r1",
+                3_000,
+                "ranker",
+                "Concierge",
+                "Shipped",
+                None,
+                false,
+                Some(Report),
+            ),
+        ];
+        let (t, _) = turns(&without_agent_chat(events), "Marcus Webb");
+        let got: Vec<&str> = t.iter().map(|t| t.speaker.as_str()).collect();
+        assert_eq!(got, vec!["person:Marcus Webb"]);
+    }
+
+    #[test]
+    fn a_project_ticked_before_agents_were_sent_reads_only_peoples_chat_until_allowed() {
+        let events = || {
+            vec![
+                sent("m1", 1_000, "Ship it at 5%", Author::default(), None),
+                agent_chat(
+                    "a1",
+                    2_000,
+                    "Concierge",
+                    "ranker",
+                    "Rank fresher pages first",
+                    None,
+                    false,
+                    None,
+                ),
+            ]
+        };
+        let speakers = |events: &[Event]| -> Vec<String> {
+            turns(events, "Marcus Webb")
+                .0
+                .into_iter()
+                .map(|t| t.speaker)
+                .collect()
+        };
+        let mut config: crate::store::Config =
+            serde_json::from_str(r#"{"sparkle_projects":["p"]}"#).unwrap();
+        let (sent_now, ask) = config.sparkle_events("p", events());
+        assert!(ask);
+        assert_eq!(speakers(&sent_now), vec!["person:Marcus Webb"]);
+        assert!(config.allow_sparkle_agents("p"));
+        let (sent_now, ask) = config.sparkle_events("p", events());
+        assert!(!ask);
+        assert_eq!(
+            speakers(&sent_now),
+            vec!["person:Marcus Webb", "agent:Concierge"]
+        );
+    }
+
+    #[test]
+    fn a_busy_swarm_keeps_the_peoples_lines_and_its_own_latest_turns() {
+        use crate::chat::AgentActivity::Report;
+        let mut events = vec![sent(
+            "m1",
+            1,
+            "Keep the boost small",
+            Author::default(),
+            None,
+        )];
+        for i in 0..400u64 {
+            events.push(agent_chat(
+                &format!("r{i}"),
+                10 + i,
+                "tests",
+                "Concierge",
+                &format!("report {i}"),
+                None,
+                true,
+                Some(Report),
+            ));
+        }
+        events.push(sent("m2", 1_000, "Ship it", Author::default(), None));
+        let (t, _) = turns(&events, "Marcus Webb");
+        let agents: Vec<&str> = t
+            .iter()
+            .filter(|t| t.id.starts_with("agent-"))
+            .map(|t| t.text.as_str())
+            .collect();
+        assert_eq!(agents.len(), MAX_AGENT_TURNS);
+        assert_eq!(agents.first(), Some(&"report 300"));
+        assert_eq!(agents.last(), Some(&"report 399"));
+        let people: Vec<&str> = t
+            .iter()
+            .filter(|t| t.speaker.starts_with("person:"))
+            .map(|t| t.text.as_str())
+            .collect();
+        assert_eq!(people, vec!["Keep the boost small", "Ship it"]);
+    }
+
+    #[test]
+    fn yokes_own_note_on_a_record_isnt_sent_and_agent_lines_count_toward_the_allowance() {
+        use crate::chat::AgentActivity::Ticket;
+        let noted = format!("Cover the empty query{}", crate::chat::OBSERVED_NOTE);
+        let events = vec![agent_chat(
+            "t1",
+            5_000,
+            "Concierge",
+            "tests",
+            &noted,
+            None,
+            true,
+            Some(Ticket),
+        )];
+        let (t, _) = turns(&events, "Marcus Webb");
+        assert_eq!(t[0].text, "Cover the empty query");
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            needed_seconds(dir.path(), "p", &events, "Marcus Webb"),
+            Some(3)
+        );
     }
 
     #[test]
@@ -1407,7 +1813,6 @@ mod tests {
     }
     #[test]
     fn feedback_survives_stream_replay_restart_and_opt_out() {
-        // Its own project id: feedback refuses to wait while any test reads "p1".
         let dir = tempfile::tempdir().unwrap();
         let api = fake();
         let events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
@@ -1512,7 +1917,7 @@ mod tests {
             dir.path().join("memory/local_busy.json"),
         )
         .unwrap();
-        let held = Reading::take("local_busy");
+        let held = Reading::take(&dir.path().join("memory/local_busy.json"));
         let (result_tx, result_rx) = std::sync::mpsc::channel();
         let local_dir = dir.path().to_path_buf();
         let worker = std::thread::spawn(move || {
@@ -1550,6 +1955,63 @@ mod tests {
         };
         assert!(feedback(dir.path(), "p1", "mom_1", true, None, "Ada", &still_on).is_err());
         assert!(!dir.path().join("memory/p1.json").exists());
+    }
+
+    #[test]
+    fn a_dismiss_whose_reader_changed_leaves_the_folder_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        go(
+            &fake(),
+            dir.path(),
+            &[sent("m1", 5, "Ship it", Author::default(), None)],
+        )
+        .unwrap();
+        let path = dir.path().join("memory/p1.json");
+        let before = std::fs::read_to_string(&path).unwrap();
+        let changed: Holder = &|_| Err("changed".into());
+        let r = feedback_held(dir.path(), "p1", "mom_1", true, None, "Ada", ON, changed);
+        assert_eq!(r, Err("changed".into()));
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            before,
+            "nothing written into the folder it left"
+        );
+        // Turned off as well: the other person's file still isn't deleted.
+        let r = feedback_held(
+            dir.path(),
+            "p1",
+            "mom_1",
+            true,
+            None,
+            "Ada",
+            &|| false,
+            changed,
+        );
+        assert_eq!(r, Err("changed".into()));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        // A hold that lets it through carries the write, and the delete when turned off.
+        let calls = std::cell::Cell::new(0);
+        let counted: Holder = &|change| {
+            calls.set(calls.get() + 1);
+            change()
+        };
+        let r = feedback_held(dir.path(), "p1", "mom_1", true, None, "Ada", ON, counted);
+        assert_eq!(r.unwrap().len(), 1);
+        assert_eq!(calls.get(), 1);
+        assert_ne!(std::fs::read_to_string(&path).unwrap(), before);
+        let r = feedback_held(
+            dir.path(),
+            "p1",
+            "mom_1",
+            true,
+            None,
+            "Ada",
+            &|| false,
+            counted,
+        );
+        assert!(r.is_err());
+        assert_eq!(calls.get(), 2);
+        assert!(!path.exists());
     }
 
     const ON: StillOn = &|| true;
@@ -1597,6 +2059,62 @@ mod tests {
         drop(added);
         forget(dir.path(), "p1");
         assert!(!dir.path().join("memory/p1.json").exists());
+    }
+
+    #[test]
+    fn agent_conversations_go_once_as_live_turns_of_the_projects_conversation_once_allowed() {
+        use crate::chat::AgentActivity::Report;
+        let dir = tempfile::tempdir().unwrap();
+        let api = fake();
+        let events = vec![
+            sent("m1", 1_000, "Ship it at 5%", Author::default(), None),
+            agent_chat(
+                "a1",
+                2_000,
+                "Concierge",
+                "ranker",
+                "Rank fresher pages first",
+                None,
+                false,
+                None,
+            ),
+            agent_chat(
+                "r1",
+                3_000,
+                "ranker",
+                "Concierge",
+                "Ranked",
+                None,
+                false,
+                Some(Report),
+            ),
+        ];
+        let mut config: crate::store::Config =
+            serde_json::from_str(r#"{"sparkle_projects":["p1"]}"#).unwrap();
+        let read_as_memory_does = |config: &crate::store::Config| {
+            let (events, _) = config.sparkle_events("p1", events.clone());
+            go(&api, dir.path(), &events).unwrap();
+        };
+        // Ticked before agents' conversations were sent: only the chat line goes.
+        read_as_memory_does(&config);
+        read_as_memory_does(&config);
+        assert_eq!(api.sent_ids(), [["sent-m1"]]);
+        // Allowed: the agents' lines go once, as turns of the same live conversation, after it.
+        assert!(config.allow_sparkle_agents("p1"));
+        read_as_memory_does(&config);
+        read_as_memory_does(&config);
+        assert_eq!(*api.opened.borrow(), 1, "one conversation per project");
+        let added = api.added.borrow();
+        assert_eq!(added.len(), 2, "each line goes once");
+        assert_eq!(added[1].0, "cnv_1");
+        let ids: Vec<&str> = added[1].1.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["agent-a1", "agent-r1"]);
+        assert_eq!(added[1].1[0].speaker, "agent:Concierge");
+        assert_eq!(
+            added[1].1[0].start, SLOT,
+            "the next slot after the chat line"
+        );
+        assert_eq!(added[1].1[1].start, 2.0 * SLOT);
     }
 
     #[test]
@@ -1842,7 +2360,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let on = Arc::new(AtomicBool::new(true));
         // Another read of the project holds its slot, so this one waits in line.
-        let busy = Reading::take("p-queued");
+        let busy = Reading::take(&dir.path().join("memory/p-queued.json"));
         let (d, flag) = (dir.path().to_path_buf(), Arc::clone(&on));
         let (started, waiting) = std::sync::mpsc::channel();
         let queued = std::thread::spawn(move || {
@@ -1867,6 +2385,95 @@ mod tests {
         );
         assert!(failed);
         assert!(!dir.path().join("memory/p-queued.json").exists());
+    }
+
+    #[test]
+    fn a_read_whose_reader_changed_sends_nothing_and_leaves_the_folder_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory/p1.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"turn_ids":[],"moments":[]}"#).unwrap();
+        let api = fake();
+        let events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
+        let changed: Holder = &|_| Err("changed".into());
+        let r = read_held(
+            &api,
+            dir.path(),
+            "p1",
+            "Search",
+            &events,
+            "",
+            WAIT,
+            &|| true,
+            changed,
+        );
+        assert_eq!(r.map(|_| ()), Err("changed".into()));
+        assert_eq!(*api.opened.borrow() as usize + api.added.borrow().len(), 0);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            r#"{"turn_ids":[],"moments":[]}"#,
+            "nothing written into, or deleted from, the folder it left"
+        );
+        // Turned off while changed: the other person's file still isn't touched.
+        let r = read_held(
+            &api,
+            dir.path(),
+            "p1",
+            "Search",
+            &events,
+            "",
+            WAIT,
+            &|| false,
+            changed,
+        );
+        assert!(r.is_err());
+        assert!(path.exists());
+        // Changed after the lines went but before they were kept: still nothing written.
+        let calls = std::cell::Cell::new(0);
+        let late: Holder = &|change| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 1 {
+                change()
+            } else {
+                Err("changed".into())
+            }
+        };
+        let r = read_held(
+            &api,
+            dir.path(),
+            "p1",
+            "Search",
+            &events,
+            "",
+            Duration::ZERO,
+            &|| true,
+            late,
+        );
+        assert_eq!(r.map(|_| ()), Err("changed".into()));
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            r#"{"turn_ids":[],"moments":[]}"#
+        );
+    }
+
+    #[test]
+    fn a_read_of_the_same_project_name_in_another_data_dir_does_not_wait() {
+        let held = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        // A read of "p-shared" under one data directory holds its slot.
+        let _busy = Reading::take(&held.path().join("memory/p-shared.json"));
+        let d = other.path().to_path_buf();
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let api = fake();
+            let events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
+            let r = read(&api, &d, "p-shared", "Search", &events, "", WAIT, &|| true);
+            done.send(r.is_ok()).unwrap();
+        });
+        let ok = finished
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a read under another data directory must not wait for this one");
+        assert!(ok);
     }
 
     #[test]

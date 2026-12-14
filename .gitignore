@@ -25,6 +25,7 @@ src-tauri/gen/
 dev/beads.local.json
 dev/peek.local.json
 dev/accounts.local.json
+dev/thread.local.jsonl
 
 # Progress notes stay local
 PRD/

@@ -75,6 +75,7 @@ export class Directory extends DurableObject<MailEnv> {
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS macs (id TEXT PRIMARY KEY, name TEXT NOT NULL, sign_pub TEXT NOT NULL UNIQUE, box_pub TEXT NOT NULL, created INTEGER NOT NULL, revoked INTEGER);
       CREATE TABLE IF NOT EXISTS grants (grantee TEXT PRIMARY KEY, expires INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS rooms (id TEXT PRIMARY KEY, org TEXT NOT NULL, kind TEXT NOT NULL, created INTEGER NOT NULL);
     `);
   }
 
@@ -124,6 +125,23 @@ export class Directory extends DurableObject<MailEnv> {
 
   async granted(grantee: string): Promise<boolean> {
     return this.sql.exec("SELECT 1 FROM grants WHERE grantee = ? AND expires > ?", grantee, Date.now()).toArray().length > 0;
+  }
+
+  /** Records a room this person is about to create. False, recording nothing, when it is a project
+   * room and they already own `max` of those; control rooms never count. One object per person runs
+   * one call at a time, so two creations at once can't both take the last slot. */
+  async claimRoom(room: string, org: string, kind: string, max: number): Promise<boolean> {
+    if (kind === "project" && this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM rooms WHERE kind = 'project'").one().n >= max) return false;
+    this.sql.exec("INSERT INTO rooms (id, org, kind, created) VALUES (?, ?, ?, ?)", room, org, kind, Date.now());
+    return true;
+  }
+
+  async releaseRoom(room: string): Promise<void> {
+    this.sql.exec("DELETE FROM rooms WHERE id = ?", room);
+  }
+
+  async rooms(): Promise<{ room: string; org: string; kind: string; created: number }[]> {
+    return this.sql.exec<{ room: string; org: string; kind: string; created: number }>("SELECT id AS room, org, kind, created FROM rooms ORDER BY created, rowid").toArray();
   }
 }
 
@@ -229,8 +247,19 @@ export class Mailbox extends DurableObject<MailEnv> {
   }
 
   async fetch(request: Request): Promise<Response> {
-    if (!this.meta("owner")) return error("no_mac", 404);
-    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return error("upgrade_required", 426);
+    const upgrade = request.headers.get("upgrade")?.toLowerCase() === "websocket";
+    if (!this.meta("owner")) {
+      // A Mac that was away when it was removed reconnects here: close its socket the way the
+      // removal closed open ones, so it stops retrying. Nothing is stored for the socket.
+      if (upgrade && this.meta("revoked")) {
+        const [client, server] = Object.values(new WebSocketPair());
+        server.accept();
+        server.close(4003, "revoked");
+        return new Response(null, { status: 101, webSocket: client });
+      }
+      return error("no_mac", 404);
+    }
+    if (!upgrade) return error("upgrade_required", 426);
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server);
     const nonce = crypto.randomUUID();

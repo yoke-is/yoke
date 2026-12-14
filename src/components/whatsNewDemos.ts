@@ -38,13 +38,6 @@ function scene(id: string, label: string, ...kids: (Node | null)[]): HTMLElement
 }
 
 const SCENES: Record<string, () => HTMLElement> = {
-  memory: () => {
-    const el = scene("memory", "Graphite drawing: exploring connected project memories");
-    el.classList.add("demo-sketch");
-    const artwork = sectionArtwork("memory");
-    if (artwork) el.append(artwork);
-    return el;
-  },
   "agent-row": () =>
     scene(
       "agent-row",
