@@ -1437,6 +1437,8 @@ mod tests {
         reopen_gate: Option<Arc<std::sync::Barrier>>,
         /// When set, the projects can't be read.
         no_projects: Mutex<Option<String>>,
+        /// When set, the next pass waits before reading the projects until the test sends.
+        hold_targets: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
         /// Kitchens whose reopen fails.
         refuse_reopen: Mutex<Vec<String>>,
         /// When set, suspend panics.
@@ -1484,6 +1486,10 @@ mod tests {
 
     impl Kitchens for Fake {
         fn targets(&self) -> Result<Vec<KitchenRef>, String> {
+            let held = self.hold_targets.lock().unwrap().take();
+            if let Some(release) = held {
+                release.recv().unwrap();
+            }
             assert!(
                 !*self.panic_targets.lock().unwrap(),
                 "reading the projects panics"
@@ -1918,10 +1924,13 @@ mod tests {
             &[("local", vec![info("k1", "yoke", true)])],
         ));
         *fake.no_projects.lock().unwrap() = Some("projects.json: permission denied".into());
+        let (release, held) = std::sync::mpsc::channel();
+        *fake.hold_targets.lock().unwrap() = Some(held);
         let d = tempfile::tempdir().unwrap();
         let s = stop_with(d.path(), &fake);
         let st = s.stop("key");
         assert!(!st.settled && !st.checked, "not before the pass has run");
+        release.send(()).unwrap();
         until("the pass ended", || s.state().settled);
         let st = s.state();
         assert!(!st.checked);
