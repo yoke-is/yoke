@@ -57,6 +57,7 @@ const hiredCooks: { name: string; backend: string }[] = [];
 // name; the link stays up until a code is sent or a few polls pass. `?accounts` seeds saved ones.
 const signinMode = params.get("signin") ?? "ok";
 let workerSupervisorSigned = false;
+let workerCodeFailed = false;
 let signin: { provider: string; polls: number; coded: boolean } | null = null;
 const nowSec = () => Math.floor(Date.now() / 1000);
 const mockAccount = (id: string, provider: string, label: string, over: Record<string, unknown> = {}) => ({
@@ -397,7 +398,13 @@ let voiceTimers: number[] = [];
 let replayed = false;
 
 mockIPC(async (cmd, args) => {
-  if (cmd === "worker_setup") cmd = `worker_${(args as {action:string}).action}`;
+  if (cmd === "worker_setup") {
+    cmd = `worker_${(args as {action:string}).action}`;
+    // `?worker-slow`: sign-in answers take 3 s, so a code typed meanwhile can be watched surviving
+    // the redraw. `?worker-code-fail`: the Claude code exchange fails once, keeping the pasted code.
+    if (params.has("worker-slow") && ["worker_status", "worker_login_code"].includes(cmd)) await new Promise(r => setTimeout(r, 3000));
+    if (cmd === "worker_login_code" && params.has("worker-code-fail") && !workerCodeFailed) { workerCodeFailed = true; throw new Error("exchange failed"); }
+  }
   const a = (args ?? {}) as Record<string, string>;
   const availability = availabilityMock(cmd, a);
   if (availability !== undefined) return availability;

@@ -22,9 +22,13 @@ export function toolbar(): HTMLElement {
       back, h("span", { "aria-hidden": "true" }, " › "), h("span", { role: "heading", "aria-level": "1", "aria-current": "page" }, "Swarms"),
     ), h("span", { class: "spacer" }), availabilityControl(), stopButton());
   }
-  if (state.mode.kind === "add" || state.mode.kind === "settings") {
-    return h("header", { class: "app-bar" }, h("h1", {}, state.mode.kind === "add" ? "Add a project" : "Settings"), h("span", { class: "spacer" }), availabilityControl());
+  if (state.mode.kind === "settings") {
+    const back = withContext(button("Yoke", () => setMode({ kind: "view" }), "breadcrumb-back"), controlContext("Return from Settings to Yoke"));
+    return h("header", { class: "app-bar" }, h("nav", { class: "settings-breadcrumb", "aria-label": "Breadcrumb" },
+      back, h("span", { "aria-hidden": "true" }, " › "), h("span", { role: "heading", "aria-level": "1", "aria-current": "page" }, "Settings"),
+    ), h("span", { class: "spacer" }), availabilityControl());
   }
+  if (state.mode.kind === "add") return h("header", { class: "app-bar" }, h("h1", {}, "Add a project"), h("span", { class: "spacer" }), availabilityControl());
   if (!p) return h("header", { class: "app-bar" }, h("h1", {}, "Yoke"), h("span", { class: "spacer" }), availabilityControl());
 
   const toggle = h("div", { class: "modes view-toggle", role: "group", "aria-label": "View" });
