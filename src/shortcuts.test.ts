@@ -74,9 +74,10 @@ it("runs a key and the menu item it also fires only once", () => {
 it("steps through projects while ⌘] is held, but opens a panel once while ⌘N is", () => {
   dispose = installShortcuts();
   for (let i = 0; i < 3; i++) press("BracketRight", { metaKey: true, repeat: true });
-  press("KeyN", { metaKey: true, repeat: true });
+  press("KeyN", { metaKey: true });
+  for (let i = 0; i < 3; i++) press("KeyN", { metaKey: true, repeat: true });
   expect(app.select).toHaveBeenCalledTimes(3);
-  expect(app.setMode).not.toHaveBeenCalled();
+  expect(app.setMode).toHaveBeenCalledTimes(1);
 });
 
 it("swallows a held key's repeats only when its first press acted", () => {
@@ -98,6 +99,7 @@ it("treats an open native dialog as a modal, and ⌘/ still works over one", () 
   press("Slash", { metaKey: true });
   expect(shortcutSheet()).not.toBeNull();
   press("Slash", { metaKey: true });
+  expect(shortcutSheet()).toBeNull();
 });
 
 it("closes the command palette when ⌘, or ⌘/ opens something over it", () => {
@@ -171,11 +173,19 @@ it("does nothing where the control isn't offered, and leaves the key to others",
   expect(app.setView).not.toHaveBeenCalled();
 });
 
-it("opens no dialog from Settings, which draws none", () => {
+it.each([
+  ["settings", "KeyA"],
+  ["settings", "KeyI"],
+  ["add", "KeyA"],
+  ["add", "KeyI"],
+] as const)("opens no dialog from %s, which draws none (%s)", (kind, code) => {
   dispose = installShortcuts();
-  app.state.mode = { kind: "settings" };
-  press("KeyA", { metaKey: true, shiftKey: true });
+  app.state.mode = { kind };
+  press(code, { metaKey: true, shiftKey: true });
   expect(dialogs.openDialog).not.toHaveBeenCalled();
+  app.state.mode = { kind: "view" };
+  press(code, { metaKey: true, shiftKey: true });
+  expect(dialogs.openDialog).toHaveBeenCalledTimes(1);
 });
 
 it.each([
