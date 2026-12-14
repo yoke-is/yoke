@@ -29,6 +29,8 @@ export interface StopState {
   kitchens_problem?: string;
   /** Kitchens the last Resume couldn't reopen, with why. */
   not_reopened?: string[];
+  /** When the oldest of those failed, in milliseconds since the epoch. */
+  not_reopened_at?: number;
   /** Kitchens Yoke stopped and left suspended because no project uses them any more. */
   left_suspended?: string[];
   /** False when the stop couldn't be saved, so a relaunch won't stay stopped. */
@@ -52,13 +54,28 @@ export function stopNote(s: StopState | null): string[] {
 
 /** After a Resume: the kitchens it couldn't reopen, and the ones it left suspended because no
  *  project uses them any more. */
-export function afterResume(s: StopState): string[] {
+export function afterResume(s: StopState, now = Date.now()): string[] {
   const lines: string[] = [];
   const failed = s.not_reopened ?? [];
-  if (failed.length) lines.push(`Resumed, but couldn't reopen: ${failed.join("; ")}`);
+  const when = s.not_reopened_at ? ` (${failedWhen(s.not_reopened_at, now)})` : "";
+  if (failed.length) lines.push(`Resumed, but couldn't reopen${when}: ${failed.join("; ")}`);
   const left = s.left_suspended ?? [];
   if (left.length) lines.push(`No project uses ${left.join(", ")} any more, so ${left.length === 1 ? "it stays" : "they stay"} suspended.`);
   return lines;
+}
+
+/** When a saved failure happened, by the local calendar: "today at 3:06 PM", "yesterday at
+ *  3:06 PM", or "Dec 12 at 3:06 PM" (with the year once it isn't this one). */
+export function failedWhen(at: number, now: number): string {
+  const then = new Date(at);
+  const time = then.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const today = new Date(now);
+  const days = Math.round((day(today) - day(then)) / 86_400_000);
+  if (days === 0) return `today at ${time}`;
+  if (days === 1) return `yesterday at ${time}`;
+  const date = then.toLocaleDateString([], { month: "short", day: "numeric", ...(then.getFullYear() === today.getFullYear() ? {} : { year: "numeric" }) });
+  return `${date} at ${time}`;
 }
 
 /** The bar's heading: everything only once nothing but the person's terminals still runs and
