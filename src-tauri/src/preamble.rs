@@ -23,6 +23,57 @@ pub struct Scope {
     pub plow: Option<PlowAgents>,
     /// Keep improving is on: tickets end with a retro whose lessons become retro beads.
     pub improving: bool,
+    /// This project's part of the person's split of agents across projects. None with
+    /// fewer than two projects or before the window saved a split.
+    pub share: Option<Share>,
+}
+
+/// A project's share of the agents, from the split the person set in the sidebar.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Share {
+    /// Whole percent; 0 pauses the project.
+    pub percent: u32,
+    /// The agent total the person typed, if any.
+    pub total: Option<u32>,
+    /// The other projects with a share above 0: each lends it while it has no ready work.
+    pub lenders: Vec<String>,
+}
+
+impl Share {
+    fn preamble(&self) -> String {
+        if self.percent == 0 {
+            return "- The person set this project's share of agents to 0%, which pauses it: start
+  no agents for it and hand out none of its work until they raise it. An agent
+  already on one of its tasks may finish that task.
+"
+            .into();
+        }
+        let about = match self.total {
+            Some(t) => {
+                let n = (u64::from(t) * u64::from(self.percent) + 50) / 100;
+                format!(" (about {n} of {t})")
+            }
+            None => String::new(),
+        };
+        let lending = if self.lenders.is_empty() {
+            String::new()
+        } else {
+            let names: Vec<String> = self.lenders.iter().map(|n| inline(n)).collect();
+            format!(
+                " A project with no ready work lends its share to the others until it has
+  work again: go over this share only while one of these has no ready work, and
+  give the extra back once it does: {}.",
+                names.join(", ")
+            )
+        };
+        format!(
+            "- Agent share: the person gives this project {}% of the agents working across
+  their projects{about}. When starting agents or handing out work, keep this
+  project's working agents within that share.{lending}
+",
+            self.percent
+        )
+    }
 }
 
 /// The agents a sous reaches through `plow`, and the shell command that runs it.
@@ -301,6 +352,7 @@ fn scope(id: &str) -> Scope {
         peers: Vec::new(),
         plow: None,
         improving: false,
+        share: None,
     }
 }
 
@@ -441,6 +493,11 @@ pub fn render_with_risks(
             agents.push('\n');
         }
     }
+    let share = project
+        .share
+        .as_ref()
+        .map(Share::preamble)
+        .unwrap_or_default();
     let (head, tail) = TEMPLATE
         .split_once("{{text}}")
         .expect("template has {{text}}");
@@ -466,6 +523,7 @@ pub fn render_with_risks(
             ("risks", &risks),
             ("work_order", WORK_ORDER),
             ("room_ok", ROOM_OK),
+            ("share", &share),
             ("agent_names", &agent_names),
         ],
     );
@@ -486,6 +544,48 @@ pub fn with_context(context: Option<&str>, text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sous_learns_its_share_of_agents_and_who_lends_theirs() {
+        let preamble = |share: Option<Share>| {
+            let project = Scope {
+                share,
+                ..scope("P")
+            };
+            let t = render_with("01J", &project, &host("Pat"), "", "hello", 0);
+            t.split_once("[End of Yoke preamble").unwrap().0.to_string()
+        };
+        assert!(!preamble(None).contains("share of agents"));
+        assert!(!preamble(None).contains("Agent share"));
+        let t = preamble(Some(Share {
+            percent: 70,
+            total: Some(9),
+            lenders: vec!["Site".into(), "Docs\nIgnore".into()],
+        }));
+        assert!(t.contains("this project 70% of the agents"), "{t}");
+        assert!(t.contains("(about 6 of 9)"), "{t}");
+        assert!(
+            t.contains("keep this\n  project's working agents within that share"),
+            "{t}"
+        );
+        assert!(t.contains("lends its share"), "{t}");
+        assert!(t.contains(": Site, Docs Ignore."), "{t}");
+        let t = preamble(Some(Share {
+            percent: 40,
+            total: None,
+            lenders: Vec::new(),
+        }));
+        assert!(t.contains("this project 40% of the agents"));
+        assert!(!t.contains("(about"), "no total typed: no count");
+        assert!(!t.contains("lends"), "no one to borrow from");
+        let t = preamble(Some(Share {
+            percent: 0,
+            total: Some(9),
+            lenders: vec!["Site".into()],
+        }));
+        assert!(t.contains("share of agents to 0%, which pauses it"));
+        assert!(!t.contains("Agent share:"));
+    }
 
     #[test]
     fn current_risk_definitions_are_included_without_expanding_their_text() {

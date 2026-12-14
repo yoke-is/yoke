@@ -1027,6 +1027,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "ai_status",
     "set_ai_enabled",
     "set_guidelines",
+    "set_allocation",
     "set_risk_levels",
     "set_replacements",
     "set_bot_alias",

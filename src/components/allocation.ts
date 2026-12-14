@@ -32,6 +32,18 @@ function load(): Allocation {
 
 function save(a: Allocation) {
   localStorage.setItem(KEY, JSON.stringify(a));
+  syncAllocation();
+}
+
+let sent = "";
+/** Give the host's Mac the split as it stands (the default equal one included), so each
+ * project's Concierge starts agents and hands out work within its share. Sends only changes. */
+export function syncAllocation() {
+  if (state.role === "guest" || !state.projects.length) return;
+  const next = JSON.stringify({ shares: currentShares(), agents: load().agents });
+  if (next === sent) return;
+  sent = next;
+  call("set_allocation", { allocation: JSON.parse(next) }).catch(() => (sent = ""));
 }
 
 /** Every listed project's share, in sidebar order. */
@@ -157,7 +169,7 @@ function draw(body: HTMLElement) {
     h(
       "p",
       { class: "alloc-pending" },
-      "Concierges don't follow this split yet; Yoke keeps it on this Mac. Once Concierges follow this split, 0% pauses a project and a project with no ready work lends its agents to the others.",
+      "Yoke tells each project's Concierge to keep within its share when starting agents and handing out work. 0% pauses a project, and a project with no ready work lends its share to the others until it has work again.",
     ),
   );
 }
