@@ -99,6 +99,12 @@ describe("startReply", () => {
     expect(out.spoken).toEqual(["Hello."]);
   });
 
+  it("doesn't play a start that a stop or newer start overtook", async () => {
+    const out = speaker();
+    expect(await startReply(fakeRelay({ status: "superseded" }).call, "r", ["Hello."], out.speak)).toEqual({ played: false });
+    expect(out.spoken).toEqual([]);
+  });
+
   it("says so when a charged reply fails to play", async () => {
     const result = await startReply(fakeRelay(paid).call, "r", ["Hello."], async () => { throw new Error("engine"); });
     expect(result).toEqual({ played: false, notice: PLAY_FAILED_NOTICE, settings: false });

@@ -16,10 +16,14 @@ pub const NOT_CHARGED: &str = "This reply hasn't been charged for read-aloud.";
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Charge {
-    Ok { balance_units: u64 },
+    Ok {
+        balance_units: u64,
+    },
     AiOff,
     NoCredits,
     Unavailable,
+    /// Paid, but a newer start or an end came first, so this start must not play.
+    Superseded,
 }
 
 #[derive(Deserialize)]
@@ -78,9 +82,13 @@ impl Meter {
             outcome = post(base, token, &operation, chars);
         }
         let mut state = self.lock();
-        if matches!(outcome.0, Charge::Ok { .. }) && state.generation == generation {
-            state.playing = Some(reply_key.to_string());
+        if !matches!(outcome.0, Charge::Ok { .. }) {
+            return outcome.0;
         }
+        if state.generation != generation {
+            return Charge::Superseded;
+        }
+        state.playing = Some(reply_key.to_string());
         outcome.0
     }
 
@@ -141,7 +149,9 @@ fn post(base: &str, token: &Token, operation: &str, chars: u64) -> (Charge, bool
                     ok: true,
                     balance_units,
                 }) => (Charge::Ok { balance_units }, false),
-                _ => (Charge::Unavailable, false),
+                Ok(_) => (Charge::Unavailable, false),
+                // A cut-off answer may follow a debit; the same operation retries safely.
+                Err(_) => (Charge::Unavailable, true),
             }
         }
         Err(ureq::Error::Status(402, _)) => (Charge::NoCredits, false),
@@ -328,6 +338,19 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_off_answer_is_retried_with_the_same_operation() {
+        let meter = Meter::default();
+        let (base, seen) = relay(vec![("200 OK", r#"{"ok":tr"#), PAID]);
+        assert!(matches!(
+            meter.charge_at(true, "r", 10, &base, &token()),
+            Charge::Ok { .. }
+        ));
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0], seen[1]);
+    }
+
+    #[test]
     fn a_playback_ended_while_its_charge_was_in_flight_stays_unplayable() {
         let meter = Arc::new(Meter::default());
         let (release, hold) = std::sync::mpsc::channel();
@@ -341,7 +364,7 @@ mod tests {
         }
         meter.end();
         release.send(()).unwrap();
-        assert!(matches!(charging.join().unwrap(), Charge::Ok { .. }));
+        assert_eq!(charging.join().unwrap(), Charge::Superseded);
         assert_eq!(meter.may_speak(true, "reply-1"), Err(NOT_CHARGED.into()));
     }
 

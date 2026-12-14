@@ -4,7 +4,7 @@ import { AI_OFF_NOTICE, CREDITS_UNREADABLE_NOTICE, NO_CREDITS_NOTICE } from "../
 type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
 /** What the core's tts_charge answers for one start of playback. */
-type Charge = { status: "ok"; balance_units: number } | { status: "ai_off" } | { status: "no_credits" } | { status: "unavailable" };
+type Charge = { status: "ok"; balance_units: number } | { status: "ai_off" } | { status: "no_credits" } | { status: "unavailable" } | { status: "superseded" };
 
 /** Shown when a charged reply fails to play; a stopped playback is not refunded. */
 export const PLAY_FAILED_NOTICE = "Couldn't read this reply aloud.";
@@ -47,6 +47,8 @@ export async function startReply(
   } finally {
     starting.delete(replyKey);
   }
+  // A stop or a newer start came while this one was being charged.
+  if (charge?.status === "superseded") return { played: false };
   if (charge?.status !== "ok") return refusal(charge);
   try {
     await speak(paragraphs);
