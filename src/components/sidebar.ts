@@ -6,6 +6,7 @@ import { button, h, img } from "../dom";
 import { isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
 import { Plus, Settings } from "lucide";
+import { allocationBadge } from "./allocation";
 import { cachedForm } from "./forms";
 import { icon, iconButton } from "./icons";
 import { SwarmIcon } from "./swarmIcon";
@@ -35,6 +36,8 @@ export function sidebar(): HTMLElement {
       if (i < 9) withShortcut(row, `project-${i + 1}`);
       if (current) row.setAttribute("aria-current", "true");
       li.append(row);
+      const badge = allocationBadge(p.id);
+      if (badge) li.append(badge);
       // A guest's project is the host's: renaming and forgetting it are the host's (D9).
       if (state.role !== "guest") {
         row.setAttribute("title", "Double-click (or F2) to rename");
@@ -87,15 +90,19 @@ function subtitle(p: Project): string {
 export function renameForm(p: Project, withSubtitle = true): HTMLElement {
   const input = h("input", { value: p.name, "aria-label": "Project name", maxlength: "60" });
   const sub = h("input", { value: p.subtitle ?? "", placeholder: kitchenLabel(p), "aria-label": "Project subtitle", maxlength: "80" });
+  const recoverFolder = !p.folder || state.swarmFailures?.has(p.id);
+  const folder = h("input", {value:p.folder, "aria-label":"Project folder", placeholder:"Choose the project's folder"});
   const mono = withSubtitle ? h("span", { class: `mono ${lightOf(p)?.color ?? ""}` }, initial(p.name)) : null;
-  const form = h("form", { class: "proj rename" }, mono, input, withSubtitle ? sub : null, h("button", { type: "submit", hidden: "" }));
+  const form = h("form", { class: "proj rename" }, mono, input, withSubtitle ? sub : null, withSubtitle && recoverFolder ? folder : null, h("button", { type: "submit", hidden: "" }));
   let done = false;
   const finish = (save: boolean) => {
     if (done) return;
     done = true;
     const name = input.value.trim();
-    if (save && name) renameProject(p.id, name, sub.value.trim());
-    else {
+    if (save && name) {
+      if (withSubtitle && recoverFolder) renameProject(p.id, name, sub.value.trim(), folder.value.trim());
+      else renameProject(p.id, name, sub.value.trim());
+    } else {
       setMode({ kind: "view" });
       loadProjects();
     }

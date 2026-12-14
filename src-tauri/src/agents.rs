@@ -298,9 +298,32 @@ fn hire_in(
             setup: None,
         })
     };
-    if b.status(project)?.agents.iter().any(|a| a.name == name) {
+    let roster = b.status(project)?;
+    let aliases = load_aliases(b.store())?;
+    let aliases = aliases.projects.get(&project.id);
+    let projects = b.store().load_projects()?.unwrap_or_default();
+    let reserved_project = projects.iter().any(|p| {
+        let handle = p
+            .name
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("-");
+        name.eq_ignore_ascii_case(&p.chief) || name.eq_ignore_ascii_case(&handle)
+    });
+    if name.eq_ignore_ascii_case("sous")
+        || name.eq_ignore_ascii_case("Concierge")
+        || name.eq_ignore_ascii_case(&project.chief)
+        || reserved_project
+        || roster.agents.iter().any(|a| {
+            a.name.eq_ignore_ascii_case(name)
+                || aliases
+                    .and_then(|aliases| aliases.get(&a.name))
+                    .is_some_and(|alias| alias.eq_ignore_ascii_case(name))
+        })
+    {
         return problem(format!(
-            "{name} is already an agent here: choose another name."
+            "{name} is already used or reserved here: choose another name."
         ));
     }
     let account = match accounts::saved_id(account) {
@@ -584,7 +607,9 @@ fn attach_line(
     let key = key_alias.map(|a| format!("HostKeyAlias={a}"));
     let mut ssh = vec!["ssh", "-t"];
     if let Some(key) = &key {
-        ssh.extend(["-o", key]);
+        // The alias's known key must match; a relaxed personal ssh config would otherwise
+        // trust whichever machine answers on .local.
+        ssh.extend(["-o", "StrictHostKeyChecking=yes", "-o", key]);
     }
     ssh.extend(["--", host, &attach]);
     Ok(sh_join(&ssh))
@@ -857,12 +882,23 @@ mod tests {
         let project = rig.project("box", "site", "/work/site");
         let line = attach_command(&rig.bridge, &project, "eng-2").unwrap();
         let outer = words(&line);
+        // Whichever Mac answers on .local must hold the short name's known key, whatever the
+        // person's own ssh config says about unknown or changed keys.
         assert_eq!(
-            outer[..6],
-            ["ssh", "-t", "-o", "HostKeyAlias=box", "--", "box.local"]
+            outer[..8],
+            [
+                "ssh",
+                "-t",
+                "-o",
+                "StrictHostKeyChecking=yes",
+                "-o",
+                "HostKeyAlias=box",
+                "--",
+                "box.local"
+            ]
         );
-        assert_eq!(outer.len(), 7, "the remote command is one ssh argument");
-        assert_eq!(words(&outer[6])[1..3], ["attach", "--kitchen"]);
+        assert_eq!(outer.len(), 9, "the remote command is one ssh argument");
+        assert_eq!(words(&outer[8])[1..3], ["attach", "--kitchen"]);
     }
 
     #[test]
@@ -1349,6 +1385,33 @@ mod tests {
     }
 
     #[test]
+    fn new_names_reserve_roster_aliases_and_concierge_case_insensitively() {
+        let rig = Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"Atlas","role":"eng","state":"idle","active":null}]}"#,
+        );
+        runtimes(&rig);
+        let p = rig.project(LOCAL, "chef", "/");
+        let p = rig.bridge.store().set_chief(&p.id, "AD").unwrap();
+        set_alias(rig.bridge.store(), &p.id, "Atlas", "Maple").unwrap();
+        let other = rig.project("box", "other", "/");
+        rig.bridge
+            .store()
+            .rename_project(&other.id, "Cedar 2", None)
+            .unwrap();
+        let folder = rig.dir.path().to_str().unwrap();
+        for name in ["atlas", "aTlAs", "maple", "ad", "SOUS", "cedar-2"] {
+            assert!(
+                matches!(
+                    hire_t(&rig, &p, name, folder, "codex", None).unwrap(),
+                    Hire::Problem { .. }
+                ),
+                "{name} must be reserved"
+            );
+        }
+        assert!(!rig.calls().iter().any(|args| args[0] == "hire"));
+    }
+
+    #[test]
     fn hire_names_what_to_fix_instead_of_hiring() {
         let rig = Rig::new();
         runtimes(&rig);
@@ -1364,7 +1427,7 @@ mod tests {
             Hire::Hired => panic!("hired"),
         };
         let (m, c, _) = problem(hire_t(&rig, &p, "sous", &folder, "claude", None).unwrap());
-        assert!(m.contains("sous is already an agent here"), "{m}");
+        assert!(m.contains("sous is already used"), "{m}");
         assert!(c.is_empty());
         let (m, _, _) =
             problem(hire_t(&rig, &p, "eng1", "/no/such/folder", "codex", None).unwrap());

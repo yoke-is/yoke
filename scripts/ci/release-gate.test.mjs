@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { checkChangelogPage, docsRelease, evaluate, parseWaivers, readRange, readRelease } from "./release-gate.mjs";
+import { checkChangelogPage, docsRelease, evaluate, parseWaivers, readHandled, readRange, readRelease } from "./release-gate.mjs";
 
 const feat = { sha: "a".repeat(40), subject: "Board: drag cards (#42)", files: ["src/board.ts"] };
 const fix = { sha: "b".repeat(40), subject: "Voice: hold filler (#43)", files: ["src/voice.ts"] };
@@ -60,6 +60,15 @@ describe("evaluate", () => {
     const r = evaluate({ ...base, changelogHtml: page(feat.sha) });
     expect(keys(r, "blocking")).toEqual(["changelog:bbbbbbb"]);
     expect(r.report).toMatch(/BLOCKING changelog:bbbbbbb: no entry on yoke\.is\/changelog for "Voice: hold filler \(#43\)"/);
+  });
+
+  it("counts a commit changelog-sync judged not user-facing as handled, with no waiver", () => {
+    const r = evaluate({ ...base, changelogHtml: page(feat.sha), changelogHandled: new Set([fix.sha]) });
+    expect(r.gaps).toEqual([]);
+    expect(r.blocked).toBe(false);
+    expect(r.report).toMatch(/Judged not user-facing by changelog-sync \(1\):\n  bbbbbbb Voice: hold filler \(#43\)/);
+    // A skip covers only its own commit.
+    expect(keys(evaluate({ ...base, changelogHtml: "", changelogHandled: new Set([fix.sha]) }), "blocking")).toEqual(["changelog:aaaaaaa"]);
   });
 
   it("only warns about changelog entries while changelog-sync's last run failed", () => {
@@ -132,5 +141,18 @@ describe("checkChangelogPage", () => {
     // Whatever the check accepts, evaluate can find: other markup with the same id still works.
     const variant = `<div data-x="1" class="cl-entry is-new" id="${feat.sha.slice(0, 7)}-t">`;
     expect(evaluate({ ...base, commits: [feat], changelogHtml: checkChangelogPage(variant) }).gaps).toEqual([]);
+  });
+});
+
+describe("readHandled", () => {
+  it("reads the full shas yoke.is lists as handled", () => {
+    expect(readHandled({ shas: [feat.sha, fix.sha.toUpperCase()] })).toEqual(new Set([feat.sha, fix.sha]));
+    expect(readHandled({ shas: [] })).toEqual(new Set());
+  });
+  it("refuses a list it can't trust instead of reading it as empty", () => {
+    expect(() => readHandled({})).toThrow(/handled\.json/);
+    expect(() => readHandled({ shas: "aaaaaaa" })).toThrow(/handled\.json/);
+    expect(() => readHandled({ shas: ["aaaaaaa"] })).toThrow(/handled\.json/);
+    expect(() => readHandled(null)).toThrow(/handled\.json/);
   });
 });
