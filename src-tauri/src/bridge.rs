@@ -206,7 +206,8 @@ pub struct KitchenBridge {
     control_dir: PathBuf,
     seed_lock: Mutex<()>,
     swarm_lock: Mutex<()>,
-    swarm_pass: Mutex<()>,
+    /// One swarm check per Mac at a time; checks of different Macs run side by side.
+    swarm_passes: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     verified_swarms: Mutex<std::collections::BTreeMap<String, (String, KitchenRef)>>,
     pending_swarms: Mutex<std::collections::BTreeSet<String>>,
     swarm_failures: Mutex<std::collections::BTreeMap<String, Instant>>,
@@ -262,7 +263,7 @@ impl KitchenBridge {
             control_dir,
             seed_lock: Mutex::new(()),
             swarm_lock: Mutex::new(()),
-            swarm_pass: Mutex::new(()),
+            swarm_passes: Mutex::new(HashMap::new()),
             verified_swarms: Mutex::new(Default::default()),
             pending_swarms: Mutex::new(Default::default()),
             swarm_failures: Mutex::new(Default::default()),
@@ -321,8 +322,15 @@ impl KitchenBridge {
         }
     }
 
-    pub(crate) fn swarm_pass(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.swarm_pass.lock().unwrap_or_else(|e| e.into_inner())
+    /// The lock a swarm check of `host` holds for its whole pass.
+    pub(crate) fn swarm_pass(&self, host: &str) -> Arc<Mutex<()>> {
+        Arc::clone(
+            self.swarm_passes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(host.to_string())
+                .or_default(),
+        )
     }
     pub(crate) fn pending_swarm_ids(&self) -> Vec<String> {
         self.pending_swarms
