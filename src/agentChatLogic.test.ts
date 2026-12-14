@@ -36,13 +36,13 @@ it("keeps marked agent questions visible and in human attention in the project c
   expect(projectChatEvents([agent, urgent])).toEqual([urgent]);
   expect(itemsIn([agent, urgent], HOST)).toEqual([{ key: "agent_chat|needs", who: "AD", text: urgent.text }]);
   expect(waitingOnYou([agent, urgent], HOST)).toBe(1);
-  expect(waitingOnYou([urgent, sent], HOST)).toBe(0);
+  expect(waitingOnYou([urgent, { ...sent, cook: "AD" }], HOST)).toBe(0);
 });
 
 it("stops treating an agent question as open after the viewer replies, using thread order despite clock skew", async () => {
   const { NEEDS_ANSWER_MARKER } = await import("./thread");
   const urgent = { ...agent, id: "answered", at: 50, text: `${NEEDS_ANSWER_MARKER}\nReview this prompt` };
-  const answer = { ...sent, id: "human-answer", at: 0, text: "Reviewed" };
+  const answer = { ...sent, id: "human-answer", at: 0, cook: "AD", text: "Reviewed" };
   expect(projectChatEvents([urgent, answer])).toEqual([answer]);
   const guest = { ...answer, author: { role: "guest" as const, id: "other", name: "Sam" } };
   expect(projectChatEvents([urgent, guest])).toEqual([urgent, guest]);
@@ -66,8 +66,18 @@ it("keeps a second agent's question shown and counted after the viewer answers o
   const events = [askA, askB, toA];
   expect(projectChatEvents(events)).toEqual([askB, toA]);
   expect(waitingOnYou(events, HOST)).toBe(1);
-  // A message to the Concierge, addressed to no agent, still answers every question before it.
-  expect(waitingOnYou([...events, { ...sent, id: "general", text: "Thanks both" }], HOST)).toBe(0);
+});
+
+it("keeps every agent's question shown and counted when the viewer then writes to the Concierge", async () => {
+  const { NEEDS_ANSWER_MARKER, waitingOnYou } = await import("./thread");
+  const askA = { ...agent, id: "ask-a", from: { name: "Cook A", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nApprove my prompt?` };
+  const askB = { ...agent, id: "ask-b", from: { name: "Cook B", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nWhich branch?` };
+  const concierge: ChatEvent = { ...sent, id: "general", text: "What's the status?" };
+  expect(projectChatEvents([askA, askB, concierge])).toEqual([askA, askB, concierge]);
+  expect(waitingOnYou([askA, askB, concierge], HOST)).toBe(2);
+  const toA: ChatEvent = { ...sent, id: "to-a", cook: "Cook A", label: "Cook A", text: "Approved" };
+  expect(projectChatEvents([askA, askB, concierge, toA])).toEqual([askB, concierge, toA]);
+  expect(waitingOnYou([askA, toA, askB, concierge], HOST)).toBe(1);
 });
 
 describe("interleaveByTime", () => {
