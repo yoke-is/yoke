@@ -3,6 +3,12 @@ import { button, h } from "../dom";
 import { workerProblem, type WorkerTarget, type WorkerCheck } from "../workerSetupLogic";
 import "../workerSetup.css";
 
+/** The worker's own refusals are worded for the person; anything else may be raw tool output. */
+function refusal(e: unknown): string | null {
+  const error = e as { kind?: unknown; message?: unknown } | null;
+  return error?.kind === "refused" && typeof error.message === "string" ? error.message : null;
+}
+
 /** The form stays attached to its own operation while the Swarms page refreshes. */
 let built: HTMLElement | null = null;
 export function workerSetup(): HTMLElement {
@@ -87,9 +93,9 @@ export function workerSetup(): HTMLElement {
     const previousProvider = current?.provider;
     let succeeded = false;
     try { const next = await call<WorkerCheck>("worker_setup", { target: signinCode ? {...target, signin_code: signinCode} : target, action: command.slice(7) }); if (mine !== generation) return; current = next; if (command === "worker_disconnect") attemptedStart = false; succeeded = true; error.textContent = ""; }
-    catch { if (mine !== generation) return; signing = false; awaitingExchange = false;
+    catch (e) { if (mine !== generation) return; signing = false; awaitingExchange = false;
       if (command === "worker_start") { try { const recovered = await call<WorkerCheck>("worker_setup", {target,action:"status"}); if (mine !== generation) return; current = recovered; } catch { /* Keep the last confirmed facts. */ } }
-      error.textContent = "This step didn't finish. Check the connection and try again; your files were kept."; }
+      error.textContent = refusal(e) ?? "This step didn't finish. Check the connection and try again; your files were kept."; }
     finally { if (mine === generation) { busy = false; paint(); } }
     if (previousProvider && current?.provider !== previousProvider) { signing = false; awaitingExchange = false; }
     // A code corrected while the Mac was answering is newer than the one accepted, so keep it.
