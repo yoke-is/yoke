@@ -803,19 +803,20 @@ mockIPC(async (cmd, args) => {
     case "chat_outbox":
       return agentSnapshot("chat_outbox", a.id, thread(a.id), (args as { since?: unknown }).since);
     case "chat_agent_action": {
-      if(params.get("mode")==="guest")throw {kind:"invalid",message:"Only the host can update agent requests."};
+      if(params.get("mode")==="guest")throw {kind:"invalid",message:"only the host can update agent requests"};
       const input=args as {id:string;message:string;action:"cancel"|"resend";confirm:boolean};
       const snapshot=agentSnapshot("chat_agent_action", input.id, thread(input.id));
       const request=snapshot.agent_requests.find(r=>r.id===input.message);
       const original=thread(input.id).find(e=>e.type==="agent_chat"&&e.id===input.message);
-      if(!request||original?.type!=="agent_chat")throw {kind:"invalid",message:"No request here."};
+      if(!request||original?.type!=="agent_chat")throw {kind:"invalid",message:"no outgoing agent request here"};
       if(input.action==="cancel"){
         if(request.state==="cancel_requested")return snapshot;
-        if(!request.can_cancel)throw {kind:"invalid",message:"This request is no longer open."};
+        if(!request.can_cancel)throw {kind:"invalid",message:"this request is no longer open"};
         record(input.id,{type:"cancelled",id:input.message,at:Date.now()});
       }else{
         if(request.resend_id)return snapshot;
-        if(!request.can_resend||!input.confirm)throw {kind:"invalid",message:"Confirm the uncertain resend first."};
+        if(!request.can_resend)throw {kind:"invalid",message:request.state==="open"?"delivery was confirmed; wait for its reply":"this request is no longer open"};
+        if(!input.confirm)throw {kind:"invalid",message:"confirm that the recipient may already have the first request"};
         const id=`01AGENTRESEND${Date.now()}`;
         record(input.id,{...original,id,at:Date.now(),file:`${id}.md`,resend_of:original.id});
         localStorage.setItem(agentReceipt(id),"true");

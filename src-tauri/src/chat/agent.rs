@@ -285,6 +285,7 @@ impl Threads {
         }
         if let Err(error) = transport.send(&target, &cook, &message) {
             eprintln!("yoke: agent request {id}: {error}");
+            crate::store::write_json(&self.dispatch_path(&id), &false)?;
             self.uncertain_note(&source.id, &id)?;
         } else {
             crate::store::write_json(&self.dispatch_path(&id), &true)?;
@@ -350,7 +351,9 @@ impl Threads {
         Ok(())
     }
 
-    fn dispatch_path(&self, id: &str) -> PathBuf {
+    /// Where an attempt's outcome is kept: true once delivery was confirmed, false when the
+    /// attempt ended unconfirmed. Missing while the attempt is under way.
+    pub(super) fn dispatch_path(&self, id: &str) -> PathBuf {
         self.dir.join("agent-dispatches").join(format!("{id}.json"))
     }
 

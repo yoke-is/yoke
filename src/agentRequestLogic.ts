@@ -8,11 +8,9 @@ export interface AgentRequestState {
   resend_id: string | null;
 }
 
+/** The server decides which actions a request allows; a guest gets none of them. */
 export function requestActions(request: AgentRequestState, host: boolean) {
-  return {
-    cancel: host && ["open", "uncertain"].includes(request.state) && request.can_cancel,
-    resend: host && request.state === "uncertain" && request.can_resend && !request.resend_id,
-  };
+  return { cancel: host && request.can_cancel, resend: host && request.can_resend };
 }
 
 export function requestStatus(request: AgentRequestState): string {
