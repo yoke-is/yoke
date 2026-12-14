@@ -2,6 +2,7 @@
 // actions; every action ends by asking for a render.
 
 import { invoke } from "@tauri-apps/api/core";
+import { rememberRemote } from "./remoteStatus";
 import type { View } from "./context";
 import { ensureBeadIds, loadThreads } from "./chat";
 import { noteLatest } from "./components/team";
@@ -37,6 +38,10 @@ export interface GuestView {
   host_online: boolean;
   admitted: boolean;
   removed: boolean;
+  /** The host deleted the room: it is gone for everyone. */
+  deleted?: boolean;
+  /** The guest is no longer in the host's organization. */
+  left_org?: boolean;
   problem: string | null;
   /** Beads the host's snapshot left out to fit. */
   omitted_beads: number;
@@ -168,8 +173,12 @@ const refreshSeq = new Map<string, number>();
 /** Store a status read begun now unless a refresh started since has the newer one. */
 export function statusWriter(id: string) {
   const seq = refreshSeq.get(id) ?? 0;
-  return (st: KitchenStatus) => {
-    if ((refreshSeq.get(id) ?? 0) === seq) state.status.set(id, st);
+  return (st: KitchenStatus | UiError) => {
+    if ((refreshSeq.get(id) ?? 0) === seq) {
+      state.status.set(id, st);
+      const p = state.projects.find((p) => p.id === id);
+      if (p && "agents" in st) rememberRemote(p);
+    }
   };
 }
 
@@ -185,6 +194,8 @@ export async function refreshProject(id: string) {
   ]);
   if (refreshSeq.get(id) !== seq) return;
   state.status.set(id, st.status === "fulfilled" ? st.value : (st.reason as UiError));
+  const p = state.projects.find((p) => p.id === id);
+  if (p && st.status === "fulfilled") rememberRemote(p);
   state.beads.set(id, beads.status === "fulfilled" ? beads.value : (beads.reason as UiError));
   // Refresh can discover metadata, but must never provision swarms or run host work for guests.
   try { state.projects = await call<Project[]>("list_projects"); } catch { /* keep what we have */ }

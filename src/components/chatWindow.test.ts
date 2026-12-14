@@ -1,0 +1,100 @@
+// @vitest-environment happy-dom
+import { beforeEach, expect, it, vi } from "vitest";
+
+const p = { id: "w", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
+const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), initBeads: vi.fn(), selectedProject: () => p, state: { role: "host", projects: [p], selected: "w", view: "chat", joined: null, mode: { kind: "view" }, status: new Map(), beads: new Map(), rooms: new Map() } };
+vi.mock("../app", () => app);
+vi.mock("../signin", () => ({ signedInPerson: () => null }));
+
+/** `n` answered turns: a question and its reply each. */
+const thread = (n: number) => Array.from({ length: n }, (_, i) => [
+  { type: "sent" as const, id: `t${i}`, at: i * 10 + 1, to: "w", label: "AD", text: `Question **${i}**` },
+  { type: "reply" as const, id: `t${i}`, at: i * 10 + 2, file: `t${i}.md`, seq: null, is_final: true, text: `Answer ${i}` },
+]).flat();
+
+const turnIds = (view: HTMLElement) => [...new Set([...view.querySelectorAll<HTMLElement>("[data-msg]")].map((n) => n.dataset.msg!.split("#")[0]))];
+
+beforeEach(() => {
+  const saved = new Map<string, string>();
+  vi.stubGlobal("localStorage", { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => saved.set(key, value) });
+  vi.clearAllMocks();
+  document.body.replaceChildren();
+});
+
+it("draws a bounded window of a long thread, so a redraw costs the same at 1,000 turns as at 100", async () => {
+  const { chat } = await import("../chat");
+  const { chatView, CHAT_PAGE, dropScrollers } = await import("./chatView");
+  dropScrollers(new Set());
+  chat.threads.set("w", thread(1000));
+  const view = chatView(p as never);
+  const ids = turnIds(view);
+  expect(ids).toHaveLength(CHAT_PAGE);
+  expect(ids.at(-1)).toBe("t999");
+  expect(view.querySelector(".thread")!.getElementsByTagName("*").length).toBeLessThan(CHAT_PAGE * 40);
+  expect(view.querySelector(".chat-earlier")?.textContent).toBe(`Show ${CHAT_PAGE} earlier (${1000 - CHAT_PAGE} more)`);
+});
+
+it("draws earlier turns on request, keeping the same button for keyboard focus", async () => {
+  const { chat } = await import("../chat");
+  const { chatView, CHAT_PAGE, dropScrollers } = await import("./chatView");
+  dropScrollers(new Set());
+  chat.threads.set("w", thread(250));
+  const first = chatView(p as never).querySelector<HTMLButtonElement>(".chat-earlier")!;
+  first.click();
+  expect(app.render).toHaveBeenCalled();
+  const view = chatView(p as never);
+  expect(turnIds(view)).toHaveLength(2 * CHAT_PAGE);
+  expect(view.querySelector(".chat-earlier")).toBe(first);
+  document.body.replaceChildren(view);
+  first.click();
+  const all = chatView(p as never);
+  document.body.replaceChildren(all);
+  expect(all.querySelector(".chat-earlier")).toBeNull();
+  // The pressed button is gone, so the keyboard lands on the oldest message.
+  await Promise.resolve();
+  expect(document.activeElement).toBe(all.querySelector(".thread .msg[data-msg]"));
+  // Back at the bottom, the window shrinks to one page.
+  all.querySelector(".thread")!.dispatchEvent(new Event("scroll"));
+  expect(turnIds(chatView(p as never))).toHaveLength(CHAT_PAGE);
+});
+
+it("reaches back to an old message shown from elsewhere", async () => {
+  const { chat } = await import("../chat");
+  const { chatView, showInChat, dropScrollers } = await import("./chatView");
+  dropScrollers(new Set());
+  chat.threads.set("w", thread(500));
+  chatView(p as never);
+  showInChat("w", "t3#0");
+  const view = chatView(p as never);
+  expect(view.querySelector('[data-msg="t3#0"]')?.classList.contains("shown")).toBe(true);
+  expect(turnIds(view)[0]).toBe("t3");
+});
+
+it("keeps an old agent question that still needs the person on screen", async () => {
+  const { chat } = await import("../chat");
+  const { chatView, dropScrollers } = await import("./chatView");
+  const { NEEDS_ANSWER_MARKER } = await import("../thread");
+  dropScrollers(new Set());
+  // Only the Concierge has posted since the question, so it still waits on the person.
+  const posts = Array.from({ length: 300 }, (_, i) => ({ type: "posted" as const, id: `post${i}`, at: 10_000 + i, file: `post${i}.md`, text: `Update ${i}` }));
+  chat.threads.set("w", [...thread(10), { type: "agent_chat" as const, id: "old-ask", at: 5_000, from: { name: "AP", project: "remote" }, to: { name: "AD", project: "w" }, text: `${NEEDS_ANSWER_MARKER}\nApprove the plan?` }, ...posts]);
+  const view = chatView(p as never);
+  expect(view.querySelector(".chat-earlier")).not.toBeNull();
+  expect(view.querySelector('[data-msg="t0"]')).toBeNull();
+  expect(view.querySelector('[data-msg="old-ask"].agent-needs-you')).not.toBeNull();
+});
+
+it("keeps an old Concierge question that still needs the person on screen", async () => {
+  const { chat } = await import("../chat");
+  const { chatView, dropScrollers } = await import("./chatView");
+  const { NEEDS_ANSWER_MARKER } = await import("../thread");
+  dropScrollers(new Set());
+  // Only further posts follow the question, so it still waits on the person.
+  const question = { type: "posted" as const, id: "old-question", at: 5_000, file: "q.md", text: `${NEEDS_ANSWER_MARKER}\nShip the release tonight?` };
+  const posts = Array.from({ length: 300 }, (_, i) => ({ type: "posted" as const, id: `post${i}`, at: 10_000 + i, file: `post${i}.md`, text: `Update ${i}` }));
+  chat.threads.set("w", [...thread(10), question, ...posts]);
+  const view = chatView(p as never);
+  expect(view.querySelector('[data-msg="t0"]')).toBeNull();
+  expect(view.querySelector('[data-msg^="old-question"]')).not.toBeNull();
+  expect(view.querySelector(".chat-earlier")?.textContent).toBe("Show 10 earlier (10 more)");
+});

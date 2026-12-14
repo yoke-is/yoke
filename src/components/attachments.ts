@@ -2,8 +2,10 @@
 // the message box, images as thumbnails), and the notes above the box about attaching. Each
 // project keeps its own, like its draft.
 import { open } from "@tauri-apps/plugin-dialog";
-import { Paperclip, PenLine, SquareDashed, X } from "lucide";
+import { Paperclip, SquareDashed, X } from "lucide";
 import { loadAdapter, type CanvasAdapter, type CanvasEditor } from "../canvas/adapter";
+import { openInlineSketch, dropSketches } from "./inlineSketch";
+import { connectionsRunning } from "../stopSignal";
 import { closeX } from "./closeX";
 import { call, render, state } from "../app";
 import { adding, withAttachments, type Attachment } from "../attachLogic";
@@ -11,7 +13,7 @@ import { blobToBase64 } from "../base64";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
 import type { UiError } from "../logic";
-import { iconButton } from "./icons";
+import { CanvasIcon, iconButton } from "./icons";
 
 const files = new Map<string, Attachment[]>();
 /** What the strip says besides the files: why something failed, or the Screen Recording card. */
@@ -49,6 +51,7 @@ export function sentWith(id: string, { sent, note }: Outgoing) {
 }
 
 export function dropAttachments(keep: Set<string>) {
+  dropSketches(keep);
   for (const id of files.keys()) if (!keep.has(id)) files.delete(id);
   for (const id of notes.keys()) if (!keep.has(id)) notes.delete(id);
 }
@@ -126,6 +129,34 @@ export function useCanvasAdapter(a: () => Promise<CanvasAdapter>) {
 
 /** Draw on a canvas; Done attaches the drawing to `p`'s next message, Cancel (or Escape) drops it after asking. */
 export async function draw(p: Project) {
+  if(state.role !== "host") {
+    notes.set(p.id,{kind:"error",text:"Only the host can attach sketches."});render();return;
+  }
+  if (document.querySelector(".composer-wrap")) {
+    // `image` is kept once attached, so a retry after the editable half failed attaches only that half.
+    let frozen: { key: string; path: string; image?: Attachment } | null = null;
+    openInlineSketch(p.id, {
+      load: () => call("sketch_draft", { id: p.id, draft: null, clear: false }),
+      save: draft => call("sketch_draft", { id: p.id, draft, clear: draft === null }),
+      adapter: () => canvasAdapter(),
+      changed: render,
+      running: () => connectionsRunning(),
+      attach: async (draft, png) => {
+        if(state.role !== "host")throw new Error("Only the host can attach sketches.");
+        const key = JSON.stringify(draft);
+        if (frozen?.key !== key) frozen = { key, path: await call<string>("drawing_save", { png: await blobToBase64(png), scene: draft.scene }) };
+        if (!connectionsRunning()) throw new Error("stopped");
+        const image = frozen.image ??= await call<Attachment>("chat_attach", { id: p.id, path: frozen.path });
+        if (!connectionsRunning()) throw new Error("stopped");
+        const editable = await call<Attachment>("chat_attach", { id: p.id, path: frozen.path.replace(/\.png$/, ".excalidraw") });
+        image.name = draft.note.trim() || "Sketch feedback";
+        files.set(p.id, adding(adding(attached(p.id), image), editable));
+        notes.delete(p.id);
+        render();
+      },
+    });
+    return;
+  }
   if (document.querySelector(".draw-scrim")) return;
   // canvas-host: drag-to-ask leaves the drawing to the canvas.
   const host = h("div", { class: "draw-host canvas-host" });
@@ -237,7 +268,7 @@ export function attachIcons(project: () => Project | null): HTMLButtonElement[] 
   return [
     iconButton(Paperclip, "Attach a file", on(attachFile), "vc-tool"),
     iconButton(SquareDashed, "Take a screenshot", on(screenshot), "vc-tool"),
-    iconButton(PenLine, "Draw on a canvas", on(draw), "vc-tool"),
+    iconButton(CanvasIcon, "Draw on a canvas", on(draw), "vc-tool"),
   ];
 }
 
@@ -304,6 +335,7 @@ export function attachmentNote(p: Project): HTMLElement | null {
 
 /** Test hook: forget everything attached. */
 export function resetAttachments() {
+  dropSketches(new Set());
   files.clear();
   notes.clear();
 }

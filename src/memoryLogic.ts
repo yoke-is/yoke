@@ -18,12 +18,20 @@ export interface Moment {
   message?: string | null;
 }
 
+export interface MomentFeedback {
+  action: number;
+  moment: string;
+  dismissed: boolean;
+  actor: string;
+  at: number;
+}
+
 /** What the core reports for a project's Memory view. */
 export type MemoryState =
   | { state: "off" }
   | { state: "no_key" }
   | { state: "error"; message: string }
-  | { state: "ready"; moments: Moment[]; missing?: string[]; reading?: boolean; notice?: string | null };
+  | { state: "ready"; moments: Moment[]; feedback?: MomentFeedback[]; missing?: string[]; reading?: boolean; notice?: string | null; key?: "own"; ask_agents?: boolean };
 
 export type Category = "decision" | "memory" | "action";
 /** Who stands behind an item: a person, an agent acting unasked, or nobody on record. */
@@ -250,5 +258,5 @@ export function splitMemoryKeys(text: string, known: (key: string) => boolean = 
 export function missingNote(missing: string[] | undefined): string | null {
   if (!missing?.length) return null;
   const names = missing.map((k) => `"${k}"`).join(" and ");
-  return `Sparkle is missing these live custom moments in your organization: ${names}. Memory can show other moments while these are unavailable.`;
+  return `The Sparkle account Memory reads with has no ${names} finder switched on, so Sparkle won't find those here. Its other finds and your saved memories still show.`;
 }

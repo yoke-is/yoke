@@ -17,13 +17,13 @@ const assertMark = (el: Element | null) => {
   expect(el?.querySelectorAll("svg path")).toHaveLength(3);
   expect(el?.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
 };
-it("uses the honeycomb on sidebar, page title, Main swarm and Add a swarm", () => {
+it("uses the honeycomb on sidebar, Main swarm and Add a swarm", () => {
   const nav = sidebar();
   const swarms = [...nav.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Swarms")!;
   assertMark(swarms);
   swarms.click();
   expect(app.setMode).toHaveBeenCalledWith({ kind: "kitchens" });
-  assertMark(kitchensView().querySelector("h2"));
+  expect(kitchensView().querySelector("h2")).toBeNull();
   const main: KitchenCard = { host: "local", name: "main", folder: "/work", projects: [], concierge: true, reach: "ok", problem: null, sous: "idle", sous_blocked: false, cooks_busy: 0, cooks_blocked: 0, cooks_total: 2, unread: 0 };
   const tree = swarmTree([main]);
   assertMark(tree.querySelector(".k-tag"));

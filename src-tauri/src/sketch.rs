@@ -1,0 +1,289 @@
+//! Local sketch drafts and immutable picture/scene pairs. No path comes from the webview.
+use crate::bridge::{BridgeError, Result};
+use crate::capture::MAX_DRAWING;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+/// How long a saved pair may wait to be mentioned in a thread before it counts as abandoned.
+/// Staged attachments live only while the app is open, so a week covers a composer left open.
+const KEEP_UNSENT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Draft {
+    pub scene: String,
+    pub note: String,
+}
+
+fn validate(scene: &str) -> Result<()> {
+    if scene.len() > MAX_DRAWING {
+        return Err(BridgeError::Invalid(
+            "That sketch is too large to keep.".into(),
+        ));
+    }
+    let value: serde_json::Value = serde_json::from_str(scene)
+        .map_err(|_| BridgeError::Invalid("That sketch couldn't be read.".into()))?;
+    if value.get("type").and_then(|v| v.as_str()) != Some("excalidraw")
+        || !value.get("elements").is_some_and(|v| v.is_array())
+    {
+        return Err(BridgeError::Invalid(
+            "That isn't an editable sketch.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn directory(root: &Path) -> Result<PathBuf> {
+    let dir = root.join("sketches");
+    fs::create_dir_all(&dir)?;
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+    Ok(dir)
+}
+
+/// Each project has a private draft. Reopening reads the file, including after an app restart.
+pub fn draft(
+    root: &Path,
+    project: &str,
+    value: Option<Draft>,
+    clear: bool,
+) -> Result<Option<Draft>> {
+    let path = directory(root)?.join(format!("draft-{}.json", crate::canvas::scene_sha(project)));
+    if clear {
+        match fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        return Ok(None);
+    }
+    if let Some(value) = value {
+        validate(&value.scene)?;
+        if value.note.len() > 4000 {
+            return Err(BridgeError::Invalid(
+                "Keep the sketch note under 4,000 bytes.".into(),
+            ));
+        }
+        crate::store::write_json(&path, &value)?;
+        return Ok(Some(value));
+    }
+    match fs::metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+        Ok(meta) if meta.len() > (2 * MAX_DRAWING + 32_768) as u64 => {
+            return Err(BridgeError::Invalid(
+                "That saved sketch is too large to open.".into(),
+            ));
+        }
+        Ok(_) => {}
+    }
+    let saved: Draft = serde_json::from_slice(&fs::read(path)?)
+        .map_err(|_| BridgeError::Invalid("The saved sketch couldn't be read.".into()))?;
+    validate(&saved.scene)?;
+    Ok(Some(saved))
+}
+
+/// Freeze one revision as a raster and editable scene, both durable before returning the PNG path.
+pub fn save(root: &Path, png: &[u8], scene: &str) -> Result<PathBuf> {
+    validate(scene)?;
+    if png.len() > MAX_DRAWING || !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err(BridgeError::Invalid(
+            "That sketch picture must be a PNG under 20 MB.".into(),
+        ));
+    }
+    let dir = directory(root)?;
+    let path = dir.join(format!("Sketch-{}.png", ulid::Ulid::new()));
+    let editable = path.with_extension("excalidraw");
+    let result = write_private(&path, png).and_then(|_| write_private(&editable, scene.as_bytes()));
+    if let Err(error) = result {
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(&editable);
+        return Err(error.into());
+    }
+    // Housekeeping only: a failed sweep must not lose the attachment just made.
+    let _ = prune(root, &dir, SystemTime::now());
+    Ok(path)
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+/// Remove `Sketch-<ulid>` files older than `KEEP_UNSENT` that no thread under `root` mentions.
+/// A sent sketch's path is in its message text, so a thread that names the stem keeps the pair.
+fn prune(root: &Path, dir: &Path, now: SystemTime) -> Result<()> {
+    let Some(cutoff) = now.checked_sub(KEEP_UNSENT) else {
+        return Ok(());
+    };
+    let mut stale: Vec<String> = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        let Some(stem) = name
+            .strip_suffix(".png")
+            .or_else(|| name.strip_suffix(".excalidraw"))
+        else {
+            continue;
+        };
+        let Some(id) = stem.strip_prefix("Sketch-") else {
+            continue;
+        };
+        if let Ok(id) = ulid::Ulid::from_string(id) {
+            if id.datetime() < cutoff && !stale.iter().any(|s| s == stem) {
+                stale.push(stem.to_string());
+            }
+        }
+    }
+    if stale.is_empty() {
+        return Ok(());
+    }
+    match fs::read_dir(root.join("threads")) {
+        Ok(threads) => {
+            for entry in threads {
+                let entry = entry?;
+                if !entry.file_type()?.is_file() {
+                    continue;
+                }
+                // An unreadable thread stops the sweep: nothing is removed that it might name.
+                let bytes = fs::read(entry.path())?;
+                let text = String::from_utf8_lossy(&bytes);
+                stale.retain(|stem| !text.contains(stem.as_str()));
+                if stale.is_empty() {
+                    return Ok(());
+                }
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    for stem in stale {
+        for ext in ["png", "excalidraw"] {
+            match fs::remove_file(dir.join(format!("{stem}.{ext}"))) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const SCENE: &str = r#"{"type":"excalidraw","elements":[],"files":{}}"#;
+
+    #[test]
+    fn drafts_reopen_from_disk_and_stay_with_their_project() {
+        let root = tempfile::tempdir().unwrap();
+        let value = Draft {
+            scene: SCENE.into(),
+            note: "Move the heading".into(),
+        };
+        draft(root.path(), "project-a", Some(value.clone()), false).unwrap();
+        assert_eq!(
+            draft(root.path(), "project-a", None, false).unwrap(),
+            Some(value)
+        );
+        assert_eq!(draft(root.path(), "project-b", None, false).unwrap(), None);
+        draft(root.path(), "project-b", None, true).unwrap();
+        assert!(draft(root.path(), "project-a", None, false)
+            .unwrap()
+            .is_some());
+        draft(root.path(), "project-a", None, true).unwrap();
+        assert_eq!(draft(root.path(), "project-a", None, false).unwrap(), None);
+    }
+
+    #[test]
+    fn an_attachment_keeps_matching_picture_and_editable_revision() {
+        let root = tempfile::tempdir().unwrap();
+        let png = b"\x89PNG\r\n\x1a\nsynthetic picture";
+        let file = save(root.path(), png, SCENE).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), png);
+        assert_eq!(
+            fs::read_to_string(file.with_extension("excalidraw")).unwrap(),
+            SCENE
+        );
+        assert_ne!(save(root.path(), png, SCENE).unwrap(), file);
+        assert!(save(root.path(), png, "<script>bad</script>").is_err());
+        assert!(save(root.path(), b"not a picture", SCENE).is_err());
+        assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 4);
+    }
+
+    #[test]
+    fn an_attachment_is_readable_only_by_the_person() {
+        let root = tempfile::tempdir().unwrap();
+        let file = save(root.path(), b"\x89PNG\r\n\x1a\nsynthetic picture", SCENE).unwrap();
+        for path in [file.clone(), file.with_extension("excalidraw")] {
+            assert_eq!(
+                fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+    }
+
+    fn pair(dir: &Path, made: SystemTime) -> String {
+        let stem = format!("Sketch-{}", ulid::Ulid::from_datetime(made));
+        fs::write(dir.join(format!("{stem}.png")), b"png").unwrap();
+        fs::write(dir.join(format!("{stem}.excalidraw")), SCENE).unwrap();
+        stem
+    }
+
+    #[test]
+    fn old_pairs_no_thread_mentions_are_removed_and_the_rest_stay() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = directory(root.path()).unwrap();
+        let now = SystemTime::now();
+        let old = now - KEEP_UNSENT - Duration::from_secs(60);
+        let abandoned = pair(&dir, old);
+        let sent = pair(&dir, old);
+        let fresh = pair(&dir, now - Duration::from_secs(60));
+        let lone = format!("Sketch-{}", ulid::Ulid::from_datetime(old));
+        fs::write(dir.join(format!("{lone}.png")), b"png").unwrap();
+        fs::create_dir_all(root.path().join("threads/nested")).unwrap();
+        fs::write(
+            root.path().join("threads/binary.jsonl"),
+            b"\xff\xfe not utf-8",
+        )
+        .unwrap();
+        let line = serde_json::json!({ "text": format!("Attached:\n- {}", dir.join(format!("{sent}.png")).display()) });
+        fs::write(root.path().join("threads/p.jsonl"), format!("{line}\n")).unwrap();
+        fs::write(dir.join("draft-x.json"), "{}").unwrap();
+        prune(root.path(), &dir, now).unwrap();
+        let mut left: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        let mut want = vec!["draft-x.json".to_string()];
+        for stem in [&sent, &fresh] {
+            want.push(format!("{stem}.excalidraw"));
+            want.push(format!("{stem}.png"));
+        }
+        want.sort();
+        assert_eq!(left, want);
+        assert!(!dir.join(format!("{abandoned}.png")).exists());
+    }
+
+    #[test]
+    fn a_new_save_prunes_abandoned_pairs() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = directory(root.path()).unwrap();
+        let abandoned = pair(
+            &dir,
+            SystemTime::now() - KEEP_UNSENT - Duration::from_secs(60),
+        );
+        let file = save(root.path(), b"\x89PNG\r\n\x1a\nsynthetic picture", SCENE).unwrap();
+        assert!(!dir.join(format!("{abandoned}.png")).exists());
+        assert!(!dir.join(format!("{abandoned}.excalidraw")).exists());
+        assert!(file.exists());
+    }
+}

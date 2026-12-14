@@ -22,6 +22,8 @@ export interface Held {
 }
 export interface RoomView {
   online: boolean;
+  /** The host is no longer in the room's organization: it stays offline until Yoke starts again. */
+  cut_off?: boolean;
   hold: boolean;
   members: Member[];
   held: Held[];
@@ -30,20 +32,24 @@ export interface RoomView {
 /** Each project's room; null when it has none. */
 const rooms = new Map<string, RoomView | null>();
 const notes = new Map<string, string>();
+type RoomAction = () => Promise<RoomView | null | void>;
+const retries = new Map<string, RoomAction>();
 const loading = new Set<string>();
 /** Projects whose "Close room" was clicked once and awaits the second click. */
 const closing = new Set<string>();
 /** Projects with a saved room that can't be read or reopened, so none can be made. */
 const unreadable = new Set<string>();
 
-async function run(p: Project, f: () => Promise<RoomView | null | void>) {
+async function run(p: Project, f: RoomAction) {
   notes.delete(p.id);
+  retries.delete(p.id);
   unreadable.delete(p.id);
   try {
     const v = await f();
     if (v !== undefined) rooms.set(p.id, v);
   } catch (e) {
     notes.set(p.id, (e as UiError).message);
+    if ((e as UiError).kind === "sharing_throttled") retries.set(p.id, f);
     if ((e as UiError).kind === "unreadable_room") unreadable.add(p.id);
     // Part of it may have happened (an admit whose message failed): show the room as it is.
     rooms.set(p.id, await call<RoomView | null>("room_view", { id: p.id }).catch(() => rooms.get(p.id) ?? null));
@@ -113,6 +119,14 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
   if (r === undefined) void load(p.id);
   const note = notes.get(p.id);
   const tag = (el: HTMLElement, purpose: string) => withContext(el, controlContext(purpose, p));
+  const retry = retries.get(p.id);
+  const retryButton: HTMLButtonElement | null = retry ? button("Retry", () => signedIn("share this project", () => {
+    if (!retry || retries.get(p.id) !== retry) return;
+    retryButton!.disabled = true;
+    void run(p, retry);
+  }), "link") : null;
+  const retryControl = retryButton ? tag(retryButton, "Retry sharing this project") : null;
+  const noteAttrs: Record<string, string> = retry ? { class: "room-note", role: "alert" } : { class: "room-note" };
   if (!r) {
     const start = button("Invite someone to this project", () => signedIn("create a room", () => void run(p, () => call<RoomView>("room_create", { id: p.id }))), "link");
     // A saved room that can't be read or reopened blocks a new one until it is forgotten.
@@ -128,7 +142,7 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
             button("Keep it", () => (closing.delete(p.id), render()), "link"),
           )
         : button("Forget saved room…", () => (closing.add(p.id), render()), "link");
-    return h("div", { class: "room" }, r === undefined ? "…" : tag(start, "Open a room so a guest can join this project"), note ? h("div", { class: "room-note" }, note, " ", forget) : null);
+    return h("div", { class: "room" }, r === undefined ? "…" : tag(start, "Open a room so a guest can join this project"), note ? h("div", noteAttrs, note, " ", retryControl, " ", forget) : null);
   }
   const hold = h("input", { type: "checkbox" });
   hold.checked = r.hold;
@@ -141,11 +155,15 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
     h(
       "div",
       {},
-      r.online ? "Open · " : "Connecting… · ",
-      tag(button("Copy invite link", () => signedIn("invite people", () => void invite(p, bead)), "link"), "Copy a single-use invite link to this room"),
-      " · ",
-      button("Check for guests", () => act(p, "refresh"), "link"),
-      " · ",
+      ...(r.cut_off
+        ? ["You're no longer in this room's organization, so guests can't reach it. Rejoin it, then reopen Yoke. · "]
+        : [
+            r.online ? "Open · " : "Connecting… · ",
+            tag(button("Copy invite link", () => signedIn("invite people", () => void invite(p, bead)), "link"), "Copy a single-use invite link to this room"),
+            " · ",
+            button("Check for guests", () => act(p, "refresh"), "link"),
+            " · ",
+          ]),
       closing.has(p.id)
         ? h(
             "span",
@@ -188,6 +206,6 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
         button("Discard", () => act(p, "discard", { member: x.member, msg: x.id }), "link"),
       ),
     ),
-    note ? h("div", { class: "room-note" }, note) : null,
+    note ? h("div", noteAttrs, note, " ", retryControl) : null,
   );
 }

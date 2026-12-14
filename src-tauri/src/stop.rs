@@ -119,7 +119,7 @@ pub trait Kitchens: Send + Sync {
 }
 
 /// What the window shows.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct StopState {
     pub stopped: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -414,6 +414,20 @@ impl Stop {
         }
         self.changed();
         self.state()
+    }
+
+    /// Stop, then wait up to `limit` for the pass over the kitchens to settle, and say where it
+    /// got: the state when it settled, or when the wait ran out.
+    pub fn stop_and_wait(self: &Arc<Self>, by: &str, limit: std::time::Duration) -> StopState {
+        self.stop(by);
+        let until = std::time::Instant::now() + limit;
+        loop {
+            let st = self.state();
+            if st.settled || std::time::Instant::now() >= until {
+                return st;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
 
     /// A pass that broke off has checked nothing it can vouch for.
@@ -878,6 +892,7 @@ impl Stop {
 /// "Everything is stopped. Resume to …". Every command is in this list or in
 /// `SAFE_WHILE_STOPPED`, so a new one can't slip past the stop unclassified.
 pub const REFUSED: &[(&str, &str)] = &[
+    ("capacity_estimate", "estimate available room"),
     ("chat_send", "send to an agent"),
     ("agent_type", "send to an agent"),
     ("agent_press", "send to an agent"),
@@ -892,6 +907,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("agent_retire", "retire an agent"),
     ("add_project", "add a project"),
     ("ensure_project_swarms", "prepare project swarms"),
+    ("set_improving", "change Keep improving"),
     ("give_own_team", "prepare a project swarm"),
     ("room_create", "create a room"),
     ("room_invite", "invite someone"),
@@ -908,6 +924,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("account_signin_code", "sign in an account"),
     ("account_signin_name", "sign in an account"),
     ("bd_init", "set up beads"),
+    ("page_preview_open", "load a live page preview"),
     ("phone_pair", "pair a phone"),
     ("room_act", "manage a room"),
     // The host's window checks a shared canvas's file every few seconds: that pauses too.
@@ -917,12 +934,23 @@ pub const REFUSED: &[(&str, &str)] = &[
     ),
     ("env_restore", "restore from 1Password"),
     ("stop_retry_reopen", "reopen a swarm"),
+    ("worker_folders", "browse a worker Mac's folders"),
 ];
 
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
 /// drawings, managing rooms (nothing is deleted on its own), and the stop itself.
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
+    // Cancel remains available; worker::act refuses every other action while stopped.
+    "worker_setup",
+    // A few seconds of Bonjour browsing on the local network; it connects to no Mac and starts nothing.
+    "nearby_macs",
     "deploy_inspect",
+    // Preferences and local observation stay available; the send boundary checks Stop live.
+    "presence_state",
+    "presence_set",
+    "presence_configure",
+    "presence_destinations",
+    "presence_retry",
     "stop_state",
     "stop_suspended_kitchens",
     "stop_all",
@@ -932,6 +960,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "auth_available",
     "auth_sign_in",
     "auth_sign_out",
+    "auth_remove_mac",
+    "auth_delete_account",
     "auth_cancel_sign_in",
     "auth_manage_team",
     "set_badge",
@@ -950,10 +980,13 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "undo_project_action",
     "dismiss_project_action",
     "chat_history",
+    "chat_image",
     "chat_poll",
     "chat_outbox",
     "chat_record",
     "chat_cancel",
+    // Cancellation stays available; the resend path checks Stop before dispatch.
+    "chat_agent_action",
     "beads_list",
     "bead_show",
     "bead_set_priority",
@@ -981,6 +1014,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "set_bot_alias",
     "set_sparkle",
     "set_sparkle_key",
+    "allow_memory_agents",
     "op_status",
     "op_vaults",
     "op_choose",
@@ -988,6 +1022,10 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "env_undo_backup",
     "memories_list",
     "memory_save",
+    "memory_forget",
+    "memory_restore",
+    "memory_feedback",
+    "memory_noise",
     "remove_bot_alias",
     "rename_bot_alias",
     "list_plow_chats",
@@ -1041,6 +1079,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "screenshot_request_access",
     "screenshot_take",
     "drawing_save",
+    "sketch_draft",
     "screenshot_open_settings",
     "voice_status",
     "voice_stop",
@@ -1050,6 +1089,9 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "voice_forget",
     "phone_devices",
     "phone_unpair",
+    // Listing rooms reads only; deleting one, like unpairing, only cuts people off.
+    "room_owned",
+    "room_delete",
     "env_undo_restore",
     "env_delete_replaced",
 ];
@@ -1436,6 +1478,8 @@ mod tests {
         gate: Option<Arc<std::sync::Barrier>>,
         /// When set, each reopen waits here.
         reopen_gate: Option<Arc<std::sync::Barrier>>,
+        /// When set, reading the project kitchens waits here, holding the whole pass.
+        targets_gate: Option<Arc<std::sync::Barrier>>,
         /// When set, the projects can't be read.
         no_projects: Mutex<Option<String>>,
         /// Kitchens whose reopen fails.
@@ -1489,6 +1533,9 @@ mod tests {
                 !*self.panic_targets.lock().unwrap(),
                 "reading the projects panics"
             );
+            if let Some(g) = &self.targets_gate {
+                g.wait();
+            }
             match &*self.no_projects.lock().unwrap() {
                 Some(e) => Err(e.clone()),
                 None => Ok(self.targets.clone()),
@@ -1914,15 +1961,20 @@ mod tests {
 
     #[test]
     fn the_bar_isnt_told_kitchens_stopped_until_a_pass_has_checked_them() {
-        let fake = Arc::new(Fake::with(
+        let mut fake = Fake::with(
             &[("local", "yoke")],
             &[("local", vec![info("k1", "yoke", true)])],
-        ));
+        );
+        // Each pass waits here until the test lets it read the projects.
+        let gate = Arc::new(std::sync::Barrier::new(2));
+        fake.targets_gate = Some(Arc::clone(&gate));
+        let fake = Arc::new(fake);
         *fake.no_projects.lock().unwrap() = Some("projects.json: permission denied".into());
         let d = tempfile::tempdir().unwrap();
         let s = stop_with(d.path(), &fake);
         let st = s.stop("key");
         assert!(!st.settled && !st.checked, "not before the pass has run");
+        gate.wait();
         until("the pass ended", || s.state().settled);
         let st = s.state();
         assert!(!st.checked);
@@ -1932,12 +1984,14 @@ mod tests {
         );
         *fake.no_projects.lock().unwrap() = None;
         s.stop("button");
+        gate.wait();
         until("the retry ended", || s.state().settled);
         let st = s.state();
         assert!(st.checked && st.kitchens_problem.is_none());
         // A later retry that can't read the projects takes "checked" back.
         *fake.no_projects.lock().unwrap() = Some("gone".into());
         s.stop("button");
+        gate.wait();
         until("the second retry ended", || s.state().settled);
         assert!(!s.state().checked);
         // An older stopped.json has checked nothing.

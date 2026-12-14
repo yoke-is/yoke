@@ -4,8 +4,10 @@
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
 import "./board.css";
+import { markdownTable } from "./components/markdownTable";
 import { taskIdPill, type TaskPillOptions } from "./components/taskIdPill";
 import { riskOf } from "./riskLogic";
+import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
 import { keepingScroll } from "./scroll";
 import { taskTextRuns } from "./taskTextLogic";
 import { chiclet } from "./components/chiclet";
@@ -45,7 +47,7 @@ import {
   unblockPlan,
   APPROVED,
 } from "./boardLogic";
-import { icon } from "./components/icons";
+import { CanvasIcon, icon } from "./components/icons";
 import { codeBlock, codeChip, codeRuns } from "./components/codeSnippet";
 import { isDrag } from "./drag/selection";
 import { beadContext, CONTEXT_ATTR, epicContext } from "./context";
@@ -60,7 +62,9 @@ import { messageImage } from "./components/messageImage";
 import { messageReferences } from "./components/messageReference";
 import { memoryReferences } from "./components/memoryReference";
 import { decorateMessageReferences } from "./components/messageReference";
-import { taskMedia, type ChatImage } from "./taskMediaLogic";
+import { taskMedia, type TaskMedia } from "./taskMediaLogic";
+import { pageSummary } from "./pageMediaLogic";
+import { connectionsRunning } from "./stopSignal";
 import { taskMediaGrid } from "./components/taskMedia";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -71,7 +75,7 @@ export const TOAST_MS = 8000;
 
 /** The chat messages that name a bead, and a way to show one in the chat. */
 export interface ChatLinks {
-  media?: (id: string, sources: string[]) => ChatImage[];
+  media?: (id: string, sources: string[]) => TaskMedia[];
   mentions: (id: string) => BeadMention[];
   show: (key: string) => void;
   /** Start a chat message about a bead ("re: <id> "), shown in the chat. */
@@ -110,6 +114,7 @@ function asUiError(e: unknown): UiError {
 
 class Board {
   readonly el = h("section", { class: "board-view", "aria-label": "Board" });
+  private readonly resize = taskPanelResize(this.el);
   /** What each render redraws. The canvas sits beside it, so a render never remounts the editor. */
   private readonly content = h("div", { class: "board-content" });
   /** The open card's canvas, if its Canvas tab is open. */
@@ -154,7 +159,7 @@ class Board {
   private expandedMentions = new Set<string>();
   /** The mentions the open panel last drew, keyed, so a new one in the chat redraws it. */
   private drawnMentions: BeadMention[] = [];
-  private drawnMedia: ChatImage[] = [];
+  private drawnMedia: TaskMedia[] = [];
   /** The panel's half-typed comment, kept across re-renders. */
   private draft = "";
   private note: { text: string; undo?: () => void; timer?: number } | null = null;
@@ -213,6 +218,7 @@ class Board {
 
   stop() {
     this.stopped = true;
+    stopTaskPanelResize(this.el);
     window.clearInterval(this.timer);
     // The board is going away: save what it can, and close the canvas whatever the answer.
     void this.closeCanvas(true);
@@ -581,7 +587,7 @@ class Board {
 
   private tabs(id: string, on: "details" | "canvas"): HTMLElement {
     const tab = (key: "details" | "canvas", label: string, go: () => void) => {
-      const b = h("button", { type: "button", role: "tab", "aria-selected": String(key === on) }, label);
+      const b = h("button", { type: "button", role: "tab", "aria-selected": String(key === on) }, key === "canvas" ? icon(CanvasIcon, 14) : null, label);
       b.addEventListener("click", go);
       return b;
     };
@@ -641,10 +647,12 @@ class Board {
   }
 
   private renderContent() {
+    if (!this.detail) stopTaskPanelResize(this.el);
     this.onCards = this.workers();
     this.onCardsKey = workersKey(this.onCards);
     this.drawnStartReason = this.startReason();
     const active = document.activeElement;
+    const focusedResize = active === this.resize;
     const focusedClose = active instanceof HTMLElement && this.el.contains(active) && active.matches(".drawer button.close");
     // A field being typed in is drawn anew: put the caret back where it was.
     const field = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? active : null;
@@ -660,6 +668,7 @@ class Board {
     if (drawer) {
       const close = drawer.querySelector<HTMLElement>("button.close");
       if (this.focusDrawer || (focusedClose && !again)) close?.focus({ preventScroll: true });
+      else if (focusedResize && !again) this.resize.focus({ preventScroll: true });
       this.focusDrawer = false;
     }
   }
@@ -711,7 +720,7 @@ class Board {
     }
     if (this.menu) nodes.push(this.priorityMenu(this.menu));
     if (this.rankMenu) nodes.push(this.rankChoices(this.rankMenu, model.epics));
-    if (this.detail) nodes.push(this.drawer(this.detail.id, this.room ? this.shared(this.detail.id) : this.detail.data));
+    if (this.detail) nodes.push(h("div", { class: "task-panel-shade", "aria-hidden": "true" }), this.drawer(this.detail.id, this.room ? this.shared(this.detail.id) : this.detail.data));
     if (this.blocking) nodes.push(this.reasonPrompt(this.blocking));
     if (this.note) {
       const n = this.note;
@@ -1213,7 +1222,7 @@ class Board {
     }
     const actions = h("span", { class: "drawer-actions" }, talk, close);
     const head = h("div", { class: "drawer-head" }, this.idChip(id, data), canvas ? this.tabs(id, "details") : "", actions);
-    const panel = h("aside", { class: "drawer", "aria-label": "Task details", "data-scroll-scope": `task:${this.project.id}:${id}` }, head, ...body);
+    const panel = h("aside", { class: "drawer", "aria-label": "Task details" }, this.resize, h("div", { class: "task-panel-content", "data-scroll-scope": `task:${this.project.id}:${id}` }, head, ...body));
     for (const text of panel.querySelectorAll<HTMLElement>(".desc, .comment p, .comment .text")) decorateMessageReferences(text, (id) => this.links.show(id));
     panel.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") this.close();
@@ -1232,7 +1241,7 @@ class Board {
   /** The header uses the same identity and metadata as a Board card. */
   private idChip(id: string, data: BeadDetail | UiError | null): HTMLElement {
     const focus = () => {
-      const target = this.el.querySelector<HTMLElement>(".drawer .title-edit, .drawer h2, .drawer .error, .drawer > p.muted");
+      const target = this.el.querySelector<HTMLElement>(".drawer .title-edit, .drawer h2, .drawer .error, .task-panel-content > p.muted");
       if (target && !target.matches("input, textarea")) target.tabIndex = -1;
       target?.focus({ preventScroll: true });
     };
@@ -1303,13 +1312,15 @@ class Board {
     return blocks.flatMap((b): HTMLElement[] => {
       if (b.kind === "image") return [];
       if (b.kind === "p") return [h("p", {}, ...inline(b.inline))];
+      if (b.kind === "code" && b.lang === "preview") return [];
       if (b.kind === "code") return [codeBlock(b.text)];
+      if (b.kind === "table") return [markdownTable(b, inline)];
       const items = b.items.map((item) => h("li", {}, ...inline(item)));
       return [b.kind === "ul" ? h("ul", {}, ...items) : h("ol", { start: String(b.start) }, ...items)];
     });
   }
 
-  private mediaFor(data: BeadDetail): ChatImage[] {
+  private mediaFor(data: BeadDetail): TaskMedia[] {
     const sources = [data.bead.description ?? "", ...data.comments.map((c) => c.text)];
     return this.links.media?.(data.bead.id, sources)
       ?? taskMedia([], data.bead.id, [...sources, ...this.links.mentions(data.bead.id).map((m) => m.text)]);
@@ -1318,7 +1329,7 @@ class Board {
   private mediaSection(data: BeadDetail): HTMLElement | null {
     const images = this.mediaFor(data);
     this.drawnMedia = images.map((image) => ({ ...image }));
-    return taskMediaGrid(images);
+    return taskMediaGrid(images, { scope: `${this.project.id}:${data.bead.id}:task-media`, guest: this.room, running: () => connectionsRunning(), open: url => this.call("open_url", { url }), frame: url => this.call<string>("page_preview_open", { url }), show: key => this.links.show(key) });
   }
 
   /** The chat messages that name this card, newest first, behind a toggle; expand locally or jump to chat. */
@@ -1369,9 +1380,10 @@ class Board {
   private mentionBody(text: string): HTMLElement[] {
     const inline = this.snippetPills(true);
     return parseMarkdown(text).map((block) => {
+      if (block.kind === "table") return markdownTable(block, inline);
       if (block.kind === "image") return h("p", {}, block.alt);
       if (block.kind === "p") return h("p", {}, ...inline(block.inline));
-      if (block.kind === "code") return h("pre", {}, h("code", {}, block.text));
+      if (block.kind === "code") return h("pre", {}, h("code", {}, pageSummary(block) ?? block.text));
       const items = block.items.map((item) => h("li", {}, ...inline(item)));
       return block.kind === "ul" ? h("ul", {}, ...items) : h("ol", { start: String(block.start) }, ...items);
     });
@@ -1416,7 +1428,7 @@ class Board {
     if (!id || !this.el.querySelector(".drawer .mentions-in-chat, .drawer .mentions-none")) return;
     const data = this.room ? this.shared(id) : this.detail?.data;
     const media = data && !("kind" in data) ? this.mediaFor(data) : [];
-    const sameMedia = media.length === this.drawnMedia.length && media.every((image, i) => image.src === this.drawnMedia[i].src && image.alt === this.drawnMedia[i].alt);
+    const sameMedia = media.length === this.drawnMedia.length && media.every((image, i) => Object.keys(image).length === Object.keys(this.drawnMedia[i]).length && Object.entries(image).every(([key, value]) => key === "source" ? JSON.stringify(value) === JSON.stringify(this.drawnMedia[i].source) : value === this.drawnMedia[i][key as keyof TaskMedia]));
     if (sameMentions(this.links.mentions(id), this.drawnMentions) && sameMedia) return;
     const focused = document.activeElement as HTMLElement | null;
     const onToggle = focused?.classList.contains("mentions-toggle");
