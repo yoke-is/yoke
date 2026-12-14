@@ -93,9 +93,19 @@ describe("pauseBanner", () => {
     const accounts = [acct("claude-default", "Main", [["5h", 6]]), acct("w", "Work", [["5h", 10]])];
     const b = pauseBanner(accounts, [{ paused: spend }, { paused: spend }, { paused: spend, account: "w" }, { paused: "waiting for login" }], NOW)!;
     expect(b.text).toBe("Agents paused: “Main” hit its limit. 2 agents on it are paused until someone resumes them. 1 more paused on other accounts. There's no other Claude account with room, so Yoke will stop working soon. Add one in Settings → Accounts.");
-    expect(pauseBanner(accounts, [{ paused: spend }], NOW)!.text).toContain("“Work” is also signed in and has room.");
+    expect(pauseBanner(accounts, [{ paused: spend }], NOW)!.text).toContain("Yoke is moving its agents to “Work”, one at a time.");
     expect(pauseBanner(accounts, [{ paused: "waiting for login" }], NOW)).toBeNull();
     expect(pauseBanner(accounts, [], NOW)).toBeNull();
+  });
+
+  it("offers the move button only when a Claude account has room to take the agents", () => {
+    const room = [acct("claude-default", "Main", [["5h", 6]]), acct("w", "Work", [["5h", 10]])];
+    expect(pauseBanner(room, [{ paused: spend }], NOW)!.moveTo).toBe("Work");
+    const unread = [acct("claude-default", "Main", [["5h", 6]]), acct("w", "Spare", null)];
+    expect(pauseBanner(unread, [{ paused: spend }], NOW)!.moveTo).toBe("Spare");
+    expect(pauseBanner([acct("claude-default", "Main", [["5h", 6]])], [{ paused: spend }], NOW)!.moveTo).toBeUndefined();
+    const codex = [acct("codex-default", "Codex", [["5h", 6]], { provider: "codex" }), acct("c2", "Codex 2", [["5h", 1]], { provider: "codex" })];
+    expect(pauseBanner(codex, [{ paused: spend, backend: "codex" }], NOW)!.moveTo).toBeUndefined();
   });
 
   it("falls back to the login's name when Accounts hasn't been read", () => {
