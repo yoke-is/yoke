@@ -65,8 +65,7 @@ export const LOCAL = "local";
 export function validateNewProject(f: NewProjectForm): string[] {
   const errs: string[] = [];
   if (!f.name.trim()) errs.push("Give the project a name.");
-  const remote = isRemote(f.host);
-  if (!remote && !f.folder.trim()) errs.push("Pick the project's folder.");
+  if (!f.folder.trim()) errs.push("Pick the project's folder.");
   if (f.folder.trim() && !f.folder.trim().startsWith("/")) errs.push("The folder must be an absolute path.");
   if (/\s/.test(f.host.trim())) errs.push("A host name has no spaces.");
   return errs;

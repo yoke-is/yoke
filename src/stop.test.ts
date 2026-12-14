@@ -2,7 +2,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const call = vi.fn();
-vi.mock("./app", () => ({ call: (...a: unknown[]) => call(...a), render: vi.fn() }));
+const reload = vi.fn();
+vi.mock("./app", () => ({ call: (...a: unknown[]) => call(...a), render: vi.fn(), loadProjects: (...a: unknown[]) => reload(...a) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 
 const { loadStop, stop, stopAll, stopBar } = await import("./stop");
@@ -101,4 +102,10 @@ describe("the stop bar's errors", () => {
     expect(stop.error).toBe("");
     expect(stopBar()!.textContent).toContain("Everything is stopped");
   });
+});
+
+it("retries deferred project swarm setup once after Resume", async () => {
+  call.mockReset();reload.mockClear();stop.state={...running,stopped:true};call.mockResolvedValue(running);
+  await loadStop();expect(reload).toHaveBeenCalledTimes(1);
+  await loadStop();expect(reload).toHaveBeenCalledTimes(1);
 });
