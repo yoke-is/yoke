@@ -7,6 +7,7 @@ const app = vi.hoisted(() => ({
   select: vi.fn(),
   render: vi.fn(),
   selectedProject: vi.fn(() => ({ id: "a" })),
+  call: vi.fn(),
 }));
 const events = vi.hoisted(() => ({ listen: vi.fn(async (_event: string, _callback: (e: { payload: string }) => void) => vi.fn()) }));
 const dialogs = vi.hoisted(() => ({ openDialog: vi.fn() }));
@@ -275,6 +276,24 @@ it("Escape closes a side panel, but not under a dialog or the shortcut sheet", a
   press("Slash", { metaKey: true });
   press("Escape");
   expect(onClose).not.toHaveBeenCalled();
+  expect(press("Escape").defaultPrevented).toBe(true);
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("Escape closes a side panel while closed message menus and hidden menus are on the page, but not while a menu is open", async () => {
+  const { sidePanel } = await import("./components/sidePanel");
+  const { msgMenu } = await import("./components/msgMenu");
+  dispose = installShortcuts();
+  const onClose = vi.fn();
+  const menu = msgMenu(() => "text") as HTMLDetailsElement;
+  const hiddenMenu = document.createElement("div");
+  hiddenMenu.setAttribute("role", "menu");
+  hiddenMenu.hidden = true;
+  document.body.append(menu, hiddenMenu, sidePanel({ name: "t", label: "Test panel", title: "T", onClose }));
+  menu.open = true;
+  press("Escape");
+  expect(onClose).not.toHaveBeenCalled();
+  menu.open = false;
   expect(press("Escape").defaultPrevented).toBe(true);
   expect(onClose).toHaveBeenCalledOnce();
 });
