@@ -249,4 +249,10 @@ it("draws earlier lines on request and keeps the window still while scrolled up 
   drawn = ids();
   expect(drawn).toHaveLength(505);
   expect(log.agentChatLogPanel(long as never)!.querySelector(".agent-log-earlier")).toBeNull();
+  // The pressed button is gone, so the keyboard lands on the first row.
+  await Promise.resolve();
+  expect(document.activeElement).toBe(list.querySelector("details > summary"));
+  // Back at the bottom, the window shrinks to one page.
+  list.dispatchEvent(new Event("scroll"));
+  expect(ids()).toHaveLength(log.LOG_PAGE);
 });
