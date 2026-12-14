@@ -947,6 +947,36 @@ describe("sockets", () => {
     await host.quiet();
   });
 
+  it("keeps the frames a client sent just before it closed its own socket", async () => {
+    const r = await createRoom();
+    const { room, hostToken } = r;
+    const g = await guest(r);
+    const gc = await authed(room, g.token);
+    const base = gc.hello.seq as number;
+    gc.send({ type: "send", body: "one" });
+    gc.send({ type: "send", body: "two" });
+    gc.ws.close(1000);
+    await stored(room, base + 2);
+    const host = await authed(room, hostToken, base);
+    expect([(await host.next()).body, (await host.next()).body]).toEqual(["one", "two"]);
+  });
+
+  it("a socket the relay closed for a bad frame stays silent while its client withholds the close reply", async () => {
+    const r = await createRoom();
+    const { room, hostToken } = r;
+    const g = await guest(r);
+    await authed(room, g.token);
+    const host = await authed(room, hostToken, 1);
+    await runInDurableObject(env.ROOMS.get(env.ROOMS.idFromName(room)), async (relay: Room, state) => {
+      const sock = state.getWebSockets().find((ws) => (ws.deserializeAttachment() as Msg).member === g.member)!;
+      await relay.webSocketMessage(sock, "not json");
+      await relay.webSocketMessage(sock, JSON.stringify({ type: "send", body: "while closing" }));
+      await relay.webSocketMessage(sock, JSON.stringify({ type: "auth", token: g.token }));
+      await relay.webSocketMessage(sock, JSON.stringify({ type: "send", body: "after re-auth" }));
+    });
+    await host.quiet();
+  });
+
   it("tells the host about a new member as soon as they redeem, and not the other guests", async () => {
     const r = await createRoom();
     const { room, hostToken } = r;
