@@ -154,7 +154,7 @@ describe("a message's More menu", () => {
       expect(menus[0].querySelector(".draft-help")?.textContent).toBe("You send it in the other app. Claude desktop isn't available from this menu.");
       expect(menus[0].querySelector("button.item")?.getAttribute("title")).toContain("clipboard");
       menus[0].open = true;
-      menus[0].querySelector<HTMLButtonElement>("button.item")!.click();
+      [...menus[0].querySelectorAll<HTMLButtonElement>("button.item")].find((b) => b.textContent === "Draft in Grok")!.click();
       expect(menus[0].open).toBe(false);
       menus[1].querySelectorAll<HTMLButtonElement>("button.item")[1].click();
       const opened = () => (app.call.mock.calls as unknown[][]).filter((c) => c[0] === "open_in_app");
@@ -235,7 +235,7 @@ describe("a message whose image loaded by reference", () => {
 });
 
 describe("reply controls", () => {
-  it("offers Copy, Reply and More on asks and answers, and renders saved quotes above the sent words", async () => {
+  it("offers Copy and More, with Reply first in More, on asks and answers, and renders saved quotes above the sent words", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./chatView");
     const { encodeReply } = await import("../replyLogic");
@@ -250,8 +250,11 @@ describe("reply controls", () => {
     for (const key of ["source", "source#0"]) {
       const message = view.querySelector(`[data-msg="${key}"]`)!;
       const copy = message.querySelector('.copy')!;
-      expect(copy.nextElementSibling?.getAttribute("aria-label")).toBe("Reply to this message");
-      expect(copy.nextElementSibling?.nextElementSibling?.className).toBe("msg-menu");
+      const menu = copy.nextElementSibling as HTMLDetailsElement;
+      expect(menu.className).toBe("msg-menu");
+      menu.open = true;
+      menu.dispatchEvent(new Event("toggle"));
+      expect(menu.querySelector(".items")!.firstElementChild?.textContent).toBe("Reply");
       expect(message.querySelector('.message-menu-id .msg-pill')).not.toBeNull();
     }
     const response = view.querySelector('[data-msg="response"]')!;

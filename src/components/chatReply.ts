@@ -1,8 +1,6 @@
-import { Reply } from "lucide";
 import type { ChatEvent } from "../thread";
 import { decodeReply, type ReplyReference } from "../replyLogic";
 import { sourceAnchor, sourceAt } from "../replySources";
-import { iconButton } from "./icons";
 import { msgMenu } from "./msgMenu";
 import { replyQuote } from "./replyQuote";
 import { selectionTagLine } from "../drag/tag";
@@ -14,13 +12,13 @@ export interface ReplyThread {
   show: (anchor: string) => void;
 }
 
-/** The two controls following Copy, in keyboard and visual order. */
+/** The More menu following Copy; its first item replies with a quote of this message. */
 export function replyActions(key: string, text: () => string | Promise<string>, thread: ReplyThread): HTMLElement[] {
-  const reply = iconButton(Reply, "Reply to this message", () => {
+  const reply = () => {
     const ref = sourceAt(thread.events(), key);
     if (ref) thread.choose(ref);
-  }, "message-reply");
-  return [reply, msgMenu(text, { key, show: thread.show })];
+  };
+  return [msgMenu(text, { key, show: thread.show, reply })];
 }
 
 /** Persisted quotes remain readable even when their source has left the loaded history. */
