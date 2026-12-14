@@ -233,7 +233,7 @@ describe("agents panel", () => {
     const guest = row(el, "guest");
     expect([guest.classList.contains("problem"), guest.classList.contains("blocked")]).toEqual([true, false]);
     expect(guest.querySelector(".kind")!.getAttribute("title")).toBe("Claude Code, not taking tickets");
-    expect(guest.querySelector(".now")!.textContent).toBe("Not taking tickets: Claude stopped picking up tickets; ticket requeued; restart the cook.");
+    expect(guest.querySelector(".now")!.textContent).toBe("Not taking tickets: Claude stopped picking up tickets; ticket requeued; restart the agent.");
     expect(row(el, "ops").querySelector(".now")!.textContent).toBe("Blocked: login");
   });
 
@@ -542,7 +542,7 @@ describe("remote agents", () => {
     click([...agentsPanel(repo as never).querySelectorAll("button")].find((b) => b.textContent === "Show it under Remote")!);
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("set_remote_agent", { id: "site", agent: true }));
     click(agentsPanel(p as never).querySelector(".remote-group .more-btn"));
-    click([...agentsPanel(p as never).querySelectorAll("button")].find((b) => b.textContent === "Show as a project")!);
+    click(agentsPanel(p as never).querySelector(".remote-group [role=menuitem][aria-label='Add to Projects list']"));
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("set_remote_agent", { id: "ph", agent: false }));
     await vi.waitFor(() => expect(app.loadProjects).toHaveBeenCalledTimes(2));
     expect(agentsPanel(p as never).querySelector(".remote-switch")).toBeNull();
@@ -551,10 +551,22 @@ describe("remote agents", () => {
     expect(agentsPanel(p as never).querySelector(".remote-group .more-btn")).toBeNull();
   });
 
+  it("says in its ⋯ menu what each action on a remote agent does", async () => {
+    const { agentsPanel } = await import("./agentsPanel");
+    click(agentsPanel(p as never).querySelector(".remote-group .more-btn"));
+    const items = [...agentsPanel(p as never).querySelectorAll(".remote-group [role=menuitem]")];
+    expect(items.map((i) => [i.querySelector(".menu-label")?.textContent, i.querySelector(".menu-hint")?.textContent])).toEqual([
+      ["Rename", "Change its name in Yoke"],
+      ["Add to Projects list", "List it with your projects"],
+      ["Forget", "Remove it from Yoke; imac keeps it"],
+    ]);
+    expect(items.map((i) => i.getAttribute("aria-label"))).toEqual(["Rename", "Add to Projects list", "Forget"]);
+  });
+
   it("forgets a remote agent from its Remote row, after asking", async () => {
     const { agentsPanel } = await import("./agentsPanel");
     click(agentsPanel(p as never).querySelector(".remote-group .more-btn"));
-    click([...agentsPanel(p as never).querySelectorAll(".remote-group [role=menuitem]")].find((b) => b.textContent === "Forget")!);
+    click([...agentsPanel(p as never).querySelectorAll(".remote-group [role=menuitem]")].find((b) => b.getAttribute("aria-label") === "Forget")!);
     const ask = agentsPanel(p as never).querySelector(".remote-group .ask-del")!;
     expect(ask.textContent).toContain("Forget Pool House iMac?");
     click([...ask.querySelectorAll("button")].find((b) => b.textContent === "Forget")!);
@@ -565,7 +577,7 @@ describe("remote agents", () => {
     const { agentsPanel } = await import("./agentsPanel");
     // Its name opens the chat, so Rename is in the ⋯ menu.
     click(agentsPanel(p as never).querySelector(".remote-group .more-btn"));
-    click([...agentsPanel(p as never).querySelectorAll(".remote-group [role=menuitem]")].find((b) => b.textContent === "Rename")!);
+    click([...agentsPanel(p as never).querySelectorAll(".remote-group [role=menuitem]")].find((b) => b.getAttribute("aria-label") === "Rename")!);
     expect(app.setMode).toHaveBeenCalledWith({ kind: "rename", id: "ph" });
     app.state.mode = { kind: "rename", id: "ph" };
     try {
@@ -603,7 +615,7 @@ describe("remote agents", () => {
     const { agentsPanel } = await import("./agentsPanel");
     const note = agentsPanel(ph as never).querySelector(".remote-switch")!;
     expect(note.textContent).toContain("under Remote");
-    click([...note.querySelectorAll("button")].find((b) => b.textContent === "Show as a project")!);
+    click([...note.querySelectorAll("button")].find((b) => b.textContent === "Add to Projects list")!);
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("set_remote_agent", { id: "ph", agent: false }));
     app.state.role = "guest";
     expect(agentsPanel(ph as never).querySelector(".remote-switch")).toBeNull();
