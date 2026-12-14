@@ -168,7 +168,7 @@ impl Threads {
             }
         } else if now_ms().saturating_sub(at) >= POLL_FOR_MS {
             "expired"
-        } else if busy {
+        } else if busy && !self.dispatch_path(id).exists() {
             "sending"
         } else if self.dispatch_confirmed(id) {
             "open"
@@ -405,6 +405,19 @@ mod tests {
         assert!(t.agent_requests(&p.id).unwrap().is_empty());
         t.append(&p.id, &[Event::Cancelled { id, at: 1 }]).unwrap();
         assert!(t.agent_requests(&p.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn only_an_attempt_without_an_outcome_shows_as_sending() {
+        let (_rig, p, t, id) = setup();
+        let held = t.agent_enter(&p.id, &id).unwrap();
+        assert_eq!(state(&t, &p, &id).state, "open");
+        crate::store::write_json(&t.dispatch_path(&id), &false).unwrap();
+        assert_eq!(state(&t, &p, &id).state, "uncertain");
+        fs::remove_file(t.dispatch_path(&id)).unwrap();
+        assert_eq!(state(&t, &p, &id).state, "sending");
+        drop(held);
+        assert_eq!(state(&t, &p, &id).state, "uncertain");
     }
 
     #[test]
