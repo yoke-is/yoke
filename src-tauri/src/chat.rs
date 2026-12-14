@@ -16,6 +16,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 mod activity;
 pub(crate) use activity::OBSERVED_NOTE;
 mod agent;
+mod agent_control;
+pub use agent_control::{AgentAction, AgentRequestState};
 
 /// An agent as named in the project's roster. Project ids disambiguate Macs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -132,6 +134,8 @@ pub enum Event {
         activity: Option<AgentActivity>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         observed: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resend_of: Option<String>,
     },
     /// A message from the human. `to` is the project whose chief of staff got it.
     /// `context`: the block describing what the user had selected, sent ahead of `text`.
@@ -189,6 +193,8 @@ pub enum Event {
 pub struct Polled {
     pub events: Vec<Event>,
     pub errors: Vec<(String, String)>,
+    /// The host's controls for this thread's outgoing agent requests; empty for a guest's room.
+    pub agent_requests: Vec<AgentRequestState>,
     /// Where the next poll picks up: a byte offset into the thread's file, just past its last
     /// whole line. None when there is no file to point into (a guest's room).
     pub cursor: Option<u64>,
@@ -206,6 +212,7 @@ impl Polled {
         Polled {
             events,
             errors: Vec::new(),
+            agent_requests: Vec::new(),
             cursor: None,
             full: true,
             lines: Vec::new(),
@@ -500,6 +507,11 @@ pub struct Threads {
     cancelling: Mutex<HashSet<String>>,
     /// Each thread's last outbox error, so a kitchen that stays down is logged once.
     outbox_errors: Mutex<HashMap<String, String>>,
+    /// Each thread's outgoing agent requests, read up to a byte of its append-only file.
+    requests: Mutex<HashMap<String, agent_control::RequestIndex>>,
+    /// Bytes read from thread files, for the poll cost tests.
+    #[cfg(test)]
+    read: std::sync::atomic::AtomicU64,
 }
 
 impl Threads {
@@ -511,7 +523,16 @@ impl Threads {
             polling: Mutex::new(HashSet::new()),
             cancelling: Mutex::new(HashSet::new()),
             outbox_errors: Mutex::new(HashMap::new()),
+            requests: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            read: Default::default(),
         }
+    }
+
+    #[cfg(test)]
+    fn count_read(&self, bytes: usize) {
+        self.read
+            .fetch_add(bytes as u64, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn path(&self, thread: &str) -> PathBuf {
@@ -522,10 +543,13 @@ impl Threads {
     pub fn load(&self, thread: &str) -> io::Result<Vec<Event>> {
         check_name(thread)?;
         match fs::read_to_string(self.path(thread)) {
-            Ok(s) => Ok(s
-                .lines()
-                .filter_map(|l| serde_json::from_str(l).ok())
-                .collect()),
+            Ok(s) => {
+                #[cfg(test)]
+                self.count_read(s.len());
+                Ok(s.lines()
+                    .filter_map(|l| serde_json::from_str(l).ok())
+                    .collect())
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(e) => Err(e),
         }
@@ -567,6 +591,8 @@ impl Threads {
         f.seek(SeekFrom::Start(from))?;
         let mut buf = Vec::new();
         f.read_to_end(&mut buf)?;
+        #[cfg(test)]
+        self.count_read(buf.len());
         let end = buf.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
         let mut events = Vec::new();
         let mut at = from;
@@ -659,6 +685,7 @@ impl Threads {
         Ok(Polled {
             events,
             errors,
+            agent_requests: Vec::new(),
             cursor: Some(cursor),
             full,
             lines,
@@ -811,27 +838,9 @@ impl Threads {
         thread: &str,
         message: &str,
     ) -> Result<Vec<Event>> {
-        let key = format!("{thread}/{message}");
-        if !self
-            .cancelling
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(key.clone())
-        {
-            return Err(BridgeError::Invalid(
-                "that message is already being cancelled".into(),
-            ));
-        }
-        struct Done<'a>(&'a Mutex<HashSet<String>>, String);
-        impl Drop for Done<'_> {
-            fn drop(&mut self) {
-                self.0
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&self.1);
-            }
-        }
-        let _done = Done(&self.cancelling, key);
+        let _active = self
+            .agent_enter(thread, message)
+            .map_err(|_| BridgeError::Invalid("that message is already being cancelled".into()))?;
         let events = self.load(thread)?;
         let Some((to, text, at, role, to_cook)) = events.iter().find_map(|e| match e {
             Event::Sent {
@@ -916,7 +925,7 @@ impl Threads {
             .unwrap_or_else(|e| e.into_inner())
             .insert(thread.to_string())
         {
-            return Ok(self.polled(thread, since, Vec::new())?);
+            return self.snapshot(thread, since, Vec::new());
         }
         struct Done<'a>(&'a Mutex<HashSet<String>>, &'a str);
         impl Drop for Done<'_> {
@@ -945,7 +954,7 @@ impl Threads {
                 errors.push((id, e.to_string()));
             }
         }
-        Ok(self.polled(thread, since, errors)?)
+        self.snapshot(thread, since, errors)
     }
 
     /// Post the project's outbox files into its thread (a thread is its project's; one that
@@ -989,7 +998,7 @@ impl Threads {
         let key = format!("outbox/{thread}");
         let mut polling = self.polling.lock().unwrap_or_else(|e| e.into_inner());
         if !polling.insert(key.clone()) {
-            return Ok(self.polled(thread, since, Vec::new())?);
+            return self.snapshot(thread, since, Vec::new());
         }
         drop(polling);
         struct Done<'a>(&'a Mutex<HashSet<String>>, String);
@@ -1013,7 +1022,7 @@ impl Threads {
                 );
             }
         }
-        Ok(self.polled(thread, since, Vec::new())?)
+        self.snapshot(thread, since, Vec::new())
     }
 
     /// Record the thread's outbox outcome; whether it's a new error worth logging.
@@ -2428,6 +2437,27 @@ exit 5
             .outbox_since(&rig.bridge, &p.id, &|| true, next.cursor)
             .unwrap();
         assert!(idle.events.is_empty() && !idle.full);
+    }
+
+    #[test]
+    fn a_message_already_being_updated_cannot_be_cancelled_until_released() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "k", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let Event::Sent { id, .. } = t.send(&rig.bridge, &p.id, &p, "Rewrite the relay").unwrap()
+        else {
+            panic!("not a sent event")
+        };
+        let held = t.agent_enter(&p.id, &id).unwrap();
+        assert_eq!(
+            t.cancel(&rig.bridge, &p.id, &id).unwrap_err().to_string(),
+            BridgeError::Invalid("that message is already being cancelled".into()).to_string()
+        );
+        drop(held);
+        let events = t.cancel(&rig.bridge, &p.id, &id).unwrap();
+        assert!(matches!(events.last(), Some(Event::Cancelled { id: c, .. }) if *c == id));
+        // The cancel released its hold when it returned.
+        drop(t.agent_enter(&p.id, &id).unwrap());
     }
 
     #[test]

@@ -219,6 +219,7 @@ impl Threads {
                     reply_to: None,
                     is_final: true,
                     request_hash: None,
+                    resend_of: None,
                     activity: Some(kind),
                     observed: matches!(kind, AgentActivity::Hired | AgentActivity::ClockedOut)
                         .then_some(true),
