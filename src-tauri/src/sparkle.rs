@@ -1408,7 +1408,6 @@ mod tests {
     }
     #[test]
     fn feedback_survives_stream_replay_restart_and_opt_out() {
-        // Its own project id: feedback refuses to wait while any test reads "p1".
         let dir = tempfile::tempdir().unwrap();
         let api = fake();
         let events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
