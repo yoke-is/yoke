@@ -561,7 +561,7 @@ impl Threads {
                                 alias: alias.clone(),
                                 role: "note".into(),
                                 from: "Concierge".into(),
-                                text: format!("Held: an automatic review of this project may still be running, so Yoke is keeping this handoff to @{alias} for now. It sends once the review ends or within 30 minutes."),
+                                text: format!("Held: an automatic review of this project may still be running, so Yoke is keeping this handoff to @{alias} for now and sends it once the review ends."),
                                 author: Author {
                                     name: "Concierge".into(),
                                     ..Default::default()
@@ -1091,6 +1091,13 @@ exit 5
         let first = Threads::new(rig.bridge.store().dir())
             .outbox(&rig.bridge, &p.id, || true)
             .unwrap();
+        let held_notes = |events: &[Event]| {
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::Bot { text, .. } if text.starts_with("Held:")))
+                .count()
+        };
+        assert_eq!(held_notes(&first.events), 1);
         assert!(first.events.iter().any(
             |e| matches!(e, Event::Bot { text, .. } if text.contains("Attempting Plow send"))
         ));
