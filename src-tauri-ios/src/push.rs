@@ -466,6 +466,7 @@ mod tests {
             View::Mismatch { mac: "Mac".into() },
             View::Removed { mac: "Mac".into() },
             View::Retired { mac: "Mac".into() },
+            View::Deleted { mac: "Mac".into() },
             View::Offline { mac: "Mac".into() },
             View::Incompatible { mac: "Mac".into() },
         ] {

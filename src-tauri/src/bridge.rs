@@ -45,6 +45,8 @@ pub enum BridgeError {
     Parse(String),
     Invalid(String),
     Store(String),
+    /// A refusal worded for the person; the UI may show it as is.
+    Refused(String),
 }
 
 impl std::fmt::Display for BridgeError {
@@ -57,6 +59,7 @@ impl std::fmt::Display for BridgeError {
             BridgeError::Parse(d) => write!(f, "unexpected output: {d}"),
             BridgeError::Invalid(d) => write!(f, "{d}"),
             BridgeError::Store(d) => write!(f, "settings: {d}"),
+            BridgeError::Refused(d) => write!(f, "{d}"),
         }
     }
 }
@@ -103,6 +106,15 @@ pub struct AgentState {
     /// Why kitchen is holding the agent; null when it isn't.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<serde_json::Value>,
+    /// Why the agent's CLI stopped taking turns, as kitchen reports it, e.g. a plan or spend
+    /// limit; null when it isn't paused. A reason that isn't text is kept as its JSON, so an
+    /// odd value still shows the pause instead of dropping the whole status.
+    #[serde(
+        default,
+        deserialize_with = "pause_reason",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub paused: Option<String>,
     /// The human the agent belongs to: Yoke's own record (`owners.rs`), never
     /// read from kitchen.
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
@@ -383,12 +395,23 @@ impl KitchenBridge {
     /// Let a project's chat go to Sparkle for the Memory view, or stop it (from Settings).
     pub fn set_sparkle(&self, project: &str, on: bool) -> Result<Vec<String>> {
         let mut c = self.config.lock().unwrap();
-        c.sparkle_projects.retain(|p| p != project);
-        if on {
-            c.sparkle_projects.push(project.to_string());
-        }
+        c.set_sparkle(project, on);
         self.save_config(&c)?;
         Ok(c.sparkle_projects.clone())
+    }
+
+    /// The host's one-time yes, from Memory, to sending a project's agents' conversations
+    /// too. False when the project isn't ticked.
+    pub fn allow_sparkle_agents(&self, project: &str) -> Result<bool> {
+        let mut c = self.config.lock().unwrap();
+        // Saved before it takes effect: an answer that couldn't be kept must not send anything.
+        let mut next = c.clone();
+        if !next.allow_sparkle_agents(project) {
+            return Ok(false);
+        }
+        self.save_config(&next)?;
+        *c = next;
+        Ok(true)
     }
 
     /// Point a tool on this Mac at `path` (from Settings), or clear it so it is
@@ -812,15 +835,30 @@ impl KitchenBridge {
         context: Option<&str>,
         author: &Author,
     ) -> Result<Sent> {
+        self.send_ticket_with_id(project, agent, text, context, author, &store::new_id())
+    }
+
+    /// Use a previously saved request id. Callers must never automatically retry
+    /// an uncertain ticket: the remote kitchen may have accepted it already.
+    pub(crate) fn send_ticket_with_id(
+        &self,
+        project: &Project,
+        agent: &str,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+        id: &str,
+    ) -> Result<Sent> {
+        check_id(id)?;
+        crate::agents::check_cook(agent)?;
         if text.trim().is_empty() {
             return Err(BridgeError::Invalid("empty message".into()));
         }
         let k = self.kitchen_of(project)?;
-        let id = store::new_id();
         let guidelines = self.store.guidelines_or_empty();
         let scope = self.scope(project);
         let body = preamble::render_with_risks(
-            &id,
+            id,
             &scope,
             author,
             &guidelines,
@@ -830,7 +868,7 @@ impl KitchenBridge {
         );
         let out = self.kitchen_call(&k.host, &k.name, &["ticket", "--", agent, &body])?;
         Ok(Sent {
-            message_id: id,
+            message_id: id.to_string(),
             ticket: out.trim().to_string(),
         })
     }
@@ -1651,6 +1689,16 @@ fn parse_usage(stdout: &str) -> Vec<(Option<String>, serde_json::Value)> {
         .collect()
 }
 
+fn pause_reason<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Null | serde_json::Value::Bool(false) => None,
+        serde_json::Value::String(s) => Some(s),
+        other => Some(other.to_string()),
+    })
+}
+
 fn parse_status(stdout: &str) -> Result<KitchenStatus> {
     #[derive(Deserialize)]
     struct St {
@@ -1932,6 +1980,35 @@ pub(crate) mod tests {
         assert_eq!(t.bd, None);
         assert_eq!(t.plow, None);
         assert_eq!(t.ssh.as_deref(), Some("/usr/bin/ssh"));
+    }
+
+    #[test]
+    fn status_keeps_kitchens_pause_reason() {
+        let st = parse_status(
+            r#"{"agents":[{"name":"a","state":"paused","paused":"rate_limit: You've hit your limit"},{"name":"b","state":"idle","paused":null}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            st.agents[0].paused.as_deref(),
+            Some("rate_limit: You've hit your limit")
+        );
+        assert_eq!(st.agents[1].paused, None);
+    }
+
+    #[test]
+    fn a_pause_reason_that_isnt_text_keeps_the_row() {
+        let st = parse_status(
+            r#"{"agents":[{"name":"a","state":"paused","paused":{"kind":"rate_limit"}},{"name":"b","state":"paused","paused":true},{"name":"c","state":"idle","paused":false}]}"#,
+        )
+        .unwrap();
+        let names: Vec<_> = st.agents.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["a", "b", "c"]);
+        assert_eq!(
+            st.agents[0].paused.as_deref(),
+            Some(r#"{"kind":"rate_limit"}"#)
+        );
+        assert_eq!(st.agents[1].paused.as_deref(), Some("true"));
+        assert_eq!(st.agents[2].paused, None);
     }
 
     #[test]
@@ -2294,7 +2371,7 @@ done
 case "$1" in
   instructions) cat {dir}/instructions.json 2>/dev/null || echo '{{"instructions":null}}' ;;
   ls) echo '{{"kitchens":[{{"id":"i0","name":"old","cwd":"/old","running":false}},{{"id":"i1","name":"chef","cwd":"/work/chef","running":true}}]}}' ;;
-  status) echo {status} ;;
+  status) printf '%s\n' {status} ;;
   hire) case "$*" in
       *--help*) if [ -e {dir}/kitchen-accounts ]; then echo '      --account <ACCOUNT>  Run a Claude cook under a kitchen.json account'; fi ;;
       *failhire*) echo "no running kitchen" >&2; exit 1 ;;

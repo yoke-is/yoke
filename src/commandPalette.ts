@@ -17,7 +17,6 @@ interface Palette {
   pending: Set<string>; failed: Map<string, string>;
 }
 let palette: Palette | null = null;
-let installed = false;
 const headings = { project: "Projects", task: "Tasks", agent: "Agents", setting: "Settings", action: "Actions" };
 
 function destinations(): PaletteEntry[] {
@@ -76,7 +75,7 @@ export function openCommandPalette() {
       if (Object.keys(data?.bots?.aliases ?? {}).length) setting("Try a bot", "plow send test message");
     }).catch(() => {});
     void call<{ available: boolean }>("voice_status", {}).then(async (status) => {
-      if (!status || typeof status.available !== "boolean" || palette !== current) return;
+      if (!status || palette !== current) return;
       await call("voice_voiceprint", {});
       setting("Your voice", "voiceprint speaker record sample");
     }).catch(() => {});
@@ -139,16 +138,15 @@ function activate(entry: PaletteEntry) {
     else if (t.action === "swarms") setMode({ kind: "kitchens" });
     else if (t.action === "add-project") setMode({ kind: "add" });
     else if (t.action === "report") openReport();
-    else if (p && ["add-agent", "invite"].includes(t.action)) openDialog(t.action === "invite" ? "invite" : "bots", p.id);
+    else if (p && ["add-agent", "invite"].includes(t.action)) { setMode({ kind: "view" }); openDialog(t.action === "invite" ? "invite" : "bots", p.id); }
     else if (p && t.action === "message") { setMode({ kind: "view" }); setView("chat"); document.querySelector<HTMLTextAreaElement>(".composer-wrap textarea")?.focus(); }
   }
 }
 
 export function installCommandPalette() {
-  if (installed) return; installed = true;
   document.addEventListener("keydown", (e) => {
     if (e.isComposing) return;
-    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); e.stopImmediatePropagation(); openCommandPalette(); return; }
+    if (e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); e.stopImmediatePropagation(); openCommandPalette(); return; }
     const current = palette; if (!current) return;
     if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); closeCommandPalette(); }
     else if (e.key === "ArrowDown" || e.key === "ArrowUp") {

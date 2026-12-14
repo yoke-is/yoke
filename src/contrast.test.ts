@@ -92,6 +92,16 @@ describe("text contrast", () => {
     });
   }
 
+  for (const level of ["info", "warn", "danger"]) {
+    it(`the plan-limit banner's ${level} text is at least 4.5:1`, () => {
+      const rule = square(`.limit-${level}`);
+      const bg = prop(rule, "background");
+      const fg = prop(rule, "color");
+      expect(bg && fg).toBeTruthy();
+      expect(contrast(fg!, bg!)).toBeGreaterThanOrEqual(4.5);
+    });
+  }
+
   it("amber is never a text colour: it is 1.8:1 on white", () => {
     expect(contrast("var(--amber)", "var(--white)")).toBeLessThan(4.5);
     expect(css).not.toMatch(/(^|[^-])color: var\(--(vc-)?amber\)/m);

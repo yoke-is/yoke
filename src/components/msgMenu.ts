@@ -12,9 +12,21 @@ const deps = { call, copy: (t: string) => navigator.clipboard.writeText(t), toas
 /** Open `app` with `text`, telling the user what happened. */
 export const openIn = (app: DesktopApp, text: string | null) => openInApp(app, text, deps);
 
-export function msgMenu(text: () => string): HTMLElement {
+/** Open `app` with what `text` gives once it's ready (a message's images are fetched first). */
+async function draft(app: DesktopApp, text: string | Promise<string>) {
+  let ready: string;
+  try {
+    ready = await text;
+  } catch {
+    toast("Couldn't load this message's images, so it wasn't drafted. Try again.");
+    return;
+  }
+  await openIn(app, ready);
+}
+
+export function msgMenu(text: () => string | Promise<string>): HTMLElement {
   const item = (app: DesktopApp) => {
-    const b = button(`Draft in ${MENU_NAME[app]}`, () => (close(), void openIn(app, text())), "item");
+    const b = button(`Draft in ${MENU_NAME[app]}`, () => (close(), void draft(app, text())), "item");
     b.setAttribute("role", "menuitem");
     b.title = "Prepares this message in the desktop app. Long messages go on your clipboard to paste there.";
     return b;
