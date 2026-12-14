@@ -404,17 +404,61 @@ describe("toolbar", () => {
     withText(d, "CodexWorks in this project")!.click();
     const name = byLabel(d, "Name") as HTMLInputElement;
     const folder = byLabel(d, "Working folder") as HTMLInputElement;
-    expect([name.value, folder.value]).toEqual(["codex-2", "/y"]);
+    expect([name.value, folder.value]).toEqual(["Atlas", "/y"]);
     withText(d, "Choose…")!.click();
     await vi.waitFor(() => expect(folder.value).toBe("/Users/me/picked"));
     const add = withText(d, "Add")!;
     expect(add.className).toBe("btn primary");
     add.click();
-    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("Added codex-2 on This Mac's Codex login. It's starting up and shows under Agents when it's ready."));
-    expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "codex-2", folder: "/Users/me/picked", backend: "codex", account: "codex-default" });
+    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("Added Atlas on This Mac's Codex login. It's starting up and shows under Agents when it's ready."));
+    expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "Atlas", folder: "/Users/me/picked", backend: "codex", account: "codex-default" });
     expect(app.refreshProject).toHaveBeenCalledWith("p");
-    expect(JSON.parse(localStorage.getItem("yoke.kept") ?? "[]")).toContain("p:codex-2");
-    expect(name.value).toBe("codex-3");
+    expect(JSON.parse(localStorage.getItem("yoke.kept") ?? "[]")).toContain("p:Atlas");
+    expect(name.value).toBe("Cedar");
+  });
+
+  it("shares pending name reservations when switching runtimes before status refresh", async () => {
+    const { d } = await openAddAgent(false);
+    document.body.append(d);
+    withText(d, "ClaudeWorks in this project")!.click();
+    const add = withText(d, "Add") as HTMLButtonElement;
+    await vi.waitFor(() => expect(add.disabled).toBe(false));
+    expect((byLabel(d, "Name") as HTMLInputElement).value).toBe("Atlas");
+    add.click();
+    withText(d, "CodexWorks in this project")!.click();
+    expect((byLabel(d, "Name") as HTMLInputElement).value).toBe("Cedar");
+  });
+
+  it("releases a pending name when the agent can't be added", async () => {
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    withText(d, "CodexWorks in this project")!.click();
+    hired = { state: "problem", message: "Yoke can't find Codex on box.", commands: [], setup: null };
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(d.querySelector(".hire-status .notice")).not.toBeNull());
+    withText(d, "ClaudeWorks in this project")!.click();
+    expect((byLabel(d, "Name") as HTMLInputElement).value).toBe("Atlas");
+    hired = new Error("no running swarm");
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("no running swarm"));
+    withText(d, "CodexWorks in this project")!.click();
+    expect((byLabel(d, "Name") as HTMLInputElement).value).toBe("Atlas");
+  });
+
+  it("skips roster names, saved labels and project handles across both runtime choices", async () => {
+    const { agents } = await import("../agents");
+    agents.aliases = { p: { ATLAS: "Cedar" } };
+    app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "ATLAS", role: "eng", state: "idle", active: null }] }]]);
+    const oldProjects = app.state.projects;
+    app.state.projects = [{ ...p, name: "Finch" }];
+    try {
+      const { d } = await openAddAgent(false);
+      document.body.append(d);
+      withText(d, "CodexWorks in this project")!.click();
+      expect((byLabel(d, "Name") as HTMLInputElement).value).toBe("Moss");
+      withText(d, "ClaudeWorks in this project")!.click();
+      expect((byLabel(d, "Name") as HTMLInputElement).value).toBe("Moss");
+    } finally { app.state.projects = oldProjects; }
   });
 
   it("says what to fix, each command to run in its own block with a copy button, when the agent can't be added", async () => {
@@ -484,10 +528,10 @@ describe("toolbar", () => {
     withText(d, "Install Claude Code")!.click();
     hired = { state: "hired" };
     withText(d, "Add")!.click();
-    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toContain("Added claude-1"));
+    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toContain("Added Atlas"));
     release();
     await flush();
-    expect(d.querySelector(".hire-status")!.textContent).toContain("Added claude-1");
+    expect(d.querySelector(".hire-status")!.textContent).toContain("Added Atlas");
     expect(d.textContent).not.toContain("didn't work");
   });
 
@@ -503,10 +547,10 @@ describe("toolbar", () => {
     withText(d, "Sign in to Claude…")!.click();
     hired = { state: "hired" };
     withText(d, "Add")!.click();
-    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toContain("Added claude-1"));
+    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toContain("Added Atlas"));
     release();
     await flush();
-    expect(d.querySelector(".hire-status")!.textContent).toContain("Added claude-1");
+    expect(d.querySelector(".hire-status")!.textContent).toContain("Added Atlas");
   });
 
   it("shows plow setup in its own block when Plow isn't installed", async () => {
@@ -533,11 +577,11 @@ describe("toolbar", () => {
       ["gone@x.com · 0% used (signed out)", true],
     ]);
     withText(d, "Add")!.click();
-    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "claude-1", folder: "/y", backend: "claude", account: "work" }));
-    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("Added claude-1 on work@x.com. It's starting up and shows under Agents when it's ready."));
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "Atlas", folder: "/y", backend: "claude", account: "work" }));
+    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("Added Atlas on work@x.com. It's starting up and shows under Agents when it's ready."));
     pick.value = "claude-default";
     withText(d, "Add")!.click();
-    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "claude-2", folder: "/y", backend: "claude", account: "claude-default" }));
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "Cedar", folder: "/y", backend: "claude", account: "claude-default" }));
   });
 
   it("starts a Claude account sign-in directly from Add agent without hiring", async () => {
@@ -706,9 +750,9 @@ describe("toolbar", () => {
       withText(d, "ClaudeWorks in this project")!.click();
       expect(withText(d, "Choose…")).toBeUndefined();
       expect(withText(d, "Add a Claude accountSign in to another plan")).toBeUndefined();
-      expect((byLabel(d, "Name") as HTMLInputElement).value).toBe("claude-1");
+      expect((byLabel(d, "Name") as HTMLInputElement).value).toBe("Atlas");
       withText(d, "Add")!.click();
-      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "claude-1", folder: "/y", backend: "claude" }));
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "Atlas", folder: "/y", backend: "claude" }));
       expect(d.querySelector('[aria-label="Account"]')).toBeNull();
     } finally {
       app.selectedProject = () => p;
