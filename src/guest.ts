@@ -178,9 +178,13 @@ async function refreshGuest() {
 export function guestBanner(): HTMLElement | null {
   const v = state.joined;
   if (!v) return null;
-  const why = v.removed
-    ? "The host removed you from this room. Leave it to join another."
-    : v.problem
+  const why = v.deleted
+    ? "The host deleted this room. Leave it to join another."
+    : v.left_org
+    ? "You're no longer in the host's organization, so this room is closed to you. Leave it to join another."
+    : v.removed
+      ? "The host removed you from this room. Leave it to join another."
+      : v.problem
       ? v.problem
       : !v.connected
         ? "Can't reach the room right now. Messages you send wait here and go when it's back."

@@ -22,6 +22,8 @@ export interface Held {
 }
 export interface RoomView {
   online: boolean;
+  /** The host is no longer in the room's organization: it stays offline until Yoke starts again. */
+  cut_off?: boolean;
   hold: boolean;
   members: Member[];
   held: Held[];
@@ -190,11 +192,15 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
     h(
       "div",
       {},
-      r.online ? "Open · " : "Connecting… · ",
-      tag(button("Copy invite link", () => signedIn(`share the ${p.name} project`, () => void invite(p, bead)), "link"), "Copy a single-use invite link to this room"),
-      " · ",
-      button("Check for guests", () => act(p, "refresh"), "link"),
-      " · ",
+      ...(r.cut_off
+        ? ["You're no longer in this room's organization, so guests can't reach it. Rejoin it, then reopen Yoke. · "]
+        : [
+            r.online ? "Open · " : "Connecting… · ",
+            tag(button("Copy invite link", () => signedIn(`share the ${p.name} project`, () => void invite(p, bead)), "link"), "Copy a single-use invite link to this room"),
+            " · ",
+            button("Check for guests", () => act(p, "refresh"), "link"),
+            " · ",
+          ]),
       closing.has(p.id)
         ? h(
             "span",

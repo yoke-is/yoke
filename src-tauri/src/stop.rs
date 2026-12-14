@@ -923,6 +923,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("account_signin_code", "sign in an account"),
     ("account_signin_name", "sign in an account"),
     ("bd_init", "set up beads"),
+    ("page_preview_open", "load a live page preview"),
     ("phone_pair", "pair a phone"),
     ("room_act", "manage a room"),
     // The host's window checks a shared canvas's file every few seconds: that pauses too.
@@ -932,6 +933,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ),
     ("env_restore", "restore from 1Password"),
     ("stop_retry_reopen", "reopen a swarm"),
+    ("worker_folders", "browse a worker Mac's folders"),
 ];
 
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
@@ -939,7 +941,15 @@ pub const REFUSED: &[(&str, &str)] = &[
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // Cancel remains available; worker::act refuses every other action while stopped.
     "worker_setup",
+    // A few seconds of Bonjour browsing on the local network; it connects to no Mac and starts nothing.
+    "nearby_macs",
     "deploy_inspect",
+    // Preferences and local observation stay available; the send boundary checks Stop live.
+    "presence_state",
+    "presence_set",
+    "presence_configure",
+    "presence_destinations",
+    "presence_retry",
     "stop_state",
     "stop_suspended_kitchens",
     "stop_all",
@@ -949,6 +959,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "auth_available",
     "auth_sign_in",
     "auth_sign_out",
+    "auth_remove_mac",
+    "auth_delete_account",
     "auth_cancel_sign_in",
     "set_badge",
     "notify",
@@ -966,10 +978,13 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "undo_project_action",
     "dismiss_project_action",
     "chat_history",
+    "chat_image",
     "chat_poll",
     "chat_outbox",
     "chat_record",
     "chat_cancel",
+    // Cancellation stays available; the resend path checks Stop before dispatch.
+    "chat_agent_action",
     "beads_list",
     "bead_show",
     "bead_set_priority",
@@ -997,6 +1012,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "set_bot_alias",
     "set_sparkle",
     "set_sparkle_key",
+    "allow_memory_agents",
     "op_status",
     "op_vaults",
     "op_choose",
@@ -1004,6 +1020,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "env_undo_backup",
     "memories_list",
     "memory_save",
+    "memory_forget",
+    "memory_restore",
     "memory_feedback",
     "memory_noise",
     "remove_bot_alias",
@@ -1059,6 +1077,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "screenshot_request_access",
     "screenshot_take",
     "drawing_save",
+    "sketch_draft",
     "screenshot_open_settings",
     "voice_status",
     "voice_stop",
@@ -1068,6 +1087,9 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "voice_forget",
     "phone_devices",
     "phone_unpair",
+    // Listing rooms reads only; deleting one, like unpairing, only cuts people off.
+    "room_owned",
+    "room_delete",
     "env_undo_restore",
     "env_delete_replaced",
 ];

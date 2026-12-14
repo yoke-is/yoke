@@ -1,3 +1,4 @@
+import { availabilityControl } from "./availability";
 import { selectedProject, setMode, setView, state } from "../app";
 import { controlContext, withContext, type View } from "../context";
 import { button, h } from "../dom";
@@ -5,11 +6,13 @@ import { chat } from "../chat";
 import { conciergeName, kindOf } from "../agentLogic";
 import { kitchenLabel, type Project } from "../logic";
 import { openDialog } from "./dialogs";
-import { icon, MemoryIcon } from "./icons";
+import { icon, iconButton, MemoryIcon } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
 import { stopButton } from "../stop";
-import { BotPlus, MessageSquare, SquareKanban, UserPlus, Rocket } from "lucide";
+import { withShortcut } from "../shortcuts";
+import { BotPlus, MessageSquare, Monitor, SquareKanban, UserPlus, Rocket } from "lucide";
+import { AGENT_CHAT_LOG_TITLE, agentChatLogOpen, toggleAgentChatLog } from "./agentChatLogPanel";
 
 /** Shared by every view: the Concierge's mark + project, the Chat | Board | Memory icons, and the
  *  host's Invite people and Add agent. The Yoke logo stays in the sidebar. */
@@ -19,16 +22,16 @@ export function toolbar(): HTMLElement {
     const back = withContext(button("Yoke", () => setMode({ kind: "view" }), "breadcrumb-back"), controlContext("Return from Swarms to Yoke"));
     return h("header", { class: "app-bar" }, h("nav", { class: "swarms-breadcrumb", "aria-label": "Breadcrumb" },
       back, h("span", { "aria-hidden": "true" }, " › "), h("span", { role: "heading", "aria-level": "1", "aria-current": "page" }, "Swarms"),
-    ), h("span", { class: "spacer" }), stopButton());
+    ), h("span", { class: "spacer" }), availabilityControl(), stopButton());
   }
   if (state.mode.kind === "settings") {
     const back = withContext(button("Yoke", () => setMode({ kind: "view" }), "breadcrumb-back"), controlContext("Return from Settings to Yoke"));
     return h("header", { class: "app-bar" }, h("nav", { class: "settings-breadcrumb", "aria-label": "Breadcrumb" },
       back, h("span", { "aria-hidden": "true" }, " › "), h("span", { role: "heading", "aria-level": "1", "aria-current": "page" }, "Settings"),
-    ));
+    ), h("span", { class: "spacer" }), availabilityControl());
   }
-  if (state.mode.kind === "add") return h("header", { class: "app-bar" }, h("h1", {}, "Add a project"));
-  if (!p) return h("header", { class: "app-bar" }, h("h1", {}, "Yoke"));
+  if (state.mode.kind === "add") return h("header", { class: "app-bar" }, h("h1", {}, "Add a project"), h("span", { class: "spacer" }), availabilityControl());
+  if (!p) return h("header", { class: "app-bar" }, h("h1", {}, "Yoke"), h("span", { class: "spacer" }), availabilityControl());
 
   const toggle = h("div", { class: "modes view-toggle", role: "group", "aria-label": "View" });
   const blocked = chat.blocked.get(p.id) ?? 0;
@@ -47,6 +50,7 @@ export function toolbar(): HTMLElement {
     const tab = button([icon(glyph), h("span", { class: "view-word" }, word)], () => setView(v), "");
     tab.setAttribute("aria-label", label);
     tab.setAttribute("title", label);
+    withShortcut(tab, v);
     const b = withContext(tab, controlContext(says, p));
     if (v === "board" && blocked) b.append(h("span", { class: "badge", "aria-hidden": "true" }, blocked > 99 ? "99+" : String(blocked)));
     b.setAttribute("aria-pressed", String(state.view === v));
@@ -61,6 +65,8 @@ export function toolbar(): HTMLElement {
     toggle,
     h("span", { class: "meta" }, state.role === "guest" ? `The host's ${conciergeName(p)}${state.joined ? ` · you're ${state.joined.name}, a guest` : ""}` : `${conciergeName(p)} · ${kitchenLabel(p)}`),
     h("span", { class: "spacer" }),
+    availabilityControl(),
+    agentChatLogButton(p),
     // Rooms and bots are the host's (D9).
     state.role === "guest"
       ? null
@@ -68,10 +74,10 @@ export function toolbar(): HTMLElement {
           "span",
           { class: "bar-acts" },
           // Until the room relay answers, an invite could only fail.
-          state.relayUp ? withContext(button([icon(UserPlus), "Invite people"], () => openDialog("invite", p.id), "bar-act"), controlContext(`Invite someone to ${p.name}'s chat`, p)) : null,
-          withContext(button([icon(BotPlus), "Add agent"], () => openDialog("bots", p.id), "bar-act"), controlContext("Add a bot from a Plow chat, such as Grok or Codex", p)),
+          state.relayUp ? withContext(withShortcut(button([icon(UserPlus), "Invite people"], () => openDialog("invite", p.id), "bar-act"), "invite"), controlContext(`Invite someone to ${p.name}'s chat`, p)) : null,
+          withContext(withShortcut(button([icon(BotPlus), "Add agent"], () => openDialog("bots", p.id), "bar-act"), "add-agent"), controlContext("Add a bot from a Plow chat, such as Grok or Codex", p)),
         ),
-    stopButton(),
+    withStop(),
   );
   for (const action of bar.querySelectorAll<HTMLButtonElement>(".bar-acts button")) {
     const label = action.textContent?.trim() ?? "";
@@ -81,13 +87,32 @@ export function toolbar(): HTMLElement {
   return bar;
 }
 
+/** Opens and closes the agent-to-agent chat log beside the current view. */
+// One button per project, kept across redraws so keyboard focus stays on it.
+const logButtons = new Map<string, HTMLButtonElement>();
+
+function agentChatLogButton(p: Project): HTMLElement {
+  let b = logButtons.get(p.id);
+  if (!b) {
+    b = iconButton(Monitor, AGENT_CHAT_LOG_TITLE, () => toggleAgentChatLog(p.id), "bar-icon agent-log-toggle");
+    logButtons.set(p.id, b);
+  }
+  b.setAttribute("aria-pressed", String(agentChatLogOpen(p.id)));
+  return withContext(b, controlContext("Show what the agents in this project said to each other", p));
+}
+
+function withStop(): HTMLElement | null {
+  const b = stopButton();
+  return b && withShortcut(b, "emergency-stop");
+}
+
 /** The Concierge's own agent icon, in the colour of its agents-panel row (its task bead included); a plain gray dot until its status is known. */
 function conciergeMark(p: Project): HTMLElement {
   const st = state.status.get(p.id);
   const sous = st && typeof st === "object" && "agents" in st ? st.agents.find((a) => a.role === "sous") : undefined;
   const kind = kindOf(sous?.backend);
   const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
-  const shown = sous ? markColor(p.id, sous) : null;
+  const shown = sous ? markColor(p, sous) : null;
   const label = shown ? `${conciergeName(p)}, ${shown.why}` : conciergeName(p);
   mark.setAttribute("role", "img");
   mark.setAttribute("title", label);
