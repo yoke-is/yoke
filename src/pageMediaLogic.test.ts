@@ -28,3 +28,8 @@ describe("page media references", () => {
     expect(pageSummary(parseMarkdown("```preview\nnot JSON\n```")[0])).toBe("Page preview unavailable");
   });
 });
+
+it("rejects app protocol hosts with a DNS trailing dot",()=>{
+ for(const host of ["tauri.localhost.","ipc.localhost.","yoke-preview.localhost."])
+   expect(pageUrl(`http://${host}/`)).toBeNull();
+});

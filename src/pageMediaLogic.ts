@@ -37,7 +37,7 @@ export function pageMedia(block: Block): PageMedia | null {
 export function pageUrl(text: string): URL | null {
   if (!safeHref(text)) return null;
   const url = new URL(text);
-  if (url.username || url.password || /(^|\.)(tauri|ipc|yoke-preview)\.localhost$/i.test(url.hostname)) return null;
+  if (url.username || url.password || /(^|\.)(tauri|ipc|yoke-preview)\.localhost$/i.test(url.hostname.replace(/\.$/, ""))) return null;
   return url;
 }
 

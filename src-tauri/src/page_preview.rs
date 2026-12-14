@@ -18,6 +18,7 @@ fn target(text: &str) -> Result<tauri::Url> {
         || !url.username().is_empty()
         || url.password().is_some()
         || url.host_str().is_none_or(|host| {
+            let host = host.trim_end_matches('.');
             ["tauri.localhost", "ipc.localhost", "yoke-preview.localhost"]
                 .iter()
                 .any(|name| host == *name || host.ends_with(&format!(".{name}")))
@@ -132,6 +133,9 @@ mod tests {
             "file:///tmp/a",
             "https://a:b@example.test/",
             "http://tauri.localhost/",
+            "http://tauri.localhost./",
+            "http://ipc.localhost./",
+            "http://yoke-preview.localhost./",
             "http://ipc.localhost/",
             "http://yoke-preview.localhost/token",
         ] {

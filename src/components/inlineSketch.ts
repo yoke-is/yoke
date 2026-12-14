@@ -1,4 +1,5 @@
 import type { CanvasAdapter, CanvasEditor } from "../canvas/adapter";
+import { connectionPauseReason } from "../stopSignal";
 import { button, h } from "../dom";
 import "./inlineSketch.css";
 
@@ -90,7 +91,7 @@ class Sketch {
 
   private async publish() {
     if (!this.editor || !this.adapter || this.busy || this.empty) return;
-    if (!this.io.running()) { this.status.textContent = "Stopped. Resume before attaching."; return; }
+    if (!this.io.running()) { this.status.textContent = connectionPauseReason("attaching"); return; }
     const draft = this.draft();
     const at = this.revision;
     this.persist(true);
@@ -119,7 +120,7 @@ class Sketch {
       this.status.textContent = "Attached the revision you chose. Your later edits remain a draft.";
     } catch {
       this.queue = this.queue.catch(() => {});
-      this.status.textContent = this.attached?.scene === draft.scene && this.attached.note === draft.note
+      this.status.textContent = !this.io.running() ? connectionPauseReason("attaching") : this.attached?.scene === draft.scene && this.attached.note === draft.note
         ? "Sketch attached. Couldn't clear its saved draft; retry to finish."
         : "Couldn't finish attaching. Your sketch remains here to retry.";
     } finally {

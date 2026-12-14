@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { stopped } from "../stopSignal";
 import { afterEach, expect, it, vi } from "vitest";
 import { openInlineSketch, inlineSketch, dropSketches, hasSketchDrafts, type SketchDraft, type SketchIO } from "./inlineSketch";
 import type { CanvasScene } from "../canvas/adapter";
@@ -27,8 +28,8 @@ it("exports one frozen revision and retains edits made while it attaches",async(
 });
 it("does not attach after Stop wins during raster export",async()=>{
  const r=rig();let running=true;let finish:(png:Blob)=>void=()=>{};r.io.running=()=>running;r.io.adapter=async()=>({mount:r.mount,preview:()=>new Promise(resolve=>{finish=resolve;})});
- const root=await r.open();r.edit("first");root.querySelector<HTMLButtonElement>(".primary")!.click();await flush();running=false;finish(new Blob(["picture"]));await flush();
- expect(r.io.attach).not.toHaveBeenCalled();expect(inlineSketch("p1")).toBe(root);expect(root.textContent).toContain("remains here to retry");
+ const root=await r.open();r.edit("first");root.querySelector<HTMLButtonElement>(".primary")!.click();await flush();running=false;stopped();finish(new Blob(["picture"]));await flush();
+ expect(r.io.attach).not.toHaveBeenCalled();expect(inlineSketch("p1")).toBe(root);expect(root.textContent).toContain("Stopped. Resume before attaching.");
 });
 it("retries clearing a saved draft without staging an already attached revision twice",async()=>{
  const r=rig();let failed=false;r.io.save=vi.fn(async draft=>{if(draft===null&&!failed){failed=true;throw Error("disk busy");}});
