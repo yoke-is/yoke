@@ -222,11 +222,11 @@ pub struct KitchenBridge {
     /// call timeout.
     canvas_lock: Mutex<()>,
     recovery_locks: Mutex<RecoveryLocks>,
-    /// Whether each project had ready work at its latest bead read, and when that was.
-    ready_work: Mutex<HashMap<String, (bool, Instant)>>,
+    /// Whether each project was idle (`beads::is_idle`) at its latest bead read, and when.
+    idle: Mutex<HashMap<String, (bool, Instant)>>,
 }
 
-/// How long a bead read may say a project has no ready work before its share stops being lent.
+/// How long a bead read may say a project is idle before its share stops being lent.
 const LEND_FRESH: Duration = Duration::from_secs(30 * 60);
 
 impl KitchenBridge {
@@ -276,26 +276,26 @@ impl KitchenBridge {
             guest: AtomicBool::new(false),
             canvas_lock: Mutex::new(()),
             recovery_locks: Mutex::new(HashMap::new()),
-            ready_work: Mutex::new(HashMap::new()),
+            idle: Mutex::new(HashMap::new()),
         }
     }
 
-    /// Record what a fresh read of `project`'s beads said about its ready work.
-    pub(crate) fn note_ready_work(&self, project: &str, ready: bool) {
-        self.ready_work
+    /// Record whether a fresh read of `project`'s beads found it idle.
+    pub(crate) fn note_idle(&self, project: &str, idle: bool) {
+        self.idle
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(project.to_string(), (ready, Instant::now()));
+            .insert(project.to_string(), (idle, Instant::now()));
     }
 
-    /// Projects whose latest bead read, within `LEND_FRESH`, found no ready work. A project
-    /// not read lately is left out: lending its share needs a recent look.
+    /// Projects whose latest bead read, within `LEND_FRESH`, found them idle. A project not
+    /// read lately is left out: lending its share needs a recent look.
     pub(crate) fn idle_projects(&self) -> std::collections::BTreeSet<String> {
-        self.ready_work
+        self.idle
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .filter(|(_, (ready, at))| !ready && at.elapsed() < LEND_FRESH)
+            .filter(|(_, (idle, at))| *idle && at.elapsed() < LEND_FRESH)
             .map(|(id, _)| id.clone())
             .collect()
     }
@@ -1609,7 +1609,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
 /// project, and, for a share above 0, the person typed an agent total: a bare percent of
 /// agents the sous can't count isn't something it can act on.
 ///
-/// Projects in `idle` have no ready work, so their shares are lent to the projects that do,
+/// Projects in `idle` have no ready work and nothing in progress, so their shares are lent to the others,
 /// in proportion to those projects' own shares. A paused (0%) project neither lends nor
 /// borrows, and an idle project keeps its own share for when work arrives.
 pub fn share_of(
@@ -3916,20 +3916,20 @@ esac
     }
 
     #[test]
-    fn only_a_recent_read_with_no_ready_work_makes_a_project_idle() {
+    fn only_a_recent_idle_read_makes_a_project_idle() {
         let rig = Rig::new();
         assert!(
             rig.bridge.idle_projects().is_empty(),
             "never read: not idle"
         );
-        rig.bridge.note_ready_work("quiet", false);
-        rig.bridge.note_ready_work("busy", true);
+        rig.bridge.note_idle("quiet", true);
+        rig.bridge.note_idle("busy", false);
         assert_eq!(rig.bridge.idle_projects(), ["quiet".to_string()].into());
-        rig.bridge.note_ready_work("quiet", true);
+        rig.bridge.note_idle("quiet", false);
         assert!(rig.bridge.idle_projects().is_empty(), "work arrived");
-        rig.bridge.ready_work.lock().unwrap().insert(
+        rig.bridge.idle.lock().unwrap().insert(
             "stale".into(),
-            (false, Instant::now() - LEND_FRESH - Duration::from_secs(1)),
+            (true, Instant::now() - LEND_FRESH - Duration::from_secs(1)),
         );
         assert!(rig.bridge.idle_projects().is_empty(), "too old to lend on");
     }
@@ -4386,9 +4386,9 @@ esac
         assert_eq!(beads.len(), 1);
         assert_eq!(beads[0].title, "Remote bead");
         assert_eq!(
-            rig.bridge.ready_work.lock().unwrap()[&p.id].0,
-            crate::beads::has_ready_work(&beads),
-            "each read records whether the project has ready work"
+            rig.bridge.idle.lock().unwrap()[&p.id].0,
+            crate::beads::is_idle(&beads),
+            "each read records whether the project is idle"
         );
         assert_eq!(
             rig.calls().last().unwrap(),

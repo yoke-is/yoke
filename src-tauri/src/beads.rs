@@ -93,15 +93,25 @@ pub struct BeadDetail {
 pub fn list(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
     let out = bd(b, project, &["list", "--json", "--all", "--limit", "0"])?;
     let beads = parse_list(&out)?;
-    b.note_ready_work(&project.id, has_ready_work(&beads));
+    b.note_idle(&project.id, is_idle(&beads));
     Ok(beads)
+}
+
+/// Whether the project has nothing for its agents: no ready work and no task in progress.
+/// A project whose agents are all busy keeps its share, so lending never runs the Macs past
+/// the person's total.
+pub fn is_idle(beads: &[Bead]) -> bool {
+    !has_ready_work(beads)
+        && !beads
+            .iter()
+            .any(|b| b.status == "in_progress" && b.issue_type != "epic")
 }
 
 /// Whether an agent could pick up one of these beads now: an open, unassigned task (not an
 /// epic) that waits on no person (`needs-you`), isn't a retro lesson, and has no open
 /// blocker. This is the work order's `bd ready --unassigned --exclude-label retro`, minus
 /// tasks only a person can move.
-pub fn has_ready_work(beads: &[Bead]) -> bool {
+fn has_ready_work(beads: &[Bead]) -> bool {
     let open: std::collections::HashSet<&str> = beads
         .iter()
         .filter(|b| b.status != "closed")
@@ -614,6 +624,22 @@ mod tests {
             has_ready_work(&[child, epic]),
             "an open parent epic blocks nothing"
         );
+    }
+
+    #[test]
+    fn a_project_is_idle_only_with_no_ready_work_and_nothing_in_progress() {
+        assert!(is_idle(&[]));
+        assert!(is_idle(&[task("a", "closed"), task("b", "blocked")]));
+        assert!(!is_idle(&[task("a", "open")]), "ready work");
+        assert!(
+            !is_idle(&[task("a", "in_progress")]),
+            "its agents are busy: lending their share would run past the total"
+        );
+        let epic = Bead {
+            issue_type: "epic".into(),
+            ..task("e", "in_progress")
+        };
+        assert!(is_idle(&[epic]), "an epic in progress is no agent's work");
     }
 
     #[test]
