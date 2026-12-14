@@ -72,21 +72,26 @@ describe('hosted email sign-in', () => {
       immediate.replace('/oauth/authorize-with-immediate-redirect', '/oauth/end_session'),
       consent.replace(/&redirect_uri=[^&]*/, ''),
       immediate.replace(/&redirect_uri=[^&]*/, ''),
-      consent.replace('127.0.0.1', 'evil.test'),
-      consent.replace('http%3A%2F%2F127.0.0.1', 'https%3A%2F%2F127.0.0.1'),
-      consent.replace('%2Fcallback', '%2Fother'),
-      consent.replace('%2Fcallback', '%2Fcallback%3Fnext%3Dhttps%3A%2F%2Fevil.test'),
-      consent.replace('%3A50999', ''),
-      consent.replace('%3A50999', '%3A0'),
-      consent.replace('%3A50999', '%3A99999'),
-      consent.replace('127.0.0.1%3A50999', 'user%40127.0.0.1%3A50999'),
-      consent + '&redirect_uri=http%3A%2F%2Fevil.test%2Fcallback',
+      ...[consent, immediate, `${issuer}/oauth/authorize?client_id=desktop&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A50999%2Fcallback`].flatMap((target) => [
+        target.replace('127.0.0.1', 'evil.test'),
+        target.replace('127.0.0.1', 'localhost'),
+        target.replace('http%3A%2F%2F127.0.0.1', 'https%3A%2F%2F127.0.0.1'),
+        target.replace('%2Fcallback', '%2Fother'),
+        target.replace('%2Fcallback', '%2Fcallback%3Fnext%3Dhttps%3A%2F%2Fevil.test'),
+        target.replace('%3A50999', ''),
+        target.replace('%3A50999', '%3A0'),
+        target.replace('%3A50999', '%3A050999'),
+        target.replace('%3A50999', '%3A99999'),
+        target.replace('127.0.0.1%3A50999', 'user%40127.0.0.1%3A50999'),
+        target + '&redirect_uri=http%3A%2F%2Fevil.test%2Fcallback',
+      ]),
       consent + '&redirect_url=https%3A%2F%2Fevil.test%2F',
       '/oauth/authorize?client_id=desktop&response_type=code',
       'javascript:alert(1)//?client_id=desktop&response_type=code',
     ]) expect(() => resumeUrl(url, issuer, 'desktop'), url).toThrow('invalid_resume');
+    expect(() => resumeUrl(consent.replace('&client_id=desktop', '').replace('client_id=desktop&', ''), issuer, '')).toThrow('invalid_resume');
     // An issuer that is neither a Clerk development host nor clerk.<domain> has no account portal to trust.
-    expect(() => resumeUrl('https://accounts.example.test/oauth-consent?client_id=desktop&response_type=code', 'https://auth.example.test', 'desktop')).toThrow('invalid_resume');
+    expect(() => resumeUrl('https://accounts.example.test/oauth-consent?client_id=desktop&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A50999%2Fcallback', 'https://auth.example.test', 'desktop')).toThrow('invalid_resume');
   });
 });
 

@@ -78,7 +78,8 @@ export function resumeUrl(value, issuer, client) {
   // The desktop app's loopback listener (RFC 8252), on whichever port it was given.
   const loopback = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/callback$/.exec(one('redirect_uri') ?? '');
   if (!allowed || url.protocol !== 'https:' || url.username || url.password ||
-      one('client_id') !== client || one('response_type') !== 'code' || !loopback || Number(loopback[1]) > 65535 ||
+      !client || one('client_id') !== client || one('response_type') !== 'code' || !loopback || Number(loopback[1]) > 65535 ||
+      // The authorize endpoints redirect only to a registered redirect_uri; the consent page is a web page that could follow one.
       (url.pathname === '/oauth-consent' && url.searchParams.has('redirect_url')))
     throw new Error('invalid_resume');
   return url.href;
