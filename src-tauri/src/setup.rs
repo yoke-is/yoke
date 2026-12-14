@@ -387,7 +387,7 @@ pub fn ensure_kitchen(b: &KitchenBridge, folder: &str) -> BResult<KitchenInfo> {
     until_listed(LISTED_TRIES, LISTED_PAUSE, || {
         Ok(kitchen_in(&b.list_kitchens(LOCAL)?, folder, true))
     })?
-    .ok_or_else(|| failed("the kitchen started but isn't listed".into()))
+    .ok_or_else(|| failed("the swarm started but isn't listed".into()))
 }
 
 /// The kitchen whose folder is `folder` (the same real path), if listed; with
@@ -539,10 +539,11 @@ fn sum_for<'a>(sums: &'a str, name: &str) -> Option<&'a str> {
 /// `sums`, if kitchen's release key signed it.
 fn signed_sums(sums: &[u8], sig: &str) -> Result<String, String> {
     let key = PublicKey::from_base64(KITCHEN_KEY).map_err(|e| e.to_string())?;
-    let sig =
-        Signature::decode(sig).map_err(|e| format!("kitchen's signature can't be read: {e}"))?;
-    key.verify(sums, &sig, false)
-        .map_err(|_| "kitchen's SHA256SUMS isn't signed by its release key".to_string())?;
+    let sig = Signature::decode(sig)
+        .map_err(|e| format!("The swarm runtime's signature can't be read: {e}"))?;
+    key.verify(sums, &sig, false).map_err(|_| {
+        "The swarm runtime's SHA256SUMS isn't signed by its release key".to_string()
+    })?;
     String::from_utf8(sums.to_vec()).map_err(|e| e.to_string())
 }
 
@@ -565,20 +566,84 @@ fn place(dir: &Path, name: &str, data: &[u8]) -> Result<String, String> {
     Ok(to.display().to_string())
 }
 
-pub fn install_kitchen(dir: &Path) -> Result<String, String> {
-    let asset = format!("kitchen-darwin-{}", arch("arm64", "x86_64"));
+/// Choose for the destination Mac, never for the main Mac running Yoke.
+fn kitchen_asset_for(target_arch: &str) -> Result<&'static str, String> {
+    match target_arch {
+        "arm64" | "aarch64" => Ok("kitchen-darwin-arm64"),
+        "x86_64" => Ok("kitchen-darwin-x86_64"),
+        _ => Err("unsupported worker Mac architecture".into()),
+    }
+}
+
+fn verified_kitchen_bytes(asset: &str, sums: &str, bin: Vec<u8>) -> Result<Vec<u8>, String> {
+    let want = sum_for(sums, asset)
+        .ok_or_else(|| format!("The swarm runtime's release lists no {asset}"))?;
+    if sha256(&bin) != want {
+        return Err(format!("{asset} doesn't match its signed checksum"));
+    }
+    Ok(bin)
+}
+
+/// Fetch a destination-specific executable only after authenticating its checksum manifest.
+/// Callers can then transfer these verified bytes through the existing SSH bridge.
+pub(crate) fn kitchen_binary_for(target_arch: &str) -> Result<Vec<u8>, String> {
+    let asset = kitchen_asset_for(target_arch)?;
     let sums = signed_sums(
         &get(&format!("{KITCHEN_RELEASES}/SHA256SUMS"))?,
         &String::from_utf8_lossy(&get(&format!("{KITCHEN_RELEASES}/SHA256SUMS.minisig"))?),
     )?;
-    let want = sum_for(&sums, &asset)
-        .ok_or(format!("kitchen's release lists no {asset}"))?
-        .to_string();
     let bin = get(&format!("{KITCHEN_RELEASES}/{asset}"))?;
-    if sha256(&bin) != want {
-        return Err(format!("{asset} doesn't match its signed checksum"));
+    verified_kitchen_bytes(asset, &sums, bin)
+}
+
+pub fn install_kitchen(dir: &Path) -> Result<String, String> {
+    place(dir, "kitchen", &kitchen_binary_for(std::env::consts::ARCH)?)
+}
+
+/// Read CPU types directly: lipo is a developer-tools shim on some people's Macs.
+fn macho_supports(bytes: &[u8], target_arch: &str) -> bool {
+    let cpu = match target_arch {
+        "arm64" | "aarch64" => 0x0100000c,
+        "x86_64" => 0x01000007,
+        _ => return false,
+    };
+    let Some(magic) = bytes.get(..4) else {
+        return false;
+    };
+    let word = |at: usize, little: bool| -> Option<u32> {
+        let raw: [u8; 4] = bytes.get(at..at + 4)?.try_into().ok()?;
+        Some(if little {
+            u32::from_le_bytes(raw)
+        } else {
+            u32::from_be_bytes(raw)
+        })
+    };
+    let (little, stride) = match magic {
+        [0xca, 0xfe, 0xba, 0xbe] => (false, 20),
+        [0xbe, 0xba, 0xfe, 0xca] => (true, 20),
+        [0xca, 0xfe, 0xba, 0xbf] => (false, 32),
+        [0xbf, 0xba, 0xfe, 0xca] => (true, 32),
+        [0xcf, 0xfa, 0xed, 0xfe] => return bytes.len() >= 32 && word(4, true) == Some(cpu),
+        [0xfe, 0xed, 0xfa, 0xcf] => return bytes.len() >= 32 && word(4, false) == Some(cpu),
+        _ => return false,
+    };
+    let Some(count) = word(4, little) else {
+        return false;
+    };
+    count > 0
+        && count <= 64
+        && bytes.len() >= 8 + count as usize * stride
+        && (0..count as usize).any(|i| word(8 + i * stride, little) == Some(cpu))
+}
+
+/// The signed app bundle supplies tmux, never an arbitrary PATH executable.
+pub(crate) fn worker_tmux_for(target_arch: &str) -> Result<Vec<u8>, String> {
+    let path = bundled_tmux().ok_or("this build has no bundled session host")?;
+    let bytes = std::fs::read(path).map_err(|_| "couldn't read the bundled session host")?;
+    if !macho_supports(&bytes, target_arch) {
+        return Err("this build has no session host for the worker's architecture".into());
     }
-    place(dir, "kitchen", &bin)
+    Ok(bytes)
 }
 
 /// bd's tarball for this Mac, named in its `checksums.txt`.
@@ -620,6 +685,60 @@ fn tempfile_dir() -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bundled_worker_architectures_are_read_without_launching_developer_tools() {
+        let mut fat = vec![0u8; 48];
+        fat[..4].copy_from_slice(&[0xca, 0xfe, 0xba, 0xbe]);
+        fat[4..8].copy_from_slice(&2u32.to_be_bytes());
+        fat[8..12].copy_from_slice(&0x0100000cu32.to_be_bytes());
+        fat[28..32].copy_from_slice(&0x01000007u32.to_be_bytes());
+        for arch in ["arm64", "aarch64", "x86_64"] {
+            assert!(super::macho_supports(&fat, arch));
+        }
+        assert!(!super::macho_supports(&fat[..47], "arm64"));
+        assert!(!super::macho_supports(&fat, "other"));
+        let mut thin = vec![0u8; 32];
+        thin[..4].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe]);
+        thin[4..8].copy_from_slice(&0x0100000cu32.to_le_bytes());
+        assert!(super::macho_supports(&thin, "arm64"));
+        assert!(!super::macho_supports(&thin, "x86_64"));
+        assert!(!super::macho_supports(b"invalid", "arm64"));
+    }
+    #[test]
+    fn worker_engine_asset_uses_the_destination_architecture() {
+        assert_eq!(
+            super::kitchen_asset_for("arm64").unwrap(),
+            "kitchen-darwin-arm64"
+        );
+        assert_eq!(
+            super::kitchen_asset_for("aarch64").unwrap(),
+            "kitchen-darwin-arm64"
+        );
+        assert_eq!(
+            super::kitchen_asset_for("x86_64").unwrap(),
+            "kitchen-darwin-x86_64"
+        );
+        assert!(super::kitchen_asset_for("$(uname)").is_err());
+    }
+
+    #[test]
+    fn worker_engine_bytes_must_match_the_exact_manifest_entry() {
+        let bytes = b"fake signed engine".to_vec();
+        let sums = format!("{}  kitchen-darwin-arm64\n", super::sha256(&bytes));
+        assert_eq!(
+            super::verified_kitchen_bytes("kitchen-darwin-arm64", &sums, bytes.clone()).unwrap(),
+            bytes
+        );
+        assert!(
+            super::verified_kitchen_bytes("kitchen-darwin-x86_64", &sums, bytes.clone()).is_err()
+        );
+        assert!(super::verified_kitchen_bytes(
+            "kitchen-darwin-arm64",
+            &sums,
+            b"corrupted".to_vec()
+        )
+        .is_err());
+    }
 
     #[test]
     fn sign_in_finds_the_claude_add_agent_found_outside_the_usual_folders() {
@@ -660,7 +779,10 @@ mod tests {
             Some("3a33466dee7f08c5c5960838c948e851bf8cd051785ba20f8b3cc83e4f5dc2a8")
         );
         let forged = SUMS.replacen("3a33", "0a33", 1);
-        assert!(signed_sums(forged.as_bytes(), SIG).is_err());
+        assert_eq!(
+            signed_sums(forged.as_bytes(), SIG).unwrap_err(),
+            "The swarm runtime's SHA256SUMS isn't signed by its release key"
+        );
         assert_eq!(sum_for(&sums, "kitchen-darwin"), None, "whole names only");
     }
 

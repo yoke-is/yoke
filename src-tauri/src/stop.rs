@@ -119,7 +119,7 @@ pub trait Kitchens: Send + Sync {
 }
 
 /// What the window shows.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct StopState {
     pub stopped: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -416,12 +416,26 @@ impl Stop {
         self.state()
     }
 
+    /// Stop, then wait up to `limit` for the pass over the kitchens to settle, and say where it
+    /// got: the state when it settled, or when the wait ran out.
+    pub fn stop_and_wait(self: &Arc<Self>, by: &str, limit: std::time::Duration) -> StopState {
+        self.stop(by);
+        let until = std::time::Instant::now() + limit;
+        loop {
+            let st = self.state();
+            if st.settled || std::time::Instant::now() >= until {
+                return st;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
     /// A pass that broke off has checked nothing it can vouch for.
     fn failed_check(&self) {
         let mut saved = self.saved();
         if let Some(s) = saved.as_mut() {
             s.checked = false;
-            s.kitchens_problem = Some("Yoke's check of the kitchens broke off".into());
+            s.kitchens_problem = Some("Yoke's check of the swarms broke off".into());
         }
         self.save(&saved);
     }
@@ -553,7 +567,7 @@ impl Stop {
 
     fn suspend_one(&self, k: &dyn Kitchens, m: &KitchenStop, info: Option<KitchenInfo>) {
         if m.name.is_empty() {
-            let why = format!("Yoke couldn't find this project's kitchen on {}", m.host);
+            let why = format!("Yoke couldn't find this project's swarm on {}", m.host);
             self.record(m, None, None, Outcome::Unreachable, Some(why));
             return;
         }
@@ -642,7 +656,7 @@ impl Stop {
             if self.passing.load(Ordering::SeqCst) > 0
                 || s.kitchens.iter().any(|k| k.result == Outcome::Pending)
             {
-                return Err("Wait until every kitchen has answered, then Resume.".into());
+                return Err("Wait until every swarm has answered, then Resume.".into());
             }
             let mut r: Vec<KitchenStop> =
                 s.kitchens.iter().filter(|k| k.reopens()).cloned().collect();
@@ -820,7 +834,7 @@ impl Stop {
     /// while stopped: the next Resume reopens them.
     pub fn retry_reopen(self: &Arc<Self>) -> Result<StopState, String> {
         if self.is_stopped() {
-            return Err("Resume first: Resume reopens these kitchens too.".into());
+            return Err("Resume first: Resume reopens these swarms too.".into());
         }
         let retry: Vec<KitchenStop> = {
             let mut list = self.reopening();
@@ -841,7 +855,7 @@ impl Stop {
             Some(k) => (Arc::clone(self), Arc::clone(k)),
             None => {
                 for e in &retry {
-                    self.reopened(e, Err("Yoke can't reach kitchens".into()));
+                    self.reopened(e, Err("Yoke can't reach swarms".into()));
                 }
                 return Ok(self.state());
             }
@@ -878,6 +892,7 @@ impl Stop {
 /// "Everything is stopped. Resume to …". Every command is in this list or in
 /// `SAFE_WHILE_STOPPED`, so a new one can't slip past the stop unclassified.
 pub const REFUSED: &[(&str, &str)] = &[
+    ("capacity_estimate", "estimate available room"),
     ("chat_send", "send to an agent"),
     ("agent_type", "send to an agent"),
     ("agent_press", "send to an agent"),
@@ -891,6 +906,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("agent_hire", "hire an agent"),
     ("agent_retire", "retire an agent"),
     ("add_project", "add a project"),
+    ("set_improving", "change Keep improving"),
     ("give_own_team", "give a project its own team"),
     ("room_create", "create a room"),
     ("room_invite", "invite someone"),
@@ -915,12 +931,14 @@ pub const REFUSED: &[(&str, &str)] = &[
         "check a canvas file for edits made outside Yoke",
     ),
     ("env_restore", "restore from 1Password"),
-    ("stop_retry_reopen", "reopen a kitchen"),
+    ("stop_retry_reopen", "reopen a swarm"),
 ];
 
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
 /// drawings, managing rooms (nothing is deleted on its own), and the stop itself.
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
+    // Cancel remains available; worker::act refuses every other action while stopped.
+    "worker_setup",
     "deploy_inspect",
     "stop_state",
     "stop_suspended_kitchens",
@@ -987,6 +1005,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "env_undo_backup",
     "memories_list",
     "memory_save",
+    "memory_feedback",
+    "memory_noise",
     "remove_bot_alias",
     "rename_bot_alias",
     "list_plow_chats",
@@ -1435,6 +1455,8 @@ mod tests {
         gate: Option<Arc<std::sync::Barrier>>,
         /// When set, each reopen waits here.
         reopen_gate: Option<Arc<std::sync::Barrier>>,
+        /// When set, reading the project kitchens waits here, holding the whole pass.
+        targets_gate: Option<Arc<std::sync::Barrier>>,
         /// When set, the projects can't be read.
         no_projects: Mutex<Option<String>>,
         /// Kitchens whose reopen fails.
@@ -1488,6 +1510,9 @@ mod tests {
                 !*self.panic_targets.lock().unwrap(),
                 "reading the projects panics"
             );
+            if let Some(g) = &self.targets_gate {
+                g.wait();
+            }
             match &*self.no_projects.lock().unwrap() {
                 Some(e) => Err(e.clone()),
                 None => Ok(self.targets.clone()),
@@ -1795,14 +1820,12 @@ mod tests {
         s.stop("key");
         until("the suspend started", || !fake.calls().is_empty());
         assert!(!s.state().settled);
-        assert!(s
-            .resume(&[])
-            .unwrap_err()
-            .starts_with("Wait until every kitchen"));
+        let message = s.resume(&[]).unwrap_err();
         assert!(s.is_stopped());
         gate.wait();
         until("every kitchen answered", || s.state().settled);
         assert!(!s.resume(&[]).unwrap().stopped);
+        assert!(message.starts_with("Wait until every swarm"));
     }
 
     #[test]
@@ -1915,15 +1938,20 @@ mod tests {
 
     #[test]
     fn the_bar_isnt_told_kitchens_stopped_until_a_pass_has_checked_them() {
-        let fake = Arc::new(Fake::with(
+        let mut fake = Fake::with(
             &[("local", "yoke")],
             &[("local", vec![info("k1", "yoke", true)])],
-        ));
+        );
+        // Each pass waits here until the test lets it read the projects.
+        let gate = Arc::new(std::sync::Barrier::new(2));
+        fake.targets_gate = Some(Arc::clone(&gate));
+        let fake = Arc::new(fake);
         *fake.no_projects.lock().unwrap() = Some("projects.json: permission denied".into());
         let d = tempfile::tempdir().unwrap();
         let s = stop_with(d.path(), &fake);
         let st = s.stop("key");
         assert!(!st.settled && !st.checked, "not before the pass has run");
+        gate.wait();
         until("the pass ended", || s.state().settled);
         let st = s.state();
         assert!(!st.checked);
@@ -1933,12 +1961,14 @@ mod tests {
         );
         *fake.no_projects.lock().unwrap() = None;
         s.stop("button");
+        gate.wait();
         until("the retry ended", || s.state().settled);
         let st = s.state();
         assert!(st.checked && st.kitchens_problem.is_none());
         // A later retry that can't read the projects takes "checked" back.
         *fake.no_projects.lock().unwrap() = Some("gone".into());
         s.stop("button");
+        gate.wait();
         until("the second retry ended", || s.state().settled);
         assert!(!s.state().checked);
         // An older stopped.json has checked nothing.
