@@ -447,6 +447,123 @@ impl Presence {
             Ok(())
         })
     }
+    /// Two or more updates nothing has been tried for yet go as one iMessage that names each
+    /// of them, instead of one message per update. Their screenshots stay in Yoke. Returns
+    /// whether a digest was tried.
+    fn digest(
+        &self,
+        b: &KitchenBridge,
+        threads: &Threads,
+        now: u64,
+        allowed: &impl Fn() -> bool,
+    ) -> Result<bool> {
+        let untouched = |j: &Job| j.pending() && j.parts.iter().all(|p| *p == Attempt::Pending);
+        let chosen = self.edit(now, |s| {
+            if s.mode != Mode::Away || !allowed() {
+                return Ok(None);
+            }
+            let jobs: Vec<Job> = s.jobs.iter().filter(|j| untouched(j)).cloned().collect();
+            Ok(s.recipient
+                .clone()
+                .filter(|_| jobs.len() >= 2)
+                .map(|dest| (dest, jobs, s.plow_home.clone())))
+        })?;
+        let Some((dest, jobs, home)) = chosen else {
+            return Ok(false);
+        };
+        if bots::load(b.store())?.plow_home != home {
+            return Ok(false);
+        }
+        let plow = bots::owner_line(b, &dest.id)?;
+        let mut loaded: BTreeMap<String, Vec<Event>> = BTreeMap::new();
+        let mut lines = Vec::new();
+        let mut included = Vec::new();
+        for job in &jobs {
+            if !loaded.contains_key(&job.project) {
+                let Ok(events) = threads.load(&job.project) else {
+                    continue;
+                };
+                loaded.insert(job.project.clone(), events);
+            }
+            let events = &loaded[&job.project];
+            let Some(item) = events
+                .get(job.index)
+                .and_then(|e| feedback(events, e))
+                .filter(|f| f.key == job.key)
+            else {
+                continue;
+            };
+            let Ok(media) = Media::from_markdown(&self.dir, item.text) else {
+                continue;
+            };
+            let first = media
+                .text
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("(a screenshot)");
+            let mut line = format!("• {}: {}", job.name, clip(first, 140));
+            match media.files.len() {
+                0 => {}
+                1 => line.push_str(" (1 screenshot in Yoke)"),
+                n => line.push_str(&format!(" ({n} screenshots in Yoke)")),
+            }
+            lines.push(line);
+            included.push(job.id.clone());
+        }
+        // One update left is sent whole, with its screenshots, by the ordinary path.
+        if included.len() < 2 {
+            return Ok(false);
+        }
+        let more = lines.len().saturating_sub(DIGEST_LINES);
+        lines.truncate(DIGEST_LINES);
+        if more > 0 {
+            lines.push(format!("…and {more} more in Yoke"));
+        }
+        let text = format!(
+            "{} updates while you were away · Yoke\n{}",
+            included.len(),
+            lines.join("\n")
+        );
+        let marked = std::cell::RefCell::new(Vec::<String>::new());
+        let result = plow.notify_files(&dest.id, &text, &[], || {
+            self.edit(now, |s| {
+                if !allowed()
+                    || s.mode != Mode::Away
+                    || s.recipient.as_ref() != Some(&dest)
+                    || s.plow_home != home
+                {
+                    return Ok(false);
+                }
+                let mut ids = marked.borrow_mut();
+                for j in s.jobs.iter_mut() {
+                    if included.contains(&j.id) && untouched(j) {
+                        j.parts = vec![Attempt::Attempted];
+                        ids.push(j.id.clone());
+                    }
+                }
+                Ok(!ids.is_empty())
+            })
+        });
+        let ids = marked.into_inner();
+        let each = |f: &dyn Fn(&mut Job)| {
+            self.edit(now, |s| {
+                for j in s.jobs.iter_mut().filter(|j| ids.contains(&j.id)) {
+                    f(j);
+                }
+                Ok(())
+            })
+        };
+        match result {
+            Ok(None) => return Ok(false),
+            Ok(Some(true)) => each(&|j| j.parts = vec![Attempt::Sent])?,
+            Ok(Some(false)) | Err(SendFailure::After(_)) => each(&|j| j.hold(0))?,
+            // Nothing was marked or sent: the one-by-one path takes over and reports each update.
+            Err(SendFailure::Before(e)) => return Err(e),
+        }
+        Ok(true)
+    }
+
     pub fn tick(
         &self,
         b: &KitchenBridge,
@@ -467,6 +584,15 @@ impl Presence {
         let observed = self.observe(b, threads, now);
         self.unobserved.store(observed.is_err(), Ordering::SeqCst);
         observed?;
+        // A digest that can't be put together leaves the updates to the one-by-one path, which
+        // reports a broken one on its own.
+        match self.digest(b, threads, now, allowed) {
+            Ok(true) => return self.state(now, !allowed()),
+            Ok(false) => {}
+            Err(e) => crate::applog::write(&format!(
+                "Away digest not sent; sending updates one by one: {e}"
+            )),
+        }
         let chosen = self.edit(now, |s| {
             Ok(if s.mode == Mode::Away && allowed() {
                 s.recipient.clone().and_then(|dest| {
@@ -590,6 +716,17 @@ impl Presence {
             }
         }
         self.state(now, !allowed())
+    }
+}
+
+/// Updates a digest names one by one; the rest are counted.
+const DIGEST_LINES: usize = 20;
+
+fn clip(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        text.to_string()
+    } else {
+        format!("{}…", text.chars().take(max - 1).collect::<String>())
     }
 }
 
@@ -937,6 +1074,158 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             log.contains("routing_change_requested") && log.contains("copy_transition_requested"),
             "{log}"
         );
+    }
+
+    #[test]
+    fn a_backlog_of_updates_goes_as_one_digest_naming_each() {
+        let s = setup();
+        let img = base64::engine::general_purpose::STANDARD.encode(PNG);
+        post(&s, "o1", 2_000, "Shipped the login fix.");
+        post(
+            &s,
+            "o2",
+            2_100,
+            &format!("Board redesign ready\n\n![a](data:image/png;base64,{img})\n![b](data:image/png;base64,{img})"),
+        );
+        post(&s, "o3", 2_200, "Which release should this go in?");
+        assert_eq!(tick(&s, 3_000, true).pending, 3);
+        s.presence.set(Mode::Away, 4_000, false).unwrap();
+        let snap = tick(&s, 5_000, true);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        let text = &sent[0].1;
+        assert!(
+            text.starts_with("3 updates while you were away · Yoke\n"),
+            "{text}"
+        );
+        assert!(text.contains("• Yoke: Shipped the login fix."), "{text}");
+        assert!(
+            text.contains("• Yoke: Board redesign ready (2 screenshots in Yoke)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("• Yoke: Which release should this go in?"),
+            "{text}"
+        );
+        assert!(!sent[0].0.contains("--file"), "{}", sent[0].0);
+        assert_eq!(snap.pending, 0);
+        tick(&s, 6_000, true);
+        assert_eq!(sends(&s.plow).len(), 1, "never sent again");
+        // A later single update goes whole, as before.
+        post(&s, "o4", 7_000, "One more thing.");
+        tick(&s, 8_000, true);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 2);
+        assert!(
+            sent[1].1.starts_with("Yoke · Yoke\nOne more thing."),
+            "{}",
+            sent[1].1
+        );
+    }
+
+    #[test]
+    fn an_unconfirmed_digest_holds_every_update_in_it() {
+        let s = setup();
+        post(&s, "o1", 2_000, "First.");
+        post(&s, "o2", 2_100, "Second.");
+        s.presence.set(Mode::Away, 4_000, false).unwrap();
+        fs::write(s.plow.join("unknown"), "").unwrap();
+        tick(&s, 5_000, true);
+        fs::remove_file(s.plow.join("unknown")).unwrap();
+        tick(&s, 6_000, true);
+        tick(&s, 7_000, true);
+        assert_eq!(
+            sends(&s.plow).len(),
+            1,
+            "an unconfirmed digest is never retried"
+        );
+    }
+
+    #[test]
+    fn an_unconfirmed_digest_reports_its_updates_as_unconfirmed() {
+        let s = setup();
+        post(&s, "o1", 2_000, "First.");
+        post(&s, "o2", 2_100, "Second.");
+        s.presence.set(Mode::Away, 4_000, false).unwrap();
+        fs::write(s.plow.join("unknown"), "").unwrap();
+        let snap = tick(&s, 5_000, true);
+        assert_eq!(snap.pending, 0);
+        assert!(snap.problem.is_some(), "{snap:?}");
+        assert!(
+            !snap.can_retry,
+            "an unconfirmed copy is never offered again"
+        );
+        assert!(snap.last_delivery.is_none());
+    }
+
+    #[test]
+    fn an_unreadable_update_is_left_out_of_the_digest_and_failed_on_its_own() {
+        let s = setup();
+        post(&s, "o1", 2_000, "First.");
+        post(&s, "o2", 2_100, "Broken\n\n![x](data:image/png;base64,a)");
+        post(&s, "o3", 2_200, "Third.");
+        s.presence.set(Mode::Away, 4_000, false).unwrap();
+        tick(&s, 5_000, true);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(
+            sent[0]
+                .1
+                .starts_with("2 updates while you were away · Yoke\n"),
+            "{}",
+            sent[0].1
+        );
+        assert!(!sent[0].1.contains("Broken"), "{}", sent[0].1);
+        let snap = tick(&s, 6_000, true);
+        assert_eq!(sends(&s.plow).len(), 1, "the broken one isn't sent");
+        assert_eq!(snap.pending, 0);
+        assert!(snap.can_retry, "the broken one is failed: {snap:?}");
+    }
+
+    #[test]
+    fn a_digest_that_cannot_be_set_up_falls_back_to_one_by_one() {
+        let s = setup();
+        post(&s, "o1", 2_000, "First.");
+        post(&s, "o2", 2_100, "Second.");
+        s.presence.set(Mode::Away, 4_000, false).unwrap();
+        fs::write(s.plow.join("nolist"), "").unwrap();
+        let snap = tick(&s, 5_000, true);
+        assert!(sends(&s.plow).is_empty());
+        assert_eq!(
+            snap.pending, 1,
+            "the one-by-one path failed the first update"
+        );
+        assert!(snap.can_retry);
+        fs::remove_file(s.plow.join("nolist")).unwrap();
+        tick(&s, 6_000, true);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(
+            sent[0].1.starts_with("Yoke · Yoke\nSecond."),
+            "{}",
+            sent[0].1
+        );
+    }
+
+    #[test]
+    fn a_long_digest_names_twenty_and_counts_the_rest() {
+        let s = setup();
+        for i in 0..22u64 {
+            post(&s, &format!("o{i}"), 2_000 + i, &format!("Update {i}."));
+        }
+        s.presence.set(Mode::Away, 4_000, false).unwrap();
+        let snap = tick(&s, 5_000, true);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        let text = &sent[0].1;
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "22 updates while you were away · Yoke");
+        assert_eq!(lines.iter().filter(|l| l.starts_with("• ")).count(), 20);
+        assert_eq!(*lines.last().unwrap(), "…and 2 more in Yoke");
+        assert!(text.contains("• Yoke: Update 19.") && !text.contains("Update 20."));
+        assert_eq!(snap.pending, 0, "every update in the digest is sent");
+        tick(&s, 6_000, true);
+        assert_eq!(sends(&s.plow).len(), 1);
     }
 
     #[test]
