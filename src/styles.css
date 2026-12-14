@@ -559,14 +559,19 @@ button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--sid
 .image-dialog img { max-width: 100%; max-height: calc(100vh - 100px); object-fit: contain; border-radius: 6px; background: white; }
 
 /* Share of agents per project: the sidebar badge and the split dialog. */
-.projects li > .alloc-badge { position: absolute; top: 7px; right: 8px; padding: 1px 5px; border-radius: 4px; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted); background: rgba(21, 20, 15, 0.05); }
+/* The badge rests left of the trash button's slot, so the trash appearing on hover moves nothing. */
+.projects li > .alloc-badge { position: absolute; top: 7px; right: 30px; padding: 1px 5px; border-radius: 4px; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted); background: rgba(21, 20, 15, 0.05); }
 .projects li > .alloc-badge:hover { color: var(--ink); background: rgba(21, 20, 15, 0.1); }
-.projects li:hover > .alloc-badge { right: 30px; }
-.projects li:has(> .alloc-badge) > .proj { padding-right: 52px; }
+.projects li:has(> .alloc-badge) > .proj { padding-right: 72px; }
 .dialog.alloc { width: min(560px, calc(100vw - 48px)); }
-.alloc-bar { display: flex; height: 40px; margin: 14px 0 12px; border-radius: 6px; overflow: hidden; background: var(--side); user-select: none; touch-action: none; }
+/* The bar doesn't clip, so a divider beside a 0% share, on the bar's edge, stays whole and grabbable;
+   the end segments carry the bar's rounding instead. */
+.alloc-bar { display: flex; height: 40px; margin: 14px 0 12px; border-radius: 6px; background: var(--side); user-select: none; touch-action: none; }
+.alloc-seg:first-child { border-radius: 6px 0 0 6px; }
+.alloc-seg:last-child { border-radius: 0 6px 6px 0; }
 .alloc-seg { flex: 0 0 auto; min-width: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; font: 600 12px/1 var(--display); color: var(--ink); white-space: nowrap; }
-.alloc-divider { flex: 0 0 4px; margin: 0 -2px; z-index: 1; background: var(--white); cursor: col-resize; }
+.alloc-divider { flex: 0 0 4px; margin: 0 -2px; position: relative; z-index: 1; background: var(--white); cursor: col-resize; }
+.alloc-divider::before { content: ""; position: absolute; inset: 0 -6px; }
 .alloc-divider:hover, .alloc-divider:focus-visible { background: var(--ink); outline: none; }
 .alloc-legend { list-style: none; margin: 0 0 14px; padding: 0; }
 .alloc-legend li { display: grid; grid-template-columns: 12px 1fr 44px 110px; align-items: center; gap: 8px; padding: 3px 0; }
