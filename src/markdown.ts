@@ -1,5 +1,5 @@
 // A small, safe Markdown subset for chat messages: paragraphs, bullet and
-// numbered lists, fenced code, headings (shown bold), bold, italic, inline
+// numbered lists, tables, fenced code, headings (shown bold), bold, italic, inline
 // code and http(s) links. It produces a tree of plain strings, never HTML, so
 // the renderer only ever creates text nodes: markup in a message shows as text.
 
@@ -9,7 +9,10 @@ export type Inline =
   | { kind: "code"; text: string }
   | { kind: "link"; href: string; children: Inline[] };
 
+export type TableBlock = { kind: "table"; align: ("left" | "center" | "right" | null)[]; header: Inline[][]; rows: Inline[][][] };
+
 export type Block =
+  | TableBlock
   | { kind: "image"; src: string; alt: string }
   | { kind: "p"; inline: Inline[] }
   | { kind: "ul"; items: Inline[][] }
@@ -167,6 +170,22 @@ function parseBlocks(src: string): Block[] {
       blocks.push({ kind: "code", text: body.join("\n"), ...(lang ? { lang } : {}) });
       continue;
     }
+    const header = tableCells(line);
+    const separator = tableCells(lines[i + 1] ?? "");
+    if (line.includes("|") && !listItem(line) && header.length === separator.length && separator.length && separator.every(c => /^:?-{3,}:?$/.test(c))) {
+      flushPara();
+      flushList();
+      const align = separator.map(c => c.startsWith(":") ? c.endsWith(":") ? "center" as const : "left" as const : c.endsWith(":") ? "right" as const : null);
+      const rows: Inline[][][] = [];
+      i += 2;
+      for (; i < lines.length && lines[i].trim() && !FENCE.test(lines[i]) && !HEADING.test(lines[i]) && !listItem(lines[i]); i++) {
+        const cells = tableCells(lines[i]);
+        rows.push(header.map((_, n) => parseInline(cells[n] ?? "")));
+      }
+      i--;
+      blocks.push({ kind: "table", align, header: header.map(c => parseInline(c)), rows });
+      continue;
+    }
     const heading = HEADING.exec(line);
     if (heading) {
       flushPara();
@@ -193,6 +212,26 @@ function parseBlocks(src: string): Block[] {
   flushPara();
   flushList();
   return blocks;
+}
+
+/** Split on unescaped pipes; escaped pipes stay inside their cell, including code spans. */
+function tableCells(line: string): string[] {
+  const source = line.trim();
+  const cells: string[] = [];
+  let cell = "";
+  let endedOnPipe = false;
+  for (let i = 0; i < source.length; i++) {
+    const c = source[i];
+    endedOnPipe = false;
+    if (c === "\\" && source[i + 1] === "|") { cell += "|"; i++; }
+    else if (c === "\\" && source[i + 1] === "\\") { cell += "\\\\"; i++; }
+    else if (c === "|") { cells.push(cell.trim()); cell = ""; endedOnPipe = true; }
+    else cell += c;
+  }
+  cells.push(cell.trim());
+  if (source.startsWith("|")) cells.shift();
+  if (endedOnPipe) cells.pop();
+  return cells;
 }
 
 const PUNCT = /[!-/:-@[-`{-~]/;
