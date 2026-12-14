@@ -114,13 +114,12 @@ function draw(top: HTMLElement[]) {
   else if (state.view === "deploy" && state.role !== "guest") main = deployView(p);
   else if (state.view === "board") main = boardView(p);
   else if (state.view === "memory" && state.role !== "guest") main = memoryView(p);
-  else {
-    main = chatView(p);
-    panel = chatTaskPanel(p) ?? agentsPanel(p);
-  }
-  // The open agent-to-agent chat log takes the right-hand column in any project view.
+  else main = chatView(p);
+  // The open agent-to-agent chat log takes the right-hand column in any project view; a task
+  // open beside Chat stays requested and comes back when the log closes.
   const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) : null;
   if (side) panel = side;
+  else if (p && main.classList.contains("chat")) panel = chatTaskPanel(p) ?? agentsPanel(p);
   // The board polls bd only while it's on screen.
   if (!main.classList.contains("board") && !panel?.classList.contains("task-panel")) stopBoard();
   if (!main.classList.contains("memory")) leaveMemory();

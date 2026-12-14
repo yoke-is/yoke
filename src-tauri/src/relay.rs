@@ -223,6 +223,29 @@ pub fn create(base: &str, token: &Token, org: &str) -> Result<String, String> {
     Ok(made.room)
 }
 
+/// A project room keeps its owner's organization and admits guests only to that room.
+pub fn create_project(base: &str, token: &Token, org: &str) -> Result<String, String> {
+    #[derive(serde::Deserialize)]
+    struct Made {
+        room: String,
+        org: String,
+        guest_scope: String,
+    }
+    let made: Made = agent()
+        .post(&format!("{base}/api/rooms"))
+        .set("Authorization", &bearer(token)?)
+        .send_json(serde_json::json!({ "org": org, "guest_scope": "project" }))
+        .map_err(identity)?
+        .into_json()
+        .map_err(|_| {
+            "The sharing service needs updating before this project can be shared.".to_string()
+        })?;
+    if made.org != org || made.guest_scope != "project" {
+        return Err("The sharing service returned different project access.".into());
+    }
+    Ok(made.room)
+}
+
 /// The host-only routes of one room, signed with the host's Clerk access token.
 pub struct Api {
     url: String,
@@ -680,6 +703,25 @@ mod tests {
             "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
             body.len()
         )
+    }
+
+    #[test]
+    fn project_rooms_keep_the_owner_organization_and_require_project_guest_scope() {
+        for (body, ok) in [
+            (
+                r#"{"room":"abc","org":"org_owner","guest_scope":"project"}"#,
+                true,
+            ),
+            (
+                r#"{"room":"abc","org":"org_other","guest_scope":"project"}"#,
+                false,
+            ),
+            (r#"{"room":"abc","org":"org_owner"}"#, false),
+        ] {
+            let (base, _) = reply_once(json_reply("201 Created", body));
+            let token: Token = std::sync::Arc::new(|| Ok("fake-clerk-token".into()));
+            assert_eq!(create_project(&base, &token, "org_owner").is_ok(), ok);
+        }
     }
 
     #[test]

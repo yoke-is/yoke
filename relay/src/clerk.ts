@@ -125,3 +125,26 @@ export async function membership(env: ClerkEnv, org: string, user: string): Prom
   if (org_name) person.org_name = org_name;
   return person;
 }
+
+/** Verified Clerk profile for a project-scoped room; project admission is kept by the room. */
+export async function profile(env: ClerkEnv, user: string): Promise<Person | null> {
+  if (!env.CLERK_SECRET_KEY) throw new ClerkUnavailable("no secret key");
+  let res: Response;
+  try {
+    res = await fetch(new URL(`/v1/users/${user}`, env.CLERK_API_URL ?? "https://api.clerk.com"), {
+      headers: { authorization: `Bearer ${env.CLERK_SECRET_KEY}` }, signal: AbortSignal.timeout(5_000),
+    });
+  } catch { throw new ClerkUnavailable("unreachable"); }
+  if (res.status === 404) return null;
+  if (!res.ok) throw new ClerkUnavailable(`status ${res.status}`);
+  const data = await res.json<{
+    id?: string; first_name?: string | null; last_name?: string | null; username?: string | null;
+    banned?: boolean; locked?: boolean; primary_email_address_id?: string | null;
+    email_addresses?: { id: string; email_address: string }[];
+  }>().catch(() => { throw new ClerkUnavailable("unreadable answer"); });
+  if (!data || data.id !== user) throw new ClerkUnavailable("wrong profile");
+  if (data.banned || data.locked) return null;
+  const email = data.email_addresses?.find((e) => e.id === data.primary_email_address_id)?.email_address ?? "";
+  const name = [data.first_name, data.last_name].filter(Boolean).join(" ").trim() || data.username || email;
+  return { role: "project:member", name, email };
+}
