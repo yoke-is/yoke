@@ -12,7 +12,7 @@ function fixture(over: Record<string, unknown> = {}) {
   return null;
  };
  const call=vi.fn(impl);
- const open=()=>{const el=settingsView(call as never,()=>{});document.body.append(el);return el};
+ const open=()=>{const el=settingsView(call as never);document.body.append(el);return el};
  return {call,impl,open,saved:()=>saved};
 }
 it("puts a middle-default autonomy slider first and absorbs the merge control", async()=>{
