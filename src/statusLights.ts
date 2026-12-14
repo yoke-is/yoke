@@ -81,7 +81,7 @@ const beadsAsked = new Set<string>();
 /** Read every listed project's beads, or only those not read yet. */
 function readBeads(onlyNew: boolean) {
   for (const p of state.projects) {
-    if (isRemoteAgent(p) || (onlyNew && beadsAsked.has(p.id))) continue;
+    if ((state.role === "guest" && isRemoteAgent(p)) || (onlyNew && beadsAsked.has(p.id))) continue;
     beadsAsked.add(p.id);
     void loadBeadIds(p.id);
   }
