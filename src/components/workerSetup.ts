@@ -112,7 +112,9 @@ export function workerSetup(): HTMLElement {
   let timedOut = false;
   const WAIT_MS = 600_000;
   const wait = () => { signing = true; timedOut = false; deadline = Date.now() + WAIT_MS; };
-  const openSignin = (url: string) => call("open_url", { url }).catch(() => { error.textContent = "Yoke couldn't open your browser. Use “Open the sign-in page again”."; });
+  /** The sign-in page didn't open; said in the step itself so a later check doesn't wipe it. */
+  let noBrowser = false;
+  const openSignin = (url: string) => call("open_url", { url }).then(() => { noBrowser = false; }, () => { noBrowser = true; }).finally(() => paint());
   let mac = "";
   let attemptedStart = false;
   const check = button("Check this Mac", () => void run("worker_check"), "btn");
@@ -151,6 +153,7 @@ export function workerSetup(): HTMLElement {
       step ? h("div", { class: "worker-signin" },
         step.stage === "start" ? null : h("h4", {}, step.title),
         h("p", {}, step.say),
+        noBrowser && (step.stage === "waiting" || step.stage === "paste") ? h("p", { class: "worker-error" }, "Yoke couldn't open your browser. Use “Open the sign-in page again”.") : null,
         step.stage === "waiting" && c.code ? h("code", { class: "worker-code", "aria-label": "Sign-in code" }, c.code) : null,
         step.stage === "start" || step.stage === "timedOut" ? button(step.title, () => void run("worker_login"), step.stage === "start" ? "btn primary" : "btn") : null,
         step.stage === "timedOut" ? button("Keep checking", () => { wait(); void run("worker_status"); }, "btn primary") : null,
@@ -175,6 +178,7 @@ export function workerSetup(): HTMLElement {
       mac = macLabel(target.host, picked);
     }
     if (command !== "worker_status") timedOut = false;
+    if (command === "worker_login") noBrowser = false;
     if (command === "worker_start") attemptedStart = true;
     if (command === "worker_cancel") authCode.value = "";
     const mine = ++generation;
