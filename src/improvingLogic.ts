@@ -14,6 +14,6 @@ export function improvingMessage(p: Pick<Project, "name">, on: boolean): string 
     ].join("\n\n");
   return [
     `Keep improving is now off for ${p.name}. Tasks no longer end with a look back.`,
-    "Remove the improver's hourly check and let the improver agent go once it's idle. Leave the lessons already filed as they are. Reply with what you changed.",
+    "Remove the improver's hourly check, the schedule named improve, and let the improver agent go once it's idle. Leave the lessons already filed as they are. Reply with what you changed.",
   ].join("\n\n");
 }
