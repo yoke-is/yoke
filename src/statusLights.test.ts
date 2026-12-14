@@ -174,7 +174,7 @@ describe("status lights", () => {
     expect(lightOf(p)).toEqual({ color: "green", why: "1 task is in progress; 1 agent is working" });
     beads = [task("w", "in_progress"), task("t", "open", ["needs-you"])];
     await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY);
-    expect(lightOf(p)).toEqual({ color: "amber", why: "1 item needs you; 1 agent is working" });
+    expect(lightOf(p)).toEqual({ color: "amber", why: "1 task is blocked; 1 item needs you; 1 agent is working" });
     beads = [task("w", "in_progress"), task("t", "open", ["needs-you"]), task("b", "blocked")];
     await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY);
     expect(lightOf(p)?.color).toBe("red");
