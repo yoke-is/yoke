@@ -960,8 +960,9 @@ async fn chat_outbox(
         .try_state::<Arc<unblocker::Controller>>()
         .map(|r| Arc::clone(r.inner()));
     blocking(&b, move |b| {
-        let held = reviews.as_ref().is_some_and(|r| !r.may_hand_off(&id));
-        Ok(t.outbox_holding(b, &id, held, || !held && !stop.is_stopped())?)
+        let may = || reviews.as_ref().is_none_or(|r| r.may_hand_off(&id));
+        // Checked again right before each send: a review can start or be superseded mid-poll.
+        Ok(t.outbox_holding(b, &id, !may(), || !stop.is_stopped() && may())?)
     })
     .await
 }
