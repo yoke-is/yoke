@@ -589,6 +589,13 @@ pub fn tick_in(
     scope: &dyn Fn() -> Scope,
 ) -> Result<Tick, String> {
     let still_on = || scope() == Scope::On;
+    // A paused round still records what its finished requests taught it (a refusal requeued,
+    // an acknowledgement), but never recreates a log that a removal or deletion took away.
+    let may_write = || match scope() {
+        Scope::On => true,
+        Scope::Paused => path(dir, project).exists(),
+        Scope::Off => false,
+    };
     // After a write, whether the round may go on; a withdrawal forgets the log.
     let settle = || match scope() {
         Scope::On => Ok(()),
@@ -598,6 +605,10 @@ pub fn tick_in(
             Err(TURNED_OFF.to_string())
         }
     };
+    // A round that starts paused takes no lines and leaves the saved log as it was.
+    if scope() == Scope::Paused {
+        return Err(SCOPE_PAUSED.into());
+    }
     let reading_key = path(dir, project).to_string_lossy().into_owned();
     let _one = crate::sparkle::Reading::take(&reading_key);
     let mut out = Tick {
@@ -649,7 +660,7 @@ pub fn tick_in(
     // Persist collection and delivery state before any network request. A restart must not
     // turn an acknowledged read into a fresh turn or forget the conversation it belongs to.
     let keep = |log: &Log| -> Result<(), String> {
-        if still_on() {
+        if may_write() {
             write_json(&path(dir, project), log).map_err(|e| e.to_string())?;
         }
         settle()
@@ -849,7 +860,7 @@ pub fn tick_in(
     });
     out.sent_today = log.sent_today;
     out.dropped = log.cooks.values().map(|c| c.dropped).sum();
-    if still_on() {
+    if may_write() {
         write_json(&path(dir, project), &log).map_err(|e| e.to_string())?;
     }
     settle()?;
@@ -1431,22 +1442,85 @@ mod tests {
     }
 
     #[test]
-    fn a_scope_that_stops_being_current_mid_round_pauses_requests_and_keeps_the_batch() {
+    fn a_scope_that_pauses_mid_round_keeps_its_checkpoints_and_resumes_from_them() {
         let dir = tempfile::tempdir().unwrap();
         let api = LiveFake::default();
         round(dir.path(), &api, 60, 1000);
+        // The scope goes away just as the add is about to go out: the request is refused
+        // locally, and the same signal stops the round from going on.
+        let paused = std::cell::Cell::new(false);
+        let scope = || {
+            if paused.get() {
+                Scope::Paused
+            } else {
+                Scope::On
+            }
+        };
+        // The round's first request catches up on the open conversation; its second is the add.
+        let requests = std::cell::Cell::new(0);
+        let current = || {
+            requests.set(requests.get() + 1);
+            paused.set(requests.get() >= 2);
+            !paused.get()
+        };
         let guard = WhileRunning {
             api: &api,
             running: &|| true,
-            current: &|| false,
+            current: &current,
         };
-        let t = round(dir.path(), &guard, 110, 2000);
-        assert!(t.errors.iter().any(|e| e.ends_with(SCOPE_PAUSED)), "{t:?}");
-        assert_eq!(t.dropped, 0);
+        let agents = [agent(many(110), Some("DROdio"))];
+        let r = tick_in(
+            dir.path(),
+            "p1",
+            "Yoke",
+            &agents,
+            Some(&guard),
+            2000,
+            None,
+            &scope,
+        );
+        assert_eq!(r.unwrap_err(), SCOPE_PAUSED);
         assert_eq!(api.adds.borrow().len(), 1);
         let saved = load(dir.path(), "p1");
         let c = &saved.cooks["eng1"];
-        assert!(!c.pending.is_empty() || c.delivery.as_ref().is_some_and(|d| d.attempts == 0));
+        // The locally refused add doesn't count as an attempt; its reservation stays.
+        assert_eq!(
+            c.delivery.as_ref().map(|d| d.attempts),
+            Some(0),
+            "{saved:?}"
+        );
+        assert_eq!(saved.sent_today, 2);
+        let t = tick_in(
+            dir.path(),
+            "p1",
+            "Yoke",
+            &agents,
+            Some(&api),
+            3000,
+            None,
+            &|| Scope::On,
+        )
+        .unwrap();
+        assert_eq!(t.sent, 1);
+        assert_eq!(api.adds.borrow().len(), 2);
+        assert_eq!(load(dir.path(), "p1").sent_today, 2);
+    }
+
+    #[test]
+    fn a_paused_round_never_recreates_a_removed_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = tick_in(
+            dir.path(),
+            "p1",
+            "Yoke",
+            &[agent(many(60), Some("DROdio"))],
+            None,
+            1000,
+            None,
+            &|| Scope::Paused,
+        );
+        assert_eq!(r.unwrap_err(), SCOPE_PAUSED);
+        assert!(!path(dir.path(), "p1").exists());
     }
 
     #[test]

@@ -1739,13 +1739,7 @@ fn session_scope(b: &KitchenBridge) -> Result<SessionScope, auth::AuthError> {
     }
 }
 fn session_current(b: &KitchenBridge, scope: &SessionScope) -> bool {
-    match &scope.user {
-        Some(user) => with_memory(b, |a| {
-            Ok(a.user == user && scope.epoch.is_some() && a.session_epoch()? == scope.epoch)
-        })
-        .unwrap_or(false),
-        None => matches!(memory_managed(b), Ok(false)),
-    }
+    session_state(scope, &session_now(b), Some(true)) == sessions::Scope::On
 }
 /// Who Memory belongs to now, as a session round sees it.
 enum SessionNow {
@@ -1797,6 +1791,8 @@ fn session_same_person(scope: &SessionScope, now: &SessionNow) -> bool {
     match (&scope.user, now) {
         (None, SessionNow::Unmanaged) => true,
         (Some(u), SessionNow::Person { user, .. }) => u == user,
+        // The account couldn't be read: it may well still be this person's.
+        (Some(_), SessionNow::Unknown) => true,
         _ => false,
     }
 }
@@ -3326,6 +3322,7 @@ mod tests {
             session_state(&ada, &SessionNow::Unknown, Some(true)),
             Paused
         );
+        assert!(session_same_person(&ada, &SessionNow::Unknown));
         assert_eq!(
             session_state(&ada, &SessionNow::Unmanaged, Some(true)),
             Paused
