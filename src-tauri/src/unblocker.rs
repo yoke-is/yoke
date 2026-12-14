@@ -294,6 +294,8 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
 
 struct Live {
     bridge: Arc<KitchenBridge>,
+    /// The app's chat threads, so a review's recovery notes share its writes.
+    threads: Arc<crate::chat::Threads>,
     guest: Arc<guest::Guest>,
     stop: Arc<stop::Stop>,
     state: Mutex<State>,
@@ -327,7 +329,9 @@ impl Port for LivePort<'_> {
         beads::list(&self.live.bridge, p)
     }
     fn dispatch(&self, p: &Project, id: &str, text: &str) -> Result<()> {
-        self.live.bridge.send_background_review(p, id, text)
+        self.live
+            .bridge
+            .send_background_review(p, id, text, &self.live.threads)
     }
     fn finished(&self, p: &Project, id: &str) -> Result<bool> {
         let replies = self.live.bridge.poll_replies(p, id)?;
@@ -357,6 +361,7 @@ pub struct Controller {
 impl Controller {
     pub fn new(
         bridge: Arc<KitchenBridge>,
+        threads: Arc<crate::chat::Threads>,
         guest: Arc<guest::Guest>,
         stop: Arc<stop::Stop>,
     ) -> std::io::Result<Self> {
@@ -370,6 +375,7 @@ impl Controller {
         Ok(Self {
             live: Arc::new(Live {
                 bridge,
+                threads,
                 guest,
                 stop,
                 state: Mutex::new(state),
@@ -980,7 +986,12 @@ mod bridge_tests {
         let p = rig.project("local", "k", "/project");
         let id = store::new_id();
         rig.bridge
-            .send_background_review(&p, &id, "Review blocked tasks")
+            .send_background_review(
+                &p,
+                &id,
+                "Review blocked tasks",
+                &crate::chat::Threads::new(rig.bridge.store().dir()),
+            )
             .unwrap();
         let first = rig
             .calls()
@@ -1003,7 +1014,12 @@ mod bridge_tests {
         policy.automatic_deploys = Some(false);
         risk::save(rig.bridge.store().dir(), &policy).unwrap();
         rig.bridge
-            .send_background_review(&p, &store::new_id(), "Review blocked tasks")
+            .send_background_review(
+                &p,
+                &store::new_id(),
+                "Review blocked tasks",
+                &crate::chat::Threads::new(rig.bridge.store().dir()),
+            )
             .unwrap();
         let second = rig
             .calls()
@@ -1041,6 +1057,7 @@ mod privacy_tests {
         assert_ne!(guest.mode(), guest::Mode::Host);
         let controller = Controller::new(
             Arc::clone(&bridge),
+            Arc::new(crate::chat::Threads::new(bridge.store().dir())),
             guest,
             Arc::new(stop::Stop::load(bridge.store().dir())),
         )
@@ -1154,6 +1171,7 @@ mod roundtrip_tests {
         let bridge = Arc::new(rig.bridge);
         let controller = Controller::new(
             Arc::clone(&bridge),
+            Arc::new(crate::chat::Threads::new(bridge.store().dir())),
             Arc::new(guest::Guest::new(bridge.store().dir().to_path_buf())),
             Arc::new(stop::Stop::load(bridge.store().dir())),
         )
@@ -1210,6 +1228,7 @@ mod roundtrip_tests {
         guest.choose_host().unwrap();
         let controller = Controller::new(
             Arc::clone(&bridge),
+            Arc::new(crate::chat::Threads::new(bridge.store().dir())),
             guest,
             Arc::new(stop::Stop::load(bridge.store().dir())),
         )
@@ -1286,7 +1305,12 @@ mod roundtrip_tests {
         let p = rig.project("box", "chef", "/work/chef");
         let id = store::new_id();
         rig.bridge
-            .send_background_review(&p, &id, "Review blocked tasks")
+            .send_background_review(
+                &p,
+                &id,
+                "Review blocked tasks",
+                &crate::chat::Threads::new(rig.bridge.store().dir()),
+            )
             .unwrap();
         let replies = rig.dir.path().join(".yoke/replies");
         std::fs::create_dir_all(&replies).unwrap();

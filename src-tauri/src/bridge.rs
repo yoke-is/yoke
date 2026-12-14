@@ -1052,14 +1052,19 @@ impl KitchenBridge {
     }
 
     /// A scheduled review has a durable reply id and is never recorded as a human ask.
-    pub fn send_background_review(&self, project: &Project, id: &str, text: &str) -> Result<()> {
+    pub fn send_background_review(
+        &self,
+        project: &Project,
+        id: &str,
+        text: &str,
+        threads: &crate::chat::Threads,
+    ) -> Result<()> {
         let (_, agent) = chief_of_staff(project);
         let author = Author {
             role: Role::Automatic,
             name: "Yoke automatic review".into(),
             ..Author::default()
         };
-        let threads = crate::chat::Threads::new(self.store.dir());
         self.send_ticket_id_with(
             project,
             agent,
@@ -1068,7 +1073,7 @@ impl KitchenBridge {
             None,
             &author,
             &project.id,
-            &threads,
+            threads,
         )
         .map(|_| ())
     }
@@ -1118,7 +1123,8 @@ impl KitchenBridge {
                 match crate::remote_recovery::prepare(self, threads, thread, project, agent) {
                     Ok(recovered) => recovered,
                     Err(error) => {
-                        if author.role != Role::Agent
+                        // Only a person's own message is theirs to follow up.
+                        if !matches!(author.role, Role::Agent | Role::Automatic)
                             && crate::remote_recovery::running(self).is_ok()
                         {
                             if let Err(note_error) = crate::remote_recovery::note(threads, thread, project, agent, "<!-- yoke:needs-answer -->\nRemote recovery could not finish. Message not delivered; review the remote agent in Yoke.") {
