@@ -13,7 +13,7 @@ export interface Availability {
   stopped: boolean;
   can_retry?: boolean;
 }
-export const availability = { value: null as Availability | null, busy: false, open: false, choices: null as Destination[] | null, error: null as string | null, choosingAway: false };
+export const availability = { value: null as Availability | null, busy: false, open: false, choices: null as Destination[] | null, error: null as string | null, choicesError: null as string | null, choosingAway: false };
 let generation = 0;
 let reading = false;
 
@@ -52,8 +52,8 @@ export async function availabilitySettings(away = false) {
   render();
   if (!availability.open) return;
   // Read again on every open: Plow may have been connected since.
-  try { availability.choices = await call<Destination[]>("presence_destinations"); }
-  catch (e) { availability.error = (e as UiError).message; availability.choices = []; }
+  try { availability.choices = await call<Destination[]>("presence_destinations"); availability.choicesError = null; }
+  catch (e) { availability.choicesError = (e as UiError).message; availability.choices = []; }
   render();
 }
 export async function setAvailability(mode: "here" | "away") {
