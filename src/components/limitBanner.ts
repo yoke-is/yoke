@@ -21,6 +21,9 @@ export async function refreshLimits(): Promise<void> {
   // A failed read of the move log keeps the last one: the accounts still drew.
   const log = await call<{ last: LastMove | null; held: HeldCook[] }>("agent_last_move").catch(() => null);
   if (log) ({ last: lastMove, held } = log);
+  // A failed press's reason goes once nothing it was about is left: no agent paused on a limit, no move to undo.
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (!pauseBanner(accounts, pausedCooks(), nowSec, held) && !movedLine(lastMove, nowSec)) problem = null;
   render();
 }
 
