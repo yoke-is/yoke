@@ -26,6 +26,7 @@ describe("the phone's Stop", () => {
       { kind: "mismatch", mac: "imac" },
       { kind: "removed", mac: "imac" },
       { kind: "retired", mac: "imac" },
+      { kind: "deleted", mac: "imac" },
     ] as Link[]) {
       expect(stopView({ kind: "idle" }, link)).toBeNull();
     }
