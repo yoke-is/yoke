@@ -65,10 +65,13 @@ const mockAccount = (id: string, provider: string, label: string, over: Record<s
   expected_email: null, keychain: !id.endsWith("-default") && provider === "claude", logged_in: true, email: null, warning: null, meter: null, tap: false, pending: false, ...over,
 });
 const meterOf = (...used: number[]) => ({ windows: used.map((u, i) => ({ name: i ? "7-day" : "5-hour", used_percent: u, resets_at: nowSec() + (i ? 400000 : 7200) })), plan: null, as_of: nowSec(), source: "kitchen" });
+// The plan-limit banner: `?accounts&limit=96` sets the first account's 5-hour use; `&solo` leaves
+// it the only Claude account, so the banner says Yoke will stop soon.
+const limitPct = Number(params.get("limit") ?? 62);
 const savedAccounts: Record<string, unknown>[] = params.has("accounts")
   ? [
-      mockAccount("claude-default", "claude", "This Mac's Claude login", { email: "me@example.com", meter: meterOf(62, 81) }),
-      mockAccount("01jwork", "claude", "work@example.com", { email: "work@example.com", meter: meterOf(12, 34) }),
+      mockAccount("claude-default", "claude", "This Mac's Claude login", { email: "me@example.com", meter: meterOf(limitPct, 81) }),
+      ...(params.has("solo") ? [] : [mockAccount("01jwork", "claude", "work@example.com", { email: "work@example.com", meter: meterOf(12, 34) })]),
       mockAccount("codex-default", "codex", "This Mac's Codex login"),
     ]
   : [];

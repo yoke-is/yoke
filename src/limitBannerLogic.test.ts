@@ -1,0 +1,77 @@
+import { describe, expect, it } from "vitest";
+import type { AccountView } from "./accounts";
+import { limitBanner, worstWindow } from "./limitBannerLogic";
+
+const NOW = 1_000_000;
+const HOUR = 3600;
+
+function acct(id: string, label: string, windows: [string, number][] | null, extra: Partial<AccountView> = {}): AccountView {
+  return {
+    id,
+    provider: "claude",
+    label,
+    dir: id === "claude-default" ? "" : `/acc/${id}`,
+    expected_email: null,
+    logged_in: true,
+    email: null,
+    warning: null,
+    meter: windows && { windows: windows.map(([name, used_percent]) => ({ name, used_percent, resets_at: NOW + 2 * HOUR })), plan: null, as_of: NOW, source: "kitchen" },
+    tap: true,
+    pending: false,
+    ...extra,
+  };
+}
+
+describe("limitBanner", () => {
+  it("stays hidden below 80%, and when no account has a reading", () => {
+    expect(limitBanner([acct("a", "Main", [["5h", 79.4], ["7d", 40]])], NOW)).toBeNull();
+    expect(limitBanner([acct("a", "Main", null)], NOW)).toBeNull();
+    expect(limitBanner([], NOW)).toBeNull();
+  });
+
+  it("turns blue at 80, yellow at 90 and red at 95, on the most-used window", () => {
+    expect(limitBanner([acct("a", "Main", [["5h", 10], ["7d", 80]])], NOW)?.level).toBe("info");
+    expect(limitBanner([acct("a", "Main", [["5h", 90]])], NOW)?.level).toBe("warn");
+    expect(limitBanner([acct("a", "Main", [["5h", 94.9]])], NOW)?.level).toBe("warn");
+    expect(limitBanner([acct("a", "Main", [["5h", 95]])], NOW)?.level).toBe("danger");
+  });
+
+  it("says Yoke will stop soon when there is no other account to use", () => {
+    const b = limitBanner([acct("a", "Main", [["5h", 20], ["7d", 96.2]])], NOW);
+    expect(b).toEqual({
+      level: "danger",
+      text: "Claude account “Main” is at 96% of its weekly limit. Agents on it pause at 100% until it resets in 2h. There's no other Claude account signed in, so Yoke will stop working soon. Add one in Settings → Accounts.",
+    });
+  });
+
+  it("at 80% says agents keep working, without warning of a stop", () => {
+    const b = limitBanner([acct("a", "Main", [["5h", 81]])], NOW)!;
+    expect(b.text).toContain("Agents keep working; at 100% they pause until it resets in 2h.");
+    expect(b.text).not.toContain("stop working");
+  });
+
+  it("names another signed-in account of the same kind that has room", () => {
+    const b = limitBanner([acct("a", "Main", [["5h", 91]]), acct("b", "Work Max", [["5h", 30]])], NOW)!;
+    expect(b.text).toContain("“Work Max” is also signed in and has room.");
+    expect(b.text).not.toContain("stop working");
+  });
+
+  it("doesn't claim room it can't see, and ignores other kinds and signed-out accounts", () => {
+    const unread = limitBanner([acct("a", "Main", [["5h", 91]]), acct("b", "Spare", null)], NOW)!;
+    expect(unread.text).toContain("“Spare” is also signed in; its usage isn't known yet.");
+    const busy = limitBanner([acct("a", "Main", [["5h", 91]]), acct("b", "Spare", [["5h", 85]])], NOW)!;
+    expect(busy.text).toContain("Yoke will stop working soon");
+    const codex = acct("c", "Codex Pro", [["5h", 5]], { provider: "codex" });
+    const out = acct("d", "Old", [["5h", 5]], { logged_in: false });
+    expect(limitBanner([acct("a", "Main", [["5h", 91]]), codex, out], NOW)!.text).toContain("Yoke will stop working soon");
+  });
+
+  it("picks the account closest to its limit and ignores windows that have reset", () => {
+    const stale = acct("a", "Main", [["5h", 99]]);
+    stale.meter!.windows[0].resets_at = NOW - 1;
+    expect(worstWindow(stale, NOW)).toBeNull();
+    expect(limitBanner([stale], NOW)).toBeNull();
+    const b = limitBanner([acct("a", "Main", [["5h", 82]]), acct("b", "Work", [["5h", 93]], { provider: "codex" })], NOW)!;
+    expect(b.text).toMatch(/^Codex account “Work” is at 93% of its 5-hour limit/);
+  });
+});
