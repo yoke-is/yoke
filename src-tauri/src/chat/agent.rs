@@ -128,7 +128,7 @@ impl Threads {
             source,
             post,
             deliver,
-            &crate::agent_transport::Ssh::new(bridge),
+            &crate::agent_transport::Ssh::in_threads(bridge, self),
         )
     }
 
@@ -154,7 +154,17 @@ impl Threads {
             } if file == &post.file && old.as_ref().is_none_or(|old| old == &hash) => Some(id),
             _ => None,
         }) {
-            if !self.dispatch_confirmed(id) {
+            let result_id = format!("not-delivered-{id}");
+            if events
+                .iter()
+                .any(|event| matches!(event, Event::AgentChat { id, .. } if id == &result_id))
+            {
+                self.not_delivered_note(
+                    &source.id,
+                    id,
+                    crate::remote_recovery::running(bridge).is_ok(),
+                )?;
+            } else if !self.dispatch_confirmed(id) {
                 self.uncertain_note(&source.id, id)?;
             } else {
                 self.agent_note(
@@ -285,8 +295,17 @@ impl Threads {
         }
         if let Err(error) = transport.send(&target, &cook, &message) {
             eprintln!("yoke: agent request {id}: {error}");
-            self.uncertain_note(&source.id, &id)?;
-            crate::store::write_json(&self.dispatch_path(&id), &false)?;
+            if matches!(error, BridgeError::NotDelivered(_)) {
+                self.not_delivered_note(&source.id, &id, deliver())?;
+                if let Err(error) = crate::store::write_json(&self.dispatch_path(&id), &false) {
+                    crate::report::record(&format!(
+                        "not-delivered receipt could not be saved: {error}"
+                    ));
+                }
+            } else {
+                self.uncertain_note(&source.id, &id)?;
+                crate::store::write_json(&self.dispatch_path(&id), &false)?;
+            }
         } else {
             crate::store::write_json(&self.dispatch_path(&id), &true)?;
         }
@@ -329,7 +348,7 @@ impl Threads {
             (request, routed),
             Some(id.clone()),
             deliver,
-            &crate::agent_transport::Ssh::new(bridge),
+            &crate::agent_transport::Ssh::in_threads(bridge, self),
         )? {
             return Err(invalid("requests are paused by Stop"));
         }
@@ -355,6 +374,35 @@ impl Threads {
     /// attempt ended unconfirmed. Missing while the attempt is under way.
     pub(super) fn dispatch_path(&self, id: &str) -> PathBuf {
         self.dir.join("agent-dispatches").join(format!("{id}.json"))
+    }
+
+    fn not_delivered_note(&self, thread: &str, request: &str, attention: bool) -> Result<()> {
+        let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        let events = self.load(thread)?;
+        let id = format!("not-delivered-{request}");
+        if events
+            .iter()
+            .any(|event| matches!(event, Event::AgentChat { id: old, .. } if old == &id))
+        {
+            return Ok(());
+        }
+        let Some(to) = events.iter().find_map(|event| match event {
+            Event::AgentChat {
+                id,
+                from,
+                reply_to: None,
+                ..
+            } if id == request => Some(from.clone()),
+            _ => None,
+        }) else {
+            return Err(invalid("missing agent request"));
+        };
+        self.append(thread, &[Event::AgentChat {
+            id, at: now_ms(), from: AgentPeer { name: "Yoke".into(), project: thread.into(), mac: None }, to,
+            text: format!("{}Agent message was not delivered. Review the remote agent before submitting a new request. It was not resent automatically.", if attention { "<!-- yoke:needs-answer -->\n" } else { "" }),
+            file: None, reply_to: Some(request.into()), is_final: true, request_hash: None, activity: None, observed: None, resend_of: None,
+        }])?;
+        Ok(())
     }
 
     pub(super) fn dispatch_confirmed(&self, id: &str) -> bool {
@@ -771,7 +819,7 @@ mod tests {
     }
 
     #[test]
-    fn uncertain_delivery_is_not_retried_after_a_restart() {
+    fn failed_remote_preflight_is_not_retried_after_a_restart() {
         let rig = crate::bridge::tests::Rig::new();
         let source = rig.project("box", "ad", "/");
         let source = rig.bridge.store().set_chief(&source.id, "AD").unwrap();
@@ -780,9 +828,12 @@ mod tests {
         request(&rig, &source, "ask.md", "AD", "@AP hello");
         let t = Threads::new(rig.bridge.store().dir());
         let first = t.outbox(&rig.bridge, &source.id).unwrap();
-        assert!(
-            matches!(&first.events[..], [Event::AgentChat { .. }, Event::Posted { text, .. }] if text.contains("could not confirm delivery") && text.contains("will not resend automatically"))
-        );
+        assert!(matches!(
+            first.events.first(),
+            Some(Event::AgentChat { .. })
+        ));
+        assert!(first.events.iter().any(|event| matches!(event, Event::AgentChat { text, .. } if text.contains("was not delivered") && text.contains("not resent automatically"))));
+        assert!(open_messages(&first.events, now_ms()).is_empty());
         // The outbox ack may have failed; the same claimed filename still must
         // not cause a second dispatch or duplicate the explanation.
         request(&rig, &source, "ask.md", "AD", "@AP hello");
@@ -798,8 +849,23 @@ mod tests {
         let rig = crate::bridge::tests::Rig::new();
         let source = rig.project("box", "ad", "/");
         let source = rig.bridge.store().set_chief(&source.id, "AD").unwrap();
-        let target = rig.project("down", "ap", "/");
+        let target = rig.project("box", "ap", "/");
         rig.bridge.store().set_chief(&target.id, "AP").unwrap();
+        // The remote agent is reachable, but the ticket's outcome is unknown.
+        let tool = rig.dir.path().join("kitchen");
+        let original = fs::read_to_string(&tool).unwrap();
+        let line = original
+            .lines()
+            .find(|line| line.trim_start().starts_with("ticket)"))
+            .unwrap();
+        fs::write(
+            &tool,
+            original.replace(
+                line,
+                "  ticket) echo 'connection closed after write' >&2; exit 1 ;;",
+            ),
+        )
+        .unwrap();
         request(&rig, &source, "ask.md", "AD", "@AP hello");
         let t = Threads::new(rig.bridge.store().dir());
         fs::create_dir_all(&t.dir).unwrap();
@@ -808,6 +874,47 @@ mod tests {
         t.outbox(&rig.bridge, &source.id).unwrap();
         assert!(
             matches!(&t.load(&source.id).unwrap()[..], [Event::AgentChat { .. }, Event::Posted { text, .. }] if text.contains("could not confirm delivery"))
+        );
+    }
+
+    #[test]
+    fn uncertain_ticket_failure_is_not_retried_after_restart() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = rig.project("box", "ad", "/");
+        let source = rig.bridge.store().set_chief(&source.id, "AD").unwrap();
+        let target = rig.project("box", "ap", "/");
+        rig.bridge.store().set_chief(&target.id, "AP").unwrap();
+        let tool = rig.dir.path().join("kitchen");
+        let original = fs::read_to_string(&tool).unwrap();
+        let line = original
+            .lines()
+            .find(|line| line.trim_start().starts_with("ticket)"))
+            .unwrap();
+        assert!(line.trim_end().ends_with(";;"));
+        let modified = original.replace(
+            line,
+            "  ticket) echo 'connection closed after write' >&2; exit 1 ;;",
+        );
+        assert_ne!(modified, original);
+        fs::write(tool, modified).unwrap();
+        request(&rig, &source, "ask.md", "AD", "@AP hello");
+        let t = Threads::new(rig.bridge.store().dir());
+        let first = t.outbox(&rig.bridge, &source.id).unwrap().events;
+        assert!(first.iter().any(|event| matches!(event, Event::Posted { text, .. } if text.contains("could not confirm delivery"))));
+        request(&rig, &source, "ask.md", "AD", "@AP hello");
+        assert_eq!(
+            Threads::new(rig.bridge.store().dir())
+                .outbox(&rig.bridge, &source.id)
+                .unwrap()
+                .events,
+            first
+        );
+        assert_eq!(
+            rig.calls()
+                .iter()
+                .filter(|call| call[0] == "ticket")
+                .count(),
+            1
         );
     }
 

@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const project = (id: string, name: string) => ({ id, name, folder: "/", kitchen: { host: "local", name: id } });
@@ -68,5 +69,24 @@ describe("agent allocation", () => {
     expect(d.textContent).toContain("Concierges don't follow this split yet");
     expect(d.textContent).toContain("Once Concierges follow this split, 0% pauses a project and a project with no ready work lends its agents to the others.");
     expect(d.querySelector(".alloc-rules")).toBeNull();
+  });
+});
+
+describe("allocation bar layout", () => {
+  const css = readFileSync("src/styles.css", "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const rule = (selector: string) =>
+    [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => m[1].split(",").map((s) => s.trim()).includes(selector)).map((m) => m[2]).join(";");
+
+  // A divider beside a 0% share sits on the bar's edge. Clipped there, it is a 2px sliver a
+  // pointer can't catch, and the share can't be dragged back.
+  it("doesn't clip a divider that sits on the bar's edge", () => {
+    expect(rule(".alloc-bar")).not.toMatch(/overflow\s*:\s*(hidden|clip)/);
+  });
+
+  it("gives each divider a grab area wider than its line", () => {
+    const grab = rule(".alloc-divider::before");
+    expect(grab).toMatch(/position\s*:\s*absolute/);
+    const inset = grab.match(/inset\s*:\s*0\s+-(\d+)px/);
+    expect(Number(inset?.[1] ?? 0)).toBeGreaterThanOrEqual(4);
   });
 });

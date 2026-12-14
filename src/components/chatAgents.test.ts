@@ -51,12 +51,12 @@ it("refreshes pill status colors from the same task and live state as the agents
  expect(color()).toContain("mark-green");
  chat.beadClaims.set("p", new Map([["cx-g", "yoke-work"]]));
  chat.beadColumns.set("p", new Map([["yoke-work", "blocked"]]));
- expect(markColor(project as never, agent).color).toBe("red");
- expect(color()).toContain("mark-red");
- chat.beadColumns.set("p", new Map([["yoke-work", "in_progress"]]));
- chat.beadNeedsYou.set("p", new Set(["yoke-work"]));
  expect(markColor(project as never, agent).color).toBe("amber");
  expect(color()).toContain("mark-amber");
+ chat.beadColumns.set("p", new Map([["yoke-work", "in_progress"]]));
+ chat.beadNeedsYou.set("p", new Set(["yoke-work"]));
+ expect(markColor(project as never, agent).color).toBe("red");
+ expect(color()).toContain("mark-red");
  chat.beadClaims.delete("p"); chat.beadColumns.delete("p"); chat.beadNeedsYou.delete("p");
  app.state.status.set("p", { kitchen_id: "k", agents: [{ ...agent, state: "idle" }] });
  expect(color()).toContain("mark-gray");

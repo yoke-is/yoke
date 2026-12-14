@@ -34,7 +34,7 @@ export function remoteProblem(p: Project, st: KitchenStatus | UiError | "loading
   const where = isRemoteAgent(p) ? p.name : p.kitchen.host;
   if ("kind" in st) {
     if (st.kind === "unreachable") {
-      if (/host key verification failed|remote host identification has changed/i.test(st.message)) return { label: "Mac identity unverified", action: `Verify the identity of ${where} before reconnecting.` };
+      if (/host key verification failed|remote host identification has changed|couldn't confirm that the Mac answering/i.test(st.message)) return { label: "Mac identity unverified", action: `Verify the identity of ${where} before reconnecting.` };
       if (/load key\b|bad (?:owner|permissions)|unprotected private key file|are too open/i.test(st.message)) return { label: "SSH access unavailable", action: "Check SSH access on this Mac." };
       if (/permission denied\s*\(|permission denied, please try again|too many authentication failures|authentication failed/i.test(st.message)) return { label: "Connection needs attention", action: `Check Remote Login access on ${where}.` };
     }
