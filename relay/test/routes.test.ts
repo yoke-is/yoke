@@ -27,6 +27,7 @@ describe("production routes on yoke.is", () => {
     "https://yoke.is/api/orgs/org_9",
     "https://yoke.is/api/memory/moments",
     "https://yoke.is/api/health",
+    "https://yoke.is/api/account",
   ])("sends %s to the relay", (url) => {
     expect(routed(url)).toBe(true);
   });

@@ -287,6 +287,28 @@ custom-moment pagination. Switching off blocks subsequent requests and preserves
 cached memories. An already admitted request can finish; revocation/settlement
 send accounting metadata only. No relay deployment or real provisioning was run.
 
+### Account deletion (not deployed)
+
+`DELETE /api/account` deletes the caller's Yoke account and cannot be undone. It
+requires a valid Clerk OAuth bearer token; the verified subject is the account,
+and any id in the URL or body is ignored. Requests are rate-limited per person.
+Both the `SPARKLE_PARTNER_KEY` and `CLERK_SECRET_KEY` Worker secrets are required;
+without either the route answers 503 `account_deletion_unavailable` and calls no one.
+
+1. The person's Memory is purged first, through their `CreditAccount` (the same path
+   as `DELETE /api/memory/member`). If that fails the answer is 502
+   `memory_purge_failed` and Clerk is not touched, so the same token can retry.
+2. Only then is the Clerk user deleted (`DELETE {CLERK_API_URL}/v1/users/<user>`,
+   default `https://api.clerk.com`), which ends their sessions and memberships. A 404
+   counts as already deleted, so a retry after a lost answer succeeds. Any other
+   failure is 502 `account_deletion_failed`; retrying purges again (a no-op) and
+   tries Clerk again.
+
+Success is 204, no-store. Upstream bodies and exceptions are never returned. The
+credit ledger's receipts stay; with the Clerk user gone nobody can sign in as that
+subject to spend what is left. The app then clears the person's Memory cache on
+that Mac and signs out there.
+
 ### Credit accounts (not deployed)
 
 `GET /api/credits` requires a valid Clerk OAuth bearer token. The verified subject
