@@ -20,6 +20,10 @@ export const BACKLOG_MAX = 500;
 export const YJS_BACKLOG_MAX = 500;
 export const BACKLOG_MS = 24 * 60 * 60 * 1000;
 export const INVITE_MS = 7 * 24 * 60 * 60 * 1000;
+/** How long an expired invite is kept, so redeeming it still answers "expired" rather than "unknown". */
+export const INVITE_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+/** Cleanup waits this long past the first item due, so one wake-up removes a batch rather than one row. */
+export const CLEANUP_SLACK_MS = 60 * 60 * 1000;
 export const MAX_BODY = 256 * 1024;
 /** How long a Clerk membership lookup is trusted before it is asked again. */
 export const MEMBER_TTL_MS = 5 * 60 * 1000;
@@ -198,6 +202,7 @@ export class Room extends DurableObject<RoomEnv> {
       const secret = randomToken();
       const expires = Date.now() + INVITE_MS;
       this.sql.exec("INSERT INTO invites (id, hash, expires) VALUES (?, ?, ?)", id, await sha256(secret), expires);
+      await this.schedule();
       return json({ id, secret, expires }, 201);
     }
     let m = pathname.match(/^\/invites\/([0-9a-f]{16})$/);
@@ -259,7 +264,10 @@ export class Room extends DurableObject<RoomEnv> {
     const { name, email } = caller.person;
     // So the host can offer Admit without polling /members. It ages out of the backlog like any frame,
     // so a host back after longer than that reads /members once after its hello.
-    if (added) this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name, email });
+    if (added) {
+      this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name, email });
+      await this.schedule();
+    }
     return json({ member, name, email }, 201);
   }
 
@@ -321,10 +329,25 @@ export class Room extends DurableObject<RoomEnv> {
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  /** Wakes for the earliest of: an auth deadline, a token's expiry, a membership due to be asked again. */
+  /** Deletes what nobody can read any more: frames past the backlog window and long-expired invites. */
+  private prune(now: number) {
+    this.sql.exec("DELETE FROM frames WHERE ts < ?", now - BACKLOG_MS);
+    this.sql.exec("DELETE FROM invites WHERE expires < ?", now - INVITE_KEEP_MS);
+  }
+
+  /** When the oldest frame or expired invite becomes due for prune(), or Infinity if nothing will. */
+  private cleanupDue(): number {
+    const row = this.sql
+      .exec<{ f: number | null; i: number | null }>("SELECT (SELECT min(ts) FROM frames) f, (SELECT min(expires) FROM invites) i")
+      .one();
+    const due = Math.min(row.f === null ? Infinity : row.f + BACKLOG_MS, row.i === null ? Infinity : row.i + INVITE_KEEP_MS);
+    return due + CLEANUP_SLACK_MS;
+  }
+
+  /** Wakes for the earliest of: an auth deadline, a token's expiry, a membership due to be asked again, stored data to prune. */
   private async schedule() {
     const now = Date.now();
-    let next = Infinity;
+    let next = this.exists() ? this.cleanupDue() : Infinity;
     for (const ws of this.ctx.getWebSockets()) {
       // A socket already closing needs no wake-up, and its passed deadline would loop the alarm.
       if (ws.readyState !== WebSocket.OPEN) continue;
@@ -341,6 +364,7 @@ export class Room extends DurableObject<RoomEnv> {
   /** Closes sockets that never authenticated, whose token expired, or whose person left the org. */
   async alarm(): Promise<void> {
     const now = Date.now();
+    if (this.exists()) this.prune(now);
     const recheck = new Set<string>();
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment() as Attachment;
