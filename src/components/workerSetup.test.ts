@@ -110,10 +110,10 @@ it('offers to repair setup history Yoke cannot read, from a check or a refused s
  app.call.mockResolvedValueOnce({phase:'blocked',cleanup_pending:true,free_gb:0,tools:[],detail:"Worker cleanup history couldn't be read. Existing agents were kept."});
  click(view,'Check this Mac');await flush();
  expect(repair()).toBeDefined();
- app.call.mockResolvedValueOnce({phase:'blocked',cleanup_pending:true,free_gb:0,tools:[],detail:'Set aside unreadable setup history (worker-cleanup.json). The supervisor may still be running.'});
+ app.call.mockResolvedValueOnce({phase:'blocked',cleanup_pending:true,free_gb:0,tools:[],detail:"Set aside setup history Yoke couldn't read (pending cleanups), keeping copies of the originals in Yoke's data folder. The supervisor may still be running."});
  repair()!.click();await flush();
  expect(app.call.mock.calls.at(-1)?.[1].action).toBe('repair_history');
- expect(view.textContent).toContain('Set aside unreadable setup history');
+ expect(view.textContent).toContain("Set aside setup history Yoke couldn't read");
  expect(repair()).toBeUndefined();
  app.call.mockRejectedValueOnce({kind:'refused',message:"Worker engine history couldn't be read."}).mockRejectedValueOnce(new Error('no status'));
  click(view,'Retry setup');await flush();

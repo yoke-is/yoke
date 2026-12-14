@@ -1,11 +1,12 @@
-// A newly added project can be removed with Undo; swarms are always independent.
+// A newly added project can be removed with Undo, and a project Yoke gave its own swarm
+// can be moved back to the swarm it shared.
 import { call, loadProjects, render, state } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { undoHint, type ProjectAction } from "../teamLogic";
 
-/** Latest undoable add, read from disk. Automatic swarm separation is not optional. */
+/** Latest undoable action on each project, read from disk. */
 const done = new Map<string, ProjectAction>();
 const read = new Set<string>();
 let working: string | null = null;
@@ -22,7 +23,7 @@ export async function noteLatest(id: string) {
   try {
     const a = await call<ProjectAction | null>("last_project_action", { id });
     if ((changed.get(id) ?? 0) !== at) return;
-    if (a?.kind === "added") done.set(id, a);
+    if (a) done.set(id, a);
     else done.delete(id);
   } catch {
     // Read again later, as the offer is.
