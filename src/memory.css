@@ -75,6 +75,13 @@
 .memory .mem-row.saved { display: flex; flex-direction: column; align-items: stretch; gap: 2px; padding: 6px 0; }
 .memory .mem-row.saved .mem-open { display: flex; align-items: baseline; gap: 8px; width: 100%; text-align: left; padding: 0; border: 0; background: none; }
 .memory .mem-row.saved > .mem-credit { padding-left: 36px; }
+.memory .mem-saved-line { display: flex; align-items: flex-start; gap: 8px; }
+.memory .mem-saved-line .mem-open { flex: 1; min-width: 0; }
+.memory .mem-actions { display: flex; gap: 2px; flex: none; margin-right: 22px; }
+.memory .mem-action { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: var(--radius-control); color: var(--muted); cursor: pointer; }
+.memory .mem-action:hover, .memory .mem-action:focus-visible { color: var(--ink); background: rgba(21, 20, 15, .06); }
+.memory .mem-action:disabled { opacity: .45; cursor: default; }
+.memory .mem-deleted .mem-undo { border: 1px solid var(--rule); border-radius: var(--radius-control); padding: 1px 8px; color: var(--ink); cursor: pointer; }
 .memory .mem-edit-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 
 .memory .mem-redaction { margin: 0; padding: 8px 22px; color: var(--muted); border-bottom: 1px solid var(--rule); }
