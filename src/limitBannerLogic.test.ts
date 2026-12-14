@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AccountView } from "./accounts";
-import { limitBanner, worstWindow } from "./limitBannerLogic";
+import { limitBanner, pauseBanner, worstWindow } from "./limitBannerLogic";
 
 const NOW = 1_000_000;
 const HOUR = 3600;
@@ -40,7 +40,7 @@ describe("limitBanner", () => {
     const b = limitBanner([acct("a", "Main", [["5h", 20], ["7d", 96.2]])], NOW);
     expect(b).toEqual({
       level: "danger",
-      text: "Claude account “Main” is at 96% of its weekly limit. Agents on it pause at 100% until it resets in 2h. There's no other Claude account signed in, so Yoke will stop working soon. Add one in Settings → Accounts.",
+      text: "Claude account “Main” is at 96% of its weekly limit. Agents on it pause at 100% until it resets in 2h. There's no other Claude account with room, so Yoke will stop working soon. Add one in Settings → Accounts.",
     });
   });
 
@@ -73,5 +73,30 @@ describe("limitBanner", () => {
     expect(limitBanner([stale], NOW)).toBeNull();
     const b = limitBanner([acct("a", "Main", [["5h", 82]]), acct("b", "Work", [["5h", 93]], { provider: "codex" })], NOW)!;
     expect(b.text).toMatch(/^Codex account “Work” is at 93% of its 5-hour limit/);
+  });
+});
+
+describe("pauseBanner", () => {
+  const spend = "rate_limit: You've hit your monthly spend limit · your weekly limit resets 3pm";
+
+  it("says Yoke paused on the account kitchen's limit pause names, in red", () => {
+    const b = pauseBanner([acct("claude-default", "Main", [["5h", 6]])], [{ paused: spend, backend: "claude" }], NOW);
+    expect(b).toEqual({
+      level: "danger",
+      text: "Yoke paused: “Main” hit its limit. 1 agent on it is waiting until it resets. There's no other Claude account with room, so Yoke will stop working soon. Add one in Settings → Accounts.",
+    });
+  });
+
+  it("counts the cooks per account, never offers an account whose cooks are paused too, and ignores pauses that aren't limits", () => {
+    const accounts = [acct("claude-default", "Main", [["5h", 6]]), acct("w", "Work", [["5h", 10]])];
+    const b = pauseBanner(accounts, [{ paused: spend }, { paused: spend }, { paused: spend, account: "w" }, { paused: "waiting for login" }], NOW)!;
+    expect(b.text).toBe("Yoke paused: “Main” hit its limit. 2 agents on it are waiting until it resets. 1 more paused on other accounts. There's no other Claude account with room, so Yoke will stop working soon. Add one in Settings → Accounts.");
+    expect(pauseBanner(accounts, [{ paused: spend }], NOW)!.text).toContain("“Work” is also signed in and has room.");
+    expect(pauseBanner(accounts, [{ paused: "waiting for login" }], NOW)).toBeNull();
+    expect(pauseBanner(accounts, [], NOW)).toBeNull();
+  });
+
+  it("falls back to the login's name when Accounts hasn't been read", () => {
+    expect(pauseBanner([], [{ paused: spend, backend: "codex" }], NOW)!.text).toBe("Yoke paused: “This Mac's Codex login” hit its limit. 1 agent on it is waiting until it resets.");
   });
 });
