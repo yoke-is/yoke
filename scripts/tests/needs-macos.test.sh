@@ -66,19 +66,19 @@ done < <(grep -rEo --exclude-dir=target 'include_(str|bytes)!\("[^"]+"\)' src-ta
 unread=$(grep -rnE --exclude-dir=target 'include_(str|bytes)!\(' src-tauri --include='*.rs' |
   sed -E 's/include_(str|bytes)!\("[^"]+"\)//g' | grep -E 'include_(str|bytes)!\(')
 [ -z "$unread" ] || { echo "FAIL can't read these includes (use a literal path on one line):"; echo "$unread"; fail=1; }
-# The Tauri configs bundle files from outside src-tauri/, and tauri_build fails if one is missing.
-# ../dist is the UI build output, which the web job checks.
-for cfg in src-tauri/*.json; do
-  for target in $(grep -oE '"\.\./[^"]+"' "$cfg" | tr -d '"' | sed 's|^\.\./||' | grep -vx dist); do
-    found=1
-    if [ "$(printf '%s\n' "$target" | scripts/ci/needs-macos.sh)" = true ]; then
-      echo "ok   true: $target (bundled by $cfg)"
-    else
-      echo "FAIL $target is bundled by $cfg but does not run the macOS legs"
-      fail=1
-    fi
-  done
-done
+# The Tauri configs bundle files from outside src-tauri/ (a quoted "../path" key), and tauri_build
+# fails if one is missing. ../dist is the UI build output, which the web job checks.
+bundled=0
+while IFS= read -r target; do
+  bundled=1
+  if [ "$(printf '%s\n' "$target" | scripts/ci/needs-macos.sh)" = true ]; then
+    echo "ok   true: $target (bundled by a src-tauri/tauri*.json)"
+  else
+    echo "FAIL $target is bundled by a src-tauri/tauri*.json but does not run the macOS legs"
+    fail=1
+  fi
+done < <(grep -hoE '"\.\./[^"]+"' src-tauri/tauri*.json | tr -d '"' | sed 's|^\.\./||' | grep -vE '^dist(/|$)' | sort -u)
+[ "$bundled" = 1 ] || { echo "FAIL found no file outside src-tauri/ bundled by src-tauri/tauri*.json"; fail=1; }
 [ "$found" = 1 ] || { echo "FAIL found no file outside src-tauri/ embedded by the Rust code"; fail=1; }
 
 exit $fail
