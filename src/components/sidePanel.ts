@@ -79,8 +79,8 @@ export function sidePanel(o: SidePanelOptions, ...content: (Node | null)[]): HTM
     if (width === null) el.style.removeProperty("--side-panel-w");
     else el.style.setProperty("--side-panel-w", `${width}px`);
     el.querySelector(".side-panel-resize")?.setAttribute("aria-valuenow", String(Math.round(width ?? el.getBoundingClientRect().width)));
+    range(el);
   };
-  show(savedWidth(o.name));
   // The space the panel shares with the view to its left (the main view, or Memory's map): not
   // its parent, which for the chat log is the whole window, sidebar included.
   const available = () => {
@@ -89,6 +89,20 @@ export function sidePanel(o: SidePanelOptions, ...content: (Node | null)[]): HTM
     if (!view) return el.parentElement?.getBoundingClientRect().width ?? 0;
     return view.getBoundingClientRect().width + el.getBoundingClientRect().width;
   };
+  // The edge's range is what the cap allows beside this view, which only a panel on screen can
+  // measure: set it whenever the panel is resized or its edge is focused, and once it's shown.
+  const range = (el: HTMLElement) => {
+    if (!el.isConnected) return;
+    const max = clampPanelWidth(Number.POSITIVE_INFINITY, available());
+    const sep = el.querySelector(".side-panel-resize");
+    sep?.setAttribute("aria-valuemax", String(max));
+    sep?.setAttribute("aria-valuemin", String(Math.min(PANEL_MIN, max)));
+    // A saved width the stylesheet caps renders narrower than it says; report what's on screen.
+    sep?.setAttribute("aria-valuenow", String(Math.round(el.getBoundingClientRect().width)));
+  };
+  show(savedWidth(o.name));
+  requestAnimationFrame(() => range(live(o.name, panel)));
+  edge.addEventListener("focus", () => range(live(o.name, panel)));
   const current = () => widths.get(o.name) ?? live(o.name, panel).getBoundingClientRect().width;
   const apply = (px: number) => { const w = clampPanelWidth(px, available()); widths.set(o.name, w); show(w, live(o.name, panel)); };
   const save = () => { const w = widths.get(o.name); if (w != null) try { localStorage.setItem(storageKey(o.name), String(w)); } catch { /* Resizing still works without persistence. */ } };
