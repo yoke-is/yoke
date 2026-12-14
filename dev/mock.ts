@@ -1161,9 +1161,20 @@ mockIPC(async (cmd, args) => {
       return `/tmp/yoke-shots/Screenshot-${++shots}.png`;
     case "screenshot_open_settings":
       return null;
+    case "page_preview_open": {
+      const url = new URL(String(a.url));
+      if (url.origin !== location.origin) throw {kind:"invalid",message:"The browser mock previews its local fixture only."};
+      return params.has("visual-work") ? `${location.origin}/dev/visual-preview-wrapper/${++shots}` : url.href;
+    }
+    case "sketch_draft": {
+      const key = `yoke-mock-sketch-${a.id}`;
+      if (a.clear) { localStorage.removeItem(key); return null; }
+      if (a.draft) { localStorage.setItem(key, JSON.stringify(a.draft)); return a.draft; }
+      return JSON.parse(localStorage.getItem(key) ?? "null");
+    }
     case "drawing_save":
       drawn = String(a.png);
-      return `/tmp/yoke-shots/Drawing-${++shots}.png`;
+      return `/tmp/yoke-shots/${a.scene ? "Sketch" : "Drawing"}-${++shots}.png`;
     case "chat_attach": {
       const path = String(a.path);
       // ?attach=fail-once: the first drawing's attach fails as a project on another Mac can, to show the retry.
@@ -1172,7 +1183,7 @@ mockIPC(async (cmd, args) => {
         throw { kind: "unreachable", message: "Couldn't reach imac." };
       }
       // A drawing shows itself; any other picture a stand-in for sips' thumbnail.
-      const thumb = path.includes("/Drawing-") && drawn ? `data:image/png;base64,${drawn}` : mockThumb();
+      const thumb = /\/(Drawing|Sketch)-/.test(path) && drawn ? `data:image/png;base64,${drawn}` : mockThumb();
       return { path, name: path.split("/").pop(), ...(/\.(png|jpe?g|gif|heic|webp)$/i.test(path) ? { thumb, image: thumb } : {}) };
     }
     case "deploy_inspect":
