@@ -6,6 +6,7 @@ import { isRemoteAgent } from "./logic";
 import { openDialog } from "./components/dialogs";
 import { confirmEmergencyStop } from "./components/emergencyStop";
 import { closeX } from "./components/closeX";
+import { closeCommandPalette } from "./commandPalette";
 import { stop, stopAll } from "./stop";
 import { ariaKeys, glyphs, sheetRows, shortcut, shortcutFor, stepProject } from "./shortcutsLogic";
 
@@ -89,6 +90,8 @@ function step(by: 1 | -1): boolean {
 const REPEATABLE = new Set(["previous-project", "next-project"]);
 /** Shortcuts that still work while a modal is up: Settings and the stop answer to anything, and ⌘/ closes its own sheet. */
 const OVER_MODALS = new Set(["settings", "emergency-stop", "shortcuts"]);
+/** Settings and the sheet replace the command palette: left open, it would cover the view they show. */
+const CLOSES_PALETTE = new Set(["settings", "shortcuts"]);
 const modalOpen = () => !!document.querySelector('[aria-modal="true"], dialog[open]');
 
 /** A key press and the native menu item it also triggers arrive as two events: whichever comes
@@ -102,6 +105,7 @@ function run(id: string, source: "key" | "menu"): boolean {
   }
   if (modalOpen() && !OVER_MODALS.has(id)) return false;
   const ran = ACTIONS[id]?.() ?? false;
+  if (ran && CLOSES_PALETTE.has(id)) closeCommandPalette(false);
   if (ran) last = { id, source, at: now };
   return ran;
 }

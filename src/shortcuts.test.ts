@@ -12,12 +12,14 @@ const events = vi.hoisted(() => ({ listen: vi.fn(async (_event: string, _callbac
 const dialogs = vi.hoisted(() => ({ openDialog: vi.fn() }));
 const stopMod = vi.hoisted(() => ({ stop: { state: { stopped: false } }, stopAll: vi.fn() }));
 const confirm = vi.hoisted(() => ({ confirmEmergencyStop: vi.fn() }));
+const palette = vi.hoisted(() => ({ closeCommandPalette: vi.fn() }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => events);
 vi.mock("./components/dialogs", () => dialogs);
 vi.mock("./stop", () => stopMod);
 vi.mock("./components/emergencyStop", () => confirm);
 vi.mock("./logic", () => ({ isRemoteAgent: () => false }));
+vi.mock("./commandPalette", () => palette);
 import { installShortcuts, shortcutSheet, withShortcut } from "./shortcuts";
 
 let dispose = () => {};
@@ -96,6 +98,28 @@ it("treats an open native dialog as a modal, and ⌘/ still works over one", () 
   press("Slash", { metaKey: true });
   expect(shortcutSheet()).not.toBeNull();
   press("Slash", { metaKey: true });
+});
+
+it("closes the command palette when ⌘, or ⌘/ opens something over it", () => {
+  dispose = installShortcuts();
+  const scrim = document.createElement("section");
+  scrim.setAttribute("aria-modal", "true");
+  document.body.append(scrim);
+  press("Comma", { metaKey: true });
+  expect(app.setMode).toHaveBeenCalledWith({ kind: "settings" });
+  expect(palette.closeCommandPalette).toHaveBeenCalledTimes(1);
+  menu("shortcuts");
+  expect(shortcutSheet()).not.toBeNull();
+  expect(palette.closeCommandPalette).toHaveBeenCalledTimes(2);
+  menu("shortcuts");
+});
+
+it("leaves the command palette open when ⌘, isn't offered", () => {
+  dispose = installShortcuts();
+  app.state.role = "guest";
+  press("Comma", { metaKey: true });
+  menu("board");
+  expect(palette.closeCommandPalette).not.toHaveBeenCalled();
 });
 
 it("counts two quick presses of the same key as two", () => {
