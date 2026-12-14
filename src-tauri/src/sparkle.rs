@@ -476,18 +476,6 @@ pub struct Read {
 pub type StillOn<'a> = &'a dyn Fn() -> bool;
 
 /// `got` placed in the chat and merged into `kept` by moment id.
-impl Cache {
-    /// Keep what Sparkle found and count each new find for its moment's noise rate.
-    fn found(&mut self, got: Vec<RawMoment>, origins: &HashMap<String, Origin>) {
-        merge(&mut self.moments, got, origins);
-        self.noise.observe(
-            self.moments
-                .iter()
-                .map(|m| (m.id.as_str(), m.kind.as_str())),
-        );
-    }
-}
-
 fn merge(kept: &mut Vec<Moment>, got: Vec<RawMoment>, origins: &HashMap<String, Origin>) {
     for m in place(got, origins) {
         match kept.iter_mut().find(|k| k.id == m.id) {
@@ -504,6 +492,18 @@ fn merge(kept: &mut Vec<Moment>, got: Vec<RawMoment>, origins: &HashMap<String, 
             Some(k) => *k = m,
             None => kept.push(m),
         }
+    }
+}
+
+impl Cache {
+    /// Keep what Sparkle found and count each new find for its moment's noise rate.
+    fn found(&mut self, got: Vec<RawMoment>, origins: &HashMap<String, Origin>) {
+        merge(&mut self.moments, got, origins);
+        self.noise.observe(
+            self.moments
+                .iter()
+                .map(|m| (m.id.as_str(), m.kind.as_str())),
+        );
     }
 }
 
@@ -1407,39 +1407,64 @@ mod tests {
     }
     #[test]
     fn feedback_survives_stream_replay_restart_and_opt_out() {
+        // Its own project id: feedback refuses to wait while any test reads "p1".
         let dir = tempfile::tempdir().unwrap();
         let api = fake();
         let events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
-        go(&api, dir.path(), &events).unwrap();
-        let actions = feedback(dir.path(), "p1", "mom_1", true, None, "Ada", ON).unwrap();
+        read(
+            &api,
+            dir.path(),
+            "p-feedback",
+            "Search",
+            &events,
+            "Marcus Webb",
+            WAIT,
+            ON,
+        )
+        .unwrap();
+        let actions = feedback(dir.path(), "p-feedback", "mom_1", true, None, "Ada", ON).unwrap();
         assert_eq!(actions.len(), 1);
-        assert_eq!(go(&api, dir.path(), &events).unwrap().feedback, actions);
+        assert_eq!(
+            read(
+                &api,
+                dir.path(),
+                "p-feedback",
+                "Search",
+                &events,
+                "Marcus Webb",
+                WAIT,
+                ON
+            )
+            .unwrap()
+            .feedback,
+            actions
+        );
         for state in [
-            cached(dir.path(), "p1"),
-            paused(dir.path(), "p1", "Paused."),
+            cached(dir.path(), "p-feedback"),
+            paused(dir.path(), "p-feedback", "Paused."),
         ] {
             match state {
                 MemoryState::Ready { feedback, .. } => assert_eq!(feedback, actions),
                 other => panic!("{other:?}"),
             }
         }
-        let rates = noise(dir.path(), &["p1".into()]).rates;
+        let rates = noise(dir.path(), &["p-feedback".into()]).rates;
         assert_eq!((rates[0].fires, rates[0].dismissed), (1, 1));
         std::fs::copy(
-            dir.path().join("memory/p1.json"),
-            dir.path().join("memory/p2.json"),
+            dir.path().join("memory/p-feedback.json"),
+            dir.path().join("memory/p-feedback2.json"),
         )
         .unwrap();
-        let combined = noise(dir.path(), &["p1".into(), "p2".into()]).rates;
+        let combined = noise(dir.path(), &["p-feedback".into(), "p-feedback2".into()]).rates;
         assert_eq!(
             (combined[0].fires, combined[0].dismissed),
             (2, 2),
             "IDs are unique per project"
         );
-        forget(dir.path(), "p2");
+        forget(dir.path(), "p-feedback2");
         assert!(feedback(
             dir.path(),
-            "p1",
+            "p-feedback",
             "mom_1",
             false,
             Some(actions[0].action),
@@ -1448,14 +1473,17 @@ mod tests {
         )
         .unwrap()
         .is_empty());
-        assert_eq!(noise(dir.path(), &["p1".into()]).rates[0].dismissed, 0);
-        let kept = read_json::<Cache>(&dir.path().join("memory/p1.json"))
+        assert_eq!(
+            noise(dir.path(), &["p-feedback".into()]).rates[0].dismissed,
+            0
+        );
+        let kept = read_json::<Cache>(&dir.path().join("memory/p-feedback.json"))
             .unwrap()
             .unwrap();
         assert_eq!(kept.noise.rates()[0].fires, 1);
-        forget(dir.path(), "p1");
-        assert!(noise(dir.path(), &["p1".into()]).rates.is_empty());
-        assert!(feedback(dir.path(), "p1", "mom_1", true, None, "Ada", ON).is_err());
+        forget(dir.path(), "p-feedback");
+        assert!(noise(dir.path(), &["p-feedback".into()]).rates.is_empty());
+        assert!(feedback(dir.path(), "p-feedback", "mom_1", true, None, "Ada", ON).is_err());
     }
 
     #[test]
