@@ -35,6 +35,8 @@ pub mod moment_noise;
 pub mod onepassword;
 pub mod owners;
 pub mod preamble;
+pub mod presence;
+mod presence_media;
 pub mod quote;
 pub mod relay;
 pub mod replacements;
@@ -67,6 +69,7 @@ use store::{KitchenRef, Project, Store};
 use tauri::State;
 
 type Bridge = Arc<KitchenBridge>;
+type PresenceState<'a> = State<'a, Arc<presence::Presence>>;
 type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 
 /// Commands that act with the host's own tools, sign-ins or projects (spec D9).
@@ -76,6 +79,12 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 const HOST_ONLY: &[&str] = &[
     "worker_setup",
     "deploy_inspect",
+    "presence_state",
+    "presence_set",
+    "presence_configure",
+    "presence_destinations",
+    "presence_tick",
+    "presence_retry",
     "capacity_estimate",
     "set_risk_levels",
     // The host's own project kitchens.
@@ -1000,6 +1009,123 @@ async fn chat_cancel(
     blocking(&b, move |b| Ok(t.cancel(b, &id, &message)?)).await
 }
 
+fn presence_host(mode: guest::Mode) -> R<()> {
+    if mode == guest::Mode::Host {
+        Ok(())
+    } else {
+        Err(UiError {
+            kind: "invalid".into(),
+            message: "Here/Away is managed on the host Mac.".into(),
+        })
+    }
+}
+
+#[tauri::command]
+async fn presence_state(
+    b: State<'_, Bridge>,
+    p: PresenceState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
+) -> R<presence::Snapshot> {
+    presence_host(g.mode())?;
+    let p = Arc::clone(p.inner());
+    let s = Arc::clone(s.inner());
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| {
+        presence_host(g.mode())?;
+        Ok(p.state(chat::now_ms(), s.is_stopped())?)
+    })
+    .await
+}
+#[tauri::command]
+async fn presence_set(
+    b: State<'_, Bridge>,
+    p: PresenceState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
+    mode: presence::Mode,
+) -> R<presence::Snapshot> {
+    presence_host(g.mode())?;
+    let p = Arc::clone(p.inner());
+    let s = Arc::clone(s.inner());
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| {
+        presence_host(g.mode())?;
+        Ok(p.set(mode, chat::now_ms(), s.is_stopped())?)
+    })
+    .await
+}
+#[tauri::command]
+async fn presence_destinations(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+) -> R<Vec<presence::Destination>> {
+    presence_host(g.mode())?;
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |b| {
+        presence_host(g.mode())?;
+        Ok(presence::Presence::destinations(b)?)
+    })
+    .await
+}
+#[tauri::command]
+async fn presence_configure(
+    b: State<'_, Bridge>,
+    p: PresenceState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
+    chat: Option<String>,
+    auto_after_minutes: u32,
+) -> R<presence::Snapshot> {
+    presence_host(g.mode())?;
+    let p = Arc::clone(p.inner());
+    let s = Arc::clone(s.inner());
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |b| {
+        presence_host(g.mode())?;
+        Ok(p.configure(b, chat, auto_after_minutes, chat::now_ms(), s.is_stopped())?)
+    })
+    .await
+}
+#[tauri::command]
+async fn presence_retry(
+    b: State<'_, Bridge>,
+    p: PresenceState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
+) -> R<presence::Snapshot> {
+    presence_host(g.mode())?;
+    let p = Arc::clone(p.inner());
+    let s = Arc::clone(s.inner());
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| {
+        presence_host(g.mode())?;
+        Ok(p.retry(chat::now_ms(), s.is_stopped())?)
+    })
+    .await
+}
+#[tauri::command]
+async fn presence_tick(
+    b: State<'_, Bridge>,
+    p: PresenceState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    t: State<'_, Arc<Threads>>,
+    g: GuestState<'_>,
+) -> R<presence::Snapshot> {
+    presence_host(g.mode())?;
+    let p = Arc::clone(p.inner());
+    let s = Arc::clone(s.inner());
+    let t = Arc::clone(t.inner());
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |b| {
+        presence_host(g.mode())?;
+        Ok(p.tick(b, &t, chat::now_ms(), &|| {
+            !s.is_stopped() && g.mode() == guest::Mode::Host
+        })?)
+    })
+    .await
+}
+
 /// Collect replies to the thread's open messages; returns the whole thread.
 #[tauri::command]
 async fn chat_poll(
@@ -1777,17 +1903,24 @@ async fn memory_read(
             let config = b.config();
             !config.no_ai_enabled && config.sparkle_projects.contains(&id)
         };
-        let http = match memory_credits::Funded::authorize(seconds, &enabled) {
-            Ok(http) => http,
+        let credential = match memory_credits::credential(
+            memory_credits::Funded::authorize(seconds, &enabled),
+            &enabled,
+            sparkle::key,
+        ) {
+            Ok(credential) => credential,
             Err(message) => return Ok(sparkle::paused(&dir, &id, &message)),
         };
+        let key = matches!(credential, memory_credits::Credential::Own(_)).then_some("own");
         // A sign-out or account change mid-read must not write into, or delete from, the
         // folder it left; the identity is held steady while each change is made.
         let hold = |change: &mut dyn FnMut() -> Result<(), String>| {
             auth::while_user(&who, change).map_err(|e| e.to_string())
         };
-        let state = match sparkle::read_held(
-            &http,
+        let state = memory_read_in(
+            credential.api(),
+            &|| credential.missing(),
+            key,
             &dir,
             &id,
             &p.name,
@@ -1796,30 +1929,7 @@ async fn memory_read(
             sparkle::WAIT,
             &|| b.config().sparkle_projects.contains(&id),
             &hold,
-        ) {
-            Ok(sparkle::Read {
-                moments,
-                reading,
-                feedback,
-            }) => {
-                // A read that found no memories may be one that can't: Sparkle has no built-in
-                // memory kind. Asked only while none are found; a check that fails, or a list
-                // it can't read whole, says nothing rather than guess.
-                let missing = if moments.iter().any(|m| m.kind == "memory") {
-                    Vec::new()
-                } else {
-                    http.missing()
-                };
-                sparkle::MemoryState::Ready {
-                    feedback,
-                    moments,
-                    missing,
-                    reading,
-                    notice: None,
-                }
-            }
-            Err(message) => sparkle::paused(&dir, &id, &message),
-        };
+        );
         // What was kept for someone who is no longer signed in is never shown.
         if auth::local_user() != who {
             return Ok(sparkle::MemoryState::Error {
@@ -1829,6 +1939,49 @@ async fn memory_read(
         Ok(state)
     })
     .await
+}
+
+/// One Memory read through `api`, kept in `dir` (the reader's own cache folder) with every
+/// change to it made through `hold`. `key` is `"own"` when `api` uses the person's own key.
+#[allow(clippy::too_many_arguments)]
+fn memory_read_in(
+    api: &dyn sparkle::Api,
+    missing: &dyn Fn() -> Vec<String>,
+    key: Option<&'static str>,
+    dir: &std::path::Path,
+    id: &str,
+    name: &str,
+    events: &[Event],
+    host: &str,
+    wait: std::time::Duration,
+    still_on: sparkle::StillOn,
+    hold: sparkle::Holder,
+) -> sparkle::MemoryState {
+    match sparkle::read_held(api, dir, id, name, events, host, wait, still_on, hold) {
+        Ok(sparkle::Read {
+            moments,
+            reading,
+            feedback,
+        }) => {
+            // A read that found no memories may be one that can't: Sparkle has no built-in
+            // memory kind. Asked only while none are found; a check that fails, or a list
+            // it can't read whole, says nothing rather than guess.
+            let missing = if moments.iter().any(|m| m.kind == "memory") {
+                Vec::new()
+            } else {
+                missing()
+            };
+            sparkle::MemoryState::Ready {
+                feedback,
+                moments,
+                missing,
+                reading,
+                notice: None,
+                key,
+            }
+        }
+        Err(message) => sparkle::paused(dir, id, &message),
+    }
 }
 
 #[tauri::command]
@@ -2692,6 +2845,7 @@ pub fn run() {
     // Before any Memory read, so no cache made after the upgrade is mistaken for an earlier one.
     // A failure is logged, tried again next launch, and reported by a later clear.
     let _ = memory_store::drop_legacy(&store_dir);
+    let presence = Arc::new(presence::Presence::new(store_dir.clone()));
     let bridge = Arc::new(KitchenBridge::open_unresolved(store));
     let guest = Arc::new(guest::Guest::new(store_dir.clone()));
     let host = guest.mode() == guest::Mode::Host;
@@ -2733,6 +2887,7 @@ pub fn run() {
         .manage(JoinLink::default())
         .manage(bridge)
         .manage(threads)
+        .manage(presence)
         .manage(rooms)
         .manage(controls)
         .manage(guest)
@@ -2835,6 +2990,12 @@ pub fn run() {
             dismiss_project_action,
             chat_history,
             chat_send,
+            presence_state,
+            presence_set,
+            presence_configure,
+            presence_destinations,
+            presence_tick,
+            presence_retry,
             chat_poll,
             chat_outbox,
             chat_record,
@@ -2991,6 +3152,84 @@ pub fn run() {
 mod tests {
     use super::{guest_may, team_url, UiError, GUEST_SAFE, HOST_ONLY};
 
+    /// A Sparkle that takes every line and finds nothing yet.
+    struct QuietSparkle;
+    impl crate::sparkle::Api for QuietSparkle {
+        fn open(&self, _: &str) -> Result<String, String> {
+            Ok("cnv_1".into())
+        }
+        fn add(&self, _: &str, _: &[crate::sparkle::Turn]) -> Result<(), String> {
+            Ok(())
+        }
+        fn follow(
+            &self,
+            _: &str,
+            _: Option<&str>,
+            _: std::time::Duration,
+        ) -> Result<crate::sparkle::Followed, String> {
+            Ok(crate::sparkle::Followed::default())
+        }
+    }
+
+    #[test]
+    fn a_read_with_the_persons_own_key_keeps_its_cache_only_in_their_folder() {
+        use crate::memory_store::root;
+        let store = tempfile::tempdir().unwrap();
+        let s = store.path();
+        let ana = root(s, Some("user_ana")).unwrap();
+        let events = vec![crate::chat::Event::Sent {
+            id: "m1".into(),
+            at: 5,
+            text: "Ship it".into(),
+            to: "p".into(),
+            label: "AD".into(),
+            cook: None,
+            context: None,
+            author: Default::default(),
+        }];
+        let read = |hold: crate::sparkle::Holder| {
+            super::memory_read_in(
+                &QuietSparkle,
+                &Vec::new,
+                Some("own"),
+                &ana,
+                "p1",
+                "Search",
+                &events,
+                "",
+                std::time::Duration::ZERO,
+                &|| true,
+                hold,
+            )
+        };
+        let state = read(&|change| change());
+        assert!(
+            matches!(
+                state,
+                crate::sparkle::MemoryState::Ready {
+                    key: Some("own"),
+                    ..
+                }
+            ),
+            "{state:?}"
+        );
+        let kept = |dir: &std::path::Path| dir.join("memory/p1.json").exists();
+        assert!(kept(&ana), "the signed-in person's own folder keeps it");
+        assert!(!kept(s), "nothing in the signed-out cache");
+        assert!(!kept(&root(s, Some("user_bo")).unwrap()));
+        // Signed out or switched mid-read: the folder it left is not written.
+        std::fs::remove_dir_all(&ana).unwrap();
+        read(&|_| Err("changed".into()));
+        assert!(!kept(&ana) && !kept(s));
+    }
+
+    #[test]
+    fn here_away_is_owned_by_the_host() {
+        assert!(super::presence_host(crate::guest::Mode::Host).is_ok());
+        assert!(super::presence_host(crate::guest::Mode::Guest).is_err());
+        assert!(super::presence_host(crate::guest::Mode::Fresh).is_err());
+    }
+
     #[test]
     fn throttled_sharing_errors_keep_their_retry_kind_for_the_ui() {
         let error = crate::from_room::<()>(Err(
@@ -3093,6 +3332,22 @@ mod tests {
         );
         let raw = UiError::from(crate::auth::AuthError::Failed("upstream said x".into()));
         assert_eq!(raw.kind, "auth");
+    }
+
+    #[test]
+    fn a_refusal_reaches_the_ui_in_its_own_words_and_raw_failures_stay_marked() {
+        let e = UiError::from(crate::bridge::BridgeError::Refused(
+            "This folder has a stopped swarm. Resume it before connecting a worker.".into(),
+        ));
+        assert_eq!(e.kind, "refused");
+        assert_eq!(
+            e.message,
+            "This folder has a stopped swarm. Resume it before connecting a worker."
+        );
+        assert_eq!(
+            UiError::from(crate::bridge::BridgeError::Failed("x".into())).kind,
+            "failed"
+        );
     }
 
     #[test]
