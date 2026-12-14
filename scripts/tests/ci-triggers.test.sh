@@ -49,23 +49,46 @@ if [ -z "$classify" ]; then
   echo "FAIL can't read the classify run block in .github/workflows/ci.yml"
   exit 1
 fi
-# The gh stub exercises the old changed-file classifier if it is reintroduced.
-# A Rust PR used to request the same macOS matrix twice (here and in its merge group).
-gh() { printf '%s\n' src-tauri/src/lib.rs; }
-export -f gh
+# git is a stub: `git diff` prints $CHANGED as the changed paths, and a fetch is logged.
+git() {
+  case "$1" in
+    fetch) echo "fetch $*" >> "$fetched" ;;
+    diff) printf '%s\n' $CHANGED ;;
+    *) echo "unexpected git $*" >&2; return 2 ;;
+  esac
+}
+export -f git
 output=$(mktemp)
-trap 'rm -f "$output"' EXIT
-for event in pull_request merge_group workflow_dispatch schedule; do
+fetched=$(mktemp)
+export fetched
+trap 'rm -f "$output" "$fetched"' EXIT
+classify_case() { # event, changed paths, want
   : > "$output"
-  if [ "$event" = pull_request ]; then want=false; else want=true; fi
-  if GITHUB_REPOSITORY=yoke-is/yoke PR=1 GITHUB_EVENT_NAME="$event" GITHUB_OUTPUT="$output" bash -eu -c "$classify" &&
-      grep -qx "macos=$want" "$output"; then
-    echo "ok   $event macos=$want"
+  : > "$fetched"
+  if GROUP_BASE=base123 CHANGED="$2" GITHUB_EVENT_NAME="$1" GITHUB_OUTPUT="$output" \
+      bash -eu -c "$classify" > /dev/null && grep -qx "macos=$3" "$output"; then
+    echo "ok   $1 [$2] macos=$3"
   else
-    echo "FAIL $event must set macos=$want"
+    echo "FAIL $1 [$2] must set macos=$3"
     fail=1
   fi
-done
+}
+# A PR or merge group runs the macOS legs only when it changes something they check.
+classify_case pull_request src-tauri/src/lib.rs true
+classify_case pull_request "src/main.ts docs/ci.md" false
+classify_case merge_group "src/main.ts src-tauri/Cargo.lock" true
+classify_case merge_group "src/main.ts AGENTS.md" false
+# A merge group is compared with the main commit it was built on, which a shallow clone lacks.
+classify_case merge_group src/main.ts false
+if grep -q 'base123' "$fetched"; then
+  echo "ok   merge_group fetches its base commit"
+else
+  echo "FAIL merge_group must fetch merge_group.base_sha before diffing"
+  fail=1
+fi
+# Main runs seed caches, so they always run the macOS legs.
+classify_case workflow_dispatch src/main.ts true
+classify_case schedule "" true
 
 # ci.yml names each release-script test, so one added to scripts/tests/ without a line there would
 # never run. Every test file must have its own `bash <file>` line (present, not proven to run).

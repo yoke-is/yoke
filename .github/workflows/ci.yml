@@ -20,10 +20,11 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Reserve scarce macOS runners for the exact commits the merge queue will land.
-  # PRs get Linux feedback first; both Rust feature sets still gate every merge group.
-  # Even CI/script changes defer macOS feedback until the queue to avoid duplicate builds.
-  # Manual/daily main runs seed the shared dependency and bundled-tool caches.
+  # macOS runners are scarce, so the macOS legs run only for a change they
+  # check: Rust, scripts, CI, Cargo or package files (scripts/ci/needs-macos.sh). Such a PR runs
+  # them before it queues, so a Rust error shows on the PR instead of failing a merge group and
+  # rebuilding every group behind it. A merge group runs them when any PR in it has such a change.
+  # Manual/daily main runs always run them, to seed the shared dependency and bundled-tool caches.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -31,13 +32,29 @@ jobs:
       macos: ${{ steps.classify.outputs.macos }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # A PR checks out its merge commit; its first parent is the base branch.
+          fetch-depth: 2
       - name: Classifier tests
         run: |
+          bash scripts/tests/needs-macos.test.sh
           bash scripts/tests/ci-triggers.test.sh
       - id: classify
+        env:
+          GROUP_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            macos=false
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) base=HEAD^1 ;;
+            merge_group)
+              git fetch --no-tags --depth=1 origin "$GROUP_BASE"
+              base=$GROUP_BASE
+              ;;
+            *) base= ;;
+          esac
+          if [ -n "$base" ]; then
+            files=$(git diff --name-only --no-renames "$base" HEAD)
+            printf '%s\n' "$files"
+            macos=$(printf '%s\n' "$files" | scripts/ci/needs-macos.sh)
           else
             macos=true
           fi
@@ -170,8 +187,8 @@ jobs:
         working-directory: src-tauri
         run: cargo clippy --locked --all-targets ${{ matrix.features }} -- -D warnings
 
-  # The one required check. It passes when every leg that should run passed, including a PR whose
-  # macOS legs were deferred to the merge queue.
+  # The one required check. It passes when every leg that should run passed, including a PR or
+  # merge group whose macOS legs were skipped because it changed nothing they check.
   ci-gate:
     if: always()
     needs: [changes, web, relay, build-and-test]
