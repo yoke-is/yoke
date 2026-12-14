@@ -219,6 +219,24 @@ it("Escape leaves a full-window panel, but not from a field or under a dialog", 
   expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
 });
 
+it("Escape closes a side panel, but not under a dialog or the shortcut sheet", async () => {
+  const { sidePanel } = await import("./components/sidePanel");
+  dispose = installShortcuts();
+  const onClose = vi.fn();
+  document.body.append(sidePanel({ name: "t", label: "Test panel", title: "T", onClose }));
+  const dialog = document.createElement("div");
+  dialog.setAttribute("role", "dialog");
+  document.body.append(dialog);
+  press("Escape");
+  expect(onClose).not.toHaveBeenCalled();
+  dialog.remove();
+  press("Slash", { metaKey: true });
+  press("Escape");
+  expect(onClose).not.toHaveBeenCalled();
+  expect(press("Escape").defaultPrevented).toBe(true);
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
 it("⌘/ opens the sheet and Escape closes it", () => {
   dispose = installShortcuts();
   press("Slash", { metaKey: true });

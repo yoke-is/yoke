@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { clampPanelWidth, resetSidePanels, sidePanel } from "./sidePanel";
+import { clampPanelWidth, closeSidePanel, resetSidePanels, sidePanel } from "./sidePanel";
 
 const store = new Map<string, string>();
 beforeEach(() => {
@@ -19,30 +19,25 @@ function mount(onClose = vi.fn()) {
   document.body.append(host);
   return { panel, onClose, edge: panel.querySelector<HTMLElement>(".side-panel-resize")! };
 }
-const escape = (target: EventTarget = document) => {
-  const e = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
-  target.dispatchEvent(e);
-  return e;
-};
-
-it("closes with the X at the top right and with Escape", () => {
+it("closes with the X at the top right, and the newest panel closes on Escape's request", () => {
   const { panel, onClose } = mount();
   expect(panel.querySelector(".side-panel-head h3")?.textContent).toBe("Preferences");
   panel.querySelector<HTMLButtonElement>('[aria-label="Close Test panel"]')!.click();
   expect(onClose).toHaveBeenCalledOnce();
-  expect(escape().defaultPrevented).toBe(true);
+  expect(closeSidePanel()).toBe(true);
   expect(onClose).toHaveBeenCalledTimes(2);
+  document.body.replaceChildren();
+  expect(closeSidePanel()).toBe(false);
 });
 
-it("leaves Escape to a field outside the panel and to a handler that already used it", () => {
-  const { onClose } = mount();
-  const field = document.createElement("textarea");
-  document.body.append(field);
-  escape(field);
-  const used = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
-  used.preventDefault();
-  document.dispatchEvent(used);
-  expect(onClose).not.toHaveBeenCalled();
+it("keeps resizing the panel on screen when a redraw replaces it mid-drag", () => {
+  const { edge } = mount();
+  edge.dispatchEvent(new PointerEvent("pointerdown", { button: 0, clientX: 700, bubbles: true }));
+  document.body.replaceChildren();
+  const { panel: fresh } = mount();
+  window.dispatchEvent(new PointerEvent("pointermove", { clientX: 600 }));
+  window.dispatchEvent(new PointerEvent("pointerup", {}));
+  expect(fresh.style.getPropertyValue("--side-panel-w")).toBe("600px");
 });
 
 it("resizes from its inner edge by dragging and with the arrow keys, and remembers the width", () => {

@@ -45,24 +45,21 @@ export function clampPanelWidth(px: number, available: number): number {
 }
 
 const closers = new WeakMap<HTMLElement, () => void>();
-let listening = false;
 
-/** Escape closes the newest open panel, unless something else already used the key or it was
- *  typed into a field outside the panel. */
-function onKey(e: KeyboardEvent) {
-  if (e.key !== "Escape" || e.defaultPrevented) return;
-  const panels = [...document.querySelectorAll<HTMLElement>(".side-panel")].filter((el) => closers.has(el));
-  const panel = panels.at(-1);
-  if (!panel) return;
-  const t = e.target as HTMLElement | null;
-  if (t?.closest?.("input, textarea, select, [contenteditable='true'], dialog") && !panel.contains(t)) return;
-  e.preventDefault();
+/** Close the newest open side panel; false when none is open. The app's one Escape handler
+ *  (shortcuts.ts) calls this after dialogs, menus and fields have had the key. */
+export function closeSidePanel(): boolean {
+  const panel = [...document.querySelectorAll<HTMLElement>(".side-panel")].filter((el) => closers.has(el)).at(-1);
+  if (!panel) return false;
   closers.get(panel)!();
+  return true;
 }
 
+/** The panel named `name` on screen now: a render can replace it while its edge is dragged. */
+const live = (name: string, fallback: HTMLElement) =>
+  document.querySelector<HTMLElement>(`.side-panel[data-panel="${CSS.escape(name)}"]`) ?? fallback;
+
 export function sidePanel(o: SidePanelOptions, ...content: (Node | null)[]): HTMLElement {
-  if (!listening) document.addEventListener("keydown", onKey);
-  listening = true;
   const close = button(icon(X, 16), o.onClose, "side-panel-close");
   close.setAttribute("aria-label", `Close ${o.label}`);
   close.title = "Close (Esc)";
@@ -74,15 +71,15 @@ export function sidePanel(o: SidePanelOptions, ...content: (Node | null)[]): HTM
       close),
     h("div", { class: "side-panel-body" }, ...content));
   closers.set(panel, o.onClose);
-  const show = (width: number | null) => {
-    if (width === null) panel.style.removeProperty("--side-panel-w");
-    else panel.style.setProperty("--side-panel-w", `${width}px`);
-    edge.setAttribute("aria-valuenow", String(Math.round(width ?? panel.getBoundingClientRect().width)));
+  const show = (width: number | null, el = panel) => {
+    if (width === null) el.style.removeProperty("--side-panel-w");
+    else el.style.setProperty("--side-panel-w", `${width}px`);
+    el.querySelector(".side-panel-resize")?.setAttribute("aria-valuenow", String(Math.round(width ?? el.getBoundingClientRect().width)));
   };
   show(savedWidth(o.name));
-  const available = () => panel.parentElement?.getBoundingClientRect().width ?? 0;
-  const current = () => widths.get(o.name) ?? panel.getBoundingClientRect().width;
-  const apply = (px: number) => { const w = clampPanelWidth(px, available()); widths.set(o.name, w); show(w); };
+  const available = () => live(o.name, panel).parentElement?.getBoundingClientRect().width ?? 0;
+  const current = () => widths.get(o.name) ?? live(o.name, panel).getBoundingClientRect().width;
+  const apply = (px: number) => { const w = clampPanelWidth(px, available()); widths.set(o.name, w); show(w, live(o.name, panel)); };
   const save = () => { const w = widths.get(o.name); if (w != null) try { localStorage.setItem(storageKey(o.name), String(w)); } catch { /* Resizing still works without persistence. */ } };
   edge.addEventListener("pointerdown", (down) => {
     if (down.button !== 0) return;
