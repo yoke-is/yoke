@@ -510,3 +510,15 @@ fn automatic_review_never_declines_a_remote_prompt() {
     assert!(calls.iter().all(|c| c[0] != "press"), "{calls:?}");
     assert!(calls.iter().any(|c| c[0] == "ticket"), "{calls:?}");
 }
+
+#[test]
+fn an_offline_remote_mac_adds_no_recovery_attention_row() {
+    let rig = Rig::new();
+    let p = rig.project("down", "chef", rig.dir.path().to_str().unwrap());
+    let t = Threads::new(rig.bridge.store().dir());
+    let error = t.send(&rig.bridge, &p.id, &p, "continue").unwrap_err();
+    assert!(error.to_string().contains("can't reach down"), "{error:?}");
+    let text = serde_json::to_string(&t.load(&p.id).unwrap()).unwrap();
+    assert!(!text.contains("needs-answer"), "{text}");
+    assert!(!text.contains("Remote recovery could not finish"), "{text}");
+}

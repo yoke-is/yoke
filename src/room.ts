@@ -39,6 +39,16 @@ const loading = new Set<string>();
 const closing = new Set<string>();
 /** Projects with a saved room that can't be read or reopened, so none can be made. */
 const unreadable = new Set<string>();
+const failedReads = new Set<string>();
+/** A read succeeded: drop the error an earlier failed read left. */
+function readRecovered(id: string) {
+  if (failedReads.delete(id)) { notes.delete(id); unreadable.delete(id); }
+}
+function readFailed(id: string, error: unknown) {
+  failedReads.add(id);
+  notes.set(id, "Could not read this project's sharing state. Try again.");
+  if ((error as UiError)?.kind === "unreadable_room") unreadable.add(id);
+}
 
 async function run(p: Project, f: RoomAction) {
   notes.delete(p.id);
@@ -54,6 +64,8 @@ async function run(p: Project, f: RoomAction) {
     // Part of it may have happened (an admit whose message failed): show the room as it is.
     rooms.set(p.id, await call<RoomView | null>("room_view", { id: p.id }).catch(() => rooms.get(p.id) ?? null));
   }
+  // Only now that the room is known: earlier, a redraw would start a fresh read mid-action.
+  failedReads.delete(p.id);
   render();
 }
 
@@ -62,6 +74,9 @@ async function load(id: string) {
   loading.add(id);
   try {
     rooms.set(id, await call<RoomView | null>("room_view", { id }));
+    readRecovered(id);
+  } catch (e) {
+    readFailed(id, e);
   } finally {
     loading.delete(id);
   }
@@ -112,11 +127,33 @@ export function watchRelay(every = 60 * 60 * 1000, retry = 30_000) {
   void check();
 }
 
+const creating = new Set<string>();
+/** The Invite people action resumes the same project after sign-in. */
+export async function prepareInvite(p: Project) {
+  try {
+    if (!rooms.has(p.id)) {
+      const view = await call<RoomView | null>("room_view", { id: p.id });
+      if (!rooms.has(p.id)) rooms.set(p.id, view);
+      readRecovered(p.id);
+    }
+  } catch (e) {
+    readFailed(p.id, e);
+    render();
+    return;
+  }
+  if (rooms.get(p.id) || unreadable.has(p.id) || creating.has(p.id)) return;
+  signedIn(`share the ${p.name} project`, () => {
+    if (rooms.get(p.id) || unreadable.has(p.id) || creating.has(p.id)) return;
+    creating.add(p.id);
+    void run(p, () => call<RoomView>("room_create", { id: p.id })).finally(() => creating.delete(p.id));
+  }, true);
+}
+
 /** A project's room: invite, members, Hold and held messages. Opened from `bead`'s canvas,
  *  the invite link opens on that card. */
 export function roomFacts(p: Project, bead?: string): HTMLElement {
   const r = rooms.get(p.id);
-  if (r === undefined) void load(p.id);
+  if (r === undefined && !failedReads.has(p.id)) void load(p.id);
   const note = notes.get(p.id);
   const tag = (el: HTMLElement, purpose: string) => withContext(el, controlContext(purpose, p));
   const retry = retries.get(p.id);
@@ -128,7 +165,7 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
   const retryControl = retryButton ? tag(retryButton, "Retry sharing this project") : null;
   const noteAttrs: Record<string, string> = retry ? { class: "room-note", role: "alert" } : { class: "room-note" };
   if (!r) {
-    const start = button("Invite someone to this project", () => signedIn("create a room", () => void run(p, () => call<RoomView>("room_create", { id: p.id }))), "link");
+    const start = button("Invite someone to this project", () => void prepareInvite(p), "link");
     // A saved room that can't be read or reopened blocks a new one until it is forgotten.
     const forget = !unreadable.has(p.id)
       ? null
@@ -142,7 +179,7 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
             button("Keep it", () => (closing.delete(p.id), render()), "link"),
           )
         : button("Forget saved room…", () => (closing.add(p.id), render()), "link");
-    return h("div", { class: "room" }, r === undefined ? "…" : tag(start, "Open a room so a guest can join this project"), note ? h("div", noteAttrs, note, " ", retryControl, " ", forget) : null);
+    return h("div", { class: "room" }, r === undefined && !failedReads.has(p.id) ? "…" : tag(start, "Open a room so a guest can join this project"), note ? h("div", noteAttrs, note, " ", retryControl, " ", forget) : null);
   }
   const hold = h("input", { type: "checkbox" });
   hold.checked = r.hold;
@@ -159,7 +196,7 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
         ? ["You're no longer in this room's organization, so guests can't reach it. Rejoin it, then reopen Yoke. · "]
         : [
             r.online ? "Open · " : "Connecting… · ",
-            tag(button("Copy invite link", () => signedIn("invite people", () => void invite(p, bead)), "link"), "Copy a single-use invite link to this room"),
+            tag(button("Copy invite link", () => signedIn(`share the ${p.name} project`, () => void invite(p, bead)), "link"), "Copy a single-use invite link to this room"),
             " · ",
             button("Check for guests", () => act(p, "refresh"), "link"),
             " · ",
