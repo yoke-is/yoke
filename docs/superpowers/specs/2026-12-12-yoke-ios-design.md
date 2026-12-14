@@ -24,7 +24,7 @@ Not borrowed: streaming raw PTY bytes to the phone and emulating VT100 there (he
 
 ## 2. Architecture
 
-The phone can't run kitchen, so every action goes to the host Mac, and the Mac carries it out.
+The phone can’t run a swarm, so every action goes to the host Mac, and the Mac carries it out.
 
 **A1. Transport: ride the multiplayer relay with Clerk sign-in. Recommended.** The relay is already deployed on yoke.is, end-to-end encrypted, Clerk-authenticated and backlogged (multiplayer spec D4–D7, D14–D16), and the host app already has a room client (`src-tauri/src/room.rs`, `relay.rs`, `seal.rs`).
 

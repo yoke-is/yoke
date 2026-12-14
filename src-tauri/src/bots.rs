@@ -426,6 +426,13 @@ pub struct Plow {
     pub home: Option<String>,
 }
 
+/// Whether a failed call happened before the send boundary or after crossing it.
+#[derive(Debug)]
+pub enum SendFailure {
+    Before(BridgeError),
+    After(BridgeError),
+}
+
 impl Plow {
     fn call(&self, args: &[&str], stdin: Option<&str>) -> Result<(Option<i32>, Value)> {
         let mut full: Vec<String> = Vec::new();
@@ -520,22 +527,47 @@ impl Plow {
 
     /// Send `text` to `chat`, once (plow's own rule: never blindly resend).
     pub fn send(&self, chat: &str, text: &str) -> Result<BotSent> {
-        check_chat(chat)?;
-        if text.trim().is_empty() {
-            return Err(BridgeError::Invalid("empty message".into()));
+        self.send_if(chat, text, &|| true)
+            .map_err(|failure| match failure {
+                SendFailure::Before(e) | SendFailure::After(e) => e,
+            })?
+            .ok_or_else(|| BridgeError::Failed("send was stopped".into()))
+    }
+
+    /// Check the live stop again after the baseline read, immediately before sending.
+    /// None means no send was attempted because the caller stopped it.
+    pub fn send_if(
+        &self,
+        chat: &str,
+        text: &str,
+        can_send: &impl Fn() -> bool,
+    ) -> std::result::Result<Option<BotSent>, SendFailure> {
+        if !can_send() {
+            return Ok(None);
         }
-        let baseline = self.newest(chat)?;
-        let (code, v) = self.call(&["chat", "send", chat, "-"], Some(text))?;
+        check_chat(chat).map_err(SendFailure::Before)?;
+        if text.trim().is_empty() {
+            return Err(SendFailure::Before(BridgeError::Invalid(
+                "empty message".into(),
+            )));
+        }
+        let baseline = self.newest(chat).map_err(SendFailure::Before)?;
+        if !can_send() {
+            return Ok(None);
+        }
+        let (code, v) = self
+            .call(&["chat", "send", chat, "-"], Some(text))
+            .map_err(SendFailure::After)?;
         let sent_uid = v
             .pointer("/message/uid")
             .and_then(Value::as_str)
             .map(str::to_string);
-        Ok(BotSent {
+        Ok(Some(BotSent {
             chat: chat.to_string(),
             baseline,
             sent_uid,
             outcome_unknown: code == Some(OUTCOME_UNKNOWN),
-        })
+        }))
     }
 
     /// Messages in `chat` newer than the first of `after` found on the page
@@ -791,6 +823,27 @@ esac
         fs::write(&p, script).unwrap();
         fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
         p.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn stopping_during_the_baseline_read_never_sends() {
+        let dir = tempfile::tempdir().unwrap();
+        let plow = Plow {
+            program: stub(dir.path(), 0),
+            home: None,
+        };
+        let checks = std::cell::Cell::new(0);
+        let sent = plow
+            .send_if(CHAT, "work", &|| {
+                checks.set(checks.get() + 1);
+                checks.get() == 1
+            })
+            .unwrap();
+        assert!(sent.is_none());
+        let log = fs::read_to_string(dir.path().join("argv.log")).unwrap();
+        assert!(log.contains("|chat|read|"));
+        assert!(!log.contains("|chat|send|"));
+        assert!(!dir.path().join("stdin.log").exists());
     }
 
     #[test]
