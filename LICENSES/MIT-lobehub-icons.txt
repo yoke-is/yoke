@@ -1,8 +1,14 @@
-The agent-kind marks in src/assets/kinds/ are copied unchanged from
-@lobehub/icons-static-svg 1.107.0 (https://github.com/lobehub/lobe-icons),
-published under the MIT License below. The marks themselves are trademarks of
-their owners (Anthropic, OpenAI, Google, xAI) and are used only to say which
-tool runs an agent.
+The antigravity.svg, claudecode.svg, codex.svg, gemini.svg and grok.svg marks
+in src/assets/kinds/ are copied unchanged from @lobehub/icons-static-svg
+1.107.0 (https://github.com/lobehub/lobe-icons).
+
+muse.svg is copied unchanged from the same repository at commit
+c71762f85b4eb965f369de91a1063cd5cebbd623, packages/static-svg/icons/muse.svg.
+Both sources supply the MIT License below. These marks are their owners'
+trademarks (Anthropic, OpenAI, Google, xAI and Meta), used to identify products.
+
+plow.svg has separate provenance and rights recorded in NOTICE-agent-icons;
+it is not covered by this MIT license.
 
 MIT License
 
