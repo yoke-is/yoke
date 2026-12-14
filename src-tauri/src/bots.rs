@@ -615,13 +615,9 @@ impl Plow {
         if !before_send().map_err(SendFailure::Before)? {
             return Ok(None);
         }
-        let (code, value) = self.call(&args, Some(text)).map_err(SendFailure::After)?;
-        let confirmed = code != Some(OUTCOME_UNKNOWN)
-            && value
-                .pointer("/message/uid")
-                .and_then(Value::as_str)
-                .is_some_and(|s| !s.is_empty());
-        Ok(Some(confirmed))
+        // `call` succeeds only on a zero exit or Plow's outcome-unknown code.
+        let (code, _) = self.call(&args, Some(text)).map_err(SendFailure::After)?;
+        Ok(Some(code != Some(OUTCOME_UNKNOWN)))
     }
 
     /// Messages in `chat` newer than the first of `after` found on the page
