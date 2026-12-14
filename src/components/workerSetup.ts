@@ -21,10 +21,15 @@ export function workerSetup(): HTMLElement {
   const result = h("div", { class: "worker-result", "aria-live": "polite" });
   const macs = h("div", { class: "worker-macs", role: "radiogroup", "aria-label": "Mac to set up" });
   const finding = h("p", { class: "note", "aria-live": "polite" });
-  const typeInstead = button("Type its address instead", () => { host.label.hidden = false; typeInstead.hidden = true; host.input.focus(); }, "link");
+  const typeInstead = button("Type its address instead", () => { showAddress(); host.input.focus(); }, "link");
   const lookAgain = button("Look again", () => void look(), "link");
   lookAgain.hidden = true;
-  const choose = (m: NearbyMac) => { host.input.value = m.host; if (!name.input.value.trim()) name.input.value = m.name; };
+  let autoName = "";
+  const choose = (m: NearbyMac) => {
+    host.input.value = m.host;
+    if (!name.input.value.trim() || name.input.value === autoName) name.input.value = autoName = m.name;
+  };
+  const showAddress = () => { host.label.hidden = false; typeInstead.hidden = true; };
   host.input.addEventListener("input", () => macs.querySelectorAll<HTMLInputElement>("input").forEach(r => r.checked = false));
   let looking = 0;
   async function look() {
@@ -37,14 +42,17 @@ export function workerSetup(): HTMLElement {
     if (mine !== looking) return;
     lookAgain.hidden = false;
     finding.textContent = found.length
-      ? "Pick the Mac to set up."
+      ? "Pick the Mac to set up. Yoke connects with your account name on this Mac; if it's different there, type its address as name@address instead."
       : "No other Macs found. On the Mac you want to use, open System Settings, then General, then Sharing, and turn on Remote Login. Then look again.";
-    if (!found.length) { host.label.hidden = false; typeInstead.hidden = true; }
+    if (!found.length) showAddress();
     macs.replaceChildren(...found.map(m => {
       const radio = h("input", { type: "radio", name: "worker-mac", value: m.host }) as HTMLInputElement;
       radio.addEventListener("change", () => choose(m));
       return h("label", { class: "worker-mac" }, radio, h("span", {}, m.name), h("small", {}, m.host));
     }));
+    const again = [...macs.querySelectorAll<HTMLInputElement>("input")].find(r => r.value === host.input.value);
+    if (again) again.checked = true;
+    else if (host.label.hidden) host.input.value = "";
     if (found.length === 1 && !host.input.value.trim()) { (macs.querySelector("input") as HTMLInputElement).checked = true; choose(found[0]); }
     paint();
   }
@@ -101,6 +109,7 @@ export function workerSetup(): HTMLElement {
     if (busy && command !== "worker_cancel") return;
     if (command === "worker_check") {
       target = { host: host.input.value.trim(), folder: folder.input.value.trim(), name: name.input.value.trim() };
+      if (!target.host && host.label.hidden) { showAddress(); error.textContent = "Pick a Mac, or type its address."; return; }
       const problem = workerProblem(target);
       if (problem) { error.textContent = problem; return; }
     }
@@ -114,6 +123,7 @@ export function workerSetup(): HTMLElement {
     let succeeded = false;
     try { const next = await call<WorkerCheck>("worker_setup", { target: signinCode ? {...target, signin_code: signinCode} : target, action: command.slice(7) }); if (mine !== generation) return; current = next; if (command === "worker_disconnect") attemptedStart = false; succeeded = true; error.textContent = ""; }
     catch { if (mine !== generation) return; signing = false; awaitingExchange = false;
+      if (command === "worker_check") showAddress();
       if (command === "worker_start") { try { const recovered = await call<WorkerCheck>("worker_setup", {target,action:"status"}); if (mine !== generation) return; current = recovered; } catch { /* Keep the last confirmed facts. */ } }
       error.textContent = "This step didn't finish. Check the connection and try again; your files were kept."; }
     finally { if (mine === generation) { busy = false; paint(); } }

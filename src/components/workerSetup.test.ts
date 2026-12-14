@@ -105,3 +105,25 @@ it('explains Remote Login when no Mac answers and still lets the person type an 
  app.call.mockResolvedValueOnce([{name:'Pool House iMac',host:'Pool-House-iMac.local'}]);click(view,'Look again');await flush();
  expect(view.querySelector('.worker-mac span')!.textContent).toBe('Pool House iMac');
 });
+it('keeps the swarm name and address on the Mac picked last, across a second look',async()=>{
+ const two=[{name:'Pool House iMac',host:'Pool-House-iMac.local'},{name:'Studio Mac mini',host:'Studio-Mac-mini.local'}];
+ const view=await opened(two);const nameInput=view.querySelector<HTMLInputElement>('input[placeholder="Worker swarm"]')!;
+ const radios=()=>view.querySelectorAll<HTMLInputElement>('.worker-mac input');
+ radios()[0].click();radios()[1].click();expect(nameInput.value).toBe('Studio Mac mini');
+ app.call.mockResolvedValueOnce(two);click(view,'Look again');await flush();
+ expect(radios()[1].checked).toBe(true);expect(address(view).value).toBe('Studio-Mac-mini.local');
+ app.call.mockResolvedValueOnce([two[0]]);click(view,'Look again');await flush();
+ expect(radios()[0].checked).toBe(true);expect(address(view).value).toBe('Pool-House-iMac.local');expect(nameInput.value).toBe('Pool House iMac');
+ nameInput.value='My worker';nameInput.dispatchEvent(new Event('input'));
+ app.call.mockResolvedValueOnce(two);click(view,'Look again');await flush();radios()[1].click();expect(nameInput.value).toBe('My worker');
+});
+it('shows the address field, filled in, when a picked Mac cannot be checked or none is picked',async()=>{
+ const view=await opened([{name:'Pool House iMac',host:'Pool-House-iMac.local'},{name:'Studio Mac mini',host:'Studio-Mac-mini.local'}]);
+ click(view,'Check this Mac');await flush();
+ expect(address(view).closest('label')!.hidden).toBe(false);expect(view.textContent).toContain('Pick a Mac');
+ view.querySelectorAll<HTMLInputElement>('.worker-mac input')[0].click();view.querySelectorAll<HTMLInputElement>('input[placeholder="/Users/you/projects/app"]')[0].value='/Users/fake/p';
+ const {workerSetup}=await import('./workerSetup');expect(workerSetup()).toBe(view);
+ address(view).closest('label')!.hidden=true;
+ app.call.mockRejectedValueOnce(new Error('ssh: permission denied'));click(view,'Check this Mac');await flush();
+ expect(address(view).closest('label')!.hidden).toBe(false);expect(address(view).value).toBe('Pool-House-iMac.local');
+});
