@@ -151,11 +151,14 @@ input, select { font: inherit; color: inherit; }
 .dialog .type-tile { flex: 1; display: grid; grid-template-columns: auto 1fr; column-gap: 10px; align-items: center; padding: 10px; text-align: left; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--line); }
 .dialog .type-tile:hover:not(:disabled) { background: rgba(21, 20, 15, 0.04); }
 .dialog .type-tile[aria-pressed="true"] { box-shadow: inset 0 0 0 1.5px var(--amber); background: rgba(255, 178, 0, 0.08); }
-.dialog .type-tile .glyph { grid-row: 1 / 3; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; border: 1.5px solid currentColor; font-weight: 700; font-size: 12px; }
+.dialog .type-tile .product-icon { grid-row: 1 / 3; display: grid; place-items: center; width: 32px; height: 32px; }
+.dialog .type-tile .product-icon > svg { width: 28px; height: 28px; }
+.dialog .type-tile .account-icon { position: relative; }
+.dialog .type-tile .account-icon > .icon { position: absolute; right: -3px; bottom: -3px; width: 12px; height: 12px; background: var(--white); border-radius: 3px; }
 .dialog .type-tile .label { font-weight: 600; }
 .dialog .type-tile .blurb { grid-column: 2; color: var(--muted); font-size: 12px; line-height: 1.3; }
 .dialog .type-tile:disabled { cursor: default; }
-.dialog .type-tile:disabled .glyph, .dialog .type-tile:disabled .label { color: var(--faint); }
+.dialog .type-tile:disabled .product-icon, .dialog .type-tile:disabled .label { color: var(--faint); }
 .dialog .hire { margin-top: 14px; display: grid; gap: 10px; }
 .dialog .start-chat { margin-top: 14px; display: grid; gap: 8px; }
 .dialog .start-chat h3 { margin: 0; font-size: 12px; font-weight: 600; color: var(--muted); }
