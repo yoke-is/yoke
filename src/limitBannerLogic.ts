@@ -45,11 +45,12 @@ export function limitBanner(accounts: AccountView[], nowSec: number): LimitBanne
   const kind = PROVIDER[a.provider];
   const pct = Math.min(100, Math.round(w.used_percent));
   const head = `${kind} account “${a.label}” is at ${pct}% of its ${WINDOW_NAMES[w.name] ?? w.name} limit.`;
-  const resets = `resets in ${span(w.resets_at - nowSec)}`;
+  // Kitchen un-pauses an agent only when someone releases or prompts it, not when the limit resets.
+  const resets = `The limit resets in ${span(w.resets_at - nowSec)}.`;
   const next =
     level === "info"
-      ? `Agents keep working; at 100% they pause until it ${resets}.`
-      : `Agents on it pause at 100% until it ${resets}.`;
+      ? `Agents keep working; at 100% they pause until someone resumes them. ${resets}`
+      : `Agents on it pause at 100% and stay paused until someone resumes them. ${resets}`;
   const other = otherAccount(accounts, a, nowSec, level === "info" ? "hint" : "stop");
   return { level, text: `${head} ${next} ${other}` };
 }
@@ -93,8 +94,8 @@ export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec
   const a = accounts.find((x) => x.id === id);
   const label = a?.label ?? (c.account ? "an account" : `This Mac's ${PROVIDER[providerOf(c)]} login`);
   const same = hit.filter((x) => keyOf(x) === id).length;
-  const waiting = same === 1 ? "1 agent on it is waiting" : `${same} agents on it are waiting`;
-  const head = `Agents paused: “${label}” hit its limit. ${waiting} until it resets.`;
+  const waiting = same === 1 ? "1 agent on it is paused until someone resumes it" : `${same} agents on it are paused until someone resumes them`;
+  const head = `Agents paused: “${label}” hit its limit. ${waiting}.`;
   const others = hit.length > same ? ` ${hit.length - same} more paused on other accounts.` : "";
   return { level: "danger", text: `${head}${others}${a ? ` ${otherAccount(accounts, a, nowSec, "stop", new Set(hit.map(keyOf)))}` : ""}` };
 }
