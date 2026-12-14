@@ -322,8 +322,9 @@ fi
     Ok(())
 }
 
+/// Worker setup's own refusals are written for the person, so the UI shows them.
 fn failed(message: &str) -> BridgeError {
-    BridgeError::Failed(message.into())
+    BridgeError::Refused(message.into())
 }
 type Jobs = Mutex<HashMap<String, Arc<AtomicBool>>>;
 static CONNECTION_LOCK: Mutex<()> = Mutex::new(());
