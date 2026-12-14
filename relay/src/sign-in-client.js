@@ -17,11 +17,16 @@ export async function passProtectCheck(resource, container, load = (url) => impo
   if (!check) return resource;
   let url;
   try { url = new URL(check.sdkUrl); } catch { throw new Error('protect_check_invalid_sdk_url'); }
-  if (url.protocol !== 'https:' || url.username || url.password || !url.hostname.endsWith('.protect.clerk.com'))
+  // The page's CSP allows these scripts from port 443 only.
+  if (url.protocol !== 'https:' || url.port || url.username || url.password || !url.hostname.endsWith('.protect.clerk.com'))
     throw new Error('protect_check_invalid_sdk_url');
-  const run = (await load(url.href))?.default;
-  if (typeof run !== 'function') throw new Error('protect_check_invalid_script');
-  const proofToken = await run(container, { token: check.token, uiHints: check.uiHints, setWidgetVisible: (visible) => { if (container) container.hidden = !visible; } });
+  if (!container) throw new Error('protect_check_no_container');
+  let proofToken;
+  try {
+    const run = (await load(url.href))?.default;
+    if (typeof run !== 'function') throw new Error('protect_check_invalid_script');
+    proofToken = await run(container, { token: check.token, uiHints: check.uiHints, setWidgetVisible: (visible) => { container.hidden = !visible; } });
+  } finally { container.hidden = true; }
   return resource.submitProtectCheck({ proofToken });
 }
 
