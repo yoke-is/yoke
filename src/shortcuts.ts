@@ -6,6 +6,7 @@ import { isRemoteAgent } from "./logic";
 import { openDialog } from "./components/dialogs";
 import { confirmEmergencyStop } from "./components/emergencyStop";
 import { closeX } from "./components/closeX";
+import { closeSidePanel } from "./components/sidePanel";
 import { closeCommandPalette } from "./commandPalette";
 import { stop, stopAll } from "./stop";
 import { ariaKeys, glyphs, sheetRows, shortcut, shortcutFor, stepProject } from "./shortcutsLogic";
@@ -116,15 +117,21 @@ function run(id: string, source: "key" | "menu"): boolean {
 
 const editable = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || t.matches("input, textarea, select") || !!t.closest(".xterm"));
 
-/** Escape leaves a full-window panel (Settings, Swarms, Add project) once nothing nearer claimed it:
- *  a dialog, a field, the terminal, a menu. */
+/** Escape leaves a full-window panel (Settings, Swarms, Add project), or closes the open side
+ *  panel, once nothing nearer claimed it: a dialog, a field, the terminal, a menu. */
 function closePanel(e: KeyboardEvent): boolean {
   if (sheetOpen) {
     sheetOpen = false;
     render();
     return true;
   }
-  if (e.defaultPrevented || editable(e.target) || document.querySelector("[role=dialog], [role=menu]")) return false;
+  // A message's More menu stays in the page while its disclosure is closed; only an open one counts.
+  const open = [...document.querySelectorAll("[role=dialog], [role=menu]")].some((el) => !el.closest("details:not([open])"));
+  if (e.defaultPrevented || open) return false;
+  // The chat composer holds the focus most of the time, so its unused Escape closes a side panel too.
+  const composing = e.target instanceof HTMLElement && !!e.target.closest(".composer-wrap");
+  if (state.mode.kind === "view" && (!editable(e.target) || composing)) return closeSidePanel();
+  if (editable(e.target)) return false;
   if (!["settings", "kitchens", "add"].includes(state.mode.kind)) return false;
   setMode({ kind: "view" });
   return true;

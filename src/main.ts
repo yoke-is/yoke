@@ -7,6 +7,7 @@ import { button, h, keepingFocus } from "./dom";
 import { keepingScroll } from "./scroll";
 import { addForm } from "./components/addForm";
 import { agentsPanel } from "./components/agentsPanel";
+import { sidePanelFor } from "./components/sidePanel";
 import { deployView } from "./components/deployView";
 import { boardView } from "./components/boardView";
 import { leaveMemory, memoryView } from "./components/memoryView";
@@ -110,6 +111,9 @@ function draw(top: HTMLElement[]) {
     main = chatView(p);
     panel = agentsPanel(p);
   }
+  // An open side panel takes the right-hand column in any project view.
+  const side = p && state.mode.kind === "view" ? sidePanelFor(p) : null;
+  if (side) panel = side;
   // The board polls bd only while it's on screen.
   if (!main.classList.contains("board")) stopBoard();
   if (!main.classList.contains("memory")) leaveMemory();
@@ -121,7 +125,7 @@ function draw(top: HTMLElement[]) {
   // Pause toolbar dialogs during Settings without discarding their drafts; its own modals remain available.
   root.replaceChildren(
     ...top,
-    h("div", { class: `window${panel ? "" : " no-panel"}` }, sidebar(), toolbar(), main, panel, paneHandle("side"), panel ? paneHandle("panel") : null, liveOverlay(), state.mode.kind === "settings" ? null : dialogOverlay(), updatePrompt(), whatsNewModal(), reportModal(), shortcutSheet(), signInOverlay()),
+    h("div", { class: `window${panel ? "" : " no-panel"}` }, sidebar(), toolbar(), main, panel, paneHandle("side"), panel ? paneHandle("panel", side ? `Resize the ${side.getAttribute("aria-label")} panel` : undefined) : null, liveOverlay(), state.mode.kind === "settings" ? null : dialogOverlay(), updatePrompt(), whatsNewModal(), reportModal(), shortcutSheet(), signInOverlay()),
   );
 }
 

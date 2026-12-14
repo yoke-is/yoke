@@ -85,8 +85,7 @@ function setWidth(pane: Pane, px: number) {
 const save = () => localStorage.setItem(key(), JSON.stringify(widths));
 
 /** The drag handle on a pane's inner edge. The sidebar grows to the right, the panel to the left. */
-export function paneHandle(pane: Pane): HTMLElement {
-  const label = pane === "side" ? "Resize the sidebar" : "Resize the agents panel";
+export function paneHandle(pane: Pane, label = pane === "side" ? "Resize the sidebar" : "Resize the agents panel"): HTMLElement {
   const el = h("div", { class: `pane-handle for-${pane}`, role: "separator", "aria-orientation": "vertical", "aria-label": label, title: label, tabindex: "0" });
   const dir = pane === "side" ? 1 : -1;
   el.addEventListener("pointerdown", (down) => {

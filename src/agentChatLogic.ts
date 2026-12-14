@@ -13,24 +13,19 @@ export interface AgentChat {
   observed?: boolean;
 }
 
-/** Routine activity is opt-in; questions still waiting on this viewer remain visible. */
-export function visibleChatEvents(events: ChatEvent[], showAgents: boolean, viewer: Author = HOST): ChatEvent[] {
-  if (showAgents) return events;
+/** The project chat: every human-facing event, plus agent lines still waiting on this viewer.
+ *  Routine agent traffic belongs to the agent-to-agent chat log. */
+export function projectChatEvents(events: ChatEvent[], viewer: Author = HOST): ChatEvent[] {
   const waiting = new Set(waitingAsks(events, viewer).filter((e) => e.type === "agent_chat").map((e) => e.id));
   return events.filter((e) => e.type !== "agent_chat" || waiting.has(e.id));
+}
+
+/** The agent-to-agent chat log: every agent line, oldest first. */
+export function agentChatLog(events: ChatEvent[]): AgentChat[] {
+  return events.filter((e): e is AgentChat => e.type === "agent_chat").sort((a, b) => a.at - b.at);
 }
 
 /** A readable one-line preview, with Markdown and protocol markers removed. */
 export function agentPreview(e: AgentChat): string {
   return parseMarkdown(stripMarkers(e.text)).map((b) => b.kind === "image" ? b.alt : b.kind === "code" ? b.text : b.kind === "p" ? inlineText(b.inline) : b.kind === "table" ? [b.header, ...b.rows].flat().map(inlineText).join(" ") : b.items.map(inlineText).join(" ")).join(" ").replace(/\s+/g, " ").trim();
-}
-
-const preferenceKey = (person: string) => `yoke.show-agent-chats.${encodeURIComponent(person)}`;
-
-export function showsAgentChats(person: string): boolean {
-  return globalThis.localStorage?.getItem(preferenceKey(person)) === "true";
-}
-
-export function saveAgentChats(person: string, on: boolean): void {
-  localStorage.setItem(preferenceKey(person), String(on));
 }
