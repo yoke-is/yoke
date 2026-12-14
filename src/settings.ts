@@ -404,7 +404,7 @@ export function settingsView(call: Call): HTMLElement {
     });
     const keyControl = d?.sparkle?.has_key
       ? h("div", { class: "field" }, "Legacy Sparkle key", h("div", { class: "row" },
-          h("span", { role: "status", "aria-label": "Sparkle API key status" }, "Saved in Keychain; Memory uses credits"),
+          h("span", { role: "status", "aria-label": "Sparkle API key status" }, "Saved in Keychain; used when credits aren't available"),
           btn("Remove", () => void save(() => call("set_sparkle_key", { key: "" }), "Removed the legacy Sparkle key.")),
         ))
       : null;
@@ -473,7 +473,7 @@ export function settingsView(call: Call): HTMLElement {
         "section",
         {},
         h("h2", {}, "Memory"),
-        h("p", { class: "help" }, "Memory sends a project's chat to Sparkle (sparkle.ai), which finds the decisions, memories and actions in it. Nothing is sent unless you turn a project on here, AI Enabled is on, and credits are available. Memory costs 3 credits per minute of Sparkle's measured chat use. Sparkle keeps what it's sent in your Yoke-managed Sparkle account."),
+        h("p", { class: "help" }, "Memory sends a project's chat to Sparkle (sparkle.ai), which finds the decisions, memories and actions in it. Nothing is sent unless you turn a project on here, AI Enabled is on, and credits are available or you saved a Sparkle key in an earlier version. Memory costs 3 credits per minute of Sparkle's measured chat use; with your own key, Sparkle bills your own account instead. Sparkle keeps what it's sent."),
         ...sendBoxes,
         keyControl,
         momentNoise(call, state.projects),
