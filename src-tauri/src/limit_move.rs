@@ -11,7 +11,7 @@ use crate::accounts::{self, AccountView};
 use crate::bridge::{BridgeError, KitchenBridge, Result};
 use crate::owners::Who;
 use crate::store::Store;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::io::Write;
 
@@ -37,7 +37,7 @@ pub struct Cook {
 }
 
 /// A move [`pick`] chose.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Move {
     pub project: String,
     pub cook: String,
@@ -45,6 +45,7 @@ pub struct Move {
     pub from_label: String,
     pub to: String,
     pub to_label: String,
+    #[serde(default)]
     pub active: Option<String>,
 }
 
@@ -129,6 +130,10 @@ fn same_person(a: &Who, b: &Who) -> bool {
 pub trait Mover {
     /// Whether the global Stop is on.
     fn stopped(&self) -> bool;
+    /// Agents (project, name) a person moved back, which the watcher leaves where they are.
+    fn held(&self) -> Result<BTreeSet<(String, String)>> {
+        Ok(BTreeSet::new())
+    }
     /// The planner's inputs, read now.
     fn read(&self) -> Result<(Vec<Cook>, Vec<AccountView>, Option<Who>)>;
     /// Move one agent; kitchen's own move when it has one, else clock-out, hire on the new
@@ -153,7 +158,12 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
     if m.stopped() {
         return Ok(Outcome::Stopped);
     }
-    let (cooks, accts, me) = m.read()?;
+    let (mut cooks, accts, me) = m.read()?;
+    // A person's Move back stands: only their own press of the button moves that agent again.
+    if how == "auto" {
+        let held = m.held()?;
+        cooks.retain(|c| !held.contains(&(c.project.clone(), c.name.clone())));
+    }
     let Some(mv) = pick(&cooks, &accts, me.as_ref(), now) else {
         return Ok(Outcome::Nothing);
     };
@@ -180,6 +190,95 @@ pub fn log_move(store: &Store, m: &Move, how: &str, at: i64) -> Result<()> {
         .open(store.dir().join(LOG))?;
     writeln!(f, "{line}")?;
     Ok(())
+}
+
+/// The latest move in the log, offered for Move back; one that is itself a move back isn't.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LastMove {
+    pub at: i64,
+    #[serde(flatten)]
+    pub moved: Move,
+}
+
+/// The log's latest move, unless it was a move back. A line Yoke can't read is skipped.
+pub fn last_move(store: &Store) -> Result<Option<LastMove>> {
+    let text = match std::fs::read_to_string(store.dir().join(LOG)) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let Some(line) = text
+        .lines()
+        .rev()
+        .find_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+    else {
+        return Ok(None);
+    };
+    if line["how"] == "undo" {
+        return Ok(None);
+    }
+    Ok(serde_json::from_value(line).ok())
+}
+
+/// Agents whose latest logged move is a move back.
+pub fn moved_back(store: &Store) -> Result<BTreeSet<(String, String)>> {
+    let text = match std::fs::read_to_string(store.dir().join(LOG)) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut latest = std::collections::BTreeMap::new();
+    for v in text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+    {
+        if let (Some(p), Some(c)) = (v["project"].as_str(), v["cook"].as_str()) {
+            latest.insert((p.to_string(), c.to_string()), v["how"] == "undo");
+        }
+    }
+    Ok(latest
+        .into_iter()
+        .filter(|(_, undo)| *undo)
+        .map(|(k, _)| k)
+        .collect())
+}
+
+/// Undo `last`: move its agent from the account it went to back to the one it left. A person
+/// asks for this, so the old account needn't have room. Refused when the agent isn't on the new
+/// account any more or isn't the signed-in person's; Stop prevents it like any move.
+pub fn move_back(m: &dyn Mover, last: &Move) -> Result<Outcome> {
+    if m.stopped() {
+        return Ok(Outcome::Stopped);
+    }
+    let (cooks, _, me) = m.read()?;
+    let cook = cooks
+        .iter()
+        .find(|c| c.project == last.project && c.name == last.cook && account_of(c) == last.to)
+        .ok_or_else(|| {
+            failed(&format!(
+                "{} isn't on \"{}\" any more",
+                last.cook, last.to_label
+            ))
+        })?;
+    let mine = matches!((&cook.owner, &me), (Some(o), Some(me)) if same_person(o, me));
+    if !mine {
+        return Err(failed(&format!("{} isn't your agent", last.cook)));
+    }
+    let back = Move {
+        project: last.project.clone(),
+        cook: last.cook.clone(),
+        from: last.to.clone(),
+        from_label: last.to_label.clone(),
+        to: last.from.clone(),
+        to_label: last.from_label.clone(),
+        active: cook.active.clone(),
+    };
+    if m.stopped() {
+        return Ok(Outcome::Stopped);
+    }
+    m.apply(&back)?;
+    m.log(&back, "undo")?;
+    Ok(Outcome::Moved { moved: back })
 }
 
 /// The ticket a re-hired agent starts with: what it replaces and where to pick up.
@@ -216,6 +315,10 @@ pub struct Live<'a> {
 impl Mover for Live<'_> {
     fn stopped(&self) -> bool {
         self.stop.is_stopped()
+    }
+
+    fn held(&self) -> Result<BTreeSet<(String, String)>> {
+        moved_back(self.b.store())
     }
 
     /// Agents of this Mac's projects (saved accounts are for agents on this Mac), with the
@@ -267,7 +370,10 @@ impl Mover for Live<'_> {
             return crate::hired_on::hired(store, &m.project, &m.cook, to);
         }
         // Without kitchen's move, a new agent of the same name takes over on the other account.
-        let folder = cwd_of(b, &k, &m.cook).unwrap_or_else(|| p.folder.clone());
+        let full = b
+            .kitchen_call(&k.host, &k.name, &["status", "--full"])
+            .unwrap_or_default();
+        let folder = rehire_folder(&full, &m.cook, &p.folder);
         let owner = crate::owners::current(b);
         crate::agents::clock_out(b, &p, &m.cook, true)?;
         if let crate::agents::Hire::Problem { message, .. } =
@@ -293,19 +399,20 @@ impl Mover for Live<'_> {
     }
 }
 
-/// The folder kitchen runs `cook` in, from its full status.
-fn cwd_of(b: &KitchenBridge, k: &crate::store::KitchenRef, cook: &str) -> Option<String> {
-    let out = b
-        .kitchen_call(&k.host, &k.name, &["status", "--full"])
-        .ok()?;
-    let v: serde_json::Value = serde_json::from_str(&out).ok()?;
+/// Where a re-hired agent starts: the folder kitchen ran it in, from `kitchen status --full`,
+/// else the project's own folder in Yoke's record (an older kitchen, or a status it can't give).
+fn rehire_folder(status_full: &str, cook: &str, project_folder: &str) -> String {
+    let v: serde_json::Value = serde_json::from_str(status_full).unwrap_or_default();
     v["agents"]
-        .as_array()?
-        .iter()
+        .as_array()
+        .into_iter()
+        .flatten()
         .map(|a| &a["agent"])
-        .find(|a| a["name"] == cook)?["cwd"]
-        .as_str()
-        .map(str::to_string)
+        .find(|a| a["name"] == cook)
+        .and_then(|a| a["cwd"].as_str())
+        .filter(|c| c.starts_with('/'))
+        .unwrap_or(project_folder)
+        .to_string()
 }
 
 /// The banner's button: move every limit-paused agent that has somewhere to go, one after
@@ -497,6 +604,7 @@ mod tests {
     }
 
     struct Fake {
+        held: BTreeSet<(String, String)>,
         stop_after_read: bool,
         stop: Cell<bool>,
         applied: RefCell<Vec<Move>>,
@@ -506,6 +614,9 @@ mod tests {
     impl Mover for Fake {
         fn stopped(&self) -> bool {
             self.stop.get()
+        }
+        fn held(&self) -> Result<BTreeSet<(String, String)>> {
+            Ok(self.held.clone())
         }
         fn read(&self) -> Result<(Vec<Cook>, Vec<AccountView>, Option<Who>)> {
             if self.stop_after_read {
@@ -537,6 +648,7 @@ mod tests {
 
     fn fake(stopped: bool, stop_after_read: bool) -> Fake {
         Fake {
+            held: BTreeSet::new(),
             stop_after_read,
             stop: Cell::new(stopped),
             applied: RefCell::default(),
@@ -564,6 +676,38 @@ mod tests {
     }
 
     #[test]
+    fn the_watcher_leaves_an_agent_someone_moved_back_but_the_button_still_moves_it() {
+        let mut f = fake(false, false);
+        f.held = [
+            ("p".to_string(), "eng".to_string()),
+            ("p".to_string(), "qa".to_string()),
+        ]
+        .into();
+        assert_eq!(move_next(&f, NOW, "auto").unwrap(), Outcome::Nothing);
+        assert!(matches!(
+            move_next(&f, NOW, "button").unwrap(),
+            Outcome::Moved { .. }
+        ));
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let m = eng_to_work();
+        log_move(&store, &m, "auto", NOW).unwrap();
+        assert!(moved_back(&store).unwrap().is_empty());
+        let back = Move {
+            from: m.to.clone(),
+            to: m.from.clone(),
+            ..m.clone()
+        };
+        log_move(&store, &back, "undo", NOW + 1).unwrap();
+        assert_eq!(
+            moved_back(&store).unwrap(),
+            [("p".to_string(), "eng".to_string())].into()
+        );
+        log_move(&store, &m, "button", NOW + 2).unwrap();
+        assert!(moved_back(&store).unwrap().is_empty());
+    }
+
+    #[test]
     fn the_button_moves_agents_one_after_another_and_stops_when_nothing_is_left() {
         let f = fake(false, false);
         // The fake keeps reporting both agents paused on Main; each pass moves the first one.
@@ -575,6 +719,124 @@ mod tests {
         );
         let f = fake(true, false);
         assert!(move_all(&f, NOW, 5).unwrap().is_empty());
+    }
+
+    /// A mover whose only agent already sits on Work, as a move left it.
+    struct Moved {
+        owner: Option<Who>,
+        stop: Cell<bool>,
+        applied: RefCell<Vec<Move>>,
+        logged: RefCell<Vec<String>>,
+    }
+
+    impl Mover for Moved {
+        fn stopped(&self) -> bool {
+            self.stop.get()
+        }
+        fn read(&self) -> Result<(Vec<Cook>, Vec<AccountView>, Option<Who>)> {
+            Ok((
+                vec![cook("eng", Some("w"), None, self.owner.clone())],
+                vec![
+                    acct("claude-default", "Main", Some(100.0)),
+                    acct("w", "Work", Some(5.0)),
+                ],
+                Some(me()),
+            ))
+        }
+        fn apply(&self, m: &Move) -> Result<()> {
+            self.applied.borrow_mut().push(m.clone());
+            Ok(())
+        }
+        fn log(&self, m: &Move, how: &str) -> Result<()> {
+            self.logged
+                .borrow_mut()
+                .push(format!("{how} {} {}->{}", m.cook, m.from_label, m.to_label));
+            Ok(())
+        }
+    }
+
+    fn moved(owner: Option<Who>, stopped: bool) -> Moved {
+        Moved {
+            owner,
+            stop: Cell::new(stopped),
+            applied: RefCell::default(),
+            logged: RefCell::default(),
+        }
+    }
+
+    fn eng_to_work() -> Move {
+        Move {
+            project: "p".into(),
+            cook: "eng".into(),
+            from: "claude-default".into(),
+            from_label: "Main".into(),
+            to: "w".into(),
+            to_label: "Work".into(),
+            active: None,
+        }
+    }
+
+    #[test]
+    fn move_back_returns_the_agent_to_its_old_account_even_when_that_one_is_full() {
+        let f = moved(Some(me()), false);
+        let out = move_back(&f, &eng_to_work()).unwrap();
+        let Outcome::Moved { moved } = out else {
+            panic!("not moved: {out:?}")
+        };
+        assert_eq!(
+            (moved.from.as_str(), moved.to.as_str()),
+            ("w", "claude-default")
+        );
+        assert_eq!(*f.logged.borrow(), ["undo eng Work->Main"]);
+    }
+
+    #[test]
+    fn move_back_is_refused_for_someone_elses_agent_an_agent_no_longer_there_and_while_stopped() {
+        let guest = Who {
+            name: "Sam".into(),
+            user_id: Some("u2".into()),
+        };
+        assert!(move_back(&moved(Some(guest), false), &eng_to_work()).is_err());
+        let mut gone = eng_to_work();
+        gone.cook = "qa".into();
+        assert!(move_back(&moved(Some(me()), false), &gone).is_err());
+        let f = moved(Some(me()), true);
+        assert_eq!(move_back(&f, &eng_to_work()).unwrap(), Outcome::Stopped);
+        assert!(f.applied.borrow().is_empty());
+    }
+
+    #[test]
+    fn the_last_move_is_offered_until_it_is_moved_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        assert_eq!(last_move(&store).unwrap(), None);
+        let m = eng_to_work();
+        log_move(&store, &m, "auto", NOW).unwrap();
+        assert_eq!(
+            last_move(&store).unwrap(),
+            Some(LastMove {
+                at: NOW,
+                moved: m.clone()
+            })
+        );
+        let back = Move {
+            from: m.to.clone(),
+            from_label: m.to_label.clone(),
+            to: m.from.clone(),
+            to_label: m.from_label.clone(),
+            ..m
+        };
+        log_move(&store, &back, "undo", NOW + 5).unwrap();
+        assert_eq!(last_move(&store).unwrap(), None);
+    }
+
+    #[test]
+    fn a_rehired_agent_starts_in_its_own_folder_else_the_projects() {
+        let full = r#"{"agents":[{"agent":{"name":"eng","cwd":"/work/app-wt"}},{"agent":{"name":"qa","cwd":null}}]}"#;
+        assert_eq!(rehire_folder(full, "eng", "/work/app"), "/work/app-wt");
+        assert_eq!(rehire_folder(full, "qa", "/work/app"), "/work/app");
+        assert_eq!(rehire_folder(full, "gone", "/work/app"), "/work/app");
+        assert_eq!(rehire_folder("", "eng", "/work/app"), "/work/app");
     }
 
     #[test]

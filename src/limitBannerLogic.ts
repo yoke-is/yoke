@@ -118,3 +118,23 @@ export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec
   if (to) return { level: "danger", text: `${head}${others} Yoke is moving its agents to “${to.label}”, one at a time.`, moveTo: to.label };
   return { level: "danger", text: `${head}${others} ${otherAccount(accounts, a, nowSec, "stop", full)}` };
 }
+
+/** The latest move of a limit-paused agent, as the core's `agent_last_move` gives it. */
+export interface LastMove {
+  at: number;
+  project: string;
+  cook: string;
+  from: string;
+  from_label: string;
+  to: string;
+  to_label: string;
+}
+
+/** How long after a move the banner offers Move back. */
+const MOVED_FOR_SEC = 24 * 3600;
+
+/** The line above Move back, for a day after the move; null when there is none to offer. */
+export function movedLine(last: LastMove | null, nowSec: number): string | null {
+  if (!last || nowSec - last.at > MOVED_FOR_SEC) return null;
+  return `Yoke moved ${last.cook} from “${last.from_label}” to “${last.to_label}” when “${last.from_label}” hit its limit.`;
+}
