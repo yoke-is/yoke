@@ -136,3 +136,22 @@ describe("noteBeads", () => {
     expect(noteBeads("lc", [b(["needs-you"])])).toBe(false);
   });
 });
+
+describe("sendMessage", () => {
+  it("spells a saved memory's compact id as its key in what the agents get", async () => {
+    const { sendMessage } = await import("./chat");
+    const { memoryId } = await import("./memoryIdLogic");
+    const p = { id: "mp", name: "M", folder: "/m", kitchen: { host: "local", name: "m" }, chief: "AD" };
+    const compact = memoryId({ project: "mp", source: "saved", storageId: "site-matches-app" });
+    const sent: unknown[] = [];
+    Object.assign(app.state, { status: new Map(), projects: [p] });
+    app.call.mockImplementation(async (cmd: string, a?: { text: string }) => {
+      if (cmd === "memories_list") return [{ key: "site-matches-app", text: "The site matches the app." }];
+      if (cmd === "chat_send") sent.push(a!.text);
+      return null;
+    });
+    await sendMessage(p as never, `Please follow ${compact}.`);
+    expect(sent).toEqual(["Please follow mem-site-matches-app."]);
+    app.call.mockReset();
+  });
+});
