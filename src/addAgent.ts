@@ -2,7 +2,7 @@ import namePool from "../src-tauri/agent-names.txt?raw";
 // Add agent's logic, without DOM: the aliases it suggests and the words for
 // each state of the Plow chat list.
 
-import { KINDS, hasWork } from "./agentLogic";
+import { hasWork } from "./agentLogic";
 import type { AgentState } from "./logic";
 import type { DesktopApp } from "./openInApp";
 
@@ -94,20 +94,18 @@ export type HireBackend = "claude" | "codex";
 
 /** One tile in Add agent's grid: a cook Yoke starts, a Plow chat, an agent only its own app runs, or one not offered yet. */
 export interface AgentType {
-  key: string;
+  key: "claude" | "codex" | "plow" | "grok" | "muse";
   label: string;
-  /** Initials drawn in a circle on the tile. */
-  glyph: string;
   blurb: string;
   action: { kind: "hire"; backend: HireBackend } | { kind: "plow" } | { kind: "app"; app: DesktopApp } | { kind: "soon" };
 }
 
 export const AGENT_TYPES: AgentType[] = [
-  { key: "claude", label: "Claude", glyph: KINDS.claude.mono, blurb: "Works in this project", action: { kind: "hire", backend: "claude" } },
-  { key: "codex", label: "Codex", glyph: KINDS.codex.mono, blurb: "Works in this project", action: { kind: "hire", backend: "codex" } },
-  { key: "plow", label: "Plow agent", glyph: "Pl", blurb: "From your Plow chats", action: { kind: "plow" } },
-  { key: "grok", label: "Grok", glyph: KINDS.grok.mono, blurb: "In its own app for now", action: { kind: "app", app: "grok" } },
-  { key: "muse", label: "Muse", glyph: "Mu", blurb: "Coming soon", action: { kind: "soon" } },
+  { key: "claude", label: "Claude", blurb: "Works in this project", action: { kind: "hire", backend: "claude" } },
+  { key: "codex", label: "Codex", blurb: "Works in this project", action: { kind: "hire", backend: "codex" } },
+  { key: "plow", label: "Plow agent", blurb: "From your Plow chats", action: { kind: "plow" } },
+  { key: "grok", label: "Grok", blurb: "In its own app for now", action: { kind: "app", app: "grok" } },
+  { key: "muse", label: "Muse", blurb: "Coming soon", action: { kind: "soon" } },
 ];
 
 export const AGENT_NAMES: readonly string[] = Object.freeze(namePool.trim().split(/\s+/));

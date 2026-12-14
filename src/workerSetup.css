@@ -1,0 +1,30 @@
+.worker-setup { max-width: 600px; padding: 16px; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); }
+.worker-form { display: grid; gap: 12px; margin: 16px 0; }
+.worker-form label { display: grid; gap: 5px; font-size: 13px; }
+.worker-form input { width: 100%; box-sizing: border-box; padding: 8px; border: 1px solid var(--rule); border-radius: 4px; color: var(--ink); background: var(--white); }
+.worker-setup button { margin: 4px 8px 4px 0; }
+.worker-tools { padding: 0; list-style: none; }
+.worker-tools li { display: flex; gap: 12px; padding: 6px 0; }
+.worker-ready, .worker-missing { min-width: 50px; color: var(--muted); font-size: 12px; }
+.worker-error { font-size: 13px; }
+.worker-signin code { display: block; font-size: 20px; padding: 12px 0; }
+.worker-signin label { display: grid; gap: 5px; margin: 12px 0; font-size: 13px; }
+.worker-signin input { box-sizing: border-box; width: 100%; padding: 8px; border: 1px solid var(--rule); border-radius: 4px; color: var(--ink); background: var(--white); }
+.worker-picker { display: grid; gap: 8px; margin: 0; padding: 0; border: 0; }
+.worker-picker legend { padding: 0; margin-bottom: 6px; font-size: 13px; }
+.worker-picker .note { margin: 0; }
+.worker-macs { display: grid; gap: 6px; }
+.worker-mac { display: grid; grid-template-columns: auto 1fr; align-items: center; column-gap: 10px; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 6px; cursor: pointer; font-size: 14px; }
+.worker-mac:has(input:checked) { border-color: var(--ink); }
+.worker-mac small { grid-column: 2; color: var(--muted); font-size: 12px; }
+.worker-picker-links { display: flex; gap: 16px; }
+.worker-form label[hidden], .worker-picker-links button[hidden] { display: none; }
+.worker-browse { display: grid; gap: 8px; justify-items: start; }
+.worker-browser { box-sizing: border-box; width: 100%; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 6px; }
+.worker-browser[hidden] { display: none; }
+.worker-path { margin: 0 0 8px; font-size: 13px; overflow-wrap: anywhere; }
+.worker-folders { display: grid; max-height: 240px; overflow-y: auto; }
+.worker-setup .worker-folder { margin: 0; padding: 6px 4px; border: 0; border-bottom: 1px solid var(--rule); border-radius: 0; background: none; color: var(--ink); text-align: left; font-size: 13px; cursor: pointer; }
+.worker-setup .worker-folder:hover { background: var(--rule); }
+.worker-up { color: var(--muted); }
+.worker-browser-actions { margin-top: 8px; }

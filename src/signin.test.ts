@@ -270,3 +270,136 @@ async function signInFrom(as = ANA, id = "p5") {
   click(roomFacts({ ...project, id }), "Invite someone to this project");
   await signInFromStep("Sign in to create a room");
 }
+
+describe("Remove this Mac and Delete account", () => {
+  const BO = { ...ANA, user_id: "user_2", name: "Bo Chen", email: "bo@example.com" };
+  let who: typeof ANA | null;
+  let fail: unknown;
+
+  async function menu() {
+    who = ANA;
+    fail = null;
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "auth_person") return who;
+      if (cmd === "auth_remove_mac" || cmd === "auth_delete_account") {
+        if (fail) throw fail;
+        return (who = null);
+      }
+      return null;
+    });
+    await loadPerson();
+    personChip()!.querySelector<HTMLButtonElement>(".person-chip")!.click();
+    return personChip()!;
+  }
+  const dialog = () => signInOverlay()!;
+  const confirmButton = (text: string) => [...dialog().querySelectorAll("button")].find((b) => b.textContent === text)!;
+  function agree() {
+    const box = dialog().querySelector<HTMLInputElement>("input[type=checkbox]")!;
+    box.checked = true;
+    box.dispatchEvent(new Event("change"));
+  }
+
+  it("offers both in the signed-in person's menu, and opening one changes nothing", async () => {
+    const m = await menu();
+    expect([...m.querySelectorAll("button")].map((b) => b.textContent)).toEqual(expect.arrayContaining(["Sign out", "Remove this Mac", "Delete account"]));
+    click(m, "Delete account");
+    expect(dialog().querySelector("h2")!.textContent).toBe("Delete your Yoke account?");
+    click(dialog(), "Cancel");
+    expect(signInOverlay()).toBeNull();
+    expect(calls()).not.toContain("auth_delete_account");
+    expect(personChip()).not.toBeNull();
+  });
+
+  it("deletes the account only after an explicit confirmation, for the person shown", async () => {
+    click(await menu(), "Delete account");
+    expect(dialog().textContent).toContain("can't be undone");
+    expect(dialog().textContent).toContain("Your projects and chats stay on this Mac");
+    expect(confirmButton("Delete account permanently").disabled).toBe(true);
+    click(dialog(), "Delete account permanently");
+    await settle();
+    expect(calls()).not.toContain("auth_delete_account");
+    agree();
+    expect(confirmButton("Delete account permanently").disabled).toBe(false);
+    click(dialog(), "Delete account permanently");
+    await settle();
+    expect(app.call).toHaveBeenCalledWith("auth_delete_account", { expectedUser: "user_1" });
+    expect(personChip()).toBeNull();
+    expect(signInOverlay()).toBeNull();
+  });
+
+  it("refuses when a different person is signed in than the one the dialog opened for", async () => {
+    click(await menu(), "Delete account");
+    agree();
+    who = BO;
+    await loadPerson();
+    expect(dialog().textContent).toContain("A different account is signed in now");
+    expect(confirmButton("Delete account permanently").disabled).toBe(true);
+    click(dialog(), "Delete account permanently");
+    await settle();
+    expect(calls()).not.toContain("auth_delete_account");
+  });
+
+  it("says so when the person is signed out some other way while it is open", async () => {
+    click(await menu(), "Remove this Mac");
+    expect(dialog().textContent).not.toContain("signed out");
+    who = null;
+    await loadPerson();
+    expect(dialog().querySelector("[role=alert]")!.textContent).toBe("You're signed out now, so there's nothing here to do. Close this.");
+    expect(confirmButton("Remove this Mac").disabled).toBe(true);
+  });
+
+  it("shows a plain error on failure, never the raw upstream text, and stays signed in to retry", async () => {
+    click(await menu(), "Delete account");
+    agree();
+    fail = { kind: "auth", message: "sign-in failed: relay answered 502 sk_live_upstream_body" };
+    click(dialog(), "Delete account permanently");
+    await settle();
+    await settle();
+    expect(dialog().textContent).toContain("Couldn't finish. Check your connection, then try again.");
+    expect(dialog().textContent).not.toContain("sk_live");
+    expect(personChip()).not.toBeNull();
+    // The backend's own account words are shown as they are.
+    fail = { kind: "account", message: "Yoke couldn't delete your Memory, so your account was kept. Try again." };
+    click(dialog(), "Delete account permanently");
+    await settle();
+    await settle();
+    expect(dialog().textContent).toContain("so your account was kept");
+    fail = null;
+    click(dialog(), "Delete account permanently");
+    await settle();
+    expect(personChip()).toBeNull();
+  });
+
+  it("after a deletion that signed out but failed locally, says only that, and can't run again", async () => {
+    click(await menu(), "Delete account");
+    agree();
+    fail = { kind: "account", message: "Your account was deleted. Yoke couldn't remove your Memory files on this Mac. Try again." };
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "auth_person") return who;
+      if (cmd === "auth_delete_account") {
+        who = null;
+        throw fail;
+      }
+      return null;
+    });
+    click(dialog(), "Delete account permanently");
+    await settle();
+    await settle();
+    expect(dialog().textContent).toContain("Your account was deleted.");
+    expect(dialog().textContent).not.toContain("A different account");
+    expect(confirmButton("Delete account permanently").disabled).toBe(true);
+    expect(personChip()).toBeNull();
+  });
+
+  it("removes this Mac without touching the account, and says other Macs stay signed in", async () => {
+    click(await menu(), "Remove this Mac");
+    expect(dialog().querySelector("h2")!.textContent).toBe("Remove this Mac?");
+    expect(dialog().textContent).toContain("other Macs you're signed in on stay signed in");
+    expect(dialog().textContent).not.toContain("key");
+    click(dialog(), "Remove this Mac");
+    await settle();
+    expect(app.call).toHaveBeenCalledWith("auth_remove_mac", { expectedUser: "user_1" });
+    expect(calls()).not.toContain("auth_delete_account");
+    expect(personChip()).toBeNull();
+  });
+});

@@ -1,5 +1,5 @@
 // A small, safe Markdown subset for chat messages: paragraphs, bullet and
-// numbered lists, fenced code, headings (shown bold), bold, italic, inline
+// numbered lists, tables, fenced code, headings (shown bold), bold, italic, inline
 // code and http(s) links. It produces a tree of plain strings, never HTML, so
 // the renderer only ever creates text nodes: markup in a message shows as text.
 
@@ -9,7 +9,10 @@ export type Inline =
   | { kind: "code"; text: string }
   | { kind: "link"; href: string; children: Inline[] };
 
+export type TableBlock = { kind: "table"; align: ("left" | "center" | "right" | null)[]; header: Inline[][]; rows: Inline[][][] };
+
 export type Block =
+  | TableBlock
   | { kind: "image"; src: string; alt: string }
   | { kind: "p"; inline: Inline[] }
   | { kind: "ul"; items: Inline[][] }
@@ -147,11 +150,12 @@ function parseBlocks(src: string): Block[] {
       }
       continue;
     }
-    const image = /^!\[([^\]\n]*)\]\((data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2})\)$/.exec(line.trim());
+    // A host's thread names its images by reference (chatImages.ts), with their data URL's length.
+    const image = /^!\[([^\]\n]*)\]\((data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}|yoke-image:[A-Za-z0-9]+\.\d+\.\d+\.(\d+)(?:\.\d+\.\d+)?)\)$/.exec(line.trim());
     if (image) {
       flushPara();
       flushList();
-      blocks.push(image[2].length <= 6 * 1024 * 1024
+      blocks.push((image[3] ? Number(image[3]) : image[2].length) <= 6 * 1024 * 1024
         ? { kind: "image", alt: image[1], src: image[2] }
         : { kind: "p", inline: [{ kind: "text", text: "Image too large to display." }] });
       continue;
@@ -165,6 +169,22 @@ function parseBlocks(src: string): Block[] {
       for (i++; i < lines.length && !(lines[i] ?? "").trim().startsWith(marker); i++) body.push(lines[i] ?? "");
       const lang = fence[2] ?? "";
       blocks.push({ kind: "code", text: body.join("\n"), ...(lang ? { lang } : {}) });
+      continue;
+    }
+    const header = tableCells(line);
+    const separator = tableCells(lines[i + 1] ?? "");
+    if (line.includes("|") && !listItem(line) && header.length === separator.length && separator.length && separator.every(c => /^:?-{3,}:?$/.test(c))) {
+      flushPara();
+      flushList();
+      const align = separator.map(c => c.startsWith(":") ? c.endsWith(":") ? "center" as const : "left" as const : c.endsWith(":") ? "right" as const : null);
+      const rows: Inline[][][] = [];
+      i += 2;
+      for (; i < lines.length && lines[i].trim() && !FENCE.test(lines[i]) && !HEADING.test(lines[i]) && !listItem(lines[i]); i++) {
+        const cells = tableCells(lines[i]);
+        rows.push(header.map((_, n) => parseInline(cells[n] ?? "")));
+      }
+      i--;
+      blocks.push({ kind: "table", align, header: header.map(c => parseInline(c)), rows });
       continue;
     }
     const heading = HEADING.exec(line);
@@ -193,6 +213,26 @@ function parseBlocks(src: string): Block[] {
   flushPara();
   flushList();
   return blocks;
+}
+
+/** Split on unescaped pipes; escaped pipes stay inside their cell, including code spans. */
+function tableCells(line: string): string[] {
+  const source = line.trim();
+  const cells: string[] = [];
+  let cell = "";
+  let endedOnPipe = false;
+  for (let i = 0; i < source.length; i++) {
+    const c = source[i];
+    endedOnPipe = false;
+    if (c === "\\" && source[i + 1] === "|") { cell += "|"; i++; }
+    else if (c === "\\" && source[i + 1] === "\\") { cell += "\\\\"; i++; }
+    else if (c === "|") { cells.push(cell.trim()); cell = ""; endedOnPipe = true; }
+    else cell += c;
+  }
+  cells.push(cell.trim());
+  if (source.startsWith("|")) cells.shift();
+  if (endedOnPipe) cells.pop();
+  return cells;
 }
 
 const PUNCT = /[!-/:-@[-`{-~]/;
