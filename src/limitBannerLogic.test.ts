@@ -52,6 +52,13 @@ describe("limitBanner", () => {
     expect(b.text).toContain("There's no other Claude account signed in: add one in Settings → Accounts.");
   });
 
+  it("at 80% doesn't say no other account is signed in when the others are just as full", () => {
+    const b = limitBanner([acct("a", "Main", [["5h", 81]]), acct("b", "Work", [["5h", 88]])], NOW)!;
+    expect(b.level).toBe("info");
+    expect(b.text).toContain("Other signed-in Claude accounts are at 80% or more too.");
+    expect(b.text).not.toContain("no other Claude account signed in");
+  });
+
   it("names another signed-in account of the same kind that has room", () => {
     const b = limitBanner([acct("a", "Main", [["5h", 91]]), acct("b", "Work Max", [["5h", 30]])], NOW)!;
     expect(b.text).toContain("“Work Max” is also signed in and has room.");
