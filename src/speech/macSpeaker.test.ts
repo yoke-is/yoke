@@ -59,6 +59,36 @@ describe("macSpeaker", () => {
     expect(second.done).not.toHaveBeenCalled();
   });
 
+  it("never sends tts_speak for an utterance stopped while listeners were being set up", async () => {
+    const r = rig();
+    const s = macSpeaker(r.call, r.listen);
+    s.speak({ text: "One.", voice: null, rate: 1, reply: "a", last: true }, handlers());
+    s.stop();
+    await flush();
+    expect(r.calls.map(([cmd]) => cmd)).toEqual(["tts_stop"]);
+  });
+
+  it("tries listening again after a failed subscription", async () => {
+    const r = rig();
+    let fail = true;
+    const listen = (async (name: string, fn: Handler) => {
+      if (fail) throw new Error("no events");
+      return r.listen(name, fn as never);
+    }) as typeof r.listen;
+    const s = macSpeaker(r.call, listen);
+    const first = handlers();
+    s.speak({ text: "One.", voice: null, rate: 1, reply: "a", last: true }, first);
+    await flush();
+    expect(first.error).toHaveBeenCalledWith("no events");
+    fail = false;
+    const second = handlers();
+    s.speak({ text: "Two.", voice: null, rate: 1, reply: "a", last: true }, second);
+    await flush();
+    expect(r.calls.map(([cmd]) => cmd)).toEqual(["tts_speak"]);
+    r.fire("tts_done", { id: r.calls[0][1].id });
+    expect(second.done).toHaveBeenCalled();
+  });
+
   it("reports tts_error and a refused tts_speak as errors", async () => {
     const r = rig((cmd) => {
       if (cmd === "tts_speak") throw { message: "AI Enabled is off on this Mac." };

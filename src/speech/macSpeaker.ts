@@ -32,7 +32,10 @@ export function macSpeaker(call: Call, listen: Listen): Speaker {
         current = null;
         on.error(e.payload.message);
       }),
-    ]));
+    ]).catch((err) => {
+      subscribed = null;
+      throw err;
+    }));
 
   return {
     id: "mac",
@@ -42,7 +45,11 @@ export function macSpeaker(call: Call, listen: Listen): Speaker {
       current = { id, on };
       // Listening starts before the first speak, so its first word can't arrive unheard.
       void subscribe()
-        .then(() => call("tts_speak", { id, text: u.text, voice: u.voice, rate: u.rate, replyKey: u.reply, last: u.last }))
+        .then(() => {
+          // Stopped or replaced while the listeners were being set up: say nothing.
+          if (!mine(id)) return;
+          return call("tts_speak", { id, text: u.text, voice: u.voice, rate: u.rate, replyKey: u.reply, last: u.last });
+        })
         .catch((err) => {
           const live = mine(id);
           if (!live) return;

@@ -239,6 +239,21 @@ describe("player", () => {
     // With nothing playing, Escape leaves the speaker alone.
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     expect(speaker.stops).toBe(1);
+    // An Escape something else already handled (a dialog closing) leaves the reading going.
+    await player.play("a", THREE);
+    const handled = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
+    handled.preventDefault();
+    document.dispatchEvent(handled);
+    expect(player.state.status).toBe("playing");
+    off();
+  });
+
+  it("Escape leaves a refusal's notice alone", async () => {
+    const player = createPlayer({ speaker: fakeSpeaker(), meter: fakeMeter({ ok: false, reason: "no_credits" }) });
+    const off = player.bindKeys(document);
+    await player.play("a", THREE);
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(player.state).toMatchObject({ status: "refused", notice: NOTICES.no_credits });
     off();
   });
 

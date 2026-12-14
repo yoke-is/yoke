@@ -131,6 +131,50 @@ describe("listenButton", () => {
     expect(button.getAttribute("aria-label")).toBe("Listen");
   });
 
+  it("a double press charges the reply once", async () => {
+    const { listenButton } = await load(ON);
+    const button = listenButton("p:t#0", () => body("Hello."))!;
+    document.body.append(button);
+    button.click();
+    button.click();
+    await flush();
+    await flush();
+    expect(app.call.mock.calls.filter(([cmd]) => cmd === "tts_charge")).toHaveLength(1);
+    expect(spoken()).toHaveLength(1);
+  });
+
+  it("announces a refusal through one live region", async () => {
+    const { listenButton } = await load(ON);
+    answer(ON, { status: "ai_off" });
+    const button = listenButton("p:t#0", () => body("Hello."))!;
+    document.body.append(button);
+    button.click();
+    await flush();
+    await flush();
+    const regions = document.querySelectorAll('[role="status"]');
+    expect(regions).toHaveLength(1);
+    expect(regions[0].textContent).toBe("AI Enabled is off on this Mac.");
+    expect(document.querySelector(".listen-notice")?.getAttribute("role")).toBeNull();
+  });
+
+  it("a Settings change during a read under way is read afresh", async () => {
+    const { listenButton, AI_STATUS_CHANGED } = await load(ON);
+    let answerOld!: (s: unknown) => void;
+    app.call.mockImplementation((cmd: string) => (cmd === "ai_status" ? new Promise((r) => (answerOld = r)) : Promise.resolve(null)));
+    const button = listenButton("p:t#0", () => body("Hi."))!;
+    document.body.append(button);
+    button.click();
+    const old = answerOld;
+    app.call.mockImplementation(async (cmd: string) => (cmd === "ai_status" ? { ...ON, enabled: false, active: false } : null));
+    window.dispatchEvent(new Event(AI_STATUS_CHANGED));
+    await flush();
+    old(ON);
+    await flush();
+    await flush();
+    expect(listenButton("p:t#0", () => body("Hi."))).toBeNull();
+    expect(spoken()).toEqual([]);
+  });
+
   it("re-reads availability when Settings changes AI Enabled", async () => {
     const { listenButton, AI_STATUS_CHANGED } = await load(ON);
     expect(listenButton("p:t#0", () => body("Hi."))).not.toBeNull();
@@ -144,9 +188,8 @@ describe("listenButton", () => {
 
   it("plays the reply body, flips to Stop, and stops on a second press", async () => {
     const { listenButton } = await load(ON);
-    const wrap = listenButton("p:t#0", () => body("Hello there."))!;
-    document.body.append(wrap);
-    const button = wrap;
+    const button = listenButton("p:t#0", () => body("Hello there."))!;
+    document.body.append(button);
     button.click();
     await flush();
     await flush();
@@ -189,6 +232,6 @@ describe("listenButton", () => {
     await flush();
     await flush();
     expect(spoken()).toHaveLength(1);
-    expect(wrap.nextElementSibling).toBeNull();
+    expect(document.querySelector(".listen-notice")).toBeNull();
   });
 });
