@@ -333,7 +333,11 @@ describe('plain-words sign-in',()=>{
    const view=await form();app.call.mockResolvedValueOnce({...codex,code:undefined,url:undefined});click(view,'Check this Mac');await flush();
    app.call.mockResolvedValueOnce(codex);app.call.mockRejectedValueOnce(new Error('no browser'));
    click(view,'Sign in to Codex on fake-worker.local');await flush();
-   expect(view.querySelector('.worker-error')!.textContent).toContain("couldn't open your browser");
+   expect(view.textContent).toContain("couldn't open your browser");
+   app.call.mockResolvedValueOnce(codex);await poll.next();
+   expect(view.textContent).toContain("couldn't open your browser");
+   app.call.mockResolvedValueOnce(undefined);click(view,'Open the sign-in page again');await flush();
+   expect(view.textContent).not.toContain("couldn't open your browser");
   } finally {poll.stop();}
  });
  it('drops a Claude code once the Mac reports it is ready',async()=>{
