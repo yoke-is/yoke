@@ -38,7 +38,7 @@ describe("limitBar", () => {
     state.status.set("p1", { kitchen_id: "k", agents: [{ name: "eng", role: "eng", state: "paused", active: null, paused: "rate_limit: monthly spend limit" }] });
     const bar = limitBar(NOW * 1000)!;
     expect(bar.className).toBe("limit-bar limit-danger");
-    expect(bar.textContent).toMatch(/^Yoke paused: “Main” hit its limit\./);
+    expect(bar.textContent).toMatch(/^Agents paused: “Main” hit its limit\./);
     state.status.clear();
   });
 });

@@ -107,8 +107,13 @@ pub struct AgentState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<serde_json::Value>,
     /// Why the agent's CLI stopped taking turns, as kitchen reports it, e.g. a plan or spend
-    /// limit; null when it isn't paused.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// limit; null when it isn't paused. A reason that isn't text is kept as its JSON, so an
+    /// odd value still shows the pause instead of dropping the whole status.
+    #[serde(
+        default,
+        deserialize_with = "pause_reason",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub paused: Option<String>,
     /// The human the agent belongs to: Yoke's own record (`owners.rs`), never
     /// read from kitchen.
@@ -1684,6 +1689,16 @@ fn parse_usage(stdout: &str) -> Vec<(Option<String>, serde_json::Value)> {
         .collect()
 }
 
+fn pause_reason<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Null | serde_json::Value::Bool(false) => None,
+        serde_json::Value::String(s) => Some(s),
+        other => Some(other.to_string()),
+    })
+}
+
 fn parse_status(stdout: &str) -> Result<KitchenStatus> {
     #[derive(Deserialize)]
     struct St {
@@ -1978,6 +1993,22 @@ pub(crate) mod tests {
             Some("rate_limit: You've hit your limit")
         );
         assert_eq!(st.agents[1].paused, None);
+    }
+
+    #[test]
+    fn a_pause_reason_that_isnt_text_keeps_the_row() {
+        let st = parse_status(
+            r#"{"agents":[{"name":"a","state":"paused","paused":{"kind":"rate_limit"}},{"name":"b","state":"paused","paused":true},{"name":"c","state":"idle","paused":false}]}"#,
+        )
+        .unwrap();
+        let names: Vec<_> = st.agents.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["a", "b", "c"]);
+        assert_eq!(
+            st.agents[0].paused.as_deref(),
+            Some(r#"{"kind":"rate_limit"}"#)
+        );
+        assert_eq!(st.agents[1].paused.as_deref(), Some("true"));
+        assert_eq!(st.agents[2].paused, None);
     }
 
     #[test]
