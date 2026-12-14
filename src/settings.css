@@ -10,7 +10,6 @@
   .settings-layout { grid-template-columns: 126px minmax(0, 1fr); gap: 14px; }
   .settings .settings-nav button { padding: 6px 8px; }
 }
-.settings-head { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); padding-bottom: 12px; }
 .settings h2 { font-size: 15px; margin: 18px 0 4px; }
 .settings .help { color: var(--ink-2); margin: 0 0 10px; }
 .settings .row { display: flex; gap: 8px; align-items: center; }

@@ -254,6 +254,23 @@ describe("sidebar", () => {
 });
 
 describe("toolbar", () => {
+  it("uses a Settings breadcrumb whose Yoke button returns to the previous view", async () => {
+    app.state.mode = { kind: "settings" };
+    app.state.view = "board";
+    try {
+      const el = (await import("./toolbar")).toolbar();
+      const crumb = el.querySelector('nav[aria-label="Breadcrumb"]')!;
+      expect(crumb).not.toBeNull();
+      expect(crumb.textContent).toBe("Yoke › Settings");
+      expect(crumb.querySelector('[aria-current="page"]')?.textContent).toBe("Settings");
+      expect(crumb.querySelector('[role="heading"][aria-level="1"]')?.textContent).toBe("Settings");
+      expect(el.querySelector("h1")).toBeNull();
+      crumb.querySelector<HTMLButtonElement>("button")!.click();
+      expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
+      expect(app.state.view).toBe("board");
+    } finally { app.state.view = "chat"; }
+  });
+
   it("keeps Stop after every host toolbar action", async () => {
     const { stop } = await import("../stop");
     stop.state = { stopped: false, running: [], saved: true, global_key: true };
