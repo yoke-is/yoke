@@ -121,13 +121,16 @@ const editable = (t: EventTarget | null) => t instanceof HTMLElement && (t.isCon
 /** Escape leaves a full-window panel (Settings, Swarms, Add project) once nothing nearer claimed it:
  *  a dialog, a field, the terminal, a menu. */
 function closePanel(e: KeyboardEvent): boolean {
-  // The modal overlays sit above everything else, the report above What's new.
-  if (escapeReport() || escapeWhatsNew()) return true;
+  // A native modal (the emergency-stop confirmation) cancels itself on Escape; taking the key
+  // here would stop that.
+  if ((e.target as Element | null)?.closest?.("dialog[open]")) return false;
+  // Top layer first: the shortcut sheet can open over the overlays, the report sits above What's new.
   if (sheetOpen) {
     sheetOpen = false;
     render();
     return true;
   }
+  if (escapeReport() || escapeWhatsNew()) return true;
   if (e.defaultPrevented || editable(e.target) || document.querySelector("[role=dialog], [role=menu]")) return false;
   if (!["settings", "kitchens", "add"].includes(state.mode.kind)) return false;
   setMode({ kind: "view" });
