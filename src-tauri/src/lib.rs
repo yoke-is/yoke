@@ -2619,10 +2619,11 @@ async fn agent_move_paused(
     .await
 }
 
-/// The latest automatic or button move, for its Move back; none once it was moved back.
+/// The latest automatic or button move, for its Move back (none once it was moved back), and
+/// the agents the watcher leaves alone.
 #[tauri::command]
-async fn agent_last_move(b: State<'_, Bridge>) -> R<Option<limit_move::LastMove>> {
-    blocking(&b, |b| Ok(limit_move::last_move(b.store())?)).await
+async fn agent_last_move(b: State<'_, Bridge>) -> R<limit_move::MoveState> {
+    blocking(&b, |b| Ok(limit_move::move_state(b.store())?)).await
 }
 
 /// Move back: undo the latest move, if it is still the one the window showed.

@@ -91,6 +91,15 @@ export interface PausedCook {
   backend?: string | null;
   /** Yoke's saved account id; absent for the kitchen's usual login. */
   account?: string | null;
+  /** Its project and name, to match the agents Yoke's watcher leaves alone. */
+  project?: string;
+  name?: string;
+}
+
+/** An agent Yoke's watcher won't move on its own: its last move failed, or a person moved it back. */
+export interface HeldCook {
+  project: string;
+  cook: string;
 }
 
 /** Kitchen's pause reasons that mean a plan, rate or spend limit, not any other stop. */
@@ -98,7 +107,7 @@ const LIMIT_PAUSE = /limit/i;
 
 /** The red banner when kitchen has paused cooks on a limit; it outranks the usage banner, since
  * a spend limit shows nowhere else. Null when no cook is paused on one. */
-export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec: number): LimitBanner | null {
+export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec: number, held: HeldCook[] = []): LimitBanner | null {
   const hit = cooks.filter((c) => LIMIT_PAUSE.test(c.paused));
   if (!hit.length) return null;
   const providerOf = (x: PausedCook): AccountView["provider"] => (x.backend === "codex" ? "codex" : "claude");
@@ -116,7 +125,15 @@ export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec
   // Yoke moves only Claude agents; a Codex agent's conversation stays with its own login.
   const room: { roomy?: AccountView; unread?: AccountView } = a.provider === "claude" ? roomFor(accounts, a, nowSec, full) : {};
   const to = room.roomy ?? room.unread;
-  if (to) return { level: "danger", text: `${head}${others} Yoke is moving its agents to “${to.label}”, one at a time.`, moveTo: to.label };
+  if (to) {
+    const isHeld = (x: PausedCook) => held.some((h) => h.project === x.project && h.cook === x.name);
+    // The watcher moves only Claude agents it isn't holding; when none is left, only the button moves them.
+    const waits = hit.filter((x) => providerOf(x) === "claude").every(isHeld);
+    const next = waits
+      ? `Yoke won't move them on its own after a failed move or a Move back: press Move paused agents to move them to “${to.label}”.`
+      : `Yoke is moving its agents to “${to.label}”, one at a time.`;
+    return { level: "danger", text: `${head}${others} ${next}`, moveTo: to.label };
+  }
   return { level: "danger", text: `${head}${others} ${otherAccount(accounts, a, nowSec, "stop", full)}` };
 }
 

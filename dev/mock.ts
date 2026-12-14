@@ -294,6 +294,8 @@ let phonePaired = true;
 let limitMoved = false;
 /** The move `agent_last_move` offers to undo, as the core logs it. */
 let lastMove: Record<string, unknown> | null = null;
+/** After Move back the watcher holds the moved-back agents, as the core's log says. */
+let movedBack = false;
 /** Cooks `agent_retire` clocked out; they leave the mock's status. */
 const retired = new Set<string>();
 
@@ -502,11 +504,12 @@ mockIPC(async (cmd, args) => {
     lastMove = { at: Math.floor(Date.now() / 1000), project: "01SEEDLOCAL", cook: "app", from: "claude-default", from_label: "This Mac's Claude login", to: "01jwork", to_label: "work@example.com" };
     return [lastMove];
   }
-  if (cmd === "agent_last_move") return lastMove;
+  if (cmd === "agent_last_move") return { last: lastMove, held: movedBack ? load().flatMap((p) => status.agents.filter((x) => x.role !== "sous").map((x) => ({ project: p.id, cook: x.name }))) : [] };
   if (cmd === "agent_move_back") {
     // Back on the full account, so they pause on its limit again; the move is no longer offered.
     limitMoved = false;
     lastMove = null;
+    movedBack = true;
     return { state: "moved" };
   }
   if (cmd === "agent_retire") {

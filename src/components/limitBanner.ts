@@ -3,12 +3,13 @@
 import { call, refreshProject, render, state } from "../app";
 import type { AccountView } from "../accounts";
 import { button, h } from "../dom";
-import { type LastMove, limitBanner, movedLine, moveProblem, pauseBanner, type PausedCook } from "../limitBannerLogic";
+import { type HeldCook, type LastMove, limitBanner, movedLine, moveProblem, pauseBanner, type PausedCook } from "../limitBannerLogic";
 import { stop } from "../stop";
 
 const POLL_MS = 60_000;
 let accounts: AccountView[] = [];
 let lastMove: LastMove | null = null;
+let held: HeldCook[] = [];
 
 /** Read the accounts now; a failed read keeps the last good list. */
 export async function refreshLimits(): Promise<void> {
@@ -18,7 +19,8 @@ export async function refreshLimits(): Promise<void> {
     return;
   }
   // A failed read of the move log keeps the last one: the accounts still drew.
-  lastMove = await call<LastMove | null>("agent_last_move").catch(() => lastMove);
+  const log = await call<{ last: LastMove | null; held: HeldCook[] }>("agent_last_move").catch(() => null);
+  if (log) ({ last: lastMove, held } = log);
   render();
 }
 
@@ -32,7 +34,7 @@ export function watchLimits(): void {
 export function limitBar(now = Date.now()): HTMLElement | null {
   if (state.role !== "host") return null;
   const nowSec = Math.floor(now / 1000);
-  const b = pauseBanner(accounts, pausedCooks(), nowSec) ?? limitBanner(accounts, nowSec);
+  const b = pauseBanner(accounts, pausedCooks(), nowSec, held) ?? limitBanner(accounts, nowSec);
   const moved = movedLine(lastMove, nowSec);
   const back = moved && lastMove ? h("div", { class: "limit-moved" }, h("span", {}, moved), backButton(lastMove)) : null;
   const why = problem ? h("p", { class: "limit-problem", role: "alert" }, problem) : null;
@@ -85,16 +87,17 @@ function moveButton(): HTMLElement {
 /** Every cook kitchen reports as paused, across the projects whose status Yoke has read. */
 function pausedCooks(): PausedCook[] {
   const out: PausedCook[] = [];
-  for (const st of state.status.values()) {
+  for (const [project, st] of state.status) {
     if (typeof st !== "object" || !("agents" in st)) continue;
-    for (const a of st.agents) if (a.state === "paused" && a.paused) out.push({ paused: a.paused, backend: a.backend, account: a.account });
+    for (const a of st.agents) if (a.state === "paused" && a.paused) out.push({ paused: a.paused, backend: a.backend, account: a.account, project, name: a.name });
   }
   return out;
 }
 
-/** Tests only: set the latest move the bar offers to undo. */
-export function setLastMove(last: LastMove | null): void {
+/** Tests only: set the latest move the bar offers to undo, and the agents the watcher holds. */
+export function setLastMove(last: LastMove | null, hold: HeldCook[] = []): void {
   lastMove = last;
+  held = hold;
 }
 
 /** Tests only: set the readings the bar draws from. */
