@@ -22,7 +22,8 @@ command per block; flag such a step where an in-app button would do.
 - Yoke is a viewer and a messenger. The swarm runtime runs the agents, beads holds the work
   graph, and the lead agent does the thinking. Code that starts running, nudging or reviving agents
   itself, or that calls a model API, is in the wrong place. The exceptions are the worker-setup
-  flow and the automatic unblocking review, which tickets the existing Concierge (`docs/automatic-unblocking.md`).
+  flow, the automatic unblocking review, which tickets the existing Concierge (`docs/automatic-unblocking.md`),
+  and automatic swarm separation, which opens a project's own swarm with an Undo (`docs/project-swarms.md`).
 - Sized for a handful of people, not thousands. Flags, parallel modes and defensive
   handling for cases nobody has hit are a cost. A fix that removes lines beats one that
   adds them.

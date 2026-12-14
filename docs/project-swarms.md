@@ -8,6 +8,6 @@ Provisioning is serialized. Projects verified in this process remain usable duri
 
 The migration command is refused while stopped and never runs for a guest. Routine status refreshes only read metadata. Existing setup prerequisites still apply: a remote Mac needs its tools, sign-in and first-run setup ready. Remote swarm startup uses the selected Mac’s logged-in desktop session, as Resume does. Remote setup does not modify its global Claude configuration.
 
-The old sharing offer is removed. Automatic separation is logged as a completed, non-undoable repair: it cannot restore shared routing. Adding a project still has Undo, which removes the project entry without stopping its swarm or deleting its folder.
+The old sharing offer is removed. Automatic separation is logged with Undo, which moves the project back to the swarm it shared; the new swarm keeps running. A project moved back keeps sharing on later launches, and neither it nor the swarm's owner is blocked or separated again. Adding a project still has Undo, which removes the project entry without stopping its swarm or deleting its folder.
 
 Stop retains prior swarm references from routing repair history for projects that still exist, so changing a folder does not hide its previous swarm.
