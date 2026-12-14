@@ -81,7 +81,6 @@ const HOST_ONLY: &[&str] = &[
     "presence_set",
     "presence_configure",
     "presence_destinations",
-    "presence_tick",
     "presence_retry",
     "capacity_estimate",
     "set_risk_levels",
@@ -1075,28 +1074,6 @@ async fn presence_retry(
     })
     .await
 }
-#[tauri::command]
-async fn presence_tick(
-    b: State<'_, Bridge>,
-    p: PresenceState<'_>,
-    s: State<'_, Arc<stop::Stop>>,
-    t: State<'_, Arc<Threads>>,
-    g: GuestState<'_>,
-) -> R<presence::Snapshot> {
-    presence_host(g.mode())?;
-    let p = Arc::clone(p.inner());
-    let s = Arc::clone(s.inner());
-    let t = Arc::clone(t.inner());
-    let g = Arc::clone(g.inner());
-    blocking(&b, move |b| {
-        presence_host(g.mode())?;
-        Ok(p.tick(b, &t, chat::now_ms(), &|| {
-            !s.is_stopped() && g.mode() == guest::Mode::Host
-        })?)
-    })
-    .await
-}
-
 /// Collect replies to the thread's open messages; returns the whole thread.
 #[tauri::command]
 async fn chat_poll(
@@ -2790,6 +2767,32 @@ pub fn run() {
     let started = Arc::clone(&rooms);
     let stop = Arc::new(stop::Stop::load(&Store::default_dir()));
     stop.set_kitchens(Arc::clone(&bridge) as Arc<dyn stop::Kitchens>);
+    // Away copies and automatic Away tick here rather than on the window's timer, which a
+    // hidden or napping window throttles. A failing tick is logged once until its error changes.
+    let presence_loop = {
+        let (b, t, p) = (
+            Arc::clone(&bridge),
+            Arc::clone(&threads),
+            Arc::clone(&presence),
+        );
+        let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
+        let last = std::sync::Mutex::new(String::new());
+        presence::PresenceLoop::new(presence::TICK_EVERY, move || {
+            if g.mode() != guest::Mode::Host {
+                return;
+            }
+            let host = || !s.is_stopped() && g.mode() == guest::Mode::Host;
+            let error = match p.tick(&b, &t, chat::now_ms(), &host) {
+                Ok(_) => String::new(),
+                Err(e) => e.to_string(),
+            };
+            let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+            if !error.is_empty() && *last != error {
+                applog::write(&format!("Here/Away: {error}"));
+            }
+            *last = error;
+        })
+    };
     let controls = Arc::new(control::Controls::new(
         store_dir,
         Arc::clone(&bridge),
@@ -2838,6 +2841,8 @@ pub fn run() {
             stop.govern(Arc::clone(&started) as Arc<dyn stop::Halt>);
             stop.govern(Arc::clone(&paired) as Arc<dyn stop::Halt>);
             stop.govern(Arc::clone(&joined) as Arc<dyn stop::Halt>);
+            stop.govern(Arc::clone(&presence_loop) as Arc<dyn stop::Halt>);
+            presence_loop.start();
             #[cfg(feature = "voice")]
             stop.govern(
                 Arc::clone(app.state::<Arc<voice::VoiceState>>().inner()) as Arc<dyn stop::Halt>
@@ -2914,7 +2919,6 @@ pub fn run() {
             presence_set,
             presence_configure,
             presence_destinations,
-            presence_tick,
             presence_retry,
             chat_poll,
             chat_outbox,
