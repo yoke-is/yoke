@@ -3,11 +3,12 @@
 import { call, refreshProject, render, state } from "../app";
 import type { AccountView } from "../accounts";
 import { button, h } from "../dom";
-import { limitBanner, pauseBanner, type PausedCook } from "../limitBannerLogic";
+import { type LastMove, limitBanner, movedLine, pauseBanner, type PausedCook } from "../limitBannerLogic";
 import { stop } from "../stop";
 
 const POLL_MS = 60_000;
 let accounts: AccountView[] = [];
+let lastMove: LastMove | null = null;
 
 /** Read the accounts now; a failed read keeps the last good list. */
 export async function refreshLimits(): Promise<void> {
@@ -16,6 +17,8 @@ export async function refreshLimits(): Promise<void> {
   } catch {
     return;
   }
+  // A failed read of the move log keeps the last one: the accounts still drew.
+  lastMove = await call<LastMove | null>("agent_last_move").catch(() => lastMove);
   render();
 }
 
@@ -30,13 +33,37 @@ export function limitBar(now = Date.now()): HTMLElement | null {
   if (state.role !== "host") return null;
   const nowSec = Math.floor(now / 1000);
   const b = pauseBanner(accounts, pausedCooks(), nowSec) ?? limitBanner(accounts, nowSec);
-  if (!b) return null;
+  const moved = movedLine(lastMove, nowSec);
+  const back = moved && lastMove ? h("div", { class: "limit-moved" }, h("span", {}, moved), backButton(lastMove)) : null;
+  if (!b) return back ? h("div", { class: "limit-bar limit-info", role: "status" }, back) : null;
   return h(
     "div",
     { class: `limit-bar limit-${b.level}`, role: b.level === "info" ? "status" : "alert" },
-    h("span", {}, b.text),
-    b.moveTo ? moveButton() : null,
+    h("div", { class: "limit-main" }, h("span", {}, b.text), b.moveTo ? moveButton() : null),
+    back,
   );
+}
+
+/** Undoes the latest move: the agent goes back to the account it left. */
+function backButton(last: LastMove): HTMLElement {
+  const b = button("Move back", () => void moveBack(last), "btn limit-back");
+  b.disabled = moving;
+  return b;
+}
+
+async function moveBack(last: LastMove): Promise<void> {
+  if (moving) return;
+  moving = true;
+  render();
+  try {
+    await call("agent_move_back", { project: last.project, cook: last.cook });
+  } catch {
+    // The line stays while the move is still the latest; a refusal while stopped says so in the Stop bar.
+  } finally {
+    moving = false;
+    await Promise.all([...state.status.keys()].map((id) => refreshProject(id)));
+    void refreshLimits();
+  }
 }
 
 let moving = false;
@@ -72,6 +99,11 @@ function pausedCooks(): PausedCook[] {
     for (const a of st.agents) if (a.state === "paused" && a.paused) out.push({ paused: a.paused, backend: a.backend, account: a.account });
   }
   return out;
+}
+
+/** Tests only: set the latest move the bar offers to undo. */
+export function setLastMove(last: LastMove | null): void {
+  lastMove = last;
 }
 
 /** Tests only: set the readings the bar draws from. */

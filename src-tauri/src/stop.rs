@@ -906,6 +906,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("agent_hire", "hire an agent"),
     ("agent_retire", "retire an agent"),
     ("agent_move_paused", "move agents to another account"),
+    ("agent_move_back", "move an agent back"),
     ("add_project", "add a project"),
     ("set_improving", "change Keep improving"),
     ("give_own_team", "give a project its own team"),
@@ -945,6 +946,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // A few seconds of Bonjour browsing on the local network; it connects to no Mac and starts nothing.
     "nearby_macs",
     "deploy_inspect",
+    // Reads the latest move from the log; moving back is refused.
+    "agent_last_move",
     // Preferences and local observation stay available; the send boundary checks Stop live.
     "presence_state",
     "presence_set",

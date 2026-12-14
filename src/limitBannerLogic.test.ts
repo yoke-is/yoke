@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AccountView } from "./accounts";
-import { limitBanner, pauseBanner, worstWindow } from "./limitBannerLogic";
+import { limitBanner, movedLine, pauseBanner, worstWindow } from "./limitBannerLogic";
 
 const NOW = 1_000_000;
 const HOUR = 3600;
@@ -117,5 +117,15 @@ describe("pauseBanner", () => {
 
   it("falls back to the login's name when Accounts hasn't been read", () => {
     expect(pauseBanner([], [{ paused: spend, backend: "codex" }], NOW)!.text).toBe("Agents paused: “This Mac's Codex login” hit its limit. 1 agent on it is paused until someone resumes it.");
+  });
+});
+
+describe("movedLine", () => {
+  const last = { at: NOW - 600, project: "p", cook: "eng", from: "claude-default", from_label: "Main", to: "w", to_label: "Work" };
+
+  it("names the agent and both accounts for a day after the move", () => {
+    expect(movedLine(last, NOW)).toBe("Yoke moved eng from “Main” to “Work” when “Main” hit its limit.");
+    expect(movedLine({ ...last, at: NOW - 24 * HOUR - 1 }, NOW)).toBeNull();
+    expect(movedLine(null, NOW)).toBeNull();
   });
 });

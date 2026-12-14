@@ -5,7 +5,7 @@ const state = vi.hoisted(() => ({ role: "host" as string, status: new Map<string
 const call = vi.hoisted(() => vi.fn());
 vi.mock("../app", () => ({ call, refreshProject: vi.fn(), render: vi.fn(), state }));
 vi.mock("../stop", () => ({ stop: { state: null } }));
-const { limitBar, setLimitAccounts } = await import("./limitBanner");
+const { limitBar, setLastMove, setLimitAccounts } = await import("./limitBanner");
 
 const NOW = 1_000_000;
 const main = {
@@ -59,5 +59,27 @@ describe("limitBar", () => {
     setLimitAccounts([main]);
     expect(limitBar(NOW * 1000)!.querySelector("button")).toBeNull();
     state.status.clear();
+  });
+
+  it("offers Move back for the latest move, on its own bar or under another banner, once per press", () => {
+    state.role = "host";
+    call.mockReset();
+    call.mockResolvedValue({ state: "moved" });
+    setLimitAccounts([{ ...main, meter: { ...main.meter, windows: [{ ...main.meter.windows[0], used_percent: 50 }] } }]);
+    setLastMove({ at: NOW - 60, project: "p1", cook: "eng", from: "claude-default", from_label: "Main", to: "w", to_label: "Work" });
+    const bar = limitBar(NOW * 1000)!;
+    expect(bar.getAttribute("role")).toBe("status");
+    expect(bar.textContent).toContain("Yoke moved eng from “Main” to “Work”");
+    const back = [...bar.querySelectorAll("button")].find((b) => b.textContent === "Move back")!;
+    back.click();
+    back.click();
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(call).toHaveBeenCalledWith("agent_move_back", { project: "p1", cook: "eng" });
+    setLimitAccounts([main]);
+    const both = limitBar(NOW * 1000)!;
+    expect(both.className).toBe("limit-bar limit-danger");
+    expect(both.textContent).toContain("Yoke moved eng");
+    setLastMove(null);
+    expect(limitBar(NOW * 1000)!.textContent).not.toContain("Yoke moved");
   });
 });

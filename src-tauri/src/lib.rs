@@ -158,6 +158,8 @@ const HOST_ONLY: &[&str] = &[
     "agent_retire",
     "agent_hire",
     "agent_move_paused",
+    "agent_last_move",
+    "agent_move_back",
     "agent_instructions",
     "agent_instructions_set",
     "agent_instructions_reset",
@@ -2617,6 +2619,31 @@ async fn agent_move_paused(
     .await
 }
 
+/// The latest automatic or button move, for its Move back; none once it was moved back.
+#[tauri::command]
+async fn agent_last_move(b: State<'_, Bridge>) -> R<Option<limit_move::LastMove>> {
+    blocking(&b, |b| Ok(limit_move::last_move(b.store())?)).await
+}
+
+/// Move back: undo the latest move, if it is still the one the window showed.
+#[tauri::command]
+async fn agent_move_back(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    project: String,
+    cook: String,
+) -> R<limit_move::Outcome> {
+    let s = Arc::clone(&s);
+    blocking(&b, move |b| {
+        let last = limit_move::last_move(b.store())?
+            .filter(|l| l.moved.project == project && l.moved.cook == cook)
+            .ok_or_else(|| limit_move::failed("that move isn't the latest one any more"))?;
+        let live = limit_move::Live { b, stop: &s };
+        Ok(limit_move::move_back(&live, &last.moved)?)
+    })
+    .await
+}
+
 /// Add agent: start a new cook in the project's kitchen.
 #[tauri::command]
 async fn agent_hire(
@@ -3272,6 +3299,8 @@ pub fn run() {
             agent_retire,
             agent_hire,
             agent_move_paused,
+            agent_last_move,
+            agent_move_back,
             agent_instructions,
             agent_instructions_set,
             agent_instructions_reset,
