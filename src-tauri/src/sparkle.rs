@@ -1370,6 +1370,44 @@ mod tests {
     }
 
     #[test]
+    fn a_project_ticked_before_agents_were_sent_reads_only_peoples_chat_until_allowed() {
+        let events = || {
+            vec![
+                sent("m1", 1_000, "Ship it at 5%", Author::default(), None),
+                agent_chat(
+                    "a1",
+                    2_000,
+                    "Concierge",
+                    "ranker",
+                    "Rank fresher pages first",
+                    None,
+                    false,
+                    None,
+                ),
+            ]
+        };
+        let speakers = |events: &[Event]| -> Vec<String> {
+            turns(events, "Marcus Webb")
+                .0
+                .into_iter()
+                .map(|t| t.speaker)
+                .collect()
+        };
+        let mut config: crate::store::Config =
+            serde_json::from_str(r#"{"sparkle_projects":["p"]}"#).unwrap();
+        let (sent_now, ask) = config.sparkle_events("p", events());
+        assert!(ask);
+        assert_eq!(speakers(&sent_now), vec!["person:Marcus Webb"]);
+        assert!(config.allow_sparkle_agents("p"));
+        let (sent_now, ask) = config.sparkle_events("p", events());
+        assert!(!ask);
+        assert_eq!(
+            speakers(&sent_now),
+            vec!["person:Marcus Webb", "agent:Concierge"]
+        );
+    }
+
+    #[test]
     fn a_busy_swarm_keeps_the_peoples_lines_and_its_own_latest_turns() {
         use crate::chat::AgentActivity::Report;
         let mut events = vec![sent(

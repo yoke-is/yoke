@@ -395,10 +395,13 @@ impl KitchenBridge {
     /// too. False when the project isn't ticked.
     pub fn allow_sparkle_agents(&self, project: &str) -> Result<bool> {
         let mut c = self.config.lock().unwrap();
-        if !c.allow_sparkle_agents(project) {
+        // Saved before it takes effect: an answer that couldn't be kept must not send anything.
+        let mut next = c.clone();
+        if !next.allow_sparkle_agents(project) {
             return Ok(false);
         }
-        self.save_config(&c)?;
+        self.save_config(&next)?;
+        *c = next;
         Ok(true)
     }
 

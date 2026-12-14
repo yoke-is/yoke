@@ -134,6 +134,20 @@ impl Config {
             && !self.sparkle_agent_projects.iter().any(|p| p == project)
     }
 
+    /// What Memory may send for `project`, and whether it still has to ask: while the host
+    /// hasn't allowed agents' conversations, only people's chat.
+    pub fn sparkle_events(
+        &self,
+        project: &str,
+        events: Vec<crate::chat::Event>,
+    ) -> (Vec<crate::chat::Event>, bool) {
+        if self.sparkle_agents_pending(project) {
+            (crate::sparkle::people_only(events), true)
+        } else {
+            (events, false)
+        }
+    }
+
     /// Let a ticked project's agents' conversations go to Sparkle too. False when the project
     /// isn't ticked, so an unticked one can't be allowed through this.
     pub fn allow_sparkle_agents(&mut self, project: &str) -> bool {

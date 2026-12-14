@@ -124,6 +124,7 @@ let shown: string | null = null;
 /** Forget what was read, so the next visit asks again (the core keeps its own copy until the chat changes). */
 export function leaveMemory() {
   disposeMemoryMap();
+  allowErrors.clear();
   requestedKey = null;
   shown = null;
   focusKey = null;
