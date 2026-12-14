@@ -14,7 +14,7 @@ import { button, h } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
 import { conciergeName } from "../agentLogic";
 import { retireText } from "../autoRetire";
-import { cookMentionables, elapsed, notFiled, mentionables, splitBeadIds, splitMentions, stripMarkers, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { composer } from "./composer";
 import { runAction, terminalDrawer } from "./terminalDrawer";
@@ -73,7 +73,10 @@ export function chatView(p: Project): HTMLElement {
   if (sentNew) s.win.atBottom = true;
   if (jump && Date.now() >= jump.until) jump = null;
   // A message asked for from elsewhere is drawn even when it is older than the window.
-  const wanted = jump?.project === p.id ? jump.key.split("#")[0] : undefined;
+  // So is a Concierge question (a reply, post or bot line) still waiting on the person: its event
+  // id is its turn's id. Waiting agent lines are placed separately (see `chatMessages`).
+  const wanted = waitingAsks(chat.threads.get(p.id) ?? [], chat.viewer).filter((e) => e.type !== "agent_chat").map((e) => e.id);
+  if (jump?.project === p.id) wanted.push(jump.key.split("#")[0]);
   const start = windowStart(s.win, turns.map((t) => t.id), wanted);
   s.earlier ??= button("", () => earlier(s), "link chat-earlier");
   s.earlier.textContent = earlierLabel(s.win, start);
