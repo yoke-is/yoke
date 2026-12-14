@@ -359,7 +359,13 @@ impl Port for LivePort<'_> {
     fn posts(&self, p: &Project, hold: bool) -> Result<()> {
         self.live
             .threads
-            .outbox_holding(&self.live.bridge, &p.id, hold, || !hold && self.active())
+            .outbox_holding(
+                &self.live.bridge,
+                &p.id,
+                hold,
+                &|| !hold && self.active(),
+                None,
+            )
             .map(|_| ())
     }
     fn save(&self, state: &State) -> Result<()> {

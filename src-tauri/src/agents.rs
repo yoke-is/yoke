@@ -187,11 +187,7 @@ pub fn type_line(b: &KitchenBridge, project: &Project, cook: &str, text: &str) -
 pub fn clock_out(b: &KitchenBridge, project: &Project, cook: &str, warned: bool) -> Result<()> {
     check_cook(cook)?;
     match b.status(project)?.agents.iter().find(|a| a.name == cook) {
-        None => {
-            return Err(BridgeError::Invalid(format!(
-                "{cook} isn't in this kitchen."
-            )))
-        }
+        None => return Err(BridgeError::Invalid(format!("{cook} isn't in this swarm."))),
         Some(a) if a.role == "sous" => {
             return Err(BridgeError::Invalid(
                 "The Concierge can't be retired.".into(),
@@ -319,7 +315,7 @@ fn hire_in(
             }
             if backend != "claude" {
                 return problem(
-                    format!("Kitchen runs every Codex agent on this Mac's Codex login for now, so Yoke can't start one on {}. Choose This Mac's Codex login.", acc.label),
+                    format!("Every Codex agent uses this Mac's Codex login for now, so Yoke can't start one on {}. Choose This Mac's Codex login.", acc.label),
                 );
             }
             if !project.is_local() {
@@ -405,7 +401,7 @@ fn hire_in(
             args.extend(["--account", &acc.id]);
         } else {
             let i = instance.as_ref().ok_or_else(|| {
-                BridgeError::Failed(format!("Yoke couldn't find kitchen {} on this Mac", k.name))
+                BridgeError::Failed(format!("Yoke couldn't find swarm {} on this Mac", k.name))
             })?;
             before = account_launch::set_cook_account(b.store(), i, name, Some(&launch))
                 .map_err(fail)?;
@@ -535,9 +531,16 @@ pub fn attach_command(b: &KitchenBridge, project: &Project, cook: &str) -> Resul
     check_cook(cook)?;
     let k = b.kitchen_of(project)?;
     let kitchen = b.tools(&k.host)?.kitchen.ok_or_else(|| {
-        BridgeError::Failed(format!("Yoke can't find kitchen on {}.", where_(&k.host)))
+        BridgeError::Failed(format!(
+            "Yoke can't find the swarm runtime on {}.",
+            where_(&k.host)
+        ))
     })?;
-    attach_line(&k.host, &kitchen, &k.name, cook)
+    if k.host == LOCAL {
+        return attach_line(LOCAL, None, &kitchen, &k.name, cook);
+    }
+    let (address, key_alias) = b.ssh_route(&k.host)?;
+    attach_line(&address, key_alias.as_deref(), &kitchen, &k.name, cook)
 }
 
 fn where_(host: &str) -> String {
@@ -549,16 +552,23 @@ fn where_(host: &str) -> String {
 }
 
 /// `kitchen attach` for `cook` of kitchen `name`, run by `kitchen` (an absolute path), wrapped in
-/// `ssh -t` for another Mac.
-fn attach_line(host: &str, kitchen: &str, name: &str, cook: &str) -> Result<String> {
+/// `ssh -t` for another Mac, checking its host key as `key_alias` when Yoke reaches it by
+/// another address.
+fn attach_line(
+    host: &str,
+    key_alias: Option<&str>,
+    kitchen: &str,
+    name: &str,
+    cook: &str,
+) -> Result<String> {
     if name.is_empty() {
         return Err(BridgeError::Invalid(
-            "Yoke hasn't found this project's kitchen yet.".into(),
+            "Yoke hasn't found this project's swarm yet.".into(),
         ));
     }
     // Quoting makes a word safe for sh, but a newline pasted into a terminal still runs the line
     // without the person pressing Return.
-    if [host, kitchen, name, cook]
+    if [host, key_alias.unwrap_or(""), kitchen, name, cook]
         .iter()
         .any(|w| w.chars().any(char::is_control))
     {
@@ -571,7 +581,13 @@ fn attach_line(host: &str, kitchen: &str, name: &str, cook: &str) -> Result<Stri
         return Ok(attach);
     }
     // A host is never read as an ssh option, whatever it starts with.
-    Ok(sh_join(&["ssh", "-t", "--", host, &attach]))
+    let key = key_alias.map(|a| format!("HostKeyAlias={a}"));
+    let mut ssh = vec!["ssh", "-t"];
+    if let Some(key) = &key {
+        ssh.extend(["-o", key]);
+    }
+    ssh.extend(["--", host, &attach]);
+    Ok(sh_join(&ssh))
 }
 
 /// Press Enter in `cook` to finish `text`, a line typed whose Enter failed.
@@ -821,10 +837,10 @@ mod tests {
     fn attach_runs_kitchen_by_its_resolved_path_here_and_over_ssh() {
         let k = "/Users/me/.local/bin/kitchen";
         assert_eq!(
-            attach_line(LOCAL, k, "yoke", "app").unwrap(),
+            attach_line(LOCAL, None, k, "yoke", "app").unwrap(),
             "/Users/me/.local/bin/kitchen attach --kitchen yoke -- app"
         );
-        let remote = attach_line("me@imac", k, "site", "eng-2").unwrap();
+        let remote = attach_line("me@imac", None, k, "site", "eng-2").unwrap();
         let outer = words(&remote);
         assert_eq!(outer[..4], ["ssh", "-t", "--", "me@imac"]);
         assert_eq!(outer.len(), 5, "the remote command is one ssh argument");
@@ -836,19 +852,39 @@ mod tests {
     }
 
     #[test]
+    fn attach_reaches_a_short_mac_name_by_the_address_every_other_call_uses() {
+        let rig = crate::bridge::tests::mdns_rig();
+        let project = rig.project("box", "site", "/work/site");
+        let line = attach_command(&rig.bridge, &project, "eng-2").unwrap();
+        let outer = words(&line);
+        assert_eq!(
+            outer[..6],
+            ["ssh", "-t", "-o", "HostKeyAlias=box", "--", "box.local"]
+        );
+        assert_eq!(outer.len(), 7, "the remote command is one ssh argument");
+        assert_eq!(words(&outer[6])[1..3], ["attach", "--kitchen"]);
+    }
+
+    #[test]
     fn attach_quotes_odd_paths_and_names_and_refuses_an_unknown_kitchen() {
         let k = "/Users/a b/bin/kit'chen";
-        let line = attach_line("-oProxyCommand=x", k, "my kitchen;rm", "app").unwrap();
+        let line = attach_line("-oProxyCommand=x", None, k, "my kitchen;rm", "app").unwrap();
         let outer = words(&line);
         assert_eq!(outer[..4], ["ssh", "-t", "--", "-oProxyCommand=x"]);
         assert_eq!(
             words(&outer[4]),
             [k, "attach", "--kitchen", "my kitchen;rm", "--", "app"]
         );
-        assert!(attach_line(LOCAL, k, "", "app").is_err());
-        assert!(attach_line("imac\n", k, "site", "app").is_err());
-        assert!(attach_line(LOCAL, k, "site\rx", "app").is_err());
-        assert!(attach_line(LOCAL, "/bin/kit\tchen", "site", "app").is_err());
+        assert_eq!(
+            attach_line(LOCAL, None, k, "", "app")
+                .unwrap_err()
+                .to_string(),
+            "Yoke hasn't found this project's swarm yet."
+        );
+        assert!(attach_line("imac\n", None, k, "site", "app").is_err());
+        assert!(attach_line(LOCAL, None, k, "site\rx", "app").is_err());
+        assert!(attach_line(LOCAL, None, "/bin/kit\tchen", "site", "app").is_err());
+        assert!(attach_line("box.local", Some("box\n"), k, "site", "app").is_err());
     }
 
     #[test]
@@ -1539,7 +1575,7 @@ mod tests {
             Some("01cdx"),
         ));
         assert!(
-            m.contains("every Codex agent on this Mac's Codex login"),
+            m.contains("Every Codex agent uses this Mac's Codex login"),
             "{m}"
         );
         let m = problem(hire_t(

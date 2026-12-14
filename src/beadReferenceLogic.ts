@@ -12,12 +12,12 @@ export function beadReferences(text: string, known: Iterable<string>): BeadRefer
   let aliases: Map<string, string | null> | undefined;
   return referenceTokens(text).flatMap(token => {
     if (ids.has(token.text)) return [{ ...token, id: token.text }];
-    if (!/^(?:task|epic)-/.test(token.text)) return [];
+    if (!/^(?:task|epic|bug|feature|chore)-/.test(token.text)) return [];
     if (!aliases) {
       aliases = new Map();
       for (const id of ids) {
         const suffix = id.slice(id.lastIndexOf("-") + 1);
-        for (const kind of ["task", "epic"]) {
+        for (const kind of ["task", "epic", "bug", "feature", "chore"]) {
           const alias = `${kind}-${suffix}`;
           aliases.set(alias, aliases.has(alias) ? null : id);
         }
