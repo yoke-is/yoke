@@ -935,6 +935,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("voice_enroll", "use voice"),
     ("env_backup", "back up to 1Password"),
     ("memory_read", "update Memory"),
+    ("tts_charge", "read a reply aloud"),
     ("update_check", "check for updates"),
     ("setup_install", "install setup tools"),
     ("account_add", "sign in an account"),
