@@ -2,7 +2,7 @@
 import { expect, it, vi } from "vitest";
 import { agentReferences } from "./agentReference";
 import { markdown } from "./markdownView";
-vi.mock("../app", () => ({ call: vi.fn() }));
+vi.mock("../app", () => ({ call: vi.fn(), state: { status: new Map() } }));
 import type { AgentState, Project } from "../logic";
 
 const p: Project = { id: "one", name: "One", folder: "/one", kitchen: { host: "local", name: "one" }, chief: "AD" };
