@@ -298,6 +298,21 @@ it("Escape closes a side panel while closed message menus and hidden menus are o
   expect(onClose).toHaveBeenCalledOnce();
 });
 
+it("Escape closes a side panel while the Update ready prompt shows", async () => {
+  const { sidePanel } = await import("./components/sidePanel");
+  dispose = installShortcuts();
+  const onClose = vi.fn();
+  // The non-modal corner prompt versionLabel.ts shows while an update waits; it can stay for hours.
+  const prompt = document.createElement("div");
+  prompt.className = "update-prompt";
+  prompt.setAttribute("role", "dialog");
+  prompt.setAttribute("aria-label", "Update ready");
+  document.body.append(prompt, sidePanel({ name: "t", label: "Test panel", title: "T", onClose }));
+  expect(press("Escape").defaultPrevented).toBe(true);
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(prompt.isConnected).toBe(true);
+});
+
 it("one Escape closes an overlay over a side panel and leaves the panel open", async () => {
   const { sidePanel } = await import("./components/sidePanel");
   dispose = installShortcuts();
