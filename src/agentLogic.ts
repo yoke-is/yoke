@@ -322,6 +322,8 @@ export interface LightFacts {
   waitingAgents?: string[];
   /** Tasks in the project's board's Blocked column. */
   blockedTasks?: number;
+  /** Tasks within that total that are waiting on the person. */
+  blockedForYou?: number;
   /** Open beads labelled `needs-you`: waiting on the project's person. Unknown until its beads are read. */
   needsYou?: number;
   /** Agents' messages in the project's thread that wait on the person's answer. */
@@ -349,6 +351,7 @@ export function statusLight(agents: (Pick<AgentState, "state" | "blocked"> & { n
   const waiting = facts.waiting?.length ? waitingWhy(facts.waiting) : null;
   const light = (color: LightColor, why: string): Light =>
     waiting && color !== "red" ? { color: "amber", why: needsYou ? `${waiting}; ${needsYou}` : waiting } : { color, why: waiting ? `${why}; ${waiting}` : why };
+  const otherBlocks = (facts.blockedTasks ?? 0) > (facts.blockedForYou ?? 0);
   const blockedTasks = facts.blockedTasks ? tasks(facts.blockedTasks, "is blocked", "are blocked") : null;
   // Any open bead counts, epics too, so these are items rather than tasks.
   const items = facts.needsYou ? (facts.needsYou === 1 ? "1 item needs you" : `${facts.needsYou} items need you`) : null;
@@ -358,9 +361,9 @@ export function statusLight(agents: (Pick<AgentState, "state" | "blocked"> & { n
   const known = facts.inProgress !== undefined;
   const inProgress = facts.inProgress ? tasks(facts.inProgress, "is in progress", "are in progress") : known ? "Nothing is in progress" : null;
   const lead = blockedLead ?? needsYou ?? inProgress;
-  const beadColor: LightColor | null = blockedTasks ? "red" : needsYou ? "amber" : known ? (facts.inProgress ? "green" : "gray") : null;
+  const beadColor: LightColor | null = otherBlocks ? "red" : needsYou ? "amber" : known ? (facts.inProgress ? "green" : "gray") : null;
   // Before the kitchen answers, only what's wrong is certain enough to show.
-  if (!agents) return blockedLead ? light("red", blockedLead) : needsYou ? light("amber", needsYou) : waiting ? { color: "amber", why: waiting } : null;
+  if (!agents) return blockedLead ? light(otherBlocks ? "red" : "amber", blockedLead) : needsYou ? light("amber", needsYou) : waiting ? { color: "amber", why: waiting } : null;
   // A kitchen shared by several projects: say whose agents these are.
   const where = facts.sharedWith?.length ? ` in the ${facts.kitchen} swarm, which this project shares with ${andList(facts.sharedWith)}` : "";
   const count = (n: number, what: string) => `${n === 1 ? "1 agent is" : `${n} agents are`} ${what}${where}`;
@@ -370,7 +373,7 @@ export function statusLight(agents: (Pick<AgentState, "state" | "blocked"> & { n
   const line = blocked ? count(blocked, "blocked") : working ? count(working, "working") : `No agent is working${where}`;
   const agentColor = toneColor(blocked ? "blocked" : working ? "ok" : "idle");
   // A blocked agent outranks everything but blocked tasks; otherwise the beads decide.
-  const color = blockedTasks ? "red" : blocked ? agentColor : (beadColor ?? agentColor);
+  const color = otherBlocks ? "red" : blocked ? agentColor : (beadColor ?? agentColor);
   return light(color, lead ? `${lead}; ${line[0].toLowerCase()}${line.slice(1)}` : line);
 }
 
