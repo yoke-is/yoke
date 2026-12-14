@@ -450,7 +450,6 @@ mockIPC(async (cmd, args) => {
     case "auth_sign_out":
       return (person = null);
     case "auth_cancel_sign_in":
-    case "auth_manage_team":
       return null;
     // `?stopped`: the window opens stopped, as after a relaunch.
     case "stop_state":

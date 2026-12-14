@@ -932,7 +932,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "auth_sign_in",
     "auth_sign_out",
     "auth_cancel_sign_in",
-    "auth_manage_team",
     "set_badge",
     "notify",
     "list_projects",
