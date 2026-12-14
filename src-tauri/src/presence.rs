@@ -1215,4 +1215,36 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         fs::write(&projects, saved).unwrap();
         assert_eq!(tick(&s, 3_000, true).problem, None);
     }
+
+    #[test]
+    fn the_global_stop_governs_the_loop() {
+        use std::sync::atomic::AtomicUsize;
+        let d = tempfile::tempdir().unwrap();
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(d.path()));
+        let ticks = std::sync::Arc::new(AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&ticks);
+        let looping = PresenceLoop::new(std::time::Duration::from_millis(20), move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+        stop.govern(std::sync::Arc::clone(&looping) as std::sync::Arc<dyn crate::stop::Halt>);
+        looping.start();
+        assert!(wait_for(|| ticks.load(Ordering::SeqCst) >= 1));
+
+        stop.stop("key");
+        assert!(crate::stop::wait_ended(
+            &looping.loops,
+            std::time::Duration::from_secs(2)
+        ));
+        let stopped_at = ticks.load(Ordering::SeqCst);
+        stop.resume(&[]).unwrap();
+        assert!(
+            wait_for(|| ticks.load(Ordering::SeqCst) > stopped_at),
+            "Resume ticks again"
+        );
+        stop.stop("key");
+        assert!(crate::stop::wait_ended(
+            &looping.loops,
+            std::time::Duration::from_secs(2)
+        ));
+    }
 }
