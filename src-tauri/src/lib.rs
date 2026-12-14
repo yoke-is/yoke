@@ -1672,7 +1672,8 @@ async fn memory_read(
             Err(message) => return Ok(sparkle::MemoryState::Error { message }),
         };
         if matches!(who, auth::LocalUser::Known(_)) {
-            memory_store::drop_legacy(b.store().dir());
+            // Logged and tried again next read: it never stops this one.
+            let _ = memory_store::drop_legacy(b.store().dir());
         }
         if b.config().no_ai_enabled {
             return Ok(sparkle::paused(&dir, &id, "AI Enabled is off on this Mac."));
