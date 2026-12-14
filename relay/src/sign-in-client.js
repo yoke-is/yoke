@@ -163,7 +163,7 @@ export function mountEmailPage(clerk, config, root = document) {
     try {
       const data = new FormData(form);
       if (names) {
-        await finish(await passProtectCheck(await result.update({ firstName: data.get('first_name') || undefined, lastName: data.get('last_name') || undefined }), protect.container));
+        await finish(await passProtectCheck(await result.update({ firstName: data.get('first_name') || undefined, lastName: data.get('last_name') || undefined }), protect.container, protect.load));
       } else if (flow) {
         await finish(await verifyEmail(flow, String(data.get('code')), protect));
       } else {
