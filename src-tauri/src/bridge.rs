@@ -1048,6 +1048,58 @@ impl KitchenBridge {
         if text.trim().is_empty() {
             return Err(BridgeError::Invalid("empty message".into()));
         }
+        self.send_ticket_id_with(project, agent, id, text, context, author, thread, threads)
+    }
+
+    /// A scheduled review has a durable reply id and is never recorded as a human ask.
+    pub fn send_background_review(&self, project: &Project, id: &str, text: &str) -> Result<()> {
+        let (_, agent) = chief_of_staff(project);
+        let author = Author {
+            role: Role::Automatic,
+            name: "Yoke automatic review".into(),
+            ..Author::default()
+        };
+        let threads = crate::chat::Threads::new(self.store.dir());
+        self.send_ticket_id_with(
+            project,
+            agent,
+            id,
+            text,
+            None,
+            &author,
+            &project.id,
+            &threads,
+        )
+        .map(|_| ())
+    }
+
+    /// Withdraw a scheduled review without attributing the request to a person.
+    pub fn cancel_background_review(&self, project: &Project, id: &str) -> Result<()> {
+        check_id(id)?;
+        let k = self.kitchen_of(project)?;
+        let (_, agent) = chief_of_staff(project);
+        let body = format!("Yoke scheduled review msg-{id} is cancelled automatically because its policy changed or it expired. Stop working on this review and drop its queued work. This is not a message or approval from the host. Do not reply to this notice.");
+        self.kitchen_call(
+            &k.host,
+            &k.name,
+            &["ticket", "--notice", "--", agent, &body],
+        )?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn send_ticket_id_with(
+        &self,
+        project: &Project,
+        agent: &str,
+        id: &str,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+        thread: &str,
+        threads: &crate::chat::Threads,
+    ) -> Result<Sent> {
+        check_id(id)?;
         let k = self.kitchen_of(project)?;
         let target_lock = (k.host != LOCAL).then(|| {
             self.recovery_locks
@@ -3374,6 +3426,27 @@ esac
             assert!(
                 body.ends_with("it's $HOME `x`\nline two\n"),
                 "host {host}: {body:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn send_ticket_with_id_keeps_the_callers_message_id() {
+        // Agent messages are delivered under their durable id; a fresh id would orphan the reply.
+        for host in [LOCAL, "box"] {
+            let rig = Rig::new();
+            let p = rig.project(host, "chef", "/work/chef");
+            let id = store::new_id();
+            let sent = rig
+                .bridge
+                .send_ticket_with_id(&p, "sous", "hello", None, &Author::default(), &id)
+                .unwrap();
+            assert_eq!(sent.message_id, id, "host {host}");
+            let calls = rig.calls();
+            let argv = calls.iter().find(|call| call[0] == "ticket").unwrap();
+            assert!(
+                argv[5].contains(&format!("~/.yoke/replies/{id}.md")),
+                "host {host}"
             );
         }
     }

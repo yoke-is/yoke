@@ -18,7 +18,8 @@ import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
 import { cookMentionables, elapsed, notFiled, mentionables, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
-import { composer, replyTo } from "./composer";
+import { composer, replyTo, writeDecisionChange } from "./composer";
+import { unblockDecision } from "./unblockDecision";
 import { runAction, terminalDrawer } from "./terminalDrawer";
 import { helpCard, helpName } from "./helpCard";
 import { HELP, isHelpTurn, pendingTicket, withoutTicket } from "../help";
@@ -249,6 +250,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
       { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}`, "data-msg": `${t.id}#${n}` },
       h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), copyButton(() => withImages(p.id, copyableReply(r.text)), "Copy message"), ...replyActions(`${t.id}#${n}`, () => withImages(p.id, copyableReply(r.text)), replies)),
       ...paragraphs(p, withoutTicket(stripMarkers(r.text)), `${p.id}:${t.id}#${n}`),
+      state.role === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, `${t.id}#${n}`, summary)) : null,
     );
     f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: withoutTicket(stripMarkers(r.text)) }));
   }

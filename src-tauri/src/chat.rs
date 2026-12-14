@@ -31,7 +31,7 @@ pub struct AgentPeer {
 /// Unanswered messages older than this are no longer polled.
 const POLL_FOR_MS: u64 = 24 * 60 * 60 * 1000;
 
-/// Whether the author is the host, a room guest, or a peer agent.
+/// Whether the author is the host, a room guest, a peer agent, or internal maintenance.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
@@ -39,6 +39,9 @@ pub enum Role {
     Host,
     Guest,
     Agent,
+    /// Internal only: serialization and deserialization intentionally fail for this role.
+    #[serde(skip)]
+    Automatic,
 }
 
 /// Who sent a message. A line recorded without one is the host's.
@@ -512,6 +515,9 @@ pub struct Threads {
     requests: Mutex<HashMap<String, agent_control::RequestIndex>>,
     /// Each thread's messages still waiting for an answer, read the same way.
     open: Mutex<HashMap<String, OpenIndex>>,
+    /// Held-handoff notes known to be in their thread (thread/note id), so a handoff that stays
+    /// held is checked against the file once per run, not on every poll.
+    held_notes: Mutex<HashSet<String>>,
     /// Bytes read from thread files, for the poll cost tests.
     #[cfg(test)]
     read: std::sync::atomic::AtomicU64,
@@ -528,6 +534,7 @@ impl Threads {
             outbox_errors: Mutex::new(HashMap::new()),
             requests: Mutex::new(HashMap::new()),
             open: Mutex::new(HashMap::new()),
+            held_notes: Mutex::new(HashSet::new()),
             #[cfg(test)]
             read: Default::default(),
         }
@@ -1055,6 +1062,19 @@ impl Threads {
         deliver: &dyn Fn() -> bool,
         since: Option<u64>,
     ) -> Result<Polled> {
+        self.outbox_holding(bridge, thread, false, deliver, since)
+    }
+
+    /// `outbox_since`, where `held` says an automatic review is holding the project's Plow
+    /// handoffs: each one kept back gets a note saying so, once.
+    pub fn outbox_holding(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        held: bool,
+        deliver: &dyn Fn() -> bool,
+        since: Option<u64>,
+    ) -> Result<Polled> {
         // Outbox reads claim files on the source Mac. Serialize through dispatch
         // and acknowledgment as well, so overlapping polls cannot ticket twice.
         let key = format!("outbox/{thread}");
@@ -1074,7 +1094,9 @@ impl Threads {
         }
         let _done = Done(&self.polling, key);
         if let Ok(project) = bridge.store().get_project(thread) {
-            let why = self.poll_outbox(bridge, thread, &project, deliver).err();
+            let why = self
+                .poll_outbox(bridge, thread, &project, held, deliver)
+                .err();
             let why = why.map(|e| e.to_string());
             // Only an error returns true, so `why` is set when this logs.
             if self.outbox_failed(thread, why.as_deref()) {
@@ -1104,6 +1126,7 @@ impl Threads {
         bridge: &KitchenBridge,
         thread: &str,
         project: &Project,
+        held: bool,
         deliver: &dyn Fn() -> bool,
     ) -> Result<()> {
         let mut posts = Vec::new();
@@ -1118,6 +1141,35 @@ impl Threads {
         for post in bridge.poll_outbox(project)? {
             if let Some((alias, body)) = plow_request(&post.text) {
                 if !deliver() {
+                    if held {
+                        let id = format!("plow-outbox-{}-held", post.file);
+                        let key = format!("{thread}/{id}");
+                        let mut noted = self.held_notes.lock().unwrap_or_else(|e| e.into_inner());
+                        if noted.contains(&key) {
+                            continue;
+                        }
+                        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+                        // The note may be from an earlier run: look once, then remember it.
+                        if !self
+                            .load(thread)?
+                            .iter()
+                            .any(|e| matches!(e, Event::Bot { id: old, .. } if old == &id))
+                        {
+                            self.append(thread, &[Event::Bot {
+                                id,
+                                at: now_ms(),
+                                alias: alias.clone(),
+                                role: "note".into(),
+                                from: "Concierge".into(),
+                                text: format!("Held: an automatic review of this project may still be running, so Yoke is keeping this handoff to @{alias} for now and sends it once the review ends."),
+                                author: Author {
+                                    name: "Concierge".into(),
+                                    ..Default::default()
+                                },
+                            }])?;
+                        }
+                        noted.insert(key);
+                    }
                     continue;
                 }
                 let Some(concierge) = concierge.as_ref().ok().copied() else {
@@ -1846,9 +1898,28 @@ exit 5
         assert!(stopped.events.is_empty());
         assert!(!calls.exists());
         assert!(outbox.join("claimed/research.md").exists());
+        let threads = Threads::new(rig.bridge.store().dir());
+        for _ in 0..2 {
+            threads
+                .outbox_holding(&rig.bridge, &p.id, true, &|| false, None)
+                .unwrap();
+        }
+        let held = threads.load(&p.id).unwrap();
+        assert_eq!(held.len(), 1);
+        assert!(
+            matches!(&held[0], Event::Bot { text, .. } if text.starts_with("Held: an automatic review"))
+        );
+        assert!(!calls.exists());
         let first = Threads::new(rig.bridge.store().dir())
             .outbox_while(&rig.bridge, &p.id, &|| true)
             .unwrap();
+        let held_notes = |events: &[Event]| {
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::Bot { text, .. } if text.starts_with("Held:")))
+                .count()
+        };
+        assert_eq!(held_notes(&first.events), 1);
         assert!(first.events.iter().any(
             |e| matches!(e, Event::Bot { text, .. } if text.contains("Attempting Plow send"))
         ));
@@ -2088,7 +2159,8 @@ exit 5
         fs::write(outbox.join("work.md"), "<!-- yoke:plow cedar -->\nwork").unwrap();
         let t = Threads::new(rig.bridge.store().dir());
         fs::write(outbox.join("normal.md"), "Research finished.").unwrap();
-        t.poll_outbox(&rig.bridge, &p.id, &p, &|| true).unwrap();
+        t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
+            .unwrap();
         let events = t.load(&p.id).unwrap();
         assert!(events.iter().any(|e| matches!(e, Event::Bot { text, .. } if text.starts_with("Not sent: only the Concierge"))));
         assert!(events
@@ -2161,7 +2233,8 @@ exit 5
         let t = Threads::new(rig.bridge.store().dir());
         let poll = |text: &str| {
             fs::write(outbox.join("work.md"), text).unwrap();
-            t.poll_outbox(&rig.bridge, &p.id, &p, &|| true).unwrap();
+            t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
+                .unwrap();
             notes(&t.load(&p.id).unwrap(), "Not sent: only the Concierge")
         };
         assert_eq!(poll("<!-- yoke:plow cedar -->\nwork"), 1);
@@ -2175,7 +2248,8 @@ exit 5
         fs::write(rig.bridge.store().dir().join("projects.json"), "{broken").unwrap();
         fs::write(outbox.join("note.md"), "Research finished.").unwrap();
         let t = Threads::new(rig.bridge.store().dir());
-        t.poll_outbox(&rig.bridge, &p.id, &p, &|| true).unwrap();
+        t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
+            .unwrap();
         assert!(outbox.join("sent/note.md").exists());
     }
 
@@ -2186,7 +2260,9 @@ exit 5
         fs::write(outbox.join("a-work.md"), "<!-- yoke:plow cedar -->\nwork").unwrap();
         fs::write(outbox.join("b-note.md"), "Research finished.").unwrap();
         let t = Threads::new(rig.bridge.store().dir());
-        assert!(t.poll_outbox(&rig.bridge, &p.id, &p, &|| true).is_err());
+        assert!(t
+            .poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
+            .is_err());
         let events = t.load(&p.id).unwrap();
         assert!(events
             .iter()
@@ -2613,6 +2689,47 @@ exit 5
         .unwrap();
         assert!(t.open_messages(&p.id).unwrap().is_empty());
         assert!(read() < 1024);
+    }
+
+    #[test]
+    fn a_poll_that_keeps_holding_a_handoff_reads_only_the_new_end_of_the_thread() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "k", "/");
+        let outbox = rig.dir.path().join(".yoke/outbox").join(&p.id);
+        fs::create_dir_all(&outbox).unwrap();
+        fs::write(
+            outbox.join("research.md"),
+            "<!-- yoke:plow cedar -->\nResearch this project.",
+        )
+        .unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        let image = format!("![shot](data:image/png;base64,{})", "A".repeat(2 << 20));
+        t.append(
+            &p.id,
+            &[Event::Posted {
+                id: "01IMAGE".into(),
+                at: 1,
+                file: "shot.md".into(),
+                text: image,
+            }],
+        )
+        .unwrap();
+        let first = t
+            .outbox_holding(&rig.bridge, &p.id, true, &|| false, None)
+            .unwrap();
+        let read = || t.read.swap(0, std::sync::atomic::Ordering::Relaxed);
+        read();
+        let again = t
+            .outbox_holding(&rig.bridge, &p.id, true, &|| false, first.cursor)
+            .unwrap();
+        assert!(again.events.is_empty());
+        assert!(read() < 1024, "a held poll read the 2 MB thread");
+        let notes = t.load(&p.id).unwrap();
+        let held = notes
+            .iter()
+            .filter(|e| matches!(e, Event::Bot { text, .. } if text.starts_with("Held:")))
+            .count();
+        assert_eq!(held, 1);
     }
 
     #[test]
