@@ -1,6 +1,6 @@
 import { call } from "../app";
 import { button, h } from "../dom";
-import { workerProblem, type NearbyMac, type WorkerTarget, type WorkerCheck } from "../workerSetupLogic";
+import { parentFolder, workerProblem, type NearbyMac, type WorkerFolders, type WorkerTarget, type WorkerCheck } from "../workerSetupLogic";
 import "../workerSetup.css";
 
 /** The worker's own refusals are worded for the person; anything else may be raw tool output. */
@@ -25,6 +25,10 @@ export function workerSetup(): HTMLElement {
   const folder = field("Project folder on that Mac", "/Users/you/projects/app");
   const name = field("Swarm name", "Worker swarm");
   const result = h("div", { class: "worker-result", "aria-live": "polite" });
+  const browser = h("div", { class: "worker-browser", "aria-label": "Folders on that Mac" });
+  browser.hidden = true;
+  let browsing = 0;
+  const closeBrowser = () => { browsing++; browser.hidden = true; browser.replaceChildren(); };
   const macs = h("div", { class: "worker-macs", role: "radiogroup", "aria-label": "Mac to set up" });
   const finding = h("p", { class: "note", "aria-live": "polite" });
   const typeInstead = button("Type its address instead", () => { showAddress(); host.input.focus(); }, "link");
@@ -32,11 +36,12 @@ export function workerSetup(): HTMLElement {
   lookAgain.hidden = true;
   let autoName = "";
   const choose = (m: NearbyMac) => {
+    if (host.input.value !== m.host) closeBrowser();
     host.input.value = m.host;
     if (!name.input.value.trim() || name.input.value === autoName) name.input.value = autoName = m.name;
   };
   const showAddress = () => { host.label.hidden = false; typeInstead.hidden = true; };
-  host.input.addEventListener("input", () => macs.querySelectorAll<HTMLInputElement>("input").forEach(r => r.checked = false));
+  host.input.addEventListener("input", () => { closeBrowser(); macs.querySelectorAll<HTMLInputElement>("input").forEach(r => r.checked = false); });
   let looking = 0;
   async function look() {
     const mine = ++looking;
@@ -58,12 +63,48 @@ export function workerSetup(): HTMLElement {
     }));
     const again = [...macs.querySelectorAll<HTMLInputElement>("input")].find(r => r.value === host.input.value);
     if (again) again.checked = true;
-    else if (host.label.hidden) { host.input.value = ""; if (name.input.value === autoName) name.input.value = autoName = ""; }
+    else if (host.label.hidden) { if (host.input.value) closeBrowser(); host.input.value = ""; if (name.input.value === autoName) name.input.value = autoName = ""; }
     if (found.length === 1 && !host.input.value.trim()) { (macs.querySelector("input") as HTMLInputElement).checked = true; choose(found[0]); }
     paint();
   }
   const picker = h("fieldset", { class: "worker-picker" }, h("legend", {}, "Which Mac?"), finding, macs, h("div", { class: "worker-picker-links" }, lookAgain, typeInstead), host.label);
-  const form = h("form", { class: "worker-form" }, picker, folder.label, name.label);
+  async function openFolder(typed: string) {
+    const path = typed.startsWith("/") ? typed : "";
+    const where = host.input.value.trim();
+    if (!where) { error.textContent = "Pick a Mac first."; return; }
+    const mine = ++browsing;
+    error.textContent = "";
+    browser.hidden = false;
+    browser.replaceChildren(h("p", { class: "note" }, "Opening folders on that Mac…"));
+    try {
+      const got = await call<WorkerFolders>("worker_folders", { host: where, path });
+      if (mine !== browsing) return;
+      const up = parentFolder(got.path);
+      const inside = (f: string) => `${got.path === "/" ? "" : got.path}/${f}`;
+      browser.replaceChildren(
+        h("p", { class: "worker-path" }, got.path),
+        h("div", { class: "worker-folders" },
+          up ? button("Up one folder", () => void openFolder(up), "worker-folder worker-up") : null,
+          ...got.folders.map(f => button(f, () => void openFolder(inside(f)), "worker-folder"))),
+        ...(got.folders.length ? [] : [h("p", { class: "note" }, "No folders inside this one.")]),
+        h("div", { class: "worker-browser-actions" },
+          button("Use this folder", () => { folder.input.value = got.path; closeBrowser(); }, "btn primary"),
+          button("Close", closeBrowser, "link")));
+    } catch {
+      if (mine !== browsing) return;
+      const up = path ? parentFolder(path) : null;
+      browser.replaceChildren(
+        h("p", {}, path
+          ? "Yoke couldn't open that folder. Check that the Mac is on with Remote Login turned on and that the folder exists there, or type the folder's path."
+          : "Yoke couldn't open folders on that Mac. Check that it's on with Remote Login turned on, or type the folder's path."),
+        button("Try again", () => void openFolder(path), "link"),
+        ...(up ? [button("Up one folder", () => void openFolder(up), "link")] : []),
+        ...(path ? [button("Start from the home folder", () => void openFolder(""), "link")] : []),
+        button("Close", closeBrowser, "link"));
+    }
+  }
+  const browse = button("Choose a folder", () => void openFolder(folder.input.value.trim()), "btn");
+  const form = h("form", { class: "worker-form" }, picker, folder.label, h("div", { class: "worker-browse" }, browse, browser), name.label);
   let target: WorkerTarget;
   let current: WorkerCheck | null = null;
   let busy = false;
@@ -87,7 +128,8 @@ export function workerSetup(): HTMLElement {
   const paint = () => {
     check.disabled = busy;
     for (const input of [host.input, folder.input, name.input, ...macs.querySelectorAll<HTMLInputElement>("input")]) input.disabled = busy || !!current;
-    lookAgain.disabled = typeInstead.disabled = busy || !!current;
+    lookAgain.disabled = typeInstead.disabled = browse.disabled = busy || !!current;
+    if (busy || current) closeBrowser();
     cancel.hidden = !busy && !signing && (!current || current.phase === "running");
     if (!current) { authCode.value = ""; return; }
     const c = current;
