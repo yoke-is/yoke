@@ -23,9 +23,9 @@ export function taskPanelResize(board: HTMLElement): HTMLElement {
     board.style.setProperty("--task-panel-w", `${px}px`);
     board.style.setProperty("--task-panel-cap", "90%");
   };
+  const maxWidth = () => { const available = board.getBoundingClientRect().width; return Math.min(900, available > 0 ? available * .9 : 900); };
   const apply = (px: number) => {
-    const available = board.getBoundingClientRect().width;
-    const max = Math.min(900, available > 0 ? available * .9 : 900);
+    const max = maxWidth();
     width = Math.round(Math.min(max, Math.max(Math.min(280, max), px)));
     setWidth(width);
     for (const handle of board.querySelectorAll(".task-panel-resize")) {
@@ -40,9 +40,10 @@ export function taskPanelResize(board: HTMLElement): HTMLElement {
   // Before the edge is in the drawer, current() can only guess; read the real widths on focus.
   // A window resize while the edge keeps focus isn't re-announced until the next focus or resize.
   const announce = () => {
-    edge.setAttribute("aria-valuenow", String(Math.round(edge.parentElement?.getBoundingClientRect().width || current())));
-    const available = board.getBoundingClientRect().width;
-    edge.setAttribute("aria-valuemax", String(Math.round(Math.min(900, available > 0 ? available * .9 : 900))));
+    const shown = Math.round(edge.parentElement?.getBoundingClientRect().width || current());
+    edge.setAttribute("aria-valuenow", String(shown));
+    // The untouched default can be wider than a drag may reach on a narrow Board; keep the range valid.
+    edge.setAttribute("aria-valuemax", String(Math.max(280, shown, Math.round(maxWidth()))));
   };
   announce();
   edge.addEventListener("focus", announce);

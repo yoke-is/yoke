@@ -116,6 +116,16 @@ describe("task panel resizing", () => {
     expect(el.style.getPropertyValue("--task-panel-w")).toBe("716px");
   });
 
+  it("keeps the announced range valid when the default panel is wider than a drag may reach", async () => {
+    const {el}=await open();
+    vi.spyOn(el,"getBoundingClientRect").mockReturnValue({width:300} as DOMRect);
+    vi.spyOn(el.querySelector<HTMLElement>('.drawer')!,"getBoundingClientRect").mockReturnValue({width:300} as DOMRect);
+    const handle=el.querySelector<HTMLElement>('[aria-label="Resize the task panel"]')!;
+    handle.dispatchEvent(new FocusEvent("focus"));
+    expect(handle.getAttribute("aria-valuenow")).toBe("300");
+    expect(handle.getAttribute("aria-valuemax")).toBe("300");
+  });
+
   it("caps a remembered width at the same 90% of the Board that drags use", async () => {
     const {el}=await open();
     expect(el.style.getPropertyValue("--task-panel-cap")).toBe("");
