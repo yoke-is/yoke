@@ -220,6 +220,10 @@ pub enum MemoryState {
         /// `"own"` when this read used the person's own saved Sparkle key instead of credits.
         #[serde(skip_serializing_if = "Option::is_none")]
         key: Option<&'static str>,
+        /// The project was ticked before agents' conversations went to Sparkle: only people's
+        /// chat goes until the host allows them, once, in Memory.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        ask_agents: bool,
     },
 }
 
@@ -929,7 +933,17 @@ pub fn cached(dir: &Path, project: &str) -> MemoryState {
         reading: false,
         notice: None,
         key: None,
+        ask_agents: false,
     }
+}
+
+/// The chat without the agents' own conversation: what goes for a project whose host hasn't
+/// allowed agents' conversations to be sent.
+pub fn people_only(events: Vec<Event>) -> Vec<Event> {
+    events
+        .into_iter()
+        .filter(|e| !matches!(e, Event::AgentChat { .. }))
+        .collect()
 }
 
 /// A global pause preserves the project's cached moments and upload checkpoints.
@@ -1322,6 +1336,37 @@ mod tests {
         assert_eq!(origins[&t[2].id].message, "a3");
         assert_eq!(origins[&t[4].id].at, 6_000);
         assert_eq!(origins[&t[3].id].human, None);
+    }
+
+    #[test]
+    fn people_only_sends_no_agent_turns() {
+        use crate::chat::AgentActivity::Report;
+        let events = vec![
+            sent("m1", 1_000, "Ship it at 5%", Author::default(), None),
+            agent_chat(
+                "a1",
+                2_000,
+                "Concierge",
+                "ranker",
+                "Rank fresher pages first",
+                None,
+                false,
+                None,
+            ),
+            agent_chat(
+                "r1",
+                3_000,
+                "ranker",
+                "Concierge",
+                "Shipped",
+                None,
+                false,
+                Some(Report),
+            ),
+        ];
+        let (t, _) = turns(&people_only(events), "Marcus Webb");
+        let got: Vec<&str> = t.iter().map(|t| t.speaker.as_str()).collect();
+        assert_eq!(got, vec!["person:Marcus Webb"]);
     }
 
     #[test]

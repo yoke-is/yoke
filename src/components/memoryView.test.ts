@@ -6,6 +6,7 @@ const calls: [string, Record<string, unknown> | undefined][] = [];
 let memory: unknown = { state: "off" };
 let holdFeedback: Promise<void> | null = null;
 let feedbackFails = false;
+let allowFails = false;
 let listFails = false;
 let holdSave: Promise<void> | null = null;
 let saveFails = false;
@@ -24,6 +25,11 @@ vi.mock("../app", () => ({
   call: vi.fn(async (cmd: string, a?: Record<string, unknown>) => {
     calls.push([cmd, a]);
     if (cmd === "memory_read") return structuredClone(memory);
+    if (cmd === "allow_memory_agents") {
+      if (allowFails) throw { kind: "failed", message: "Couldn't save Settings" };
+      memory = { ...(memory as object), ask_agents: false };
+      return null;
+    }
     if (cmd === "memory_feedback") {
       if (holdFeedback) await holdFeedback;
       if (feedbackFails) throw { kind: "failed", message: "Could not keep feedback" };
@@ -69,6 +75,7 @@ afterEach(() => {
   resetMemory();
   holdFeedback = null;
   feedbackFails = false;
+  allowFails = false;
   calls.length = 0;
   document.body.replaceChildren();
 });
@@ -171,6 +178,34 @@ describe("the Memory view", () => {
     memory = { state: "ready", moments: [], reading: false };
     el = await drawn();
     expect(el.querySelector(".mem-notice")).toBeNull();
+  });
+
+  it("asks once before sending a project's agent conversations, and stops asking once allowed", async () => {
+    memory = { state: "ready", moments: [], ask_agents: true };
+    const { render } = await import("../app");
+    vi.mocked(render).mockImplementation(() => document.body.replaceChildren(memoryView(p)));
+    try {
+      const el = await drawn();
+      const ask = el.querySelector<HTMLElement>('[aria-label="Agent conversations"]')!;
+      expect(ask.textContent).toContain("Until you allow it, only people's chat is sent.");
+      allowFails = true;
+      [...ask.querySelectorAll("button")].find((b) => b.textContent === "Send agent conversations too")!.click();
+      await flush();
+      expect(document.querySelector('[aria-label="Agent conversations"] [role="alert"]')!.textContent).toBe("Couldn't save Settings");
+      allowFails = false;
+      [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Agent conversations"] button')].find((b) => b.textContent === "Send agent conversations too")!.click();
+      await flush();
+      await flush();
+      expect(calls.filter(([c]) => c === "allow_memory_agents")).toEqual([["allow_memory_agents", { id: "p1" }], ["allow_memory_agents", { id: "p1" }]]);
+      expect(calls.filter(([c]) => c === "memory_read")).toHaveLength(2);
+      expect(document.querySelector('[aria-label="Agent conversations"]')).toBeNull();
+    } finally { vi.mocked(render).mockReset(); }
+  });
+
+  it("asks nothing about agent conversations for a project already allowed", async () => {
+    memory = { state: "ready", moments: [] };
+    const el = await drawn();
+    expect(el.querySelector('[aria-label="Agent conversations"]')).toBeNull();
   });
 
   it("says Sparkle is off and points to Settings, and still shows saved memories", async () => {
