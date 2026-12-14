@@ -62,6 +62,15 @@ describe("Keep improving switch", () => {
     expect(tellConcierge).not.toHaveBeenCalled();
   });
 
+  it("says so when the Concierge didn't get the message", async () => {
+    tellConcierge.mockResolvedValueOnce(false);
+    const b = (await box(p))!;
+    toggle(b);
+    await vi.waitFor(() => expect(app.showNotice).toHaveBeenCalled());
+    expect(app.showNotice.mock.calls[0][0]).toContain("the Concierge didn't get the message");
+    expect(b.disabled).toBe(false);
+  });
+
   it("isn't offered in a guest's window", async () => {
     app.state.role = "guest";
     expect(await box(p)).toBeNull();
