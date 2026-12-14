@@ -197,7 +197,6 @@ const GUEST_SAFE: &[&str] = &[
     "auth_sign_in",
     "auth_sign_out",
     "auth_cancel_sign_in",
-    "auth_manage_team",
     "app_mode",
     "choose_host",
     "guest_join",
@@ -500,25 +499,6 @@ fn auth_cancel_sign_in() {
 #[tauri::command]
 async fn auth_sign_out() -> R<()> {
     on_auth(auth::sign_out).await
-}
-
-/// Open the organization's page in Clerk's Account Portal, where the team is managed.
-#[tauri::command]
-fn auth_manage_team() -> R<()> {
-    let cfg = auth::Config::load()?;
-    Ok(links::open(&team_url(&cfg.issuer))?)
-}
-
-/// The Account Portal's organization page for a Frontend API URL: `clerk.<domain>` in
-/// production becomes `accounts.<domain>`, and a development `<slug>.clerk.accounts.dev`
-/// becomes `<slug>.accounts.dev`.
-fn team_url(issuer: &str) -> String {
-    let host = issuer.trim_start_matches("https://").trim_end_matches('/');
-    let portal = match host.strip_suffix(".clerk.accounts.dev") {
-        Some(slug) => format!("{slug}.accounts.dev"),
-        None => format!("accounts.{}", host.strip_prefix("clerk.").unwrap_or(host)),
-    };
-    format!("https://{portal}/organization")
 }
 
 #[tauri::command]
@@ -2667,7 +2647,6 @@ pub fn run() {
             auth_sign_in,
             auth_sign_out,
             auth_cancel_sign_in,
-            auth_manage_team,
             attention::set_badge,
             attention::notify,
             list_projects,
@@ -2839,7 +2818,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{guest_may, team_url, UiError, GUEST_SAFE, HOST_ONLY};
+    use super::{guest_may, UiError, GUEST_SAFE, HOST_ONLY};
 
     #[test]
     fn a_canvas_exports_only_as_a_picture_or_a_scene_file_where_the_person_picked() {
@@ -2920,18 +2899,6 @@ mod tests {
         );
         let other = UiError::from(crate::auth::AuthError::Refused("no".into()));
         assert_eq!(other.kind, "auth");
-    }
-
-    #[test]
-    fn manage_team_opens_the_account_portal_of_the_same_instance() {
-        assert_eq!(
-            team_url("https://clerk.yoke.is"),
-            "https://accounts.yoke.is/organization"
-        );
-        assert_eq!(
-            team_url("https://happy-fox-12.clerk.accounts.dev/"),
-            "https://happy-fox-12.accounts.dev/organization"
-        );
     }
 
     #[test]

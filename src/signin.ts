@@ -128,7 +128,7 @@ async function signOut() {
   render();
 }
 
-/** Who is signed in and their organization, with Manage team and Sign out; nothing when signed out. */
+/** Who is signed in, with Sign out; nothing when signed out. */
 export function personChip(): HTMLElement | null {
   if (!person) return null;
   const p = person;
@@ -143,7 +143,6 @@ export function personChip(): HTMLElement | null {
       ? h(
           "div",
           { class: "person-menu", role: "menu" },
-          p.org ? button("Manage project access", () => void call("auth_manage_team").catch(() => {}), "link") : null,
           button("Sign out", () => void signOut(), "link"),
         )
       : null,

@@ -236,8 +236,8 @@ describe("sign-in", () => {
     const chip = personChip()!;
     expect(chip.textContent).toBe("Welcome, AnaAna LeeSigned in");
     click(chip, "Ana LeeSigned in");
-    click(personChip()!, "Manage project access");
-    expect(calls()).toContain("auth_manage_team");
+    // Project access lives in the Invite dialog; the org page no longer controls project rooms.
+    expect([...personChip()!.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Sign out", "Ana LeeSigned in"]);
     click(personChip()!, "Sign out");
     await settle();
     expect(calls()).toContain("auth_sign_out");
@@ -254,7 +254,7 @@ describe("sign-in", () => {
     expect(chip.querySelector(".person-chip")!.textContent).toBe("Ana LeeSigned in");
     click(chip, "Ana LeeSigned in");
     expect(personChip()!.textContent).not.toContain("org_9");
-    expect([...personChip()!.querySelectorAll("button")].map((b) => b.textContent)).toContain("Manage project access");
+    expect(personChip()!.textContent).not.toContain("Manage");
   });
 });
 
