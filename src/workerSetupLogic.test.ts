@@ -20,7 +20,9 @@ it("says which app and which Mac at every sign-in step, and explains the code", 
   expect(codexStart.say).toContain("ChatGPT account");
   const claudeStart = signinStep(base, mac, { exchanging: false, timedOut: false });
   expect(claudeStart.title).toBe("Sign in to Codex on Pool House iMac");
-  expect(signinStep({ ...base, provider: "claude" }, mac, { exchanging: false, timedOut: false }).title).toBe("Sign in to Claude on Pool House iMac");
+  const claudeFirst = signinStep({ ...base, provider: "claude" }, mac, { exchanging: false, timedOut: false });
+  expect(claudeFirst.title).toBe("Sign in to Claude on Pool House iMac");
+  expect(claudeFirst.say).toContain("Codex sign-in comes next");
   const code = signinStep({ ...base, provider: "codex", url: "https://x", code: "ABCD-1234" }, mac, { exchanging: false, timedOut: false });
   expect(code.stage).toBe("waiting");
   expect(code.say).toMatch(/type this code/i);
