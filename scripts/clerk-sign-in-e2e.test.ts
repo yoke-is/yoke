@@ -1,6 +1,9 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 // @ts-expect-error: plain .mjs script without type declarations
-import { authorizeUrl, checkTarget, claims, SCOPES } from "./clerk-sign-in-e2e.mjs";
+import { authorizeUrl, checkTarget, claims, SCOPES, verdict } from "./clerk-sign-in-e2e.mjs";
+
+const jwt = (body: string) => ["h", Buffer.from(body).toString("base64url"), "s"].join(".");
 
 describe("clerk sign-in e2e harness", () => {
   it("builds the authorize URL the way auth.rs does", () => {
@@ -17,22 +20,40 @@ describe("clerk sign-in e2e harness", () => {
     });
   });
 
+  it("asks for the scopes auth.rs asks for", () => {
+    const rs = readFileSync(new URL("../src-tauri/src/auth.rs", import.meta.url), "utf8");
+    expect(rs).toMatch(/const SCOPES: &str = "([^"]*)";/);
+    expect(rs.match(/const SCOPES: &str = "([^"]*)";/)?.[1]).toBe(SCOPES);
+  });
+
   const ok = { relay: "https://relay-staging.yoke.is", issuer: "https://x.clerk.accounts.dev", email: "a+clerk_test@example.com" };
 
   it("accepts staging, a dev Clerk instance and a test-mode address", () => {
     expect(() => checkTarget(ok)).not.toThrow();
     expect(() => checkTarget({ ...ok, relay: "http://127.0.0.1:8787" })).not.toThrow();
+    expect(() => checkTarget({ ...ok, email: "qa1+clerk_test_s1@example.com" })).not.toThrow();
   });
 
-  it("refuses any other relay, a production Clerk issuer and a real address", () => {
-    expect(() => checkTarget({ ...ok, relay: "https://relay.yoke.is" })).toThrow(/refusing relay/);
+  it("refuses any other relay, including lookalikes", () => {
+    for (const relay of ["https://relay.yoke.is", "https://relay-staging.yoke.is.evil.com", "http://relay-staging.yoke.is", "http://localhost:8787"])
+      expect(() => checkTarget({ ...ok, relay })).toThrow(/refusing relay/);
+  });
+
+  it("refuses a production Clerk issuer and addresses that are not test-mode", () => {
     expect(() => checkTarget({ ...ok, issuer: "https://clerk.yoke.is" })).toThrow(/development instance/);
-    expect(() => checkTarget({ ...ok, email: "someone@example.com" })).toThrow(/test-mode/);
+    for (const email of ["someone@example.com", "a@x+clerk_test.com", "foo@x.com+clerk_test"])
+      expect(() => checkTarget({ ...ok, email })).toThrow(/test-mode/);
   });
 
-  it("reads JWT claims and leaves an opaque token alone", () => {
-    const jwt = ["h", Buffer.from(JSON.stringify({ org_id: "org_1" })).toString("base64url"), "s"].join(".");
-    expect(claims(jwt)).toEqual({ org_id: "org_1" });
+  it("reads JWT claims and leaves opaque or broken tokens alone", () => {
+    expect(claims(jwt('{"org_id":"org_1"}'))).toEqual({ org_id: "org_1" });
     expect(claims("opaque")).toBeNull();
+    expect(claims(jwt("not json"))).toBeNull();
+  });
+
+  it("passes only a token that names an organization, as signin.ts requires", () => {
+    expect(verdict(claims(jwt('{"org_id":"org_1"}'))).pass).toBe(true);
+    expect(verdict(claims(jwt('{"sub":"user_1"}')))).toEqual({ pass: false, why: expect.stringMatching(/Project access is not ready yet/) });
+    expect(verdict(null).pass).toBe(false);
   });
 });
