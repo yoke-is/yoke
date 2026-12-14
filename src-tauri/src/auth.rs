@@ -883,7 +883,7 @@ mod tests {
             match path {
             "/oauth/token" if body.contains("grant_type=authorization_code") => (200, format!(r#"{{"access_token":"{at}","expires_in":86400,"refresh_token":"rt-1"}}"#)),
             "/oauth/token" => (200, format!(r#"{{"access_token":"{at}","expires_in":86400,"refresh_token":"rt-2"}}"#)),
-            "/oauth/userinfo" => (200, r#"{"sub":"user_1","given_name":"Jane","family_name":"Doe","email":"jane@zight.com"}"#.into()),
+            "/oauth/userinfo" => (200, r#"{"sub":"user_1","given_name":"Jane","family_name":"Doe","email":"jane@example.com"}"#.into()),
             _ => (200, "{}".into()),
         }
         })
@@ -969,10 +969,10 @@ mod tests {
 
     #[test]
     fn with_one_org_the_relay_names_it() {
-        let (mut auth, seen) = one_org((200, r#"{"org":"org_9","name":" Zight hackathon "}"#));
+        let (mut auth, seen) = one_org((200, r#"{"org":"org_9","name":" Hooli hackathon "}"#));
         let p = auth.person().unwrap().unwrap();
         assert_eq!(p.org.as_deref(), Some("org_9"));
-        assert_eq!(p.org_name.as_deref(), Some("Zight hackathon"));
+        assert_eq!(p.org_name.as_deref(), Some("Hooli hackathon"));
         let paths: Vec<String> = seen.lock().unwrap().iter().map(|c| c.0.clone()).collect();
         assert_eq!(paths.iter().filter(|p| *p == "/api/orgs/org_9").count(), 1);
         // Read once: asking again asks no one.
@@ -1069,7 +1069,7 @@ mod tests {
             Person {
                 user_id: "user_1".into(),
                 name: "Jane Doe".into(),
-                email: "jane@zight.com".into(),
+                email: "jane@example.com".into(),
                 org: Some("org_9".into()),
                 org_name: None,
             }

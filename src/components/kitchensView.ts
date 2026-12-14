@@ -6,6 +6,7 @@ import { button, h } from "../dom";
 import { problemDetail, type UiError } from "../logic";
 import { cardWords, type KitchenCard } from "../kitchensLogic";
 import "../swarms.css";
+import { workerSetup } from "./workerSetup";
 import { icon } from "./icons";
 import { SwarmIcon } from "./swarmIcon";
 
@@ -85,14 +86,7 @@ function addSwarm(): HTMLElement {
   }, "swarm-add");
   toggle.setAttribute("aria-expanded", String(adding));
   toggle.setAttribute("aria-controls", "swarm-setup");
-  const steps = h("section", { id: "swarm-setup", class: "swarm-setup", "aria-label": "Set up a swarm on another Mac" },
-    h("h3", {}, "Set up a swarm on another Mac"),
-    h("ol", {},
-      h("li", {}, "On the other Mac, open Yoke, choose to host, and open the project's folder."),
-      h("li", {}, "On that Mac, turn on Remote Login in System Settings → General → Sharing."),
-      h("li", {}, "Add the project here using that Mac's SSH host and the project's folder; Yoke finds its swarm.")),
-    h("p", { class: "muted" }, "One Mac can run several swarms."),
-    button("Connect a project", () => setMode({ kind: "add" }), "btn"));
+  const steps = h("div", { id: "swarm-setup" }, workerSetup());
   steps.hidden = !adding;
   return h("li", { class: "swarm-add-node" }, toggle, steps);
 }
