@@ -91,7 +91,7 @@
 .board-view .board-hint { text-align: center; color: var(--b-faint); margin: 0 0 16px; }
 
 .board-view .drawer {
-  position: absolute; top: 0; right: 0; bottom: 0; width: min(var(--task-panel-w, max(420px, 50vw)), 100%); overflow: hidden; z-index: 3;
+  position: absolute; top: 0; right: 0; bottom: 0; width: min(var(--task-panel-w, max(420px, 50vw)), var(--task-panel-cap, 100%)); overflow: hidden; z-index: 3;
   background: #fff; border-left: 1px solid var(--b-rule); box-shadow: -8px 0 24px rgba(21, 20, 15, 0.08);
 }
 .board-view .task-panel-content { height: 100%; overflow-y: auto; padding: 14px 20px 24px; }
