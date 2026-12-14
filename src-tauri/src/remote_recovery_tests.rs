@@ -482,11 +482,10 @@ fn a_failed_automatic_review_asks_the_person_nothing() {
     .unwrap();
     let t = Threads::new(rig.bridge.store().dir());
     let id = crate::store::new_id();
-    assert!(rig
-        .bridge
+    rig.bridge
         .send_background_review(&p, &id, "Review blocked tasks", &t)
-        .is_err());
-    assert!(rig.calls().iter().all(|c| c[0] != "ticket"));
+        .unwrap();
+    assert!(rig.calls().iter().all(|c| c[0] != "press"));
     let events = t.load(&p.id).unwrap();
     assert!(
         !serde_json::to_string(&events)
@@ -494,6 +493,22 @@ fn a_failed_automatic_review_asks_the_person_nothing() {
             .contains("needs-answer"),
         "{events:?}"
     );
+}
+
+#[test]
+fn automatic_review_never_declines_a_remote_prompt() {
+    let rig = Rig::new();
+    let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
+    waiting(&rig);
+    dismissible(&rig);
+    let t = Threads::new(rig.bridge.store().dir());
+    let id = crate::store::new_id();
+    rig.bridge
+        .send_background_review(&p, &id, "Review blocked tasks", &t)
+        .unwrap();
+    let calls = rig.calls();
+    assert!(calls.iter().all(|c| c[0] != "press"), "{calls:?}");
+    assert!(calls.iter().any(|c| c[0] == "ticket"), "{calls:?}");
 }
 
 #[test]

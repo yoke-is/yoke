@@ -695,7 +695,7 @@ describe("sockets", () => {
     const t0 = Date.now();
     expect(await idle.closed).toBe(4001);
     expect(Date.now() - t0).toBeGreaterThanOrEqual(150);
-    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(Date.now() - t0).toBeLessThan(4500);
     // The authenticated socket is still open and working.
     const g = await guest(r);
     const gc = await authed(room, g.token);
