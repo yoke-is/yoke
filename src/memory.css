@@ -143,5 +143,8 @@
   .memory .mem-history-head, .memory .mem-map-legend { flex-wrap: wrap; }
 }
 
+.memory .mem-feedback { padding: 8px 16px; font-size: 12.5px; }
+.memory .mem-dismiss, .memory .mem-feedback button { border: 1px solid var(--rule); border-radius: 5px; padding: 4px 8px; background: var(--white); cursor: pointer; }
+.memory .mem-dismiss { margin-top: 6px; }
 .memory .mem-node-status { flex: none; font-size: 11px; font-weight: 400; color: var(--muted); }
 .memory .mem-node-blocked { color: var(--danger); }
