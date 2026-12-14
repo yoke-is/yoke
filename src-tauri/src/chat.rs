@@ -194,6 +194,10 @@ pub struct Polled {
     pub cursor: Option<u64>,
     /// `events` is the whole thread, not only what followed the cursor.
     pub full: bool,
+    /// Where in the thread's file each event's line starts, for `refer_images`; empty when
+    /// the events didn't come from a file.
+    #[serde(skip)]
+    pub lines: Vec<u64>,
 }
 
 impl Polled {
@@ -204,7 +208,144 @@ impl Polled {
             errors: Vec::new(),
             cursor: None,
             full: true,
+            lines: Vec::new(),
         }
+    }
+
+    /// The window's copy: each image of thread `thread` swapped for a reference to it, so the
+    /// window fetches it when it shows it. Phones get the events as they are.
+    pub fn refer_images(mut self, thread: &str) -> Polled {
+        for (e, at) in self.events.iter_mut().zip(&self.lines) {
+            refer_images(e, thread, *at);
+        }
+        self
+    }
+}
+
+/// How the window's copy of a thread names an image it fetches when shown (`Threads::image`).
+pub const IMAGE_REF: &str = "yoke-image:";
+
+/// An event read from a thread's file, with the byte where its line starts.
+type Line = (u64, Event);
+
+/// One line of a text that the window draws as an image: the line's byte range, and its alt
+/// text's and data URL's.
+struct ShownImage {
+    line: std::ops::Range<usize>,
+    alt: std::ops::Range<usize>,
+    data: std::ops::Range<usize>,
+}
+
+/// The bytes base64 is written in, besides its `=` padding.
+const BASE64: [bool; 256] = {
+    let mut t = [false; 256];
+    let mut b = 0;
+    while b < 256 {
+        let c = b as u8;
+        t[b] = c.is_ascii_alphanumeric() || c == b'+' || c == b'/';
+        b += 1;
+    }
+    t
+};
+
+/// The alt text's and data URL's ranges in `line` if it is only `![alt](data:image/...)` in a
+/// format markdown.ts shows: its image rule, without a regex over multi-megabyte lines.
+fn image_line(line: &str) -> Option<(std::ops::Range<usize>, std::ops::Range<usize>)> {
+    let rest = line.strip_prefix("![")?;
+    let alt_end = 2 + rest.find(']')?;
+    let data = alt_end + 2;
+    let url = line[alt_end..].strip_prefix("](")?.strip_suffix(')')?;
+    let body = ["png", "jpeg", "gif", "webp"].iter().find_map(|t| {
+        url.strip_prefix("data:image/")?
+            .strip_prefix(t)?
+            .strip_prefix(";base64,")
+    })?;
+    let digits = body.trim_end_matches('=');
+    let ok = !digits.is_empty()
+        && body.len() - digits.len() <= 2
+        && digits.bytes().all(|b| BASE64[b as usize]);
+    ok.then_some((2..alt_end, data..data + url.len()))
+}
+
+/// The lines markdown.ts draws as images: a line that is only `![alt](data:image/...)` in a
+/// format it shows, outside a code fence.
+fn shown_images(text: &str) -> Vec<ShownImage> {
+    static FENCE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let fence = FENCE.get_or_init(|| regex::Regex::new(r"^\s*(```|~~~)").unwrap());
+    let mut found = Vec::new();
+    if !text.contains("](data:image/") {
+        return found;
+    }
+    let mut open: Option<&str> = None;
+    let mut start = 0;
+    for raw in text.split_inclusive('\n') {
+        let line = start..start + raw.trim_end_matches(['\n', '\r']).len();
+        start += raw.len();
+        let body = &text[line.clone()];
+        let trimmed = body.trim();
+        if let Some(marker) = open {
+            if trimmed.starts_with(marker) {
+                open = None;
+            }
+        } else if let Some((alt, data)) = image_line(trimmed) {
+            let lead = line.start + (body.len() - body.trim_start().len());
+            found.push(ShownImage {
+                line,
+                alt: lead + alt.start..lead + alt.end,
+                data: lead + data.start..lead + data.end,
+            });
+        } else if let Some(c) = fence.captures(body) {
+            open = Some(c.get(1).unwrap().as_str());
+        }
+    }
+    found
+}
+
+/// The texts of an event the window draws, in the order image references number them.
+fn texts(e: &Event) -> Vec<&String> {
+    match e {
+        Event::Sent { text, context, .. } => std::iter::once(text).chain(context).collect(),
+        Event::AgentChat { text, .. }
+        | Event::Reply { text, .. }
+        | Event::Posted { text, .. }
+        | Event::Bot { text, .. } => vec![text],
+        Event::Cancelled { .. } => Vec::new(),
+    }
+}
+
+/// Swap each image in the event recorded at byte `at` of `thread`'s file for a reference to it,
+/// `![alt](yoke-image:<thread>.<at>.<n>.<length of its data URL>)`.
+fn refer_images(e: &mut Event, thread: &str, at: u64) {
+    let mut n = 0;
+    let fields: Vec<&mut String> = match e {
+        Event::Sent { text, context, .. } => {
+            std::iter::once(text).chain(context.as_mut()).collect()
+        }
+        Event::AgentChat { text, .. }
+        | Event::Reply { text, .. }
+        | Event::Posted { text, .. }
+        | Event::Bot { text, .. } => vec![text],
+        Event::Cancelled { .. } => Vec::new(),
+    };
+    for text in fields {
+        let images = shown_images(text);
+        if images.is_empty() {
+            continue;
+        }
+        let mut out = String::with_capacity(text.len().min(4096));
+        let mut from = 0;
+        for i in images {
+            out.push_str(&text[from..i.line.start]);
+            out.push_str(&format!(
+                "![{}]({IMAGE_REF}{thread}.{at}.{n}.{})",
+                &text[i.alt],
+                i.data.len()
+            ));
+            from = i.line.end;
+            n += 1;
+        }
+        out.push_str(&text[from..]);
+        *text = out;
     }
 }
 
@@ -315,6 +456,12 @@ impl Threads {
         thread: &str,
         since: Option<u64>,
     ) -> io::Result<(Vec<Event>, u64, bool)> {
+        let (lines, cursor, full) = self.read_lines(thread, since)?;
+        Ok((lines.into_iter().map(|(_, e)| e).collect(), cursor, full))
+    }
+
+    /// `read_since`, with the byte where each event's line starts.
+    fn read_lines(&self, thread: &str, since: Option<u64>) -> io::Result<(Vec<Line>, u64, bool)> {
         check_name(thread)?;
         let mut f = match fs::File::open(self.path(thread)) {
             Ok(f) => f,
@@ -338,11 +485,84 @@ impl Threads {
         let mut buf = Vec::new();
         f.read_to_end(&mut buf)?;
         let end = buf.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
-        let events = String::from_utf8_lossy(&buf[..end])
-            .lines()
-            .filter_map(|l| serde_json::from_str(l).ok())
-            .collect();
+        let mut events = Vec::new();
+        let mut at = from;
+        let mut take = |line: &str, len: usize| {
+            if let Ok(e) = serde_json::from_str::<Event>(line.trim_end()) {
+                events.push((at, e));
+            }
+            at += len as u64;
+        };
+        // A valid file splits fast as text; invalid bytes are replaced line by line, so each
+        // event keeps the byte where its line starts.
+        match std::str::from_utf8(&buf[..end]) {
+            Ok(text) => text.split_inclusive('\n').for_each(|l| take(l, l.len())),
+            Err(_) => buf[..end]
+                .split_inclusive(|&b| b == b'\n')
+                .for_each(|l| take(&String::from_utf8_lossy(l), l.len())),
+        }
         Ok((events, from + end as u64, start.is_none()))
+    }
+
+    /// The whole thread as the window gets it: images by reference (`Polled::refer_images`).
+    pub fn history(&self, thread: &str) -> io::Result<Vec<Event>> {
+        let (lines, _, _) = self.read_lines(thread, None)?;
+        Ok(lines
+            .into_iter()
+            .map(|(at, mut e)| {
+                refer_images(&mut e, thread, at);
+                e
+            })
+            .collect())
+    }
+
+    /// The data URL an image reference (`yoke-image:<thread>.<at>.<n>.<length>`) stands for:
+    /// image `n` of the line at byte `at` of the thread's file.
+    pub fn image(&self, reference: &str) -> io::Result<String> {
+        let missing = || {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "That image is no longer in this thread.",
+            )
+        };
+        let mut parts = reference
+            .strip_prefix(IMAGE_REF)
+            .ok_or_else(missing)?
+            .split('.');
+        let thread = parts.next().unwrap_or_default();
+        check_name(thread)?;
+        let mut number = || {
+            parts
+                .next()
+                .and_then(|p| p.parse::<u64>().ok())
+                .ok_or_else(missing)
+        };
+        let (at, n) = (number()?, number()?);
+        let mut f = io::BufReader::new(fs::File::open(self.path(thread))?);
+        if at > 0 {
+            let mut last = [0u8];
+            f.seek(SeekFrom::Start(at - 1))?;
+            f.read_exact(&mut last).map_err(|_| missing())?;
+            if last[0] != b'\n' {
+                return Err(missing());
+            }
+        }
+        f.seek(SeekFrom::Start(at))?;
+        let mut line = Vec::new();
+        io::BufRead::read_until(&mut f, b'\n', &mut line)?;
+        if line.last() != Some(&b'\n') {
+            return Err(missing());
+        }
+        let e: Event = serde_json::from_slice(&line).map_err(|_| missing())?;
+        texts(&e)
+            .into_iter()
+            .flat_map(|t| {
+                shown_images(t)
+                    .into_iter()
+                    .map(move |i| t[i.data].to_string())
+            })
+            .nth(n as usize)
+            .ok_or_else(missing)
     }
 
     fn polled(
@@ -351,12 +571,14 @@ impl Threads {
         since: Option<u64>,
         errors: Vec<(String, String)>,
     ) -> io::Result<Polled> {
-        let (events, cursor, full) = self.read_since(thread, since)?;
+        let (read, cursor, full) = self.read_lines(thread, since)?;
+        let (lines, events) = read.into_iter().unzip();
         Ok(Polled {
             events,
             errors,
             cursor: Some(cursor),
             full,
+            lines,
         })
     }
 
@@ -574,7 +796,7 @@ impl Threads {
             let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
             self.append(thread, std::slice::from_ref(&e))?;
         }
-        Ok(self.load(thread)?)
+        Ok(self.history(thread)?)
     }
 
     /// Record a bot-exchange line the UI saw (kitchen events come only from
@@ -1898,6 +2120,114 @@ exit 5
         for bad in [next + 1000, next - 3] {
             let (all, _, full) = t.read_since("T", Some(bad)).unwrap();
             assert_eq!((all.len(), full), (4, true), "{bad}");
+        }
+    }
+
+    /// A posted line and a sent one, each with images the window draws and some it doesn't.
+    fn thread_with_images(t: &Threads) -> (String, String) {
+        let png = format!("data:image/png;base64,{}", "A".repeat(4096));
+        let gif = "data:image/gif;base64,R0lGOD==".to_string();
+        t.append(
+            "T",
+            &[
+                Event::Posted {
+                    id: "01PLAIN".into(),
+                    at: 1,
+                    file: "a.md".into(),
+                    text: "No pictures here.".into(),
+                },
+                Event::Sent {
+                    id: "01PICS".into(),
+                    at: 2,
+                    text: format!(
+                        "Look:\n  ![shot]({png})  \n```\n![code]({gif})\n```\n![vector](data:image/svg+xml;base64,PHN2Zz4=)\nsee ![inline]({gif}) here\n![second]({gif})"
+                    ),
+                    to: "P".into(),
+                    label: "AD".into(),
+                    cook: None,
+                    context: Some(format!("![picked]({gif})")),
+                    author: Author::default(),
+                },
+            ],
+        )
+        .unwrap();
+        (png, gif)
+    }
+
+    #[test]
+    fn the_window_gets_images_by_reference_and_fetches_each_back() {
+        let d = tempfile::tempdir().unwrap();
+        let t = Threads::new(d.path());
+        let (png, gif) = thread_with_images(&t);
+        let at = fs::read_to_string(d.path().join("threads/T.jsonl"))
+            .unwrap()
+            .find("{\"type\":\"sent\"")
+            .unwrap();
+        let window = t.history("T").unwrap();
+        let Event::Sent { text, context, .. } = &window[1] else {
+            panic!("{window:?}")
+        };
+        // Only the lines markdown.ts draws as images change: not code, svg, or mid-sentence ones.
+        assert_eq!(
+            text,
+            &format!(
+                "Look:\n![shot](yoke-image:T.{at}.0.{})\n```\n![code]({gif})\n```\n![vector](data:image/svg+xml;base64,PHN2Zz4=)\nsee ![inline]({gif}) here\n![second](yoke-image:T.{at}.1.{})",
+                png.len(),
+                gif.len()
+            )
+        );
+        assert_eq!(
+            context.as_deref(),
+            Some(&*format!("![picked](yoke-image:T.{at}.2.{})", gif.len()))
+        );
+        assert!(matches!(&window[0], Event::Posted { text, .. } if text == "No pictures here."));
+        assert_eq!(t.image(&format!("yoke-image:T.{at}.0.1")).unwrap(), png);
+        assert_eq!(t.image(&format!("yoke-image:T.{at}.1.1")).unwrap(), gif);
+        assert_eq!(t.image(&format!("yoke-image:T.{at}.2.1")).unwrap(), gif);
+
+        // A poll's copy for the window refers the same way; phones and the Rust side read inline.
+        let polled = t.polled("T", None, Vec::new()).unwrap();
+        assert!(matches!(&polled.events[1], Event::Sent { text, .. } if text.contains(&png)));
+        let window_poll = polled.refer_images("T");
+        assert_eq!(window_poll.events, window);
+        assert!(serde_json::to_string(&window_poll).unwrap().len() < 1024);
+        assert!(
+            matches!(&t.load("T").unwrap()[1], Event::Sent { text, .. } if text.contains(&png))
+        );
+    }
+
+    #[test]
+    fn an_image_reference_that_names_no_image_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let t = Threads::new(d.path());
+        thread_with_images(&t);
+        let at = fs::read_to_string(d.path().join("threads/T.jsonl"))
+            .unwrap()
+            .find("{\"type\":\"sent\"")
+            .unwrap();
+        for bad in [
+            format!("yoke-image:T.{at}.3.1"),           // past the line's images
+            format!("yoke-image:T.{}.0.1", at + 1),     // mid-line
+            "yoke-image:T.0.0.1".to_string(),           // a line with no images
+            format!("yoke-image:T.{}.0.1", 1u64 << 40), // past the end
+            format!("yoke-image:T.{at}"),
+            format!("data:T.{at}.0.1"),
+        ] {
+            assert_eq!(
+                t.image(&bad).unwrap_err().kind(),
+                io::ErrorKind::NotFound,
+                "{bad}"
+            );
+        }
+        for bad in [
+            format!("yoke-image:..%2F.{at}.0.1"),
+            format!("yoke-image:.{at}.0.1"),
+        ] {
+            assert_eq!(
+                t.image(&bad).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput,
+                "{bad}"
+            );
         }
     }
 

@@ -8,6 +8,7 @@ import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bo
 import { conciergeUp, continueHelp, GREETING, HELP, isBareHelp } from "./help";
 import { openReport } from "./components/reportProblem";
 import { noteThread } from "./attention";
+import { inlineImages } from "./chatImages";
 import { agents } from "./agents";
 import { cooksOf } from "./agentLogic";
 import { HOST, mergePolled, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, turns, type Author, type ChatEvent, type Turn } from "./thread";
@@ -312,8 +313,14 @@ export async function cancelMessage(p: Project, t: Turn) {
 }
 
 /** Send the same text again to whoever got it: the same chief of staff, or the same cook. */
-export function askAgain(p: Project, t: Turn) {
-  void sendTo(p, t.to, t.text, t.context, t.cook);
+export async function askAgain(p: Project, t: Turn) {
+  try {
+    const [text, context] = await Promise.all([inlineImages(p.id, t.text), t.context === undefined ? undefined : inlineImages(p.id, t.context)]);
+    await sendTo(p, t.to, text, context, t.cook);
+  } catch (e) {
+    chat.sendError.set(p.id, `couldn't send again: ${(e as UiError).message}`);
+    render();
+  }
 }
 
 /** `p`'s cooks as its agents panel lists them (not the Concierge), for @-mentions. */
