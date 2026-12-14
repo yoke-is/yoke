@@ -444,6 +444,10 @@ pub fn render_with_risks(
     let (head, tail) = TEMPLATE
         .split_once("{{text}}")
         .expect("template has {{text}}");
+    let agent_names = include_str!("../agent-names.txt")
+        .lines()
+        .collect::<Vec<_>>()
+        .join(", ");
     let head = fill(
         head,
         &[
@@ -462,6 +466,7 @@ pub fn render_with_risks(
             ("risks", &risks),
             ("work_order", WORK_ORDER),
             ("room_ok", ROOM_OK),
+            ("agent_names", &agent_names),
         ],
     );
     // The stored chat keeps image bytes; the shell ticket uses the readable attachment paths.
@@ -549,6 +554,18 @@ mod tests {
         );
         assert_eq!(with_context(Some("  \n"), "hi"), "hi");
         assert_eq!(with_context(None, "hi"), "hi");
+    }
+
+    #[test]
+    fn naming_guidance_uses_the_shared_safe_pool_without_granting_hire_permission() {
+        let ticket = render("01JTEST", "P", &host("Pat"), "hi");
+        for name in include_str!("../agent-names.txt").lines() {
+            assert!(name.chars().all(|c| c.is_ascii_alphabetic()));
+            assert!(ticket.contains(name), "{name}");
+        }
+        assert!(ticket.contains("skip occupied names ignoring case"));
+        assert!(ticket.contains("This naming rule grants no permission to add agents"));
+        assert!(!ticket.contains("{{agent_names}}"));
     }
 
     #[test]

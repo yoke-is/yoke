@@ -186,13 +186,13 @@ it("clears red needs-you state when the viewer answers, leaving the line collaps
   expect(view.querySelector<HTMLDetailsElement>('details[data-msg="resolved"]')!.open).toBe(false);
 });
 
-it("describes roster observations without attributing an unrecorded lifecycle action", async () => {
+it.each([true, false])("describes lifecycle history without inventing a requester: observed=%s", async (observed) => {
   const { chat } = await import("../chat");
   const chatView = await logPanel();
   chat.threads.set("p", (["hired", "clocked_out"] as const).map((activity, i) => ({
     type: "agent_chat" as const, id: `observed-${i}`, at: i + 1,
     from: { name: "Yoke", project: "p" }, to: { name: "eng", project: "p" },
-    activity, text: "Observed roster change", ...{ observed: true },
+    activity, text: "Observed roster change", ...{ observed },
   })));
   document.body.replaceChildren(chatView(p as never));
   expect([...document.querySelectorAll('.agent-chat-direction')].map((n) => n.textContent)).toEqual(["engjoined the roster", "engleft the roster"]);

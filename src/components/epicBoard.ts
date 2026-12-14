@@ -1,7 +1,7 @@
 // An epic's children grouped by status, as compact card bars or detail-panel ID pills.
 
 import { h } from "../dom";
-import { columnTitle, STATUS_COLOR, type StripGroup } from "../boardLogic";
+import { columnTitle, NEEDS_YOU_COLOR, STATUS_COLOR, type StripGroup } from "../boardLogic";
 
 /** Compact bars on cards; named status columns with shared ID pills in the detail panel.
  * Card bars are spans because the epic card itself is already a button. */
@@ -14,7 +14,7 @@ export function epicBoard(strip: StripGroup[], open: (id: string) => void, pill?
       const name = columnTitle(g.column);
       const bars = g.tasks.map((t) => {
         const label = `${t.id}: ${t.title}`;
-        const bar = pill ? pill(t.id, () => open(t.id)) : h("span", { class: "task-bar", title: label, style: `background-color: ${STATUS_COLOR[g.column]}` });
+        const bar = pill ? pill(t.id, () => open(t.id)) : h("span", { class: "task-bar", title: label, style: `background-color: ${t.needsYou ? NEEDS_YOU_COLOR : STATUS_COLOR[g.column]}` });
         if (!pill) bar.setAttribute("aria-label", `Open ${label}`);
         bar.addEventListener("click", (e) => {
           // On a card, the card's own click would filter the board to the epic instead.

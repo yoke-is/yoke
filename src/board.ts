@@ -1000,7 +1000,7 @@ class Board {
         if (run.kind === "pr") void this.call("open_url", { url: run.url }).catch((err) => this.toast(`Couldn't open the link: ${asUiError(err).message}`));
       });
       return pill;
-    })));
+    }), this.project.id));
   }
 
   private card(b: Bead, byId: Map<string, Bead>): HTMLElement {
@@ -1019,7 +1019,7 @@ class Board {
         [CONTEXT_ATTR]: JSON.stringify(beadContext(b, COLUMNS.find((c) => c.key === column)?.title ?? column, epic?.title ?? null)),
       },
       h("button", { type: "button", class: "t" }, b.title || b.id),
-      blocked ? h("p", { class: "why" }, ...this.references(blockedWhy(b, byId))) : null,
+      blocked ? h("p", { class: needsYou(b) ? "why needs-you" : "why" }, ...this.references(blockedWhy(b, byId))) : null,
       h(
         "div",
         { class: "s" },
