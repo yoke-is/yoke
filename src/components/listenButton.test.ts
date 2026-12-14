@@ -99,6 +99,23 @@ describe("listenButton", () => {
     expect(spoken()[0][1]).toMatchObject({ text: "Hello there." });
   });
 
+  it("keeps a refusal's notice when the chat redraws and rebuilds the button", async () => {
+    const { listenButton } = await load(ON);
+    answer(ON, { status: "no_credits" });
+    const header = document.createElement("div");
+    document.body.append(header);
+    header.append(listenButton("p:t#0", () => body("Hello."))!);
+    header.querySelector("button")!.click();
+    await flush();
+    await flush();
+    expect(header.querySelector(".listen-notice")?.textContent).toBe("No credits left. Read aloud resumes when credits are added.");
+    // A render builds the header row anew: the button exists before it is on the page.
+    const again = listenButton("p:t#0", () => body("Hello."))!;
+    header.replaceChildren(again);
+    await flush();
+    expect(again.nextElementSibling?.textContent).toBe("No credits left. Read aloud resumes when credits are added.");
+  });
+
   it("re-reads availability when Settings changes AI Enabled", async () => {
     const { listenButton, AI_STATUS_CHANGED } = await load(ON);
     expect(listenButton("p:t#0", () => body("Hi."))).not.toBeNull();

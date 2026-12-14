@@ -103,6 +103,15 @@ export function listenButton(key: string, body: () => Element | null): HTMLEleme
       if (ok && root) void p.play(key, root);
     });
   });
-  draw(button, player?.state ?? { key: null, status: "idle", paragraphs: [], paragraph: 0, word: null, notice: null });
+  const state = (): PlayerState => player?.state ?? { key: null, status: "idle", paragraphs: [], paragraph: 0, word: null, notice: null };
+  draw(button, state());
+  // The notice sits beside the button, which a render puts on the page only after this returns:
+  // draw again once it is there, so a redraw keeps a refusal's notice.
+  if (state().key === key && state().notice) {
+    queueMicrotask(() => {
+      if (button.isConnected) draw(button, state());
+      else requestAnimationFrame(() => button.isConnected && draw(button, state()));
+    });
+  }
   return button;
 }
