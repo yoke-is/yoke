@@ -46,6 +46,8 @@ describe('hosted email sign-in', () => {
     const consent = `https://accepted-rattler-8017.accounts.dev/oauth-consent?__clerk_db_jwt=dvb_x&${query.slice(1)}`;
     expect(resumeUrl(immediate, issuer, 'desktop')).toBe(immediate);
     expect(resumeUrl(consent, issuer, 'desktop')).toBe(consent);
+    const authorize = `${issuer}/oauth/authorize${query}`;
+    expect(resumeUrl(authorize, issuer, 'desktop')).toBe(authorize);
     const production = 'https://accounts.example.test/oauth-consent?client_id=desktop&response_type=code';
     expect(resumeUrl(production, 'https://clerk.example.test', 'desktop')).toBe(production);
   });
@@ -148,14 +150,14 @@ describe("Clerk's bot protection check", () => {
       await expect(passProtectCheck({ protectCheck: { ...check, sdkUrl }, submitProtectCheck: vi.fn() }, document.createElement('div'), load)).rejects.toThrow('protect_check_invalid_sdk_url');
     expect(load).not.toHaveBeenCalled();
   });
-  it('hides the challenge again whether it passes or fails, and refuses to run it without a place to show it', async () => {
-    const container = document.createElement('div'); container.hidden = true;
-    const showing = vi.fn(async (_el, { setWidgetVisible }) => { setWidgetVisible(true); return 'proof'; });
+  it('removes the challenge widget whether it passes or fails, and refuses to run it without a place to show it', async () => {
+    const container = document.createElement('div');
+    const showing = vi.fn(async (el) => { el.append(document.createElement('iframe')); return 'proof'; });
     await passProtectCheck({ protectCheck: check, submitProtectCheck: vi.fn().mockResolvedValue({}) }, container, vi.fn().mockResolvedValue({ default: showing }));
-    expect(container.hidden).toBe(true);
-    const failing = vi.fn(async (_el, { setWidgetVisible }) => { setWidgetVisible(true); throw new Error('challenge failed'); });
+    expect(container.childElementCount).toBe(0);
+    const failing = vi.fn(async (el) => { el.append(document.createElement('iframe')); throw new Error('challenge failed'); });
     await expect(passProtectCheck({ protectCheck: check, submitProtectCheck: vi.fn() }, container, vi.fn().mockResolvedValue({ default: failing }))).rejects.toThrow();
-    expect(container.hidden).toBe(true);
+    expect(container.childElementCount).toBe(0);
     const load = vi.fn();
     await expect(passProtectCheck({ protectCheck: check, submitProtectCheck: vi.fn() }, null, load)).rejects.toThrow('protect_check_no_container');
     expect(load).not.toHaveBeenCalled();
@@ -168,6 +170,14 @@ describe("Clerk's bot protection check", () => {
     const flow = await beginEmail({ client: { signIn: { create }, signUp: { create: vi.fn() } } }, 'person@example.test', { container: document.createElement('div'), load });
     expect(flow).toMatchObject({ kind: 'sign_in', attempt: checked });
     expect(prepareFirstFactor).toHaveBeenCalledWith({ strategy: 'email_code', emailAddressId: 'email_test' });
+  });
+  it('does not fall back to sign-up when the sign-in check itself fails', async () => {
+    const signup = vi.fn();
+    const failure = { errors: [{ code: 'form_identifier_not_found' }] };
+    const create = vi.fn().mockResolvedValue({ protectCheck: check, submitProtectCheck: vi.fn().mockRejectedValue(failure) });
+    const load = vi.fn().mockResolvedValue({ default: vi.fn().mockResolvedValue('proof') });
+    await expect(beginEmail({ client: { signIn: { create }, signUp: { create: signup } } }, 'person@example.test', { container: document.createElement('div'), load })).rejects.toBe(failure);
+    expect(signup).not.toHaveBeenCalled();
   });
   it('passes the check during sign-up verification before deciding what is still missing', async () => {
     const resolved = { status: 'complete', createdSessionId: 'session_test' };

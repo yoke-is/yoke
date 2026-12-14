@@ -21,29 +21,31 @@ export async function passProtectCheck(resource, container, load = (url) => impo
   if (url.protocol !== 'https:' || url.port || url.username || url.password || !url.hostname.endsWith('.protect.clerk.com'))
     throw new Error('protect_check_invalid_sdk_url');
   if (!container) throw new Error('protect_check_no_container');
+  // Like Clerk's own UI, keep the container laid out (a challenge widget may measure it) and remove the widget when done.
   let proofToken;
   try {
     const run = (await load(url.href))?.default;
     if (typeof run !== 'function') throw new Error('protect_check_invalid_script');
-    proofToken = await run(container, { token: check.token, uiHints: check.uiHints, setWidgetVisible: (visible) => { container.hidden = !visible; } });
-  } finally { container.hidden = true; }
+    proofToken = await run(container, { token: check.token, uiHints: check.uiHints, setWidgetVisible: () => {} });
+  } finally { container.replaceChildren(); }
   return resource.submitProtectCheck({ proofToken });
 }
 
 // The hosted email-code page uses Clerk's browser SDK; it never receives backend credentials.
 export async function beginEmail(clerk, email, { container, load } = {}) {
-  try {
-    const attempt = await passProtectCheck(await clerk.client.signIn.create({ identifier: email }), container, load);
-    const factor = attempt.supportedFirstFactors?.find((f) => f.strategy === 'email_code');
-    if (!factor) throw new Error('email_code_unavailable');
-    await attempt.prepareFirstFactor({ strategy: 'email_code', emailAddressId: factor.emailAddressId });
-    return { kind: 'sign_in', attempt };
-  } catch (error) {
+  let created;
+  try { created = await clerk.client.signIn.create({ identifier: email }); }
+  catch (error) {
     if (!error?.errors?.some((e) => e.code === 'form_identifier_not_found')) throw error;
     const attempt = await passProtectCheck(await clerk.client.signUp.create({ emailAddress: email }), container, load);
     await attempt.prepareEmailAddressVerification({ strategy: 'email_code' });
     return { kind: 'sign_up', attempt };
   }
+  const attempt = await passProtectCheck(created, container, load);
+  const factor = attempt.supportedFirstFactors?.find((f) => f.strategy === 'email_code');
+  if (!factor) throw new Error('email_code_unavailable');
+  await attempt.prepareFirstFactor({ strategy: 'email_code', emailAddressId: factor.emailAddressId });
+  return { kind: 'sign_in', attempt };
 }
 
 export async function verifyEmail(flow, code, { container, load } = {}) {
