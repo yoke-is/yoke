@@ -2,6 +2,7 @@
 // which window, and what happens next in plain words. Readings come from Settings → Accounts'
 // meters, so this says nothing an account's meter doesn't show.
 import { span, type AccountView, type Window } from "./accounts";
+import { toUiError } from "./logic";
 
 export type LimitLevel = "info" | "warn" | "danger";
 
@@ -140,4 +141,17 @@ export function movedLine(last: LastMove | null, nowSec: number): string | null 
   if (!last || nowSec - last.at > MOVED_FOR_SEC) return null;
   const moved = `Yoke moved ${last.cook} from “${last.from_label}” to “${last.to_label}” when “${last.from_label}” hit its limit.`;
   return last.renamed ? `${moved} It continues there as ${last.renamed}.` : moved;
+}
+
+const MOVE_FAILED = "Yoke couldn't move the agent";
+
+/**
+ * What a failed Move paused agents or Move back press says under its button: the core's own
+ * plain-words reason, or the stop's refusal; anything else is raw output, so it gets a plain line.
+ */
+export function moveProblem(e: unknown): string {
+  const { kind, message } = toUiError(e);
+  if (kind === "stopped") return message;
+  const text = message.replace(/^command failed: /, "");
+  return text.startsWith(MOVE_FAILED) ? text : `${MOVE_FAILED}. Look at the agent in its project, then try again.`;
 }

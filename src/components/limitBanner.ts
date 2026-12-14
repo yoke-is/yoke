@@ -3,7 +3,7 @@
 import { call, refreshProject, render, state } from "../app";
 import type { AccountView } from "../accounts";
 import { button, h } from "../dom";
-import { type LastMove, limitBanner, movedLine, pauseBanner, type PausedCook } from "../limitBannerLogic";
+import { type LastMove, limitBanner, movedLine, moveProblem, pauseBanner, type PausedCook } from "../limitBannerLogic";
 import { stop } from "../stop";
 
 const POLL_MS = 60_000;
@@ -35,60 +35,51 @@ export function limitBar(now = Date.now()): HTMLElement | null {
   const b = pauseBanner(accounts, pausedCooks(), nowSec) ?? limitBanner(accounts, nowSec);
   const moved = movedLine(lastMove, nowSec);
   const back = moved && lastMove ? h("div", { class: "limit-moved" }, h("span", {}, moved), backButton(lastMove)) : null;
-  if (!b) return back ? h("div", { class: "limit-bar limit-info", role: "status" }, back) : null;
+  const why = problem ? h("p", { class: "limit-problem", role: "alert" }, problem) : null;
+  if (!b) return back || why ? h("div", { class: "limit-bar limit-info", role: "status" }, back, why) : null;
   return h(
     "div",
     { class: `limit-bar limit-${b.level}`, role: b.level === "info" ? "status" : "alert" },
     h("div", { class: "limit-main" }, h("span", {}, b.text), b.moveTo ? moveButton() : null),
     back,
+    why,
   );
 }
 
-/** Undoes the latest move: the agent goes back to the account it left. */
-function backButton(last: LastMove): HTMLElement {
-  const b = button("Move back", () => void moveBack(last), "btn limit-back");
-  b.disabled = moving;
-  return b;
-}
-
-async function moveBack(last: LastMove): Promise<void> {
-  if (moving) return;
-  moving = true;
-  render();
-  try {
-    await call("agent_move_back", { project: last.project, cook: last.cook });
-  } catch {
-    // The line stays while the move is still the latest; a refusal while stopped says so in the Stop bar.
-  } finally {
-    moving = false;
-    await Promise.all([...state.status.keys()].map((id) => refreshProject(id)));
-    void refreshLimits();
-  }
-}
-
 let moving = false;
+/** Why the latest press of Move paused agents or Move back failed, shown under the buttons. */
+let problem: string | null = null;
 
-/** Moves the paused agents now instead of waiting for Yoke's next minute-long check. */
-function moveButton(): HTMLElement {
-  const b = button("Move paused agents", () => void move(), "btn limit-move");
-  b.disabled = moving;
-  return b;
-}
-
-async function move(): Promise<void> {
+/** One press of either button: once at a time, its failure in plain words under the buttons. */
+async function runMove(command: string, args?: Record<string, unknown>): Promise<void> {
   if (moving) return;
   moving = true;
+  problem = null;
   render();
   try {
-    await call("agent_move_paused");
-  } catch {
-    // Still-paused agents keep the banner up; a refusal while stopped says so in the Stop bar.
+    await (args ? call(command, args) : call(command));
+  } catch (e) {
+    problem = moveProblem(e);
   } finally {
     moving = false;
     // Moved agents read as working again only once their projects' status is read anew.
     await Promise.all([...state.status.keys()].map((id) => refreshProject(id)));
     void refreshLimits();
   }
+}
+
+/** Undoes the latest move: the agent goes back to the account it left. */
+function backButton(last: LastMove): HTMLElement {
+  const b = button("Move back", () => void runMove("agent_move_back", { project: last.project, cook: last.cook }), "btn limit-back");
+  b.disabled = moving;
+  return b;
+}
+
+/** Moves the paused agents now instead of waiting for Yoke's next minute-long check. */
+function moveButton(): HTMLElement {
+  const b = button("Move paused agents", () => void runMove("agent_move_paused"), "btn limit-move");
+  b.disabled = moving;
+  return b;
 }
 
 /** Every cook kitchen reports as paused, across the projects whose status Yoke has read. */

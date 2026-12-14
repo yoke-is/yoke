@@ -83,3 +83,41 @@ describe("limitBar", () => {
     expect(limitBar(NOW * 1000)!.textContent).not.toContain("Yoke moved");
   });
 });
+
+describe("a failed move", () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const work = { ...main, id: "w", label: "Work", dir: "/acc/w", meter: { ...main.meter, windows: [{ ...main.meter.windows[0], used_percent: 5 }] } };
+
+  it("says why under the button, for Move paused agents and for Move back alike", async () => {
+    state.role = "host";
+    setLimitAccounts([main, work]);
+    state.status.set("p1", { kitchen_id: "k", agents: [{ name: "eng", role: "eng", state: "paused", active: null, paused: "rate_limit: monthly spend limit" }] });
+    setLastMove(null);
+    call.mockReset();
+    call.mockImplementation(async (cmd: string) => {
+      if (cmd === "agent_move_paused") throw { kind: "failed", message: "command failed: Yoke couldn't move the agent: eng stays paused on \"Main\": its replacement couldn't start (no folder)." };
+      if (cmd === "agent_move_back") throw { kind: "failed", message: "command failed: kitchen: exit status 2\nstack trace" };
+      if (cmd === "accounts_list") return [main, work];
+      return null;
+    });
+    limitBar(NOW * 1000)!.querySelector<HTMLButtonElement>(".limit-move")!.click();
+    await flush();
+    const why = limitBar(NOW * 1000)!.querySelector(".limit-problem")!;
+    expect(why.textContent).toBe("Yoke couldn't move the agent: eng stays paused on \"Main\": its replacement couldn't start (no folder).");
+    expect(why.getAttribute("role")).toBe("alert");
+
+    setLastMove({ at: NOW - 60, project: "p1", cook: "eng", from: "claude-default", from_label: "Main", to: "w", to_label: "Work" });
+    [...limitBar(NOW * 1000)!.querySelectorAll("button")].find((b) => b.textContent === "Move back")!.click();
+    await flush();
+    // Raw output never reaches the banner.
+    expect(limitBar(NOW * 1000)!.querySelector(".limit-problem")!.textContent).toBe("Yoke couldn't move the agent. Look at the agent in its project, then try again.");
+
+    // A press that works clears the last one's reason.
+    call.mockImplementation(async (cmd: string) => (cmd === "accounts_list" ? [main, work] : cmd === "agent_last_move" ? null : []));
+    limitBar(NOW * 1000)!.querySelector<HTMLButtonElement>(".limit-move")!.click();
+    await flush();
+    expect(limitBar(NOW * 1000)!.querySelector(".limit-problem")).toBeNull();
+    state.status.clear();
+    setLastMove(null);
+  });
+});
