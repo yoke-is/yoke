@@ -49,16 +49,17 @@ struct Review {
     #[serde(default)]
     retired: Vec<Retired>,
     /// The unblocker generation that dispatched `pending`; a Stop moves to a new one. Not
-    /// saved: a generation counts only within one launch.
+    /// saved: a generation counts only within one launch, so a review loaded at launch has
+    /// none and nothing running can vouch for it.
     #[serde(skip)]
     generation: Option<u64>,
 }
 
 impl Review {
-    /// Whether the pending review was dispatched under another policy or before a Stop.
+    /// Whether the pending review was dispatched under another policy, before a Stop or by an
+    /// earlier launch.
     fn superseded(&self, policy: &str, generation: u64) -> bool {
-        self.pending.is_some()
-            && (self.policy != policy || self.generation.is_some_and(|g| g != generation))
+        self.pending.is_some() && (self.policy != policy || self.generation != Some(generation))
     }
 
     /// Whether this project's Plow handoffs must stay queued. Outbox files don't say which
@@ -122,6 +123,7 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
         return Ok(());
     }
     let policy = digest(&port.policy()?);
+    // Read before this step retires anything, so a hold lifts one tick after its last reply.
     let hold = state
         .projects
         .get(&p.id)
@@ -643,12 +645,11 @@ mod tests {
         assert!(review.holds_handoffs("current", 3, true, 200));
         // An unreadable policy is no policy at all.
         assert!(review.holds_handoffs("", 2, true, 200));
-        // After a restart the generation is unknown, so only the policy decides.
+        // A review loaded after a restart was dispatched by an earlier launch.
         let restarted: Review =
             serde_json::from_str(&serde_json::to_string(&review).unwrap()).unwrap();
         assert_eq!(restarted.generation, None);
-        assert!(!restarted.holds_handoffs("current", 0, true, 200));
-        assert!(restarted.holds_handoffs("changed", 0, true, 200));
+        assert!(restarted.holds_handoffs("current", 0, true, 200));
     }
     #[test]
     fn a_superseded_review_holds_handoffs_until_its_final_reply() {
