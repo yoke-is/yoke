@@ -37,7 +37,11 @@ export function lightOf(p: Project): Light | null {
   const st = state.status.get(p.id);
   if (!st || st === "loading" || ("kind" in st && !isUnreachable(st))) return statusLight(null, null, facts);
   // A lone slow answer is a wait (amber); only repeated timeouts mean the person must act.
-  if ("kind" in st && st.kind === "timeout" && (timeouts.get(p.id) ?? 0) < SLOW_LIMIT) return { color: "amber", why: `${p.kitchen.host} is slow to answer` };
+  // What the person must act on that is already known stays red through the wait.
+  if ("kind" in st && st.kind === "timeout" && (timeouts.get(p.id) ?? 0) < SLOW_LIMIT) {
+    const known = statusLight(null, null, facts);
+    return known?.color === "red" ? known : { color: "amber", why: `${p.kitchen.host} is slow to answer` };
+  }
   if ("kind" in st) return statusLight(null, p.kitchen.host);
   return statusLight(st.agents, null, facts);
 }

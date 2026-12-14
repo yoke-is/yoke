@@ -249,15 +249,21 @@ fn one_slow_remote_agent_does_not_hold_up_another() {
     let tool = rig.dir.path().join("kitchen");
     let original = fs::read_to_string(&tool).unwrap();
     let marker = rig.dir.path().join("slow-started");
+    let release = rig.dir.path().join("slow-release");
     let path = crate::quote::sh_quote(marker.to_str().unwrap());
+    let gate = crate::quote::sh_quote(release.to_str().unwrap());
+    // The slow agent's peek holds until the test releases it (bounded, so a failure can't hang).
     fs::write(
         tool,
         original.replace(
             "  peek) [ -e",
-            &format!("  peek) case \"$*\" in *slow*) touch {path}; sleep 3 ;; esac\n    [ -e"),
+            &format!(
+                "  peek) case \"$*\" in *slow*) touch {path}; i=0; while [ ! -e {gate} ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done ;; esac\n    [ -e"
+            ),
         ),
     )
     .unwrap();
+    let wait = std::time::Duration::from_secs(30);
     // one-shot: join two bounded fake deliveries before the test returns.
     std::thread::scope(|scope| {
         // one-shot: each fake delivery finishes after a bounded SSH call.
@@ -265,7 +271,7 @@ fn one_slow_remote_agent_does_not_hold_up_another() {
             rig.bridge
                 .send_ticket_with(&p, "slow", "hello", None, &Author::default())
         });
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let until = std::time::Instant::now() + wait;
         while !marker.exists() && std::time::Instant::now() < until {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -278,7 +284,9 @@ fn one_slow_remote_agent_does_not_hold_up_another() {
             tx.send(bridge.send_ticket_with(project, "fast", "hello", None, &Author::default()))
                 .unwrap();
         });
-        let timely = rx.recv_timeout(std::time::Duration::from_secs(2));
+        // The slow agent can't finish until released, so a reply here means fast didn't wait on it.
+        let timely = rx.recv_timeout(wait);
+        fs::write(&release, "").unwrap();
         slow.join().unwrap().unwrap();
         fast.join().unwrap();
         assert!(
@@ -461,4 +469,29 @@ fn agent_request_recovery_is_recorded_in_the_sending_project() {
     assert!(sent.contains("permission prompt cleared after Escape"));
     let received = serde_json::to_string(&t.load(&target.id).unwrap()).unwrap();
     assert!(!received.contains("permission prompt cleared after Escape"));
+}
+
+#[test]
+fn a_failed_automatic_review_asks_the_person_nothing() {
+    let rig = Rig::new();
+    let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
+    fs::write(
+        rig.dir.path().join("peek.json"),
+        json!({"agent":"sous","state":"blocked","lines":["Permission required"]}).to_string(),
+    )
+    .unwrap();
+    let t = Threads::new(rig.bridge.store().dir());
+    let id = crate::store::new_id();
+    assert!(rig
+        .bridge
+        .send_background_review(&p, &id, "Review blocked tasks", &t)
+        .is_err());
+    assert!(rig.calls().iter().all(|c| c[0] != "ticket"));
+    let events = t.load(&p.id).unwrap();
+    assert!(
+        !serde_json::to_string(&events)
+            .unwrap()
+            .contains("needs-answer"),
+        "{events:?}"
+    );
 }

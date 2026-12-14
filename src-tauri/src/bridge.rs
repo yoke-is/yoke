@@ -1056,6 +1056,63 @@ impl KitchenBridge {
         if text.trim().is_empty() {
             return Err(BridgeError::Invalid("empty message".into()));
         }
+        self.send_ticket_id_with(project, agent, id, text, context, author, thread, threads)
+    }
+
+    /// A scheduled review has a durable reply id and is never recorded as a human ask.
+    pub fn send_background_review(
+        &self,
+        project: &Project,
+        id: &str,
+        text: &str,
+        threads: &crate::chat::Threads,
+    ) -> Result<()> {
+        let (_, agent) = chief_of_staff(project);
+        let author = Author {
+            role: Role::Automatic,
+            name: "Yoke automatic review".into(),
+            ..Author::default()
+        };
+        self.send_ticket_id_with(
+            project,
+            agent,
+            id,
+            text,
+            None,
+            &author,
+            &project.id,
+            threads,
+        )
+        .map(|_| ())
+    }
+
+    /// Withdraw a scheduled review without attributing the request to a person.
+    pub fn cancel_background_review(&self, project: &Project, id: &str) -> Result<()> {
+        check_id(id)?;
+        let k = self.kitchen_of(project)?;
+        let (_, agent) = chief_of_staff(project);
+        let body = format!("Yoke scheduled review msg-{id} is cancelled automatically because its policy changed or it expired. Stop working on this review and drop its queued work. This is not a message or approval from the host. Do not reply to this notice.");
+        self.kitchen_call(
+            &k.host,
+            &k.name,
+            &["ticket", "--notice", "--", agent, &body],
+        )?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn send_ticket_id_with(
+        &self,
+        project: &Project,
+        agent: &str,
+        id: &str,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+        thread: &str,
+        threads: &crate::chat::Threads,
+    ) -> Result<Sent> {
+        check_id(id)?;
         let k = self.kitchen_of(project)?;
         let target_lock = (k.host != LOCAL).then(|| {
             self.recovery_locks
@@ -1074,7 +1131,8 @@ impl KitchenBridge {
                 match crate::remote_recovery::prepare(self, threads, thread, project, agent) {
                     Ok(recovered) => recovered,
                     Err(error) => {
-                        if author.role != Role::Agent
+                        // Only a person's own message is theirs to follow up.
+                        if !matches!(author.role, Role::Agent | Role::Automatic)
                             && crate::remote_recovery::running(self).is_ok()
                         {
                             if let Err(note_error) = crate::remote_recovery::note(threads, thread, project, agent, "<!-- yoke:needs-answer -->\nRemote recovery could not finish. Message not delivered; review the remote agent in Yoke.") {
@@ -1158,6 +1216,7 @@ impl KitchenBridge {
             }
         };
         let mut scope = scope_of(project, &projects);
+        scope.share = share_of(&scope.id, &self.store.allocation());
         // The concierge's sous on this Mac can message the Plow-chat agents itself.
         let concierge = projects.first().is_some_and(|c| c.id == scope.id);
         if concierge && project.kitchen.host == LOCAL {
@@ -1524,6 +1583,25 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         peers,
         plow: None,
         improving: me.improving,
+        share: None,
+    }
+}
+
+/// Project `id`'s part of the person's split. None unless the split covers `id` and another
+/// project, and, for a share above 0, the person typed an agent total: a bare percent of
+/// agents the sous can't count isn't something it can act on.
+pub fn share_of(id: &str, a: &crate::store::Allocation) -> Option<preamble::Share> {
+    let percent = *a.shares.get(id)?;
+    if a.shares.len() < 2 {
+        return None;
+    }
+    match (percent, a.agents) {
+        (0, total) => Some(preamble::Share {
+            percent,
+            total: total.unwrap_or(0),
+        }),
+        (_, Some(total)) => Some(preamble::Share { percent, total }),
+        (_, None) => None,
     }
 }
 
@@ -3387,6 +3465,27 @@ esac
     }
 
     #[test]
+    fn send_ticket_with_id_keeps_the_callers_message_id() {
+        // Agent messages are delivered under their durable id; a fresh id would orphan the reply.
+        for host in [LOCAL, "box"] {
+            let rig = Rig::new();
+            let p = rig.project(host, "chef", "/work/chef");
+            let id = store::new_id();
+            let sent = rig
+                .bridge
+                .send_ticket_with_id(&p, "sous", "hello", None, &Author::default(), &id)
+                .unwrap();
+            assert_eq!(sent.message_id, id, "host {host}");
+            let calls = rig.calls();
+            let argv = calls.iter().find(|call| call[0] == "ticket").unwrap();
+            assert!(
+                argv[5].contains(&format!("~/.yoke/replies/{id}.md")),
+                "host {host}"
+            );
+        }
+    }
+
+    #[test]
     fn bd_init_never_lets_bd_install_hooks_where_git_points() {
         // Plain `bd init` installs git hooks wherever core.hooksPath resolves, which can be
         // a global folder every repo on the Mac shares.
@@ -3698,6 +3797,37 @@ esac
             remote_agent: None,
             improving: false,
         }
+    }
+
+    #[test]
+    fn a_project_gets_its_share_only_when_the_sous_can_act_on_it() {
+        let mut split = crate::store::Allocation {
+            shares: [("yoke", 70), ("site", 30), ("paused", 0)]
+                .map(|(id, s)| (id.to_string(), s))
+                .into(),
+            agents: Some(10),
+        };
+        assert_eq!(
+            share_of("yoke", &split),
+            Some(preamble::Share {
+                percent: 70,
+                total: 10,
+            })
+        );
+        assert_eq!(share_of("new", &split), None, "not in the split yet");
+        split.agents = None;
+        assert_eq!(share_of("yoke", &split), None, "no total typed");
+        assert_eq!(
+            share_of("paused", &split).unwrap().percent,
+            0,
+            "0% still pauses"
+        );
+        let alone = crate::store::Allocation {
+            shares: [("yoke".to_string(), 0)].into(),
+            agents: Some(4),
+        };
+        assert_eq!(share_of("yoke", &alone), None, "one project: no split");
+        assert_eq!(share_of("yoke", &Default::default()), None);
     }
 
     #[test]
