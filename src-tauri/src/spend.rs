@@ -1,0 +1,310 @@
+//! Each signed-in Claude account's monthly spend cap: the `extra_usage` that Claude Code's
+//! `/usage` screen reads from `GET api.anthropic.com/api/oauth/usage` with the account's own
+//! sign-in. Status-line readings ([`crate::accounts`]) carry only the 5-hour and weekly windows, so
+//! without this a spend cap shows nowhere until it stops every agent on the account.
+//!
+//! The access token comes from the login Keychain through `/usr/bin/security`, which Claude Code
+//! (and Yoke, for an account signed in from Add agent) filed it with, so reading it never prompts.
+//! It lives only in this call: never logged, stored, shown or put in an error. An expired token
+//! isn't refreshed, since a refresh would rotate the refresh token out from under Claude Code; the
+//! reading is unknown until Claude Code refreshes it. Each account is asked at most once every
+//! [`POLL_SECS`], whether the last ask worked or not, and never while global Stop is on.
+
+use crate::accounts::{Account, AccountView};
+use serde::Serialize;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::process::Command;
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+/// The fewest seconds between two asks for one account.
+pub const POLL_SECS: i64 = 5 * 60;
+/// A reading older than this is unknown rather than shown as current.
+const STALE_SECS: i64 = 3 * POLL_SECS;
+const URL: &str = "https://api.anthropic.com/api/oauth/usage";
+
+/// An account's monthly spend as the banner and Settings show it.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
+pub struct Spend {
+    /// Share of the monthly cap used, 0–100; `None` when the last ask failed or said something
+    /// Yoke doesn't recognize.
+    pub used_percent: Option<f64>,
+    /// Unix seconds of the ask the reading came from.
+    pub as_of: i64,
+}
+
+/// What one ask found.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Reading {
+    /// A cap is on, and this share of it is used.
+    Used(f64),
+    /// The account has no monthly spend cap, so there is nothing to warn about.
+    NoCap,
+    Unknown,
+}
+
+/// The `extra_usage` of a `/api/oauth/usage` reply. Credits over the limit when both are there,
+/// else the reply's own `utilization`; any other shape is unknown.
+pub fn parse(v: &Value) -> Reading {
+    let x = &v["extra_usage"];
+    match x["is_enabled"].as_bool() {
+        Some(false) => return Reading::NoCap,
+        Some(true) => {}
+        None => return Reading::Unknown,
+    }
+    let ratio = match (x["used_credits"].as_f64(), x["monthly_limit"].as_f64()) {
+        (Some(used), Some(limit)) if limit > 0.0 && used >= 0.0 => Some(used / limit * 100.0),
+        _ => x["utilization"].as_f64().filter(|u| *u >= 0.0),
+    };
+    ratio.map_or(Reading::Unknown, Reading::Used)
+}
+
+/// Claude Code's Keychain service for a login folder: its own login's when `dir` is empty, else
+/// suffixed with the first 8 hex digits of the SHA-256 of the folder exactly as Claude Code was
+/// given it.
+pub fn claude_service(dir: &str) -> String {
+    use sha2::{Digest, Sha256};
+    if dir.is_empty() {
+        return "Claude Code-credentials".into();
+    }
+    let hex: String = Sha256::digest(dir.as_bytes())
+        .iter()
+        .take(4)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("Claude Code-credentials-{hex}")
+}
+
+/// The access token in Claude Code's credentials JSON, when it hasn't expired at `now_ms`.
+pub fn live_token(creds: &str, now_ms: i64) -> Option<String> {
+    let v: Value = serde_json::from_str(creds).ok()?;
+    let o = &v["claudeAiOauth"];
+    let expires = o["expiresAt"].as_i64()?;
+    (expires > now_ms)
+        .then(|| o["accessToken"].as_str().map(str::to_string))
+        .flatten()
+}
+
+fn keychain(service: &str, account: Option<&str>) -> Option<String> {
+    let mut c = Command::new("/usr/bin/security");
+    c.args(["find-generic-password", "-s", service]);
+    if let Some(a) = account {
+        c.args(["-a", a]);
+    }
+    let out = c.arg("-w").output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8(out.stdout).ok()?;
+    let s = s.trim_end_matches('\n');
+    (!s.is_empty()).then(|| s.to_string())
+}
+
+/// The account's own token: the one Yoke filed for an Add agent sign-in, else the live access
+/// token of Claude Code's login in its folder.
+fn token(acc: &Account, now_ms: i64) -> Option<String> {
+    if acc.keychain {
+        return keychain(crate::account_launch::SERVICE, Some(&acc.id));
+    }
+    live_token(&keychain(&claude_service(&acc.dir), None)?, now_ms)
+}
+
+/// One ask. Every failure is unknown; the error itself is dropped, so nothing can carry the token.
+fn ask(token: &str) -> Reading {
+    let reply = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .get(URL)
+        .set("Authorization", &format!("Bearer {token}"))
+        .set("anthropic-beta", "oauth-2025-04-20")
+        .set("Accept", "application/json")
+        .call();
+    match reply.ok().and_then(|r| r.into_json::<Value>().ok()) {
+        Some(v) => parse(&v),
+        None => Reading::Unknown,
+    }
+}
+
+/// The last ask per account id: when, and what it found.
+#[derive(Default)]
+pub struct Cache(Mutex<HashMap<String, (i64, Reading)>>);
+
+impl Cache {
+    /// The account's reading at `now`, asking `fetch` only when the last ask is [`POLL_SECS`]
+    /// old or there was none, and only when `may_ask`.
+    pub fn reading(
+        &self,
+        id: &str,
+        now: i64,
+        may_ask: bool,
+        fetch: impl FnOnce() -> Reading,
+    ) -> Option<Spend> {
+        let due = {
+            let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            let due = may_ask && m.get(id).is_none_or(|(at, _)| now - at >= POLL_SECS);
+            if due {
+                // Claimed before the ask, so a second list meanwhile doesn't ask again.
+                let last = m.get(id).map_or(Reading::Unknown, |(_, r)| *r);
+                m.insert(id.to_string(), (now, last));
+            }
+            due
+        };
+        if due {
+            let r = fetch();
+            self.0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id.to_string(), (now, r));
+        }
+        let m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let (at, r) = *m.get(id)?;
+        let used_percent = match r {
+            Reading::NoCap => return None,
+            Reading::Used(p) if now - at <= STALE_SECS => Some(p),
+            _ => None,
+        };
+        Some(Spend {
+            used_percent,
+            as_of: at,
+        })
+    }
+}
+
+fn cache() -> &'static Cache {
+    static C: OnceLock<Cache> = OnceLock::new();
+    C.get_or_init(Cache::default)
+}
+
+/// An account as Settings and the banner get it: its view and, for Claude, its monthly spend
+/// (`None` when there is no cap or Yoke hasn't asked yet).
+#[derive(Debug, Clone, Serialize)]
+pub struct Listed {
+    #[serde(flatten)]
+    pub view: AccountView,
+    pub spend: Option<Spend>,
+}
+
+/// Each account with its monthly spend, for signed-in Claude accounts; asks nothing while `stopped`.
+pub fn annotate(views: Vec<AccountView>, stopped: bool) -> Vec<Listed> {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    views
+        .into_iter()
+        .map(|view| {
+            let spend = (view.account.provider == "claude" && view.logged_in)
+                .then(|| {
+                    let acc = &view.account;
+                    cache().reading(&acc.id, now_ms / 1000, !stopped, || {
+                        token(acc, now_ms).map_or(Reading::Unknown, |t| ask(&t))
+                    })
+                })
+                .flatten();
+            Listed { view, spend }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reads_the_cap_from_credits_or_utilization_and_anything_else_is_unknown() {
+        let v = json!({"extra_usage": {"is_enabled": true, "monthly_limit": 20000, "used_credits": 17000, "utilization": 1.0}});
+        assert_eq!(parse(&v), Reading::Used(85.0));
+        let v = json!({"extra_usage": {"is_enabled": true, "monthly_limit": null, "used_credits": null, "utilization": 92.5}});
+        assert_eq!(parse(&v), Reading::Used(92.5));
+        assert_eq!(
+            parse(&json!({"extra_usage": {"is_enabled": false}})),
+            Reading::NoCap
+        );
+        assert_eq!(
+            parse(&json!({"extra_usage": {"is_enabled": true}})),
+            Reading::Unknown
+        );
+        assert_eq!(
+            parse(&json!({"five_hour": {"utilization": 3}})),
+            Reading::Unknown
+        );
+        assert_eq!(
+            parse(&json!({"error": {"type": "authentication_error"}})),
+            Reading::Unknown
+        );
+    }
+
+    #[test]
+    fn names_claude_codes_keychain_item_by_the_folder_as_given() {
+        assert_eq!(claude_service(""), "Claude Code-credentials");
+        assert_eq!(
+            claude_service("/tmp/acc"),
+            "Claude Code-credentials-93d486db"
+        );
+        assert_ne!(claude_service("/tmp/acc"), claude_service("/tmp/acc/"));
+    }
+
+    #[test]
+    fn uses_only_an_access_token_that_has_not_expired() {
+        let creds = |exp: i64| {
+            json!({"claudeAiOauth": {"accessToken": "at", "refreshToken": "rt", "expiresAt": exp}})
+                .to_string()
+        };
+        assert_eq!(live_token(&creds(2_000), 1_000).as_deref(), Some("at"));
+        assert_eq!(live_token(&creds(1_000), 1_000), None);
+        assert_eq!(live_token("not json", 0), None);
+    }
+
+    #[test]
+    fn asks_each_account_at_most_every_five_minutes_even_after_a_failure() {
+        let c = Cache::default();
+        let mut asks = 0;
+        let mut fetch = |r: Reading| {
+            asks += 1;
+            r
+        };
+        assert_eq!(
+            c.reading("a", 1_000, true, || fetch(Reading::Unknown)),
+            Some(Spend {
+                used_percent: None,
+                as_of: 1_000
+            })
+        );
+        assert_eq!(
+            c.reading("a", 1_000 + POLL_SECS - 1, true, || fetch(Reading::Used(
+                50.0
+            )))
+            .unwrap()
+            .used_percent,
+            None
+        );
+        assert_eq!(
+            c.reading("a", 1_000 + POLL_SECS, true, || fetch(Reading::Used(81.0)))
+                .unwrap()
+                .used_percent,
+            Some(81.0)
+        );
+        assert_eq!(c.reading("b", 1_000, true, || fetch(Reading::NoCap)), None);
+        assert_eq!(asks, 3);
+    }
+
+    #[test]
+    fn asks_nothing_while_stopped_and_an_old_reading_goes_unknown() {
+        let c = Cache::default();
+        assert_eq!(c.reading("a", 0, false, || unreachable!()), None);
+        c.reading("a", 0, true, || Reading::Used(90.0));
+        assert_eq!(
+            c.reading("a", STALE_SECS, false, || unreachable!())
+                .unwrap()
+                .used_percent,
+            Some(90.0)
+        );
+        assert_eq!(
+            c.reading("a", STALE_SECS + 1, false, || unreachable!())
+                .unwrap()
+                .used_percent,
+            None
+        );
+    }
+}
