@@ -75,3 +75,17 @@ it("shows definitive rejection copy after rechecking the request",async()=>{
   control('resend').click();control('acknowledge').click();control('confirm').click();
   await vi.waitFor(()=>expect(document.body.textContent).toContain('Requests are paused. Resume before resending.'));
 });
+
+it("sends the thread's cursor with an action and adds only the lines after it",async()=>{
+  const {chat}=await setup(request("open",{can_resend:false}));
+  const cancelled={type:"cancelled" as const,id:"request",at:Date.now()};
+  app.call.mockImplementationOnce(async()=>({events:[event],errors:[],cursor:100,full:true,agent_requests:[request("open",{can_resend:false})]}));
+  const {agentRequestAction}=await import('../chat');
+  await agentRequestAction(p as never,'request','cancel');
+  expect(actionCalls()[0][1]).not.toHaveProperty('since');
+  app.call.mockImplementationOnce(async()=>({events:[cancelled],errors:[],cursor:140,full:false,agent_requests:[request("cancel_requested",{can_cancel:false})]}));
+  await agentRequestAction(p as never,'request','cancel');
+  expect(actionCalls()[1][1]).toMatchObject({since:100});
+  expect(chat.threads.get('p')?.map(e=>e.type)).toEqual(['agent_chat','cancelled']);
+  expect(chat.agentRequests.get('p')?.[0].state).toBe('cancel_requested');
+});

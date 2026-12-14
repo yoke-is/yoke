@@ -329,9 +329,19 @@ export async function agentRequestAction(p: Project, id: string, action: "cancel
   agentActions.add(key);
   render();
   try {
-    const snapshot = await call<AgentSnapshot>("chat_agent_action", {id:p.id,message:id,action,confirm});
+    // Like a poll, the answer carries only the lines recorded after the cursor sent.
+    const sent = held.get(p.id);
+    const snapshot = await call<AgentSnapshot>("chat_agent_action", {id:p.id,message:id,action,confirm,...(sent ? {since: sent.cursor} : {})});
     chat.agentRequests.set(p.id, state.role === "guest" ? [] : snapshot.agent_requests ?? []);
-    replaceThread(p.id, mergePolled(snapshot.events, chat.threads.get(p.id) ?? []).thread);
+    const took = takePolled(held.get(p.id), sent, snapshot);
+    if (took.held) held.set(p.id, took.held);
+    else held.delete(p.id);
+    if (took.copy) {
+      countRoomConversations(p.id, took.copy);
+      const thread = mergePolled(took.copy, chat.threads.get(p.id) ?? []).thread;
+      chat.threads.set(p.id, thread);
+      noteThread(p.id, thread, chat.viewer);
+    }
     return null;
   } catch (error) {
     await poll(p.id);
