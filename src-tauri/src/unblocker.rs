@@ -26,9 +26,9 @@ const MIN_REVIEW_INTERVAL: u64 = 5 * 60 * 1000;
 const PENDING_FOR: u64 = 30 * 60 * 1000;
 const HARD_PENDING_FOR: u64 = 2 * REVIEW_AFTER;
 const KEEP_LATE_REPLIES: u64 = 7 * 24 * REVIEW_AFTER;
-/// How long a review whose cancellation was delivered may still write before its
-/// project's handoffs are released.
-const CANCELLED_GRACE: u64 = PENDING_FOR;
+/// How long a review whose cancellation was delivered keeps its project's handoffs held.
+/// Best effort: cancellation is advisory, so a write after this is sent unheld.
+const CANCELLED_GRACE: u64 = 30 * 60 * 1000;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct State {
@@ -154,8 +154,9 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
                     }
                     if !r.cancelled && port.active() && port.cancel(p, &r.id).is_ok() {
                         r.cancelled = true;
+                        r.expires = r.expires.min(now.saturating_add(CANCELLED_GRACE));
                     }
-                    let every = if r.cancelled && r.expires <= now.saturating_add(CANCELLED_GRACE) {
+                    let every = if r.cancelled {
                         MIN_REVIEW_INTERVAL
                     } else {
                         REVIEW_AFTER
@@ -674,6 +675,33 @@ mod tests {
             step(&port, &mut state, &project(), now + 2).unwrap();
             assert_eq!(port.holds.borrow().last(), Some(&false), "{supersede}");
         }
+    }
+    #[test]
+    fn a_cancellation_delivered_on_retry_releases_handoffs_after_the_grace() {
+        let port = fake(vec![]);
+        let mut state = State::default();
+        state.projects.insert(
+            "p".into(),
+            Review {
+                retired: vec![Retired {
+                    id: "late".into(),
+                    expires: KEEP_LATE_REPLIES,
+                    poll_at: 0,
+                    cancelled: false,
+                }],
+                ..Default::default()
+            },
+        );
+        step(&port, &mut state, &project(), 100).unwrap();
+        assert_eq!(port.cancels.get(), 1);
+        assert_eq!(
+            state.projects["p"].retired[0].expires,
+            100 + CANCELLED_GRACE
+        );
+        step(&port, &mut state, &project(), 100 + CANCELLED_GRACE - 1).unwrap();
+        assert_eq!(port.holds.borrow().last(), Some(&true));
+        step(&port, &mut state, &project(), 100 + CANCELLED_GRACE).unwrap();
+        assert_eq!(port.holds.borrow().last(), Some(&false));
     }
     #[test]
     fn a_cancelled_review_that_never_replies_releases_handoffs_after_a_grace() {
