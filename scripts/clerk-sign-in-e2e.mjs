@@ -12,6 +12,9 @@
 //
 // Use Clerk test-mode addresses only (name+clerk_test@domain; code 424242).
 // YOKE_RELAY defaults to staging; production is refused. CHROME overrides the browser binary.
+// CLERK_SECRET_KEY (the development instance's sk_test_ key; pass it through `op run`, never on
+// the command line) turns on Clerk Testing Tokens, which let automated Chrome past Clerk's bot
+// check. Without it, a sign-up from headless Chrome may be refused as suspicious.
 // Exit: 0 pass, 1 error, 2 no callback, 3 token refused, 4 signed in without an organization.
 import http from "node:http";
 import crypto from "node:crypto";
@@ -36,6 +39,18 @@ export function checkTarget({ relay, issuer, email }) {
     throw new Error("YOKE_CLERK_ISSUER must be a Clerk development instance (https://<name>.clerk.accounts.dev)");
   if (!/^[^@\s]+\+clerk_test[^@\s]*@[^@\s]+$/.test(email ?? ""))
     throw new Error("use a Clerk test-mode address (name+clerk_test@domain)");
+}
+
+/** A Frontend API request URL carrying a Clerk Testing Token. */
+export function withTestingToken(url, token) {
+  const u = new URL(url);
+  u.searchParams.set("__clerk_testing_token", token);
+  return u.href;
+}
+
+/** Only a development instance's secret key may mint testing tokens here. */
+export function checkSecret(key) {
+  if (!/^sk_test_/.test(key ?? "")) throw new Error("CLERK_SECRET_KEY must be a development instance key (sk_test_...)");
 }
 
 /** The JWT's claims, or null for an opaque or unreadable token. */
@@ -82,6 +97,25 @@ async function main([mode, email, profile, prefix]) {
   });
   let server = null;
   try {
+    const secret = process.env.CLERK_SECRET_KEY;
+    if (secret) {
+      checkSecret(secret);
+      const t = await getJson("https://api.clerk.com/v1/testing_tokens", { method: "POST", headers: { authorization: `Bearer ${secret}` } });
+      if (!t.token) throw new Error(`testing token refused: ${t.errors?.[0]?.code ?? t.error ?? "no token"}`);
+      // As @clerk/testing does: every Frontend API call carries the token, and the bot check is waived.
+      await ctx.route(`${issuer}/v1/**`, async (route) => {
+        const res = await route.fetch({ url: withTestingToken(route.request().url(), t.token) });
+        let body = await res.text();
+        try {
+          const json = JSON.parse(body);
+          if (json?.response?.captcha_bypass === false) json.response.captcha_bypass = true;
+          if (json?.client?.captcha_bypass === false) json.client.captcha_bypass = true;
+          body = JSON.stringify(json);
+        } catch {}
+        await route.fulfill({ response: res, body });
+      });
+      log("TESTING TOKEN on (expires", new Date(t.expires_at * 1000).toISOString().slice(11, 19) + ")");
+    }
     const page = ctx.pages()[0] ?? (await ctx.newPage());
     const origins = new Set();
     page.on("framenavigated", (f) => {
