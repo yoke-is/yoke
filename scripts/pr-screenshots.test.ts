@@ -43,3 +43,7 @@ it("adds images under the PR's folder on one branch, keeping earlier folders, an
 it("refuses a PR number that isn't a number", () => {
   expect(() => run(tmpdir(), "/nonexistent", "../x", "a.png")).toThrow(expect.objectContaining({ status: 2 }));
 });
+
+it("refuses a file name that would break the link", () => {
+  expect(() => run(tmpdir(), "/nonexistent", "12", "my shot (1).png")).toThrow(expect.objectContaining({ status: 2 }));
+});
