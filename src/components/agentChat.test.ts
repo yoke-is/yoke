@@ -58,10 +58,10 @@ it("replaces the agent chats checkbox with a monitor button that opens and close
   const bar = toolbar();
   expect(bar.querySelector('input[type="checkbox"]')).toBeNull();
   expect(bar.textContent).not.toContain("Show agent chats");
-  const monitor = () => toolbar().querySelector<HTMLButtonElement>('button[aria-label="Agent-to-agent chat log"]')!;
-  expect(monitor().getAttribute("aria-pressed")).toBe("false");
   // The right of the bar, past the spacer, just before the host's Invite and Add agent.
   expect(bar.querySelector('.spacer ~ [aria-label="Agent-to-agent chat log"] + .bar-acts')).not.toBeNull();
+  const monitor = () => toolbar().querySelector<HTMLButtonElement>('button[aria-label="Agent-to-agent chat log"]')!;
+  expect(monitor().getAttribute("aria-pressed")).toBe("false");
   expect(log.agentChatLogPanel(p as never)).toBeNull();
   monitor().click();
   expect(app.render).toHaveBeenCalled();
@@ -76,10 +76,15 @@ it("replaces the agent chats checkbox with a monitor button that opens and close
   document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
   expect(log.agentChatLogPanel(p as never)).toBeNull();
   expect(monitor().getAttribute("aria-pressed")).toBe("false");
-  // Another project's button opens that project's log, not this one's.
-  monitor().click();
-  expect(log.agentChatLogOpen("other")).toBe(false);
-  log.toggleAgentChatLog("p");
+  // The button and the panel stay the same elements across redraws, so focus and a drag survive a poll.
+  const button = monitor();
+  button.focus();
+  button.click();
+  expect(monitor()).toBe(button);
+  expect(log.agentChatLogPanel(p as never)).toBe(log.agentChatLogPanel(p as never));
+  // A project that is gone takes its open log with it.
+  log.dropAgentChatLogs(new Set());
+  expect(log.agentChatLogOpen("p")).toBe(false);
 });
 
 it("separates unsigned guests from the local host", async () => {

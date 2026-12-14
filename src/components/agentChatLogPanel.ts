@@ -28,14 +28,21 @@ function closeAgentChatLog(): void {
   document.querySelector<HTMLElement>(".agent-log-toggle")?.focus({ preventScroll: true });
 }
 
-/** Per project: the scrolling list, kept across redraws with its rows and scroll position. */
-const logs = new Map<string, { list: HTMLElement; rows: Map<string, HTMLDetailsElement>; top: number; atBottom: boolean }>();
+/** Per project: the panel and its scrolling list, kept across redraws with their rows, scroll
+ *  position, focus and any drag of the edge in progress. */
+const logs = new Map<string, { panel: HTMLElement | null; list: HTMLElement; rows: Map<string, HTMLDetailsElement>; top: number; atBottom: boolean }>();
+
+/** Forget the logs of projects that are gone. */
+export function dropAgentChatLogs(keep: Set<string>): void {
+  for (const id of logs.keys()) if (!keep.has(id)) logs.delete(id);
+  if (openFor && !keep.has(openFor)) openFor = null;
+}
 
 function log(id: string) {
   let l = logs.get(id);
   if (!l) {
     const list = h("div", { class: "agent-chat-log" });
-    const made = { list, rows: new Map<string, HTMLDetailsElement>(), top: 0, atBottom: true };
+    const made = { panel: null as HTMLElement | null, list, rows: new Map<string, HTMLDetailsElement>(), top: 0, atBottom: true };
     list.addEventListener("scroll", () => {
       if (!list.isConnected) return;
       made.top = list.scrollTop;
@@ -60,5 +67,5 @@ export function agentChatLogPanel(p: Project): HTMLElement | null {
     : [h("p", { class: "note" }, "No messages between agents yet.")]));
   // Re-inserting the list resets its scroll; put it back once it is on screen again.
   queueMicrotask(() => { l.list.scrollTop = l.atBottom ? l.list.scrollHeight : l.top; });
-  return sidePanel({ name: "agent-chat-log", label: AGENT_CHAT_LOG_TITLE, title: AGENT_CHAT_LOG_TITLE, onClose: closeAgentChatLog }, l.list);
+  return (l.panel ??= sidePanel({ name: "agent-chat-log", label: AGENT_CHAT_LOG_TITLE, title: AGENT_CHAT_LOG_TITLE, onClose: closeAgentChatLog }, l.list));
 }
