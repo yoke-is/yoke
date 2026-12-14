@@ -52,7 +52,7 @@ export function workerSetup(): HTMLElement {
     }));
     const again = [...macs.querySelectorAll<HTMLInputElement>("input")].find(r => r.value === host.input.value);
     if (again) again.checked = true;
-    else if (host.label.hidden) host.input.value = "";
+    else if (host.label.hidden) { host.input.value = ""; if (name.input.value === autoName) name.input.value = autoName = ""; }
     if (found.length === 1 && !host.input.value.trim()) { (macs.querySelector("input") as HTMLInputElement).checked = true; choose(found[0]); }
     paint();
   }
@@ -123,9 +123,10 @@ export function workerSetup(): HTMLElement {
     let succeeded = false;
     try { const next = await call<WorkerCheck>("worker_setup", { target: signinCode ? {...target, signin_code: signinCode} : target, action: command.slice(7) }); if (mine !== generation) return; current = next; if (command === "worker_disconnect") attemptedStart = false; succeeded = true; error.textContent = ""; }
     catch { if (mine !== generation) return; signing = false; awaitingExchange = false;
+      const revealed = command === "worker_check" && !host.input.value.includes("@");
       if (command === "worker_check") showAddress();
       if (command === "worker_start") { try { const recovered = await call<WorkerCheck>("worker_setup", {target,action:"status"}); if (mine !== generation) return; current = recovered; } catch { /* Keep the last confirmed facts. */ } }
-      error.textContent = "This step didn't finish. Check the connection and try again; your files were kept."; }
+      error.textContent = "This step didn't finish. Check the connection and try again; your files were kept." + (revealed ? " If your account name is different on that Mac, type its address as name@address." : ""); }
     finally { if (mine === generation) { busy = false; paint(); } }
     if (previousProvider && current?.provider !== previousProvider) { signing = false; awaitingExchange = false; }
     if (command === "worker_login_code" && succeeded && current?.provider === "claude") { signing = true; awaitingExchange = true; deadline = Date.now() + 600_000; }

@@ -127,3 +127,13 @@ it('shows the address field, filled in, when a picked Mac cannot be checked or n
  app.call.mockRejectedValueOnce(new Error('ssh: permission denied'));click(view,'Check this Mac');await flush();
  expect(address(view).closest('label')!.hidden).toBe(false);expect(address(view).value).toBe('Pool-House-iMac.local');
 });
+it('forgets the swarm name it filled in when the picked Mac is gone, and says how to type another account',async()=>{
+ const view=await opened([{name:'Pool House iMac',host:'Pool-House-iMac.local'},{name:'Studio Mac mini',host:'Studio-Mac-mini.local'}]);
+ const nameInput=view.querySelector<HTMLInputElement>('input[placeholder="Worker swarm"]')!;
+ view.querySelectorAll<HTMLInputElement>('.worker-mac input')[1].click();
+ app.call.mockResolvedValueOnce([{name:'Pool House iMac',host:'Pool-House-iMac.local'},{name:'Attic Mac',host:'Attic-Mac.local'}]);click(view,'Look again');await flush();
+ expect(nameInput.value).toBe('');expect(address(view).value).toBe('');
+ view.querySelectorAll<HTMLInputElement>('.worker-mac input')[1].click();view.querySelector<HTMLInputElement>('input[placeholder="/Users/you/projects/app"]')!.value='/Users/fake/p';
+ app.call.mockRejectedValueOnce(new Error('ssh: permission denied'));click(view,'Check this Mac');await flush();
+ expect(view.querySelector('.worker-error')!.textContent).toContain('name@address');
+});
