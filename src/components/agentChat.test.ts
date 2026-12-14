@@ -175,8 +175,8 @@ it("renders lifecycle and ticket/report labels with both Mac names without chang
   const rows = [...view.querySelectorAll('details.agent-chat')];
   expect(rows).toHaveLength(4);
   expect(rows.map((r) => r.querySelector('.agent-activity-label')?.textContent)).toEqual(["Ticket", "Report", undefined, undefined]);
-  expect(rows[2].querySelector('.agent-chat-direction')?.textContent).toBe("ADhiredAP");
-  expect(rows[3].querySelector('.agent-chat-direction')?.textContent).toBe("ADclocked outAP");
+  expect(rows[2].querySelector('.agent-chat-direction')?.textContent).toBe("ADaddedAP");
+  expect(rows[3].querySelector('.agent-chat-direction')?.textContent).toBe("ADstoppedAP");
   expect(rows[0].querySelector('.agent-chat-mac')?.getAttribute('title')).toBe("MacBook Pro → Pool House iMac");
   expect(view.querySelector('[data-msg="person"]')?.className).toBe("msg me");
 });
