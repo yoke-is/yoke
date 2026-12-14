@@ -1,0 +1,72 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const project = (id: string, name: string) => ({ id, name, folder: "/", kitchen: { host: "local", name: id } });
+let capacity: unknown = { agents: 10, complete: true, hosts: [] };
+const app = {
+  state: { projects: [project("a", "Yoke"), project("b", "Site")] as unknown[] },
+  call: vi.fn(async () => {
+    if (capacity instanceof Error) throw { kind: "failed", message: capacity.message };
+    return capacity;
+  }),
+  render: vi.fn(),
+};
+vi.mock("../app", () => app);
+
+const { allocationBadge, allocationOverlay, closeAllocation, openAllocation } = await import("./allocation");
+const flush = () => new Promise((r) => setTimeout(r, 0));
+const show = () => {
+  document.body.replaceChildren(allocationOverlay() ?? "");
+  return document.body;
+};
+
+const saved = new Map<string, string>();
+vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => void saved.set(k, v) });
+
+beforeEach(() => {
+  saved.clear();
+  closeAllocation();
+  app.state.projects = [project("a", "Yoke"), project("b", "Site")];
+  capacity = { agents: 10, complete: true, hosts: [] };
+});
+
+describe("agent allocation", () => {
+  it("shows a badge only with two or more projects, split equally by default", () => {
+    expect(allocationBadge("a")!.textContent).toBe("50%");
+    app.state.projects = [project("a", "Yoke")];
+    expect(allocationBadge("a")).toBeNull();
+  });
+
+  it("moves a divider with the keyboard, keeps 100%, and shows a 0% share as it is", async () => {
+    allocationBadge("a")!.click();
+    await flush();
+    let d = show();
+    expect([...d.querySelectorAll(".alloc-legend li")].map((l) => l.textContent)).toEqual(["Yoke50%about 5 agents", "Site50%about 5 agents"]);
+    const divider = d.querySelector(".alloc-divider") as HTMLElement;
+    divider.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", shiftKey: true, bubbles: true }));
+    d = show();
+    expect(allocationBadge("a")!.textContent).toBe("55%");
+    expect(allocationBadge("b")!.textContent).toBe("45%");
+    localStorage.setItem("yoke.allocation", JSON.stringify({ shares: { a: 100, b: 0 }, agents: null }));
+    expect(allocationBadge("b")!.textContent).toBe("0%");
+    expect(allocationBadge("b")!.getAttribute("aria-label")).toBe("Site: 0% of agents. Change the split");
+    expect(show().querySelector(".alloc-legend li:last-child")!.textContent).toBe("Site0%no agents");
+    expect(show().textContent).not.toContain("Paused");
+  });
+
+  it("lets the person type over the estimate, and asks for a number when there is none", async () => {
+    capacity = new Error("no estimate");
+    openAllocation();
+    await flush();
+    const d = show();
+    expect(d.textContent).toContain("Yoke couldn't estimate this; type a number.");
+    const input = d.querySelector(".alloc-total") as HTMLInputElement;
+    input.value = "8";
+    input.dispatchEvent(new Event("change"));
+    expect(JSON.parse(localStorage.getItem("yoke.allocation")!).agents).toBe(8);
+    expect(show().querySelector(".alloc-legend li")!.textContent).toBe("Yoke50%about 4 agents");
+    expect(d.textContent).toContain("Concierges don't follow this split yet");
+    expect(d.textContent).toContain("Once Concierges follow this split, 0% pauses a project and a project with no ready work lends its agents to the others.");
+    expect(d.querySelector(".alloc-rules")).toBeNull();
+  });
+});

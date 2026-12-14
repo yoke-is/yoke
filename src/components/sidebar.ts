@@ -6,6 +6,7 @@ import { button, h, img } from "../dom";
 import { isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
 import { Plus, Settings } from "lucide";
+import { allocationBadge } from "./allocation";
 import { cachedForm } from "./forms";
 import { icon, iconButton } from "./icons";
 import { SwarmIcon } from "./swarmIcon";
@@ -35,6 +36,8 @@ export function sidebar(): HTMLElement {
       if (i < 9) withShortcut(row, `project-${i + 1}`);
       if (current) row.setAttribute("aria-current", "true");
       li.append(row);
+      const badge = allocationBadge(p.id);
+      if (badge) li.append(badge);
       // A guest's project is the host's: renaming and forgetting it are the host's (D9).
       if (state.role !== "guest") {
         row.setAttribute("title", "Double-click (or F2) to rename");
