@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { saveAgentChats, showsAgentChats, visibleChatEvents, type AgentChat } from "./agentChatLogic";
+import { describe, expect, it, vi } from "vitest";
+import { agentChatLog, projectChatEvents, type AgentChat } from "./agentChatLogic";
 import { HOST, isMine, mergePolled, turns, type ChatEvent } from "./thread";
 import { itemsIn } from "./attention";
 
@@ -10,18 +10,13 @@ const reply: ChatEvent = { type: "reply", id: "a", at: 3, file: "answer", seq: n
 
 vi.mock("./app", () => ({ state: {}, call: vi.fn(), render: vi.fn() }));
 
-beforeEach(() => {
-  const saved = new Map<string, string>();
-  vi.stubGlobal("localStorage", { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => saved.set(key, value) });
-});
-
 describe("agent chat visibility", () => {
-  it("keeps every human-facing event with the filter off, and both directions with it on", () => {
-    const back = { ...agent, id: "back", from: agent.to, to: agent.from };
+  it("keeps every human-facing event in the project chat, and both agent directions in the log, oldest first", () => {
+    const back = { ...agent, id: "back", at: 1, from: agent.to, to: agent.from };
     const posted: ChatEvent = { type: "posted", id: "post", at: 4, file: "post.md", text: "Update for you" };
     const events = [sent, agent, reply, back, posted];
-    expect(visibleChatEvents(events, false)).toEqual([sent, reply, posted]);
-    expect(visibleChatEvents(events, true)).toEqual(events);
+    expect(projectChatEvents(events)).toEqual([sent, reply, posted]);
+    expect(agentChatLog(events)).toEqual([back, agent]);
     expect(events).toHaveLength(5);
   });
 
@@ -33,25 +28,12 @@ describe("agent chat visibility", () => {
     expect(itemsIn([agent], HOST)).toEqual([]);
     expect(mergePolled([sent], [agent]).thread).toEqual([sent, agent]);
   });
-
-  it("defaults off and remembers the explicit choice separately for each person", async () => {
-    expect(showsAgentChats("Pat")).toBe(false);
-    saveAgentChats("Pat", true);
-    expect(showsAgentChats("Pat")).toBe(true);
-    expect(showsAgentChats("Sam")).toBe(false);
-    // Re-read through a fresh module, with only the persisted browser storage left.
-    vi.resetModules();
-    const fresh = await import("./agentChatLogic");
-    expect(fresh.showsAgentChats("Pat")).toBe(true);
-    fresh.saveAgentChats("Pat", false);
-    expect(showsAgentChats("Pat")).toBe(false);
-  });
 });
 
-it("keeps marked agent questions visible and in human attention with the filter off", async () => {
+it("keeps marked agent questions visible and in human attention in the project chat", async () => {
   const { NEEDS_ANSWER_MARKER, waitingOnYou } = await import("./thread");
   const urgent = { ...agent, id: "needs", text: `${NEEDS_ANSWER_MARKER}\nAP is waiting on a permission prompt` };
-  expect(visibleChatEvents([agent, urgent], false)).toEqual([urgent]);
+  expect(projectChatEvents([agent, urgent])).toEqual([urgent]);
   expect(itemsIn([agent, urgent], HOST)).toEqual([{ key: "agent_chat|needs", who: "AD", text: urgent.text }]);
   expect(waitingOnYou([agent, urgent], HOST)).toBe(1);
   expect(waitingOnYou([urgent, sent], HOST)).toBe(0);
@@ -61,9 +43,9 @@ it("stops treating an agent question as open after the viewer replies, using thr
   const { NEEDS_ANSWER_MARKER } = await import("./thread");
   const urgent = { ...agent, id: "answered", at: 50, text: `${NEEDS_ANSWER_MARKER}\nReview this prompt` };
   const answer = { ...sent, id: "human-answer", at: 0, text: "Reviewed" };
-  expect(visibleChatEvents([urgent, answer], false)).toEqual([answer]);
+  expect(projectChatEvents([urgent, answer])).toEqual([answer]);
   const guest = { ...answer, author: { role: "guest" as const, id: "other", name: "Sam" } };
-  expect(visibleChatEvents([urgent, guest], false)).toEqual([urgent, guest]);
+  expect(projectChatEvents([urgent, guest])).toEqual([urgent, guest]);
 });
 
 it("makes readable previews of formatted reports without exposing Markdown or image URLs", async () => {
@@ -82,7 +64,7 @@ it("keeps a second agent's question shown and counted after the viewer answers o
   const askB = { ...agent, id: "ask-b", from: { name: "Cook B", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nWhich branch?` };
   const toA: ChatEvent = { ...sent, id: "to-a", cook: "Cook A", label: "Cook A", text: "Approved" };
   const events = [askA, askB, toA];
-  expect(visibleChatEvents(events, false)).toEqual([askB, toA]);
+  expect(projectChatEvents(events)).toEqual([askB, toA]);
   expect(waitingOnYou(events, HOST)).toBe(1);
   // A message to the Concierge, addressed to no agent, still answers every question before it.
   expect(waitingOnYou([...events, { ...sent, id: "general", text: "Thanks both" }], HOST)).toBe(0);

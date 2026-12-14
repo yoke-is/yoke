@@ -1,38 +1,19 @@
-import { showsAgentChats, saveAgentChats } from "../agentChatLogic";
-import { chatPreferencePerson } from "../agentChatPreference";
 import { availabilityControl } from "./availability";
-import { render, selectedProject, setMode, setView, state } from "../app";
+import { selectedProject, setMode, setView, state } from "../app";
 import { controlContext, withContext, type View } from "../context";
 import { button, h } from "../dom";
 import { chat } from "../chat";
 import { conciergeName, kindOf } from "../agentLogic";
 import { kitchenLabel, type Project } from "../logic";
 import { openDialog } from "./dialogs";
-import { icon, MemoryIcon } from "./icons";
+import { icon, iconButton, MemoryIcon } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
 import { stopButton } from "../stop";
 import { withShortcut } from "../shortcuts";
-import { BotPlus, MessageSquare, SquareKanban, UserPlus, Rocket } from "lucide";
-
-// Keeping the checkbox itself lets the app's focus keeper restore it after polling redraws.
-const chatChecks = new Map<string, HTMLInputElement>();
-
-function chatCheckbox(person: string): HTMLInputElement {
-  let check = chatChecks.get(person);
-  if (!check) {
-    const made = h("input", { type: "checkbox" });
-    made.addEventListener("change", () => {
-      const focused = document.activeElement === made;
-      saveAgentChats(person, made.checked);
-      render();
-      if (focused) made.focus({ preventScroll: true });
-    });
-    chatChecks.set(person, (check = made));
-  }
-  check.checked = showsAgentChats(person);
-  return check;
-}
+import { BotPlus, MessageSquare, Monitor, SquareKanban, UserPlus, Rocket } from "lucide";
+import { AGENT_CHAT_LOG, AGENT_CHAT_LOG_TITLE } from "./agentChatLogPanel";
+import { closeSidePanel, openSidePanel, sidePanelOpen } from "./sidePanel";
 
 /** Shared by every view: the Concierge's mark + project, the Chat | Board | Memory icons, and the
  *  host's Invite people and Add agent. The Yoke logo stays in the sidebar. */
@@ -74,12 +55,7 @@ export function toolbar(): HTMLElement {
     const b = withContext(tab, controlContext(says, p));
     if (v === "board" && blocked) b.append(h("span", { class: "badge", "aria-hidden": "true" }, blocked > 99 ? "99+" : String(blocked)));
     b.setAttribute("aria-pressed", String(state.view === v));
-    if (v === "chat") {
-      const person = chatPreferencePerson();
-      const check = chatCheckbox(person);
-      toggle.append(h("span", { class: "chat-tab", "data-active": String(state.view === "chat") }, b,
-        h("label", { class: "agent-chat-toggle" }, check, "Show agent chats")));
-    } else toggle.append(b);
+    toggle.append(b);
   }
 
   const bar = h(
@@ -91,6 +67,7 @@ export function toolbar(): HTMLElement {
     h("span", { class: "meta" }, state.role === "guest" ? `The host's ${conciergeName(p)}${state.joined ? ` · you're ${state.joined.name}, a guest` : ""}` : `${conciergeName(p)} · ${kitchenLabel(p)}`),
     h("span", { class: "spacer" }),
     availabilityControl(),
+    agentChatLogButton(p),
     // Rooms and bots are the host's (D9).
     state.role === "guest"
       ? null
@@ -109,6 +86,14 @@ export function toolbar(): HTMLElement {
     action.setAttribute("aria-label", label);
   }
   return bar;
+}
+
+/** Opens and closes the agent-to-agent chat log beside the current view. */
+function agentChatLogButton(p: Project): HTMLElement {
+  const on = sidePanelOpen(AGENT_CHAT_LOG, p.id);
+  const b = iconButton(Monitor, AGENT_CHAT_LOG_TITLE, () => on ? void closeSidePanel() : openSidePanel(AGENT_CHAT_LOG, p.id), "bar-icon agent-log-toggle");
+  b.setAttribute("aria-pressed", String(on));
+  return withContext(b, controlContext("Show what the agents in this project said to each other", p));
 }
 
 function withStop(): HTMLElement | null {
