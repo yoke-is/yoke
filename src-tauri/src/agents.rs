@@ -536,7 +536,11 @@ pub fn attach_command(b: &KitchenBridge, project: &Project, cook: &str) -> Resul
             where_(&k.host)
         ))
     })?;
-    attach_line(&k.host, &kitchen, &k.name, cook)
+    if k.host == LOCAL {
+        return attach_line(LOCAL, None, &kitchen, &k.name, cook);
+    }
+    let (address, key_alias) = b.ssh_route(&k.host)?;
+    attach_line(&address, key_alias.as_deref(), &kitchen, &k.name, cook)
 }
 
 fn where_(host: &str) -> String {
@@ -548,8 +552,15 @@ fn where_(host: &str) -> String {
 }
 
 /// `kitchen attach` for `cook` of kitchen `name`, run by `kitchen` (an absolute path), wrapped in
-/// `ssh -t` for another Mac.
-fn attach_line(host: &str, kitchen: &str, name: &str, cook: &str) -> Result<String> {
+/// `ssh -t` for another Mac, checking its host key as `key_alias` when Yoke reaches it by
+/// another address.
+fn attach_line(
+    host: &str,
+    key_alias: Option<&str>,
+    kitchen: &str,
+    name: &str,
+    cook: &str,
+) -> Result<String> {
     if name.is_empty() {
         return Err(BridgeError::Invalid(
             "Yoke hasn't found this project's swarm yet.".into(),
@@ -557,7 +568,7 @@ fn attach_line(host: &str, kitchen: &str, name: &str, cook: &str) -> Result<Stri
     }
     // Quoting makes a word safe for sh, but a newline pasted into a terminal still runs the line
     // without the person pressing Return.
-    if [host, kitchen, name, cook]
+    if [host, key_alias.unwrap_or(""), kitchen, name, cook]
         .iter()
         .any(|w| w.chars().any(char::is_control))
     {
@@ -570,7 +581,13 @@ fn attach_line(host: &str, kitchen: &str, name: &str, cook: &str) -> Result<Stri
         return Ok(attach);
     }
     // A host is never read as an ssh option, whatever it starts with.
-    Ok(sh_join(&["ssh", "-t", "--", host, &attach]))
+    let key = key_alias.map(|a| format!("HostKeyAlias={a}"));
+    let mut ssh = vec!["ssh", "-t"];
+    if let Some(key) = &key {
+        ssh.extend(["-o", key]);
+    }
+    ssh.extend(["--", host, &attach]);
+    Ok(sh_join(&ssh))
 }
 
 /// Press Enter in `cook` to finish `text`, a line typed whose Enter failed.
@@ -820,10 +837,10 @@ mod tests {
     fn attach_runs_kitchen_by_its_resolved_path_here_and_over_ssh() {
         let k = "/Users/me/.local/bin/kitchen";
         assert_eq!(
-            attach_line(LOCAL, k, "yoke", "app").unwrap(),
+            attach_line(LOCAL, None, k, "yoke", "app").unwrap(),
             "/Users/me/.local/bin/kitchen attach --kitchen yoke -- app"
         );
-        let remote = attach_line("me@imac", k, "site", "eng-2").unwrap();
+        let remote = attach_line("me@imac", None, k, "site", "eng-2").unwrap();
         let outer = words(&remote);
         assert_eq!(outer[..4], ["ssh", "-t", "--", "me@imac"]);
         assert_eq!(outer.len(), 5, "the remote command is one ssh argument");
@@ -835,9 +852,23 @@ mod tests {
     }
 
     #[test]
+    fn attach_reaches_a_short_mac_name_by_the_address_every_other_call_uses() {
+        let rig = crate::bridge::tests::mdns_rig();
+        let project = rig.project("box", "site", "/work/site");
+        let line = attach_command(&rig.bridge, &project, "eng-2").unwrap();
+        let outer = words(&line);
+        assert_eq!(
+            outer[..6],
+            ["ssh", "-t", "-o", "HostKeyAlias=box", "--", "box.local"]
+        );
+        assert_eq!(outer.len(), 7, "the remote command is one ssh argument");
+        assert_eq!(words(&outer[6])[1..3], ["attach", "--kitchen"]);
+    }
+
+    #[test]
     fn attach_quotes_odd_paths_and_names_and_refuses_an_unknown_kitchen() {
         let k = "/Users/a b/bin/kit'chen";
-        let line = attach_line("-oProxyCommand=x", k, "my kitchen;rm", "app").unwrap();
+        let line = attach_line("-oProxyCommand=x", None, k, "my kitchen;rm", "app").unwrap();
         let outer = words(&line);
         assert_eq!(outer[..4], ["ssh", "-t", "--", "-oProxyCommand=x"]);
         assert_eq!(
@@ -845,12 +876,15 @@ mod tests {
             [k, "attach", "--kitchen", "my kitchen;rm", "--", "app"]
         );
         assert_eq!(
-            attach_line(LOCAL, k, "", "app").unwrap_err().to_string(),
+            attach_line(LOCAL, None, k, "", "app")
+                .unwrap_err()
+                .to_string(),
             "Yoke hasn't found this project's swarm yet."
         );
-        assert!(attach_line("imac\n", k, "site", "app").is_err());
-        assert!(attach_line(LOCAL, k, "site\rx", "app").is_err());
-        assert!(attach_line(LOCAL, "/bin/kit\tchen", "site", "app").is_err());
+        assert!(attach_line("imac\n", None, k, "site", "app").is_err());
+        assert!(attach_line(LOCAL, None, k, "site\rx", "app").is_err());
+        assert!(attach_line(LOCAL, None, "/bin/kit\tchen", "site", "app").is_err());
+        assert!(attach_line("box.local", Some("box\n"), k, "site", "app").is_err());
     }
 
     #[test]
