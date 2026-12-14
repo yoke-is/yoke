@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 /// How long a saved pair may wait to be mentioned in a thread before it counts as abandoned.
-const KEEP_UNSENT: Duration = Duration::from_secs(24 * 60 * 60);
+/// Staged attachments live only while the app is open, so a week covers a composer left open.
+const KEEP_UNSENT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -117,7 +118,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     file.sync_all()
 }
 
-/// Remove `Sketch-<ulid>` pairs older than `KEEP_UNSENT` that no thread under `root` mentions.
+/// Remove `Sketch-<ulid>` files older than `KEEP_UNSENT` that no thread under `root` mentions.
 /// A sent sketch's path is in its message text, so a thread that names the stem keeps the pair.
 fn prune(root: &Path, dir: &Path, now: SystemTime) -> Result<()> {
     let Some(cutoff) = now.checked_sub(KEEP_UNSENT) else {
@@ -147,7 +148,13 @@ fn prune(root: &Path, dir: &Path, now: SystemTime) -> Result<()> {
     match fs::read_dir(root.join("threads")) {
         Ok(threads) => {
             for entry in threads {
-                let text = fs::read_to_string(entry?.path())?;
+                let entry = entry?;
+                if !entry.file_type()?.is_file() {
+                    continue;
+                }
+                // An unreadable thread stops the sweep: nothing is removed that it might name.
+                let bytes = fs::read(entry.path())?;
+                let text = String::from_utf8_lossy(&bytes);
                 stale.retain(|stem| !text.contains(stem.as_str()));
                 if stale.is_empty() {
                     return Ok(());
@@ -239,7 +246,14 @@ mod tests {
         let abandoned = pair(&dir, old);
         let sent = pair(&dir, old);
         let fresh = pair(&dir, now - Duration::from_secs(60));
-        fs::create_dir_all(root.path().join("threads")).unwrap();
+        let lone = format!("Sketch-{}", ulid::Ulid::from_datetime(old));
+        fs::write(dir.join(format!("{lone}.png")), b"png").unwrap();
+        fs::create_dir_all(root.path().join("threads/nested")).unwrap();
+        fs::write(
+            root.path().join("threads/binary.jsonl"),
+            b"\xff\xfe not utf-8",
+        )
+        .unwrap();
         let line = serde_json::json!({ "text": format!("Attached:\n- {}", dir.join(format!("{sent}.png")).display()) });
         fs::write(root.path().join("threads/p.jsonl"), format!("{line}\n")).unwrap();
         fs::write(dir.join("draft-x.json"), "{}").unwrap();
