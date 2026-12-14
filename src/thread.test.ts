@@ -26,7 +26,7 @@ describe("route", () => {
     expect(to("@pool-house-imac hi", yoke, all)).toBe("I");
   });
   it("names an unnamed Concierge \"Concierge\", never after its project, and @Concierge means this project's", () => {
-    const other: Project = { ...plain, id: "Q", name: "Hooli M&A" };
+    const other: Project = { ...plain, id: "Q", name: "Hooli Labs" };
     expect(mentionables([other])[0]).toEqual({ handle: "Concierge", project: "Q", label: "Concierge" });
     expect(to("@Concierge hi", plain, [other, plain])).toBe("P");
     expect(to("@Concierge hi", other, [other, plain])).toBe("Q");
@@ -339,6 +339,18 @@ describe("beadMentions", () => {
     expect(found[0].snippet.length).toBeLessThanOrEqual(111);
     expect(beadMentions(turns(events), "yoke-7k2.4").map((m) => m.key)).toEqual(["m2", "m1"]);
     expect(beadMentions(turns(events), "yoke-zzz")).toEqual([]);
+  });
+
+  it("finds messages that write the id by kind (task-7k2, epic-7k2) as the chat pills them", () => {
+    const typed = [
+      ev({ type: "sent", id: "t1", at: 10, text: "what about task-7k2?", to: "p", label: "AD", author: me }),
+      ev({ type: "reply", id: "t1", at: 20, file: "a", seq: null, is_final: true, text: "Filed epic-7k2.4 and task-7k2 for this." }),
+      ev({ type: "sent", id: "t2", at: 30, text: "unrelated 7k2 talk", to: "p", label: "AD", author: me }),
+    ];
+    const found = beadMentions(turns(typed), "yoke-7k2");
+    expect(found.map((m) => m.key)).toEqual(["t1#0", "t1"]);
+    expect(found[0].snippet).toBe("Filed epic-7k2.4 and task-7k2 for this.");
+    expect(beadMentions(turns(typed), "yoke-7k2.4").map((m) => m.key)).toEqual(["t1#0"]);
   });
 
   it("reads the message's Markdown: no ** or backticks in the snippet, even where it cuts a bold run", () => {

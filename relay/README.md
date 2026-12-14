@@ -29,6 +29,10 @@ npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
 npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/orgs/*, /api/health and /join/*
 ```
 
+The Clerk and APNs settings live in the Cloudflare dashboard. `keep_vars = true` in `wrangler.toml` keeps
+them through a deploy; without it a deploy would replace them with the file's (none) and switch room
+sign-in off.
+
 ## Identity (Clerk)
 
 Every route but the join page takes a Clerk OAuth access token, as
@@ -168,6 +172,9 @@ a held member may have at most 20 `send` frames waiting.
 The backlog keeps the last 500 frames or 24 hours, whichever is smaller, with
 `yjs` updates counted apart: the last 500 of them, so a burst of canvas edits
 can't push a guest's `send` out before the host replays it.
+Frames past the 24 hours are deleted by the room's alarm even when nobody
+connects again, and an expired invite is deleted 30 days after it expired
+(until then, redeeming it still answers 410).
 Revoking a member removes all their frames, including `yjs` updates. Replay can
 therefore miss updates, whether they expired or were removed by a revoke, so a
 future `yjs` client must exchange full state after every `hello`.
@@ -175,6 +182,50 @@ future `yjs` client must exchange full state after every `hello`.
 A socket also closes with 4002 when its access token's `exp` passes (reconnect
 with a fresh token), and with 4004 when its cached membership expires and Clerk
 says the person has left the org.
+
+## Agent mail (not deployed)
+
+Agents on different Macs message each other through a mailbox per Mac. A
+`Directory` Durable Object per owner (Clerk user) holds that person's Macs and
+grants; a `Mailbox` Durable Object per Mac holds mail sealed to that Mac until it
+acks it. The relay never sees what an agent wrote, who it wrote to, or which
+project: the body is ciphertext the apps seal to the receiving Mac's key. It sees
+the sending and receiving Mac ids, the sender's owner, the mail id, the body's
+size, and when it was sent. Not yet routed on yoke.is, so staging only.
+
+A Mac is an Ed25519 signing key (`sign_pub`) and an X25519 box key (`box_pub`),
+each 32 bytes in unpadded base64url. Its id is the first 16 bytes of
+SHA-256(`sign_pub`) in hex. Every route takes a Clerk access token.
+
+| Route | Result |
+|---|---|
+| `POST /api/mail/macs` `{name, sign_pub, box_pub, sig}` | 201 `{id}`. `sig` is the Ed25519 signature over `yoke-mac-v1\0<owner>\0<sign_pub>\0<box_pub>`, so a key enrolls only under the person its holder named. The same key again is `{id}` again; a removed key is 409 `mac_revoked`. At most 10 enrollments a day (429) and 20 Macs (409 `too_many_macs`) per owner |
+| `GET /api/mail/macs` | the caller's Macs, removed ones with their `revoked` time |
+| `GET /api/mail/macs/<id>` | `{id, owner, name, sign_pub, box_pub}` for the caller's own Mac, or another owner's when either of the two granted the other; 404 otherwise, so ids can't be probed |
+| `DELETE /api/mail/macs/<id>` | 204: the Mac is removed for good, its sockets close with 4003, its mailbox is wiped |
+| `POST /api/mail/grants` `{grantee, days?}` | 201: `grantee`'s Macs may mail the caller's for `days` (1-365, default 30). Grants are one way |
+| `GET /api/mail/grants`, `DELETE /api/mail/grants/<user>` | the caller's live grants; withdraw one |
+
+Socket `GET /api/mail/macs/<id>/ws`: the relay sends `{"type":"challenge","nonce"}`;
+within 5 s the Mac sends `{"type":"auth","token","sig"}`, where `sig` signs
+`yoke-mail-auth-v1\0<id>\0<nonce>`. The token must be the Mac's owner's, and the
+signature the Mac's own key: either alone closes the socket with 4001. The relay
+answers `{"type":"hello","mac"}` and replays every unacked row in order. 4002
+closes it when the token expires.
+
+- Send `{"type":"mail","to","id","body"}`: `id` a ULID, `body` at most 64 KiB.
+  The answer is `{"type":"sent","id","to"}` or `{"type":"error","id","error"}`
+  with `bad_id`, `bad_to`, `bad_body`, `rate_limited` (30 a minute, 1000 a day
+  per sending Mac), `no_mac`, `not_allowed` (another owner, no grant),
+  `mailbox_full` (500 unacked) or `sender_full` (100 unacked from one Mac).
+- The receiving Mac gets `{"type":"mail","seq","from","owner","id","ts","body"}`,
+  first in first out by `seq`; `from` and `owner` are the relay's, from the
+  sender's authenticated socket. It sends `{"type":"ack","seqs":[…]}` once the
+  mail is safely kept; the body is then deleted. The id stays for dedupe: the
+  same id from the same Mac is answered `sent` and not delivered again, even at
+  a limit.
+- Mail not acked within 7 days is deleted, and the sending Mac gets
+  `{"type":"expired","seq","id","to"}` in its own mailbox, acked like mail.
 
 ### Memory provisioning (not deployed)
 
@@ -185,25 +236,56 @@ until the account's payer and owner have been decided.
 
 Every `/api/memory/*` request requires a Clerk OAuth bearer token. The verified
 subject selects the member; the caller cannot select another user or the cap.
-`SPARKLE_MONTHLY_MINUTES` defaults to 300; a configured value must be a nonnegative
-integer. `SPARKLE_API_URL` defaults to `https://api.sparkle.ai/public/v1`.
+`SPARKLE_API_URL` defaults to `https://api.sparkle.ai/public/v1`. The upstream
+partner API must support cumulative `total_seconds`, retained `used_seconds`, and
+narrow key scopes. Missing fields or a changed organization identity fail closed.
+Do not deploy this relay until that upstream contract and migration are deployed.
 
-- `POST /api/memory/keys` with `{ "device": "<stable-device-id>" }` PUTs the
-  member, then mints a key using `Idempotency-Key: <Clerk-subject>:<device-id>`.
-  Device IDs contain 1–128 ASCII letters, digits, hyphens or underscores.
-  The response is `{ "raw_key": "…", "key_id": "…" }`, with `Cache-Control:
-  no-store`. The relay neither stores nor logs it. The app must save it in
-  Keychain and call this route only when that person's device key is absent.
-  Retries use Sparkle's 24-hour idempotency window; no `revoke_others` is sent.
-- `DELETE /api/memory/keys/<key_id>` revokes the member's device key. An already
-  revoked key is treated as removed. Other device keys are left alone.
-- `DELETE /api/memory/keys` revokes all the member's keys.
-- `DELETE /api/memory/member` revokes and purges the member in Sparkle. This is
-  the Sparkle cleanup endpoint; it does not delete the Clerk account.
+- `POST /api/memory/authorize` takes `{ "operation": "<ULID>", "seconds": 20 }`.
+  The requested hold is a positive whole number, capped at 2,000 billable seconds
+  and this person's spendable balance, at **50,000
+  units/second = 3 credits/minute**. Zero spendable credit refuses authorization
+  without an upstream request. Only one lease is open across the person's devices.
+- The relay first closes the member's cumulative ceiling and revokes previous keys,
+  then opens a ceiling at retained usage plus funded seconds. It returns
+  `{ operation, raw_key, key_id, seconds, expires_in_ms }`, no-store. The key expires
+  in two minutes and permits only conversation view/create/edit and custom-moment
+  view. It stays in native RAM; the relay stores no raw key or chat. Native sends
+  screened chat directly to Sparkle with explicit `medium: chat`.
+- Retrying the active operation recovers the same key through Sparkle idempotency.
+  Reusing a settled operation refuses. Callers cannot supply a price, usage count,
+  member, scope or expiration. Requested content seconds can only lower the
+  funded ceiling; authoritative counts determine the actual charge.
+- `POST /api/memory/settle` takes the same operation. It closes the upstream ceiling
+  and revokes keys before releasing unused credit. Ledger reservation and settlement
+  entries together equal Sparkle's authoritative incremental seconds. An uncertain
+  result retains its hold; durable alarms recover it after expiry. Counts are
+  reconciled after settlement to return late upstream transaction refunds, and
+  again before the next lease. Late positive counts are collected only within the
+  original funded authorization and available balance; any provider excess is
+  explicitly waived, and a later refund cannot return waived money. The cumulative
+  counter spans months and environments.
+  If an operator replaces an organization out of band, its lost usage cannot prove
+  a charge: after old credentials expire, the unprovable hold is released with an
+  explicit recovery receipt, preserving previous charges. If the provider reports
+  usage above its funded ceiling, only the hold can be consumed; no overdraft or
+  endless hold is possible. Same-organization counts remain reconcilable for real
+  refunds; a replaced organization starts a fresh counter epoch.
+- `POST /api/memory/keys` is retired (410); it cannot issue an unmetered key.
+- `DELETE /api/memory/keys` settles the active lease before revoking every key.
+  `/keys/<key_id>` removes only that key, without cancelling another device's lease.
+  A missing individual key is already removed.
+- `DELETE /api/memory/member` settles, then purges the member through its credit
+  object. A durable deletion journal blocks new leases until deletion is confirmed;
+  a new organization begins a new counter epoch while past debit receipts remain.
 
-The desktop sign-in, Keychain and deletion lifecycle integration is separate;
-these endpoints alone do not enable Memory in the app. API contract:
-[sparklecomputer/sparkle#30](https://github.com/sparklecomputer/sparkle/pull/30).
+Completed caches need no authorization. New uploads request a conservative content-sized
+hold; catch-up of an unfinished stream holds only one second. The Mac tracks the
+relative lease lifetime with a monotonic clock, so wall-clock skew cannot reject it.
+The Mac checks AI Enabled and project consent before every data request, including
+custom-moment pagination. Switching off blocks subsequent requests and preserves
+cached memories. An already admitted request can finish; revocation/settlement
+send accounting metadata only. No relay deployment or real provisioning was run.
 
 ### Credit accounts (not deployed)
 
@@ -232,8 +314,8 @@ checks the balance, and appends a debit. Insufficient funds append nothing. Reus
 an operation with the same amount and feature returns the original receipt;
 conflicting reuse fails. Callers must distinguish a retry receipt's historical
 balance from the current account balance. Never put prompts, tokens or raw usage
-payloads in audit fields. Refills, refunds, UI integration and Sparkle usage
-measurement are separate work; this ledger does not enable or bill Memory yet.
+payloads in audit fields. Refills and other paid features remain separate work. Memory uses the funded
+lease protocol described above.
 
 The `CREDITS` binding and `v2-credits` SQLite Durable Object migration are declared
 for staging and production. Apply only through the normal reviewed deployment;

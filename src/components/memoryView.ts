@@ -7,7 +7,7 @@ import { call, render, setMode, setView } from "../app";
 import type { Bead } from "../boardLogic";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { chatKey, creditLine, memoryItems, passes, missingNote, savedItems, type Category, type Filter, type Item, type MemoryState, type SavedMemory } from "../memoryLogic";
+import { chatKey, creditLine, memoryItems, passes, missingNote, savedItems, type Category, type Filter, type Item, type MemoryState, type MomentFeedback, type SavedMemory } from "../memoryLogic";
 import { mapGraph, neighborhood, visit, goBack, type MemoryGraph, type MemoryNavigation, type Thought } from "../memoryMapLogic";
 import { memoryMap, disposeMemoryMap } from "./memoryMap";
 import { memoryLinks } from "../memoryLinksLogic";
@@ -40,6 +40,51 @@ interface Loaded {
   failed?: Map<string, string>;
 }
 const loaded = new Map<string, Loaded>();
+const feedbackPending = new Set<string>();
+const feedbackWrites = new Map<string, Promise<void>>();
+const feedbackErrors = new Map<string, string>();
+
+function giveFeedback(p: Project, moment: string, dismissed: boolean, expected: number | null = null): Promise<void> {
+  const previous = feedbackWrites.get(p.id);
+  if (previous) return previous;
+  const work = writeFeedback(p, moment, dismissed, expected);
+  feedbackWrites.set(p.id, work);
+  void work.finally(() => { if (feedbackWrites.get(p.id) === work) feedbackWrites.delete(p.id); });
+  return work;
+}
+
+async function writeFeedback(p: Project, moment: string, dismissed: boolean, expected: number | null) {
+  if (feedbackPending.has(p.id)) return;
+  feedbackPending.add(p.id);
+  feedbackErrors.delete(p.id);
+  render();
+  try {
+    const feedback = await call<MomentFeedback[]>("memory_feedback", { id: p.id, moment, dismissed, expected });
+    const current = loaded.get(p.id)?.memory;
+    if (current && current !== "loading" && current.state === "ready") current.feedback = feedback;
+  } catch (error) {
+    feedbackErrors.set(p.id, (error as UiError).message);
+  } finally {
+    feedbackPending.delete(p.id);
+    render();
+  }
+}
+
+function feedbackNotes(p: Project, m: MemoryState | "loading"): HTMLElement {
+  const box = h("div", { class: "mem-feedback", "aria-live": "polite" });
+  const error = feedbackErrors.get(p.id);
+  if (error) box.append(h("p", { class: "mem-error" }, error));
+  if (m === "loading" || m.state !== "ready" || !m.feedback?.length) return box;
+  const details = h("details", {}, h("summary", {}, `Dismissed finds (${m.feedback.length})`));
+  for (const action of m.feedback) {
+    const moment = m.moments.find((item) => item.id === action.moment);
+    const undo = button("Undo dismissal", () => void giveFeedback(p, action.moment, false, action.action));
+    undo.disabled = feedbackPending.has(p.id);
+    details.append(h("p", {}, moment?.title || moment?.text || "Found moment", ` — dismissed by ${action.actor} on ${new Date(action.at).toLocaleString()}. `, undo));
+  }
+  box.append(details);
+  return box;
+}
 let filter: Filter = "all";
 /** The saved memory open for editing, and the one a chat pill asked to show. */
 let editing: string | null = null;
@@ -89,6 +134,8 @@ async function load(p: Project, redraw = true) {
   const was = loaded.get(p.id);
   loaded.set(p.id, { memory: "loading", beads: was?.beads ?? [], saved: was?.saved ?? "loading", failed: was?.failed });
   if (redraw) render();
+  // Reopening while feedback is being written must read after that write, not restore a stale view.
+  await feedbackWrites.get(p.id);
   const [memory, beads, saved] = await Promise.allSettled([
     call<MemoryState>("memory_read", { id: p.id }),
     call<Bead[]>("beads_list", { id: p.id }),
@@ -110,7 +157,7 @@ async function load(p: Project, redraw = true) {
  *  a save's list reload must not land after a later one's, so a Save clicked last always wins. */
 const saving = new Map<string, Promise<void>>();
 const pendingDrafts = new Map<string, Set<symbol>>();
-export const memoryBlocksRestart = () => drafts.size > 0 || saving.size > 0;
+export const memoryBlocksRestart = () => drafts.size > 0 || saving.size > 0 || feedbackPending.size > 0;
 
 function save(p: Project, key: string, text: string, priority: number | null): Promise<void> {
   const mine = session;
@@ -170,6 +217,10 @@ async function write(p: Project, key: string, text: string, priority: number | n
 function revealFocus() {
   if (!focusKey) return;
   const row = document.querySelector(`.memory [data-id="${CSS.escape(`mem:${focusKey}`)}"]`);
+  if (!row) {
+    document.querySelector<HTMLButtonElement>(`.mem-timeline [data-id="${CSS.escape(focusKey)}"] .mem-pill`)?.click();
+    return;
+  }
   row?.scrollIntoView({ block: "nearest" });
   row?.querySelector<HTMLTextAreaElement>("textarea")?.focus();
 }
@@ -201,7 +252,7 @@ function explore(project: string, id: string, focus = true) {
 }
 
 function destination(p: Project, node: Thought): HTMLElement {
-  if (node.bead) return beadChip(node.bead, p.id, { priority: false });
+  if (node.bead) return beadChip(node.bead, p.id);
   if (node.message) return messagePill(node.message, (key) => showInChat(p.id, key));
   return memoryPill(node.item!.key ?? node.item!.id, () => {
     if (!chooseThought(p.id, node.id)) return;
@@ -231,10 +282,10 @@ export function memoryView(p: Project): HTMLElement {
   const got = loaded.get(p.id) ?? { memory: "loading", beads: [], saved: "loading" };
   const m = got.memory;
   const known = new Set(got.beads.map((b) => b.id));
-  const found = m !== "loading" && m.state === "ready" ? memoryItems(m.moments, known, "all") : [];
+  const found = m !== "loading" && m.state === "ready" ? memoryItems(m.moments.filter((item) => !m.feedback?.some((action) => action.moment === item.id)), known, "all") : [];
   const allSaved = Array.isArray(got.saved) ? savedItems(got.saved, known, "all") : [];
   const saved = allSaved.filter((item) => passes(item.source, filter));
-  const graph = mapGraph([...allSaved, ...found], got.beads, here.turns, chat.threads.get(p.id) ?? []);
+  const graph = mapGraph([...allSaved, ...found], got.beads, here.turns, chat.threads.get(p.id) ?? [], p.name);
   const historyItems = graph.items.filter((item) => passes(item.source, filter));
   graphs.set(p.id, graph);
   const nav = navFor(p.id);
@@ -243,13 +294,12 @@ export function memoryView(p: Project): HTMLElement {
     const target = graph.nodes.has(savedId) ? savedId : graph.nodes.has(foundId) ? foundId : null;
     if (target) {
       visit(nav, target);
-      if (target === foundId) { edit(null); focusKey = null; }
+      if (target === foundId) edit(null);
       requestedKey = null;
     } else if (m !== "loading" && got.saved !== "loading") requestedKey = null;
   }
   if ((!nav.focus || !graph.nodes.has(nav.focus)) && m !== "loading" && got.saved !== "loading") {
-    const first = graph.items.find((it) => it.origin === "saved" && (it.beads.length || it.message)) ?? graph.items[0];
-    nav.focus = first ? `item:${first.id}` : null;
+    nav.focus = "project";
   }
   const view = neighborhood(graph, nav.focus);
   const scoped = historyItems.filter((it) => view?.visible.has(`item:${it.id}`));
@@ -263,7 +313,7 @@ export function memoryView(p: Project): HTMLElement {
     savedNotes(got, saved),
     historyItems.length ? timeline(p, nav.contextOnly ? scoped : historyItems, nav.focus) : h("p", { class: "mem-note" }, emptyNote(m)));
   const body = h("div", { class: "mem-body" }, memoryMap(graph, nav, (id) => explore(p.id, id), () => { goBack(nav, graph); requestedKey = null; focusKey = null; edit(null); render(); revealThought(nav.focus, true); }, (node) => destination(p, node)), history);
-  return h("main", { class: "memory" }, head(), h("p", { class: "mem-redaction" }, "When chat is sent to Sparkle, secret-looking strings are replaced with [REDACTED SECRET]. This screen may miss secrets and may also hide ordinary hashes, identifiers or paths."), sparkleNote(p, m), body);
+  return h("main", { class: "memory" }, head(), h("p", { class: "mem-redaction" }, "When chat is sent to Sparkle, secret-looking strings are replaced with [REDACTED SECRET]. This screen may miss secrets and may also hide ordinary hashes, identifiers or paths."), sparkleNote(p, m), feedbackNotes(p, m), body);
 }
 
 /** What the empty timeline says: what is happening, or what would fill it. */
@@ -278,14 +328,14 @@ function emptyNote(m: MemoryState | "loading"): string {
 function sparkleNote(p: Project, m: MemoryState | "loading"): HTMLElement | null {
   if (m === "loading") return null;
   if (m.state === "ready") {
-    const words = [missingNote(m.missing), m.reading ? "Sparkle is still reading the newest lines. Open Memory again in a minute for what it finds in them." : null].filter((w) => w !== null);
-    return words.length ? h("div", { class: "mem-notice" }, ...words.map((w) => h("span", {}, w))) : null;
+    const words = [m.notice ?? null, missingNote(m.missing), m.reading ? "Sparkle is still reading the newest lines. Open Memory again in a minute for what it finds in them." : null].filter((w) => w !== null);
+    return words.length ? h("div", { class: "mem-notice" }, ...words.map((w) => h("span", {}, w)), m.notice ? m.notice === "AI Enabled is off on this Mac." ? toSettings() : button("Try again", () => void load(p), "") : null) : null;
   }
   if (m.state === "error") return h("div", { class: "mem-notice" }, h("span", {}, m.message), button("Try again", () => void load(p), ""));
   const words =
     m.state === "off"
       ? "Sparkle is off for this project, so only saved memories show. Turn it on in Settings, under Memory, to find the decisions, memories and actions in the chat."
-      : "Add a Sparkle API key in Settings, under Memory, to find the decisions, memories and actions in the chat.";
+      : "Sign in to Yoke and check AI Enabled and your credits in Settings to read this chat.";
   return h("div", { class: "mem-notice" }, h("span", {}, words), toSettings());
 }
 
@@ -428,7 +478,7 @@ function sourcePills(it: Item, primary: string | null): HTMLElement[] {
   const project = here.project;
   const links = memoryLinks(it, loaded.get(project)?.beads ?? [], here.turns, chat.threads.get(project) ?? []);
   return [
-    ...links.beads.map((id) => beadChip(id, project, { priority: false })),
+    ...links.beads.map((id) => beadChip(id, project)),
     ...links.chats.filter((key) => key !== primary).map((key) => messagePill(key, (key) => showInChat(project, key))),
   ];
 }
@@ -452,6 +502,9 @@ function timeline(p: Project, items: Item[], selected: string | null): HTMLEleme
       list.append(row); continue;
     }
     const k = KIND[it.category];
+    const dismiss = button("Dismiss find", () => void giveFeedback(p, it.id, true), "mem-dismiss");
+    dismiss.disabled = feedbackPending.has(p.id);
+    dismiss.title = "Hide this find locally. You can undo it in Dismissed finds.";
     const row = h(
       "li",
       { class: `mem-row ${it.category}${selected === `item:${it.id}` ? " on" : ""}`, "data-id": it.id, "data-thought": `item:${it.id}` },
@@ -462,6 +515,7 @@ function timeline(p: Project, items: Item[], selected: string | null): HTMLEleme
           explore(p.id, `item:${it.id}`);
         }) : null,
         credit(it, true),
+        dismiss,
       ),
     );
     list.append(row);
@@ -471,6 +525,9 @@ function timeline(p: Project, items: Item[], selected: string | null): HTMLEleme
 
 /** For tests. */
 export function resetMemory() {
+  feedbackWrites.clear();
+  feedbackPending.clear();
+  feedbackErrors.clear();
   drafts.clear();
   disposeMemoryMap();
   navigation.clear();

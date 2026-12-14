@@ -1,3 +1,4 @@
+import { installCommandPalette } from "./commandPalette";
 import { watchRelay, watchRooms } from "./room";
 import { call, loadProjects, onRender, refreshProject, selectedProject, state, type GuestView } from "./app";
 import { becomeGuest, watchGuest, watchJoinLinks, welcome } from "./guest";
@@ -6,6 +7,7 @@ import { button, h, keepingFocus } from "./dom";
 import { keepingScroll } from "./scroll";
 import { addForm } from "./components/addForm";
 import { agentsPanel } from "./components/agentsPanel";
+import { deployView } from "./components/deployView";
 import { boardView } from "./components/boardView";
 import { leaveMemory, memoryView } from "./components/memoryView";
 import { chatView, dropScrollers, tickClocks } from "./components/chatView";
@@ -26,7 +28,7 @@ import { updateSafety } from "./updateSafety";
 import { startUpdates, updatePrompt, whatsNewModal } from "./components/versionLabel";
 import { reportModal } from "./components/reportProblem";
 import { dialogOverlay } from "./components/dialogs";
-import { loadPanes, paneHandle } from "./components/panes";
+import { loadPanes, paneHandle, showPanel } from "./components/panes";
 import { loadPerson, signInOverlay } from "./signin";
 import { logUiErrors } from "./uiErrors";
 import { stopBar, watchStop } from "./stop";
@@ -99,6 +101,7 @@ function draw(top: HTMLElement[]) {
       // The way back to installing tools and opening a first kitchen.
       state.loaded ? button("Host setup", () => void startSetup(), "link") : null,
     );
+  else if (state.view === "deploy" && state.role !== "guest") main = deployView(p);
   else if (state.view === "board") main = boardView(p);
   else if (state.view === "memory" && state.role !== "guest") main = memoryView(p);
   else {
@@ -112,12 +115,14 @@ function draw(top: HTMLElement[]) {
   const ids = new Set(state.projects.map((x) => x.id));
   dropComposers(ids);
   dropScrollers(ids);
+  showPanel(!!panel);
   root.replaceChildren(
     ...top,
     h("div", { class: `window${panel ? "" : " no-panel"}` }, sidebar(), toolbar(), main, panel, paneHandle("side"), panel ? paneHandle("panel") : null, liveOverlay(), dialogOverlay(), updatePrompt(), whatsNewModal(), reportModal(), signInOverlay()),
   );
 }
 
+installCommandPalette();
 logUiErrors();
 onRender(render);
 loadPanes();

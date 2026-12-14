@@ -55,7 +55,7 @@ it("ships Medium and persists a Very high merge threshold on reload", async () =
  expect(select.value).toBe("medium");
  expect([...select.options].map(o=>o.textContent)).toEqual(["Low","Medium","High","Very high"]);
  select.value="very-high";select.dispatchEvent(new Event("change"));
- el.querySelector<HTMLButtonElement>('.save-risk-levels')!.click();
+ el.querySelector<HTMLButtonElement>('.save-autonomy')!.click();
  await vi.waitFor(()=>expect(threshold).toBe("very-high"));
  closeSettings();el.remove();
  const fresh=settingsView(call as never);document.body.append(fresh);

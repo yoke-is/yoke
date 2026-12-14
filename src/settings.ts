@@ -1,6 +1,8 @@
 // Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the toolbar's Add agent.
+import { capacitySection } from "./capacity";
 import { aiSettings } from "./aiSettings";
 import "./settings.css";
+import { AUTONOMY_LEVELS, autonomyState, autonomyOverrides, type RiskCode, type RiskSettings } from "./autonomyLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import type { UiError } from "./logic";
 import { autoRetire } from "./agents";
@@ -13,6 +15,7 @@ import { state } from "./app";
 import { voiceprintSection } from "./voiceprint";
 import { instructionUpdatesSection } from "./instructionUpdates";
 import { stop } from "./stop";
+import { momentNoise } from "./momentNoise";
 import { stopNote } from "./stopLogic";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -35,7 +38,7 @@ interface SettingsData {
   auto_update: boolean;
   guidelines: string;
   risk_levels_error?: string | null;
-  risk_levels?: { low: string; medium: string; high: string; very_high: string; ask_before_merging_at?: "low" | "medium" | "high" | "very-high" };
+  risk_levels?: RiskSettings;
   replacements?: Replacement[];
   /** Where an unreadable replacements file was moved aside to. */
   replacements_moved?: string | null;
@@ -70,6 +73,15 @@ let removeScrollListener: (() => void) | null = null;
 let disposeAi: (() => void) | null = null;
 let cancelTry: (() => void) | null = null;
 
+let requestedSection: string | null = null;
+let revealSection: (() => void) | null = null;
+
+/** Select a Settings section, including one whose integration is still loading. */
+export function focusSettingsSection(label: string) {
+  requestedSection = label;
+  revealSection?.();
+}
+
 /** The Settings screen; built once while open so typing survives re-renders. */
 export function settingsView(call: Call): HTMLElement {
   if (view) return view;
@@ -77,7 +89,8 @@ export function settingsView(call: Call): HTMLElement {
   view = el;
   const nav = h("nav", { class: "settings-nav", "aria-label": "Settings sections" });
   const content = h("div", { class: "settings-content" });
-  let currentSection = "Guidelines";
+  let currentSection = "Autonomy";
+  let settingsLoaded = false;
   let sections: HTMLElement[] = [];
   const updateNav = () => {
     const next = [...content.children].filter((part): part is HTMLElement => part instanceof HTMLElement && part.tagName === "SECTION" && !part.hidden && !!part.querySelector("h2"));
@@ -95,6 +108,7 @@ export function settingsView(call: Call): HTMLElement {
       return button;
     }));
     highlight(currentSection);
+    revealSection?.();
   };
   const highlight = (label: string) => {
     currentSection = label;
@@ -102,6 +116,21 @@ export function settingsView(call: Call): HTMLElement {
       if (button.textContent === label) button.setAttribute("aria-current", "location");
       else button.removeAttribute("aria-current");
     }
+  };
+  revealSection = () => {
+    if (!settingsLoaded) return;
+    const target = sections.find((part) => part.querySelector("h2")?.textContent === requestedSection);
+    if (!target) return;
+    const label = requestedSection!;
+    queueMicrotask(() => {
+      if (!target.isConnected || requestedSection !== label) return;
+      requestedSection = null;
+      target.scrollIntoView({ block: "start" });
+      highlight(label);
+      const focus = target.querySelector<HTMLElement>("input:not([disabled]), textarea:not([disabled]), button:not([disabled]), select:not([disabled])") ?? target;
+      if (focus === target) target.setAttribute("tabindex", "-1");
+      focus.focus({ preventScroll: true });
+    });
   };
   const onScroll = (event: Event) => {
     const scroller = event.target;
@@ -131,6 +160,7 @@ export function settingsView(call: Call): HTMLElement {
     } catch (e) {
       status = `Can't load settings: ${msg(e)}`;
     }
+    settingsLoaded = true;
     beforeDraw?.();
     draw();
   };
@@ -156,21 +186,68 @@ export function settingsView(call: Call): HTMLElement {
   const ai = aiSettings(call);
   disposeAi = ai.dispose;
   const accounts = accountsSection(call);
+  const capacity = capacitySection(call);
   const phone = phoneSection(call);
   const onePassword = onePasswordSection(call);
   const yourVoice = voiceprintSection(call);
   const guidelines = h("textarea", { name: "guidelines", rows: "5", "aria-label": "Guidelines", placeholder: "For example: Lead with what needs me. Keep replies short." });
   const instructions = h("textarea", { name: "instructions", rows: "8", "aria-label": "Instructions for new agents", spellcheck: "false" });
-  const sparkleKey = h("input", { type: "password", name: "sparkle_key", "aria-label": "Sparkle API key", autocomplete: "off", spellcheck: "false" });
-  let replacingSparkleKey = false;
-  const focusSparkleKey = () => {
-    (el.querySelector<HTMLInputElement>('input[name="sparkle_key"]') ?? el.querySelector<HTMLButtonElement>("button.replace-sparkle-key"))?.focus({ preventScroll: true });
-  };
   const riskNames = { low: "Low", medium: "Medium", high: "High", very_high: "Very high" } as const;
   const riskInputs = Object.entries(riskNames).map(([key, name]) => ({ key: key as keyof typeof riskNames, name, input: h("textarea", { name: `risk-${key}`, rows: "3", maxlength: "8000", "aria-label": `${name} risk definition` }) }));
   const mergeThreshold = h("select", { "aria-label": "Ask before merging at" }, ...Object.entries(riskNames).map(([key, name]) => h("option", { value: key.replace("_", "-") }, name)));
   let risksLoaded = false;
   let risksSaving = false;
+  const autonomySlider = h("input", { type: "range", min: "0", max: "4", step: "1", value: "2", "aria-label": "How autonomous should Yoke be?" });
+  const actionThreshold = h("select", { "aria-label": "Ask before other actions at" }, ...Object.entries(riskNames).map(([key, name]) => h("option", { value: key.replace("_", "-") }, name)));
+  const automaticDeploys = h("input", { type: "checkbox", "aria-label": "Automatic deploys" });
+  const autonomyTitle = h("strong", { class: "autonomy-title" });
+  const autonomyDescription = h("p", { class: "help" });
+  const overrides = h("ul", { class: "autonomy-overrides", "aria-label": "Autonomy overrides" });
+  const track = h("div", { class: "autonomy-track" }, autonomySlider);
+  let autonomyLoaded = false;
+  const updateAutonomy = () => {
+    const index = Number(autonomySlider.value), profile = AUTONOMY_LEVELS[index];
+    const custom = autonomyOverrides(index, mergeThreshold.value as RiskCode, actionThreshold.value as RiskCode, automaticDeploys.checked);
+    const label = profile.name + (custom.length ? "-ish" : "");
+    autonomyTitle.textContent = label;
+    autonomyDescription.textContent = (custom.length ? `${profile.name} defaults: ` : "") + profile.description;
+    autonomySlider.setAttribute("aria-valuetext", label);
+    track.classList.toggle("custom", custom.length > 0);
+    overrides.replaceChildren(...custom.map(text => h("li", {}, text)));
+    overrides.hidden = !custom.length;
+  };
+  autonomySlider.addEventListener("input", () => {
+    const profile = AUTONOMY_LEVELS[Number(autonomySlider.value)];
+    mergeThreshold.value = profile.merge;
+    actionThreshold.value = profile.act;
+    automaticDeploys.checked = profile.deploy;
+    updateAutonomy();
+  });
+  for (const input of [mergeThreshold, actionThreshold, automaticDeploys]) input.addEventListener("change", updateAutonomy);
+  const setRiskSaving = (busy: boolean) => {
+    risksSaving = busy;
+    for (const input of [autonomySlider, mergeThreshold, actionThreshold, automaticDeploys]) input.disabled = busy || !data?.risk_levels || !!data.risk_levels_error;
+    for (const button of el.querySelectorAll<HTMLButtonElement>(".save-risk-levels, .save-autonomy")) button.disabled = busy || (button.classList.contains("save-autonomy") && (!data?.risk_levels || !!data.risk_levels_error));
+  };
+  const autonomySave = btn("Save autonomy", async () => {
+    if (risksSaving || !data?.risk_levels || data.risk_levels_error) return;
+    const definitions = { ...data.risk_levels, autonomy: AUTONOMY_LEVELS[Number(autonomySlider.value)].code, ask_before_merging_at: mergeThreshold.value, ask_before_acting_at: actionThreshold.value, automatic_deploys: automaticDeploys.checked };
+    setRiskSaving(true);
+    try { await save(() => call("set_risk_levels", { definitions }), "Saved autonomy."); }
+    finally { setRiskSaving(false); }
+  }, "save-autonomy");
+  const autonomySection = h("section", { class: "autonomy" },
+    h("h2", {}, "Autonomy"), h("label", { class: "field" }, "How autonomous should Yoke be?", autonomyTitle, track),
+    h("div", { class: "autonomy-levels", "aria-hidden": "true" }, ...AUTONOMY_LEVELS.map(p => h("span", {}, p.name))),
+    autonomyDescription, overrides,
+    h("details", {}, h("summary", {}, "Fine-tune this level"),
+      h("label", { class: "field" }, "Ask before merging at", mergeThreshold),
+      h("label", { class: "field" }, "Ask before other actions at", actionThreshold),
+      h("label", { class: "check" }, automaticDeploys, "Automatic deploys"),
+      h("p", { class: "help" }, "Risk thresholds still apply to automatic deploys. Overrides replace this level’s defaults.")),
+    h("details", {}, h("summary", {}, "What each level means"), h("dl", {}, ...AUTONOMY_LEVELS.flatMap(p => [h("dt", {}, p.name), h("dd", {}, p.description)]))),
+    h("p", { class: "help" }, "Changes apply to agents' next ticket after Save. Checks, reviews and explicit instructions still apply. Unrecoverable loss always needs approval."),
+    h("div", { class: "row" }, autonomySave));
   let guidelinesLoaded = false;
   // The replacements table as edited; saved whole on each change.
   let replacements: Replacement[] | null = null;
@@ -266,8 +343,16 @@ export function settingsView(call: Call): HTMLElement {
     }
     if (d?.risk_levels && !risksLoaded) {
       for (const { key, input } of riskInputs) input.value = d.risk_levels[key];
-      mergeThreshold.value = d.risk_levels.ask_before_merging_at ?? "medium";
       risksLoaded = true;
+    }
+    if (d?.risk_levels && !autonomyLoaded) {
+      const saved = autonomyState(d.risk_levels);
+      autonomySlider.value = String(saved.index);
+      mergeThreshold.value = saved.merge;
+      actionThreshold.value = saved.act;
+      automaticDeploys.checked = saved.deploy;
+      autonomyLoaded = true;
+      updateAutonomy();
     }
     if (d && !guidelinesLoaded) {
       guidelines.value = d.guidelines;
@@ -317,49 +402,17 @@ export function settingsView(call: Call): HTMLElement {
       });
       return h("label", { class: "check" }, box, `Send ${p.name}'s chat to Sparkle`);
     });
-    sparkleKey.placeholder = "spk_live_…";
-    const saveKey = async (key: string, done: string) => {
-      // WebKit may blur to the body before a clicked button's handler runs.
-      const beganOnBody = document.activeElement === document.body;
-      let restoreFocus = false;
-      await save(async () => {
-        await call("set_sparkle_key", { key });
-        sparkleKey.value = "";
-        replacingSparkleKey = false;
-      }, done, () => {
-        // Capture focus after both calls settle, immediately before rebuilding the controls.
-        restoreFocus = keyControl.contains(document.activeElement) || (beganOnBody && document.activeElement === document.body);
-      });
-      if (restoreFocus && el.isConnected && document.activeElement === document.body) focusSparkleKey();
-    };
-    const saveSparkleKey = btn("Save", () => {
-      const key = sparkleKey.value.trim();
-      if (key) void saveKey(key, "Saved the Sparkle key in your Keychain.");
-    });
-    saveSparkleKey.disabled = !sparkleKey.value.trim();
-    sparkleKey.oninput = () => (saveSparkleKey.disabled = !sparkleKey.value.trim());
-    const keyControl = d?.sparkle?.has_key && !replacingSparkleKey
-      ? h("div", { class: "field" }, "Sparkle API key", h("div", { class: "row" },
-          h("span", { role: "status", "aria-label": "Sparkle API key status" }, "Saved in Keychain"),
-          btn("Replace", () => {
-            replacingSparkleKey = true;
-            sparkleKey.value = "";
-            draw();
-            sparkleKey.focus();
-          }, "replace-sparkle-key"),
-          btn("Remove", () => void saveKey("", "Removed the Sparkle key.")),
+    const keyControl = d?.sparkle?.has_key
+      ? h("div", { class: "field" }, "Legacy Sparkle key", h("div", { class: "row" },
+          h("span", { role: "status", "aria-label": "Sparkle API key status" }, "Saved in Keychain; Memory uses credits"),
+          btn("Remove", () => void save(() => call("set_sparkle_key", { key: "" }), "Removed the legacy Sparkle key.")),
         ))
-      : h("label", { class: "field" }, "Sparkle API key", h("span", { class: "row" }, sparkleKey, saveSparkleKey,
-          d?.sparkle?.has_key ? btn("Cancel", () => {
-            replacingSparkleKey = false;
-            sparkleKey.value = "";
-            draw();
-            focusSparkleKey();
-          }) : null,
-        ));
+      : null;
 
     const parts: (Node | null)[] = [
       status ? h("p", { class: "notice" }, status) : null,
+      autonomySection,
+      ai.element,
       h(
         "section",
         {},
@@ -372,24 +425,19 @@ export function settingsView(call: Call): HTMLElement {
         h("h2", {}, "Risk levels"),
         h("p", { class: "help" }, "Your Concierges use these definitions to rate every task they file. Changes apply to their next message."),
         d?.risk_levels_error ? h("p", { class: "notice" }, d.risk_levels_error) : null,
-        h("label", { class: "field" }, "Ask before merging at", mergeThreshold),
-        h("p", { class: "help" }, "Agents ask before merging tasks at this level or higher. The default is Medium."),
         ...riskInputs.map(({ name, input }) => h("label", {}, name, input)),
         h("div", { class: "row" }, btn("Save risk levels", async () => {
           if (risksSaving) return;
-          risksSaving = true;
-          const button = el.querySelector<HTMLButtonElement>(".save-risk-levels");
-          if (button) button.disabled = true;
-          const definitions = { ...Object.fromEntries(riskInputs.map(({ key, input }) => [key, input.value])), ask_before_merging_at: mergeThreshold.value };
+          setRiskSaving(true);
+          const definitions = { ...data?.risk_levels, ...Object.fromEntries(riskInputs.map(({ key, input }) => [key, input.value])) };
           try {
             await save(() => call("set_risk_levels", { definitions }), "Saved risk levels.");
           } finally {
-            risksSaving = false;
+            setRiskSaving(false);
           }
         }, "save-risk-levels")),
       ),
       accounts,
-      ai.element,
       phone,
       h(
         "section",
@@ -403,6 +451,7 @@ export function settingsView(call: Call): HTMLElement {
         replacementTable,
         h("div", { class: "row" }, btn("Add replacement", addReplacement)),
       ),
+      capacity,
       yourVoice,
       h(
         "section",
@@ -424,11 +473,16 @@ export function settingsView(call: Call): HTMLElement {
         "section",
         {},
         h("h2", {}, "Memory"),
-        h("p", { class: "help" }, "Memory sends a project's chat to Sparkle (sparkle.ai), which finds the decisions, memories and actions in it. Nothing is sent unless you turn a project on here. Sparkle keeps what it's sent, in your Sparkle account."),
+        h("p", { class: "help" }, "Memory sends a project's chat to Sparkle (sparkle.ai), which finds the decisions, memories and actions in it. Nothing is sent unless you turn a project on here, AI Enabled is on, and credits are available. Memory costs 3 credits per minute of Sparkle's measured chat use. Sparkle keeps what it's sent in your Yoke-managed Sparkle account."),
         ...sendBoxes,
         keyControl,
+        momentNoise(call, state.projects),
       ),
       onePassword,
+      h("section", {},
+        h("h2", {}, "What leaves the Mac"),
+        h("p", { class: "help" }, "Plow: messages and project work sent to a configured alias go through this Mac's Plow agent line to that chat's participants, including other people or agents. The Concierge may send work on its own. Yoke logs every Concierge handoff and its delivery outcome in the project thread. Delivery can be unknown; Yoke never automatically resends. Delivered messages cannot be recalled. Yoke never reads Plow's credential."),
+      ),
       h(
         "section",
         {},
@@ -498,6 +552,7 @@ export function settingsView(call: Call): HTMLElement {
       ),
     ];
     content.replaceChildren(...parts.filter((x): x is Node => x !== null));
+    setRiskSaving(risksSaving);
     updateNav();
     el.replaceChildren(h("div", { class: "settings-layout" }, nav, content));
   }
@@ -511,6 +566,8 @@ export function settingsView(call: Call): HTMLElement {
 export function closeSettings() {
   cancelTry?.();
   cancelTry = null;
+  requestedSection = null;
+  revealSection = null;
   disposeAi?.();
   disposeAi = null;
   removeScrollListener?.();
