@@ -54,9 +54,11 @@ fn current_for(store: &Path, who: LocalUser) -> Result<(PathBuf, LocalUser), Str
 /// belong to no one person. The next read starts as a new person's does: the chat's recent
 /// lines go to Sparkle again, in a new conversation.
 ///
-/// A failure is logged and tried again next launch, and returns the folder still there; once
-/// it is gone, a later signed-out cache in the same place is never touched. Clearing a
-/// person's Memory tries again and reports it.
+/// A failure to remove it is logged, tried again next launch, and returns the folder still
+/// there; clearing a person's Memory tries again and reports it. Once it is gone and recorded,
+/// a later signed-out cache in the same place is never touched. If the record can't be
+/// written, `memory-accounts/` is unwritable and per-person Memory fails with it; the next
+/// launch removes the signed-out cache again, which Memory reads back from Sparkle.
 pub fn drop_legacy(store: &Path) -> Result<(), PathBuf> {
     let marker = store.join(PEOPLE).join(LEGACY_REMOVED);
     if marker.exists() {
