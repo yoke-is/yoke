@@ -8,7 +8,7 @@ use crate::store::{read_json, write_json};
 use security_framework::passwords;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -32,38 +32,39 @@ pub const WAIT: Duration = Duration::from_secs(30);
 const CATCH_UP: Duration = Duration::from_secs(3);
 /// Sparkle ends a live conversation after an hour with no turn; one this quiet is taken as over.
 const IDLE_MS: u64 = 55 * 60 * 1000;
-/// One read per project at a time, so two views or a retry never send the same line twice.
-static READING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// One read per project cache at a time, so two views or a retry never send the same line twice.
+/// Keyed by the cache file, so the same project name under another data directory reads freely.
+static READING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
-/// Holds `project`'s read slot until dropped.
-struct Reading<'a>(&'a str);
+/// Holds the read slot for the cache at `path` until dropped.
+struct Reading(PathBuf);
 
-impl<'a> Reading<'a> {
-    fn take(project: &'a str) -> Reading<'a> {
+impl Reading {
+    fn take(path: &Path) -> Reading {
         loop {
-            if let Some(reading) = Self::try_take(project) {
+            if let Some(reading) = Self::try_take(path) {
                 return reading;
             }
             std::thread::sleep(Duration::from_millis(200));
         }
     }
 
-    fn try_take(project: &'a str) -> Option<Reading<'a>> {
+    fn try_take(path: &Path) -> Option<Reading> {
         let mut busy = READING.lock().unwrap_or_else(|e| e.into_inner());
-        if busy.iter().any(|p| p == project) {
+        if busy.iter().any(|p| p == path) {
             return None;
         }
-        busy.push(project.to_string());
-        Some(Reading(project))
+        busy.push(path.to_path_buf());
+        Some(Reading(path.to_path_buf()))
     }
 }
 
-impl Drop for Reading<'_> {
+impl Drop for Reading {
     fn drop(&mut self) {
         READING
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .retain(|p| p != self.0);
+            .retain(|p| p != &self.0);
     }
 }
 
@@ -213,6 +214,9 @@ pub enum MemoryState {
         /// Lines were just sent and Sparkle may find more in them than it has so far.
         reading: bool,
         notice: Option<String>,
+        /// `"own"` when this read used the person's own saved Sparkle key instead of credits.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        key: Option<&'static str>,
     },
 }
 
@@ -523,9 +527,9 @@ pub fn read(
     wait: Duration,
     still_on: StillOn,
 ) -> Result<Read, String> {
-    let _one = Reading::take(project);
-    let (turns, origins) = turns(events, host);
     let path = dir.join("memory").join(format!("{project}.json"));
+    let _one = Reading::take(&path);
+    let (turns, origins) = turns(events, host);
     let mut cache = read_json::<Cache>(&path)
         .map_err(|_| "Couldn't read this project's local Memory history. In Settings, turn Memory off and on for this project to reset its local history. Sparkle keeps what it was sent.".to_string())?
         .unwrap_or_default();
@@ -745,9 +749,9 @@ pub fn feedback(
     actor: &str,
     still_on: StillOn,
 ) -> Result<Vec<crate::moment_noise::Feedback>, String> {
-    let _one = Reading::try_take(project)
-        .ok_or("Memory is still reading this project. Try again in a moment.")?;
     let path = dir.join("memory").join(format!("{project}.json"));
+    let _one = Reading::try_take(&path)
+        .ok_or("Memory is still reading this project. Try again in a moment.")?;
     let mut cache = read_json::<Cache>(&path)
         .map_err(|_| "Couldn't read this project's local Memory history. In Settings, turn Memory off and on for this project to reset its local history. Sparkle keeps what it was sent.".to_string())?
         .ok_or("No found moments are available yet.")?;
@@ -806,6 +810,7 @@ pub fn cached(dir: &Path, project: &str) -> MemoryState {
         missing: Vec::new(),
         reading: false,
         notice: None,
+        key: None,
     }
 }
 
@@ -1407,7 +1412,6 @@ mod tests {
     }
     #[test]
     fn feedback_survives_stream_replay_restart_and_opt_out() {
-        // Its own project id: feedback refuses to wait while any test reads "p1".
         let dir = tempfile::tempdir().unwrap();
         let api = fake();
         let events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
@@ -1512,7 +1516,7 @@ mod tests {
             dir.path().join("memory/local_busy.json"),
         )
         .unwrap();
-        let held = Reading::take("local_busy");
+        let held = Reading::take(&dir.path().join("memory/local_busy.json"));
         let (result_tx, result_rx) = std::sync::mpsc::channel();
         let local_dir = dir.path().to_path_buf();
         let worker = std::thread::spawn(move || {
@@ -1842,7 +1846,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let on = Arc::new(AtomicBool::new(true));
         // Another read of the project holds its slot, so this one waits in line.
-        let busy = Reading::take("p-queued");
+        let busy = Reading::take(&dir.path().join("memory/p-queued.json"));
         let (d, flag) = (dir.path().to_path_buf(), Arc::clone(&on));
         let (started, waiting) = std::sync::mpsc::channel();
         let queued = std::thread::spawn(move || {
@@ -1867,6 +1871,26 @@ mod tests {
         );
         assert!(failed);
         assert!(!dir.path().join("memory/p-queued.json").exists());
+    }
+
+    #[test]
+    fn a_read_of_the_same_project_name_in_another_data_dir_does_not_wait() {
+        let held = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        // A read of "p-shared" under one data directory holds its slot.
+        let _busy = Reading::take(&held.path().join("memory/p-shared.json"));
+        let d = other.path().to_path_buf();
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let api = fake();
+            let events = vec![sent("m1", 5, "Ship it", Author::default(), None)];
+            let r = read(&api, &d, "p-shared", "Search", &events, "", WAIT, &|| true);
+            done.send(r.is_ok()).unwrap();
+        });
+        let ok = finished
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a read under another data directory must not wait for this one");
+        assert!(ok);
     }
 
     #[test]

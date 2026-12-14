@@ -12,6 +12,7 @@ import { boardView } from "./components/boardView";
 import { leaveMemory, memoryView } from "./components/memoryView";
 import { chatView, dropScrollers, tickClocks } from "./components/chatView";
 import { composerShown, dropComposers } from "./components/composer";
+import { startAvailability } from "./availability";
 import { chat, loadBots, startPolling } from "./chat";
 import { noteSeen, watchBanners } from "./attention";
 import { stopBoard } from "./board";
@@ -134,6 +135,7 @@ function start() {
   startPolling();
   if (state.role === "guest") watchGuest();
   else {
+    startAvailability();
     void loadAliases();
     // Its first sweep needs the project list.
     void loaded.then(startAutoRetire);

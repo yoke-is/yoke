@@ -34,6 +34,8 @@ pub mod moment_noise;
 pub mod onepassword;
 pub mod owners;
 pub mod preamble;
+pub mod presence;
+mod presence_media;
 pub mod quote;
 pub mod relay;
 pub mod replacements;
@@ -65,6 +67,7 @@ use store::{KitchenRef, Project, Store};
 use tauri::State;
 
 type Bridge = Arc<KitchenBridge>;
+type PresenceState<'a> = State<'a, Arc<presence::Presence>>;
 type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 
 /// Commands that act with the host's own tools, sign-ins or projects (spec D9).
@@ -74,6 +77,12 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 const HOST_ONLY: &[&str] = &[
     "worker_setup",
     "deploy_inspect",
+    "presence_state",
+    "presence_set",
+    "presence_configure",
+    "presence_destinations",
+    "presence_tick",
+    "presence_retry",
     "capacity_estimate",
     "set_risk_levels",
     // The host's own project kitchens.
@@ -971,6 +980,123 @@ async fn chat_cancel(
     blocking(&b, move |b| Ok(t.cancel(b, &id, &message)?)).await
 }
 
+fn presence_host(mode: guest::Mode) -> R<()> {
+    if mode == guest::Mode::Host {
+        Ok(())
+    } else {
+        Err(UiError {
+            kind: "invalid".into(),
+            message: "Here/Away is managed on the host Mac.".into(),
+        })
+    }
+}
+
+#[tauri::command]
+async fn presence_state(
+    b: State<'_, Bridge>,
+    p: PresenceState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
+) -> R<presence::Snapshot> {
+    presence_host(g.mode())?;
+    let p = Arc::clone(p.inner());
+    let s = Arc::clone(s.inner());
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| {
+        presence_host(g.mode())?;
+        Ok(p.state(chat::now_ms(), s.is_stopped())?)
+    })
+    .await
+}
+#[tauri::command]
+async fn presence_set(
+    b: State<'_, Bridge>,
+    p: PresenceState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
+    mode: presence::Mode,
+) -> R<presence::Snapshot> {
+    presence_host(g.mode())?;
+    let p = Arc::clone(p.inner());
+    let s = Arc::clone(s.inner());
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| {
+        presence_host(g.mode())?;
+        Ok(p.set(mode, chat::now_ms(), s.is_stopped())?)
+    })
+    .await
+}
+#[tauri::command]
+async fn presence_destinations(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+) -> R<Vec<presence::Destination>> {
+    presence_host(g.mode())?;
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |b| {
+        presence_host(g.mode())?;
+        Ok(presence::Presence::destinations(b)?)
+    })
+    .await
+}
+#[tauri::command]
+async fn presence_configure(
+    b: State<'_, Bridge>,
+    p: PresenceState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
+    chat: Option<String>,
+    auto_after_minutes: u32,
+) -> R<presence::Snapshot> {
+    presence_host(g.mode())?;
+    let p = Arc::clone(p.inner());
+    let s = Arc::clone(s.inner());
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |b| {
+        presence_host(g.mode())?;
+        Ok(p.configure(b, chat, auto_after_minutes, chat::now_ms(), s.is_stopped())?)
+    })
+    .await
+}
+#[tauri::command]
+async fn presence_retry(
+    b: State<'_, Bridge>,
+    p: PresenceState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
+) -> R<presence::Snapshot> {
+    presence_host(g.mode())?;
+    let p = Arc::clone(p.inner());
+    let s = Arc::clone(s.inner());
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| {
+        presence_host(g.mode())?;
+        Ok(p.retry(chat::now_ms(), s.is_stopped())?)
+    })
+    .await
+}
+#[tauri::command]
+async fn presence_tick(
+    b: State<'_, Bridge>,
+    p: PresenceState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    t: State<'_, Arc<Threads>>,
+    g: GuestState<'_>,
+) -> R<presence::Snapshot> {
+    presence_host(g.mode())?;
+    let p = Arc::clone(p.inner());
+    let s = Arc::clone(s.inner());
+    let t = Arc::clone(t.inner());
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |b| {
+        presence_host(g.mode())?;
+        Ok(p.tick(b, &t, chat::now_ms(), &|| {
+            !s.is_stopped() && g.mode() == guest::Mode::Host
+        })?)
+    })
+    .await
+}
+
 /// Collect replies to the thread's open messages; returns the whole thread.
 #[tauri::command]
 async fn chat_poll(
@@ -1744,13 +1870,18 @@ async fn memory_read(
             let config = b.config();
             !config.no_ai_enabled && config.sparkle_projects.contains(&id)
         };
-        let http = match memory_credits::Funded::authorize(seconds, &enabled) {
-            Ok(http) => http,
+        let credential = match memory_credits::credential(
+            memory_credits::Funded::authorize(seconds, &enabled),
+            &enabled,
+            sparkle::key,
+        ) {
+            Ok(credential) => credential,
             Err(message) => return Ok(sparkle::paused(b.store().dir(), &id, &message)),
         };
+        let key = matches!(credential, memory_credits::Credential::Own(_)).then_some("own");
         Ok(
             match sparkle::read(
-                &http,
+                credential.api(),
                 b.store().dir(),
                 &id,
                 &p.name,
@@ -1770,7 +1901,7 @@ async fn memory_read(
                     let missing = if moments.iter().any(|m| m.kind == "memory") {
                         Vec::new()
                     } else {
-                        http.missing()
+                        credential.missing()
                     };
                     sparkle::MemoryState::Ready {
                         feedback,
@@ -1778,6 +1909,7 @@ async fn memory_read(
                         missing,
                         reading,
                         notice: None,
+                        key,
                     }
                 }
                 Err(message) => sparkle::paused(b.store().dir(), &id, &message),
@@ -2645,6 +2777,7 @@ pub fn run() {
     let store = Store::new(Store::default_dir());
     let threads = Arc::new(Threads::new(store.dir()));
     let store_dir = store.dir().to_path_buf();
+    let presence = Arc::new(presence::Presence::new(store_dir.clone()));
     let bridge = Arc::new(KitchenBridge::open_unresolved(store));
     let guest = Arc::new(guest::Guest::new(store_dir.clone()));
     let host = guest.mode() == guest::Mode::Host;
@@ -2686,6 +2819,7 @@ pub fn run() {
         .manage(JoinLink::default())
         .manage(bridge)
         .manage(threads)
+        .manage(presence)
         .manage(rooms)
         .manage(controls)
         .manage(guest)
@@ -2786,6 +2920,12 @@ pub fn run() {
             dismiss_project_action,
             chat_history,
             chat_send,
+            presence_state,
+            presence_set,
+            presence_configure,
+            presence_destinations,
+            presence_tick,
+            presence_retry,
             chat_poll,
             chat_outbox,
             chat_record,
@@ -2941,6 +3081,13 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{guest_may, team_url, UiError, GUEST_SAFE, HOST_ONLY};
+
+    #[test]
+    fn here_away_is_owned_by_the_host() {
+        assert!(super::presence_host(crate::guest::Mode::Host).is_ok());
+        assert!(super::presence_host(crate::guest::Mode::Guest).is_err());
+        assert!(super::presence_host(crate::guest::Mode::Fresh).is_err());
+    }
 
     #[test]
     fn throttled_sharing_errors_keep_their_retry_kind_for_the_ui() {

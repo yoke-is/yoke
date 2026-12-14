@@ -153,6 +153,26 @@ fn plow(b: &KitchenBridge, home: Option<String>) -> Result<Plow> {
     })
 }
 
+/// A private chat with this line's owner; never a group or another agent.
+pub(crate) fn owner_line(b: &KitchenBridge, chat: &str) -> Result<Plow> {
+    check_chat(chat)?;
+    let p = plow(b, load(b.store())?.plow_home)?;
+    let ChatList::Ready { chats } = p.chats()? else {
+        return Err(BridgeError::Invalid(
+            "Connect Plow on this Mac first.".into(),
+        ));
+    };
+    if !chats
+        .iter()
+        .any(|c| c.uid == chat && c.kind == ChatKind::OwnLine)
+    {
+        return Err(BridgeError::Invalid(
+            "Choose a private iMessage chat with this Mac's Plow line.".into(),
+        ));
+    }
+    Ok(p)
+}
+
 /// The Plow-chat agents, and `plow` as a shell command, for a sous on this Mac to
 /// message them itself; None with no agents, or when plow isn't found.
 pub fn for_sous(b: &KitchenBridge) -> Option<crate::preamble::PlowAgents> {
@@ -568,6 +588,36 @@ impl Plow {
             sent_uid,
             outcome_unknown: code == Some(OUTCOME_UNKNOWN),
         }))
+    }
+
+    /// A one-way human notification. The callback persists the attempt and
+    /// rechecks presence/Stop immediately before the outward send boundary.
+    pub(crate) fn notify_files(
+        &self,
+        chat: &str,
+        text: &str,
+        files: &[std::path::PathBuf],
+        before_send: impl FnOnce() -> Result<bool>,
+    ) -> std::result::Result<Option<bool>, SendFailure> {
+        check_chat(chat).map_err(SendFailure::Before)?;
+        if files.len() > 4 || text.trim().is_empty() {
+            return Err(SendFailure::Before(BridgeError::Invalid(
+                "Invalid iMessage copy.".into(),
+            )));
+        }
+        let mut args = vec!["chat", "send", chat, "-"];
+        for file in files {
+            args.push("--file");
+            args.push(file.to_str().ok_or_else(|| {
+                SendFailure::Before(BridgeError::Invalid("Unsupported screenshot path.".into()))
+            })?);
+        }
+        if !before_send().map_err(SendFailure::Before)? {
+            return Ok(None);
+        }
+        // `call` succeeds only on a zero exit or Plow's outcome-unknown code.
+        let (code, _) = self.call(&args, Some(text)).map_err(SendFailure::After)?;
+        Ok(Some(code != Some(OUTCOME_UNKNOWN)))
     }
 
     /// Messages in `chat` newer than the first of `after` found on the page
