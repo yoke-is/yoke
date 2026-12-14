@@ -1,4 +1,4 @@
-.reply-quote { margin: 4px 0 10px; padding: 8px 10px; border-left: 2px solid var(--rule); background: var(--side); border-radius: 4px; font-size: 12px; text-align: left; }
+.reply-quote { margin: 4px 0 10px; padding: 8px 10px; border: 1px solid var(--rule); background: var(--side); border-radius: 4px; font-size: 12px; text-align: left; }
 .reply-quote .reply-quote-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .reply-quote-from { color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
 .reply-quote-text { white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; margin-top: 5px; line-height: 1.4; }
@@ -8,10 +8,5 @@
 .msg .message-menu-id .copy { opacity: 1; }
 
 .reply-quote .msg-pill { display: inline-flex; align-items: center; gap: 4px; color: var(--ink); }
-.msg .message-reply { position: relative; align-self: center; display: inline-flex; padding: 3px; border: 0; border-radius: 5px; background: none; color: var(--faint); cursor: pointer; opacity: 0; transition: opacity .12s; }
-.msg .message-reply:hover { color: var(--ink); background: var(--side); }
-.msg:hover .message-reply, .msg .message-reply:focus-visible { opacity: 1; }
-.msg.me .bubble > .message-reply { position: absolute; top: -9px; right: 18px; background: var(--white); box-shadow: 0 0 0 1px var(--rule); }
-.msg.me .bubble > .msg-menu { right: 45px; }
 .msg.me:has(> .reply-quote) { flex-direction: column; align-items: flex-end; }
 .msg.me > .reply-quote { box-sizing: border-box; width: 70%; margin-bottom: 6px; }
