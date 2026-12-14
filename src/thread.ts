@@ -397,6 +397,35 @@ export function mergePolled(polled: ChatEvent[], shown: ChatEvent[]): { thread: 
   return { thread, grew: thread.length !== shown.length };
 }
 
+/** A thread's backend copy, and the cursor the backend sent with it: the next poll asks only for
+ *  what was recorded after it. */
+export interface Held {
+  cursor: number;
+  events: ChatEvent[];
+}
+
+/** A poll's answer: what followed the cursor sent, or the whole thread when `full`. */
+export interface Polled {
+  events: ChatEvent[];
+  errors: [string, string][];
+  cursor?: number | null;
+  full?: boolean;
+}
+
+/**
+ * The backend's copy of a thread after a poll that sent `sent`'s cursor, and what to hold next.
+ * A whole answer is the copy. A partial one extends `sent`, if that is still what's held; if a
+ * newer answer moved the cursor on meanwhile, it is dropped, as its lines come with the next
+ * poll. `copy` is null when there is nothing new to show.
+ */
+export function takePolled(held: Held | undefined, sent: Held | undefined, p: Polled): { copy: ChatEvent[] | null; held: Held | undefined } {
+  if (p.full !== false) return { copy: p.events, held: typeof p.cursor === "number" ? { cursor: p.cursor, events: p.events } : undefined };
+  if (!sent || held !== sent || typeof p.cursor !== "number") return { copy: null, held };
+  if (!p.events.length) return { copy: null, held: p.cursor === sent.cursor ? sent : { cursor: p.cursor, events: sent.events } };
+  const copy = [...sent.events, ...p.events];
+  return { copy, held: { cursor: p.cursor, events: copy } };
+}
+
 /**
  * Whether text may name a bead not yet known: a token shaped like a bead id
  * (as `beadIdsIn` reads them) that isn't known and starts with a prefix the

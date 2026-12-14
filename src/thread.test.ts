@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, CONCIERGE, authorName, mayNameBeads, queuedBehind, mergePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent, beadMentions, OPENING_QUESTION } from "./thread";
+import { cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, CONCIERGE, authorName, mayNameBeads, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent, beadMentions, OPENING_QUESTION } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -447,5 +447,27 @@ describe("messages that wait on the person's answer", () => {
     expect(waitingOnYou([reply("m", 2, ask), meBot({ id: "u1", name: "Sam", role: "guest" })], HOST)).toBe(1);
     // A guest's message isn't the host's answer.
     expect(waitingOnYou([sent("m", 1), reply("m", 2, ask), sent("g", 3, { id: "u1", name: "Sam", role: "guest" })], HOST)).toBe(1);
+  });
+});
+
+describe("takePolled", () => {
+  const post = (id: string): ChatEvent => ({ type: "posted", id, at: 1, file: `${id}.md`, text: id });
+  it("extends the held copy with what followed its cursor", () => {
+    const held = { cursor: 10, events: [post("a")] };
+    const r = takePolled(held, held, { events: [post("b")], errors: [], cursor: 20, full: false });
+    expect(r.copy?.map((e) => e.id)).toEqual(["a", "b"]);
+    expect(r.held).toEqual({ cursor: 20, events: r.copy });
+    expect(takePolled(held, held, { events: [], errors: [], cursor: 10, full: false })).toEqual({ copy: null, held });
+  });
+  it("drops an answer to a cursor a newer poll already moved on", () => {
+    const old = { cursor: 10, events: [post("a")] };
+    const now = { cursor: 20, events: [post("a"), post("b")] };
+    expect(takePolled(now, old, { events: [post("b")], errors: [], cursor: 20, full: false })).toEqual({ copy: null, held: now });
+  });
+  it("takes a whole thread as the copy, held only with a cursor", () => {
+    const held = { cursor: 10, events: [post("a")] };
+    expect(takePolled(held, held, { events: [post("x")], errors: [], cursor: 5, full: true })).toEqual({ copy: [post("x")], held: { cursor: 5, events: [post("x")] } });
+    // A guest's room has no cursor to give.
+    expect(takePolled(held, held, { events: [post("x")], errors: [], cursor: null, full: true }).held).toBeUndefined();
   });
 });
