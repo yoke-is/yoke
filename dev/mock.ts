@@ -287,6 +287,10 @@ const status: KitchenStatus = {
 const rooms = new Map<string, unknown>();
 let phones = [{ id: "0123456789abcdef", name: "iPhone 16 Pro", env: "production", created: 1 }];
 let phonePaired = true;
+let ownedRooms = [
+  { room: "0123456789abcdef0123456789abcdef", created: Date.UTC(2026, 10, 2), project: "p1", name: "Yoke" },
+  { room: "fedcba9876543210fedcba9876543210", created: Date.UTC(2026, 8, 14), project: null, name: null },
+];
 /** Cooks `agent_retire` clocked out; they leave the mock's status. */
 const retired = new Set<string>();
 
@@ -834,10 +838,18 @@ mockIPC(async (cmd, args) => {
     case "room_view":
       return rooms.get(a.id) ?? null;
     case "room_create": {
+      if (params.get("quota") === "full")
+        throw { kind: "failed", message: "You've reached 50 rooms. Delete a room you no longer use to make a new one." };
       const r = { online: true, hold: false, members: [{ id: "m1", name: "Sam", admitted: false }], held: [] };
       rooms.set(a.id, r);
       return r;
     }
+    // Your rooms: one for an open project, one opened elsewhere; ?quota=full refuses a new one.
+    case "room_owned":
+      return { rooms: ownedRooms, quota: 50 };
+    case "room_delete":
+      ownedRooms = ownedRooms.filter((r) => r.room !== a.room);
+      return null;
     case "room_invite":
       return `https://yoke.is/join#mock-invite${a.bead ? `&b=${a.bead}` : ""}`;
     // The mock room has no guests: what the host draws goes nowhere, and nothing comes in.
