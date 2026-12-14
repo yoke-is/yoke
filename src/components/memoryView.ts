@@ -311,7 +311,7 @@ export function memoryView(p: Project): HTMLElement {
   }
   const history = h("section", { class: "mem-history", "aria-label": "Memory history" },
     h("header", { class: "mem-history-head" }, h("h2", {}, "Timeline"), scope, button("Newest", () => { const list = document.querySelector(".mem-timeline"); if (list) list.scrollTop = 0; })),
-    savedNotes(got, saved),
+    savedNotes(got, saved, historyItems.length > 0),
     historyItems.length ? timeline(p, nav.contextOnly ? scoped : historyItems, nav.focus) : h("p", { class: "mem-note" }, emptyNote(m)));
   const body = h("div", { class: "mem-body" }, memoryMap(graph, nav, (id) => explore(p.id, id), () => { goBack(nav, graph); requestedKey = null; focusKey = null; edit(null); render(); revealThought(nav.focus, true); }, (node) => destination(p, node)), history);
   return h("main", { class: "memory" }, head(), h("p", { class: "mem-redaction" }, "When chat is sent to Sparkle, secret-looking strings are replaced with [REDACTED SECRET]. This screen may miss secrets and may also hide ordinary hashes, identifiers or paths."), sparkleNote(p, m), agentsAsk(p, m), feedbackNotes(p, m), body);
@@ -368,12 +368,13 @@ async function allowAgents(p: Project) {
 const PRIORITIES: (number | null)[] = [null, 0, 1, 2, 3, 4];
 const pLabel = (n: number | null | undefined) => (n === null || n === undefined ? "No priority" : `P${n}`);
 
-function savedNotes(got: Loaded, items: Item[]): HTMLElement {
+/** `shown`: the timeline lists entries for this filter, so "none" would contradict it. */
+function savedNotes(got: Loaded, items: Item[], shown: boolean): HTMLElement {
   const raw = got.saved;
   const list = h("div", { class: "mem-saved-notes" });
   if (raw === "loading") list.append(h("p", { class: "mem-empty" }, "Loading…"));
   else if (!Array.isArray(raw)) list.append(h("p", { class: "mem-empty" }, `Can't read saved memories: ${raw.message}`));
-  else if (!items.length) list.append(h("p", { class: "mem-empty" }, filter === "all" ? "None yet. Ask in the chat to remember something, and it's saved here." : filter === "people" ? "None from people yet." : "None that agents saved unasked."));
+  else if (!items.length && !shown) list.append(h("p", { class: "mem-empty" }, filter === "all" ? "None yet. Ask in the chat to remember something, and it's saved here." : filter === "people" ? "None from people yet." : "None that agents saved unasked."));
   if (got.stale) list.append(h("p", { class: "mem-empty" }, got.stale));
   for (const why of got.failed?.values() ?? []) list.append(h("p", { class: "mem-empty mem-error" }, why));
   if (focusKey && got.memory !== "loading" && Array.isArray(raw) && !raw.some((m) => m.key === focusKey) && !(got.memory.state === "ready" && got.memory.moments.some((m) => m.id === focusKey))) list.append(h("p", { class: "mem-empty" }, `Nothing is saved as mem:${focusKey} in this project.`));
