@@ -187,6 +187,8 @@ const HOST_ONLY: &[&str] = &[
     "memory_read",
     "memories_list",
     "memory_save",
+    "memory_forget",
+    "memory_restore",
     "memory_feedback",
     "memory_noise",
     "set_sparkle",
@@ -1894,6 +1896,36 @@ async fn memory_save(
     .await
 }
 
+/// Delete a saved memory under the host's name, returning it as it was for Undo.
+#[tauri::command]
+async fn memory_forget(b: State<'_, Bridge>, id: String, key: String) -> R<beads::SavedMemory> {
+    blocking(&b, move |b| {
+        let actor = b.host_author().name;
+        Ok(beads::forget(
+            b,
+            &b.store().get_project(&id)?,
+            &key,
+            &actor,
+        )?)
+    })
+    .await
+}
+
+/// Undo a delete: put the memory back as it was, unless its key was saved again since.
+#[tauri::command]
+async fn memory_restore(b: State<'_, Bridge>, id: String, memory: beads::SavedMemory) -> R<()> {
+    blocking(&b, move |b| {
+        let actor = b.host_author().name;
+        Ok(beads::restore(
+            b,
+            &b.store().get_project(&id)?,
+            &memory,
+            &actor,
+        )?)
+    })
+    .await
+}
+
 /// Local per-kind counts across the projects currently opted in.
 #[tauri::command]
 async fn memory_noise(b: State<'_, Bridge>) -> R<sparkle::Noise> {
@@ -3217,6 +3249,8 @@ pub fn run() {
             memory_read,
             memories_list,
             memory_save,
+            memory_forget,
+            memory_restore,
             memory_feedback,
             memory_noise,
             remove_bot_alias,

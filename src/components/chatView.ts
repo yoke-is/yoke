@@ -1,4 +1,4 @@
-import { agentPreview, interleaveByTime, showsAgentChats, visibleChatEvents, type AgentChat } from "../agentChatLogic";
+import { agentChatLog, agentPreview, interleaveByTime, projectChatEvents, type AgentChat } from "../agentChatLogic";
 import { chatPreferencePerson } from "../agentChatPreference";
 import { agentReferences } from "./agentReference";
 import { agents } from "../agents";
@@ -13,7 +13,7 @@ import { button, h } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
 import { conciergeName } from "../agentLogic";
 import { retireText } from "../autoRetire";
-import { cookMentionables, elapsed, notFiled, mentionables, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, splitBeadIds, splitMentions, stripMarkers, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { composer } from "./composer";
 import { runAction, terminalDrawer } from "./terminalDrawer";
@@ -37,7 +37,7 @@ import { focusMemory, savedMemory, savedTrail } from "./memoryView";
 
 // The thread's scroll box and its prompt rail are kept per project: a render re-attaches
 // them, and the browser resets a detached box's scroll, so its position is put back after.
-const scrollers = new Map<string, { el: HTMLElement; rail: Rail; top: number; atBottom: boolean; mine: number; agents: Map<string, HTMLDetailsElement> }>();
+const scrollers = new Map<string, { el: HTMLElement; rail: Rail; top: number; atBottom: boolean; mine: number }>();
 
 /** A message to bring into view at the next draw of its project's thread (see `showInChat`). */
 let jump: { project: string; key: string; until: number } | null = null;
@@ -107,17 +107,14 @@ function chatMessages(p: Project, turns: Turn[], known: Mentionable[], prompts: 
       rows.push({ at, node });
     }
   }
+  // Routine agent traffic lives in the agent-to-agent chat log; only lines waiting on this viewer stay here.
   const stored = chat.threads.get(p.id) ?? [];
-  const ids = new Set(stored.filter((e) => e.type === "agent_chat").map((e) => e.id));
-  const cache = scroller(p.id).agents;
-  for (const [key, row] of cache) if (!ids.has(row.dataset.msg!)) cache.delete(key);
-  const waiting = new Set(waitingAsks(stored, chat.viewer).filter((e) => e.type === "agent_chat").map((e) => e.id));
-  const events = visibleChatEvents(stored, showsAgentChats(chatPreferencePerson()), chat.viewer);
-  const agents = events.filter((e): e is AgentChat => e.type === "agent_chat").sort((a, b) => a.at - b.at);
-  return interleaveByTime(rows, agents.map((e) => ({ at: e.at, node: agentMessage(p, e, waiting.has(e.id)) }))).map((r) => r.node);
+  const asks = agentChatLog(projectChatEvents(stored, chat.viewer));
+  return interleaveByTime(rows, asks.map((e) => ({ at: e.at, node: agentMessage(p, e, true) }))).map((r) => r.node);
 }
 
-function agentMessage(p: Project, e: AgentChat, needsYou: boolean): HTMLElement {
+/** One agent line; `cache` keeps each collapsed row's element, so its open state and focus survive redraws. */
+export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache = new Map<string, HTMLDetailsElement>()): HTMLElement {
   const text = stripMarkers(e.text);
   const context = { kind: "chat-message" as const, project: p.name, id: e.id, from: e.from.name, to: e.to.name, text };
   const pill = (agent: AgentChat["from"]) => h("span", { class: "chat-agent-pill", title: [agent.name, agent.mac, state.projects.find((p) => p.id === agent.project)?.name].filter(Boolean).join(" · ") }, agent.name);
@@ -132,7 +129,6 @@ function agentMessage(p: Project, e: AgentChat, needsYou: boolean): HTMLElement 
       h("div", { class: "who" }, h("b", { class: "agent-needs-label" }, "Needs you"), direction()), header(), ...paragraphs(p, text, `${p.id}:${e.id}`)), context);
   }
   // Reuse the native disclosure: its open state and keyboard focus survive polling redraws.
-  const cache = scroller(p.id).agents;
   const key = JSON.stringify([chatPreferencePerson(), e.id]);
   let row = cache.get(key);
   if (!row) {
@@ -153,7 +149,7 @@ function scroller(id: string) {
   let s = scrollers.get(id);
   if (!s) {
     const el = h("div", { class: "thread" });
-    const made = { el, rail: promptRail(el, []), top: 0, atBottom: true, mine: 0, agents: new Map<string, HTMLDetailsElement>() };
+    const made = { el, rail: promptRail(el, []), top: 0, atBottom: true, mine: 0 };
     el.addEventListener("scroll", () => {
       if (!el.isConnected) return;
       made.top = el.scrollTop;
