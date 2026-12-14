@@ -1018,6 +1018,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "env_undo_backup",
     "memories_list",
     "memory_save",
+    "memory_forget",
+    "memory_restore",
     "memory_feedback",
     "memory_noise",
     "remove_bot_alias",
