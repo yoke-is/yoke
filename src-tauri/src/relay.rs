@@ -689,13 +689,38 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let (mut tcp, _) = l.accept().unwrap();
-            let mut buf = [0; 1024];
-            let n = std::io::Read::read(&mut tcp, &mut buf).unwrap();
-            let req = String::from_utf8_lossy(&buf[..n]);
+            let req = read_request(&mut tcp);
             let _ = tx.send(req.lines().next().unwrap_or_default().to_string());
             let _ = std::io::Write::write_all(&mut tcp, reply.as_bytes());
         });
         (base, rx)
+    }
+
+    /// Reads one whole request, headers and `content-length` body. Closing a socket that still
+    /// holds unread request bytes resets the connection, and the client loses the reply.
+    fn read_request(tcp: &mut std::net::TcpStream) -> String {
+        let mut got = Vec::new();
+        let mut buf = [0; 4096];
+        loop {
+            let text = String::from_utf8_lossy(&got);
+            if let Some(end) = text.find("\r\n\r\n") {
+                let length = text[..end]
+                    .lines()
+                    .find_map(|l| {
+                        let (name, value) = l.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())?
+                    })
+                    .unwrap_or(0);
+                if got.len() >= end + 4 + length {
+                    return text.into_owned();
+                }
+            }
+            match std::io::Read::read(tcp, &mut buf) {
+                Ok(0) | Err(_) => return String::from_utf8_lossy(&got).into_owned(),
+                Ok(n) => got.extend_from_slice(&buf[..n]),
+            }
+        }
     }
 
     fn json_reply(status: &str, body: &str) -> String {
@@ -703,6 +728,21 @@ mod tests {
             "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
             body.len()
         )
+    }
+
+    #[test]
+    fn the_stand_in_reads_a_whole_post_before_it_answers() {
+        // A body the first read can't hold: replying and closing with it unread resets the
+        // connection on macOS, and the client then fails to read the reply.
+        let (base, rx) = reply_once(json_reply("200 OK", r#"{"ok":true}"#));
+        let reply: serde_json::Value = agent()
+            .post(&format!("{base}/api/rooms"))
+            .send_string(&"x".repeat(256 * 1024))
+            .unwrap()
+            .into_json()
+            .unwrap();
+        assert_eq!(reply["ok"], true);
+        assert_eq!(rx.recv().unwrap(), "POST /api/rooms HTTP/1.1");
     }
 
     #[test]
