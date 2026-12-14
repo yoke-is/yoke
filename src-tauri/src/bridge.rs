@@ -1254,7 +1254,10 @@ impl KitchenBridge {
             }
         };
         for p in &projects {
-            let Some(body) = share_notice(share_of(&p.id, &before), share_of(&p.id, &after)) else {
+            let Some(body) = share_notice(
+                share_of(&p.id, &before, &Default::default()),
+                share_of(&p.id, &after, &Default::default()),
+            ) else {
                 continue;
             };
             let (_, agent) = chief_of_staff(p);
