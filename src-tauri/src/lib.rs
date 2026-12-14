@@ -1671,10 +1671,6 @@ async fn memory_read(
             Ok(found) => found,
             Err(message) => return Ok(sparkle::MemoryState::Error { message }),
         };
-        if matches!(who, auth::LocalUser::Known(_)) {
-            // Logged and tried again next read: it never stops this one.
-            let _ = memory_store::drop_legacy(b.store().dir());
-        }
         if b.config().no_ai_enabled {
             return Ok(sparkle::paused(&dir, &id, "AI Enabled is off on this Mac."));
         }
@@ -2595,6 +2591,9 @@ pub fn run() {
     let store = Store::new(Store::default_dir());
     let threads = Arc::new(Threads::new(store.dir()));
     let store_dir = store.dir().to_path_buf();
+    // Before any Memory read, so no cache made after the upgrade is mistaken for an earlier one.
+    // A failure is logged, tried again next launch, and reported by a later clear.
+    let _ = memory_store::drop_legacy(&store_dir);
     let bridge = Arc::new(KitchenBridge::open_unresolved(store));
     let guest = Arc::new(guest::Guest::new(store_dir.clone()));
     let host = guest.mode() == guest::Mode::Host;
