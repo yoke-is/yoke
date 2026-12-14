@@ -73,6 +73,7 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 const HOST_ONLY: &[&str] = &[
     "worker_setup",
     "nearby_macs",
+    "worker_folders",
     "deploy_inspect",
     "set_risk_levels",
     // The host's own project kitchens.
@@ -788,6 +789,27 @@ async fn setup_install(b: State<'_, Bridge>, step: String) -> R<()> {
         Ok(setup::install(b, &step).map_err(bridge::BridgeError::Failed)?)
     })
     .await
+}
+
+/// The folders inside `path` on a worker Mac, for picking its project folder.
+#[tauri::command]
+async fn worker_folders(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    host: String,
+    path: String,
+) -> R<worker::Folders> {
+    let bridge = Arc::clone(b.inner());
+    let stop = Arc::clone(s.inner());
+    // one-shot: one bounded SSH listing; the bridge's child observes Stop.
+    tauri::async_runtime::spawn_blocking(move || {
+        worker::folders(&bridge, stop, &host, &path).map_err(UiError::from)
+    })
+    .await
+    .map_err(|_| UiError {
+        kind: "failed".into(),
+        message: "Yoke couldn't list that Mac's folders.".into(),
+    })?
 }
 
 /// The person's other Macs on this network that accept SSH, for the worker picker.
@@ -2714,6 +2736,7 @@ pub fn run() {
             kitchens_overview,
             worker_setup,
             nearby_macs,
+            worker_folders,
             team_offer,
             give_own_team,
             last_project_action,

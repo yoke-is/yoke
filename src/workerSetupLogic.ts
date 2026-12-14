@@ -1,5 +1,9 @@
 /** A Mac on this network that accepts SSH, as Bonjour names it. */
 export interface NearbyMac { name: string; host: string }
+/** One folder on a worker Mac and the folders inside it. */
+export interface WorkerFolders { path: string; folders: string[] }
+/** The folder that holds `path`, or null at the top. */
+export function parentFolder(path: string): string | null { return path === "/" ? null : path.replace(/\/[^/]+\/?$/, "") || "/"; }
 export interface WorkerTarget { host: string; folder: string; name: string; signin_code?: string }
 export interface WorkerCheck {
   phase: "missing" | "signin" | "ready" | "running" | "blocked";

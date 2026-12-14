@@ -137,3 +137,26 @@ it('forgets the swarm name it filled in when the picked Mac is gone, and says ho
  app.call.mockRejectedValueOnce(new Error('ssh: permission denied'));click(view,'Check this Mac');await flush();
  expect(view.querySelector('.worker-error')!.textContent).toContain('name@address');
 });
+it('browses the picked Mac\'s folders and fills in the one chosen',async()=>{
+ const view=await opened([{name:'Pool House iMac',host:'Pool-House-iMac.local'}]);
+ app.call.mockResolvedValueOnce({path:'/Users/fake',folders:['Projects','Desktop']});click(view,'Choose a folder');await flush();
+ expect(app.call.mock.calls.at(-1)).toEqual(['worker_folders',{host:'Pool-House-iMac.local',path:''}]);
+ app.call.mockResolvedValueOnce({path:'/Users/fake/Projects',folders:['shop-app']});click(view,'Projects');await flush();
+ expect(app.call.mock.calls.at(-1)?.[1]).toEqual({host:'Pool-House-iMac.local',path:'/Users/fake/Projects'});
+ app.call.mockResolvedValueOnce({path:'/Users/fake/Projects/shop-app',folders:[]});click(view,'shop-app');await flush();
+ expect(view.textContent).toContain('No folders inside this one.');
+ app.call.mockResolvedValueOnce({path:'/Users/fake/Projects',folders:['shop-app']});click(view,'Up one folder');await flush();
+ expect(app.call.mock.calls.at(-1)?.[1].path).toBe('/Users/fake/Projects');
+ app.call.mockResolvedValueOnce({path:'/Users/fake/Projects/shop-app',folders:[]});click(view,'shop-app');await flush();
+ click(view,'Use this folder');
+ expect(view.querySelector<HTMLInputElement>('input[placeholder="/Users/you/projects/app"]')!.value).toBe('/Users/fake/Projects/shop-app');
+ expect(view.querySelector<HTMLElement>('.worker-browser')!.hidden).toBe(true);
+});
+it('asks for a Mac before browsing and explains a folder listing that fails',async()=>{
+ const view=await opened([]);
+ click(view,'Choose a folder');await flush();expect(view.textContent).toContain('Pick a Mac first.');
+ expect(app.call.mock.calls.some(c=>c[0]==='worker_folders')).toBe(false);
+ address(view).value='fake-worker.local';
+ app.call.mockRejectedValueOnce(new Error('ssh failed'));click(view,'Choose a folder');await flush();
+ expect(view.textContent).toContain("couldn't open folders on that Mac");
+});
