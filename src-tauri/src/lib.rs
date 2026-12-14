@@ -351,7 +351,13 @@ fn stop_key_and_menu(app: &tauri::App, stop: &Arc<stop::Stop>) {
             // The same key as the global one; muda reads this string as the plugin does.
             Some(stop::GLOBAL_KEY),
         )?;
-        let settings = MenuItem::with_id(app, "settings", "Settings…", true, Some("CmdOrCtrl+,"))?;
+        let settings = MenuItem::with_id(
+            app,
+            "settings",
+            "Settings…",
+            true,
+            shortcuts::accel("settings").as_deref(),
+        )?;
         // Keep Settings after About, followed by Stop and the standard Services group.
         if let Some(MenuItemKind::Submenu(first)) = menu.items()?.into_iter().next() {
             first.insert(&settings, 2)?;
