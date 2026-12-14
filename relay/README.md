@@ -26,7 +26,8 @@ npm ci
 npm test               # vitest inside the Workers runtime (Miniflare)
 npm run typecheck
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
-npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/orgs/*, /api/health and /join/*
+npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/orgs/*, /api/memory/*, /api/account,
+                                       # /api/credits*, /api/health and /join/* (see wrangler.toml)
 ```
 
 The Clerk and APNs settings live in the Cloudflare dashboard. `keep_vars = true` in `wrangler.toml` keeps
@@ -231,19 +232,25 @@ closes it when the token expires.
 - Mail not acked within 7 days is deleted, and the sending Mac gets
   `{"type":"expired","seq","id","to"}` in its own mailbox, acked like mail.
 
-### Memory provisioning (not deployed)
+### Memory provisioning (routed, not configured)
+
+Production routes `yoke.is/api/memory/*` to the relay; without a token it answers
+401 (checked 2026-12-14). `SPARKLE_PARTNER_KEY` is not set on the production
+Worker (see Account deletion below), so no key can be issued there: `authorize`
+fails with 502 `memory_unavailable` before taking a hold, and the `DELETE` routes
+answer 503 `memory_not_configured`.
 
 The relay's `SPARKLE_PARTNER_KEY` Worker secret must be a Sparkle partner key
 with owner role and explicit `partner_member:manage` scope. It is never returned
-to an app. Do not provision a real partner account or deploy this integration
-until the account's payer and owner have been decided.
+to an app. Do not set it or provision a real partner account until the account's
+payer and owner have been decided.
 
 Every `/api/memory/*` request requires a Clerk OAuth bearer token. The verified
 subject selects the member; the caller cannot select another user or the cap.
 `SPARKLE_API_URL` defaults to `https://api.sparkle.ai/public/v1`. The upstream
 partner API must support cumulative `total_seconds`, retained `used_seconds`, and
 narrow key scopes. Missing fields or a changed organization identity fail closed.
-Do not deploy this relay until that upstream contract and migration are deployed.
+Do not set the partner secret until that upstream contract and migration are deployed.
 
 - `POST /api/memory/authorize` takes `{ "operation": "<ULID>", "seconds": 20 }`.
   The requested hold is a positive whole number, capped at 2,000 billable seconds
@@ -289,7 +296,7 @@ relative lease lifetime with a monotonic clock, so wall-clock skew cannot reject
 The Mac checks AI Enabled and project consent before every data request, including
 custom-moment pagination. Switching off blocks subsequent requests and preserves
 cached memories. An already admitted request can finish; revocation/settlement
-send accounting metadata only. No relay deployment or real provisioning was run.
+send accounting metadata only. No real provisioning has been run.
 
 ### Account deletion
 
@@ -320,14 +327,17 @@ credit ledger's receipts stay; with the Clerk user gone nobody can sign in as th
 subject to spend what is left. The app then clears the person's Memory cache on
 that Mac and signs out there.
 
-### Credit accounts (not deployed)
+### Credit accounts
+
+Production routes `yoke.is/api/credits*` to the relay; without a token it answers
+401 (checked 2026-12-14).
 
 `GET /api/credits` requires a valid Clerk OAuth bearer token. The verified subject
 selects one `CreditAccount` Durable Object across devices and organizations. The
 first authenticated access provisions a single 100-credit signup grant. The relay
 has no signup webhook; this is lazy provisioning, not a Clerk account-created
 handler. Existing users receive the same once-only grant on first access. It is
-never renewed monthly. No deployment or migration has been run for this change.
+never renewed monthly.
 
 The response is `{ balance_units, units_per_credit, entries, next_before }`, with
 `Cache-Control: no-store`. One credit is 1,000,000 integer units ($0.01); a balance
