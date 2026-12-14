@@ -1,10 +1,11 @@
 # Coding moments
 
-`src/memory/momentCatalog.json` is the catalog that Memory's labels and Sparkle
-synchronization will read; neither reads it yet. Version 1 contains 101 definitions; 12 starters are
+`src/memory/momentCatalog.json` is the catalog Memory reads for each moment
+kind's label and icon; Sparkle synchronization, once built, will read it too. Version 1 contains 101 definitions; 12 starters are
 enabled and the rest are catalogued, switched off until Memory shows demand.
 Every entry has a complete rubric, at least three positive examples and two
-negative examples. A distinct icon per kind in Memory is planned. The catalog retains all 100
+negative examples. Memory shows each enabled kind under its catalog label with
+its own icon, and History can filter by kind; disabled kinds stay out of Memory. The catalog retains all 100
 Chief brainstorm names plus the general `preference` kind.
 
 Each entry has `name`, `label`, `fires_when`, `not_when`, `examples`, `negatives`,
