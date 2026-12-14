@@ -392,6 +392,9 @@ button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--sid
 .panel h2 { font: 600 12px/1 var(--text); color: var(--muted); margin: 0 0 12px; }
 /* The agent-to-agent chat log takes the right-hand column at its own, draggable width. */
 .window.side-open { grid-template-columns: var(--side-w, 232px) minmax(0, 1fr) auto; }
+/* A saved width can't squeeze the main view in a smaller window: it keeps VIEW_MIN (sidePanel.ts),
+   or half the space beside the sidebar when that's too narrow for both. */
+.window > .side-panel { max-width: max(calc((100vw - var(--side-w, 232px)) / 2), calc(100vw - var(--side-w, 232px) - 320px)); }
 .side-panel[data-panel="agent-chat-log"] .side-panel-body { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
 .agent-chat-log { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 18px 16px; }
 .agent-chat-log .msg { margin: 0 0 8px; }
