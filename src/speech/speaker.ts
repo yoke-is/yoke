@@ -3,8 +3,9 @@
 import type { AiStatus } from "../aiSettings";
 
 /** One paragraph to speak. `voice` null means the speaker's default; `rate` is a multiplier
- *  (1 = normal). `reply` names the reply it belongs to, which the meter charged. */
-export type Utterance = { text: string; voice: string | null; rate: number; reply: string };
+ *  (1 = normal). `reply` names the reply it belongs to, which the meter charged; `last` marks
+ *  its final paragraph, whose end ends the playback. */
+export type Utterance = { text: string; voice: string | null; rate: number; reply: string; last: boolean };
 
 /** Word offsets are UTF-16 units into the utterance's text, as `prepareSpeech` counts them. */
 export type SpeakHandlers = { word(start: number, len: number): void; done(): void; error(message: string): void };
@@ -19,7 +20,8 @@ export interface Speaker {
   stop(): void;
 }
 
-export type MeterReason = "ai_off" | "no_credits" | "unavailable";
+/** `superseded`: a stop or a newer start came while charging, so there is nothing to say. */
+export type MeterReason = "ai_off" | "no_credits" | "unavailable" | "superseded";
 export type MeterReply = { ok: true } | { ok: false; reason: MeterReason };
 
 /** Asked once per reply, before its first paragraph, with the reply's spoken length. */

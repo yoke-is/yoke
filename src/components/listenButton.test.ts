@@ -85,7 +85,7 @@ describe("listenButton", () => {
     await flush();
     expect(app.call.mock.calls.map(([cmd]) => cmd)).toContain("tts_charge");
     expect(spoken()).toEqual([]);
-    expect(wrap.nextElementSibling?.textContent).toBe("No credits left. Read aloud resumes when credits are added.");
+    expect(wrap.nextElementSibling?.textContent).toBe("Credit-based AI is paused: no credits left. It resumes when credits are added.");
   });
 
   it("an unreadable status at launch doesn't hide Listen: once credits read, a press plays", async () => {
@@ -108,12 +108,27 @@ describe("listenButton", () => {
     header.querySelector("button")!.click();
     await flush();
     await flush();
-    expect(header.querySelector(".listen-notice")?.textContent).toBe("No credits left. Read aloud resumes when credits are added.");
+    expect(header.querySelector(".listen-notice")?.textContent).toBe("Credit-based AI is paused: no credits left. It resumes when credits are added.");
     // A render builds the header row anew: the button exists before it is on the page.
     const again = listenButton("p:t#0", () => body("Hello."))!;
     header.replaceChildren(again);
     await flush();
-    expect(again.nextElementSibling?.textContent).toBe("No credits left. Read aloud resumes when credits are added.");
+    expect(again.nextElementSibling?.textContent).toBe("Credit-based AI is paused: no credits left. It resumes when credits are added.");
+  });
+
+  it("a speech failure partway through a charged reply shows the play-failed notice", async () => {
+    const { listenButton } = await load(ON);
+    const header = document.createElement("div");
+    document.body.append(header);
+    const button = listenButton("p:t#0", () => body("Hello there."))!;
+    header.append(button);
+    button.click();
+    await flush();
+    await flush();
+    const id = spoken()[0][1].id;
+    events.handlers.get("tts_error")!({ payload: { id, message: "The voice stopped." } });
+    expect(button.nextElementSibling?.textContent).toBe("Couldn't read this reply aloud.");
+    expect(button.getAttribute("aria-label")).toBe("Listen");
   });
 
   it("re-reads availability when Settings changes AI Enabled", async () => {
@@ -167,7 +182,7 @@ describe("listenButton", () => {
     await flush();
     await flush();
     expect(spoken()).toEqual([]);
-    expect(wrap.nextElementSibling?.textContent).toBe("No credits left. Read aloud resumes when credits are added.");
+    expect(wrap.nextElementSibling?.textContent).toBe("Credit-based AI is paused: no credits left. It resumes when credits are added.");
     // Credits came back: the next press plays and the notice goes away.
     answer(ON);
     wrap.click();

@@ -26,11 +26,11 @@ describe("macSpeaker", () => {
     const r = rig();
     const s = macSpeaker(r.call, r.listen);
     const on = handlers();
-    s.speak({ text: "Hello there.", voice: null, rate: 1.25, reply: "p:t#0" }, on);
+    s.speak({ text: "Hello there.", voice: null, rate: 1.25, reply: "p:t#0", last: true }, on);
     await flush();
     const [cmd, args] = r.calls[0];
     expect(cmd).toBe("tts_speak");
-    expect(args).toMatchObject({ text: "Hello there.", voice: null, rate: 1.25, replyKey: "p:t#0" });
+    expect(args).toMatchObject({ text: "Hello there.", voice: null, rate: 1.25, replyKey: "p:t#0", last: true });
     const id = args.id as string;
     r.fire("tts_word", { id: "someone-else", start: 0, len: 5 });
     r.fire("tts_word", { id, start: 6, len: 5 });
@@ -44,11 +44,11 @@ describe("macSpeaker", () => {
     const r = rig();
     const s = macSpeaker(r.call, r.listen);
     const first = handlers();
-    s.speak({ text: "One.", voice: null, rate: 1, reply: "a" }, first);
+    s.speak({ text: "One.", voice: null, rate: 1, reply: "a", last: false }, first);
     await flush();
     const firstId = r.calls[0][1].id;
     const second = handlers();
-    s.speak({ text: "Two.", voice: null, rate: 1, reply: "a" }, second);
+    s.speak({ text: "Two.", voice: null, rate: 1, reply: "a", last: true }, second);
     await flush();
     r.fire("tts_done", { id: firstId });
     expect(first.done).not.toHaveBeenCalled();
@@ -66,14 +66,14 @@ describe("macSpeaker", () => {
     });
     const s = macSpeaker(r.call, r.listen);
     const on = handlers();
-    s.speak({ text: "One.", voice: null, rate: 1, reply: "a" }, on);
+    s.speak({ text: "One.", voice: null, rate: 1, reply: "a", last: true }, on);
     await flush();
     expect(on.error).toHaveBeenCalledWith("AI Enabled is off on this Mac.");
 
     const ok = rig();
     const s2 = macSpeaker(ok.call, ok.listen);
     const on2 = handlers();
-    s2.speak({ text: "One.", voice: null, rate: 1, reply: "a" }, on2);
+    s2.speak({ text: "One.", voice: null, rate: 1, reply: "a", last: true }, on2);
     await flush();
     ok.fire("tts_error", { id: ok.calls[0][1].id, message: "No voice" });
     expect(on2.error).toHaveBeenCalledWith("No voice");
@@ -88,7 +88,7 @@ describe("chargeMeter", () => {
     expect(r.calls).toEqual([["tts_charge", { replyKey: "p:t#0", chars: 1234 }]]);
   });
 
-  it.each(["ai_off", "no_credits", "unavailable"] as const)("passes on a %s refusal", async (status) => {
+  it.each(["ai_off", "no_credits", "unavailable", "superseded"] as const)("passes on a %s refusal", async (status) => {
     const r = rig(() => ({ status }));
     expect(await chargeMeter(r.call).authorize({ speaker: "mac", operation: "read_reply", chars: 1, reply: "a" })).toEqual({ ok: false, reason: status });
   });
