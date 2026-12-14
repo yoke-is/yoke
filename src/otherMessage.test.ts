@@ -15,17 +15,29 @@ function cssFiles(dir: string): string[] {
   });
 }
 
+/** The left width in a border-width shorthand of one to four values. */
+function leftWidth(value: string): string {
+  const v = value.split(/\s+/);
+  return v[v.length === 4 ? 3 : v.length === 1 ? 0 : 1];
+}
+
 /** Declarations that draw a left edge on a rule whose selector names `.msg.other`. */
 function otherMessageEdges(css: string): string[] {
   const found: string[] = [];
   for (const [, selector, body] of css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]*)\{([^{}]*)\}/g)) {
-    if (!/\.msg\.other\b/.test(selector)) continue;
+    if (!/\.msg\.other(?![\w-])/.test(selector)) continue;
+    const pseudo = /::?(before|after)/.test(selector);
     for (const decl of body.split(";")) {
       const [prop, ...rest] = decl.split(":");
       const name = prop.trim();
       const value = rest.join(":").trim();
-      if (/^border-(left|inline-start)(-width)?$/.test(name) && !/^(0(px)?|none)\b/.test(value)) found.push(`${selector.trim()}: ${decl.trim()}`);
-      if (name === "box-shadow" && /inset\s+[1-9]/.test(value)) found.push(`${selector.trim()}: ${decl.trim()}`);
+      const zero = /^(0(\.0+)?[a-z]*|none|transparent)(\s|$)/.test(value);
+      const edge =
+        (/^border-(left|inline-start)(-width|-style|-color)?$/.test(name) && !zero) ||
+        (name === "border-width" && !/^0(\.0+)?[a-z]*$/.test(leftWidth(value))) ||
+        (name === "box-shadow" && /inset\s+(0?\.\d*[1-9]|[1-9])/.test(value)) ||
+        (pseudo && /^(background|background-color)$/.test(name) && !zero);
+      if (edge) found.push(`${selector.trim()}: ${decl.trim()}`);
     }
   }
   return found;
@@ -36,7 +48,11 @@ describe("a reply from another project", () => {
     expect(otherMessageEdges(".msg.other { border-left: 2px solid var(--rule); }")).toHaveLength(1);
     expect(otherMessageEdges(".thread .msg.other { border-inline-start-width: 1px; }")).toHaveLength(1);
     expect(otherMessageEdges(".msg.other { box-shadow: inset 2px 0 0 var(--rule); }")).toHaveLength(1);
-    expect(otherMessageEdges(".msg.other { border-left: 0; padding-left: 0; }")).toEqual([]);
+    expect(otherMessageEdges(".msg.other { border-left: 0.5px solid var(--rule); }")).toHaveLength(1);
+    expect(otherMessageEdges(".msg.other { border-width: 0 0 0 2px; }")).toHaveLength(1);
+    expect(otherMessageEdges(".msg.other::before { background: var(--rule); }")).toHaveLength(1);
+    expect(otherMessageEdges(".msg.other { border-left: 0; padding-left: 0; border-width: 0; }")).toEqual([]);
+    expect(otherMessageEdges(".msg.other-note { border-left: 2px solid var(--rule); }")).toEqual([]);
     expect(otherMessageEdges(".msg.me { border-left: 2px solid var(--rule); }")).toEqual([]);
   });
 
