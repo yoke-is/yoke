@@ -134,14 +134,13 @@ export const STATUS_COLOR: Record<Column, string> = {
 
 /**
  * A bead pill's dot: the four status colours an agent's mark and a project's square use. Red
- * blocked, amber when it needs you (open and labelled needs-you), green in progress, gray not
- * started. Done isn't one of the four: its dot is the board's done colour.
+ * blocked, amber when it waits on its person (open and labelled needs-you, which puts it in
+ * Blocked), green in progress, gray not started. Done isn't one of the four: its dot is the
+ * board's done colour.
  */
 export function pillDot(column: Column, needsYou = false): string {
-  if (column === "blocked") return STATUS_COLOR.blocked;
   if (column === "done") return STATUS_COLOR.done;
-  if (needsYou) return NEEDS_YOU_COLOR;
-  return STATUS_COLOR[column];
+  return needsYou ? NEEDS_YOU_COLOR : STATUS_COLOR[column];
 }
 
 /** Amber: waiting on the person, as an agent's mark and a project's square draw it. */
@@ -176,7 +175,9 @@ export function beadMark(b: Bead, all: Bead[], byId: Map<string, Bead>): BeadMar
   const kids = all.filter((k) => k.parent === b.id);
   const mark = (color: string, words: string) => ({ epic: true, color, words: `Epic, ${words}` });
   if (column === "done" || (s.total > 0 && s.done === s.total)) return mark(STATUS_COLOR.done, "done");
-  if (column === "blocked" || s.blocked) return mark(STATUS_COLOR.blocked, s.blocked ? `${s.blocked} blocked` : "blocked");
+  // A task waiting on its person sits in Blocked too, but it is amber, as the project light is.
+  const blocked = s.blocked - kids.filter((k) => needsYou(k) && columnOf(k, byId) === "blocked").length;
+  if ((column === "blocked" && !needsYou(b)) || blocked) return mark(STATUS_COLOR.blocked, blocked ? `${blocked} blocked` : "blocked");
   if (needsYou(b) || kids.some(needsYou)) return mark(NEEDS_YOU_COLOR, "needs you");
   if (column === "in_progress" || s.working || s.done) return mark(STATUS_COLOR.in_progress, "on track");
   return mark(STATUS_COLOR.backlog, "not started");
@@ -184,7 +185,7 @@ export function beadMark(b: Bead, all: Bead[], byId: Map<string, Bead>): BeadMar
 
 /** The pill's tooltip words for its status. */
 export function pillWords(column: Column, needsYou = false): string {
-  return needsYou && column !== "blocked" && column !== "done" ? `${columnTitle(column)}, needs you` : columnTitle(column);
+  return needsYou && column !== "done" ? `${columnTitle(column)}, needs you` : columnTitle(column);
 }
 
 /** One group per column, in board order: a bar per child task in that column. */

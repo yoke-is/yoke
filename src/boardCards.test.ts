@@ -32,10 +32,10 @@ describe("a task card", () => {
       [{ labels: ["blocked"] }, "var(--bad, #a61b1b)", "Blocked"],
       [{ status: "in_progress" }, "var(--ok, #2f9e5b)", "In progress"],
       [{ status: "closed" }, "var(--ink, #15140f)", "Done"],
-      // The chat pills' four states: needing you is amber, unless it's blocked or done.
-      [{ labels: ["needs-you"] }, "var(--bad, #a61b1b)", "Blocked"],
-      [{ status: "in_progress", labels: ["needs-you"] }, "var(--bad, #a61b1b)", "Blocked"],
-      [{ labels: ["blocked", "needs-you"] }, "var(--bad, #a61b1b)", "Blocked"],
+      // Waiting on its person puts a task in Blocked, amber as the project light is, until it's done.
+      [{ labels: ["needs-you"] }, "var(--warn, #e07b00)", "Blocked, needs you"],
+      [{ status: "in_progress", labels: ["needs-you"] }, "var(--warn, #e07b00)", "Blocked, needs you"],
+      [{ labels: ["blocked", "needs-you"] }, "var(--warn, #e07b00)", "Blocked, needs you"],
       [{ status: "closed", labels: ["needs-you"] }, "var(--ink, #15140f)", "Done"],
     ];
     const all = statuses.map(([over], i) => ({ ...beads[0], id: `s-${i}`, ...over }));
