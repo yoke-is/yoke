@@ -217,6 +217,10 @@ async function write(p: Project, key: string, text: string, priority: number | n
 function revealFocus() {
   if (!focusKey) return;
   const row = document.querySelector(`.memory [data-id="${CSS.escape(`mem:${focusKey}`)}"]`);
+  if (!row) {
+    document.querySelector<HTMLButtonElement>(`.mem-timeline [data-id="${CSS.escape(focusKey)}"] .mem-pill`)?.click();
+    return;
+  }
   row?.scrollIntoView({ block: "nearest" });
   row?.querySelector<HTMLTextAreaElement>("textarea")?.focus();
 }
@@ -248,7 +252,7 @@ function explore(project: string, id: string, focus = true) {
 }
 
 function destination(p: Project, node: Thought): HTMLElement {
-  if (node.bead) return beadChip(node.bead, p.id, { priority: false });
+  if (node.bead) return beadChip(node.bead, p.id);
   if (node.message) return messagePill(node.message, (key) => showInChat(p.id, key));
   return memoryPill(node.item!.key ?? node.item!.id, () => {
     if (!chooseThought(p.id, node.id)) return;
@@ -281,7 +285,7 @@ export function memoryView(p: Project): HTMLElement {
   const found = m !== "loading" && m.state === "ready" ? memoryItems(m.moments.filter((item) => !m.feedback?.some((action) => action.moment === item.id)), known, "all") : [];
   const allSaved = Array.isArray(got.saved) ? savedItems(got.saved, known, "all") : [];
   const saved = allSaved.filter((item) => passes(item.source, filter));
-  const graph = mapGraph([...allSaved, ...found], got.beads, here.turns, chat.threads.get(p.id) ?? []);
+  const graph = mapGraph([...allSaved, ...found], got.beads, here.turns, chat.threads.get(p.id) ?? [], p.name);
   const historyItems = graph.items.filter((item) => passes(item.source, filter));
   graphs.set(p.id, graph);
   const nav = navFor(p.id);
@@ -290,13 +294,12 @@ export function memoryView(p: Project): HTMLElement {
     const target = graph.nodes.has(savedId) ? savedId : graph.nodes.has(foundId) ? foundId : null;
     if (target) {
       visit(nav, target);
-      if (target === foundId) { edit(null); focusKey = null; }
+      if (target === foundId) edit(null);
       requestedKey = null;
     } else if (m !== "loading" && got.saved !== "loading") requestedKey = null;
   }
   if ((!nav.focus || !graph.nodes.has(nav.focus)) && m !== "loading" && got.saved !== "loading") {
-    const first = graph.items.find((it) => it.origin === "saved" && (it.beads.length || it.message)) ?? graph.items[0];
-    nav.focus = first ? `item:${first.id}` : null;
+    nav.focus = "project";
   }
   const view = neighborhood(graph, nav.focus);
   const scoped = historyItems.filter((it) => view?.visible.has(`item:${it.id}`));
@@ -325,14 +328,14 @@ function emptyNote(m: MemoryState | "loading"): string {
 function sparkleNote(p: Project, m: MemoryState | "loading"): HTMLElement | null {
   if (m === "loading") return null;
   if (m.state === "ready") {
-    const words = [missingNote(m.missing), m.reading ? "Sparkle is still reading the newest lines. Open Memory again in a minute for what it finds in them." : null].filter((w) => w !== null);
-    return words.length ? h("div", { class: "mem-notice" }, ...words.map((w) => h("span", {}, w))) : null;
+    const words = [m.notice ?? null, missingNote(m.missing), m.reading ? "Sparkle is still reading the newest lines. Open Memory again in a minute for what it finds in them." : null].filter((w) => w !== null);
+    return words.length ? h("div", { class: "mem-notice" }, ...words.map((w) => h("span", {}, w)), m.notice ? m.notice === "AI Enabled is off on this Mac." ? toSettings() : button("Try again", () => void load(p), "") : null) : null;
   }
   if (m.state === "error") return h("div", { class: "mem-notice" }, h("span", {}, m.message), button("Try again", () => void load(p), ""));
   const words =
     m.state === "off"
       ? "Sparkle is off for this project, so only saved memories show. Turn it on in Settings, under Memory, to find the decisions, memories and actions in the chat."
-      : "Add a Sparkle API key in Settings, under Memory, to find the decisions, memories and actions in the chat.";
+      : "Sign in to Yoke and check AI Enabled and your credits in Settings to read this chat.";
   return h("div", { class: "mem-notice" }, h("span", {}, words), toSettings());
 }
 
@@ -475,7 +478,7 @@ function sourcePills(it: Item, primary: string | null): HTMLElement[] {
   const project = here.project;
   const links = memoryLinks(it, loaded.get(project)?.beads ?? [], here.turns, chat.threads.get(project) ?? []);
   return [
-    ...links.beads.map((id) => beadChip(id, project, { priority: false })),
+    ...links.beads.map((id) => beadChip(id, project)),
     ...links.chats.filter((key) => key !== primary).map((key) => messagePill(key, (key) => showInChat(project, key))),
   ];
 }

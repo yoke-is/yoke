@@ -35,6 +35,8 @@ check() { # name, then want: present or absent
 
 check pull_request present
 check merge_group present
+check workflow_dispatch present
+check schedule present
 check push absent
 # Execute the classifier block as Actions does; no GitHub token or changed-file API is needed.
 classify=$(awk '
@@ -53,9 +55,9 @@ gh() { printf '%s\n' src-tauri/src/lib.rs; }
 export -f gh
 output=$(mktemp)
 trap 'rm -f "$output"' EXIT
-for event in pull_request merge_group; do
+for event in pull_request merge_group workflow_dispatch schedule; do
   : > "$output"
-  if [ "$event" = merge_group ]; then want=true; else want=false; fi
+  if [ "$event" = pull_request ]; then want=false; else want=true; fi
   if GITHUB_REPOSITORY=yoke-is/yoke PR=1 GITHUB_EVENT_NAME="$event" GITHUB_OUTPUT="$output" bash -eu -c "$classify" &&
       grep -qx "macos=$want" "$output"; then
     echo "ok   $event macos=$want"
