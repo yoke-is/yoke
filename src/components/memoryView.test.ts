@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { memoryId } from "../memoryIdLogic";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Project } from "../logic";
 
@@ -128,9 +129,9 @@ describe("the Memory view", () => {
     memory = { state: "ready", moments: [moment("crawl-cap", "memory", "A found memory", "person:Pat", 1000, "Pat"), moment("decision", "decision", "A decision", "person:Pat", 2000, "Pat")] };
     const el = await drawn();
     const pill = el.querySelector<HTMLButtonElement>('.mem-history .saved .mem-pill')!;
-    expect(pill.textContent).toBe("mem-crawl-cap");
+    expect(pill.textContent).toBe(memoryId({ project: p.id, source: "saved", storageId: "crawl-cap" }));
     expect(pill.querySelector("svg path")?.getAttribute("d")).toContain("M19.5 4.7832V7.6709");
-    expect(el.querySelector(".mem-timeline .mem-pill")?.textContent).toBe("mem-crawl-cap");
+    expect(el.querySelector(".mem-timeline .mem-pill")?.textContent).toBe(memoryId({ project: p.id, source: "sparkle", storageId: "crawl-cap" }));
     el.querySelector<HTMLButtonElement>(".mem-timeline .mem-pill")!.click();
     expect(memoryView(p).querySelector('.mem-row[data-id="crawl-cap"]')?.classList.contains("on")).toBe(true);
     expect(memoryView(p).querySelector(".mem-edit")).toBeNull();

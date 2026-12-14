@@ -1000,7 +1000,7 @@ class Board {
         if (run.kind === "pr") void this.call("open_url", { url: run.url }).catch((err) => this.toast(`Couldn't open the link: ${asUiError(err).message}`));
       });
       return pill;
-    })));
+    }), this.project.id));
   }
 
   private card(b: Bead, byId: Map<string, Bead>): HTMLElement {
