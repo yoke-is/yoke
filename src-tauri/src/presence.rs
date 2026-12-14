@@ -152,8 +152,8 @@ pub struct Presence {
     dir: PathBuf,
     edit_guard: Mutex<()>,
     running: AtomicBool,
-    /// Why the last tick couldn't look for updates, if it couldn't; the window shows it.
-    unobserved: Mutex<Option<String>>,
+    /// Whether the last tick couldn't look for updates; the window shows it.
+    unobserved: AtomicBool,
 }
 impl Presence {
     pub fn new(dir: PathBuf) -> Self {
@@ -161,7 +161,7 @@ impl Presence {
             dir,
             edit_guard: Mutex::new(()),
             running: AtomicBool::new(false),
-            unobserved: Mutex::new(None),
+            unobserved: AtomicBool::new(false),
         }
     }
     fn persist(&self, state: &Saved) -> Result<()> {
@@ -241,13 +241,8 @@ impl Presence {
 
     pub fn state(&self, now: u64, stopped: bool) -> Result<Snapshot> {
         let mut snap = self.edit(now, |s| Ok(snapshot(s, stopped)))?;
-        if snap.problem.is_none()
-            && self
-                .unobserved
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .is_some()
-        {
+        // While stopped nothing ticks, so an old failure says nothing about now.
+        if snap.problem.is_none() && !stopped && self.unobserved.load(Ordering::SeqCst) {
             snap.problem =
                 Some("Yoke couldn't check for new updates. The app log has the details.".into());
         }
@@ -470,8 +465,7 @@ impl Presence {
         }
         let _running = Running(&self.running);
         let observed = self.observe(b, threads, now);
-        *self.unobserved.lock().unwrap_or_else(|e| e.into_inner()) =
-            observed.as_ref().err().map(|e| e.to_string());
+        self.unobserved.store(observed.is_err(), Ordering::SeqCst);
         observed?;
         let chosen = self.edit(now, |s| {
             Ok(if s.mode == Mode::Away && allowed() {
@@ -685,11 +679,15 @@ impl PresenceLoop {
 
     fn run(&self, mine: u64) {
         let step = std::time::Duration::from_millis(50).min(self.every);
+        let mut panicking = false;
         while self.current(mine) {
             let tick = std::panic::AssertUnwindSafe(|| (self.tick)());
-            if std::panic::catch_unwind(tick).is_err() {
-                crate::applog::write("Here/Away: a presence tick panicked; trying again next tick");
+            let panicked = std::panic::catch_unwind(tick).is_err();
+            // Logged once per run of panics, not every tick.
+            if panicked && !panicking {
+                crate::applog::write("Here/Away: a presence tick panicked; trying again each tick");
             }
+            panicking = panicked;
             let until = std::time::Instant::now() + self.every;
             while std::time::Instant::now() < until && self.current(mine) {
                 std::thread::sleep(step);
@@ -1211,6 +1209,11 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         assert_eq!(
             problem.as_deref(),
             Some("Yoke couldn't check for new updates. The app log has the details.")
+        );
+        assert_eq!(
+            s.presence.state(2_000, true).unwrap().problem,
+            None,
+            "not while stopped"
         );
         fs::write(&projects, saved).unwrap();
         assert_eq!(tick(&s, 3_000, true).problem, None);
