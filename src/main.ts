@@ -28,7 +28,8 @@ import { toolbar } from "./components/toolbar";
 import { kitchensView, stopKitchens } from "./components/kitchensView";
 import { installDragToChat } from "./drag/gesture";
 import { updateSafety } from "./updateSafety";
-import { startUpdates, updatePrompt, whatsNewModal } from "./components/versionLabel";
+import { startUpdates, updatePrompt, upgradeNoticeOpen, whatsNewModal } from "./components/versionLabel";
+import { autonomyReviewCard } from "./components/autonomyReview";
 import { reportModal } from "./components/reportProblem";
 import { dialogOverlay } from "./components/dialogs";
 import { loadPanes, paneHandle, showPanel } from "./components/panes";
@@ -129,7 +130,7 @@ function draw(top: HTMLElement[]) {
   // Pause toolbar dialogs during Settings without discarding their drafts; its own modals remain available.
   root.replaceChildren(
     ...top,
-    h("div", { class: `window${panel ? "" : " no-panel"}${side ? " side-open" : ""}` }, sidebar(), toolbar(), main, panel, paneHandle("side"), panel && !side ? paneHandle("panel") : null, liveOverlay(), state.mode.kind === "settings" ? null : dialogOverlay(), updatePrompt(), whatsNewModal(), reportModal(), shortcutSheet(), signInOverlay()),
+    h("div", { class: `window${panel ? "" : " no-panel"}${side ? " side-open" : ""}` }, sidebar(), toolbar(), main, panel, paneHandle("side"), panel && !side ? paneHandle("panel") : null, liveOverlay(), state.mode.kind === "settings" ? null : dialogOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()), reportModal(), shortcutSheet(), signInOverlay()),
   );
 }
 

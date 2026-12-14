@@ -11,6 +11,8 @@ const call = vi.fn(async (cmd: string, a?: unknown) => {
   return null;
 });
 vi.mock("../app", () => ({ call, render: vi.fn() }));
+const reviewAutonomyAfterUpdate = vi.fn();
+vi.mock("./autonomyReview", () => ({ reviewAutonomyAfterUpdate }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
 async function launch() {
@@ -25,6 +27,7 @@ describe("what's new", () => {
   beforeEach(() => {
     vi.resetModules();
     call.mockClear();
+    reviewAutonomyAfterUpdate.mockClear();
     backend = { whats_new: ({ again }) => (again ? notes : null) };
   });
 
@@ -111,5 +114,20 @@ describe("what's new", () => {
     await vi.waitFor(() => expect(whatsNewModal()).not.toBeNull());
     expect(call).toHaveBeenCalledWith("whats_new", { again: true });
     expect(call).toHaveBeenCalledWith("update_check");
+  });
+
+  it("offers the autonomy review only when What's new opens by itself after an update", async () => {
+    const quiet = await launch();
+    (quiet.versionLabel()!.querySelector("button.version") as HTMLElement).click();
+    await vi.waitFor(() => expect(quiet.whatsNewModal()).not.toBeNull());
+    expect(reviewAutonomyAfterUpdate).not.toHaveBeenCalled();
+
+    vi.resetModules();
+    backend.whats_new = () => notes;
+    const updated = await launch();
+    expect(reviewAutonomyAfterUpdate).toHaveBeenCalledTimes(1);
+    expect(updated.upgradeNoticeOpen()).toBe(true);
+    updated.whatsNewModal()!.querySelector<HTMLElement>("[aria-label=Close]")!.click();
+    expect(updated.upgradeNoticeOpen()).toBe(false);
   });
 });
