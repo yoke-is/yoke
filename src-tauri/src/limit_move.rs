@@ -474,10 +474,18 @@ impl Mover for Live<'_> {
         let to = accounts::saved_id(Some(&m.to));
         if has_kitchen_move(b, &k.host, &k.name) {
             // Kitchen resumes the same conversation on the new account once the agent is idle.
-            b.kitchen_call(
-                &k.host,
-                &k.name,
-                &["move", "--account", to.unwrap_or("-"), "--", &m.cook],
+            kitchen_move(
+                to,
+                &m.cook,
+                |id| {
+                    let acc = accounts::find(store, id)?;
+                    let launch = crate::account_launch::launcher_for(store, &acc)?;
+                    let root = crate::account_launch::kitchen_root();
+                    Ok(crate::account_launch::set_kitchen_account(
+                        &root, id, &launch,
+                    )?)
+                },
+                |args| b.kitchen_call(&k.host, &k.name, args).map(drop),
             )?;
             crate::hired_on::hired(store, &m.project, &m.cook, to)?;
             return Ok(None);
@@ -485,11 +493,20 @@ impl Mover for Live<'_> {
         let full = b
             .kitchen_call(&k.host, &k.name, &["status", "--full"])
             .unwrap_or_default();
+        let (folder, mut profile) = rehire_profile(&full, &m.cook, &p.folder);
+        // An agent on Yoke's own instructions keeps its text; one on a kitchen role has the role's.
+        if profile.role.is_none() {
+            profile.instructions = crate::instructions::get(b, &p, &m.cook)
+                .ok()
+                .filter(|i| i.own)
+                .map(|i| i.text);
+        }
         let hands = LiveHands {
             b,
             project: &p,
             kitchen: &k,
-            folder: rehire_folder(&full, &m.cook, &p.folder),
+            folder,
+            profile,
             to: &m.to,
             owner: crate::owners::current(b),
         };
@@ -507,6 +524,7 @@ struct LiveHands<'a> {
     project: &'a crate::store::Project,
     kitchen: &'a crate::store::KitchenRef,
     folder: String,
+    profile: crate::agents::Profile,
     to: &'a str,
     owner: Option<Who>,
 }
@@ -524,7 +542,8 @@ impl Hands for LiveHands<'_> {
 
     fn hire(&self, name: &str) -> Result<Option<String>> {
         let (b, store, id) = (self.b, self.b.store(), &self.project.id);
-        match crate::agents::hire(b, self.project, name, &self.folder, "claude", Some(self.to))? {
+        let account = Some(self.to);
+        match crate::agents::hire_as(b, self.project, name, &self.folder, account, &self.profile)? {
             crate::agents::Hire::Problem { message, .. } => Ok(Some(message)),
             crate::agents::Hire::Hired => {
                 crate::owners::hired(store, id, name, self.owner.clone())?;
@@ -549,20 +568,57 @@ impl Hands for LiveHands<'_> {
     }
 }
 
-/// Where a re-hired agent starts: the folder kitchen ran it in, from `kitchen status --full`,
-/// else the project's own folder in Yoke's record (an older kitchen, or a status it can't give).
-fn rehire_folder(status_full: &str, cook: &str, project_folder: &str) -> String {
+/// `kitchen move` for `cook` onto saved account `to`, or onto this Mac's own login when `to`
+/// is `None`, which kitchen takes as no `--account` at all. A saved account is named in
+/// kitchen's own config first (`register`), as Add agent does, so kitchen can launch it.
+fn kitchen_move(
+    to: Option<&str>,
+    cook: &str,
+    register: impl FnOnce(&str) -> Result<()>,
+    call: impl FnOnce(&[&str]) -> Result<()>,
+) -> Result<()> {
+    let mut args = vec!["move"];
+    if let Some(id) = to {
+        register(id)?;
+        args.extend(["--account", id]);
+    }
+    args.extend(["--", cook]);
+    call(&args)
+}
+
+/// How a replacement starts like the agent it takes over from, read from `kitchen status
+/// --full`: the folder kitchen ran it in (else the project's own folder in Yoke's record, for an
+/// older kitchen or a status it can't give), and its kitchen role, model and effort. A role Yoke
+/// gave the agent for its own instructions isn't a kitchen role: the replacement gets its own.
+fn rehire_profile(
+    status_full: &str,
+    cook: &str,
+    project_folder: &str,
+) -> (String, crate::agents::Profile) {
     let v: serde_json::Value = serde_json::from_str(status_full).unwrap_or_default();
-    v["agents"]
+    let agent = v["agents"]
         .as_array()
         .into_iter()
         .flatten()
         .map(|a| &a["agent"])
-        .find(|a| a["name"] == cook)
-        .and_then(|a| a["cwd"].as_str())
+        .find(|a| a["name"] == cook);
+    let text = |key: &str| {
+        agent
+            .and_then(|a| a[key].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let folder = text("cwd")
         .filter(|c| c.starts_with('/'))
-        .unwrap_or(project_folder)
-        .to_string()
+        .unwrap_or_else(|| project_folder.to_string());
+    let profile = crate::agents::Profile {
+        role: text("role").filter(|r| r != "_default" && r != "sous" && !r.starts_with("yoke-")),
+        model: text("model"),
+        effort: text("effort"),
+        instructions: None,
+    };
+    (folder, profile)
 }
 
 /// The banner's button: move every limit-paused agent that has somewhere to go, one after
@@ -984,10 +1040,74 @@ mod tests {
     #[test]
     fn a_rehired_agent_starts_in_its_own_folder_else_the_projects() {
         let full = r#"{"agents":[{"agent":{"name":"eng","cwd":"/work/app-wt"}},{"agent":{"name":"qa","cwd":null}}]}"#;
-        assert_eq!(rehire_folder(full, "eng", "/work/app"), "/work/app-wt");
-        assert_eq!(rehire_folder(full, "qa", "/work/app"), "/work/app");
-        assert_eq!(rehire_folder(full, "gone", "/work/app"), "/work/app");
-        assert_eq!(rehire_folder("", "eng", "/work/app"), "/work/app");
+        let folder = |cook: &str, full: &str| rehire_profile(full, cook, "/work/app").0;
+        assert_eq!(folder("eng", full), "/work/app-wt");
+        assert_eq!(folder("qa", full), "/work/app");
+        assert_eq!(folder("gone", full), "/work/app");
+        assert_eq!(folder("eng", ""), "/work/app");
+    }
+
+    #[test]
+    fn a_rehired_agent_keeps_its_kitchen_role_model_and_effort() {
+        let full = r#"{"agents":[
+            {"agent":{"name":"eng","role":"eng","model":"opus","effort":"high"}},
+            {"agent":{"name":"own","role":"yoke-app-own-0011223344556677","model":null,"effort":null}},
+            {"agent":{"name":"plain","role":"_default","model":"","effort":"low"}}]}"#;
+        let profile = |cook: &str| rehire_profile(full, cook, "/work/app").1;
+        let want = |role: Option<&str>, model: Option<&str>, effort: Option<&str>| {
+            crate::agents::Profile {
+                role: role.map(Into::into),
+                model: model.map(Into::into),
+                effort: effort.map(Into::into),
+                instructions: None,
+            }
+        };
+        assert_eq!(
+            profile("eng"),
+            want(Some("eng"), Some("opus"), Some("high"))
+        );
+        // Yoke's per-agent role and kitchen's default aren't roles to hire with.
+        assert_eq!(profile("own"), want(None, None, None));
+        assert_eq!(profile("plain"), want(None, None, Some("low")));
+        assert_eq!(profile("gone"), want(None, None, None));
+    }
+
+    #[test]
+    fn kitchen_move_names_a_saved_account_first_and_sends_none_for_this_macs_login() {
+        let run = |to: Option<&str>| {
+            let log = RefCell::new(Vec::<String>::new());
+            kitchen_move(
+                to,
+                "eng",
+                |id| {
+                    log.borrow_mut().push(format!("register {id}"));
+                    Ok(())
+                },
+                |args| {
+                    log.borrow_mut().push(args.join(" "));
+                    Ok(())
+                },
+            )
+            .unwrap();
+            log.into_inner()
+        };
+        assert_eq!(run(None), ["move -- eng"]);
+        assert_eq!(
+            run(Some("01jwork")),
+            ["register 01jwork", "move --account 01jwork -- eng"]
+        );
+        // An account kitchen can't be told about isn't moved onto.
+        let called = Cell::new(false);
+        let r = kitchen_move(
+            Some("01jwork"),
+            "eng",
+            |_| Err(failed("no launcher")),
+            |_| {
+                called.set(true);
+                Ok(())
+            },
+        );
+        assert!(r.is_err() && !called.get());
     }
 
     /// Records the fallback's steps in order; `hire` answers with `hire_says`.
