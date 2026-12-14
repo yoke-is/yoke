@@ -15,7 +15,7 @@ describe("improvingMessage", () => {
   it("asks to remove both when turned off, keeping the lessons", () => {
     const m = improvingMessage(site, false);
     expect(m).toContain("Keep improving is now off for Site");
-    expect(m).toContain("Remove the improver's hourly check");
+    expect(m).toContain("Remove the improver's hourly check, the schedule named improve,");
     expect(m).toContain("Leave the lessons already filed");
     expect(m).not.toMatch(/schedule (add|rm)/);
   });
