@@ -5,7 +5,8 @@
 //
 // <thread.jsonl> is a project's thread file from ~/Library/Application Support/is.yoke.app/threads/.
 // It is read locally and served only to the headless page; keep copies of it out of the repo.
-// Without --url the script starts its own Vite server on a free port and stops it after.
+// Without --url or YOKE_MOCK_URL (set by `python3 scripts/check-ui.py -- node dev/benchThread.mjs …`)
+// the script starts its own Vite server on a free port and stops it after.
 // --log opens the agent-to-agent chat log before measuring. Prints one JSON line:
 //   openMs     time from page load to the thread (or log) on screen
 //   redrawMs   one forced whole-window render, including the layout it causes
@@ -27,9 +28,10 @@ const log = flag("--log");
 // The mock keeps the seeded project's thread in localStorage, which can't hold a long thread
 // (DROdio's is 14.8 MB), so the page reads it from this route instead.
 const events = `[${readFileSync(file, "utf8").trim().split("\n").filter(Boolean).join(",")}]`;
-const server = option("--url", null) ? null : await createServer({ server: { port: 0, strictPort: false }, logLevel: "error" });
+const given = option("--url", null) ?? process.env.YOKE_MOCK_URL?.replace(/\/dev\/mock\.html.*$/, "") ?? null;
+const server = given ? null : await createServer({ server: { port: 0, strictPort: false }, logLevel: "error" });
 if (server) await server.listen();
-const base = option("--url", null) ?? `http://localhost:${server.httpServer.address().port}`;
+const base = given ?? `http://localhost:${server.httpServer.address().port}`;
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
