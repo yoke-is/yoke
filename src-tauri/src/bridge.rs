@@ -1124,7 +1124,9 @@ impl KitchenBridge {
                     Ok(recovered) => recovered,
                     Err(error) => {
                         // Only a person's own message is theirs to follow up.
+                        // Recovery's own refusals are Invalid; an offline Mac never reached a prompt.
                         if !matches!(author.role, Role::Agent | Role::Automatic)
+                            && matches!(error, BridgeError::Invalid(_))
                             && crate::remote_recovery::running(self).is_ok()
                         {
                             if let Err(note_error) = crate::remote_recovery::note(threads, thread, project, agent, "<!-- yoke:needs-answer -->\nRemote recovery could not finish. Message not delivered; review the remote agent in Yoke.") {
