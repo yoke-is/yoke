@@ -366,8 +366,20 @@ async fn list_projects(b: State<'_, Bridge>, g: GuestState<'_>) -> R<Vec<Project
 }
 
 #[tauri::command]
-async fn ensure_project_swarms(b: State<'_, Bridge>) -> R<team::SwarmReport> {
-    blocking(&b, |b| Ok(team::prepare_swarms(b)?)).await
+async fn ensure_project_swarms(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+) -> R<team::SwarmReport> {
+    let s = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        let report = team::prepare_swarms(b, &|| !s.is_stopped())?;
+        // A pass cut short by Stop left the rest unchecked, not failed.
+        match stopped_refusal(s.is_stopped(), "ensure_project_swarms") {
+            Some(stopped) => Err(stopped),
+            None => Ok(report),
+        }
+    })
+    .await
 }
 
 /// What this copy of Yoke is, and the joined room if it is a guest.
