@@ -1,5 +1,6 @@
 import { CreditAccount, credits, type CreditEnv } from "./credits";
 import { memory, type SparkleEnv } from "./sparkle";
+import { deleteAccount } from "./account";
 import { joinResponse } from "./join";
 import { Directory, Mailbox, mail, type MailEnv } from "./mail";
 import { ClerkUnavailable, membership, verifyToken, type ClerkEnv } from "./clerk";
@@ -87,6 +88,8 @@ export default {
     if (o) return request.method === "GET" ? orgName(request, env, o[1]) : json({ error: "method_not_allowed" }, 405);
 
     if (pathname === "/api/credits") return credits(request, env);
+
+    if (pathname === "/api/account") return deleteAccount(request, env);
 
     if (pathname.startsWith("/api/mail/")) return mail(request, env, pathname.slice("/api/mail".length));
 

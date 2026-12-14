@@ -149,7 +149,7 @@ export function setupView(): HTMLElement {
       "div",
       { class: "actions" },
       ready ? null : disable(button(all ? "Installing…" : "Install what's missing", () => void installAll(), "btn"), busy || steps.length === 0),
-      ready ? disable(button(working === "open" ? "Opening…" : "Choose a folder and open its sous…", () => void openSous(), "btn"), busy) : null,
+      ready ? disable(button(working === "open" ? "Opening…" : "Choose a folder and open its lead agent…", () => void openSous(), "btn"), busy) : null,
       button("Skip", () => (leave(), render()), "link"),
     ),
   );
