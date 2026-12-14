@@ -50,6 +50,25 @@ it.each(["task", "epic"])("opens a canonical %s pill alongside Chat, using the B
   expect(chat.beadIds.get(p.id)?.has(b.id)).toBe(true);
 });
 
+it("opens the task again when the panel comes back after the agent chat log replaced it", async () => {
+  const { openChatTask, chatTaskPanel } = await import("./chatTaskPanel");
+  const { stopBoard } = await import("../board");
+  app.state.role = "host";
+  app.state.projects = [p];
+  app.call.mockImplementation(async cmd => cmd === "beads_list" ? [task] : cmd === "bead_show" ? {bead:task,comments:[]} : null);
+  openChatTask(p.id, task.id, null);
+  const first = chatTaskPanel(p)!;
+  document.body.append(first);
+  await vi.waitFor(() => expect(first.querySelector(".drawer h2, .drawer [name=title]")).not.toBeNull());
+  // The log takes the right-hand column, so the window stops the panel's Board.
+  first.remove();
+  stopBoard();
+  const back = chatTaskPanel(p)!;
+  document.body.append(back);
+  await vi.waitFor(() => expect(back.querySelector<HTMLTextAreaElement>('[name="title"]')?.value).toBe(task.title));
+  expect(back.querySelector(".drawer button.close")).not.toBeNull();
+});
+
 it("keeps a failed task read closable and clears the request when its project changes", async () => {
   const { openChatTask, chatTaskPanel } = await import("./chatTaskPanel");
   app.state.projects = [p];
