@@ -87,3 +87,28 @@ describe("the composer's attachments", () => {
     expect(sends()).toBe(2);
   });
 });
+
+it("stages a fresh sketch revision when only its note changes during an attachment",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const scene=JSON.stringify({type:"excalidraw",elements:[{id:"stroke"}],files:{}});let change:(value:{text:string;empty:boolean})=>void=()=>{};
+ at.useCanvasAdapter(async()=>({mount:(_host,_initial,onChange)=>{change=onChange;return{destroy:vi.fn(),toScene:()=>scene,toPng:async()=>new Blob(["picture"])};},preview:async()=>new Blob(["picture"])}));
+ let saves=0;let release:(file:unknown)=>void=()=>{};let held=false;
+ call.mockImplementation(async(cmd:string,args?:Record<string,unknown>)=>{
+  if(cmd==="drawing_save")return `/tmp/Sketch-${++saves}.png`;
+  if(cmd==="sketch_draft")return null;
+  if(cmd==="chat_attach"){
+   const path=String(args?.path);if(path.endsWith(".excalidraw")&&!held){held=true;return new Promise(resolve=>{release=resolve;});}
+   return{path,name:path.split("/").pop(),...(path.endsWith(".png")?{image:"data:image/png;base64,YQ=="}:{})};
+  }
+  return null;
+ });
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ try{
+  document.querySelector<HTMLButtonElement>('[aria-label="Draw on a canvas"]')!.click();await flush();change({text:scene,empty:false});
+  const note=document.querySelector<HTMLInputElement>('.inline-sketch input')!;note.value="First note";note.dispatchEvent(new Event("input"));
+  document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.click();await flush();expect(held).toBe(true);
+  note.value="Revised note";note.dispatchEvent(new Event("input"));release({path:"/tmp/Sketch-1.excalidraw",name:"Sketch-1.excalidraw"});await flush();
+  document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.click();await flush();
+  expect(saves).toBe(2);expect(at.messageFor(p.id,"").message).toContain("![Revised note]");
+ }finally{at.resetAttachments();}
+});
