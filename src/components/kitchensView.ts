@@ -6,7 +6,7 @@ import { button, h } from "../dom";
 import { problemDetail, type UiError } from "../logic";
 import { cardWords, type KitchenCard } from "../kitchensLogic";
 import "../swarms.css";
-import { workerSetup } from "./workerSetup";
+import { workerSetup, workerSetupShown } from "./workerSetup";
 import { icon } from "./icons";
 import { SwarmIcon } from "./swarmIcon";
 
@@ -82,12 +82,14 @@ function addSwarm(): HTMLElement {
   const toggle = button([icon(SwarmIcon), "Add a swarm"], () => {
     adding = !adding;
     steps.hidden = !adding;
+    if (adding) workerSetupShown();
     toggle.setAttribute("aria-expanded", String(adding));
   }, "swarm-add");
   toggle.setAttribute("aria-expanded", String(adding));
   toggle.setAttribute("aria-controls", "swarm-setup");
   const steps = h("div", { id: "swarm-setup" }, workerSetup());
   steps.hidden = !adding;
+  if (adding) workerSetupShown();
   return h("li", { class: "swarm-add-node" }, toggle, steps);
 }
 

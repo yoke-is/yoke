@@ -1,0 +1,173 @@
+import { button, h } from "../dom";
+import { hostOnlyPage, type PageMedia } from "../pageMediaLogic";
+import { onStop, connectionPauseReason } from "../stopSignal";
+import "./pagePreview.css";
+
+export interface PageAccess {
+  guest: boolean;
+  scope?: string;
+  running: () => boolean;
+  open: (url: string) => Promise<unknown>;
+  frame: (url: string) => Promise<string>;
+  show?: (message: string) => void;
+}
+
+const live = new Map<string, Viewer>();
+let generation = 0;
+let scheduled = false;
+function schedule() {
+  if (scheduled || !live.size) return;
+  scheduled = true;
+  requestAnimationFrame(() => { scheduled = false; for (const viewer of [...live.values()]) viewer.sync(); });
+}
+let stopWatching: (() => void) | null = null;
+function watch() {
+  if (stopWatching) return;
+  const observer=new MutationObserver(schedule);
+  observer.observe(document.body,{childList:true,subtree:true});
+  for(const event of ["resize","scroll"])window.addEventListener(event,schedule,true);
+  stopWatching=()=>{
+    observer.disconnect();
+    for(const event of ["resize","scroll"])window.removeEventListener(event,schedule,true);
+    stopWatching=null;
+  };
+}
+onStop(() => { generation++;for(const viewer of [...live.values()]) viewer.destroy("Stopped. Load the page again after Resume."); });
+const surfaces = (key: string) => [...document.querySelectorAll<HTMLElement>(".page-surface[data-page-key]")].filter(surface=>surface.dataset.pageKey===key);
+const write = (element: HTMLElement, text: string) => { if(element.textContent!==text)element.textContent=text; };
+
+/** A live frame stays outside redrawable messages. Moving an iframe, even into a new parent,
+ *  destroys its browsing context and would consume its private one-use address again. */
+class Viewer {
+  readonly surface = h("div", {class:"page-live-surface"});
+  readonly status = h("p", {class:"page-status",role:"status"});
+  readonly close = button("Close preview",()=>this.collapse(),"btn");
+  readonly viewer: HTMLDialogElement;
+  private frame: HTMLIFrameElement | null = null;
+  private pending = false;
+  private expanded = false;
+  private serial = 0;
+  private css = "";
+  private positions: {el:HTMLElement;top:number;left:number}[] = [];
+  private observer: ResizeObserver | null = null;
+  private observed: HTMLElement | null = null;
+
+  constructor(readonly key: string, readonly page: PageMedia, readonly access: PageAccess) {
+    this.surface.append(page.snapshot ? h("img",{src:page.snapshot,alt:page.alt}) : h("p",{},"No snapshot supplied."));
+    this.status.textContent=page.snapshot ? "Snapshot · not live" : "No snapshot supplied.";
+    const load=button("Load live page",()=>void this.load(),"btn");
+    const reload=button("Reload",()=>void this.load(),"btn");
+    const still=button("Snapshot",()=>this.snapshot(),"btn");
+    const expand=button("Expand",()=>this.expand(),"btn page-inline-expand");
+    const hostOnly=access.guest&&hostOnlyPage(page.src);
+    const external=button("Open externally",()=>{if(!hostOnly)void access.open(page.src).catch(()=>write(this.status,"Couldn't open the page in your browser."));},"btn");
+    load.disabled=hostOnly;reload.disabled=hostOnly;external.disabled=hostOnly;
+    this.viewer=h("dialog",{class:"page-live-layer",open:"","aria-label":page.alt,"aria-modal":"false"},
+      h("header",{},h("strong",{},page.alt),h("span",{},new URL(page.src).origin)),
+      h("div",{class:"page-live-tools"},load,reload,still,expand,external,this.close),this.surface,this.status);
+    this.viewer.addEventListener("cancel",event=>{event.preventDefault();this.collapse();});
+    live.set(key,this);document.body.append(this.viewer);watch();
+    if(typeof ResizeObserver!=="undefined")this.observer=new ResizeObserver(schedule);
+  }
+
+  async load() {
+    if(!this.access.running()){this.destroy(connectionPauseReason("loading a page"));return;}
+    if(this.access.guest&&hostOnlyPage(this.page.src)){this.destroy("Host only");return;}
+    const serial=++this.serial;const started=generation;
+    this.frame?.remove();this.frame=null;
+    this.surface.replaceChildren(this.page.snapshot?h("img",{src:this.page.snapshot,alt:this.page.alt}):h("p",{},"Loading the page…"));
+    this.pending=true;write(this.status,"Loading the page…");this.sync();
+    try{
+      const src=await this.access.frame(this.page.src);
+      if(live.get(this.key)!==this||serial!==this.serial||started!==generation||!this.access.running())return;
+      const frame=h("iframe",{title:this.page.alt,sandbox:"allow-scripts allow-forms",referrerpolicy:"no-referrer",allow:"camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'"});
+      frame.addEventListener("load",()=>{if(this.frame===frame&&frame.isConnected){write(this.status,"Live page requested. If it stays blank, use Open externally.");this.sync();}});
+      // Best effort: browsers rarely fire error on a frame, so the load status above carries the blank-page cue.
+      frame.addEventListener("error",()=>{if(this.frame===frame)this.snapshot("Unavailable · redirects to another site may be blocked. Open externally; the last snapshot is still available.");});
+      this.frame=frame;frame.src=src;this.surface.replaceChildren(frame);
+    }catch{this.snapshot("Unavailable. Open the page externally or retry.");}
+    finally{if(serial===this.serial){this.pending=false;if(live.get(this.key)===this)this.sync();}}
+  }
+
+  snapshot(text=this.page.snapshot?"Snapshot · not live":"No snapshot supplied.") {
+    this.serial++;this.pending=false;this.frame?.remove();this.frame=null;
+    if(!this.expanded){this.destroy(text);return;}
+    this.surface.replaceChildren(this.page.snapshot?h("img",{src:this.page.snapshot,alt:this.page.alt}):h("p",{},"No snapshot supplied."));
+    write(this.status,text);this.sync();
+  }
+
+  expand() {
+    if(this.expanded)return;
+    const source=surfaces(this.key)[0];this.positions=[];
+    for(let el=source?.parentElement;el;el=el.parentElement)this.positions.push({el,top:el.scrollTop,left:el.scrollLeft});
+    this.viewer.close();this.viewer.removeAttribute("style");this.css="";this.viewer.showModal();
+    this.expanded=true;this.viewer.setAttribute("aria-modal","true");this.close.focus();
+  }
+
+  collapse() {
+    if(!this.expanded)return;
+    this.expanded=false;this.viewer.close();this.viewer.show();this.viewer.setAttribute("aria-modal","false");
+    for(const saved of this.positions)if(saved.el.isConnected){saved.el.scrollTop=saved.top;saved.el.scrollLeft=saved.left;}
+    const card=surfaces(this.key)[0]?.closest(".page-preview");card?.querySelector<HTMLButtonElement>(".page-expand")?.focus({preventScroll:true});
+    if(!this.frame&&!this.pending)this.destroy(this.status.textContent??undefined);else this.sync();
+  }
+
+  adopt(card: HTMLElement) {
+    card.querySelector(".page-surface")!.classList.add("page-live");
+    const load=card.querySelector<HTMLButtonElement>(".page-load")!;
+    load.hidden=!!this.frame;load.disabled=this.pending;
+    write(card.querySelector<HTMLElement>('[role="status"]')!,this.status.textContent??"");
+  }
+
+  sync() {
+    const source=surfaces(this.key)[0];
+    if(!source){this.destroy();return;}
+    const card=source.closest(".page-preview")!;
+    this.adopt(card as HTMLElement);
+    this.viewer.querySelector<HTMLButtonElement>(".page-live-tools button")!.hidden=!!this.frame;
+    if(this.observed!==source){this.observer?.disconnect();this.observer?.observe(source);this.observed=source;}
+    if(this.expanded)return;
+    const sourceRect=source.getBoundingClientRect();
+    const toolbar=card.querySelector<HTMLElement>(".page-tools")!.getBoundingClientRect();
+    const rect={left:sourceRect.left,right:sourceRect.right,top:toolbar.top,bottom:sourceRect.bottom,width:sourceRect.width,height:sourceRect.bottom-toolbar.top};let left=Math.max(0,rect.left),right=Math.min(innerWidth,rect.right),top=Math.max(0,rect.top),bottom=Math.min(innerHeight,rect.bottom);
+    for(let el=source.parentElement;el;el=el.parentElement){
+      const style=getComputedStyle(el);const clip=el.getBoundingClientRect();
+      if(/auto|scroll|hidden|clip/.test(style.overflowY)){top=Math.max(top,clip.top);bottom=Math.min(bottom,clip.bottom);}
+      if(/auto|scroll|hidden|clip/.test(style.overflowX)){left=Math.max(left,clip.left);right=Math.min(right,clip.right);}
+    }
+    const css=`left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px;visibility:${right>left&&bottom>top?"visible":"hidden"};clip-path:inset(${Math.max(0,top-rect.top)}px ${Math.max(0,rect.right-right)}px ${Math.max(0,rect.bottom-bottom)}px ${Math.max(0,left-rect.left)}px)`;
+    if(this.css!==css){this.viewer.style.cssText=css;this.css=css;}
+  }
+
+  destroy(text?:string) {
+    if(live.get(this.key)===this)live.delete(this.key);
+    if(!live.size)stopWatching?.();
+    this.serial++;this.observer?.disconnect();this.frame?.remove();this.viewer.close();this.viewer.remove();
+    for(const source of surfaces(this.key)){
+      source.classList.remove("page-live");const card=source.closest(".page-preview")!;
+      const load=card.querySelector<HTMLButtonElement>(".page-load")!;load.hidden=false;load.disabled=this.access.guest&&hostOnlyPage(this.page.src);
+      if(text)write(card.querySelector<HTMLElement>('[role="status"]')!,text);
+    }
+  }
+}
+
+/** A still stays local; requesting the named origin is always a separate action. */
+export function pagePreview(page:PageMedia,access:PageAccess):HTMLElement {
+  const key=JSON.stringify([access.scope??"window",access.guest,page.id,page.revision??"",page.src]);
+  const hostOnly=access.guest&&hostOnlyPage(page.src);
+  const status=h("p",{class:"page-status",role:"status"},hostOnly?"Host only · this server runs on the host's network.":page.snapshot?"Snapshot · not live":"No snapshot supplied. Load the page to view it.");
+  const get=()=>live.get(key)??new Viewer(key,page,access);
+  const load=button("Load live page",()=>{if(!access.running()){write(status,connectionPauseReason("loading a page"));return;}void get().load();},"btn page-load");load.disabled=hostOnly;
+  const still=button("Snapshot",()=>{const viewer=live.get(key);if(viewer)viewer.snapshot();else write(status,page.snapshot?"Snapshot · not live":"No snapshot supplied.");},"btn");
+  const reload=button("Reload",()=>{if(!hostOnly&&access.running())void get().load();},"btn");
+  const expand=button("Expand",()=>get().expand(),"btn page-expand");
+  const external=button("Open externally",()=>{if(!hostOnly)void access.open(page.src).catch(()=>write(status,"Couldn't open the page in your browser."));},"btn");external.disabled=hostOnly;
+  const surface=h("div",{class:"page-surface","data-page-key":key},page.snapshot?h("img",{src:page.snapshot,alt:page.alt}):h("p",{class:"page-placeholder"},page.alt));
+  const card=h("article",{class:"page-preview","data-media-id":page.id},h("header",{},h("strong",{},page.alt),h("span",{class:"page-origin"},new URL(page.src).origin)),
+    page.source?.author?h("small",{},`From ${page.source.author}`):null,
+    page.source?.message&&access.show?button("Show source message",()=>{live.get(key)?.collapse();access.show?.(page.source!.message!);},"btn page-source"):null,
+    h("div",{class:"page-tools"},load,still,reload,expand,external),surface,status,
+    page.capturedAt?h("small",{},`Reported capture ${page.capturedAt}${page.revision?` · ${page.revision}`:""}`):null);
+  live.get(key)?.adopt(card);
+  schedule();return card;
+}

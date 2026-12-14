@@ -5,7 +5,7 @@ import { button, h } from "./dom";
 import { icon } from "./components/icons";
 import type { KitchenRef, UiError } from "./logic";
 import { afterResume, canResume, canRetry, isStopKey, kitchenLine, kitchensUnchecked, stopLine, stopSince, stopTitle, type StopState } from "./stopLogic";
-import { stopped } from "./stopSignal";
+import { stopped, observeStop } from "./stopSignal";
 import { confirmEmergencyStop, dismissEmergencyStop } from "./components/emergencyStop";
 
 /** The global stop as the window knows it: null until the core has answered. `error` is a
@@ -41,6 +41,7 @@ async function loadSuspended() {
 function take(next: StopState) {
   const was = stop.state?.stopped ?? false;
   stop.state = next;
+  observeStop(next.stopped);
   if (next.stopped) dismissEmergencyStop();
   if (next.stopped && !was) stopped();
   if (next.stopped && next.by === "unreadable") void loadSuspended();

@@ -6,6 +6,7 @@ mod link;
 mod mirror;
 mod pairing;
 mod push;
+mod reinstall;
 /// Sealing and opening room frames: the Mac's own code, so the two can't drift.
 /// Only opening is used until the phone sends commands.
 #[allow(dead_code)]
@@ -17,7 +18,7 @@ use auth::{Attempt, Auth, AuthError, Config, Person};
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
 use store::Secret;
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 use tauri_plugin_yoke_push::{PushError, PushExt};
 use tauri_plugin_yoke_web_auth::{WebAuthError, WebAuthExt};
 
@@ -377,6 +378,21 @@ pub fn run() {
         .manage(pairing.clone())
         .manage(Wire(Arc::clone(&wire)))
         .setup(move |app| {
+            // A reinstalled app starts unpaired and signed out, though the deleted one's Keychain
+            // items are still there; its push registration is queued for removal like an Unpair's.
+            match app.path().app_data_dir() {
+                Ok(dir) => match reinstall::forget_previous_install(
+                    &dir.join("installed"),
+                    &[pairing.0.as_ref(), auth::keychain().as_ref()],
+                ) {
+                    Ok(true) => {
+                        revokes.invalidate();
+                    }
+                    Ok(false) => {}
+                    Err(e) => eprintln!("reinstall check: {e}"),
+                },
+                Err(_) => eprintln!("reinstall check: no app data folder"),
+            }
             let handle = app.handle().clone();
             // Launch: removals left by an earlier run go out as soon as there's a token.
             retry_revokes(&session, &revokes);

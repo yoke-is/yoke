@@ -10,6 +10,7 @@ import { saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
 import { accountsSection } from "./accounts";
 import { phoneSection } from "./phone";
+import { roomListSection } from "./roomList";
 import { onePasswordSection } from "./onePassword";
 import { state } from "./app";
 import { voiceprintSection } from "./voiceprint";
@@ -44,7 +45,7 @@ interface SettingsData {
   replacements_moved?: string | null;
   /** What new agents start with. */
   instructions: string;
-  sparkle?: { projects: string[]; has_key: boolean };
+  sparkle?: { projects: string[]; agent_projects?: string[]; has_key: boolean };
 }
 
 const TOOLS = ["kitchen", "bd", "plow", "ssh"] as const;
@@ -188,6 +189,7 @@ export function settingsView(call: Call): HTMLElement {
   const accounts = accountsSection(call);
   const capacity = capacitySection(call);
   const phone = phoneSection(call);
+  const roomList = roomListSection(call);
   const onePassword = onePasswordSection(call);
   const yourVoice = voiceprintSection(call);
   const guidelines = h("textarea", { name: "guidelines", rows: "5", "aria-label": "Guidelines", placeholder: "For example: Lead with what needs me. Keep replies short." });
@@ -398,9 +400,11 @@ export function settingsView(call: Call): HTMLElement {
       box.checked = d?.sparkle?.projects.includes(p.id) ?? false;
       box.addEventListener("change", () => {
         const on = box.checked;
-        save(() => call("set_sparkle", { id: p.id, on }), on ? `${p.name}'s chat will go to Sparkle when you open Memory.` : `${p.name}'s chat no longer goes to Sparkle.`);
+        save(() => call("set_sparkle", { id: p.id, on }), on ? `${p.name}'s chat and agent conversations will go to Sparkle when you open Memory.` : `${p.name}'s chat and agent conversations no longer go to Sparkle.`);
       });
-      return h("label", { class: "check" }, box, `Send ${p.name}'s chat to Sparkle`);
+      // Ticked before agents' conversations with each other were sent: its chat goes without them until the host allows them in Memory.
+      const chatOnly = box.checked && !(d?.sparkle?.agent_projects ?? []).includes(p.id);
+      return h("label", { class: "check" }, box, chatOnly ? `Send ${p.name}'s chat to Sparkle (agents' conversations with each other wait for your OK in Memory)` : `Send ${p.name}'s chat and agent conversations to Sparkle`);
     });
     const keyControl = d?.sparkle?.has_key
       ? h("div", { class: "field" }, "Legacy Sparkle key", h("div", { class: "row" },
@@ -439,6 +443,7 @@ export function settingsView(call: Call): HTMLElement {
       ),
       accounts,
       phone,
+      roomList,
       h(
         "section",
         {},
@@ -473,7 +478,7 @@ export function settingsView(call: Call): HTMLElement {
         "section",
         {},
         h("h2", {}, "Memory"),
-        h("p", { class: "help" }, "Memory sends a project's chat to Sparkle (sparkle.ai), which finds the decisions, memories and actions in it. Nothing is sent unless you turn a project on here, AI Enabled is on, and credits are available or you saved a Sparkle key in an earlier version. Memory costs 3 credits per minute of Sparkle's measured chat use; with your own key, Sparkle bills your own account instead. Sparkle keeps what it's sent."),
+        h("p", { class: "help" }, "Memory sends a project's chat to Sparkle (sparkle.ai), including your agents' conversations, tickets and reports, and Sparkle finds the decisions, memories and actions in it. It sends only when someone opens Memory. Nothing is sent unless you turn a project on here, AI Enabled is on, and credits are available or you saved a Sparkle key in an earlier version. Memory costs 3 credits per minute of Sparkle's measured chat use; with your own key, Sparkle bills your own account instead. Sparkle keeps what it's sent."),
         ...sendBoxes,
         keyControl,
         momentNoise(call, state.projects),

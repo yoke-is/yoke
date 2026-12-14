@@ -5,10 +5,11 @@
 
 import { call, render, state, statusWriter } from "./app";
 import { statusLight, type Light } from "./agentLogic";
-import { chat, loadBeadIds } from "./chat";
+import { chat, loadBeadIds, writableAgents } from "./chat";
 import { waitingOnYou } from "./thread";
 import { readPrompts, waitingAgents, waitingNames } from "./agentPrompts";
 import { isRemote, isRemoteAgent, isUnreachable, type KitchenStatus, type Project, type UiError } from "./logic";
+import { lastSeenRemote, remoteProblem } from "./remoteStatus";
 
 export const LIGHT_MS = 15000;
 /** Beads change more slowly than agents and cost a `bd list` each: read them every fourth time. */
@@ -22,8 +23,9 @@ export function lightOf(p: Project): Light | null {
     waiting: waitingNames(p),
     waitingAgents: waitingAgents(p),
     blockedTasks: chat.blocked.get(p.id) ?? 0,
+    blockedForYou: [...(chat.beadNeedsYou.get(p.id) ?? [])].filter((id) => chat.beadColumns.get(p.id)?.get(id) === "blocked" && chat.beadMarks.get(p.id)?.get(id)?.epic === false).length,
     needsYou: chat.needsYou.get(p.id) ?? 0,
-    questions: waitingOnYou(chat.threads.get(p.id) ?? [], chat.viewer),
+    questions: waitingOnYou(chat.threads.get(p.id) ?? [], chat.viewer, writableAgents(p)),
     inProgress: chat.inProgress.get(p.id),
     kitchen: p.kitchen.name,
     sharedWith: sharers(p),
@@ -41,12 +43,22 @@ function sharers(p: Project): string[] {
   return [...new Set(names)];
 }
 
+/** What a project's status read changes on screen. A redraw rebuilds the whole window, which is
+ *  slow on a long thread, so a read that changes none of this draws nothing. The ticket clock
+ *  (`active_seconds`) moves on every read but only the live view shows it, from its own reads. */
+export function shownStatus(p: Project): string {
+  const st = state.status.get(p.id);
+  const seen = remoteProblem(p, st) ? Math.floor((lastSeenRemote(p) ?? 0) / 60000) : null;
+  return JSON.stringify([st, seen], (k, v) => (k === "active_seconds" ? undefined : v));
+}
+
 async function readAll() {
   await Promise.allSettled(
     state.projects
       .filter((p) => !reading.has(p.id))
       .map(async (p) => {
         reading.add(p.id);
+        const before = shownStatus(p);
         const publish = statusWriter(p.id);
         try {
           const st = await call<KitchenStatus>("kitchen_status", { id: p.id });
@@ -59,7 +71,7 @@ async function readAll() {
         } finally {
           reading.delete(p.id);
         }
-        render();
+        if (shownStatus(p) !== before) render();
       }),
   );
 }

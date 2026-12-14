@@ -26,7 +26,8 @@ npm ci
 npm test               # vitest inside the Workers runtime (Miniflare)
 npm run typecheck
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
-npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/orgs/*, /api/health and /join/*
+npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/orgs/*, /api/memory/*, /api/account,
+                                       # /api/credits*, /api/health and /join/* (see wrangler.toml)
 ```
 
 The Clerk and APNs settings live in the Cloudflare dashboard. `keep_vars = true` in `wrangler.toml` keeps
@@ -61,7 +62,9 @@ host 403 `host_only` on host routes, and Clerk being unreachable 503.
 |---|---|---|
 | `GET /api/health` | anyone, no token | 200 `{service: "yoke-relay", protocol: 2}`; the app shows room controls only for a protocol it speaks. 2 is this Clerk contract; 1 was the earlier host-token one, which Yoke 0.1.7 and older speak |
 | `GET /api/orgs/<org>` | any member of `org` (rate-limited per person) | 200 `{org, name}` from Clerk's membership answer (`name` null if the org has none). Clerk's token names an org only when two or more were granted, so the app asks here for the sign-in chip |
-| `POST /api/rooms` `{org, kind?}` | any member of `org` (rate-limited per IP) | 201 `{room, org, kind}`; the caller is the host. `kind` is `project` (the default) or `control`; anything else is 400 `bad_kind` |
+| `POST /api/rooms` `{org, kind?}` | any member of `org` (rate-limited per IP) | 201 `{room, org, kind}`; the caller is the host. `kind` is `project` (the default) or `control`; anything else is 400 `bad_kind`. One account may own 50 project rooms across all its orgs (control rooms don't count); past that it is 403 `{error: "room_quota", message}`, where `message` is the copy the app shows |
+| `GET /api/rooms` | signed in (rate-limited per person) | 200 `{rooms: [{room, org, kind, created}], quota: 50}`: the rooms the caller created and hasn't deleted, oldest first. Rooms created before the quota existed aren't listed or counted |
+| `DELETE /api/rooms/<room>` | host | 204: the room is deleted for good (members, invites, devices, backlog), every socket closes with 4005, and its quota slot is free. The room's links stop working (404), and a websocket that connects later closes with 4005 at once |
 | `POST /api/rooms/<room>/invites` | host | 201 `{id, secret, expires}`; single use, 7 days |
 | `DELETE /api/rooms/<room>/invites/<id>` | host | 204 |
 | `POST /api/rooms/<room>/redeem` `{invite}` | an org member with the secret | 201 `{member, name, email}`; 403 used or unknown, 410 expired, 409 for the host. Any `name` sent is ignored |
@@ -128,7 +131,9 @@ refuses it. Alerts for one room replace each other on the phone
    with 4001. A guest's `device` is ignored.
    The token's user must be the host or a member who redeemed an invite, and
    still in the room's org. Close codes: 4001 no auth in time, a bad token, or
-   not in this room; 4004 not a member of the org; 4013 Clerk unreachable (retry).
+   not in this room; 4003 the host removed this member; 4004 not a member of the org; 4013 Clerk unreachable (retry); 4005 the host deleted the room (also sent at once, before auth, to a socket that connects after the delete).
+   Final, so clients stop reconnecting and say why: 4003, 4004, 4005, and a 4001
+   "unauthorized" (a removed member's token now names no member).
 2. The relay answers `{"v":1,"type":"hello","member","role","admitted","host","seq"}`
    (`role` is `host`, `remote` or `guest`; `host` is the room creator's user id:
    the `from` of the host's frames),
@@ -202,7 +207,7 @@ SHA-256(`sign_pub`) in hex. Every route takes a Clerk access token.
 | `POST /api/mail/macs` `{name, sign_pub, box_pub, sig}` | 201 `{id}`. `sig` is the Ed25519 signature over `yoke-mac-v1\0<owner>\0<sign_pub>\0<box_pub>`, so a key enrolls only under the person its holder named. The same key again is `{id}` again; a removed key is 409 `mac_revoked`. At most 10 enrollments a day (429) and 20 Macs (409 `too_many_macs`) per owner |
 | `GET /api/mail/macs` | the caller's Macs, removed ones with their `revoked` time |
 | `GET /api/mail/macs/<id>` | `{id, owner, name, sign_pub, box_pub}` for the caller's own Mac, or another owner's when either of the two granted the other; 404 otherwise, so ids can't be probed |
-| `DELETE /api/mail/macs/<id>` | 204: the Mac is removed for good, its sockets close with 4003, its mailbox is wiped |
+| `DELETE /api/mail/macs/<id>` | 204: the Mac is removed for good, its sockets close with 4003, its mailbox is wiped, and a websocket that connects later closes with 4003 at once (final: don't reconnect) |
 | `POST /api/mail/grants` `{grantee, days?}` | 201: `grantee`'s Macs may mail the caller's for `days` (1-365, default 30). Grants are one way |
 | `GET /api/mail/grants`, `DELETE /api/mail/grants/<user>` | the caller's live grants; withdraw one |
 
@@ -227,19 +232,25 @@ closes it when the token expires.
 - Mail not acked within 7 days is deleted, and the sending Mac gets
   `{"type":"expired","seq","id","to"}` in its own mailbox, acked like mail.
 
-### Memory provisioning (not deployed)
+### Memory provisioning (routed, not configured)
+
+Production routes `yoke.is/api/memory/*` to the relay; without a token it answers
+401 (checked 2026-12-14). `SPARKLE_PARTNER_KEY` is not set on the production
+Worker (see Account deletion below), so no key can be issued there: `authorize`
+fails with 409 `memory_unavailable` before taking a hold, and the `DELETE` routes
+answer 503 `memory_not_configured`.
 
 The relay's `SPARKLE_PARTNER_KEY` Worker secret must be a Sparkle partner key
 with owner role and explicit `partner_member:manage` scope. It is never returned
-to an app. Do not provision a real partner account or deploy this integration
-until the account's payer and owner have been decided.
+to an app. Do not set it or provision a real partner account until the account's
+payer and owner have been decided.
 
 Every `/api/memory/*` request requires a Clerk OAuth bearer token. The verified
 subject selects the member; the caller cannot select another user or the cap.
 `SPARKLE_API_URL` defaults to `https://api.sparkle.ai/public/v1`. The upstream
 partner API must support cumulative `total_seconds`, retained `used_seconds`, and
 narrow key scopes. Missing fields or a changed organization identity fail closed.
-Do not deploy this relay until that upstream contract and migration are deployed.
+Do not set the partner secret until that upstream contract and migration are deployed.
 
 - `POST /api/memory/authorize` takes `{ "operation": "<ULID>", "seconds": 20 }`.
   The requested hold is a positive whole number, capped at 2,000 billable seconds
@@ -285,9 +296,16 @@ relative lease lifetime with a monotonic clock, so wall-clock skew cannot reject
 The Mac checks AI Enabled and project consent before every data request, including
 custom-moment pagination. Switching off blocks subsequent requests and preserves
 cached memories. An already admitted request can finish; revocation/settlement
-send accounting metadata only. No relay deployment or real provisioning was run.
+send accounting metadata only. No real provisioning has been run.
 
-### Account deletion (not deployed)
+### Account deletion
+
+Production routes `yoke.is/api/account` to the relay (since 2026-12-14). Neither
+`SPARKLE_PARTNER_KEY` nor `CLERK_SECRET_KEY` is set on the production Worker yet
+(`wrangler secret list --env production` returned none on 2026-12-14), so a signed-in
+request gets 503 `account_deletion_unavailable` and nothing is deleted; without a
+token it gets 401. The desktop app's default relay is `relay-staging.yoke.is`, whose
+secrets decide what 0.1.x users see.
 
 `DELETE /api/account` deletes the caller's Yoke account and cannot be undone. It
 requires a valid Clerk OAuth bearer token; the verified subject is the account,
@@ -309,14 +327,17 @@ credit ledger's receipts stay; with the Clerk user gone nobody can sign in as th
 subject to spend what is left. The app then clears the person's Memory cache on
 that Mac and signs out there.
 
-### Credit accounts (not deployed)
+### Credit accounts
+
+Production routes `yoke.is/api/credits*` to the relay; without a token it answers
+401 (checked 2026-12-14).
 
 `GET /api/credits` requires a valid Clerk OAuth bearer token. The verified subject
 selects one `CreditAccount` Durable Object across devices and organizations. The
 first authenticated access provisions a single 100-credit signup grant. The relay
 has no signup webhook; this is lazy provisioning, not a Clerk account-created
 handler. Existing users receive the same once-only grant on first access. It is
-never renewed monthly. No deployment or migration has been run for this change.
+never renewed monthly.
 
 The response is `{ balance_units, units_per_credit, entries, next_before }`, with
 `Cache-Control: no-store`. One credit is 1,000,000 integer units ($0.01); a balance

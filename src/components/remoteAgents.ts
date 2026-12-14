@@ -59,7 +59,7 @@ function remoteRow(r: Project): HTMLElement {
       : null;
   return h(
     "li",
-    { class: `agent ${problem ? problem.connected ? "problem mark-amber" : "disconnected mark-red" : sous ? `${agentTone(sous)} mark-${markColor(r.id, sous).color}` : checking ? "checking mark-gray" : "idle mark-gray"}` },
+    { class: `agent ${problem ? problem.connected ? "problem mark-amber" : "disconnected mark-red" : sous ? `${agentTone(sous)} mark-${markColor(r, sous).color}` : checking ? "checking mark-gray" : "idle mark-gray"}` },
     mark,
     renaming ? cachedForm(`rename:${r.id}:remote`, () => renameForm(r, false)) : h("span", { class: "who" }, open, h("span", { class: "badge" }, "remote")),
     more ? h("span", { class: "acts" }, more.button) : null,

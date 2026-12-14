@@ -150,11 +150,12 @@ function parseBlocks(src: string): Block[] {
       }
       continue;
     }
-    const image = /^!\[([^\]\n]*)\]\((data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2})\)$/.exec(line.trim());
+    // A host's thread names its images by reference (chatImages.ts), with their data URL's length.
+    const image = /^!\[([^\]\n]*)\]\((data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}|yoke-image:[A-Za-z0-9]+\.\d+\.\d+\.(\d+)(?:\.\d+\.\d+)?)\)$/.exec(line.trim());
     if (image) {
       flushPara();
       flushList();
-      blocks.push(image[2].length <= 6 * 1024 * 1024
+      blocks.push((image[3] ? Number(image[3]) : image[2].length) <= 6 * 1024 * 1024
         ? { kind: "image", alt: image[1], src: image[2] }
         : { kind: "p", inline: [{ kind: "text", text: "Image too large to display." }] });
       continue;

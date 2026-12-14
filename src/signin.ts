@@ -114,9 +114,10 @@ function accountDialog(a: NonNullable<typeof account>): HTMLElement {
     render();
   };
   // Nobody, or someone else, is signed in since this opened: nothing here may act for them.
-  // Only someone else is worth saying; signed out, the action's own message says why.
+  // Signed out by this action, its own result says why; signed out some other way, this does.
   const stale = person?.user_id !== a.owner;
   const other = !!person && person.user_id !== a.owner;
+  const gone = !person && !a.busy && !a.error;
   const go = button(a.busy ? "Working…" : deleting ? "Delete account permanently" : "Remove this Mac", () => void finishAccount(), "btn danger");
   go.disabled = a.busy || stale || (deleting && !a.agreed);
   const agree = h("input", { type: "checkbox" }) as HTMLInputElement;
@@ -147,6 +148,7 @@ function accountDialog(a: NonNullable<typeof account>): HTMLElement {
           ),
       deleting ? h("label", { class: "confirm" }, agree, h("span", {}, "I understand this deletes my account for good and can't be undone.")) : null,
       other ? h("p", { class: "error", role: "alert" }, "A different account is signed in now. Close this and try again.") : null,
+      gone ? h("p", { class: "error", role: "alert" }, "You're signed out now, so there's nothing here to do. Close this.") : null,
       a.error ? h("p", { class: "error", role: "alert" }, a.error) : null,
       h("div", { class: "actions" }, button("Cancel", close, "btn"), go),
     ),

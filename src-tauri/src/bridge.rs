@@ -106,6 +106,15 @@ pub struct AgentState {
     /// Why kitchen is holding the agent; null when it isn't.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<serde_json::Value>,
+    /// Why the agent's CLI stopped taking turns, as kitchen reports it, e.g. a plan or spend
+    /// limit; null when it isn't paused. A reason that isn't text is kept as its JSON, so an
+    /// odd value still shows the pause instead of dropping the whole status.
+    #[serde(
+        default,
+        deserialize_with = "pause_reason",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub paused: Option<String>,
     /// The human the agent belongs to: Yoke's own record (`owners.rs`), never
     /// read from kitchen.
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
@@ -386,12 +395,23 @@ impl KitchenBridge {
     /// Let a project's chat go to Sparkle for the Memory view, or stop it (from Settings).
     pub fn set_sparkle(&self, project: &str, on: bool) -> Result<Vec<String>> {
         let mut c = self.config.lock().unwrap();
-        c.sparkle_projects.retain(|p| p != project);
-        if on {
-            c.sparkle_projects.push(project.to_string());
-        }
+        c.set_sparkle(project, on);
         self.save_config(&c)?;
         Ok(c.sparkle_projects.clone())
+    }
+
+    /// The host's one-time yes, from Memory, to sending a project's agents' conversations
+    /// too. False when the project isn't ticked.
+    pub fn allow_sparkle_agents(&self, project: &str) -> Result<bool> {
+        let mut c = self.config.lock().unwrap();
+        // Saved before it takes effect: an answer that couldn't be kept must not send anything.
+        let mut next = c.clone();
+        if !next.allow_sparkle_agents(project) {
+            return Ok(false);
+        }
+        self.save_config(&next)?;
+        *c = next;
+        Ok(true)
     }
 
     /// Point a tool on this Mac at `path` (from Settings), or clear it so it is
@@ -526,16 +546,45 @@ impl KitchenBridge {
         script: &str,
         timeout: Duration,
     ) -> Result<(Output, String)> {
-        self.no_guest()?;
-        let started = Instant::now();
-        let alias = self
-            .config
+        self.ssh_resolving(host, timeout, &mut |address, alias, timeout| {
+            self.ssh_at(address, alias, script, timeout)
+        })
+    }
+
+    /// The address `host` answers at now and the host key alias to give ssh with it, for an
+    /// ssh command Yoke hands to the person rather than runs.
+    pub(crate) fn ssh_route(&self, host: &str) -> Result<(String, Option<String>)> {
+        let (out, address) = self.ssh_connected(host, ":\n", CALL_TIMEOUT)?;
+        if !out.success() {
+            return Err(BridgeError::Failed(format!(
+                "checking the connection to {host}: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok((address.clone(), self.ssh_key_alias(&address)))
+    }
+
+    fn ssh_key_alias(&self, host: &str) -> Option<String> {
+        self.config
             .lock()
             .unwrap()
             .ssh_host_key_aliases
             .get(ssh_hostname(host))
-            .cloned();
-        let mut out = self.ssh_at(host, alias.as_deref(), script, timeout)?;
+            .cloned()
+    }
+
+    /// Every remote call reaches `host` through here: `attempt` runs one ssh at an address with
+    /// a host key alias, and a short Mac name ssh can't resolve is tried again at `<name>.local`.
+    fn ssh_resolving(
+        &self,
+        host: &str,
+        timeout: Duration,
+        attempt: &mut SshAttempt<'_>,
+    ) -> Result<(Output, String)> {
+        self.no_guest()?;
+        let started = Instant::now();
+        let alias = self.ssh_key_alias(host);
+        let mut out = attempt(host, alias.as_deref(), timeout)?;
         let mut address = host.to_string();
         if out.code == Some(SSH_UNREACHABLE) && ssh_name_not_found(host, &out.stderr) {
             if let Some(fallback) = mdns_address(host) {
@@ -545,7 +594,7 @@ impl KitchenBridge {
                     .ok_or_else(|| {
                         BridgeError::Timeout(format!("{host}: SSH lookup used the call timeout"))
                     })?;
-                out = self.ssh_at(&fallback, Some(ssh_hostname(host)), script, remaining)?;
+                out = attempt(&fallback, Some(ssh_hostname(host)), remaining)?;
                 if out.code.is_some_and(|code| code != SSH_UNREACHABLE) {
                     let mut c = self.config.lock().unwrap();
                     c.ssh_host_key_aliases.insert(
@@ -1001,25 +1050,27 @@ impl KitchenBridge {
             .unwrap_or_else(|| "/usr/bin/ssh".into());
         fs::create_dir_all(&self.control_dir)?;
         set_private(&self.control_dir);
-        let args = ssh_args(&self.control_dir, host);
         let script = login_script(script);
-        let out = exec::run_until(
-            Spec {
-                program: &ssh,
-                args: &args,
-                cwd: Path::new("/"),
-                path: &exec::path_for(&[&ssh]),
-                stdin: Some(&script),
-                timeout,
-            },
-            cancelled,
-        )
-        .map_err(|_| BridgeError::Failed("Worker setup could not finish over SSH.".into()))?
-        .ok_or_else(|| BridgeError::Failed("Worker setup stopped.".into()))?;
-        if out.code == Some(255) {
-            return Err(BridgeError::Unreachable(host.into()));
-        }
-        Ok(out)
+        self.ssh_resolving(host, timeout, &mut |address, alias, timeout| {
+            exec::run_until(
+                Spec {
+                    program: &ssh,
+                    args: &ssh_key_args(ssh_args(&self.control_dir, address), alias),
+                    cwd: Path::new("/"),
+                    path: &exec::path_for(&[&ssh]),
+                    stdin: Some(&script),
+                    timeout,
+                },
+                cancelled,
+            )
+            .map_err(|_| BridgeError::Failed("Worker setup could not finish over SSH.".into()))?
+            .ok_or_else(|| BridgeError::Failed("Worker setup stopped.".into()))
+        })
+        .map(|(out, _)| out)
+        .map_err(|e| match e {
+            BridgeError::Unreachable(_) => BridgeError::Unreachable(host.into()),
+            other => other,
+        })
     }
 
     /// The project's kitchen, discovering (and saving) it when not yet known.
@@ -1489,6 +1540,9 @@ exit "$rc"
     )
 }
 
+/// One ssh run at an address, with the host key alias to check it under, within a timeout.
+type SshAttempt<'a> = dyn FnMut(&str, Option<&str>, Duration) -> Result<Output> + 'a;
+
 fn ssh_args(control_dir: &Path, host: &str) -> Vec<String> {
     let cp = control_dir.join("cm-%C");
     vec![
@@ -1667,6 +1721,16 @@ fn parse_usage(stdout: &str) -> Vec<(Option<String>, serde_json::Value)> {
             (account, a["rate_limits"].clone())
         })
         .collect()
+}
+
+fn pause_reason<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Null | serde_json::Value::Bool(false) => None,
+        serde_json::Value::String(s) => Some(s),
+        other => Some(other.to_string()),
+    })
 }
 
 fn parse_status(stdout: &str) -> Result<KitchenStatus> {
@@ -1953,6 +2017,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn status_keeps_kitchens_pause_reason() {
+        let st = parse_status(
+            r#"{"agents":[{"name":"a","state":"paused","paused":"rate_limit: You've hit your limit"},{"name":"b","state":"idle","paused":null}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            st.agents[0].paused.as_deref(),
+            Some("rate_limit: You've hit your limit")
+        );
+        assert_eq!(st.agents[1].paused, None);
+    }
+
+    #[test]
+    fn a_pause_reason_that_isnt_text_keeps_the_row() {
+        let st = parse_status(
+            r#"{"agents":[{"name":"a","state":"paused","paused":{"kind":"rate_limit"}},{"name":"b","state":"paused","paused":true},{"name":"c","state":"idle","paused":false}]}"#,
+        )
+        .unwrap();
+        let names: Vec<_> = st.agents.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["a", "b", "c"]);
+        assert_eq!(
+            st.agents[0].paused.as_deref(),
+            Some(r#"{"kind":"rate_limit"}"#)
+        );
+        assert_eq!(st.agents[1].paused.as_deref(), Some("true"));
+        assert_eq!(st.agents[2].paused, None);
+    }
+
+    #[test]
     fn cook_usage_comes_from_status_rows_that_report_rate_limits() {
         let out = r#"{"agents":[
             {"name":"sous","ctx_percent":3.0},
@@ -1976,7 +2069,7 @@ pub(crate) mod tests {
     }
 
     /// Every SSH invocation is handled by this private script, including failures.
-    fn mdns_rig() -> Rig {
+    pub(crate) fn mdns_rig() -> Rig {
         use std::os::unix::fs::PermissionsExt;
         let rig = Rig::new();
         let d = rig.dir.path();
@@ -2008,7 +2101,7 @@ HOME={root} exec /bin/sh -s
         rig
     }
 
-    fn ssh_calls(rig: &Rig) -> Vec<Vec<String>> {
+    pub(crate) fn ssh_calls(rig: &Rig) -> Vec<Vec<String>> {
         fs::read_to_string(rig.dir.path().join("ssh.log"))
             .unwrap_or_default()
             .split('\x1e')
@@ -2108,6 +2201,69 @@ HOME={root} exec /bin/sh -s
         let calls = ssh_calls(&rig);
         assert_eq!(calls.len(), 3);
         assert_eq!(calls[2][calls[2].len() - 2], "box");
+    }
+
+    #[test]
+    fn mdns_reopens_a_suspended_kitchen_on_a_short_mac_name() {
+        let rig = mdns_rig();
+        rig.bridge
+            .reopen_kitchen(
+                &KitchenRef {
+                    host: "box".into(),
+                    name: "chef".into(),
+                },
+                Some("i1"),
+            )
+            .unwrap();
+        assert_eq!(rig.calls()[0][..3], ["open", "--kitchen-id", "i1"]);
+        let last = ssh_calls(&rig).pop().unwrap();
+        assert_eq!(last[last.len() - 2], "box.local");
+    }
+
+    #[test]
+    fn mdns_worker_setup_reaches_a_short_mac_name_like_every_other_call() {
+        let rig = mdns_rig();
+        let out = rig
+            .bridge
+            .worker_script("box", "printf ready", Duration::from_secs(5), &|| false)
+            .unwrap();
+        assert_eq!(out.stdout, "ready");
+        let calls = ssh_calls(&rig);
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[1][calls[1].len() - 2], "box.local");
+        assert!(calls[1].iter().any(|arg| arg == "HostKeyAlias=box"));
+        // Its connection is remembered for the host key, like any other call's.
+        assert_eq!(
+            rig.bridge
+                .config()
+                .ssh_host_key_aliases
+                .get("box.local")
+                .map(String::as_str),
+            Some("box")
+        );
+    }
+
+    #[test]
+    fn mdns_worker_setup_still_reports_an_unreachable_mac_and_a_stop() {
+        let rig = mdns_rig();
+        let err = rig
+            .bridge
+            .worker_script("nowhere", ":", Duration::from_secs(5), &|| false)
+            .unwrap_err();
+        assert!(matches!(err, BridgeError::Unreachable(_)), "{err}");
+        assert_eq!(
+            ssh_calls(&rig).len(),
+            2,
+            "tried nowhere, then nowhere.local"
+        );
+        let err = rig
+            .bridge
+            .worker_script("box", "sleep 5", Duration::from_secs(5), &|| true)
+            .unwrap_err();
+        assert!(
+            matches!(&err, BridgeError::Failed(m) if m == "Worker setup stopped."),
+            "{err}"
+        );
     }
 
     #[test]

@@ -33,7 +33,7 @@ export function agentReferences(
     if (index > start) runs.push(text.slice(start, index));
     const agent = names.get(match[0])!;
     const kind = kindOf(agent.backend);
-    const { color, why } = markColor(p.id, agent);
+    const { color, why } = markColor(p, agent);
     const pill = button([kind ? kindIcon(kind) : null, match[0]], () => open(p, agent.name), `chip agent-pill mark-${color}`);
     pill.title = why;
     pill.setAttribute("aria-label", `Live view of ${match[0]}: ${why}`);
