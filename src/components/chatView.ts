@@ -131,7 +131,7 @@ function agentMessage(p: Project, e: AgentChat, needsYou: boolean): HTMLElement 
   const header = () => h("div", { class: "who" }, h("span", {}, [where, time(e.at)].filter(Boolean).join(" · ")), copyButton(() => text, "Copy message"), msgMenu(() => text));
   if (needsYou) {
     return withContext(h("div", { class: "msg agent-needs-you", "data-msg": e.id },
-      h("div", { class: "who" }, h("b", { class: "agent-needs-label" }, "Needs you"), direction()), header(), ...paragraphs(p, text)), context);
+      h("div", { class: "who" }, h("b", { class: "agent-needs-label" }, "Needs you"), direction()), header(), ...paragraphs(p, text, `${p.id}:${e.id}`)), context);
   }
   // Reuse the native disclosure: its open state and keyboard focus survive polling redraws.
   const cache = scroller(p.id).agents;
@@ -145,7 +145,7 @@ function agentMessage(p: Project, e: AgentChat, needsYou: boolean): HTMLElement 
   summary.replaceChildren(direction(), ...(e.activity === "ticket" || e.activity === "report" ? [h("span", { class: "agent-activity-label" }, e.activity === "ticket" ? "Ticket" : "Report")] : []),
     ...(where ? [h("span", { class: "agent-chat-mac", title: where }, where)] : []), h("span", { class: "agent-chat-preview" }, agentPreview(e)));
   const body = row.querySelector<HTMLElement>(".agent-chat-body")!;
-  const draw = () => body.replaceChildren(header(), ...paragraphs(p, text));
+  const draw = () => body.replaceChildren(header(), ...paragraphs(p, text, `${p.id}:${e.id}`));
   row.ontoggle = () => { if (row!.open) draw(); else body.replaceChildren(); };
   if (row.open) draw(); else body.replaceChildren();
   return withContext(row, context);
@@ -192,7 +192,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
     h(
       "div",
       { class: "bubble" },
-      ...markdown(t.text, (run) => splitMentions(run, known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : agentRuns(p, beadRuns(p, r.text))))),
+      ...markdown(t.text, (run) => splitMentions(run, known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : agentRuns(p, beadRuns(p, r.text)))), undefined, `${p.id}:${t.id}`),
       mine ? copyButton(() => t.text, "Copy message") : null,
       mine ? msgMenu(() => t.text) : null,
     ),
@@ -216,7 +216,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
       "div",
       { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}`, "data-msg": `${t.id}#${n}` },
       h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), copyButton(() => copyableReply(r.text), "Copy message"), msgMenu(() => copyableReply(r.text))),
-      ...paragraphs(p, withoutTicket(stripMarkers(r.text))),
+      ...paragraphs(p, withoutTicket(stripMarkers(r.text)), `${p.id}:${t.id}#${n}`),
     );
     f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: withoutTicket(stripMarkers(r.text)) }));
   }
@@ -312,7 +312,7 @@ function agentRuns(p: Project, runs: (Node | string)[]): (Node | string)[] {
 
 /** Reply text as Markdown, with the project's bead ids as chips that open the card and
  *  `mem:<key>` as memory pills that open it in the Memory view. */
-function paragraphs(p: Project, text: string): HTMLElement[] {
+function paragraphs(p: Project, text: string, scope: string): HTMLElement[] {
   return markdown(
     text,
     (t) =>
@@ -322,6 +322,7 @@ function paragraphs(p: Project, text: string): HTMLElement[] {
         m.key ? [memoryChip(m.key, p.id)] : agentRuns(p, beadRuns(p, m.text)),
       ),
     runAction(p),
+    scope,
   );
 }
 

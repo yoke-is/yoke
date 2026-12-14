@@ -219,6 +219,26 @@ describe("Settings: Memory", () => {
     }
   });
 
+  it("says a project ticked before agent conversations were sent still sends only its chat", async () => {
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "", sparkle: { projects: ["p1", "p2"], agent_projects: ["p2"], has_key: false } };
+      if (cmd === "accounts_list") return [];
+      return null;
+    });
+    const { closeSettings, settingsView } = await import("./settings");
+    closeSettings();
+    const el = settingsView(call as never);
+    document.body.append(el);
+    try {
+      await flush();
+      const label = (id: string) => el.querySelector<HTMLInputElement>(`input[name="sparkle_${id}"]`)!.closest("label")!.textContent;
+      expect(label("p1")).toMatch(/chat to Sparkle \(agents' conversations with each other wait for your OK in Memory\)$/);
+      expect(label("p2")).toMatch(/chat and agent conversations to Sparkle$/);
+    } finally {
+      el.remove();
+    }
+  });
+
   it("lets a person remove a legacy key without offering an unmetered replacement", async () => {
     let hasKey = true;
     const call = vi.fn(async (cmd: string) => {

@@ -49,6 +49,17 @@ describe("images in persisted chat Markdown", () => {
   });
 });
 
+it("groups adjacent labeled choices while keeping prose between separate groups", async () => {
+  const { markdown } = await import("./markdownView");
+  const image = (label: string) => `![${label}](data:image/png;base64,YQ==)`;
+  const nodes = markdown(image("A")+"\n\n"+image("B")+"\n\nWhy these differ.\n\n"+image("C"));
+  expect(nodes[0].className).toBe("image-choices");
+  expect(nodes[0].querySelectorAll(".message-image")).toHaveLength(2);
+  expect(nodes[0].textContent).toBe("AB");
+  expect(nodes[1].textContent).toBe("Why these differ.");
+  expect(nodes[2].className).toBe("message-media");
+});
+
 describe("Markdown tables", () => {
   it("renders header and body cells with safe inline formatting and escaped pipes", async () => {
     const { markdown } = await import("./markdownView");

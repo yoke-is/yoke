@@ -21,5 +21,5 @@ export function messageImage(src: string, alt: string): HTMLElement {
     document.body.append(scrim);
     dismiss.focus();
   });
-  return h("div", { class: "message-media" }, button);
+  return h("div", { class: "message-media" }, button, alt ? h("span", { class: "media-caption" }, alt) : null);
 }
