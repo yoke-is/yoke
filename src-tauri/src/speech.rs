@@ -152,6 +152,9 @@ pub struct SpeakRequest {
     pub rate: f64,
     /// The reply this utterance reads; it must have been charged for this playback.
     pub reply_key: String,
+    /// The reply's final paragraph: when it ends, so does the playback, and playing the reply
+    /// again needs a new charge.
+    pub last: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,6 +192,8 @@ struct Current {
     text_len: usize,
     /// Where the last word event ended, so ranges only move forward.
     spoken_to: usize,
+    /// The reply's final paragraph: its end ends the playback.
+    ends_playback: bool,
     emit: Emit,
 }
 
@@ -257,6 +262,7 @@ impl Speech {
                 id: req.id,
                 text_len,
                 spoken_to: 0,
+                ends_playback: req.last,
                 emit,
             });
             (generation, previous.is_some())
@@ -325,6 +331,9 @@ fn on_event(inner: &Mutex<Inner>, generation: u64, ev: SynthEvent) {
     };
     let emit = Arc::clone(&cur.emit);
     if !matches!(out, TtsEvent::Word { .. }) {
+        if cur.ends_playback {
+            inner.playing = None;
+        }
         inner.current = None;
     }
     drop(inner);
@@ -357,7 +366,8 @@ mod commands {
     }
 
     /// Speak `text` as utterance `id`, stopping whatever was speaking. Refused when AI Enabled
-    /// is off or when `reply_key` has no charge for this playback.
+    /// is off or when `reply_key` has no charge for this playback. `last` marks the reply's
+    /// final paragraph, whose end also ends the playback.
     #[tauri::command]
     #[allow(clippy::too_many_arguments)]
     pub async fn tts_speak(
@@ -369,6 +379,7 @@ mod commands {
         voice: Option<String>,
         rate: f64,
         reply_key: String,
+        last: Option<bool>,
     ) -> Result<(), UiError> {
         let ai_enabled = !bridge.config().no_ai_enabled;
         let emit: Emit = Arc::new(move |ev| {
@@ -380,6 +391,7 @@ mod commands {
             voice,
             rate,
             reply_key,
+            last: last.unwrap_or(false),
         };
         speech.speak(req, ai_enabled, emit).map_err(|r| UiError {
             kind: r.kind().into(),
@@ -454,6 +466,7 @@ mod tests {
             voice: None,
             rate: 1.0,
             reply_key: reply.into(),
+            last: false,
         }
     }
 
@@ -666,12 +679,47 @@ mod tests {
     fn text_past_the_limit_is_refused() {
         let (speech, stub, _seen, emit) = setup();
         speech.record_charge("r1");
-        let long = "a".repeat(MAX_TEXT + 1);
+        // 😀 is two UTF-16 units: one past the limit.
+        let long = format!("{}😀", "a".repeat(MAX_TEXT - 1));
         assert_eq!(
-            speech.speak(req("u1", &long, "r1"), true, emit),
+            speech.speak(req("u1", &long, "r1"), true, Arc::clone(&emit)),
             Err(Refusal::TooLong)
         );
         assert!(stub.calls().is_empty());
+        let at_limit = "a".repeat(MAX_TEXT);
+        assert!(speech.speak(req("u1", &at_limit, "r1"), true, emit).is_ok());
+    }
+
+    #[test]
+    fn the_last_paragraph_finishing_ends_the_playback() {
+        let (speech, stub, _seen, emit) = setup();
+        speech.record_charge("r1");
+        speech
+            .speak(req("p1", "a", "r1"), true, Arc::clone(&emit))
+            .unwrap();
+        stub.sink(0)(SynthEvent::Done);
+        let mut last = req("p2", "b", "r1");
+        last.last = true;
+        speech.speak(last, true, Arc::clone(&emit)).unwrap();
+        stub.sink(1)(SynthEvent::Done);
+        assert_eq!(
+            speech.speak(req("p1", "a", "r1"), true, emit),
+            Err(Refusal::NotCharged)
+        );
+    }
+
+    #[test]
+    fn the_last_paragraph_failing_ends_the_playback() {
+        let (speech, stub, _seen, emit) = setup();
+        speech.record_charge("r1");
+        let mut last = req("p1", "a", "r1");
+        last.last = true;
+        speech.speak(last, true, Arc::clone(&emit)).unwrap();
+        stub.sink(0)(SynthEvent::Error("no audio".into()));
+        assert_eq!(
+            speech.speak(req("p1", "a", "r1"), true, emit),
+            Err(Refusal::NotCharged)
+        );
     }
 
     #[test]

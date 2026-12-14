@@ -163,6 +163,12 @@ impl Synth for AvSynth {
 
     fn stop(&self) {
         on_main(|main| {
+            main.delegate
+                .ivars()
+                .sinks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
             unsafe {
                 main.synth
                     .stopSpeakingAtBoundary(AVSpeechBoundary::Immediate)
