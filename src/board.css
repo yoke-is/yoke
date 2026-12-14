@@ -72,7 +72,7 @@
 /* A long owner's name ends in an ellipsis; the tooltip has it whole. */
 .board-view .card .s .worker { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 
-.board-view .chip, .board-view .drawer .chip {
+.board-view .chip:not(:where(.task-id-pill)), .board-view .drawer .chip:not(:where(.task-id-pill)) {
   display: inline-flex; align-items: center; gap: 5px;
   font: 500 11.5px/1 ui-monospace, "SF Mono", Menlo, monospace; padding: 3px 7px 3px 6px;
   border-radius: 5px; background: #fff; border: 1px solid var(--b-rule); color: var(--ink); white-space: nowrap;
@@ -91,7 +91,7 @@
 .board-view .board-hint { text-align: center; color: var(--b-faint); margin: 0 0 16px; }
 
 .board-view .drawer {
-  position: absolute; top: 0; right: 0; bottom: 0; width: min(420px, 90%); overflow-y: auto;
+  position: absolute; top: 0; right: 0; bottom: 0; width: min(max(420px, 50vw), 100%); overflow-y: auto;
   background: #fff; border-left: 1px solid var(--b-rule); box-shadow: -8px 0 24px rgba(21, 20, 15, 0.08);
   padding: 14px 20px 24px;
 }
@@ -131,7 +131,6 @@
 
 .board-view .drawer .mentions-list .snippet { margin-top: 2px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .board-view .drawer .mentions-list .snippet code { font: 12px ui-monospace, "SF Mono", monospace; }
-.board-view .drawer .mentions-list .bead-pill { display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; border-radius: 6px; background: var(--side); box-shadow: inset 0 0 0 1px var(--rule); font: 500 11.5px/1.5 ui-monospace, "SF Mono", monospace; vertical-align: 1px; }
 .board-view .drawer .comment { border-top: 1px solid var(--b-rule); padding: 8px 0; font-size: 13px; }
 .board-view .drawer .comment .who { color: var(--b-faint); font-size: 11.5px; }
 .board-view .drawer .comment .who b { color: var(--ink); }

@@ -95,7 +95,7 @@ describe("task mentions in the composer", () => {
     type("@task-msd7");
     expect(document.querySelector<HTMLElement>(".mentions")!.hidden).toBe(true);
     const { beadChip } = await import("./beadChip");
-    expect(beadChip("yoke-msd7.1", "p").lastChild!.textContent).toBe("yoke-msd7.1");
+    expect(beadChip("yoke-msd7.1", "p").querySelector(".pill-id")!.textContent).toBe("yoke-msd7.1");
     expect(beadChip("yoke-msd7.1", "p").title).toContain("yoke-msd7.1");
     type("@task-");
     expect(document.querySelector<HTMLElement>(".mentions")!.hidden).toBe(true);

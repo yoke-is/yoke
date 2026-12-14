@@ -9,7 +9,7 @@ import { icon, MemoryIcon } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
 import { stopButton } from "../stop";
-import { BotPlus, MessageSquare, SquareKanban, UserPlus } from "lucide";
+import { BotPlus, MessageSquare, SquareKanban, UserPlus, Rocket } from "lucide";
 
 /** Shared by every view: the Concierge's mark + project, the Chat | Board | Memory icons, and the
  *  host's Invite people and Add agent. The Yoke logo stays in the sidebar. */
@@ -24,14 +24,15 @@ export function toolbar(): HTMLElement {
   const blocked = chat.blocked.get(p.id) ?? 0;
   const boardLabel = blocked ? `Board, ${blocked} blocked` : "Board";
   // Memory sends the chat to Sparkle, which only the host can turn on.
-  const views: View[] = state.role === "guest" ? ["chat", "board"] : ["chat", "board", "memory"];
+  const views: View[] = state.role === "guest" ? ["chat", "board"] : ["chat", "board", "memory", "deploy"];
   for (const v of views) {
     const [glyph, word, label, says] =
       v === "chat"
         ? [MessageSquare, "Chat", "Chat", `Show the chat with ${conciergeName(p)}`]
         : v === "board"
           ? [SquareKanban, "Board", boardLabel, `Show this project's task board${blocked ? ` (${blocked} blocked)` : ""}`]
-          : [MemoryIcon, "Memory", "Memory", "Show what this project's chat decided, remembered and assigned"];
+          : v === "memory" ? [MemoryIcon, "Memory", "Memory", "Show what this project's chat decided, remembered and assigned"]
+          : [Rocket, "Deploy", "Deploy", "Show how this project ships"];
     // Each tab names itself: an icon alone left Memory easy to miss.
     const tab = button([icon(glyph), h("span", { class: "view-word" }, word)], () => setView(v), "");
     tab.setAttribute("aria-label", label);
@@ -42,7 +43,7 @@ export function toolbar(): HTMLElement {
     toggle.append(b);
   }
 
-  return h(
+  const bar = h(
     "header",
     { class: "app-bar" },
     conciergeMark(p),
@@ -50,7 +51,6 @@ export function toolbar(): HTMLElement {
     toggle,
     h("span", { class: "meta" }, state.role === "guest" ? `The host's ${conciergeName(p)}${state.joined ? ` · you're ${state.joined.name}, a guest` : ""}` : `${conciergeName(p)} · ${kitchenLabel(p)}`),
     h("span", { class: "spacer" }),
-    stopButton(),
     // Rooms and bots are the host's (D9).
     state.role === "guest"
       ? null
@@ -61,7 +61,14 @@ export function toolbar(): HTMLElement {
           state.relayUp ? withContext(button([icon(UserPlus), "Invite people"], () => openDialog("invite", p.id), "bar-act"), controlContext(`Invite someone to ${p.name}'s chat`, p)) : null,
           withContext(button([icon(BotPlus), "Add agent"], () => openDialog("bots", p.id), "bar-act"), controlContext("Add a bot from a Plow chat, such as Grok or Codex", p)),
         ),
+    stopButton(),
   );
+  for (const action of bar.querySelectorAll<HTMLButtonElement>(".bar-acts button")) {
+    const label = action.textContent?.trim() ?? "";
+    action.title = label;
+    action.setAttribute("aria-label", label);
+  }
+  return bar;
 }
 
 /** The Concierge's own agent icon, in the colour of its agents-panel row (its task bead included); a plain gray dot until its status is known. */
