@@ -8,6 +8,7 @@ import { confirmEmergencyStop } from "./components/emergencyStop";
 import { closeX } from "./components/closeX";
 import { closeCommandPalette } from "./commandPalette";
 import { escapeReport } from "./components/reportProblem";
+import { closeSidePanel } from "./components/sidePanel";
 import { escapeWhatsNew } from "./components/versionLabel";
 import { stop, stopAll } from "./stop";
 import { ariaKeys, glyphs, sheetRows, shortcut, shortcutFor, stepProject } from "./shortcutsLogic";
@@ -132,6 +133,7 @@ function closePanel(e: KeyboardEvent): boolean {
   }
   if (escapeReport() || escapeWhatsNew()) return true;
   if (e.defaultPrevented || editable(e.target) || document.querySelector("[role=dialog], [role=menu]")) return false;
+  if (closeSidePanel()) return true;
   if (!["settings", "kitchens", "add"].includes(state.mode.kind)) return false;
   setMode({ kind: "view" });
   return true;
