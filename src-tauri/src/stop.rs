@@ -1009,6 +1009,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "set_bot_alias",
     "set_sparkle",
     "set_sparkle_key",
+    "allow_memory_agents",
     "op_status",
     "op_vaults",
     "op_choose",

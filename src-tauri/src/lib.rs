@@ -188,6 +188,7 @@ const HOST_ONLY: &[&str] = &[
     "memory_noise",
     "set_sparkle",
     "set_sparkle_key",
+    "allow_memory_agents",
     "ai_status",
     "set_ai_enabled",
     // 1Password is the host's own account and vaults.
@@ -1423,6 +1424,8 @@ struct SettingsView {
 #[derive(Serialize)]
 struct SparkleView {
     projects: Vec<String>,
+    /// Ticked projects whose agents' conversations may go too.
+    agent_projects: Vec<String>,
     has_key: bool,
 }
 
@@ -1449,6 +1452,7 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             instructions: instructions::default_text(b.store())?,
             sparkle: SparkleView {
                 projects: c.sparkle_projects,
+                agent_projects: c.sparkle_agent_projects,
                 has_key: sparkle::has_key(),
             },
         })
@@ -1917,14 +1921,25 @@ async fn memory_read(
             Ok(found) => found,
             Err(message) => return Ok(sparkle::MemoryState::Error { message }),
         };
-        if b.config().no_ai_enabled {
-            return Ok(sparkle::paused(&dir, &id, "AI Enabled is off on this Mac."));
+        let config = b.config();
+        if config.no_ai_enabled {
+            let mut state = sparkle::paused(&dir, &id, "AI Enabled is off on this Mac.");
+            if let sparkle::MemoryState::Ready { ask_agents, .. } = &mut state {
+                *ask_agents = config.sparkle_agents_pending(&id);
+            }
+            return Ok(state);
         }
         let p = b.store().get_project(&id)?;
-        let events = t.load(&id)?;
+        let (events, ask_agents) = b.config().sparkle_events(&id, t.load(&id)?);
         let host = b.host_author().name;
+        let asking = |mut state: sparkle::MemoryState| {
+            if let sparkle::MemoryState::Ready { ask_agents: a, .. } = &mut state {
+                *a = ask_agents;
+            }
+            state
+        };
         let Some(seconds) = sparkle::needed_seconds(&dir, &id, &events, &host) else {
-            return Ok(sparkle::cached(&dir, &id));
+            return Ok(asking(sparkle::cached(&dir, &id)));
         };
         let enabled = || {
             let config = b.config();
@@ -1936,7 +1951,7 @@ async fn memory_read(
             sparkle::key,
         ) {
             Ok(credential) => credential,
-            Err(message) => return Ok(sparkle::paused(&dir, &id, &message)),
+            Err(message) => return Ok(asking(sparkle::paused(&dir, &id, &message))),
         };
         let key = matches!(credential, memory_credits::Credential::Own(_)).then_some("own");
         // A sign-out or account change mid-read must not write into, or delete from, the
@@ -1963,7 +1978,22 @@ async fn memory_read(
                 message: auth::READER_CHANGED.into(),
             });
         }
-        Ok(state)
+        Ok(asking(state))
+    })
+    .await
+}
+
+/// The host's one-time yes to sending a ticked project's agents' conversations to Sparkle.
+#[tauri::command]
+async fn allow_memory_agents(b: State<'_, Bridge>, id: String) -> R<()> {
+    blocking(&b, move |b| {
+        if !b.allow_sparkle_agents(&id)? {
+            return Err(BridgeError::Invalid("Memory is off for this project.".into()).into());
+        }
+        applog::write(&format!(
+            "Agents' conversations allowed to go to Sparkle for project {id}"
+        ));
+        Ok(())
     })
     .await
 }
@@ -2005,6 +2035,7 @@ fn memory_read_in(
                 reading,
                 notice: None,
                 key,
+                ask_agents: false,
             }
         }
         Err(message) => sparkle::paused(dir, id, &message),
@@ -3132,6 +3163,7 @@ pub fn run() {
             set_bot_alias,
             set_sparkle,
             set_sparkle_key,
+            allow_memory_agents,
             op_status,
             op_vaults,
             op_choose,
