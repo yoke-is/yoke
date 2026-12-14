@@ -29,6 +29,9 @@ pub(super) struct RequestIndex {
     cancelled: HashSet<String>,
     /// Original request id → the first resend of it.
     resends: HashMap<String, String>,
+    /// Cancelled request id → whether its notice was confirmed. The receipt is written once,
+    /// while the request is held, so once read outside that it never changes.
+    cancel_receipts: HashMap<String, bool>,
 }
 
 impl RequestIndex {
@@ -132,17 +135,19 @@ impl Threads {
             index.add(event, thread);
         }
         index.read = read;
-        Ok(index
-            .requests
+        let requests = std::mem::take(&mut index.requests);
+        let states = requests
             .iter()
             .map(|(id, at)| self.request_state(thread, index, id, *at))
-            .collect())
+            .collect();
+        index.requests = requests;
+        Ok(states)
     }
 
     fn request_state(
         &self,
         thread: &str,
-        index: &RequestIndex,
+        index: &mut RequestIndex,
         id: &str,
         at: u64,
     ) -> AgentRequestState {
@@ -157,10 +162,15 @@ impl Threads {
         } else if index.cancelled.contains(id) {
             if busy {
                 "cancelling"
-            } else if fs::read(self.cancellation_path(id))
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<bool>(&bytes).ok())
-                == Some(true)
+            } else if *index
+                .cancel_receipts
+                .entry(id.to_string())
+                .or_insert_with(|| {
+                    fs::read(self.cancellation_path(id))
+                        .ok()
+                        .and_then(|bytes| serde_json::from_slice::<bool>(&bytes).ok())
+                        == Some(true)
+                })
             {
                 "cancel_requested"
             } else {
@@ -199,6 +209,24 @@ impl Threads {
         confirm: bool,
         deliver: &dyn Fn() -> bool,
     ) -> Result<Polled> {
+        self.agent_action_since(
+            bridge, thread, message, action, host, confirm, deliver, None,
+        )
+    }
+
+    /// `agent_action`, answering with only what was recorded after cursor `since`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn agent_action_since(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        message: &str,
+        action: AgentAction,
+        host: bool,
+        confirm: bool,
+        deliver: &dyn Fn() -> bool,
+        since: Option<u64>,
+    ) -> Result<Polled> {
         if !host {
             return Err(BridgeError::Invalid(
                 "only the host can update agent requests".into(),
@@ -209,7 +237,7 @@ impl Threads {
         let result = self.perform_agent_action(bridge, thread, message, action, confirm, deliver);
         drop(active);
         result?;
-        self.snapshot(thread, None, Vec::new())
+        self.snapshot(thread, since, Vec::new())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -477,6 +505,57 @@ mod tests {
         assert_eq!(state(&reopened, &p, &id).state, "cancel_requested");
         assert!(!state(&reopened, &p, &id).can_poll);
         assert_eq!(tickets(&rig), 2);
+    }
+
+    #[test]
+    fn a_settled_cancellation_is_read_once_not_on_every_poll() {
+        let (rig, p, t, id) = setup();
+        t.agent_action(
+            &rig.bridge,
+            &p.id,
+            &id,
+            AgentAction::Cancel,
+            true,
+            false,
+            &|| true,
+        )
+        .unwrap();
+        assert_eq!(state(&t, &p, &id).state, "cancel_requested");
+        // A poll that read the receipt again would now report the cancellation unconfirmed.
+        fs::write(t.cancellation_path(&id), "not json").unwrap();
+        assert_eq!(state(&t, &p, &id).state, "cancel_requested");
+        assert_eq!(
+            state(&Threads::new(rig.bridge.store().dir()), &p, &id).state,
+            "cancel_unconfirmed"
+        );
+    }
+
+    #[test]
+    fn an_action_with_a_cursor_answers_with_only_the_new_lines() {
+        let (rig, p, t, id) = setup();
+        let before = t.snapshot(&p.id, None, vec![]).unwrap();
+        let answer = t
+            .agent_action_since(
+                &rig.bridge,
+                &p.id,
+                &id,
+                AgentAction::Cancel,
+                true,
+                false,
+                &|| true,
+                before.cursor,
+            )
+            .unwrap();
+        assert!(matches!(answer.events.as_slice(), [Event::Cancelled { id: c, .. }] if *c == id));
+        assert_eq!(
+            answer
+                .agent_requests
+                .iter()
+                .find(|r| r.id == id)
+                .unwrap()
+                .state,
+            "cancel_requested"
+        );
     }
 
     fn quote(path: &Path) -> String {
