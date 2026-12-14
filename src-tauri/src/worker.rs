@@ -698,6 +698,60 @@ fn log_action(b: &KitchenBridge, target: &Target, action: Action) -> Result<()> 
     Ok(())
 }
 
+/// One folder on the worker and the folders inside it, for the folder picker.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct Folders {
+    path: String,
+    folders: Vec<String>,
+}
+
+/// The folders inside `path` on `host`, or inside its home folder when `path` is empty. Reads only.
+pub fn folders(
+    b: &KitchenBridge,
+    stop: Arc<crate::stop::Stop>,
+    host: &str,
+    path: &str,
+) -> Result<Folders> {
+    let target = Target {
+        host: host.into(),
+        folder: "/".into(),
+        name: "folders".into(),
+        signin_code: None,
+    };
+    target.validate()?;
+    let remote = BridgeRemote {
+        bridge: b,
+        host,
+        stop,
+        cancel: Arc::new(AtomicBool::new(false)),
+    };
+    list_folders(&remote, path)
+}
+
+fn list_folders(remote: &dyn Remote, path: &str) -> Result<Folders> {
+    if !(path.is_empty() || path.starts_with('/')) || path.chars().any(char::is_control) {
+        return Err(failed("Choose a folder from the list."));
+    }
+    let body = format!(
+        "dir={}\n{}",
+        sh_quote(path),
+        include_str!("worker/folders.sh")
+    );
+    let out = remote.run(&body, Duration::from_secs(20))?;
+    let mut parts = out.stdout.split('\0');
+    let path = parts
+        .next()
+        .filter(|p| out.success() && p.starts_with('/'))
+        .ok_or_else(|| failed("Yoke couldn't open that folder on the worker Mac."))?
+        .to_string();
+    let mut folders: Vec<String> = parts
+        .filter(|n| !n.is_empty() && !n.chars().any(char::is_control))
+        .map(String::from)
+        .collect();
+    folders.sort_by_key(|n| n.to_lowercase());
+    Ok(Folders { path, folders })
+}
+
 pub fn act(
     b: Arc<KitchenBridge>,
     stop: Arc<crate::stop::Stop>,
@@ -1283,6 +1337,85 @@ mod tests {
             artifacts: Mutex::new(vec![]),
         }
     }
+    #[test]
+    fn folder_picker_lists_subfolders_of_the_real_path_and_skips_files() {
+        let home = tempfile::tempdir().unwrap();
+        for d in ["projects", "Apps", "with space", ".hidden"] {
+            std::fs::create_dir(home.path().join(d)).unwrap();
+        }
+        std::fs::write(home.path().join("notes.txt"), "x").unwrap();
+        std::fs::create_dir(home.path().join("projects/app")).unwrap();
+        let run = |path: &str| {
+            let body = format!(
+                "dir={}\n{}",
+                sh_quote(path),
+                include_str!("worker/folders.sh")
+            );
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", &body])
+                .env("HOME", home.path())
+                .output()
+                .unwrap();
+            Output {
+                code: out.status.code(),
+                stdout: String::from_utf8(out.stdout).unwrap(),
+                stderr: String::new(),
+            }
+        };
+        let real = home.path().canonicalize().unwrap().display().to_string();
+        let listed = |path: &str| list_folders(&shell(run(path)), path);
+        assert_eq!(
+            listed("").unwrap(),
+            Folders {
+                path: real.clone(),
+                folders: vec!["Apps".into(), "projects".into(), "with space".into()]
+            }
+        );
+        assert_eq!(
+            listed(&format!("{real}/projects")).unwrap().folders,
+            vec!["app".to_string()]
+        );
+        assert!(listed(&format!("{real}/projects/app"))
+            .unwrap()
+            .folders
+            .is_empty());
+        assert!(listed(&format!("{real}/missing")).is_err());
+    }
+
+    #[test]
+    fn folder_picker_refuses_relative_or_multiline_paths_without_contacting_the_mac() {
+        let remote = shell(Output {
+            code: Some(0),
+            stdout: "/Users/fake".into(),
+            stderr: String::new(),
+        });
+        assert!(list_folders(&remote, "projects").is_err());
+        assert!(list_folders(&remote, "/Users/fake\n/etc").is_err());
+        assert_eq!(remote.calls.get(), 0);
+    }
+
+    /// A worker Mac that answers every script with the same output, counting the calls.
+    struct Shell {
+        out: Output,
+        calls: std::cell::Cell<usize>,
+    }
+    fn shell(out: Output) -> Shell {
+        Shell {
+            out,
+            calls: std::cell::Cell::new(0),
+        }
+    }
+    impl Remote for Shell {
+        fn run(&self, _: &str, _: Duration) -> Result<Output> {
+            self.calls.set(self.calls.get() + 1);
+            Ok(Output {
+                code: self.out.code,
+                stdout: self.out.stdout.clone(),
+                stderr: String::new(),
+            })
+        }
+    }
+
     #[test]
     fn worker_path_never_searches_the_current_folder_when_path_is_empty() {
         let out = std::process::Command::new("/bin/sh")
