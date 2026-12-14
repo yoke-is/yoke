@@ -8,7 +8,7 @@ Checked 2026-12-14 against main. Each claim names the file it comes from. This i
 |---|---|---|
 | Desktop app (macOS, Apple silicon only) | Signed, notarized DMG plus auto-update files on this repo's GitHub Releases | `scripts/release-local.sh`, `.github/workflows/release.yml`, `src-tauri/tauri.conf.json` |
 | Relay | Cloudflare Worker: `relay-staging.yoke.is` (default env) and, in `env.production`, routes on `yoke.is` (`/api/rooms*`, `/api/orgs/*`, `/api/health`, `/join/*`) | `relay/wrangler.toml`, `relay/README.md` |
-| yoke.is site | Cloudflare Worker serving static files, in the private repo yoke-is/yoke-site | that repo's `README.md` ("Deploy") |
+| yoke.is site | Cloudflare Worker serving static files, in the private repo yoke-is/yoke-site | that repo's `.github/workflows/test.yml` (`deploy` job) |
 | iPhone app | Not shipped. CI builds it unsigned for the simulator; "Signing and TestFlight upload come later" | `.github/workflows/ios.yml` |
 
 ## Release and deploy steps
@@ -21,18 +21,18 @@ Checked 2026-12-14 against main. Each claim names the file it comes from. This i
 
 **Relay** (`relay/README.md`, `relay/package.json`): `cd relay && npm ci && npm test && npm run typecheck`, then `npm run deploy:staging` (staging only) or `npx wrangler deploy --env production`. Several relay sections are marked "not deployed" in `relay/README.md` (agent mail, Memory provisioning, account deletion, credit accounts). Which of those are live in production: **unknown**.
 
-**yoke.is site** (yoke-site `README.md`): `npx wrangler@4 deploy` from that repo, with a Cloudflare API token from the maintainer's credential store. No build step.
+**yoke.is site** (yoke-site `.github/workflows/test.yml`): every push to that repo's main runs the tests, then `npx wrangler deploy` with the repo's `CLOUDFLARE_API_TOKEN` secret, then `node ops/verify-live.mjs`. Merging a PR is the deploy, and no local credentials are needed. An older commit that main has already moved past is skipped. No build step. The README also describes a manual `npx wrangler@4 deploy`.
 
 ## Verify what's live
 
 - Desktop: `gh release list -R yoke-is/yoke` (latest published release). The app checks `https://github.com/yoke-is/yoke/releases/latest/download/latest.json` (`src-tauri/tauri.conf.json`, `requireSignedVersion: true`). The download link `…/releases/latest/download/Yoke.dmg` moves only when a release is published, never for a draft (`release.yml` header).
 - Relay: `GET https://yoke.is/api/health` and `https://relay-staging.yoke.is/api/health` return `{service: "yoke-relay", protocol}` (`relay/src/index.ts`). They report the protocol, not the deployed commit, so the deployed relay commit is **unknown**.
-- Site: the page itself. The yoke-site README doesn't say how to read the deployed commit: **unknown**.
+- Site: the `Test` run for the merge commit on yoke-site main (`gh run list -R yoke-is/yoke-site --branch main`). Its last step, `ops/verify-live.mjs`, fetches each listed file from `https://yoke.is` and fails unless it matches the commit byte for byte.
 
 ## Human actions required
 
 - **Signing and notarization** (desktop): a Developer ID Application identity in the releaser's keychain, a notarization credential, and the updater signing key with its password (`scripts/release-local.sh` header). In CI these are secrets in the `release` environment (`release.yml` header).
 - **Publishing a release** is irreversible and asks a person first (`AGENTS.md` "Releasing").
 - **Relay production deploy**: Cloudflare credentials. The Clerk and APNs settings live in the Cloudflare dashboard, and `keep_vars = true` keeps them through a deploy (`relay/README.md`). The credits Durable Object migration is to be applied "only through the normal reviewed deployment" (`relay/README.md`).
-- **Site deploy**: a Cloudflare API token (yoke-site `README.md`).
+- **Site deploy**: none beyond merging. The Cloudflare token is a repo secret (`test.yml`).
 - **iPhone**: Apple team signing keys and TestFlight setup, not done yet (`ios.yml`).
