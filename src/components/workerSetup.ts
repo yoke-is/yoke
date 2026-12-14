@@ -29,7 +29,7 @@ export function workerSetup(): HTMLElement {
   cancel.hidden = true;
   const error = h("p", { class: "worker-error", role: "alert" });
   // One element for the whole setup, so a redraw never drops a half-typed code. The code is never
-  // stored or logged; it is cleared once accepted, when the provider changes, or on cancel.
+  // stored or logged; it is cleared once accepted, on cancel, and whenever the Claude step isn't shown.
   const authCode = h("input", { "aria-label": "Claude sign-in code", autocomplete: "off", placeholder: "Code from the sign-in page" }) as HTMLInputElement;
   const submitCode = () => {
     const code = authCode.value.trim();
@@ -40,9 +40,10 @@ export function workerSetup(): HTMLElement {
     check.disabled = busy;
     for (const input of [host.input, folder.input, name.input]) input.disabled = busy || !!current;
     cancel.hidden = !busy && !signing && (!current || current.phase === "running");
-    if (!current) return;
+    if (!current) { authCode.value = ""; return; }
     const c = current;
     const supervisor = c.provider === "claude";
+    if (!(c.phase === "signin" && c.url && supervisor)) authCode.value = "";
     const typing = document.activeElement === authCode;
     const [start, end] = [authCode.selectionStart, authCode.selectionEnd];
     result.replaceChildren(h("div", {},
@@ -90,8 +91,9 @@ export function workerSetup(): HTMLElement {
       if (command === "worker_start") { try { const recovered = await call<WorkerCheck>("worker_setup", {target,action:"status"}); if (mine !== generation) return; current = recovered; } catch { /* Keep the last confirmed facts. */ } }
       error.textContent = "This step didn't finish. Check the connection and try again; your files were kept."; }
     finally { if (mine === generation) { busy = false; paint(); } }
-    if (previousProvider && current?.provider !== previousProvider) { signing = false; awaitingExchange = false; authCode.value = ""; }
-    if (command === "worker_login_code" && succeeded) authCode.value = "";
+    if (previousProvider && current?.provider !== previousProvider) { signing = false; awaitingExchange = false; }
+    // A code corrected while the Mac was answering is newer than the one accepted, so keep it.
+    if (command === "worker_login_code" && succeeded && authCode.value.trim() === signinCode) authCode.value = "";
     if (command === "worker_login_code" && succeeded && current?.provider === "claude") { signing = true; awaitingExchange = true; deadline = Date.now() + 600_000; }
     if (command === "worker_login" && succeeded) { awaitingExchange = false; signing = true; deadline = Date.now() + 600_000; }
     if (succeeded && current?.phase === "ready" && ["worker_status", "worker_install"].includes(command)) { signing = false; void run("worker_start"); }
