@@ -436,6 +436,16 @@ if (params.has("agentactivity") && !thread(seed[0].id).some((e) => e.id === "01A
   for (const e of events) record(project, e);
 }
 
+// `?lifecycle`: source-backed history survives after the short-lived agent is gone.
+if (params.has("lifecycle") && !thread(seed[0].id).some((e) => e.id === "01SOURCESTART")) {
+  const project = seed[0].id;
+  const from = { name: "Yoke", project };
+  const to = { name: "flash", project };
+  const at = Date.now() - 60_000;
+  record(project, { type: "agent_chat", id: "01SOURCESTART", at, from, to, activity: "hired", observed: false, text: "This agent was added to the project roster.\n\nRecorded by the swarm runtime at the time of the change. The requester was not recorded." });
+  record(project, { type: "agent_chat", id: "01SOURCESTOP", at: at + 1000, from, to, activity: "clocked_out", observed: false, text: "This agent was removed from the project roster.\n\nRecorded by the swarm runtime at the time of the change. The requester was not recorded." });
+}
+
 // `?agentchats`: both directions of an agent exchange among human-facing messages.
 if (params.has("agentchats") && !thread(seed[0].id).some((e) => e.type === "agent_chat")) {
   const project = seed[0].id;
