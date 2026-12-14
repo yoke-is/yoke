@@ -104,6 +104,8 @@ describe("controls keep a 4-6px corner", () => {
   it("no button, field, chip, switch or focus ring declares a corner outside 4-6px", () => {
     const bad = cssRules()
       .filter(([, sel]) => isControl(sel))
+      // The chip's 7px status dot is a mark, not a control: a 4px corner would make it round again.
+      .filter(([, sel]) => sel !== ".board-view .chip::before")
       .flatMap(([f, sel, body]) => controlRadiusProblems(body).map((p) => `${f}: ${sel} → ${p}`));
     expect(bad).toEqual([]);
   });
@@ -184,4 +186,16 @@ describe("no pill radii", () => {
     expect(inlineProblems(`{ borderRadius: "999%" }`)).toEqual([`borderRadius: "999% → 999% is pill-sized`]);
     expect(inlineProblems("`border-radius: 4px\n  z-index: 100`")).toEqual([]);
   });
+});
+
+
+it("task reference marks are rounded squares in chat and on the Board", () => {
+  for (const [file, selector] of [["styles.css", ".bead-pill .dot"], ["board.css", ".board-view .chip::before"]]) {
+    const css = readFileSync(join(SRC, file), "utf8");
+    const rule = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find(([, head]) => head.trim() === selector);
+    expect(rule, selector).toBeDefined();
+    expect(decl(rule![2], "width")).toBe("7px");
+    expect(decl(rule![2], "height")).toBe("7px");
+    expect(decl(rule![2], "border-radius")).toBe("2px");
+  }
 });

@@ -21,6 +21,8 @@ pub struct Scope {
     /// Agents in Plow chats the concierge's sous can message itself. None for every
     /// other project, or when none are set up.
     pub plow: Option<PlowAgents>,
+    /// Keep improving is on: tickets end with a retro whose lessons become retro beads.
+    pub improving: bool,
 }
 
 /// The agents a sous reaches through `plow`, and the shell command that runs it.
@@ -42,6 +44,15 @@ pub struct Peer {
 
 /// How the peers sit in the preamble.
 const PEERS: &str = "- These projects have their own Concierge. Use their @project-name in Yoke agent chat; never file their beads here:\n";
+
+/// The retro line for a project with Keep improving on.
+const IMPROVING: &str = "- Keep improving is on for this project. End every ticket you give a cook
+  (except the improver's) by asking for a short retro: what would have made the
+  work faster, safer or clearer. The cook searches first (bd search), then files
+  each actionable lesson as a bead labeled retro (bd create -l retro), or
+  comments on the open bead it matches. The improver cook works those beads, so
+  the work order leaves them out.
+";
 
 /// How the Plow-chat agents sit in the preamble; `{{plow}}` is the command that runs plow.
 const PLOW_AGENTS: &str =
@@ -215,6 +226,7 @@ fn scope(id: &str) -> Scope {
         folder: "/work/proj".into(),
         peers: Vec::new(),
         plow: None,
+        improving: false,
     }
 }
 
@@ -276,6 +288,7 @@ pub fn render_with_risks(
     };
     let guest = if guest { GUEST } else { "" };
     let help = if is_help(text) { HELP } else { "" };
+    let improving = if project.improving { IMPROVING } else { "" };
     let guidelines = match guidelines.trim() {
         "" => String::new(),
         g => {
@@ -352,6 +365,7 @@ pub fn render_with_risks(
             ("name", &inline(&project.name)),
             ("folder", &inline(&project.folder)),
             ("guidelines", &guidelines),
+            ("improving", improving),
             ("risks", &risks),
             ("work_order", WORK_ORDER),
             ("room_ok", ROOM_OK),
@@ -753,6 +767,34 @@ mod tests {
     fn asks_for_the_needs_answer_marker() {
         // The app reads messages that begin with exactly this (src/thread.ts NEEDS_ANSWER_MARKER).
         assert!(render("01J", "P", &host("Pat"), "x").contains("<!-- yoke:needs-answer -->"));
+    }
+
+    #[test]
+    fn keep_improving_adds_the_retro_line_only_when_on() {
+        let off = render("01J", "P", &host("Pat"), "x");
+        assert!(!off.contains("Keep improving"));
+        let on = render_with(
+            "01J",
+            &Scope {
+                improving: true,
+                ..scope("P")
+            },
+            &host("Pat"),
+            "",
+            "x",
+            0,
+        );
+        assert!(on.contains("- Keep improving is on for this project."));
+        assert!(on.contains("bd create -l retro"));
+        assert!(
+            on.contains("(except the improver's)"),
+            "its own work can't feed itself"
+        );
+        let (head, _) = on.split_once("[End of Yoke preamble.").unwrap();
+        assert!(
+            head.contains("Keep improving"),
+            "the line sits inside the preamble"
+        );
     }
 
     #[test]

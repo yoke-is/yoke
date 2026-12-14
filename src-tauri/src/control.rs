@@ -35,6 +35,8 @@ const EXPECT_MAX: usize = 200;
 const ANSWERED_LOOKS: u8 = 5;
 /// Looks (about 4 s each) an answer waits for its ask's project to be read.
 const HELD_LOOKS: u8 = 15;
+/// The longest the phone's stop waits for the kitchens to answer before it reports.
+pub const STOP_REPORT_WAIT: Duration = Duration::from_secs(10);
 
 /// The board columns a card can be moved to, and the status each one writes.
 const COLUMNS: [(&str, &str, &str); 4] = [
@@ -62,8 +64,9 @@ pub trait Host {
     fn screen(&self, project: &str, agent: &str) -> Result<Vec<String>, String>;
     /// Press `key` in `agent`'s pane while `expect` is on its screen.
     fn press(&self, project: &str, agent: &str, expect: &str, key: &str) -> Result<(), String>;
-    /// The global stop, as the phone asked for it. It halts this control room too.
-    fn stop_all(&self);
+    /// The global stop, as the phone asked for it, and where it got within
+    /// `STOP_REPORT_WAIT`. It halts this control room too.
+    fn stop_all(&self) -> crate::stop::StopState;
 }
 
 /// A relay frame as the control room reads and writes it.
@@ -149,6 +152,9 @@ pub struct Record {
     /// run, so a quit in between still stops at the next launch.
     #[serde(default)]
     stop_pending: bool,
+    /// The id of the phone's stop command, for the report once it has run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stop_id: Option<String>,
 }
 
 pub fn path(app_dir: &Path) -> PathBuf {
@@ -580,6 +586,9 @@ impl Control {
         self.write_log(&plain, &ack, note);
         // Asked again (the phone never saw this ack), a stop has already been handled: the Mac
         // only gets the message once it has resumed.
+        if stopping && ack == Ack::Done {
+            self.rec.stop_id = Some(id.clone());
+        }
         let remembered = if stopping && ack == Ack::Done {
             Ack::AlreadyHandled
         } else {
@@ -934,7 +943,44 @@ impl Control {
     /// The phone's stop has run: saved, so a relaunch doesn't run it again.
     pub fn stop_done(&mut self) {
         self.rec.stop_pending = false;
+        self.rec.stop_id = None;
         self.persist();
+    }
+
+    /// A second ack for the phone's stop `id`, saying where the stop left the kitchens, so the
+    /// phone can say "stopped" only once every one is, and name any that isn't. An ack, not a
+    /// new frame type: the relay carries only the types it knows, and a phone that already
+    /// settled `id` ignores another ack for it.
+    fn stop_report(&self, id: &str, st: &crate::stop::StopState) -> Wire {
+        use crate::stop::Outcome;
+        let named = |k: &crate::stop::KitchenStop| {
+            serde_json::json!({
+                "name": k.name,
+                // This Mac's own kitchens need no host to tell them apart.
+                "host": (k.host != crate::store::LOCAL).then_some(&k.host),
+            })
+        };
+        let with = |f: &dyn Fn(Outcome) -> bool| -> Vec<serde_json::Value> {
+            st.kitchens
+                .iter()
+                .filter(|k| f(k.result))
+                .map(named)
+                .collect()
+        };
+        self.out(
+            "ack",
+            &fresh_id(),
+            &serde_json::json!({
+                "id": id,
+                "ack": Ack::Done,
+                "stopped": {
+                    "settled": st.settled,
+                    "checked": st.checked && st.kitchens_problem.is_none(),
+                    "stopping": with(&|r| r == Outcome::Pending),
+                    "not_stopped": with(&|r| matches!(r, Outcome::Running | Outcome::Unreachable)),
+                },
+            }),
+        )
     }
 
     /// The open asks, as the Mac's own window could show them.
@@ -1062,8 +1108,8 @@ impl AppHost {
 }
 
 impl Host for AppHost {
-    fn stop_all(&self) {
-        self.stop.stop("phone");
+    fn stop_all(&self) -> crate::stop::StopState {
+        self.stop.stop_and_wait("phone", STOP_REPORT_WAIT)
     }
     fn projects(&self) -> Result<Vec<(String, String)>, String> {
         Ok(self
@@ -1326,6 +1372,7 @@ impl Controls {
                             announced: Vec::new(),
                             seen: BTreeMap::new(),
                             stop_pending: false,
+                            stop_id: None,
                         },
                     )
                     .map_err(|e| e.to_string())?;
@@ -1436,7 +1483,8 @@ pub fn run(
     let mut backoff = Duration::from_secs(1);
     while !stop.load(Ordering::Relaxed) {
         let (greeted, r) = session(ctl, host, token, url, stop, &mut queue);
-        // A stop whose ack couldn't be sent still stops; the phone's retry gets already_handled.
+        // A stop whose ack couldn't be sent still stops, with no connection for its report;
+        // the phone's retry gets already_handled.
         stop_if_asked(ctl, host);
         if let Err(e) = r {
             eprintln!("yoke: control room connection: {e}");
@@ -1509,14 +1557,18 @@ fn session(
     })
 }
 
-/// Carry out a stop the phone asked for, outside the control room's lock (the stop halts it).
-fn stop_if_asked(ctl: &Mutex<Control>, host: &(dyn Host + Sync)) {
+/// Carry out a stop the phone asked for, outside the control room's lock (the stop halts it),
+/// and return its report for the phone.
+fn stop_if_asked(ctl: &Mutex<Control>, host: &(dyn Host + Sync)) -> Option<Wire> {
     let lock = || ctl.lock().unwrap_or_else(|e| e.into_inner());
-    let asked = lock().stop_pending();
-    if asked {
-        host.stop_all();
-        lock().stop_done();
+    if !lock().stop_pending() {
+        return None;
     }
+    let st = host.stop_all();
+    let mut c = lock();
+    let report = c.rec.stop_id.clone().map(|id| c.stop_report(&id, &st));
+    c.stop_done();
+    report
 }
 
 fn pump(
@@ -1581,8 +1633,14 @@ fn pump(
                 .map_err(|e| e.to_string())?;
                 queue.pop_front();
             }
-            // After its ack went out: the stop halts this room, which closes the socket.
-            stop_if_asked(ctl, host);
+            // After its ack went out: the stop halts this room, which closes the socket once
+            // the report is sent (the stop flag is already set, so it goes past the queue).
+            if let Some(report) = stop_if_asked(ctl, host) {
+                ws.send(Message::text(
+                    serde_json::to_string(&report).expect("serializable"),
+                ))
+                .map_err(|e| e.to_string())?;
+            }
         }
     }
 }
@@ -1642,6 +1700,7 @@ mod tests {
             announced: Vec::new(),
             seen: BTreeMap::new(),
             stop_pending: false,
+            stop_id: None,
         };
         cs.start(Control::new(d.path(), rec()).unwrap());
         assert!(cs.running().is_some());
@@ -1678,6 +1737,7 @@ mod tests {
                 announced: Vec::new(),
                 seen: BTreeMap::new(),
                 stop_pending: false,
+                stop_id: None,
             },
         )
         .unwrap();
@@ -1774,6 +1834,7 @@ mod tests {
         let h = StopHost {
             stop: Arc::new(crate::stop::Stop::load(d.path())),
             halt: Arc::clone(&halt),
+            wait: STOP_REPORT_WAIT,
         };
         let token: crate::relay::Token = Arc::new(|| Ok("t".into()));
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1929,8 +1990,9 @@ mod tests {
                 .push(format!("press {p} {agent} {key} expect={expect}"));
             Ok(())
         }
-        fn stop_all(&self) {
+        fn stop_all(&self) -> crate::stop::StopState {
             self.calls.borrow_mut().push("stop".into());
+            crate::stop::StopState::default()
         }
     }
 
@@ -1946,6 +2008,7 @@ mod tests {
                 announced: Vec::new(),
                 seen: BTreeMap::new(),
                 stop_pending: false,
+                stop_id: None,
             },
         )
         .unwrap();
@@ -2087,6 +2150,7 @@ mod tests {
     struct StopHost {
         stop: Arc<crate::stop::Stop>,
         halt: Arc<AtomicBool>,
+        wait: Duration,
     }
 
     impl Host for StopHost {
@@ -2120,9 +2184,10 @@ mod tests {
         fn press(&self, _: &str, _: &str, _: &str, _: &str) -> Result<(), String> {
             Ok(())
         }
-        fn stop_all(&self) {
-            self.stop.stop("phone");
+        fn stop_all(&self) -> crate::stop::StopState {
+            let st = self.stop.stop_and_wait("phone", self.wait);
             self.halt.store(true, Ordering::Relaxed);
+            st
         }
     }
 
@@ -2162,6 +2227,7 @@ mod tests {
         let host = StopHost {
             stop: Arc::clone(&stop),
             halt: Arc::clone(&halt),
+            wait: STOP_REPORT_WAIT,
         };
         let token: crate::relay::Token = Arc::new(|| Ok("t".into()));
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2180,8 +2246,8 @@ mod tests {
         });
         assert_eq!(
             acks(&ctl.lock().unwrap(), &got),
-            [serde_json::json!({"status": "done"})],
-            "the ack reached the phone before the socket closed"
+            vec![serde_json::json!({"status": "done"}); 2],
+            "the ack, then the report, reached the phone before the socket closed"
         );
         let st = stop.state();
         assert!(st.stopped);
@@ -2209,7 +2275,178 @@ mod tests {
             acks(&ctl.lock().unwrap(), &got),
             [serde_json::json!({"status": "already_handled"})]
         );
+        assert!(
+            reports(&ctl.lock().unwrap(), &got).is_empty(),
+            "nothing ran, so nothing to report"
+        );
         assert!(!stop.is_stopped(), "a retry doesn't stop the Mac again");
+    }
+
+    /// Kitchens for the stop: `a` on this Mac suspends, `b` on box refuses, and `c` on slow
+    /// answers only once `gate` is passed. Never runs `kitchen`.
+    struct Swarms {
+        targets: Vec<crate::store::KitchenRef>,
+        gate: Option<Arc<std::sync::Barrier>>,
+    }
+
+    use crate::bridge::BridgeError;
+
+    impl crate::stop::Kitchens for Swarms {
+        fn targets(&self) -> Result<Vec<crate::store::KitchenRef>, String> {
+            Ok(self.targets.clone())
+        }
+        fn list(&self, host: &str) -> Result<Vec<crate::bridge::KitchenInfo>, BridgeError> {
+            let name = match host {
+                crate::store::LOCAL => "a",
+                "box" => "b",
+                _ => "c",
+            };
+            Ok(vec![crate::bridge::KitchenInfo {
+                id: format!("id-{name}"),
+                name: name.into(),
+                cwd: None,
+                running: true,
+            }])
+        }
+        fn suspend(&self, host: &str, _: &str) -> Result<(), BridgeError> {
+            match host {
+                "box" => Err(BridgeError::Failed("kitchen suspend: busy".into())),
+                "slow" => {
+                    if let Some(g) = &self.gate {
+                        g.wait();
+                    }
+                    Ok(())
+                }
+                _ => Ok(()),
+            }
+        }
+        fn reopen(&self, _: &crate::store::KitchenRef, _: Option<&str>) -> Result<(), BridgeError> {
+            Ok(())
+        }
+    }
+
+    fn swarms(hosts: &[(&str, &str)], gate: Option<Arc<std::sync::Barrier>>) -> Arc<Swarms> {
+        Arc::new(Swarms {
+            targets: hosts
+                .iter()
+                .map(|(h, n)| crate::store::KitchenRef {
+                    host: h.to_string(),
+                    name: n.to_string(),
+                })
+                .collect(),
+            gate,
+        })
+    }
+
+    /// Runs the phone's stop `s1` through the control loop against a relay stand-in; the
+    /// frames the relay got.
+    fn phone_stop(d: &Path, stop: &Arc<crate::stop::Stop>, wait: Duration) -> (Control, Vec<Wire>) {
+        let ctl = Mutex::new(control(d));
+        let halt = Arc::new(AtomicBool::new(false));
+        let host = StopHost {
+            stop: Arc::clone(stop),
+            halt: Arc::clone(&halt),
+            wait,
+        };
+        let token: crate::relay::Token = Arc::new(|| Ok("t".into()));
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}/api/rooms/r1/ws", l.local_addr().unwrap());
+        let frame = cmd(
+            &ctl.lock().unwrap(),
+            1,
+            "s1",
+            serde_json::json!({"op": "stop"}),
+        );
+        let got = std::thread::scope(|s| {
+            let relay = s.spawn(|| relay_once(&l, frame, None));
+            run(&ctl, &host, &token, &url, &halt);
+            relay.join().unwrap()
+        });
+        (ctl.into_inner().unwrap(), got)
+    }
+
+    /// The stop's report: the ack that says where it got.
+    fn reports(c: &Control, got: &[Wire]) -> Vec<serde_json::Value> {
+        got.iter()
+            .filter(|f| f.kind == "ack")
+            .map(|f| open(c, f))
+            .filter(|b| b.get("stopped").is_some())
+            .collect()
+    }
+
+    fn report(c: &Control, got: &[Wire]) -> serde_json::Value {
+        let r = reports(c, got);
+        assert_eq!(r.len(), 1, "one report: {r:?}");
+        assert_eq!(r[0]["id"], "s1");
+        assert_eq!(r[0]["ack"], serde_json::json!({"status": "done"}));
+        r[0]["stopped"].clone()
+    }
+
+    #[test]
+    fn after_the_ack_the_phone_hears_which_swarms_stopped_then_the_room_closes() {
+        let d = tempfile::tempdir().unwrap();
+        let stop = Arc::new(crate::stop::Stop::load(d.path()));
+        stop.set_kitchens(swarms(&[(crate::store::LOCAL, "a"), ("box", "b")], None));
+        let (c, got) = phone_stop(d.path(), &stop, STOP_REPORT_WAIT);
+        let acks: Vec<_> = got
+            .iter()
+            .filter(|f| f.kind == "ack")
+            .map(|f| open(&c, f))
+            .collect();
+        assert_eq!(acks.len(), 2, "{acks:?}");
+        assert!(
+            acks[0].get("stopped").is_none(),
+            "the plain ack first: {acks:?}"
+        );
+        assert_eq!(
+            report(&c, &got),
+            serde_json::json!({
+                "settled": true,
+                "checked": true,
+                "stopping": [],
+                "not_stopped": [{"name": "b", "host": "box"}],
+            })
+        );
+        assert!(!c.stop_pending());
+        assert_eq!(c.rec.stop_id, None, "reported once");
+    }
+
+    #[test]
+    fn a_stop_where_every_swarm_stopped_reports_none_left() {
+        let d = tempfile::tempdir().unwrap();
+        let stop = Arc::new(crate::stop::Stop::load(d.path()));
+        stop.set_kitchens(swarms(&[(crate::store::LOCAL, "a")], None));
+        let (c, got) = phone_stop(d.path(), &stop, STOP_REPORT_WAIT);
+        let r = report(&c, &got);
+        assert_eq!(r["settled"], true);
+        assert_eq!(r["checked"], true);
+        assert_eq!(r["not_stopped"], serde_json::json!([]));
+        assert_eq!(r["stopping"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn a_swarm_still_stopping_when_the_wait_runs_out_is_reported_as_stopping() {
+        let d = tempfile::tempdir().unwrap();
+        let gate = Arc::new(std::sync::Barrier::new(2));
+        let stop = Arc::new(crate::stop::Stop::load(d.path()));
+        stop.set_kitchens(swarms(
+            &[(crate::store::LOCAL, "a"), ("slow", "c")],
+            Some(Arc::clone(&gate)),
+        ));
+        let started = Instant::now();
+        let (c, got) = phone_stop(d.path(), &stop, Duration::from_millis(300));
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the wait is bounded"
+        );
+        let r = report(&c, &got);
+        assert_eq!(r["settled"], false);
+        assert_eq!(
+            r["stopping"],
+            serde_json::json!([{"name": "c", "host": "slow"}])
+        );
+        assert_eq!(r["not_stopped"], serde_json::json!([]));
+        gate.wait();
     }
 
     #[test]
