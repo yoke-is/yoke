@@ -1653,8 +1653,31 @@ mod tests {
             &|| false,
             changed,
         );
-        assert!(r.is_err());
+        assert_eq!(r, Err("changed".into()));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        // A hold that lets it through carries the write, and the delete when turned off.
+        let calls = std::cell::Cell::new(0);
+        let counted: Holder = &|change| {
+            calls.set(calls.get() + 1);
+            change()
+        };
+        let r = feedback_held(dir.path(), "p1", "mom_1", true, None, "Ada", ON, counted);
+        assert_eq!(r.unwrap().len(), 1);
+        assert_eq!(calls.get(), 1);
+        assert_ne!(std::fs::read_to_string(&path).unwrap(), before);
+        let r = feedback_held(
+            dir.path(),
+            "p1",
+            "mom_1",
+            true,
+            None,
+            "Ada",
+            &|| false,
+            counted,
+        );
+        assert!(r.is_err());
+        assert_eq!(calls.get(), 2);
+        assert!(!path.exists());
     }
 
     const ON: StillOn = &|| true;
