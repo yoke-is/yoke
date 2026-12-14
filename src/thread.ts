@@ -2,6 +2,7 @@
 
 import { beadReferences, referenceTokens } from "./beadReferenceLogic";
 import { conciergeName } from "./agentLogic";
+import type { AgentChat } from "./agentChatLogic";
 import { beadIdsIn } from "./boardLogic";
 import { routeBot, type BotSettings } from "./bots";
 import type { Project } from "./logic";
@@ -18,6 +19,7 @@ export interface Author {
 export const HOST: Author = { name: "", role: "host" };
 
 export type ChatEvent =
+  | AgentChat
   /** `context`: what the user had selected in the window, sent ahead of `text`. */
   /** `cook`: the cook in `to`'s kitchen it went to, when not that project's Concierge. */
   | { type: "sent"; id: string; at: number; text: string; to: string; label: string; context?: string; author?: Author; cook?: string }
@@ -284,6 +286,7 @@ export function splitBeadIds(text: string, known: Set<string>): { text: string; 
 }
 
 function eventKey(e: ChatEvent): string {
+  if (e.type === "agent_chat") return `agent_chat|${e.id}`;
   if (e.type === "reply") return `reply|${e.id}|${e.file}`;
   if (e.type === "bot") return `bot|${e.id}|${e.role}|${e.at}`;
   if (e.type === "posted") return `posted|${e.id}`;
@@ -324,12 +327,12 @@ export function waitingOnYou(events: ChatEvent[], viewer: Author): number {
 }
 
 /** The marked questions newer than the viewer's last message in the thread, newest first. */
-function waitingAsks(events: ChatEvent[], viewer: Author): ChatEvent[] {
+export function waitingAsks(events: ChatEvent[], viewer: Author): ChatEvent[] {
   const asks: ChatEvent[] = [];
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
     if ((e.type === "sent" || (e.type === "bot" && e.role === "me")) && sameAuthor(e.author ?? HOST, viewer)) break;
-    if (((e.type === "reply" && e.is_final) || e.type === "posted" || (e.type === "bot" && e.role === "bot")) && needsAnswer(e.text)) asks.push(e);
+    if (((e.type === "reply" && e.is_final) || e.type === "posted" || (e.type === "bot" && e.role === "bot") || e.type === "agent_chat") && needsAnswer(e.text)) asks.push(e);
   }
   return asks;
 }
@@ -394,7 +397,7 @@ export function mayNameBeads(text: string, known: Iterable<string>): boolean {
   for (const { text: t } of referenceTokens(text)) {
     if (resolved.has(t)) continue;
     // Display aliases are evidence only after lookup; prose can share their shape.
-    if (/^(?:task|epic)-/.test(t) && !prefixes.includes(t.slice(0, t.indexOf("-")))) continue;
+    if (/^(?:task|epic|bug|feature|chore)-/.test(t) && !prefixes.includes(t.slice(0, t.indexOf("-")))) continue;
     if (prefixes.length ? prefixes.some((p) => t.startsWith(`${p}-`)) : /^[A-Za-z]/.test(t) && /\d/.test(t.slice(t.indexOf("-")))) return true;
   }
   return false;
@@ -449,7 +452,7 @@ const SNIPPET = 110;
  *  a code block as inline code, runs of whitespace as one space. */
 function oneLine(text: string): Inline[] {
   const runs: Inline[][] = parseMarkdown(text).flatMap((b) =>
-    b.kind === "image" ? [] : b.kind === "p" ? [b.inline] : b.kind === "code" ? [[{ kind: "code", text: b.text } as Inline]] : b.items,
+    b.kind === "table" ? [...b.header, ...b.rows.flat()] : b.kind === "image" ? [] : b.kind === "p" ? [b.inline] : b.kind === "code" ? [[{ kind: "code", text: b.text } as Inline]] : b.items,
   );
   let space = true;
   const squash = (x: Inline): Inline | null => {
@@ -520,8 +523,10 @@ function snippetAround(text: string, id: string): Pick<BeadMention, "snippet" | 
 
 /** Every message and reply in `turns` whose words name `id` as a whole bead id, newest first. Status lines don't count. */
 export function beadMentions(turns: Turn[], id: string): BeadMention[] {
-  // Only a message holding the id somewhere is parsed: parsing every message's Markdown is the slow part.
-  const around = (text: string) => (text.includes(id) ? snippetAround(text, id) : null);
+  // Only a message holding the id's suffix is parsed (parsing Markdown is the slow part); the suffix also
+  // matches the kind aliases agents write (task-7k2 for yoke-7k2), which snippetAround resolves.
+  const tail = id.slice(id.lastIndexOf("-") + 1);
+  const around = (text: string) => (text.includes(tail) ? snippetAround(text, id) : null);
   const out: BeadMention[] = [];
   for (const t of turns) {
     const sent = t.posted ? null : around(t.text);

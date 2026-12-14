@@ -1,12 +1,15 @@
 // Browser preview of the UI with the Tauri backend mocked: `npm run dev`, then
 // open /dev/mock.html. Projects persist in localStorage so add/remove/reload
 // can be exercised. `?unreachable=1` makes remote hosts unreachable.
+import { availabilityMock } from "./mockAvailability";
+import { rememberRemote } from "../src/remoteStatus";
 import { emit } from "@tauri-apps/api/event";
 import type { CanvasRoom, El, Part } from "../src/canvas/canvasSync";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import voiceEvents from "./voice-events.json";
 import { version } from "../package.json";
 import { WHATS_NEW_NOTES } from "./whatsNewFixture";
+import releasedNotes from "./whatsNewReleaseFixture.json";
 import { agentMock, conciergeAtPrompt, defaultInstructions, instructionUpdates, setDefaultInstructions } from "./mockAgents";
 import { terminalMock } from "./mockTerminal";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
@@ -19,6 +22,7 @@ const params = new URLSearchParams(location.search);
 const unreachable = params.has("unreachable");
 // `?slow=1`: kitchen_status takes 1.5s, to exercise late refreshes.
 const slow = params.has("slow");
+const remoteLastSeen = Date.now() - 30 * 60_000;
 // Chat: a progress note after 2 s and the answer after 5 s; `?silent=1` never answers.
 const silent = params.has("silent");
 let shots = 0;
@@ -53,6 +57,7 @@ const hiredCooks: { name: string; backend: string }[] = [];
 // name; the link stays up until a code is sent or a few polls pass. `?accounts` seeds saved ones.
 const signinMode = params.get("signin") ?? "ok";
 let workerSupervisorSigned = false;
+let workerCodeFailed = false;
 let signin: { provider: string; polls: number; coded: boolean } | null = null;
 const nowSec = () => Math.floor(Date.now() / 1000);
 const mockAccount = (id: string, provider: string, label: string, over: Record<string, unknown> = {}) => ({
@@ -107,6 +112,10 @@ const updateChecks: string[] = [];
 const SPARKLE_KEY = "yoke-mock-sparkle";
 const sparkle = (): { projects: string[]; has_key: boolean } => JSON.parse(localStorage.getItem(SPARKLE_KEY) ?? "null") ?? { projects: ["01SEEDLOCAL"], has_key: true };
 const saveSparkle = (v: unknown) => localStorage.setItem(SPARKLE_KEY, JSON.stringify(v));
+type MockFeedback = { action: number; moment: string; dismissed: boolean; actor: string; at: number };
+const feedbackLog = (project: string): MockFeedback[] => JSON.parse(localStorage.getItem(`yoke-mock-feedback-${project}`) ?? "[]");
+const dismissedFinds = (project: string) => [...new Map(feedbackLog(project).map((action) => [action.moment, action])).values()].filter((action) => action.dismissed);
+
 const hooli = params.has("hooli");
 let attachFailed = false;
 const MEMORIES_KEY = "yoke-mock-memories";
@@ -186,7 +195,7 @@ const bead = (b: Record<string, unknown>) => ({
   description: "", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...b,
 });
 
-const MOCK_PERSON = { user_id: "user_mock", name: "Ana Lee", email: "ana@example.com", org: "org_mock", org_name: "Zight hackathon" };
+const MOCK_PERSON = { user_id: "user_mock", name: "Ana Lee", email: "ana@example.com", org: "org_mock", org_name: "Hooli hackathon" };
 let person: typeof MOCK_PERSON | null = params.has("signedin") ? MOCK_PERSON : null;
 let inviteTaken = false;
 
@@ -267,7 +276,7 @@ const status: KitchenStatus = {
     { name: "reviewer", role: "reviewer", state: "idle", active: null, backend: "claude", owner: { name: "Bo", this_mac: true } },
     { name: "ops", role: "eng", state: "busy", active: "b17c0d2e", backend: "claude", blocked: { reason: "permission prompt" }, owner: { name: "Maximiliana Featherstonehaugh-Abernathy", this_mac: false } },
     // Owner not known yet: no line.
-    { name: "guest", role: "eng", state: "blocked", active: null, queued: 1, backend: "claude", blocked: { reason: "Claude stopped picking up tickets; ticket requeued; restart the cook." } },
+    { name: "guest", role: "eng", state: "blocked", active: null, queued: 1, backend: "claude", blocked: { reason: "Claude stopped picking up tickets; ticket requeued; restart the agent." } },
   ],
 };
 /** Each project's room, once Invite people opens one. */
@@ -280,6 +289,42 @@ const retired = new Set<string>();
 const threadKey = (id: string) => `yoke-mock-thread-${id}`;
 const thread = (id: string): ChatEvent[] => JSON.parse(localStorage.getItem(threadKey(id)) ?? "[]");
 const record = (id: string, e: ChatEvent) => localStorage.setItem(threadKey(id), JSON.stringify([...thread(id), e]));
+// `?agentactivity`: routine activity is collapsible; a marked permission question stays visible.
+if (params.has("agentactivity") && !thread(seed[0].id).some((e) => e.id === "01ACTIVITYTICKET")) {
+  const project = seed[0].id;
+  const at = Date.now() - 8 * 60_000;
+  const ad = { name: "AD", project };
+  const cook = { name: "cx-v", project };
+  const ap = { name: "AP", project: seed[1].id, mac: "Pool House iMac" };
+  const events: ChatEvent[] = [
+    { type: "sent", id: "01ACTIVITYHUMAN", at, to: project, label: "AD", text: "Keep me in the loop while the agents coordinate." },
+    { type: "reply", id: "01ACTIVITYHUMAN", at: at + 30_000, file: "activity-ack.md", seq: null, is_final: true, text: "I’ll keep agent activity here. Anything that needs you will stay visible." },
+    { type: "agent_chat", id: "01ACTIVITYTICKET", at: at + 60_000, from: ad, to: cook, activity: "ticket", text: "Build the Memory map out · task-n7hv\n\nKeep the source message beside each memory and verify the compact layout.\n\nDone when: the dev mock is verified and the change ships with tests." },
+    { type: "agent_chat", id: "01ACTIVITYREPORT", at: at + 2 * 60_000, from: cook, to: ad, activity: "report", text: "Done · PR #350 · tests passed\n\nThe map and source message fit at desktop and compact widths. All tests passed." },
+    { type: "agent_chat", id: "01ACTIVITYHIRE", at: at + 3 * 60_000, from: ad, to: { name: "cx-z", project }, activity: "hired", text: "Codex · project Yoke\n\nAdded to the project’s agent team with Codex." },
+    { type: "agent_chat", id: "01ACTIVITYOUT", at: at + 4 * 60_000, from: ad, to: { name: "cx-old", project }, activity: "clocked_out", text: "Work complete\n\nThe agent finished its ticket and stopped." },
+    { type: "agent_chat", id: "01ACTIVITYREMOTE", at: at + 5 * 60_000, from: ad, to: ap, text: "Verify relay delivery across both Macs\n\nKeep your replies in this project chat." },
+    { type: "agent_chat", id: "01ACTIVITYNEEDS", at: at + 6 * 60_000, from: ap, to: ad, text: "<!-- yoke:needs-answer -->\nAP is waiting on a permission prompt on Pool House iMac. Review the request on that Mac to let it continue." },
+  ];
+  for (const e of events) record(project, e);
+}
+
+// `?agentchats`: both directions of an agent exchange among human-facing messages.
+if (params.has("agentchats") && !thread(seed[0].id).some((e) => e.type === "agent_chat")) {
+  const project = seed[0].id;
+  const at = Date.now() - 5 * 60_000;
+  const ad = { name: "AD", project };
+  const ap = { name: "AP", project: seed[1].id };
+  const events: ChatEvent[] = [
+    { type: "sent", id: "01AGENTHUMAN", at, to: project, label: "AD", text: "Please coordinate the relay work with AP." },
+    { type: "reply", id: "01AGENTHUMAN", at: at + 60_000, file: "agent-chat-ack.md", seq: null, is_final: true, text: "I’ll coordinate here so you can follow along." },
+    { type: "agent_chat", id: "01AGENTOUT", at: at + 2 * 60_000, from: ad, to: ap, text: "Can you verify the relay on the Pool House iMac? Keep replies in this project chat." },
+    { type: "agent_chat", id: "01AGENTBACK", at: at + 3 * 60_000, from: ap, to: ad, text: "On it. I’ll check delivery across both Macs and report the result here." },
+    { type: "posted", id: "01AGENTUPDATE", at: at + 4 * 60_000, file: "agent-chat-update.md", text: "AP is checking delivery. I’ll bring you the result." },
+  ];
+  for (const e of events) record(project, e);
+}
+
 // `?prompts=120`: the local project's thread starts with that many answered prompts, for the prompt rail.
 const longThread = Number(params.get("prompts") ?? 0);
 if (longThread && !thread(seed[0].id).length) {
@@ -389,8 +434,16 @@ let voiceTimers: number[] = [];
 let replayed = false;
 
 mockIPC(async (cmd, args) => {
-  if (cmd === "worker_setup") cmd = `worker_${(args as {action:string}).action}`;
+  if (cmd === "worker_setup") {
+    cmd = `worker_${(args as {action:string}).action}`;
+    // `?worker-slow`: sign-in answers take 3 s, so a code typed meanwhile can be watched surviving
+    // the redraw. `?worker-code-fail`: the Claude code exchange fails once, keeping the pasted code.
+    if (params.has("worker-slow") && ["worker_status", "worker_login_code"].includes(cmd)) await new Promise(r => setTimeout(r, 3000));
+    if (cmd === "worker_login_code" && params.has("worker-code-fail") && !workerCodeFailed) { workerCodeFailed = true; throw new Error("exchange failed"); }
+  }
   const a = (args ?? {}) as Record<string, string>;
+  const availability = availabilityMock(cmd, a);
+  if (availability !== undefined) return availability;
   if (voice && cmd.startsWith("voice_")) {
     switch (cmd) {
       case "voice_status":
@@ -448,6 +501,11 @@ mockIPC(async (cmd, args) => {
       await new Promise((r) => setTimeout(r, 1000));
       return (person = MOCK_PERSON);
     case "auth_sign_out":
+      return (person = null);
+    case "auth_remove_mac":
+    case "auth_delete_account":
+      await new Promise((r) => setTimeout(r, 600));
+      if (a.expectedUser !== person?.user_id) throw { kind: "account", message: "A different account is signed in now. Close this and try again." };
       return (person = null);
     case "auth_cancel_sign_in":
     case "auth_manage_team":
@@ -509,6 +567,10 @@ mockIPC(async (cmd, args) => {
     case "rename_project": {
       save(load().map((p) => (p.id === a.id ? { ...p, name: a.name, subtitle: a.subtitle ?? p.subtitle } : p)));
       return find(a.id);
+    }
+    case "set_improving": {
+      save(load().map((p) => (p.id === a.id ? { ...p, improving: Boolean(a.on) } : p)));
+      return load().find((p) => p.id === a.id);
     }
     case "set_remote_agent": {
       save(load().map((p) => (p.id === a.id ? { ...p, remote_agent: Boolean(a.agent) } : p)));
@@ -574,6 +636,14 @@ mockIPC(async (cmd, args) => {
     case "kitchen_status": {
       if (slow) await new Promise((r) => setTimeout(r, 1500));
       const p = find(a.id);
+      // Remote outage fixtures retain an earlier confirmed sighting, without real SSH.
+      if (p && p.kitchen.host !== "local" && params.has("remote")) {
+        rememberRemote(p, remoteLastSeen);
+        if (params.get("remote") === "refused") throw { kind: "unreachable", message: "ssh: connect to host imac port 22: Connection refused" };
+        if (params.get("remote") === "dns") throw { kind: "unreachable", message: "ssh: Could not resolve hostname imac" };
+        if (params.get("remote") === "swarm-down") throw { kind: "failed", message: "kitchen daemon is not running" };
+        throw { kind: "unreachable", message: "ssh: connect to host imac port 22: No route to host" };
+      }
       if (p && p.kitchen.host !== "local" && unreachable) {
         throw { kind: "unreachable", message: `can't reach ${p.kitchen.host}: ssh: connect to host ${p.kitchen.host} port 22: Operation timed out` };
       }
@@ -727,11 +797,19 @@ mockIPC(async (cmd, args) => {
       await new Promise((r) => setTimeout(r, 600));
       return "https://yoke.is/support/t/#0123456789abcdef0123456789abcdef0123456789abcdef";
     case "whats_new":
+      if (params.get("release") === releasedNotes.version) {
+        const seen = localStorage.getItem("yoke-mock-release-seen");
+        return (a.again || seen !== releasedNotes.version) ? releasedNotes : null;
+      }
       // After the mock's restart (`updated=1`), once until "Got it"; from the label, always.
       if (!updated || (!a.again && localStorage.getItem("yoke-mock-seen") === "0.2.0")) return null;
       // The mock updates to 0.2.0; its notes are v0.1.10's, the first written with demos.
       return { version: "0.2.0", notes: WHATS_NEW_NOTES };
     case "whats_new_seen":
+      if (params.get("release") === releasedNotes.version) {
+        localStorage.setItem("yoke-mock-release-seen", String(a.version));
+        return null;
+      }
       localStorage.setItem("yoke-mock-seen", String(a.version));
       return null;
     case "update_check": {
@@ -865,6 +943,7 @@ mockIPC(async (cmd, args) => {
       const v = sparkle();
       v.projects = v.projects.filter((p) => p !== a.id).concat(a.on ? [a.id] : []);
       saveSparkle(v);
+      if (!a.on) localStorage.removeItem(`yoke-mock-feedback-${a.id}`);
       return v.projects;
     }
     case "set_sparkle_key": {
@@ -885,6 +964,29 @@ mockIPC(async (cmd, args) => {
       localStorage.setItem(MEMORIES_KEY, JSON.stringify([...rest, { key: a.key, text, priority: a.priority ?? null, said }]));
       return null;
     }
+    case "memory_noise": {
+      const rows = new Map<string, { kind: string; fires: number; dismissed: number }>();
+      for (const project of sparkle().projects) for (const moment of hooliMoments()) {
+        const row = rows.get(moment.kind) ?? { kind: moment.kind, fires: 0, dismissed: 0 };
+        row.fires += 1;
+        row.dismissed += Number(dismissedFinds(project).some((action) => action.moment === moment.id));
+        rows.set(moment.kind, row);
+      }
+      return { rates: [...rows.values()].sort((a, b) => a.kind.localeCompare(b.kind)), unavailable: [] };
+    }
+    case "memory_feedback": {
+      const project = String(a.id);
+      if (!sparkle().projects.includes(project)) throw { kind: "invalid", message: "Memory is off for this project." };
+      if (!hooliMoments().some((moment) => moment.id === a.moment)) throw { kind: "invalid", message: "That found moment is no longer available." };
+      const actions = feedbackLog(project);
+      const latest = [...actions].reverse().find((action) => action.moment === a.moment);
+      if (!a.dismissed && latest?.action !== Number(a.expected)) throw { kind: "invalid", message: "This dismissal changed. Reload Memory before undoing it." };
+      if (!!latest?.dismissed !== !!a.dismissed) {
+        actions.push({ action: actions.length + 1, moment: String(a.moment), dismissed: !!a.dismissed, actor: "AD", at: Date.now() });
+        localStorage.setItem(`yoke-mock-feedback-${project}`, JSON.stringify(actions));
+      }
+      return dismissedFinds(project);
+    }
     case "memory_read": {
       await new Promise((r) => setTimeout(r, 400));
       const v = sparkle();
@@ -893,13 +995,15 @@ mockIPC(async (cmd, args) => {
       const notice = localStorage.getItem("yoke-mock-ai") === "off" ? "AI Enabled is off on this Mac."
         : params.has("credits-unavailable") ? "Memory is paused. Check your credits and try again shortly."
         : balance < 50_000 ? "Memory is paused: no credits left." : null;
-      if (notice) return { state: "ready", moments: hooliMoments(), missing: [], notice };
+      if (notice) return { state: "ready", moments: hooliMoments(), feedback: dismissedFinds(String(a.id)), missing: [], notice };
+      // ?memory=own: credits aren't available, so Memory read with the person's own Sparkle key.
+      if (params.get("memory") === "own") return { state: "ready", moments: hooliMoments(), feedback: dismissedFinds(String(a.id)), missing: [], key: "own" };
       if (params.get("memory") === "error") return { state: "error", message: "Sparkle refused this Memory allowance. Check your credits and try again." };
       // ?memory=undefined: the organization has no live "memory" moment, so none are found.
-      if (params.get("memory") === "undefined") return { state: "ready", moments: hooliMoments().filter((m) => m.kind !== "memory"), missing: ["memory"] };
+      if (params.get("memory") === "undefined") return { state: "ready", moments: hooliMoments().filter((m) => m.kind !== "memory"), feedback: dismissedFinds(String(a.id)), missing: ["memory"] };
       // ?memory=reading: lines were just sent and Sparkle is still reading them.
-      if (params.get("memory") === "reading") return { state: "ready", moments: hooliMoments(), missing: [], reading: true };
-      return { state: "ready", moments: hooliMoments(), missing: [] };
+      if (params.get("memory") === "reading") return { state: "ready", moments: hooliMoments(), feedback: dismissedFinds(String(a.id)), missing: [], reading: true };
+      return { state: "ready", moments: hooliMoments(), feedback: dismissedFinds(String(a.id)), missing: [] };
     }
     case "account_signin_start":
       signin = { provider: a.provider, polls: 0, coded: false };
@@ -934,6 +1038,9 @@ mockIPC(async (cmd, args) => {
       localStorage.setItem("yoke-mock-risk-levels", JSON.stringify(definitions));
       return null;
     }
+    case "capacity_estimate":
+      if (params.has("capacity-unavailable")) return { agents: 0, complete: false, hosts: [{ host: "local", agents: null }, { host: "offline.local", agents: null }] };
+      return { agents: 12, complete: false, hosts: [{ host: "local", agents: 8 }, { host: "studio.local", agents: 4 }, { host: "offline.local", agents: null }] };
     case "get_settings":
       return { risk_levels: JSON.parse(localStorage.getItem("yoke-mock-risk-levels") ?? "null") ?? {
         ask_before_merging_at: "medium",
@@ -1091,7 +1198,8 @@ function saveSignin(label: string) {
   return { state: "saved", account: acc };
 }
 
-await import("../src/main");
+if (params.get("deploy") === "1") (await import("./deployMock")).mountDeployMock();
+else await import("../src/main");
 
 /** A stand-in for sips' thumbnail: a little window-like picture. */
 function mockThumb(size = 160): string {
