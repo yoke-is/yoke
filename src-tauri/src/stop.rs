@@ -2260,6 +2260,7 @@ mod tests {
             before: Some(Before::Running),
             result: Outcome::Suspended,
             problem: Some("can't reach box: ssh: Could not resolve hostname box".into()),
+            failed_at: None,
         };
         crate::store::write_json(&state.join(REOPEN_FILE), &vec![failed]).unwrap();
         let s = Arc::new(Stop::load(&state));
