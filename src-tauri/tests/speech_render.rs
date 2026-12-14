@@ -14,12 +14,14 @@ mod mac {
     use objc2_foundation::{NSDate, NSRunLoop};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
-    use yoke_lib::speech::{mac::AvSynth, Sink, SynthEvent, Utterance};
+    use yoke_lib::speech::{mac::AvSynth, Sink, Synth, SynthEvent, Utterance};
 
     const TEXT: &str = "The quick brown fox jumps over the lazy dog";
 
-    fn render(synth: &AvSynth, voice: Option<&str>) -> Vec<SynthEvent> {
-        let seen = Arc::new(Mutex::new(Vec::new()));
+    type Seen = Arc<Mutex<Vec<SynthEvent>>>;
+
+    fn start(synth: &AvSynth, voice: Option<&str>) -> Seen {
+        let seen: Seen = Arc::default();
         let s = Arc::clone(&seen);
         let sink: Sink = Arc::new(move |e| s.lock().unwrap().push(e));
         synth.render_silently(
@@ -30,6 +32,10 @@ mod mac {
             },
             sink,
         );
+        seen
+    }
+
+    fn wait_done(seen: &Seen) -> Vec<SynthEvent> {
         let deadline = Instant::now() + Duration::from_secs(30);
         let run_loop = NSRunLoop::currentRunLoop();
         while Instant::now() < deadline {
@@ -40,6 +46,10 @@ mod mac {
         }
         let out = seen.lock().unwrap().clone();
         out
+    }
+
+    fn render(synth: &AvSynth, voice: Option<&str>) -> Vec<SynthEvent> {
+        wait_done(&start(synth, voice))
     }
 
     fn expected() -> Vec<SynthEvent> {
@@ -74,6 +84,17 @@ mod mac {
             "missing_voice_falls_back_to_default",
             got == expected(),
             &got,
+        );
+
+        // A stop between two utterances silences the first and leaves the second whole.
+        let first = start(&synth, None);
+        synth.stop();
+        let second = wait_done(&start(&synth, None));
+        let first = first.lock().unwrap().clone();
+        ok &= check(
+            "stop_then_speak_keeps_the_new_utterance",
+            second == expected() && !first.contains(&SynthEvent::Done),
+            (&first, &second),
         );
 
         let voices = yoke_lib::speech::mac::voices();
