@@ -5,9 +5,9 @@ use crate::auth::LocalUser;
 use std::path::{Path, PathBuf};
 
 const PEOPLE: &str = "memory-accounts";
-/// Left in `memory-accounts/` once the caches from before per-person folders have had their
-/// one chance to move, so a later signed-out cache never moves into someone's folder.
-const ADOPTED: &str = ".legacy-adopted";
+/// Left in `memory-accounts/` once the caches from before per-person folders are gone, so a
+/// later signed-out cache is never removed.
+const LEGACY_REMOVED: &str = ".legacy-removed";
 
 /// What Memory says when a saved session hasn't been loaded yet this launch.
 pub const UNRESOLVED: &str =
@@ -49,43 +49,73 @@ fn current_for(store: &Path, who: LocalUser) -> Result<(PathBuf, LocalUser), Str
     Ok((dir, who))
 }
 
-/// Caches kept before Memory had per-person folders (`<store>/memory/`) move, once, into the
-/// first signed-in person's folder: they keep what they already paid Sparkle to read, and
-/// removing or deleting their account clears it with the rest. Call with that person's
-/// identity held, so nobody else can sign in while the folder moves.
-pub fn adopt_legacy(store: &Path, user: &str) -> Result<(), String> {
-    let dir = root(store, Some(user))?;
-    let marker = store.join(PEOPLE).join(ADOPTED);
+/// Caches kept before Memory had per-person folders (`<store>/memory/`) are removed, once, when
+/// Yoke first starts after the upgrade. They were shared by everyone on this Mac, so they
+/// belong to no one person. The next read starts as a new person's does: the chat's recent
+/// lines go to Sparkle again, in a new conversation.
+///
+/// A failure to remove it is logged, tried again next launch, and returns the folder still
+/// there; clearing a person's Memory tries again and reports it. Once it is gone and recorded,
+/// a later signed-out cache in the same place is never touched. If the record can't be
+/// written, `memory-accounts/` is unwritable and per-person Memory fails with it; the next
+/// launch removes the signed-out cache again, which Memory reads back from Sparkle.
+pub fn drop_legacy(store: &Path) -> Result<(), PathBuf> {
+    let marker = store.join(PEOPLE).join(LEGACY_REMOVED);
     if marker.exists() {
         return Ok(());
     }
-    let failed = |e: std::io::Error| {
-        eprintln!("yoke: couldn't move the earlier Memory cache: {e}");
-        "Yoke couldn't move your earlier Memory on this Mac. Try again.".to_string()
-    };
-    std::fs::create_dir_all(&dir).map_err(failed)?;
     let legacy = store.join("memory");
-    let target = dir.join("memory");
-    if legacy.is_dir() && !target.exists() {
-        // Same store folder, same filesystem: a rename, never a copy left behind.
-        std::fs::rename(&legacy, &target).map_err(failed)?;
+    match std::fs::remove_dir_all(&legacy) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            eprintln!(
+                "yoke: couldn't remove the earlier Memory cache {}: {e}",
+                legacy.display()
+            );
+            return Err(legacy);
+        }
     }
-    std::fs::write(&marker, "").map_err(failed)
+    let wrote =
+        std::fs::create_dir_all(store.join(PEOPLE)).and_then(|()| std::fs::write(&marker, ""));
+    if let Err(e) = wrote {
+        eprintln!("yoke: couldn't record that the earlier Memory cache is gone: {e}");
+    }
+    Ok(())
 }
 
-/// Delete everything Memory kept on this Mac for `user`, and nothing anyone else's. Earlier
-/// caches still waiting to move are theirs too, when they are the first to sign in.
+/// Delete everything Memory kept on this Mac for `user`, and nothing anyone else's.
 pub fn clear(store: &Path, user: &str) -> Result<(), String> {
+    remove_person(store, user)?
+        .map_err(|_| "Yoke couldn't remove your Memory files on this Mac. Try again.".into())
+}
+
+/// [`clear`] once `user`'s account is deleted: they are signed out by then and can't try
+/// again here, so a failure says where the files are instead. `~/Library` is hidden in
+/// Finder, so it says how to get there.
+pub fn clear_deleted(store: &Path, user: &str) -> Result<(), String> {
+    remove_person(store, user)?.map_err(|dir| {
+        format!(
+            "Yoke couldn't remove your Memory files from this Mac. To remove them, choose Go > Go to Folder in Finder, enter {}, and delete that folder.",
+            dir.display()
+        )
+    })
+}
+
+/// Remove `user`'s folder and the earlier shared caches: `Err` for an id that can't name a
+/// folder, `Ok(Err(folder))` when a folder is still there.
+fn remove_person(store: &Path, user: &str) -> Result<Result<(), PathBuf>, String> {
     let dir = root(store, Some(user))?;
-    adopt_legacy(store, user)?;
-    match std::fs::remove_dir_all(&dir) {
+    let legacy = drop_legacy(store);
+    Ok(match std::fs::remove_dir_all(&dir) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => {
             eprintln!("yoke: couldn't remove {}: {e}", dir.display());
-            Err("Yoke couldn't remove your Memory files on this Mac. Try again.".into())
+            Err(dir)
         }
     }
+    .and(legacy))
 }
 
 /// Forget one project's kept Memory for everyone on this Mac (when it is opted out or
@@ -177,7 +207,9 @@ mod tests {
         let bo = root(s, Some("user_bo")).unwrap();
         keep(&ana, "p1", "ana's");
         keep(&bo, "p1", "bo's");
-        keep(s, "p1", "shared");
+        // A Mac whose earlier caches are already gone: its signed-out cache is no one's.
+        drop_legacy(s).unwrap();
+        keep(s, "p1", "signed out");
         clear(s, "user_ana").unwrap();
         assert!(!ana.exists());
         assert_eq!(seen(&bo, "p1"), 1);
@@ -188,26 +220,89 @@ mod tests {
     }
 
     #[test]
-    fn earlier_caches_move_once_into_the_first_signed_in_person_only() {
+    fn earlier_caches_are_removed_once_not_moved_into_anyone() {
         let store = tempfile::tempdir().unwrap();
         let s = store.path();
         keep(s, "p1", "from before");
         let ana = root(s, Some("user_ana")).unwrap();
         let bo = root(s, Some("user_bo")).unwrap();
-        adopt_legacy(s, "user_ana").unwrap();
-        assert_eq!(seen(&ana, "p1"), 1, "the upgrader keeps what Memory found");
-        assert_eq!(seen(s, "p1"), 0, "moved, not copied");
-        // A cache made signed out afterwards is never adopted by anyone.
+        drop_legacy(s).unwrap();
+        assert_eq!(seen(&ana, "p1"), 0, "nobody inherits the shared cache");
+        assert_eq!(seen(s, "p1"), 0, "removed from the shared place too");
+        // A cache made signed out afterwards stays, and is never moved into anyone.
         keep(s, "p1", "signed out later");
-        adopt_legacy(s, "user_bo").unwrap();
-        adopt_legacy(s, "user_ana").unwrap();
-        assert_eq!(seen(&bo, "p1"), 0, "a second person starts empty");
+        drop_legacy(s).unwrap();
+        drop_legacy(s).unwrap();
         assert_eq!(seen(s, "p1"), 1);
-        assert_eq!(seen(&ana, "p1"), 1);
+        assert_eq!(seen(&bo, "p1"), 0);
+        assert_eq!(seen(&ana, "p1"), 0);
+    }
+
+    /// `dir` read-only until dropped, so a failing test still leaves a removable tempdir.
+    struct ReadOnly<'a>(&'a Path);
+    impl<'a> ReadOnly<'a> {
+        fn new(dir: &'a Path) -> Self {
+            set_mode(dir, 0o555);
+            ReadOnly(dir)
+        }
+    }
+    impl Drop for ReadOnly<'_> {
+        fn drop(&mut self) {
+            set_mode(self.0, 0o755);
+        }
+    }
+    fn set_mode(dir: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
     }
 
     #[test]
-    fn clearing_the_first_person_also_clears_earlier_caches_not_yet_moved() {
+    fn an_earlier_cache_that_wont_go_never_stops_memory_and_goes_on_a_later_try() {
+        let store = tempfile::tempdir().unwrap();
+        let s = store.path();
+        let legacy = s.join("memory");
+        keep(s, "p1", "from before");
+        {
+            let _locked = ReadOnly::new(&legacy);
+            assert_eq!(drop_legacy(s), Err(legacy.clone()));
+            let (ana, _) = current_for(s, LocalUser::Known("user_ana".into())).unwrap();
+            keep(&ana, "p1", "ana's");
+            assert_eq!(seen(&ana, "p1"), 1, "the person's own folder still works");
+            assert!(
+                !s.join(PEOPLE).join(LEGACY_REMOVED).exists(),
+                "not marked done"
+            );
+            // Clearing someone says what is left rather than reporting success.
+            let left = clear_deleted(s, "user_bo").unwrap_err();
+            assert!(left.contains(&legacy.display().to_string()), "{left}");
+        }
+        drop_legacy(s).unwrap();
+        assert!(!legacy.exists());
+    }
+
+    #[test]
+    fn a_failed_clear_after_deletion_names_the_folder_instead_of_try_again() {
+        let store = tempfile::tempdir().unwrap();
+        let s = store.path();
+        let ana = root(s, Some("user_ana")).unwrap();
+        keep(&ana, "p1", "ana's");
+        let (removing, deleted) = {
+            let people = s.join(PEOPLE);
+            let _locked = ReadOnly::new(&people);
+            (
+                clear(s, "user_ana").unwrap_err(),
+                clear_deleted(s, "user_ana").unwrap_err(),
+            )
+        };
+        assert!(removing.ends_with("Try again."), "{removing}");
+        assert!(!deleted.contains("Try again"), "{deleted}");
+        assert!(deleted.contains(&ana.display().to_string()), "{deleted}");
+        clear_deleted(s, "user_ana").unwrap();
+        assert!(!ana.exists());
+    }
+
+    #[test]
+    fn clearing_a_person_also_removes_earlier_caches() {
         let store = tempfile::tempdir().unwrap();
         let s = store.path();
         keep(s, "p1", "from before");
