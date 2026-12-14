@@ -1,19 +1,33 @@
+import { pageMedia, type PageMedia, type MediaSource } from "./pageMediaLogic";
 import { parseMarkdown, type Block } from "./markdown";
-import { beadMentions, type Turn } from "./thread";
+import { authorName, beadMentions, type Turn } from "./thread";
 
-export type ChatImage = Extract<Block, { kind: "image" }>;
+export type ChatImage = Extract<Block, { kind: "image" }> & { source?: MediaSource };
+export type TaskMedia = ChatImage | PageMedia;
 
 /** Task descriptions/comments can carry pictures or cite a chat; include every reply in a related chat. */
-export function taskMedia(turns: Turn[], id: string, sources: string[]): ChatImage[] {
+export function taskMedia(turns: Turn[], id: string, sources: string[]): TaskMedia[] {
   const cited = new Set(sources.flatMap((text) => [...text.matchAll(/\b(?:Yoke msg |msg-)([0-7][0-9A-HJKMNP-TV-Z]{25})\b/g)].map((m) => m[1])));
-  const texts = [...sources];
+  const texts: {text: string; source: MediaSource}[] = sources.map(text => ({text,source:{task:id}}));
   for (const turn of turns) {
-    if (cited.has(turn.id) || beadMentions([turn], id).length) texts.push(turn.text, ...turn.replies.filter((r) => !r.note).map((r) => r.text));
+    if (cited.has(turn.id) || beadMentions([turn], id).length) {
+      texts.push({text:turn.text,source:{task:id,message:turn.id,author:authorName(turn.author)}});
+      turn.replies.forEach((reply,index) => { if (!reply.note) texts.push({text:reply.text,source:{task:id,message:`${turn.id}#${index}`,author:reply.from || turn.label}}); });
+    }
   }
-  const seen = new Set<string>();
-  return texts.flatMap(parseMarkdown).filter((b): b is ChatImage => {
-    if (b.kind !== "image" || seen.has(b.src)) return false;
-    seen.add(b.src);
-    return true;
-  });
+  const found: TaskMedia[] = [];
+  const seen = new Map<string, number>();
+  for (const {text,source} of texts) for (const block of parseMarkdown(text)) {
+    const item = block.kind === "image" ? block : pageMedia(block);
+    if (!item) continue;
+    const media = {...item,source};
+    const key = media.kind === "image" ? media.src : `${media.id}:${media.revision ?? ""}:${media.src}`;
+    const index = seen.get(key);
+    if (index !== undefined) {
+      if (!found[index].source?.message && source.message) found[index] = media;
+      continue;
+    }
+    seen.set(key,found.length);found.push(media);
+  }
+  return found;
 }

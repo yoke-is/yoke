@@ -106,12 +106,14 @@ describe("What's new with demos", () => {
     expect(closeDemo()).toBe(false);
   });
 
-  it("every demo builds, and v0.1.10's notes name only demos that exist", () => {
+  it("every demo builds, and v0.1.10's notes name only demos that exist, but Memory's", () => {
     for (const id of DEMO_IDS) expect(demo(id)?.getAttribute("aria-label")).toBeTruthy();
     const named = notesParts(WHATS_NEW_NOTES).flatMap((p) => [...p.body.matchAll(DEMO_MARK)].map((m) => m[1]));
     expect(named.length).toBe(13);
-    for (const id of named) expect(DEMO_IDS).toContain(id);
-    expect(shown(WHATS_NEW_NOTES).querySelectorAll(".demo-open").length).toBe(13);
+    // Memory's section banner is its picture; published notes still mark it, and it shows no thumbnail.
+    expect(DEMO_IDS).not.toContain("memory");
+    for (const id of named.filter((id) => id !== "memory")) expect(DEMO_IDS).toContain(id);
+    expect(shown(WHATS_NEW_NOTES).querySelectorAll(".demo-open").length).toBe(12);
   });
 });
 
@@ -121,14 +123,14 @@ describe("pencil artwork", () => {
     expect([...art.querySelectorAll("svg text")].map(label => label.textContent)).toEqual(["Maya", "Jon"]);
     expect(art.getAttribute("aria-label")).toContain("live, each with their own pointer and name");
   });
-  it("gives every section an inline deterministic banner, including new headings", () => {
+  it("gives known historical sections deterministic art without repeating a fallback for unknown headings", () => {
     const keys = notesParts(WHATS_NEW_NOTES).map(p => p.section).filter(Boolean);
     const shownNotes = shown(WHATS_NEW_NOTES);
-    const banners = [...shownNotes.querySelectorAll(".section-banner svg")];
+    const banners = [...shownNotes.querySelectorAll(".section-banner > *")];
     expect(banners).toHaveLength(keys.length);
     const themes = ["agents-and-chat", "tasks-and-the-board", "memory", "stop-everything", "1password", "shared-canvases", "more", "fixes"];
     expect(new Set(themes.map(key => sectionBanner(key)!.innerHTML)).size).toBe(themes.length);
-    for (const key of ["agents-and-chat", "tasks-and-the-board", "memory", "stop-everything", "1password", "shared-canvases", "more", "fixes", "future-heading", "constructor", ""]) {
+    for (const key of ["agents-and-chat", "tasks-and-the-board", "stop-everything", "1password", "shared-canvases", "more", "fixes"]) {
       const first = sectionBanner(key)!;
       expect(first).not.toBeNull();
       expect(first.querySelector("svg")?.getAttribute("viewBox")).toBe("0 0 560 80");
@@ -136,9 +138,10 @@ describe("pencil artwork", () => {
       expect(first.innerHTML).toBe(sectionBanner(key)!.innerHTML);
       expect(first.querySelectorAll("svg > g").length).toBeGreaterThan(2);
     }
+    for (const key of ["future-heading", "constructor", ""]) expect(sectionBanner(key)).toBeNull();
   });
 
-  it.each(["agent-terminal", "task-canvases", "memory", "env-backup", "shared-canvas"])("draws %s with the same seeded graphite pencil", id => {
+  it.each(["agent-terminal", "task-canvases", "env-backup", "shared-canvas"])("draws %s with the same seeded graphite pencil", id => {
     const art = demo(id)!;
     expect(art.getAttribute("aria-label")).toBeTruthy();
     expect(art.querySelectorAll("svg > g").length).toBeGreaterThan(2);

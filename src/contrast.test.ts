@@ -40,9 +40,9 @@ const BUBBLE = "#f4f3ef";
 const ERROR_BANNER = "#fbedeb";
 // [text colour, surfaces it is set on]
 const PAIRS: [string, string[]][] = [
-  ["--ink", ["--white", "--side", "--side-sel", BUBBLE, "--amber"]],
-  ["--muted", ["--white", "--side", "--side-sel", BUBBLE, "#fafaf8"]],
-  ["--faint", ["--white", "--side", BUBBLE]],
+  ["--ink", ["--white", "--side", "--side-hover", "--side-sel", BUBBLE, "--amber"]],
+  ["--muted", ["--white", "--side", "--side-hover", "--side-sel", BUBBLE, "#fafaf8"]],
+  ["--faint", ["--white", "--side", "--side-hover", BUBBLE]],
   ["--danger", ["--white", ERROR_BANNER, "#fafaf8"]],
   ["--b-muted", ["--white", "--side"]],
   ["--b-faint", ["--white", "--side"]],
@@ -89,6 +89,16 @@ describe("text contrast", () => {
       const letter = prop(rule, "color") ?? prop(square(".proj .mono"), "color");
       expect(bg && letter).toBeTruthy();
       expect(contrast(letter!, bg!)).toBeGreaterThanOrEqual(4.5);
+    });
+  }
+
+  for (const level of ["info", "warn", "danger"]) {
+    it(`the plan-limit banner's ${level} text is at least 4.5:1`, () => {
+      const rule = square(`.limit-${level}`);
+      const bg = prop(rule, "background");
+      const fg = prop(rule, "color");
+      expect(bg && fg).toBeTruthy();
+      expect(contrast(fg!, bg!)).toBeGreaterThanOrEqual(4.5);
     });
   }
 
