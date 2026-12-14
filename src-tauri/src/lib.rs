@@ -59,6 +59,7 @@ pub mod shortcuts;
 pub mod sketch;
 pub mod sparkle;
 pub mod sparkle_live;
+mod speech_meter;
 pub mod stop;
 pub mod store;
 pub mod team;
@@ -207,6 +208,8 @@ const HOST_ONLY: &[&str] = &[
     "allow_memory_agents",
     "ai_status",
     "set_ai_enabled",
+    // Read-aloud spends the signed-in person's credits.
+    "tts_charge",
     // 1Password is the host's own account and vaults.
     "op_status",
     "op_vaults",
@@ -1586,6 +1589,19 @@ async fn set_auto_update(b: State<'_, Bridge>, on: bool) -> R<bool> {
 #[tauri::command]
 async fn ai_status(b: State<'_, Bridge>) -> R<ai::Status> {
     blocking(&b, |b| Ok(ai::status(!b.config().no_ai_enabled))).await
+}
+
+/// Charge one start of read-aloud playback before its first paragraph plays.
+#[tauri::command]
+async fn tts_charge(
+    b: State<'_, Bridge>,
+    reply_key: String,
+    chars: u64,
+) -> R<speech_meter::Charge> {
+    blocking(&b, move |b| {
+        Ok(speech_meter::meter().charge(!b.config().no_ai_enabled, &reply_key, chars))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -3324,6 +3340,7 @@ pub fn run() {
             set_allocation,
             ai_status,
             set_ai_enabled,
+            tts_charge,
             set_guidelines,
             set_risk_levels,
             set_replacements,
