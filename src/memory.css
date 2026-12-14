@@ -139,7 +139,7 @@
   .memory .mem-plex { flex-direction: column; overflow: auto; }
   .memory .mem-plex-viewport { min-height: 360px; flex: none; }
   .memory .mem-project-plex { min-height: 540px; }
-  .memory .mem-map-detail { width: auto; flex: none; border-left: 0; border-top: 1px solid var(--rule); }
+  .memory .mem-map-detail { width: auto; flex: none; border-top: 1px solid var(--rule); }
   .memory .mem-history-head, .memory .mem-map-legend { flex-wrap: wrap; }
 }
 
