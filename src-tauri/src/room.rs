@@ -1016,6 +1016,11 @@ impl HostRoom {
         let from = self.room.shown.min(events.len());
         let mut out = Vec::new();
         for (i, e) in events[from..].iter().enumerate() {
+            // Agent coordination is private to the sending Mac. Older guests
+            // also cannot decode this additive event variant.
+            if matches!(e, Event::AgentChat { .. }) {
+                continue;
+            }
             match fit_event(e.clone()) {
                 Some(e) => out.push(self.out("event", &format!("e{}", from + i), &e)),
                 None => eprintln!("yoke: a thread event is too big to share with the room"),
@@ -1159,6 +1164,7 @@ fn fit_event(mut e: Event) -> Option<Event> {
     let (Event::Sent { text, .. }
     | Event::Reply { text, .. }
     | Event::Posted { text, .. }
+    | Event::AgentChat { text, .. }
     | Event::Bot { text, .. }) = &mut e
     else {
         // A cancel has no text and always fits.
@@ -1173,6 +1179,7 @@ fn fit_event(mut e: Event) -> Option<Event> {
         if let Event::Sent { text, .. }
         | Event::Reply { text, .. }
         | Event::Posted { text, .. }
+        | Event::AgentChat { text, .. }
         | Event::Bot { text, .. } = e
         {
             *text = format!("{body}{notes}");
@@ -2136,6 +2143,41 @@ pub(crate) mod tests {
         h.set_hold(true);
         assert!(!path(d.path(), "P").exists());
         assert_eq!(sous.sent.borrow().len(), 1);
+    }
+
+    #[test]
+    fn private_agent_chat_is_not_shared_with_room_guests() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host_room(d.path());
+        let agent: Event = serde_json::from_value(serde_json::json!({
+            "type":"agent_chat", "id":"a", "at":1,
+            "from":{"name":"AD","project":"P"}, "to":{"name":"AP","project":"R"},
+            "text":"private agent task", "file":"private-request.md"
+        }))
+        .unwrap();
+        let human = Event::Posted {
+            id: "human".into(),
+            at: 2,
+            file: "update.md".into(),
+            text: "Public update".into(),
+        };
+        let events = vec![agent, human];
+        let frames = h.broadcast(&events);
+        assert_eq!(frames.len(), 1);
+        let (_, bytes) = h
+            .key
+            .open(
+                Sender::Host,
+                "event",
+                "r1",
+                frames[0].body.as_deref().unwrap(),
+            )
+            .unwrap();
+        assert!(
+            matches!(serde_json::from_slice::<Event>(&bytes).unwrap(), Event::Posted { text, .. } if text == "Public update")
+        );
+        assert!(h.broadcast(&events).is_empty());
+        assert_eq!(h.room.shown, 2);
     }
 
     #[test]

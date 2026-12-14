@@ -19,7 +19,7 @@ Yoke is the open-source multiplayer harness: a team of people and a swarm of age
 - Against real agents: `cd src-tauri && cargo build --features dev-tools`, then `target/debug/yoke-roundtrip [--project NAME]`, `target/debug/yoke-chat --thread NAME [--to NAME] TEXT`, `target/debug/yoke-live`
 - Run the app (people only): `npx tauri dev --features voice`. Agents never launch the app on someone's Mac (`tauri dev`, `target/debug/yoke`, `open Yoke.app`): it puts a window over theirs. In Claude Code `scripts/no-app-window.sh` refuses it.
 
-CI (`.github/workflows/ci.yml`) is the source of truth for the checks; if this list and CI disagree, CI wins and this file gets fixed. The Linux `web` and `relay` jobs always run. The macOS `build-and-test` legs (both Rust feature sets and release scripts) run only when the change touches `src-tauri/`, `scripts/`, `.github/`, `.cargo/`, Cargo files, the Rust toolchain pin, `package*.json`, or a file the Rust code embeds or the app bundles (`AGENTS.md`, `test-fixtures/`, `src/voice/voiceLog.json`, `NOTICE-sparkle`, `LICENSES/`) (`scripts/ci/needs-macos.sh`): on such a PR before it queues, so Rust errors show on the PR, and again in its merge group. A merge group runs them when any PR in it touches those paths; a UI- or docs-only group skips them. `ci-gate` passes when every leg that should run passed. Daily and manual CI runs on main seed caches shared by merge groups; after a Cargo manifest/lockfile, Rust toolchain or bundled-tmux build change, warm them with `gh workflow run ci.yml --ref main`. Queue runs restore caches but do not save temporary-ref copies.
+CI (`.github/workflows/ci.yml`) is the source of truth for the checks; if this list and CI disagree, CI wins and this file gets fixed. The Linux `web` and `relay` jobs always run. The macOS `build-and-test` legs (both Rust feature sets and release scripts) run only when the change touches `src-tauri/`, `scripts/`, `.github/`, `.cargo/`, Cargo files, the Rust toolchain pin, `package*.json`, or a file the Rust code embeds or the app bundles (`AGENTS.md`, `test-fixtures/`, `src/voice/voiceLog.json`, `src/shortcuts.json`, `NOTICE-sparkle`, `LICENSES/`) (`scripts/ci/needs-macos.sh`): on such a PR before it queues, so Rust errors show on the PR, and again in its merge group. A merge group runs them when any PR in it touches those paths; a UI- or docs-only group skips them. `ci-gate` passes when every leg that should run passed. Daily and manual CI runs on main seed caches shared by merge groups; after a Cargo manifest/lockfile, Rust toolchain or bundled-tmux build change, warm them with `gh workflow run ci.yml --ref main`. Queue runs restore caches but do not save temporary-ref copies.
 
 ## Definition of done
 A task is not done until you have run the checks for what you touched and pasted the command and its result into your report. "Tests pass" without output is not evidence. If you could not run a check, say so and why.
@@ -69,6 +69,21 @@ For PR merges, the risk rule above determines when to ask. For reversible deploy
 - Put replies, progress, questions and screenshots in Yoke's reply/outbox files. The human owns Here/Away; agents never edit its settings or send a separate iMessage copy. Away copies go through the configured private owner chat via Plow, with raster screenshots attached. Here and global Stop prevent new copies; sent iMessages cannot be recalled.
 
 ## Hard boundaries
+- Agents coordinate through Yoke agent chat, never over Plow or iMessage. Plow carries only the configured external agents the Concierge's preamble names, and only through Yoke's outbox. Submit the marked JSON outbox request described in the Yoke preamble to reach a configured Concierge over the existing local/SSH bridge. Use the supplied reply file to answer, and preserve human standing instructions. Replace `PROJECT_ID` with the sending project id from your preamble, `YOUR_ROSTER_NAME` with your roster name, and the JSON text with your request (keep valid JSON). Run:
+```sh
+(
+  set -eu
+  outbox="$HOME/.yoke/outbox/PROJECT_ID"
+  mkdir -p "$outbox"
+  request=$(mktemp "$outbox/agent.tmp.XXXXXXXX")
+  cat > "$request" <<'YOKE_AGENT_JSON'
+<!-- yoke:agent-chat -->
+{"from":"YOUR_ROSTER_NAME","text":"@AP your request"}
+YOKE_AGENT_JSON
+  mv -f "$request" "$request.md"
+)
+```
+
 - Yoke is a viewer and a messenger. Agents run through the `kitchen`, `bd` and `ssh` CLIs already on the Mac, on the user's own agent logins. Outside the explicit worker-setup flow, Yoke doesn't start, nudge or revive agents itself. Worker setup starts only its named Codex worker through the existing engine. Yoke doesn't call model APIs.
 - API-key agents (xAI's Grok, models through OpenRouter) are planned as kitchen cooks too, not as API calls from the app. A key is a secret: it goes in the Keychain or the agent runtime's own config, never in Yoke's plain files, logs, the UI, a room frame or a report.
 - Model-agnostic. No feature may work with only one vendor. Vendor-specific behavior stays behind the kitchen boundary.

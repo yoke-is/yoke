@@ -945,7 +945,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "presence_set",
     "presence_configure",
     "presence_destinations",
-    "presence_tick",
     "presence_retry",
     "stop_state",
     "stop_suspended_kitchens",

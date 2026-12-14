@@ -1,3 +1,5 @@
+import { agentPreview, showsAgentChats, visibleChatEvents, type AgentChat } from "../agentChatLogic";
+import { chatPreferencePerson } from "../agentChatPreference";
 import { agentReferences } from "./agentReference";
 import { agents } from "../agents";
 import { openLive } from "./liveView";
@@ -11,7 +13,7 @@ import { button, h } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
 import { conciergeName } from "../agentLogic";
 import { retireText } from "../autoRetire";
-import { cookMentionables, elapsed, notFiled, mentionables, splitBeadIds, splitMentions, stripMarkers, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { composer } from "./composer";
 import { runAction, terminalDrawer } from "./terminalDrawer";
@@ -33,7 +35,7 @@ import { focusMemory, savedMemory, savedTrail } from "./memoryView";
 
 // The thread's scroll box and its prompt rail are kept per project: a render re-attaches
 // them, and the browser resets a detached box's scroll, so its position is put back after.
-const scrollers = new Map<string, { el: HTMLElement; rail: Rail; top: number; atBottom: boolean; mine: number }>();
+const scrollers = new Map<string, { el: HTMLElement; rail: Rail; top: number; atBottom: boolean; mine: number; agents: Map<string, HTMLDetailsElement> }>();
 
 /** A message to bring into view at the next draw of its project's thread (see `showInChat`). */
 let jump: { project: string; key: string; until: number } | null = null;
@@ -63,7 +65,7 @@ export function chatView(p: Project): HTMLElement {
   s.mine = mine;
   const guest = state.role === "guest";
   const prompts: RailPrompt[] = [];
-  s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts() : facts(p)), ...turns.map((t) => turn(p, t, known, prompts)), ...pendingTurns(p), ...promptCards(p), sendProblem(p)));
+  s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts() : facts(p)), ...chatMessages(p, turns, known, prompts), ...pendingTurns(p), ...promptCards(p), sendProblem(p)));
   const rail = s.rail;
   rail.update(prompts);
   const msg = (key: string) => s.el.querySelector<HTMLElement>(`[data-msg="${CSS.escape(key)}"]`);
@@ -92,11 +94,67 @@ export function chatView(p: Project): HTMLElement {
   return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : guestBanner(), teamLine(p), body, composer(p), terminalDrawer(p));
 }
 
+/** Keep human reply metadata beside its message while interleaving timestamped agent lines. */
+function chatMessages(p: Project, turns: Turn[], known: Mentionable[], prompts: RailPrompt[]): Node[] {
+  const rows: { at: number; node: Node }[] = [];
+  for (const t of turns) {
+    let at = t.at;
+    for (const node of turn(p, t, known, prompts).childNodes) {
+      const key = node instanceof HTMLElement ? node.dataset.msg : undefined;
+      if (key?.startsWith(`${t.id}#`)) at = t.replies[Number(key.slice(t.id.length + 1))]?.at ?? at;
+      rows.push({ at, node });
+    }
+  }
+  const stored = chat.threads.get(p.id) ?? [];
+  const ids = new Set(stored.filter((e) => e.type === "agent_chat").map((e) => e.id));
+  const cache = scroller(p.id).agents;
+  for (const [key, row] of cache) if (!ids.has(row.dataset.msg!)) cache.delete(key);
+  const waiting = new Set(waitingAsks(stored, chat.viewer).filter((e) => e.type === "agent_chat").map((e) => e.id));
+  const events = visibleChatEvents(stored, showsAgentChats(chatPreferencePerson()), chat.viewer);
+  const agents = events.filter((e): e is AgentChat => e.type === "agent_chat").sort((a, b) => a.at - b.at);
+  for (const e of agents) {
+    const before = rows.findIndex((row) => row.at > e.at);
+    rows.splice(before < 0 ? rows.length : before, 0, { at: e.at, node: agentMessage(p, e, waiting.has(e.id)) });
+  }
+  return rows.map((r) => r.node);
+}
+
+function agentMessage(p: Project, e: AgentChat, needsYou: boolean): HTMLElement {
+  const text = stripMarkers(e.text);
+  const context = { kind: "chat-message" as const, project: p.name, id: e.id, from: e.from.name, to: e.to.name, text };
+  const pill = (agent: AgentChat["from"]) => h("span", { class: "chat-agent-pill", title: [agent.name, agent.mac, state.projects.find((p) => p.id === agent.project)?.name].filter(Boolean).join(" · ") }, agent.name);
+  const direction = () => e.observed && (e.activity === "hired" || e.activity === "clocked_out")
+    ? h("span", { class: "agent-chat-direction" }, pill(e.to), h("span", {}, e.activity === "hired" ? "joined the roster" : "left the roster"))
+    : h("span", { class: "agent-chat-direction" }, pill(e.from), h("span", {}, e.activity === "hired" ? "added" : e.activity === "clocked_out" ? "stopped" : "→"), pill(e.to));
+  const where = [...new Set([e.from.mac, e.to.mac].filter(Boolean))].join(" → ");
+  const header = () => h("div", { class: "who" }, h("span", {}, [where, time(e.at)].filter(Boolean).join(" · ")), copyButton(() => text, "Copy message"), msgMenu(() => text));
+  if (needsYou) {
+    return withContext(h("div", { class: "msg agent-needs-you", "data-msg": e.id },
+      h("div", { class: "who" }, h("b", { class: "agent-needs-label" }, "Needs you"), direction()), header(), ...paragraphs(p, text)), context);
+  }
+  // Reuse the native disclosure: its open state and keyboard focus survive polling redraws.
+  const cache = scroller(p.id).agents;
+  const key = JSON.stringify([chatPreferencePerson(), e.id]);
+  let row = cache.get(key);
+  if (!row) {
+    row = h("details", { class: "msg agent-chat", "data-msg": e.id }, h("summary"), h("div", { class: "agent-chat-body" }));
+    cache.set(key, row);
+  }
+  const summary = row.querySelector("summary")!;
+  summary.replaceChildren(direction(), ...(e.activity === "ticket" || e.activity === "report" ? [h("span", { class: "agent-activity-label" }, e.activity === "ticket" ? "Ticket" : "Report")] : []),
+    ...(where ? [h("span", { class: "agent-chat-mac", title: where }, where)] : []), h("span", { class: "agent-chat-preview" }, agentPreview(e)));
+  const body = row.querySelector<HTMLElement>(".agent-chat-body")!;
+  const draw = () => body.replaceChildren(header(), ...paragraphs(p, text));
+  row.ontoggle = () => { if (row!.open) draw(); else body.replaceChildren(); };
+  if (row.open) draw(); else body.replaceChildren();
+  return withContext(row, context);
+}
+
 function scroller(id: string) {
   let s = scrollers.get(id);
   if (!s) {
     const el = h("div", { class: "thread" });
-    const made = { el, rail: promptRail(el, []), top: 0, atBottom: true, mine: 0 };
+    const made = { el, rail: promptRail(el, []), top: 0, atBottom: true, mine: 0, agents: new Map<string, HTMLDetailsElement>() };
     el.addEventListener("scroll", () => {
       if (!el.isConnected) return;
       made.top = el.scrollTop;

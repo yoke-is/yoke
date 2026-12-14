@@ -48,6 +48,7 @@ pub mod said;
 pub mod seal;
 mod secrets;
 pub mod setup;
+pub mod shortcuts;
 pub mod sparkle;
 pub mod sparkle_live;
 pub mod stop;
@@ -83,7 +84,6 @@ const HOST_ONLY: &[&str] = &[
     "presence_set",
     "presence_configure",
     "presence_destinations",
-    "presence_tick",
     "presence_retry",
     "capacity_estimate",
     "set_risk_levels",
@@ -355,6 +355,7 @@ struct AppMode {
 /// toolbar button and ⌘. in the window still work.
 fn stop_key_and_menu(app: &tauri::App, stop: &Arc<stop::Stop>) {
     use tauri::menu::{Menu, MenuItem, MenuItemKind, PredefinedMenuItem};
+    use tauri::{Emitter, Manager};
     use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
     let s = Arc::clone(stop);
     let key = app
@@ -378,11 +379,18 @@ fn stop_key_and_menu(app: &tauri::App, stop: &Arc<stop::Stop>) {
             // The same key as the global one; muda reads this string as the plugin does.
             Some(stop::GLOBAL_KEY),
         )?;
-        // Tauri's default macOS app menu is About, a separator, then Services: Stop goes after
-        // About's separator, with its own.
+        let settings = MenuItem::with_id(app, "settings", "Settings…", true, Some("CmdOrCtrl+,"))?;
+        // Keep Settings after About, followed by Stop and the standard Services group.
         if let Some(MenuItemKind::Submenu(first)) = menu.items()?.into_iter().next() {
-            first.insert(&item, 2)?;
+            first.insert(&settings, 2)?;
             first.insert(&PredefinedMenuItem::separator(app)?, 3)?;
+            first.insert(&item, 4)?;
+            first.insert(&PredefinedMenuItem::separator(app)?, 5)?;
+        }
+        // Emergency Stop… (asks first) goes right after Stop Everything. A failure here leaves
+        // the menu without shortcuts but keeps Settings… and Stop Everything.
+        if let Err(e) = shortcuts::add_to_menu(app, &menu, 5) {
+            eprintln!("couldn't add keyboard shortcuts to the menu: {e}");
         }
         app.set_menu(menu)?;
         tauri::Result::Ok(())
@@ -391,8 +399,26 @@ fn stop_key_and_menu(app: &tauri::App, stop: &Arc<stop::Stop>) {
         eprintln!("stop: couldn't add Stop Everything to the menu: {e}");
     }
     let s = Arc::clone(stop);
-    app.on_menu_event(move |_, e| {
-        if e.id() == stop::MENU_ID {
+    app.on_menu_event(move |app, e| {
+        if e.id() == "settings" {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+            if let Err(error) = app.emit("open-settings", ()) {
+                eprintln!("couldn't open Settings from the menu: {error}");
+            }
+        } else if let Some(id) = shortcuts::from_menu_id(e.id().as_ref()) {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+            if let Err(error) = app.emit(shortcuts::EVENT, id) {
+                eprintln!("couldn't run the {id} shortcut from the menu: {error}");
+            }
+        } else if e.id() == stop::MENU_ID {
             s.stop("menu");
         }
     });
@@ -1104,28 +1130,6 @@ async fn presence_retry(
     })
     .await
 }
-#[tauri::command]
-async fn presence_tick(
-    b: State<'_, Bridge>,
-    p: PresenceState<'_>,
-    s: State<'_, Arc<stop::Stop>>,
-    t: State<'_, Arc<Threads>>,
-    g: GuestState<'_>,
-) -> R<presence::Snapshot> {
-    presence_host(g.mode())?;
-    let p = Arc::clone(p.inner());
-    let s = Arc::clone(s.inner());
-    let t = Arc::clone(t.inner());
-    let g = Arc::clone(g.inner());
-    blocking(&b, move |b| {
-        presence_host(g.mode())?;
-        Ok(p.tick(b, &t, chat::now_ms(), &|| {
-            !s.is_stopped() && g.mode() == guest::Mode::Host
-        })?)
-    })
-    .await
-}
-
 /// Collect replies to the thread's open messages; returns the whole thread.
 #[tauri::command]
 async fn chat_poll(
@@ -1141,7 +1145,7 @@ async fn chat_poll(
         }));
     }
     let t = Arc::clone(t.inner());
-    blocking(&b, move |b| Ok(t.poll(b, &id)?)).await
+    blocking(&b, move |b| Ok(t.poll_with_activity(b, &id)?)).await
 }
 
 /// Post what the project's Concierge left in its outbox; returns the whole thread.
@@ -1160,8 +1164,12 @@ async fn chat_outbox(
         }));
     }
     let t = Arc::clone(t.inner());
-    let stop = Arc::clone(s.inner());
-    blocking(&b, move |b| Ok(t.outbox(b, &id, || !stop.is_stopped())?)).await
+    let s = Arc::clone(s.inner());
+    blocking(
+        &b,
+        move |b| Ok(t.outbox_while(b, &id, &|| !s.is_stopped())?),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -2868,6 +2876,32 @@ pub fn run() {
     let started = Arc::clone(&rooms);
     let stop = Arc::new(stop::Stop::load(&Store::default_dir()));
     stop.set_kitchens(Arc::clone(&bridge) as Arc<dyn stop::Kitchens>);
+    // Away copies and automatic Away tick here rather than on the window's timer, which a
+    // hidden or napping window throttles. A failing tick is logged once until its error changes.
+    let presence_loop = {
+        let (b, t, p) = (
+            Arc::clone(&bridge),
+            Arc::clone(&threads),
+            Arc::clone(&presence),
+        );
+        let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
+        let last = std::sync::Mutex::new(String::new());
+        presence::PresenceLoop::new(presence::TICK_EVERY, move || {
+            if g.mode() != guest::Mode::Host {
+                return;
+            }
+            let host = || !s.is_stopped() && g.mode() == guest::Mode::Host;
+            let error = match p.tick(&b, &t, chat::now_ms(), &host) {
+                Ok(_) => String::new(),
+                Err(e) => e.to_string(),
+            };
+            let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+            if !error.is_empty() && *last != error {
+                applog::write(&format!("Here/Away: {error}"));
+            }
+            *last = error;
+        })
+    };
     let controls = Arc::new(control::Controls::new(
         store_dir,
         Arc::clone(&bridge),
@@ -2916,6 +2950,8 @@ pub fn run() {
             stop.govern(Arc::clone(&started) as Arc<dyn stop::Halt>);
             stop.govern(Arc::clone(&paired) as Arc<dyn stop::Halt>);
             stop.govern(Arc::clone(&joined) as Arc<dyn stop::Halt>);
+            stop.govern(Arc::clone(&presence_loop) as Arc<dyn stop::Halt>);
+            presence_loop.start();
             #[cfg(feature = "voice")]
             stop.govern(
                 Arc::clone(app.state::<Arc<voice::VoiceState>>().inner()) as Arc<dyn stop::Halt>
@@ -2994,7 +3030,6 @@ pub fn run() {
             presence_set,
             presence_configure,
             presence_destinations,
-            presence_tick,
             presence_retry,
             chat_poll,
             chat_outbox,
