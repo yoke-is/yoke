@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { saveAgentChats, showsAgentChats, visibleChatEvents, type AgentChat } from "./agentChatLogic";
+import { describe, expect, it, vi } from "vitest";
+import { agentChatLog, agentChatMac, agentChatMacs, interleaveByTime, projectChatEvents, type AgentChat } from "./agentChatLogic";
 import { HOST, isMine, mergePolled, turns, type ChatEvent } from "./thread";
 import { itemsIn } from "./attention";
 
@@ -8,20 +8,18 @@ const agent: AgentChat = { type: "agent_chat", id: "a", at: 2, from: { name: "AD
 const sent: ChatEvent = { type: "sent", id: "a", at: 1, to: "p", label: "AD", text: "Coordinate this" };
 const reply: ChatEvent = { type: "reply", id: "a", at: 3, file: "answer", seq: null, is_final: true, text: "Done" };
 
+/** The project's current agents: the ones the viewer can write to. */
+const here = new Set(["AD", "Cook A", "Cook B"]);
+
 vi.mock("./app", () => ({ state: {}, call: vi.fn(), render: vi.fn() }));
 
-beforeEach(() => {
-  const saved = new Map<string, string>();
-  vi.stubGlobal("localStorage", { getItem: (key: string) => saved.get(key) ?? null, setItem: (key: string, value: string) => saved.set(key, value) });
-});
-
 describe("agent chat visibility", () => {
-  it("keeps every human-facing event with the filter off, and both directions with it on", () => {
-    const back = { ...agent, id: "back", from: agent.to, to: agent.from };
+  it("keeps every human-facing event in the project chat, and both agent directions in the log, oldest first", () => {
+    const back = { ...agent, id: "back", at: 1, from: agent.to, to: agent.from };
     const posted: ChatEvent = { type: "posted", id: "post", at: 4, file: "post.md", text: "Update for you" };
     const events = [sent, agent, reply, back, posted];
-    expect(visibleChatEvents(events, false)).toEqual([sent, reply, posted]);
-    expect(visibleChatEvents(events, true)).toEqual(events);
+    expect(projectChatEvents(events, HOST, here)).toEqual([sent, reply, posted]);
+    expect(agentChatLog(events)).toEqual([back, agent]);
     expect(events).toHaveLength(5);
   });
 
@@ -33,37 +31,24 @@ describe("agent chat visibility", () => {
     expect(itemsIn([agent], HOST)).toEqual([]);
     expect(mergePolled([sent], [agent]).thread).toEqual([sent, agent]);
   });
-
-  it("defaults off and remembers the explicit choice separately for each person", async () => {
-    expect(showsAgentChats("Pat")).toBe(false);
-    saveAgentChats("Pat", true);
-    expect(showsAgentChats("Pat")).toBe(true);
-    expect(showsAgentChats("Sam")).toBe(false);
-    // Re-read through a fresh module, with only the persisted browser storage left.
-    vi.resetModules();
-    const fresh = await import("./agentChatLogic");
-    expect(fresh.showsAgentChats("Pat")).toBe(true);
-    fresh.saveAgentChats("Pat", false);
-    expect(showsAgentChats("Pat")).toBe(false);
-  });
 });
 
-it("keeps marked agent questions visible and in human attention with the filter off", async () => {
+it("keeps marked agent questions visible and in human attention in the project chat", async () => {
   const { NEEDS_ANSWER_MARKER, waitingOnYou } = await import("./thread");
   const urgent = { ...agent, id: "needs", text: `${NEEDS_ANSWER_MARKER}\nAP is waiting on a permission prompt` };
-  expect(visibleChatEvents([agent, urgent], false)).toEqual([urgent]);
+  expect(projectChatEvents([agent, urgent], HOST, here)).toEqual([urgent]);
   expect(itemsIn([agent, urgent], HOST)).toEqual([{ key: "agent_chat|needs", who: "AD", text: urgent.text }]);
-  expect(waitingOnYou([agent, urgent], HOST)).toBe(1);
-  expect(waitingOnYou([urgent, sent], HOST)).toBe(0);
+  expect(waitingOnYou([agent, urgent], HOST, here)).toBe(1);
+  expect(waitingOnYou([urgent, { ...sent, cook: "AD" }], HOST, here)).toBe(0);
 });
 
 it("stops treating an agent question as open after the viewer replies, using thread order despite clock skew", async () => {
   const { NEEDS_ANSWER_MARKER } = await import("./thread");
   const urgent = { ...agent, id: "answered", at: 50, text: `${NEEDS_ANSWER_MARKER}\nReview this prompt` };
-  const answer = { ...sent, id: "human-answer", at: 0, text: "Reviewed" };
-  expect(visibleChatEvents([urgent, answer], false)).toEqual([answer]);
+  const answer = { ...sent, id: "human-answer", at: 0, cook: "AD", text: "Reviewed" };
+  expect(projectChatEvents([urgent, answer], HOST, here)).toEqual([answer]);
   const guest = { ...answer, author: { role: "guest" as const, id: "other", name: "Sam" } };
-  expect(visibleChatEvents([urgent, guest], false)).toEqual([urgent, guest]);
+  expect(projectChatEvents([urgent, guest], HOST, here)).toEqual([urgent, guest]);
 });
 
 it("makes readable previews of formatted reports without exposing Markdown or image URLs", async () => {
@@ -82,8 +67,91 @@ it("keeps a second agent's question shown and counted after the viewer answers o
   const askB = { ...agent, id: "ask-b", from: { name: "Cook B", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nWhich branch?` };
   const toA: ChatEvent = { ...sent, id: "to-a", cook: "Cook A", label: "Cook A", text: "Approved" };
   const events = [askA, askB, toA];
-  expect(visibleChatEvents(events, false)).toEqual([askB, toA]);
-  expect(waitingOnYou(events, HOST)).toBe(1);
-  // A message to the Concierge, addressed to no agent, still answers every question before it.
-  expect(waitingOnYou([...events, { ...sent, id: "general", text: "Thanks both" }], HOST)).toBe(0);
+  expect(projectChatEvents(events, HOST, here)).toEqual([askB, toA]);
+  expect(waitingOnYou(events, HOST, here)).toBe(1);
+});
+
+it("keeps every agent's question shown and counted when the viewer then writes to the Concierge", async () => {
+  const { NEEDS_ANSWER_MARKER, waitingOnYou } = await import("./thread");
+  const askA = { ...agent, id: "ask-a", from: { name: "Cook A", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nApprove my prompt?` };
+  const askB = { ...agent, id: "ask-b", from: { name: "Cook B", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nWhich branch?` };
+  const concierge: ChatEvent = { ...sent, id: "general", text: "What's the status?" };
+  expect(projectChatEvents([askA, askB, concierge], HOST, here)).toEqual([askA, askB, concierge]);
+  expect(waitingOnYou([askA, askB, concierge], HOST, here)).toBe(2);
+  const toA: ChatEvent = { ...sent, id: "to-a", cook: "Cook A", label: "Cook A", text: "Approved" };
+  expect(projectChatEvents([askA, askB, concierge, toA], HOST, here)).toEqual([askB, concierge, toA]);
+  expect(waitingOnYou([askA, toA, askB, concierge], HOST, here)).toBe(1);
+});
+
+it("lets a message to the Concierge answer a question from an agent the viewer can no longer write to", async () => {
+  const { NEEDS_ANSWER_MARKER, waitingOnYou } = await import("./thread");
+  const retired = { ...agent, id: "retired", from: { name: "Gone", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nShould I keep going?` };
+  const remote = { ...agent, id: "remote", from: { name: "AP", project: "remote" }, text: `${NEEDS_ANSWER_MARKER}\nCan I deploy?` };
+  const askA = { ...agent, id: "ask-a", from: { name: "Cook A", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nApprove my prompt?` };
+  expect(waitingOnYou([retired, remote, askA], HOST, here)).toBe(3);
+  const concierge: ChatEvent = { ...sent, id: "general", text: "Stop for today" };
+  expect(projectChatEvents([retired, remote, askA, concierge], HOST, here)).toEqual([askA, concierge]);
+  expect(waitingOnYou([retired, remote, askA, concierge], HOST, here)).toBe(1);
+  // A message to an agent here answers only that agent, not the ones no one can write to.
+  const toA: ChatEvent = { ...sent, id: "to-a", cook: "Cook A", label: "Cook A", text: "Approved" };
+  expect(projectChatEvents([retired, remote, askA, toA], HOST, here)).toEqual([retired, remote, toA]);
+});
+
+describe("interleaveByTime", () => {
+  const spliced = (rows: { at: number; k: string }[], items: { at: number; k: string }[]) => {
+    const out = [...rows];
+    for (const e of items) {
+      const before = out.findIndex((r) => r.at > e.at);
+      out.splice(before < 0 ? out.length : before, 0, e);
+    }
+    return out;
+  };
+
+  it("puts each item before the first later row, as inserting them one by one would", () => {
+    let seed = 7;
+    const rand = () => (seed = (seed * 16807) % 2147483647) % 50;
+    for (let round = 0; round < 50; round++) {
+      // Reply rows follow their message, so row times are not always sorted.
+      const rows = Array.from({ length: rand() }, (_, i) => ({ at: rand(), k: `r${i}` }));
+      const items = Array.from({ length: rand() }, (_, i) => ({ at: rand(), k: `a${i}` })).sort((a, b) => a.at - b.at);
+      expect(interleaveByTime(rows, items).map((x) => x.k)).toEqual(spliced(rows, items).map((x) => x.k));
+    }
+  });
+
+  it("reads each row's time a bounded number of times, however many items there are", () => {
+    let reads = 0;
+    const row = (at: number) => ({ get at() { reads++; return at; } });
+    const rows = Array.from({ length: 2000 }, (_, i) => row(i * 2));
+    const items = Array.from({ length: 3000 }, (_, i) => ({ at: i }));
+    interleaveByTime(rows, items);
+    expect(reads).toBeLessThan(2 * (rows.length + items.length));
+  });
+});
+
+describe("agentChatMacs", () => {
+  const hosts = [{ id: "yoke", kitchen: { host: "local" } }, { id: "pool", kitchen: { host: "imac" } }, { id: "site", kitchen: { host: "local" } }];
+  const chat = (from: AgentChat["from"], to: AgentChat["to"]): AgentChat => ({ type: "agent_chat", id: "m", at: 1, from, to, text: "hi" });
+  it("names each end's Mac from its project when the record carries none", () => {
+    expect(agentChatMacs(chat({ name: "AD", project: "yoke" }, { name: "AP", project: "pool" }), hosts)).toBe("this Mac → imac");
+    expect(agentChatMacs(chat({ name: "AP", project: "pool" }, { name: "AD", project: "yoke" }), hosts)).toBe("imac → this Mac");
+  });
+  it("prefers a Mac the record names", () => {
+    expect(agentChatMacs(chat({ name: "AD", project: "yoke", mac: "MacBook Pro" }, { name: "AP", project: "pool", mac: "Pool House iMac" }), hosts)).toBe("MacBook Pro → Pool House iMac");
+  });
+  it("says nothing when both ends are on one Mac or one end is unknown", () => {
+    expect(agentChatMacs(chat({ name: "AD", project: "yoke" }, { name: "cook", project: "site" }), hosts)).toBe("");
+    expect(agentChatMacs(chat({ name: "AD", project: "yoke" }, { name: "x", project: "gone" }), hosts)).toBe("");
+    expect(agentChatMacs(chat({ name: "AD", project: "yoke", mac: "MacBook Pro" }, { name: "x", project: "gone" }), hosts)).toBe("");
+  });
+  it("decides from the projects' hosts, so a recorded name and this Mac on one host aren't two Macs", () => {
+    expect(agentChatMacs(chat({ name: "AD", project: "yoke", mac: "MacBook Pro" }, { name: "cook", project: "site" }), hosts)).toBe("");
+    expect(agentChatMacs(chat({ name: "AD", project: "yoke", mac: "MacBook Pro" }, { name: "AP", project: "pool" }), hosts)).toBe("MacBook Pro → imac");
+    expect(agentChatMacs(chat({ name: "AD", project: "gone", mac: "MacBook Pro" }, { name: "AP", project: "elsewhere", mac: "Pool House iMac" }), hosts)).toBe("MacBook Pro → Pool House iMac");
+  });
+  it("treats an empty recorded name as none, and never shows one name on both sides", () => {
+    expect(agentChatMacs(chat({ name: "AD", project: "yoke", mac: "" }, { name: "AP", project: "pool" }), hosts)).toBe("this Mac → imac");
+    expect(agentChatMacs(chat({ name: "AD", project: "yoke", mac: "Studio" }, { name: "AP", project: "pool", mac: "Studio" }), hosts)).toBe("");
+    expect(agentChatMac({ name: "AP", project: "pool" }, hosts)).toBe("imac");
+    expect(agentChatMac({ name: "x", project: "gone" }, hosts)).toBeUndefined();
+  });
 });

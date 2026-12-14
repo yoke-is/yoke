@@ -1,6 +1,8 @@
 // Chat state and actions: each project's thread, sending, and polling for replies.
 
 import { call, refreshProject, render, state, type GuestView } from "./app";
+import type { AgentRequestState } from "./agentRequestLogic";
+import { agentActionError, requestActions } from "./agentRequestLogic";
 import type { Project, UiError } from "./logic";
 import { sizeOf, beadMark, citedMessages, columnOf, lightCounts, needsYou, type Bead, type BeadMark, type Column } from "./boardLogic";
 import { claimsOf } from "./agentLogic";
@@ -8,12 +10,16 @@ import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bo
 import { conciergeUp, continueHelp, GREETING, HELP, isBareHelp } from "./help";
 import { openReport } from "./components/reportProblem";
 import { noteThread } from "./attention";
+import { inlineImages } from "./chatImages";
+import { hasCompactMemoryId, withMemoryKeys } from "./memoryIdLogic";
+import type { SavedMemory } from "./memoryLogic";
 import { agents } from "./agents";
 import { cooksOf } from "./agentLogic";
-import { HOST, mergePolled, saysSomething, roomConversationKeys, NO_BOTS, route, turns, type Author, type ChatEvent, type Turn } from "./thread";
+import { HOST, mergePolled, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, turns, type Author, type ChatEvent, type Turn } from "./thread";
 
 export const chat = {
   threads: new Map<string, ChatEvent[]>(),
+  agentRequests: new Map<string, AgentRequestState[]>(),
   /** Why a message's replies couldn't be checked on the last poll, by message id. */
   pollError: new Map<string, string>(),
   sendError: new Map<string, string>(),
@@ -56,6 +62,8 @@ const OUTBOX_MS = 15_000;
 const POLL_FOR_MS = 24 * 60 * 60 * 1000;
 const STATUS_MS = 20_000;
 const polling = new Set<string>();
+/** Each thread's backend copy as of the cursor its last poll returned. */
+const held = new Map<string, Held>();
 
 export function threadTurns(projectId: string): Turn[] {
   return turns(chat.threads.get(projectId) ?? []);
@@ -186,6 +194,7 @@ export async function loadThreads(projects: Project[]) {
           baseline(p.id, events);
           chat.threads.set(p.id, events);
           noteThread(p.id, events, chat.viewer);
+          if (events.some(e => e.type === "agent_chat" && e.request_hash)) void poll(p.id);
         } catch (e) {
           chat.sendError.set(p.id, `couldn't load this thread: ${(e as UiError).message}`);
         }
@@ -309,9 +318,51 @@ export async function cancelMessage(p: Project, t: Turn) {
   render();
 }
 
+interface AgentSnapshot extends Polled { agent_requests?: AgentRequestState[] }
+const agentActions = new Set<string>();
+export const agentRequestBusy = (project: string, id: string) => agentActions.has(`${project}/${id}`);
+
+/** The server rechecks state and persists an intent before touching the recipient. */
+export async function agentRequestAction(p: Project, id: string, action: "cancel" | "resend", confirm = false): Promise<string | null> {
+  const request = chat.agentRequests.get(p.id)?.find(r => r.id === id);
+  const key = `${p.id}/${id}`;
+  if (!request || !requestActions(request, state.role === "host")[action] || agentActions.has(key)) return null;
+  if (action === "resend" && !confirm) return null;
+  agentActions.add(key);
+  render();
+  try {
+    // Like a poll, the answer carries only the lines recorded after the cursor sent.
+    const sent = held.get(p.id);
+    const snapshot = await call<AgentSnapshot>("chat_agent_action", {id:p.id,message:id,action,confirm,...(sent ? {since: sent.cursor} : {})});
+    chat.agentRequests.set(p.id, state.role === "guest" ? [] : snapshot.agent_requests ?? []);
+    const took = takePolled(held.get(p.id), sent, snapshot);
+    if (took.held) held.set(p.id, took.held);
+    else held.delete(p.id);
+    if (took.copy) {
+      countRoomConversations(p.id, took.copy);
+      const thread = mergePolled(took.copy, chat.threads.get(p.id) ?? []).thread;
+      chat.threads.set(p.id, thread);
+      noteThread(p.id, thread, chat.viewer);
+    }
+    return null;
+  } catch (error) {
+    await poll(p.id);
+    return agentActionError(error);
+  } finally {
+    agentActions.delete(key);
+    render();
+  }
+}
+
 /** Send the same text again to whoever got it: the same chief of staff, or the same cook. */
-export function askAgain(p: Project, t: Turn) {
-  void sendTo(p, t.to, t.text, t.context, t.cook);
+export async function askAgain(p: Project, t: Turn) {
+  try {
+    const [text, context] = await Promise.all([inlineImages(p.id, t.text), t.context === undefined ? undefined : inlineImages(p.id, t.context)]);
+    await sendTo(p, t.to, text, context, t.cook);
+  } catch (e) {
+    chat.sendError.set(p.id, `couldn't send again: ${(e as UiError).message}`);
+    render();
+  }
 }
 
 /** `p`'s cooks as its agents panel lists them (not the Concierge), for @-mentions. */
@@ -319,9 +370,25 @@ export function projectCooks(p: Project) {
   return cooksOf(state.status.get(p.id), agents.aliases[p.id]);
 }
 
+/** The agents the person can write to in `p`: a message starting with one's name goes to it. */
+export const writableAgents = (p: Project): Set<string> => new Set(projectCooks(p).map((c) => c.name));
+
+/** `text` with the compact ids of `p`'s saved memories spelled as their keys, so an agent can
+ *  look them up; unchanged when the memories can't be read. */
+async function withSavedKeys(p: Project, text: string): Promise<string> {
+  if (!hasCompactMemoryId(text)) return text;
+  try {
+    const saved = await call<SavedMemory[]>("memories_list", { id: p.id });
+    return withMemoryKeys(text, p.id, saved.map((m) => m.key));
+  } catch {
+    return text;
+  }
+}
+
 async function sendTo(p: Project, to: string, text: string, context?: string, cook?: string): Promise<boolean> {
   chat.sendError.delete(p.id);
   try {
+    text = await withSavedKeys(p, text);
     const e = await call<ChatEvent | null>("chat_send", { id: p.id, to, text, ...(context ? { context } : {}), ...(cook ? { cook } : {}) });
     // A guest's message waits in the room's outbox until the host has it.
     if (e) chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
@@ -359,29 +426,48 @@ function countRoomConversations(id: string, events: ChatEvent[]) {
 
 /** Show the backend's copy of a thread, counting the room-conversation answers new in it. */
 export function replaceThread(id: string, events: ChatEvent[]) {
+  // No cursor came with it: the next poll reads the whole thread again.
+  held.delete(id);
   countRoomConversations(id, events);
   chat.threads.set(id, events);
   noteThread(id, events, chat.viewer);
 }
 
-/** `chat_poll` collects replies; `chat_outbox` reads the Concierge's outbox on its own call. */
+/** `chat_poll` collects replies; `chat_outbox` reads the Concierge's outbox on its own call. Each
+ *  sends the thread's cursor and gets back only the lines recorded after it. */
 async function poll(id: string, cmd: "chat_poll" | "chat_outbox" = "chat_poll") {
   const key = `${cmd}:${id}`;
   if (polling.has(key)) return;
   polling.add(key);
   try {
-    const { events, errors } = await call<{ events: ChatEvent[]; errors: [string, string][] }>(cmd, { id });
-    const ids = new Set(turns(events).map((t) => t.id));
-    const before = JSON.stringify([...chat.pollError].filter(([m]) => ids.has(m)));
+    const sent = held.get(id);
+    const polled = await call<AgentSnapshot>(cmd, sent ? { id, since: sent.cursor } : { id });
+    const { errors, agent_requests } = polled;
+    const requests = state.role === "guest" ? [] : agent_requests;
+    const requestChanged = requests !== undefined && JSON.stringify(chat.agentRequests.get(id) ?? []) !== JSON.stringify(requests);
+    if (requests) chat.agentRequests.set(id, requests);
+    const took = takePolled(held.get(id), sent, polled);
+    if (took.held) held.set(id, took.held);
+    else held.delete(id);
+    const events = took.copy;
+    let errorsChanged = false;
     // Only a reply poll knows whether a message's replies could be checked.
     if (cmd === "chat_poll") {
+      const ids = new Set(turns(events ?? took.held?.events ?? chat.threads.get(id) ?? []).map((t) => t.id));
+      const before = JSON.stringify([...chat.pollError].filter(([m]) => ids.has(m)));
       for (const m of ids) chat.pollError.delete(m);
       for (const [m, why] of errors) chat.pollError.set(m, why);
+      errorsChanged = before !== JSON.stringify(errors);
+    }
+    // Nothing recorded since the last poll: the thread as shown stands.
+    if (!events) {
+      if (errorsChanged || requestChanged) render();
+      return;
     }
     countRoomConversations(id, events);
     // Lines recorded (or unsavable) while the poll ran aren't in its snapshot: keep them.
     const { thread, grew } = mergePolled(events, chat.threads.get(id) ?? []);
-    const changed = grew || (cmd === "chat_poll" && before !== JSON.stringify(errors));
+    const changed = grew || errorsChanged || requestChanged;
     chat.threads.set(id, thread);
     noteThread(id, thread, chat.viewer);
     // A reply may name beads filed since the last look.
@@ -408,7 +494,7 @@ export function inWindow(t: Turn): boolean {
  *  its Concierge posts unasked; keep the answering kitchens' state fresh. */
 export function startPolling() {
   setInterval(() => {
-    for (const id of chat.threads.keys()) if (open(id).length) void poll(id);
+    for (const id of chat.threads.keys()) if (open(id).length || chat.agentRequests.get(id)?.some(r => r.can_poll)) void poll(id);
   }, POLL_MS);
   setInterval(() => {
     for (const p of state.projects) void poll(p.id, "chat_outbox");

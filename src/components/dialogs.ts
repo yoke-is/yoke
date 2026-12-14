@@ -3,13 +3,13 @@
 // outside or the close button closes them.
 import { open as openFolder } from "@tauri-apps/plugin-dialog";
 import { call, refreshProject, render, selectedProject, showNotice, state } from "../app";
-import { keepAgent } from "../agents";
+import { agents, keepAgent } from "../agents";
 import { loadBots } from "../chat";
 import { button, h } from "../dom";
 import type { KitchenStatus, Project, UiError } from "../logic";
 import { failedWhileStopped } from "../stopLogic";
 import { roomFacts } from "../room";
-import { AGENT_TYPES, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, nextCookName, preselect, reachesPeople, setupFixText, signinText, type AgentType, type ChatList, type Hire, type HireBackend, type PickableAccount, type PlowChat, type SetupFix, type Signin } from "../addAgent";
+import { AGENT_TYPES, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, signinText, type AgentType, type ChatList, type Hire, type HireBackend, type PickableAccount, type PlowChat, type SetupFix, type Signin } from "../addAgent";
 import { instructionsCopy, type AgentInstructions } from "../instructionsLogic";
 import { closeX } from "./closeX";
 import { openIn } from "./msgMenu";
@@ -149,6 +149,7 @@ function addAgentForm(p: Project): HTMLElement {
   advanced.addEventListener("toggle", showChats);
   const hireBox = h("div", { class: "hire-box" });
   const tiles: HTMLButtonElement[] = [];
+  const reserved = new Set<string>();
   let addClaudeAccount: (() => void) | null = null;
   let currentHire: ReturnType<typeof hireForm> | null = null;
   const choose = (t: AgentType, tile: HTMLButtonElement) => {
@@ -156,7 +157,7 @@ function addAgentForm(p: Project): HTMLElement {
     if (t.action.kind === "hire" && tile.getAttribute("aria-pressed") === "true") return;
     for (const x of tiles) x.setAttribute("aria-pressed", String(x === tile));
     if (t.action.kind === "hire") {
-      currentHire = hireForm(p, t.label, t.action.backend);
+      currentHire = hireForm(p, t.label, t.action.backend, reserved);
       hireBox.replaceChildren(currentHire.el);
       hireBox.querySelector("input")?.focus();
     } else if (t.action.kind === "plow") {
@@ -208,10 +209,15 @@ function addAgentForm(p: Project): HTMLElement {
 }
 
 /** Name and folder for a new cook, then `agent_hire`: what it came to shows below. */
-function hireForm(p: Project, label: string, backend: HireBackend): { el: HTMLElement; startSignin: () => void } {
+function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set<string>): { el: HTMLElement; startSignin: () => void } {
   const st = state.status.get(p.id);
-  const taken = new Set(st && typeof st === "object" && "agents" in st ? st.agents.map((a) => a.name) : []);
-  const name = h("input", { name: "cook", value: nextCookName(backend, taken), "aria-label": "Name", autocomplete: "off", spellcheck: "false" });
+  const roster = st && typeof st === "object" && "agents" in st ? st.agents : [];
+  const taken = new Set(roster.flatMap((a) => [a.name, agents.aliases[p.id]?.[a.name] ?? ""]));
+  for (const pending of reserved) taken.add(pending);
+  for (const project of state.projects) {
+    for (const handle of [project.chief || "Concierge", project.name, slugAlias(project.name)]) taken.add(handle);
+  }
+  const name = h("input", { name: "cook", value: nextCookName(taken), "aria-label": "Name", autocomplete: "off", spellcheck: "false" });
   const folder = h("input", { name: "folder", value: p.folder, "aria-label": "Working folder", autocomplete: "off", spellcheck: "false" });
   // A folder picker only for this Mac: it can't browse another Mac's disk.
   const pick = p.kitchen.host === "local"
@@ -265,6 +271,8 @@ function hireForm(p: Project, label: string, backend: HireBackend): { el: HTMLEl
     const n = name.value.trim();
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(n)) return say("A name is letters, digits, - or _, with no spaces.");
     busy = add.disabled = true;
+    // A different runtime form may open before this request or status refresh settles.
+    reserved.add(n);
     out.replaceChildren(h("p", { class: "muted" }, `Adding ${n}…`));
     try {
       const on = account?.chosen() ?? null;
@@ -274,12 +282,14 @@ function hireForm(p: Project, label: string, backend: HireBackend): { el: HTMLEl
         keepAgent(p.id, n, true);
         void refreshProject(p.id);
         taken.add(n);
-        name.value = nextCookName(backend, taken);
+        name.value = nextCookName(taken);
         say(`Added ${n}${on ? ` on ${on.text}` : ""}. It's starting up and shows under Agents when it's ready.`);
       } else {
+        reserved.delete(n);
         out.replaceChildren(h("p", { class: "notice" }, r.message), ...r.commands.map((c) => codeBlock(c)), r.setup ? fixButton(r.setup) : "");
       }
     } catch (e) {
+      reserved.delete(n);
       say((e as UiError).message);
     } finally {
       busy = add.disabled = false;

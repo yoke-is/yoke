@@ -7,7 +7,7 @@ it.each(["connected", "away"] as const)("registers after an authorized %s hello"
   await createPushRegistration(register).update({ kind, mac: "My Mac" });
   expect(register).toHaveBeenCalledOnce();
 });
-it.each(["unpaired", "signed_out", "connecting", "incompatible", "mismatch", "offline", "removed", "retired"] as const)("does not prompt or register while %s", async (kind) => {
+it.each(["unpaired", "signed_out", "connecting", "incompatible", "mismatch", "offline", "removed", "retired", "deleted"] as const)("does not prompt or register while %s", async (kind) => {
   const register = vi.fn(async () => {});
   await createPushRegistration(register).update({ kind, mac: "My Mac" } as Link);
   expect(register).not.toHaveBeenCalled();

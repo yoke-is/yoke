@@ -1,3 +1,4 @@
+import { allocationOverlay } from "./components/allocation";
 import { limitBar, watchLimits } from "./components/limitBanner";
 import { installCommandPalette } from "./commandPalette";
 import { watchRelay, watchRooms } from "./room";
@@ -8,6 +9,7 @@ import { button, h, keepingFocus } from "./dom";
 import { keepingScroll } from "./scroll";
 import { addForm } from "./components/addForm";
 import { agentsPanel } from "./components/agentsPanel";
+import { agentChatLogPanel, dropAgentChatLogs } from "./components/agentChatLogPanel";
 import { deployView } from "./components/deployView";
 import { boardView } from "./components/boardView";
 import { leaveMemory, memoryView } from "./components/memoryView";
@@ -27,7 +29,8 @@ import { toolbar } from "./components/toolbar";
 import { kitchensView, stopKitchens } from "./components/kitchensView";
 import { installDragToChat } from "./drag/gesture";
 import { updateSafety } from "./updateSafety";
-import { startUpdates, updatePrompt, whatsNewModal } from "./components/versionLabel";
+import { startUpdates, updatePrompt, upgradeNoticeOpen, whatsNewModal } from "./components/versionLabel";
+import { autonomyReviewCard } from "./components/autonomyReview";
 import { reportModal } from "./components/reportProblem";
 import { dialogOverlay } from "./components/dialogs";
 import { loadPanes, paneHandle, showPanel } from "./components/panes";
@@ -113,6 +116,9 @@ function draw(top: HTMLElement[]) {
     main = chatView(p);
     panel = agentsPanel(p);
   }
+  // The open agent-to-agent chat log takes the right-hand column in any project view.
+  const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) : null;
+  if (side) panel = side;
   // The board polls bd only while it's on screen.
   if (!main.classList.contains("board")) stopBoard();
   if (!main.classList.contains("memory")) leaveMemory();
@@ -120,11 +126,12 @@ function draw(top: HTMLElement[]) {
   const ids = new Set(state.projects.map((x) => x.id));
   dropComposers(ids);
   dropScrollers(ids);
-  showPanel(!!panel);
+  dropAgentChatLogs(ids);
+  showPanel(!!panel && !side);
   // Pause toolbar dialogs during Settings without discarding their drafts; its own modals remain available.
   root.replaceChildren(
     ...top,
-    h("div", { class: `window${panel ? "" : " no-panel"}` }, sidebar(), toolbar(), main, panel, paneHandle("side"), panel ? paneHandle("panel") : null, liveOverlay(), state.mode.kind === "settings" ? null : dialogOverlay(), updatePrompt(), whatsNewModal(), reportModal(), shortcutSheet(), signInOverlay()),
+    h("div", { class: `window${panel ? "" : " no-panel"}${side ? " side-open" : ""}` }, sidebar(), toolbar(), main, panel, paneHandle("side"), panel && !side ? paneHandle("panel") : null, liveOverlay(), state.mode.kind === "settings" ? null : dialogOverlay(), allocationOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()), reportModal(), shortcutSheet(), signInOverlay()),
   );
 }
 

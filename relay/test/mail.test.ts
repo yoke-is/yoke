@@ -258,6 +258,25 @@ describe("removing a Mac", () => {
   });
 });
 
+describe("a removed Mac that reconnects later", () => {
+  it("is told it was removed with 4003, not given a 404 it would retry", async () => {
+    const a = await enroll();
+    const b = await enroll(a.user);
+    expect((await call(`/api/mail/macs/${b.id}`, a.tok, "DELETE")).status).toBe(204);
+    const res = await SELF.fetch(`${BASE}/api/mail/macs/${b.id}/ws`, { headers: { upgrade: "websocket" } });
+    expect(res.status).toBe(101);
+    const ws = res.webSocket!;
+    const closed = new Promise<number>((r) => ws.addEventListener("close", (e) => r(e.code)));
+    ws.accept();
+    expect(await closed).toBe(4003);
+    // Nothing was stored by answering it, and a Mac never enrolled still gets a 404.
+    const meta = await runInDurableObject(box(b.id), (_: Mailbox, s) => s.storage.sql.exec("SELECT k FROM meta").toArray());
+    expect(meta).toEqual([{ k: "revoked" }]);
+    const never = "0".repeat(32);
+    expect((await SELF.fetch(`${BASE}/api/mail/macs/${never}/ws`, { headers: { upgrade: "websocket" } })).status).toBe(404);
+  });
+});
+
 describe("a removed Mac's key", () => {
   it("can't enroll again under another owner, so its old owner's Macs can't reach whoever holds it", async () => {
     const a = await enroll();

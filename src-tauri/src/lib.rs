@@ -26,9 +26,11 @@ pub mod envrestore;
 pub mod exec;
 pub mod guest;
 pub mod hired_on;
+pub mod instruction_scan;
 pub mod instruction_updates;
 pub mod instructions;
 pub mod kitchens;
+pub mod limit_move;
 pub mod links;
 mod memory_credits;
 pub mod memory_store;
@@ -42,6 +44,9 @@ pub mod presence;
 mod presence_media;
 pub mod quote;
 pub mod relay;
+mod remote_recovery;
+#[cfg(test)]
+mod remote_recovery_tests;
 pub mod replacements;
 pub mod report;
 pub mod risk;
@@ -59,6 +64,7 @@ pub mod stop;
 pub mod store;
 pub mod team;
 pub mod terminal;
+pub mod unblocker;
 pub mod updater;
 #[cfg(feature = "voice")]
 pub mod voice;
@@ -70,7 +76,7 @@ use bridge::{BridgeError, KitchenBridge, KitchenInfo};
 use chat::{Event, Polled, Threads};
 use serde::Serialize;
 use std::sync::Arc;
-use store::{KitchenRef, Project, Store};
+use store::{Project, Store};
 use tauri::State;
 
 type Bridge = Arc<KitchenBridge>;
@@ -111,12 +117,16 @@ const HOST_ONLY: &[&str] = &[
     "drawing_save",
     "sketch_draft",
     "chat_cancel",
+    // Reads an image out of the host's thread file; a guest's room sends its images inline.
+    "chat_image",
+    "chat_agent_action",
     // The terminal is the person's own shell on this Mac.
     "terminal_open",
     "terminal_write",
     "terminal_resize",
     "terminal_close",
     "add_project",
+    "ensure_project_swarms",
     "rename_project",
     "set_chief",
     "set_remote_agent",
@@ -156,10 +166,14 @@ const HOST_ONLY: &[&str] = &[
     "agent_answer",
     "agent_retire",
     "agent_hire",
+    "agent_move_paused",
+    "agent_last_move",
+    "agent_move_back",
     "agent_instructions",
     "agent_instructions_set",
     "agent_instructions_reset",
     "set_default_instructions",
+    "instruction_scan_status",
     "instruction_updates",
     "instruction_update_accept",
     "instruction_update_skip",
@@ -169,6 +183,8 @@ const HOST_ONLY: &[&str] = &[
     "room_view",
     "room_create",
     "room_invite",
+    "room_owned",
+    "room_delete",
     "room_act",
     "phone_pair",
     "phone_devices",
@@ -185,6 +201,8 @@ const HOST_ONLY: &[&str] = &[
     "memory_read",
     "memories_list",
     "memory_save",
+    "memory_forget",
+    "memory_restore",
     "memory_feedback",
     "memory_noise",
     "set_sparkle",
@@ -350,6 +368,23 @@ async fn list_projects(b: State<'_, Bridge>, g: GuestState<'_>) -> R<Vec<Project
         return Ok(g.projects());
     }
     blocking(&b, |b| Ok(b.ensure_seeded()?)).await
+}
+
+#[tauri::command]
+async fn ensure_project_swarms(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+) -> R<team::SwarmReport> {
+    let s = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        let report = team::prepare_swarms(b, &|| !s.is_stopped())?;
+        // A pass cut short by Stop left the rest unchecked, not failed.
+        match stopped_refusal(s.is_stopped(), "ensure_project_swarms") {
+            Some(stopped) => Err(stopped),
+            None => Ok(report),
+        }
+    })
+    .await
 }
 
 /// What this copy of Yoke is, and the joined room if it is a guest.
@@ -734,18 +769,14 @@ async fn add_project(
         } else {
             host.trim().to_string()
         };
-        // A project on this Mac always gets its own kitchen, so its own sous.
-        if host == store::LOCAL {
-            return Ok(setup::open_named(b, folder.trim(), &name)?);
-        }
-        Ok(b.add_remote_project(
-            &name,
-            folder.trim(),
-            KitchenRef {
-                host,
-                name: kitchen.trim().to_string(),
-            },
-        )?)
+        let _ = kitchen;
+        // A remote Mac is saved by the address the connection check actually reached.
+        let host = if host == store::LOCAL {
+            host
+        } else {
+            b.reachable_host(&host)?
+        };
+        Ok(setup::open_named_on(b, &host, folder.trim(), &name)?)
     })
     .await
 }
@@ -756,9 +787,16 @@ async fn rename_project(
     id: String,
     name: String,
     subtitle: Option<String>,
+    folder: Option<String>,
 ) -> R<Project> {
     blocking(&b, move |b| {
-        Ok(b.store().rename_project(&id, &name, subtitle.as_deref())?)
+        Ok(setup::edit_project(
+            b,
+            &id,
+            &name,
+            subtitle.as_deref(),
+            folder.as_deref(),
+        )?)
     })
     .await
 }
@@ -992,7 +1030,19 @@ async fn chat_history(
         return from_room(g.with(&id, |r| r.thread()));
     }
     let t = Arc::clone(t.inner());
-    blocking(&b, move |_| Ok(t.load(&id)?)).await
+    blocking(&b, move |_| Ok(t.history(&id)?)).await
+}
+
+/// The data URL behind an image reference in the window's copy of a thread (`chat_history`
+/// sends images that way so the thread loads without their bytes).
+#[tauri::command]
+async fn chat_image(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    reference: String,
+) -> R<String> {
+    let t = Arc::clone(t.inner());
+    blocking(&b, move |_| Ok(t.image(&reference)?)).await
 }
 
 /// Send `text` in project `id`'s thread to project `to`'s chief of staff, or
@@ -1172,45 +1222,89 @@ async fn presence_retry(
     })
     .await
 }
-/// Collect replies to the thread's open messages; returns the whole thread.
+/// Host lifecycle controls for an outgoing agent request; peers cannot invoke them.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn chat_agent_action(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    g: GuestState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    message: String,
+    action: chat::AgentAction,
+    confirm: bool,
+    since: Option<u64>,
+) -> R<Polled> {
+    let host = g.mode() == guest::Mode::Host;
+    let t = Arc::clone(t.inner());
+    let s = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        Ok(t.agent_action_since(
+            b,
+            &id,
+            &message,
+            action,
+            host,
+            confirm,
+            &|| !s.is_stopped(),
+            since,
+        )?
+        .refer_images(&id))
+    })
+    .await
+}
+
+/// Collect replies to the thread's open messages; returns what was recorded after cursor
+/// `since` (the `cursor` a poll returned), or the whole thread without one.
 #[tauri::command]
 async fn chat_poll(
     b: State<'_, Bridge>,
     t: State<'_, Arc<Threads>>,
     g: GuestState<'_>,
     id: String,
+    since: Option<u64>,
 ) -> R<Polled> {
     if g.mode() != guest::Mode::Host {
-        return from_room(g.with(&id, |r| Polled {
-            events: r.thread(),
-            errors: Vec::new(),
-        }));
+        return from_room(g.with(&id, |r| Polled::whole(r.thread())));
     }
     let t = Arc::clone(t.inner());
-    blocking(&b, move |b| Ok(t.poll_with_activity(b, &id)?)).await
+    blocking(&b, move |b| {
+        Ok(t.poll_with_activity(b, &id, since)?.refer_images(&id))
+    })
+    .await
 }
 
-/// Post what the project's Concierge left in its outbox; returns the whole thread.
+/// Post what the project's Concierge left in its outbox; returns what was recorded after
+/// cursor `since`, or the whole thread without one.
 #[tauri::command]
 async fn chat_outbox(
+    app: tauri::AppHandle,
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
     t: State<'_, Arc<Threads>>,
     g: GuestState<'_>,
     id: String,
+    since: Option<u64>,
 ) -> R<Polled> {
     if g.mode() != guest::Mode::Host {
-        return from_room(g.with(&id, |r| Polled {
-            events: r.thread(),
-            errors: Vec::new(),
-        }));
+        return from_room(g.with(&id, |r| Polled::whole(r.thread())));
     }
     let t = Arc::clone(t.inner());
-    let s = Arc::clone(s.inner());
-    blocking(
-        &b,
-        move |b| Ok(t.outbox_while(b, &id, &|| !s.is_stopped())?),
-    )
+    let stop = Arc::clone(s.inner());
+    use tauri::Manager as _;
+    // No controller means automatic reviews never started, so none can be in flight.
+    let reviews = app
+        .try_state::<Arc<unblocker::Controller>>()
+        .map(|r| Arc::clone(r.inner()));
+    blocking(&b, move |b| {
+        let may = || reviews.as_ref().is_none_or(|r| r.may_hand_off(&id));
+        // Checked again right before each send: a review can start or be superseded mid-poll.
+        Ok(
+            t.outbox_holding(b, &id, !may(), &|| !stop.is_stopped() && may(), since)?
+                .refer_images(&id),
+        )
+    })
     .await
 }
 
@@ -1879,6 +1973,36 @@ async fn memory_save(
     .await
 }
 
+/// Delete a saved memory under the host's name, returning it as it was for Undo.
+#[tauri::command]
+async fn memory_forget(b: State<'_, Bridge>, id: String, key: String) -> R<beads::SavedMemory> {
+    blocking(&b, move |b| {
+        let actor = b.host_author().name;
+        Ok(beads::forget(
+            b,
+            &b.store().get_project(&id)?,
+            &key,
+            &actor,
+        )?)
+    })
+    .await
+}
+
+/// Undo a delete: put the memory back as it was, unless its key was saved again since.
+#[tauri::command]
+async fn memory_restore(b: State<'_, Bridge>, id: String, memory: beads::SavedMemory) -> R<()> {
+    blocking(&b, move |b| {
+        let actor = b.host_author().name;
+        Ok(beads::restore(
+            b,
+            &b.store().get_project(&id)?,
+            &memory,
+            &actor,
+        )?)
+    })
+    .await
+}
+
 /// Local per-kind counts across the projects currently opted in.
 #[tauri::command]
 async fn memory_noise(b: State<'_, Bridge>) -> R<sparkle::Noise> {
@@ -2420,6 +2544,18 @@ async fn room_create(r: RoomsState<'_>, id: String) -> R<rooms::RoomView> {
     on_rooms(r, move |r| r.create(&id)).await
 }
 
+/// The signed-in person's project rooms on the relay, for Settings to list.
+#[tauri::command]
+async fn room_owned(r: RoomsState<'_>) -> R<rooms::OwnedRoomsView> {
+    on_rooms(r, |r| r.owned()).await
+}
+
+/// Delete one of the signed-in person's rooms on the relay for good, and forget it here.
+#[tauri::command]
+async fn room_delete(r: RoomsState<'_>, room: String) -> R<()> {
+    on_rooms(r, move |r| r.delete(&room)).await
+}
+
 /// A single-use invite link (it carries the room key: show it, never log it).
 #[tauri::command]
 async fn room_invite(r: RoomsState<'_>, id: String, bead: Option<String>) -> R<String> {
@@ -2600,6 +2736,47 @@ async fn agent_retire(b: State<'_, Bridge>, id: String, cook: String, warned: bo
     .await
 }
 
+/// The red banner's button: move every agent paused on a usage limit to another signed-in
+/// account of the same person, one after another. Returns the moves made.
+#[tauri::command]
+async fn agent_move_paused(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+) -> R<Vec<limit_move::Move>> {
+    let s = Arc::clone(&s);
+    blocking(&b, move |b| {
+        let live = limit_move::Live { b, stop: &s };
+        Ok(limit_move::move_all(&live, limit_move::now_secs(), 50)?)
+    })
+    .await
+}
+
+/// The latest automatic or button move, for its Move back (none once it was moved back), and
+/// the agents the watcher leaves alone.
+#[tauri::command]
+async fn agent_last_move(b: State<'_, Bridge>) -> R<limit_move::MoveState> {
+    blocking(&b, |b| Ok(limit_move::move_state(b.store())?)).await
+}
+
+/// Move back: undo the latest move, if it is still the one the window showed.
+#[tauri::command]
+async fn agent_move_back(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    project: String,
+    cook: String,
+) -> R<limit_move::Outcome> {
+    let s = Arc::clone(&s);
+    blocking(&b, move |b| {
+        let last = limit_move::last_move(b.store())?
+            .filter(|l| l.moved.project == project && l.moved.cook == cook)
+            .ok_or_else(|| limit_move::failed("that move isn't the latest one any more"))?;
+        let live = limit_move::Live { b, stop: &s };
+        Ok(limit_move::move_back(&live, &last.moved)?)
+    })
+    .await
+}
+
 /// Add agent: start a new cook in the project's kitchen.
 #[tauri::command]
 async fn agent_hire(
@@ -2645,6 +2822,12 @@ async fn set_default_instructions(b: State<'_, Bridge>, text: String) -> R<()> {
         Ok(instructions::set_default(b.store(), &text)?)
     })
     .await
+}
+
+/// Exa setup metadata only; never a credential value.
+#[tauri::command]
+async fn instruction_scan_status(b: State<'_, Bridge>) -> R<instruction_scan::Status> {
+    blocking(&b, |_| Ok(instruction_scan::status())).await
 }
 
 /// Recommended updates from the weekly instructions scan, for Settings → Agents.
@@ -2806,6 +2989,7 @@ fn page_preview_open(
     window: tauri::WebviewWindow,
     previews: State<'_, Arc<page_preview::Previews>>,
     stop: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
     url: String,
 ) -> R<String> {
     if stop.is_stopped() {
@@ -2814,6 +2998,7 @@ fn page_preview_open(
             message: "Resume before loading a page.".into(),
         });
     }
+    page_preview::viewer_may_open(g.mode() == guest::Mode::Guest, &url)?;
     let own = window.url().map_err(|_| UiError {
         kind: "failed".into(),
         message: "Couldn't identify this window.".into(),
@@ -2990,6 +3175,19 @@ pub fn run() {
     stop.set_kitchens(Arc::clone(&bridge) as Arc<dyn stop::Kitchens>);
     // Away copies and automatic Away tick here rather than on the window's timer, which a
     // hidden or napping window throttles. A failing tick is logged once until its error changes.
+    // Moves one agent paused on a usage limit per tick to another account of the same person.
+    let limit_watch = {
+        let (b, s, g) = (Arc::clone(&bridge), Arc::clone(&stop), Arc::clone(&guest));
+        presence::PresenceLoop::new(limit_move::WATCH_EVERY, move || {
+            if g.mode() != guest::Mode::Host {
+                return;
+            }
+            let live = limit_move::Live { b: &b, stop: &s };
+            if let Err(e) = limit_move::move_next(&live, limit_move::now_secs(), "auto") {
+                applog::write(&format!("Moving a limit-paused agent failed: {e}"));
+            }
+        })
+    };
     let presence_loop = {
         let (b, t, p) = (
             Arc::clone(&bridge),
@@ -3073,12 +3271,26 @@ pub fn run() {
                 move || held.is_stopped(),
             );
             stop_key_and_menu(app, &stop);
+            match unblocker::Controller::new(
+                Arc::clone(app.state::<Bridge>().inner()),
+                Arc::clone(&joined),
+                Arc::clone(&stop),
+            ) {
+                Ok(reviews) => {
+                    let reviews = Arc::new(reviews);
+                    app.manage(Arc::clone(&reviews));
+                    stop.govern(reviews);
+                }
+                Err(e) => eprintln!("yoke: automatic unblock reviews disabled: {e}"),
+            }
             // Before anything connects, so a launch while stopped connects nothing.
             stop.govern(Arc::clone(&started) as Arc<dyn stop::Halt>);
             stop.govern(Arc::clone(&paired) as Arc<dyn stop::Halt>);
             stop.govern(Arc::clone(&joined) as Arc<dyn stop::Halt>);
             stop.govern(Arc::clone(&presence_loop) as Arc<dyn stop::Halt>);
             presence_loop.start();
+            stop.govern(Arc::clone(&limit_watch) as Arc<dyn stop::Halt>);
+            limit_watch.start();
             #[cfg(feature = "voice")]
             stop.govern(
                 Arc::clone(app.state::<Arc<voice::VoiceState>>().inner()) as Arc<dyn stop::Halt>
@@ -3135,6 +3347,7 @@ pub fn run() {
             attention::notify,
             list_projects,
             add_project,
+            ensure_project_swarms,
             rename_project,
             set_chief,
             set_remote_agent,
@@ -3154,6 +3367,7 @@ pub fn run() {
             undo_project_action,
             dismiss_project_action,
             chat_history,
+            chat_image,
             chat_send,
             presence_state,
             presence_set,
@@ -3164,6 +3378,7 @@ pub fn run() {
             chat_outbox,
             chat_record,
             chat_cancel,
+            chat_agent_action,
             beads_list,
             bead_show,
             bead_set_priority,
@@ -3199,6 +3414,8 @@ pub fn run() {
             memory_read,
             memories_list,
             memory_save,
+            memory_forget,
+            memory_restore,
             memory_feedback,
             memory_noise,
             remove_bot_alias,
@@ -3239,10 +3456,14 @@ pub fn run() {
             agent_answer,
             agent_retire,
             agent_hire,
+            agent_move_paused,
+            agent_last_move,
+            agent_move_back,
             agent_instructions,
             agent_instructions_set,
             agent_instructions_reset,
             set_default_instructions,
+            instruction_scan_status,
             instruction_updates,
             instruction_update_accept,
             instruction_update_skip,
@@ -3256,6 +3477,8 @@ pub fn run() {
             room_canvas_refuse,
             room_canvas_cursor,
             room_create,
+            room_owned,
+            room_delete,
             room_invite,
             room_act,
             app_mode,

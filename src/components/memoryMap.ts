@@ -1,8 +1,9 @@
 // A project plex of compact thoughts, with full records kept in the side detail.
-import { ArrowLeft, Gavel, Layers, MessageSquare, SquareCheckBig, Users, SlidersHorizontal, ShieldCheck, Network } from "lucide";
+import { Gavel, Layers, MessageSquare, SquareCheckBig, Users, SlidersHorizontal, ShieldCheck, Network } from "lucide";
 import { button, h } from "../dom";
 import { groupMembers, plexLayout, thoughtTitle, routeUpperLink, type MemoryGraph, type MemoryNavigation, type Thought } from "../memoryMapLogic";
 import { icon, MemoryIcon, type Icon } from "./icons";
+import { sidePanel } from "./sidePanel";
 
 let resize: ResizeObserver | null = null;
 let frame: number | null = null;
@@ -17,7 +18,9 @@ const groupIcon: Record<string, Icon> = { rules: ShieldCheck, decisions: Gavel, 
 const glyph = (n: Thought): Icon => n.kind === "group" ? groupIcon[n.group!] ?? MemoryIcon : n.kind === "project" ? Network : n.kind === "person" ? Users : n.kind === "chat" ? MessageSquare : n.kind === "epic" ? Layers : n.kind === "task" || n.kind === "action" ? SquareCheckBig : n.kind === "decision" ? Gavel : MemoryIcon;
 const kind = (n: Thought) => n.item ? n.item.origin === "saved" ? "Saved memory" : `${n.kind} · Found in chat` : n.kind === "chat" ? "Source message" : n.kind;
 
-export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, select: (id: string) => void, back: () => void, destination: (node: Thought) => HTMLElement): HTMLElement {
+/** The map around the open thought; anything but the whole project also opens its detail in a
+ *  closable side panel, which returns the map to the whole project. */
+export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, select: (id: string) => void, close: () => void, destination: (node: Thought) => HTMLElement): HTMLElement {
   const old = document.querySelector<HTMLElement>(".mem-map");
   const oldFocus = old?.dataset.focus;
   const sameProject = old?.dataset.project === graph.nodes.get("project")?.title;
@@ -28,13 +31,10 @@ export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, select: (id
   disposeMemoryMap();
   const layout = plexLayout(graph, nav);
   const focus = layout.nodes[0].node;
-  const previous = button([icon(ArrowLeft, 13), "Back"], back, "mem-map-back");
-  previous.dataset.memoryFocus = "back";
-  previous.setAttribute("aria-label", "Back through Memory connections");
-  previous.disabled = !nav.history.some((id) => graph.nodes.has(id));
   const home = button([icon(Network, 13), graph.nodes.get("project")!.title], () => select("project"), "mem-map-home");
   home.dataset.memoryFocus = "home"; home.disabled = focus.kind === "project";
-  const header = h("header", { class: "mem-map-head" }, h("h2", {}, "Project memory"), home, previous);
+  const header = h("header", { class: "mem-map-head" }, h("h2", {}, "Project memory"), home,
+    h("span", { class: "mem-map-count" }, `${graph.items.length} saved or found ${graph.items.length === 1 ? "memory" : "memories"}`));
   const map = h("div", { class: "mem-project-plex", "aria-label": "Connected thoughts" });
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.classList.add("mem-project-lines"); svg.setAttribute("aria-hidden", "true");
@@ -62,13 +62,18 @@ export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, select: (id
     control.style.left = `${more.x}%`; control.style.top = `${more.y}%`;
     map.append(control);
   }
-  const detail = h("aside", { class: "mem-map-detail", "aria-label": "Thought detail" },
-    h("span", { class: "mem-thought-kind" }, kind(focus)), h("h3", {}, thoughtTitle(focus)));
-  if (focus.kind === "project") {
-    detail.append(h("p", {}, `${graph.items.length} saved or found ${graph.items.length === 1 ? "memory" : "memories"}. Explore a title to bring its context into focus.`));
-  } else if (focus.kind === "group") {
-    detail.append(h("p", {}, `${groupMembers(graph, focus.id).length} ${groupMembers(graph, focus.id).length === 1 ? "thought" : "thoughts"}`), h("p", {}, focus.credit));
-  } else {
+  const detail = h("div", { class: "mem-map-detail" });
+  if (focus.kind === "group") {
+    const members = groupMembers(graph, focus.id);
+    const list = h("ul", { class: "mem-group-list" });
+    for (const member of members) {
+      const open = button([icon(glyph(member), 13), h("span", { class: "mem-thought-title" }, member.title)], () => select(member.id), `mem-group-member mem-tone-${member.group ?? "knowledge"}`);
+      open.dataset.memoryFocus = `${member.id}:member`;
+      if (member.status) open.append(h("small", { class: `mem-node-status${member.status === "blocked" ? " mem-node-blocked" : ""}` }, member.status.replace(/_/g, " ")));
+      list.append(h("li", {}, open));
+    }
+    detail.append(h("p", {}, `${members.length} ${members.length === 1 ? "thought" : "thoughts"}. ${focus.credit}`), members.length ? list : h("p", { class: "mem-map-empty" }, "Nothing here yet."));
+  } else if (focus.kind !== "project") {
     detail.append(h("p", { class: "mem-detail-text" }, focus.title), h("p", { class: "mem-thought-credit" }, focus.credit));
     if (focus.item || focus.bead || focus.message) {
       const route = destination(focus); route.dataset.memoryFocus = `${focus.id}:route`;
@@ -89,9 +94,14 @@ export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, select: (id
     prev.dataset.memoryFocus = "page:previous"; next.dataset.memoryFocus = "page:next";
     pagination.append(prev, h("span", { "aria-live": "polite" }, `Page ${layout.page + 1} of ${layout.pages}`), next);
   }
+  const panel = focus.kind === "project" ? null : sidePanel({ name: "memory", label: focus.kind === "group" ? `${focus.title} panel` : "Thought detail", kicker: kind(focus), title: thoughtTitle(focus), onClose: close }, detail);
+  // A redraw puts keyboard focus back on the panel's X or resize edge, as on any map control.
+  panel?.querySelector<HTMLElement>(".side-panel-close")?.setAttribute("data-memory-focus", "panel:close");
+  panel?.querySelector<HTMLElement>(".side-panel-resize")?.setAttribute("data-memory-focus", "panel:resize");
   const section = h("section", { class: "mem-map", "aria-label": "Memory map", "data-focus": focus.id, "data-project": graph.nodes.get("project")!.title }, header,
-    h("div", { class: "mem-plex" }, h("div", { class: "mem-plex-viewport" }, map), detail),
-    h("footer", { class: "mem-map-legend" }, h("span", {}, "Explore any title · Back retraces your path"), pagination));
+    h("div", { class: "mem-plex" }, h("div", { class: "mem-plex-viewport" }, map),
+      panel),
+    h("footer", { class: "mem-map-legend" }, h("span", {}, "Explore any title to open it beside the map · Esc closes it"), pagination));
   const lines = () => {
     if (!map.isConnected) return;
     const base = map.getBoundingClientRect();

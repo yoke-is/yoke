@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { memoryId } from "../memoryIdLogic";
 import { describe, expect, it, vi } from "vitest";
 
 const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
@@ -56,6 +57,27 @@ describe("bead pills in a reply", () => {
     }
   });
 
+  it("resolves a displayed memory id in chat to the stored memory", async () => {
+    const { resetMemory } = await import("./memoryView");
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    resetMemory();
+    app.call.mockResolvedValue([{ key: "site-matches-app", text: "Keep the site aligned with the app", priority: null, said: null }] as never);
+    const shown = memoryId({ project: "p", source: "saved", storageId: "site-matches-app" });
+    try {
+      chat.threads.set("p", [{ type: "sent", id: "ref", at: 1, text: `see ${shown}`, to: "p", label: "Concierge" }] as never);
+      chatView(p as never);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const pill = chatView(p as never).querySelector<HTMLButtonElement>("button.mem-pill")!;
+      expect(pill.textContent).toBe(shown);
+      expect(pill.dataset.memoryKey).toBe("site-matches-app");
+      expect(pill.title).toContain("Keep the site aligned with the app");
+    } finally {
+      resetMemory();
+      app.call.mockResolvedValue(null);
+    }
+  });
+
   it("says Memory saved only for a confirmed saved memory", async () => {
     const { resetMemory } = await import("./memoryView");
     const { chat } = await import("../chat");
@@ -67,10 +89,12 @@ describe("bead pills in a reply", () => {
       chatView(p as never);
       await new Promise((resolve) => setTimeout(resolve, 0));
       const view = chatView(p as never);
-      expect(view.textContent).toContain("Memory saved mem-confirmed");
-      expect(view.textContent).not.toContain("Memory saved mem-missing");
-      expect(view.textContent).toContain("per mem-confirmed");
-      expect(view.querySelector('[title*="mem-leak"]')).toBeNull();
+      const id = (storageId: string) => memoryId({ project: "p", source: "saved", storageId });
+      expect(view.textContent).toContain(`Memory saved ${id("confirmed")}`);
+      expect(view.textContent).not.toContain(`Memory saved ${id("missing")}`);
+      expect(view.querySelector('.mem-pill[data-memory-key="missing"]')).not.toBeNull();
+      expect(view.textContent).toContain(`per ${id("confirmed")}`);
+      expect(view.querySelector('.mem-pill[data-memory-key="leak"]')).toBeNull();
     } finally {
       resetMemory();
       app.call.mockResolvedValue(null);
@@ -87,13 +111,14 @@ describe("bead pills in a reply", () => {
     ] as never);
     const el = chatView(p as never);
     const pill = el.querySelector<HTMLButtonElement>("button.mem-pill")!;
-    expect(pill.textContent).toBe("mem-deploys-no-approval");
+    expect(pill.textContent).toBe(memoryId({ project: "p", source: "saved", storageId: "deploys-no-approval" }));
     // A key that is a bead id stays a memory pill; the same id on its own is still a bead pill.
-    expect([...el.querySelectorAll("button.mem-pill")].map((b) => b.textContent)).toEqual(["mem-deploys-no-approval", "mem-yoke-1v8"]);
+    expect([...el.querySelectorAll("button.mem-pill")].map((b) => b.textContent)).toEqual(["deploys-no-approval", "yoke-1v8"].map((storageId) => memoryId({ project: "p", source: "saved", storageId })));
     expect([...el.querySelectorAll(".bead-pill")].map((b) => b.textContent)).toContain("task-1v8");
     expect(pill.querySelector("svg")).not.toBeNull();
 
-    expect(el.textContent).toContain("deploys-no-approval.");
+    expect(pill.title).toContain("deploys-no-approval");
+    expect(pill.nextSibling?.textContent).toMatch(/^\. Also/);
     pill.click();
     expect(app.setView).toHaveBeenCalledWith("memory");
 
@@ -102,7 +127,7 @@ describe("bead pills in a reply", () => {
     try {
       const guest = memoryChip("deploys-no-approval", "p");
       expect(guest.tagName).toBe("SPAN");
-      expect(guest.textContent).toBe("mem-deploys-no-approval");
+      expect(guest.textContent).toBe(memoryId({ project: "p", source: "saved", storageId: "deploys-no-approval" }));
     } finally {
       app.state.role = "host";
     }

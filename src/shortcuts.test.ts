@@ -7,12 +7,14 @@ const app = vi.hoisted(() => ({
   select: vi.fn(),
   render: vi.fn(),
   selectedProject: vi.fn(() => ({ id: "a" })),
+  call: vi.fn(),
 }));
 const events = vi.hoisted(() => ({ listen: vi.fn(async (_event: string, _callback: (e: { payload: string }) => void) => vi.fn()) }));
 const dialogs = vi.hoisted(() => ({ openDialog: vi.fn() }));
 const stopMod = vi.hoisted(() => ({ stop: { state: { stopped: false } }, stopAll: vi.fn() }));
 const confirm = vi.hoisted(() => ({ confirmEmergencyStop: vi.fn() }));
 const palette = vi.hoisted(() => ({ closeCommandPalette: vi.fn() }));
+const overlays = vi.hoisted(() => ({ report: false, whatsNew: false, closed: [] as string[] }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => events);
 vi.mock("./components/dialogs", () => dialogs);
@@ -20,6 +22,15 @@ vi.mock("./stop", () => stopMod);
 vi.mock("./components/emergencyStop", () => confirm);
 vi.mock("./logic", () => ({ isRemoteAgent: () => false }));
 vi.mock("./commandPalette", () => palette);
+// Each overlay closes itself (and leaves the page) when asked, as the real ones do.
+const shut = (name: "report" | "whatsNew") => {
+  if (!overlays[name]) return false;
+  overlays[name] = false;
+  overlays.closed.push(name);
+  return true;
+};
+vi.mock("./components/reportProblem", () => ({ escapeReport: () => shut("report") }));
+vi.mock("./components/versionLabel", () => ({ escapeWhatsNew: () => shut("whatsNew") }));
 import { installShortcuts, shortcutSheet, withShortcut } from "./shortcuts";
 
 let dispose = () => {};
@@ -217,6 +228,102 @@ it("Escape leaves a full-window panel, but not from a field or under a dialog", 
   dialog.remove();
   press("Escape");
   expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
+});
+
+it("Escape closes only the topmost overlay: the report, then What's new, then the full-window panel", () => {
+  dispose = installShortcuts();
+  app.state.mode = { kind: "settings" };
+  Object.assign(overlays, { report: true, whatsNew: true, closed: [] });
+  expect(press("Escape").defaultPrevented).toBe(true);
+  expect(overlays.closed).toEqual(["report"]);
+  press("Escape");
+  expect(overlays.closed).toEqual(["report", "whatsNew"]);
+  expect(app.setMode).not.toHaveBeenCalled();
+  press("Escape");
+  expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
+});
+
+it("Escape closes the shortcut sheet before an overlay under it, and leaves a native modal to cancel itself", () => {
+  dispose = installShortcuts();
+  Object.assign(overlays, { report: true, whatsNew: false, closed: [] });
+  press("Slash", { metaKey: true });
+  press("Escape");
+  expect(shortcutSheet()).toBeNull();
+  expect(overlays.closed).toEqual([]);
+  const dialog = document.createElement("dialog");
+  dialog.setAttribute("open", "");
+  const confirm = document.createElement("button");
+  dialog.append(confirm);
+  document.body.append(dialog);
+  expect(press("Escape", {}, confirm).defaultPrevented).toBe(false);
+  expect(overlays.closed).toEqual([]);
+  dialog.remove();
+  press("Escape");
+  expect(overlays.closed).toEqual(["report"]);
+});
+
+it("Escape closes a side panel, but not under a dialog or the shortcut sheet", async () => {
+  const { sidePanel } = await import("./components/sidePanel");
+  dispose = installShortcuts();
+  const onClose = vi.fn();
+  document.body.append(sidePanel({ name: "t", label: "Test panel", title: "T", onClose }));
+  const dialog = document.createElement("div");
+  dialog.setAttribute("role", "dialog");
+  document.body.append(dialog);
+  press("Escape");
+  expect(onClose).not.toHaveBeenCalled();
+  dialog.remove();
+  press("Slash", { metaKey: true });
+  press("Escape");
+  expect(onClose).not.toHaveBeenCalled();
+  expect(press("Escape").defaultPrevented).toBe(true);
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("Escape closes a side panel while closed message menus and hidden menus are on the page, but not while a menu is open", async () => {
+  const { sidePanel } = await import("./components/sidePanel");
+  const { msgMenu } = await import("./components/msgMenu");
+  dispose = installShortcuts();
+  const onClose = vi.fn();
+  const menu = msgMenu(() => "text") as HTMLDetailsElement;
+  const hiddenMenu = document.createElement("div");
+  hiddenMenu.setAttribute("role", "menu");
+  hiddenMenu.hidden = true;
+  document.body.append(menu, hiddenMenu, sidePanel({ name: "t", label: "Test panel", title: "T", onClose }));
+  menu.open = true;
+  press("Escape");
+  expect(onClose).not.toHaveBeenCalled();
+  menu.open = false;
+  expect(press("Escape").defaultPrevented).toBe(true);
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("Escape closes a side panel while the Update ready prompt shows", async () => {
+  const { sidePanel } = await import("./components/sidePanel");
+  dispose = installShortcuts();
+  const onClose = vi.fn();
+  // The non-modal corner prompt versionLabel.ts shows while an update waits; it can stay for hours.
+  const prompt = document.createElement("div");
+  prompt.className = "update-prompt";
+  prompt.setAttribute("role", "dialog");
+  prompt.setAttribute("aria-label", "Update ready");
+  document.body.append(prompt, sidePanel({ name: "t", label: "Test panel", title: "T", onClose }));
+  expect(press("Escape").defaultPrevented).toBe(true);
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(prompt.isConnected).toBe(true);
+});
+
+it("one Escape closes an overlay over a side panel and leaves the panel open", async () => {
+  const { sidePanel } = await import("./components/sidePanel");
+  dispose = installShortcuts();
+  const onClose = vi.fn();
+  document.body.append(sidePanel({ name: "t", label: "Test panel", title: "T", onClose }));
+  Object.assign(overlays, { report: true, whatsNew: false, closed: [] });
+  press("Escape");
+  expect(overlays.closed).toEqual(["report"]);
+  expect(onClose).not.toHaveBeenCalled();
+  press("Escape");
+  expect(onClose).toHaveBeenCalledOnce();
 });
 
 it("⌘/ opens the sheet and Escape closes it", () => {

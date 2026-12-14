@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { OctagonX } from "lucide";
-import { call, render } from "./app";
+import { call, loadProjects, render } from "./app";
 import { button, h } from "./dom";
 import { icon } from "./components/icons";
 import type { KitchenRef, UiError } from "./logic";
@@ -44,6 +44,7 @@ function take(next: StopState) {
   observeStop(next.stopped);
   if (next.stopped) dismissEmergencyStop();
   if (next.stopped && !was) stopped();
+  if (was && !next.stopped) void loadProjects();
   if (next.stopped && next.by === "unreadable") void loadSuspended();
   if (!next.stopped) {
     stop.suspended = null;
