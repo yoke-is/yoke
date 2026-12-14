@@ -99,3 +99,18 @@ it("never offers manual separation or restores a sharing banner", async () => {
   expect(teamLine(shared as never)).toBeNull();
   expect(app.call.mock.calls.some(([cmd])=>cmd==="team_offer")).toBe(false);
 });
+
+it("offers Undo for an automatic swarm separation, moving the project back to the swarm it shared", async () => {
+  const { teamLine } = await import("./team");
+  const g = { ...d, id: "g", name: "Gus", kitchen: { host: "local", name: "gus" } };
+  app.state.projects = [yoke, g];
+  const separated = { ...action, id: "A4", project: "g", kind: "own_team", summary: "Prepared Gus's own swarm in /d.", after: g.kitchen };
+  app.call.mockImplementation((async (cmd: string) => (cmd === "last_project_action" ? separated : null)) as never);
+  teamLine(g as never);
+  await settle();
+  const line = teamLine(g as never)!;
+  expect(line.textContent).toContain("Undo moves it back to Yoke's Concierge");
+  [...line.querySelectorAll("button")].find((b) => b.textContent === "Undo")!.click();
+  await settle();
+  expect(app.call).toHaveBeenCalledWith("undo_project_action", { action: "A4" });
+});

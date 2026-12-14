@@ -1052,14 +1052,19 @@ impl KitchenBridge {
     }
 
     /// A scheduled review has a durable reply id and is never recorded as a human ask.
-    pub fn send_background_review(&self, project: &Project, id: &str, text: &str) -> Result<()> {
+    pub fn send_background_review(
+        &self,
+        project: &Project,
+        id: &str,
+        text: &str,
+        threads: &crate::chat::Threads,
+    ) -> Result<()> {
         let (_, agent) = chief_of_staff(project);
         let author = Author {
             role: Role::Automatic,
             name: "Yoke automatic review".into(),
             ..Author::default()
         };
-        let threads = crate::chat::Threads::new(self.store.dir());
         self.send_ticket_id_with(
             project,
             agent,
@@ -1068,7 +1073,7 @@ impl KitchenBridge {
             None,
             &author,
             &project.id,
-            &threads,
+            threads,
         )
         .map(|_| ())
     }
@@ -1118,7 +1123,8 @@ impl KitchenBridge {
                 match crate::remote_recovery::prepare(self, threads, thread, project, agent) {
                     Ok(recovered) => recovered,
                     Err(error) => {
-                        if author.role != Role::Agent
+                        // Only a person's own message is theirs to follow up.
+                        if !matches!(author.role, Role::Agent | Role::Automatic)
                             && crate::remote_recovery::running(self).is_ok()
                         {
                             if let Err(note_error) = crate::remote_recovery::note(threads, thread, project, agent, "<!-- yoke:needs-answer -->\nRemote recovery could not finish. Message not delivered; review the remote agent in Yoke.") {
@@ -1202,6 +1208,7 @@ impl KitchenBridge {
             }
         };
         let mut scope = scope_of(project, &projects);
+        scope.share = share_of(&scope.id, &self.store.allocation());
         // The concierge's sous on this Mac can message the Plow-chat agents itself.
         let concierge = projects.first().is_some_and(|c| c.id == scope.id);
         if concierge && project.kitchen.host == LOCAL {
@@ -1568,6 +1575,25 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         peers,
         plow: None,
         improving: me.improving,
+        share: None,
+    }
+}
+
+/// Project `id`'s part of the person's split. None unless the split covers `id` and another
+/// project, and, for a share above 0, the person typed an agent total: a bare percent of
+/// agents the sous can't count isn't something it can act on.
+pub fn share_of(id: &str, a: &crate::store::Allocation) -> Option<preamble::Share> {
+    let percent = *a.shares.get(id)?;
+    if a.shares.len() < 2 {
+        return None;
+    }
+    match (percent, a.agents) {
+        (0, total) => Some(preamble::Share {
+            percent,
+            total: total.unwrap_or(0),
+        }),
+        (_, Some(total)) => Some(preamble::Share { percent, total }),
+        (_, None) => None,
     }
 }
 
@@ -3763,6 +3789,37 @@ esac
             remote_agent: None,
             improving: false,
         }
+    }
+
+    #[test]
+    fn a_project_gets_its_share_only_when_the_sous_can_act_on_it() {
+        let mut split = crate::store::Allocation {
+            shares: [("yoke", 70), ("site", 30), ("paused", 0)]
+                .map(|(id, s)| (id.to_string(), s))
+                .into(),
+            agents: Some(10),
+        };
+        assert_eq!(
+            share_of("yoke", &split),
+            Some(preamble::Share {
+                percent: 70,
+                total: 10,
+            })
+        );
+        assert_eq!(share_of("new", &split), None, "not in the split yet");
+        split.agents = None;
+        assert_eq!(share_of("yoke", &split), None, "no total typed");
+        assert_eq!(
+            share_of("paused", &split).unwrap().percent,
+            0,
+            "0% still pauses"
+        );
+        let alone = crate::store::Allocation {
+            shares: [("yoke".to_string(), 0)].into(),
+            agents: Some(4),
+        };
+        assert_eq!(share_of("yoke", &alone), None, "one project: no split");
+        assert_eq!(share_of("yoke", &Default::default()), None);
     }
 
     #[test]

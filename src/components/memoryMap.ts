@@ -19,8 +19,9 @@ const glyph = (n: Thought): Icon => n.kind === "group" ? groupIcon[n.group!] ?? 
 const kind = (n: Thought) => n.item ? n.item.origin === "saved" ? "Saved memory" : `${n.kind} · Found in chat` : n.kind === "chat" ? "Source message" : n.kind;
 
 /** The map around the open thought; anything but the whole project also opens its detail in a
- *  closable side panel, which returns the map to the whole project. */
-export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, select: (id: string) => void, close: () => void, destination: (node: Thought) => HTMLElement): HTMLElement {
+ *  closable side panel, which returns the map to the whole project. `editor` gives a thought
+ *  open for editing its form, shown in the panel in place of the read-only detail. */
+export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, select: (id: string) => void, close: () => void, destination: (node: Thought) => HTMLElement, editor?: (node: Thought) => HTMLElement | null): HTMLElement {
   const old = document.querySelector<HTMLElement>(".mem-map");
   const oldFocus = old?.dataset.focus;
   const sameProject = old?.dataset.project === graph.nodes.get("project")?.title;
@@ -74,8 +75,10 @@ export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, select: (id
     }
     detail.append(h("p", {}, `${members.length} ${members.length === 1 ? "thought" : "thoughts"}. ${focus.credit}`), members.length ? list : h("p", { class: "mem-map-empty" }, "Nothing here yet."));
   } else if (focus.kind !== "project") {
-    detail.append(h("p", { class: "mem-detail-text" }, focus.title), h("p", { class: "mem-thought-credit" }, focus.credit));
-    if (focus.item || focus.bead || focus.message) {
+    const form = editor?.(focus) ?? null;
+    if (form) detail.append(form);
+    else detail.append(h("p", { class: "mem-detail-text" }, focus.title), h("p", { class: "mem-thought-credit" }, focus.credit));
+    if (!form && (focus.item || focus.bead || focus.message)) {
       const route = destination(focus); route.dataset.memoryFocus = `${focus.id}:route`;
       detail.append(h("div", { class: "mem-thought-route" }, route));
     }

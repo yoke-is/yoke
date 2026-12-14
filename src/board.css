@@ -295,5 +295,14 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
   background: #f3f2ee; border: 1px solid var(--b-rule);
 }
 
+/* The same task editor can sit beside Chat without mounting the Board’s lanes. */
+.window.with-task-panel { grid-template-columns: var(--side-w, 232px) minmax(0, 1fr) 420px; }
+.board-view.task-panel { margin: 0; padding: 0; overflow: hidden; }
+.task-panel .board-content { height: 100%; }
+.board-view.task-panel .drawer { position: static; width: 100%; height: 100%; box-shadow: none; border: 0; }
+@media (max-width: 1000px) {
+  .window.with-task-panel { grid-template-columns: var(--side-w, 232px) minmax(0, 1fr); }
+  .board-view.task-panel { position: absolute; right: 0; top: 52px; bottom: 0; width: min(420px, 100vw); height: auto; z-index: 20; box-shadow: -4px 0 16px #15140f22; }
+}
 .board-view .drawer .comment-box { margin: 0 0 10px; }
 .board-view .bead-tabs button { display: inline-flex; align-items: center; gap: 5px; }

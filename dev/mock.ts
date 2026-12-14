@@ -208,7 +208,7 @@ const bead = (b: Record<string, unknown>) => ({
   description: "", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...b,
 });
 
-const MOCK_PERSON = { user_id: "user_mock", name: "Ana Lee", email: "ana@example.com", org: "org_mock", org_name: "Hooli hackathon" };
+const MOCK_PERSON = { user_id: "user_mock", name: params.has("firstsignin") ? "DROdio" : "Ana Lee", email: "ana@example.com", org: "org_mock", org_name: params.has("firstsignin") ? "Yoke project" : "Hooli hackathon" };
 let person: typeof MOCK_PERSON | null = params.has("signedin") ? MOCK_PERSON : null;
 let inviteTaken = false;
 
@@ -692,7 +692,6 @@ mockIPC(async (cmd, args) => {
       if (a.expectedUser !== person?.user_id) throw { kind: "account", message: "A different account is signed in now. Close this and try again." };
       return (person = null);
     case "auth_cancel_sign_in":
-    case "auth_manage_team":
       return null;
     // `?stopped`: the window opens stopped, as after a relaunch.
     case "stop_state":
@@ -835,7 +834,7 @@ mockIPC(async (cmd, args) => {
         if (params.get("remote") === "login") throw { kind: "unreachable", message: "user@imac: Permission denied (publickey,password)." };
         if (params.get("remote") === "refused") throw { kind: "unreachable", message: "ssh: connect to host imac port 22: Connection refused" };
         if (params.get("remote") === "dns") throw { kind: "unreachable", message: "ssh: Could not resolve hostname imac" };
-        if (params.get("remote") === "identity") throw { kind: "unreachable", message: "imac: Yoke couldn't confirm that the Mac answering is the one this Mac knows as imac. If it is, connect once in Terminal with `ssh -o HostKeyAlias=imac imac.local` and accept its key, then try again." };
+        if (params.get("remote") === "identity-unconfirmed") throw { kind: "unreachable", message: "imac: Yoke couldn't confirm that the Mac answering is the one this Mac knows as imac. If it is, connect once in Terminal with `ssh -o HostKeyAlias=imac imac.local` and accept its key, then try again." };
         if (params.get("remote") === "swarm-down") throw { kind: "failed", message: "kitchen daemon is not running" };
         throw { kind: "unreachable", message: "ssh: connect to host imac port 22: No route to host" };
       }
@@ -1325,6 +1324,8 @@ mockIPC(async (cmd, args) => {
       return instructionUpdates.act(cmd, String(a.id));
     case "set_default_instructions":
       setDefaultInstructions(a.text);
+      return null;
+    case "set_allocation":
       return null;
     case "set_guidelines":
       localStorage.setItem(GUIDELINES_KEY, a.text.trim());

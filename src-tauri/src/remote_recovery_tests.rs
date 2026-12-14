@@ -470,3 +470,28 @@ fn agent_request_recovery_is_recorded_in_the_sending_project() {
     let received = serde_json::to_string(&t.load(&target.id).unwrap()).unwrap();
     assert!(!received.contains("permission prompt cleared after Escape"));
 }
+
+#[test]
+fn a_failed_automatic_review_asks_the_person_nothing() {
+    let rig = Rig::new();
+    let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
+    fs::write(
+        rig.dir.path().join("peek.json"),
+        json!({"agent":"sous","state":"blocked","lines":["Permission required"]}).to_string(),
+    )
+    .unwrap();
+    let t = Threads::new(rig.bridge.store().dir());
+    let id = crate::store::new_id();
+    assert!(rig
+        .bridge
+        .send_background_review(&p, &id, "Review blocked tasks", &t)
+        .is_err());
+    assert!(rig.calls().iter().all(|c| c[0] != "ticket"));
+    let events = t.load(&p.id).unwrap();
+    assert!(
+        !serde_json::to_string(&events)
+            .unwrap()
+            .contains("needs-answer"),
+        "{events:?}"
+    );
+}

@@ -3,6 +3,7 @@ import { CircleAlert, Unplug } from "lucide";
 import { h } from "../dom";
 import type { Project } from "../logic";
 import { lastSeenRemote, type RemoteProblem } from "../remoteStatus";
+import { codeRuns } from "./codeSnippet";
 import { icon } from "./icons";
 
 export function remoteProblemNote(p: Project, problem: RemoteProblem): HTMLElement {
@@ -12,6 +13,7 @@ export function remoteProblemNote(p: Project, problem: RemoteProblem): HTMLEleme
     h("span", { class: "remote-problem-label" }, icon(problem.connected ? CircleAlert : Unplug), problem.label),
     time,
     h("p", { class: "remote-action" }, problem.action),
+    problem.detail ? h("p", { class: "remote-detail" }, ...codeRuns(problem.detail)) : null,
     problem.help ? remoteAccessHelp(p, problem.help) : null,
   );
 }

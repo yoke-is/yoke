@@ -252,7 +252,7 @@ impl Rooms {
         let base = self.relay.clone();
         let shown = self.threads.load(project).map_err(|e| e.to_string())?.len();
         let org = signed_in_org()?;
-        let id = relay::create(&base, &relay::clerk_token(), &org)?;
+        let id = relay::create_project(&base, &relay::clerk_token(), &org)?;
         let h = HostRoom::new(&self.dir, room::new_room(project, &base, &id, &org, shown))
             .map_err(|e| e.to_string())?;
         self.start(h);
@@ -497,24 +497,13 @@ fn signed_in_org() -> Result<String, String> {
     org_of(crate::auth::person().map_err(|e| e.to_string())?)
 }
 
-/// A person on no team yet can't fix that themselves: the team's owner adds their
-/// sign-in email, then a fresh sign-in offers the team to pick.
+/// Room creation requires the organization granted during OAuth consent.
 fn org_of(p: Option<crate::auth::Person>) -> Result<String, String> {
     match p {
-        None => Err("Sign in first to open a room.".into()),
-        Some(p) => match p.org.filter(|o| !o.is_empty()) {
-            Some(org) => Ok(org),
-            None => {
-                let who = if p.email.is_empty() {
-                    "the email you signed in with".to_string()
-                } else {
-                    p.email
-                };
-                Err(format!(
-                    "You're signed in, but not on a team yet. Ask the team's owner to add {who} to the team, then sign out, sign in again and pick the team."
-                ))
-            }
-        },
+        None => Err("Sign in first to share this project.".into()),
+        Some(p) => p.org.filter(|o| !o.is_empty()).ok_or_else(|| {
+            "Project access is not ready yet. Continue sign-in to finish preparing it.".into()
+        }),
     }
 }
 
@@ -558,18 +547,16 @@ mod tests {
     }
 
     #[test]
-    fn a_person_on_no_team_is_told_who_to_ask_and_with_which_email() {
+    fn sharing_requires_organization_grant_without_an_ask_owner_dead_end() {
         assert_eq!(org_of(Some(person(Some("org_1")))).unwrap(), "org_1");
         for org in [None, Some("")] {
-            let e = org_of(Some(person(org))).unwrap_err();
-            assert!(e.contains("Ask the team's owner"), "{e}");
-            assert!(e.contains("ada@example.com"), "{e}");
-            assert!(e.contains("sign in again"), "{e}");
+            let error = org_of(Some(person(org))).unwrap_err();
+            assert!(error.contains("Continue sign-in"), "{error}");
+            assert!(
+                !error.contains("team") && !error.contains("owner"),
+                "{error}"
+            );
         }
-        let mut no_email = person(None);
-        no_email.email.clear();
-        let e = org_of(Some(no_email)).unwrap_err();
-        assert!(e.contains("add the email you signed in with"), "{e}");
         assert!(org_of(None).unwrap_err().contains("Sign in first"));
     }
 
