@@ -20,6 +20,20 @@ it("offers a persistent identity guide with separately copyable public-key finge
   }
   const again = remoteProblemNote(p, problem); expect(again.querySelector("details")).toBe(guide); expect(guide.open).toBe(true);
 });
+it("shows the command an unconfirmed Mac's error carries as code with a copy button", async () => {
+  const write = vi.fn(async (_s: string) => {}); vi.stubGlobal("navigator", { clipboard: { writeText: write } });
+  const message = "can't reach imac: imac: Yoke couldn't confirm that the Mac answering is the one this Mac knows as imac. If it is, connect once in Terminal with `ssh -o HostKeyAlias=imac imac.local` and accept its key, then try again.";
+  const note = remoteProblemNote(p, remoteProblem(p, { kind: "unreachable", message })!); document.body.append(note);
+  expect(note.querySelector(".remote-action")?.textContent).toBe("Verify the identity of Pool House iMac before reconnecting.");
+  const chip = note.querySelector(".remote-detail code")!;
+  expect(chip.textContent).toBe("ssh -o HostKeyAlias=imac imac.local");
+  expect(note.querySelector(".remote-detail")!.textContent).not.toContain("`");
+  expect(note.querySelector(".remote-detail")!.textContent).not.toContain("can't reach imac:");
+  note.querySelector<HTMLButtonElement>('.remote-detail .code-chip button')!.click();
+  await vi.waitFor(() => expect(write).toHaveBeenLastCalledWith("ssh -o HostKeyAlias=imac imac.local"));
+  const plain = remoteProblemNote(p, remoteProblem(p, { kind: "unreachable", message: "Host key verification failed" })!);
+  expect(plain.querySelector(".remote-detail")).toBeNull();
+});
 it("places local diagnostics on the sender, links Settings, and never turns a saved address into a shell command", () => {
   const project = { ...p, id: "local-help", name: 'Mac $(touch /tmp/not-real)', kitchen: { ...p.kitchen, host: 'imac; echo unsafe' } };
   const problem = remoteProblem(project, { kind: "unreachable", message: "Permission denied (os error 13)" })!;
