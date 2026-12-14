@@ -29,6 +29,7 @@ pub mod hired_on;
 pub mod instruction_updates;
 pub mod instructions;
 pub mod kitchens;
+pub mod limit_move;
 pub mod links;
 mod memory_credits;
 pub mod memory_store;
