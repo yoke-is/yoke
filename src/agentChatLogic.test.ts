@@ -75,3 +75,15 @@ it("previews a table as its cell text", async () => {
   const { agentPreview } = await import("./agentChatLogic");
   expect(agentPreview({ ...agent, text: "| Check | Result |\n| --- | --- |\n| **tests** | 12 passed |" })).toBe("Check Result tests 12 passed");
 });
+
+it("keeps a second agent's question shown and counted after the viewer answers only the first", async () => {
+  const { NEEDS_ANSWER_MARKER, waitingOnYou } = await import("./thread");
+  const askA = { ...agent, id: "ask-a", from: { name: "Cook A", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nApprove my prompt?` };
+  const askB = { ...agent, id: "ask-b", from: { name: "Cook B", project: "p" }, text: `${NEEDS_ANSWER_MARKER}\nWhich branch?` };
+  const toA: ChatEvent = { ...sent, id: "to-a", cook: "Cook A", label: "Cook A", text: "Approved" };
+  const events = [askA, askB, toA];
+  expect(visibleChatEvents(events, false)).toEqual([askB, toA]);
+  expect(waitingOnYou(events, HOST)).toBe(1);
+  // A message to the Concierge, addressed to no agent, still answers every question before it.
+  expect(waitingOnYou([...events, { ...sent, id: "general", text: "Thanks both" }], HOST)).toBe(0);
+});

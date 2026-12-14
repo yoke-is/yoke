@@ -327,13 +327,24 @@ export function waitingOnYou(events: ChatEvent[], viewer: Author): number {
   return waitingAsks(events, viewer).length;
 }
 
-/** The marked questions newer than the viewer's last message in the thread, newest first. */
+/**
+ * The marked questions the viewer hasn't answered, newest first. The viewer's last message answers
+ * every question before it, except that a message to one agent answers only that agent's questions.
+ */
 export function waitingAsks(events: ChatEvent[], viewer: Author): ChatEvent[] {
   const asks: ChatEvent[] = [];
+  const answeredAgents = new Set<string>();
+  let wrote = false;
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
-    if ((e.type === "sent" || (e.type === "bot" && e.role === "me")) && sameAuthor(e.author ?? HOST, viewer)) break;
-    if (((e.type === "reply" && e.is_final) || e.type === "posted" || (e.type === "bot" && e.role === "bot") || e.type === "agent_chat") && needsAnswer(e.text)) asks.push(e);
+    if ((e.type === "sent" || (e.type === "bot" && e.role === "me")) && sameAuthor(e.author ?? HOST, viewer)) {
+      if (e.type !== "sent" || e.cook === undefined) break;
+      wrote = true;
+      answeredAgents.add(e.cook);
+      continue;
+    }
+    const open = e.type === "agent_chat" ? !answeredAgents.has(e.from.name) : !wrote && ((e.type === "reply" && e.is_final) || e.type === "posted" || (e.type === "bot" && e.role === "bot"));
+    if (open && "text" in e && needsAnswer(e.text)) asks.push(e);
   }
   return asks;
 }
