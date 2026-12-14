@@ -84,6 +84,19 @@ describe("status lights", () => {
     expect(lightOf(p)).toEqual({ color: "red", why: "Can't reach imac" });
   });
 
+  it("stays red for items that need the person while another Mac is only slow to answer", async () => {
+    vi.useFakeTimers();
+    const p = app.state.projects[0] as never;
+    app.state.status.set("p", busy);
+    chat.needsYou.set("p", 2);
+    // A good read first, so the timeout below is the first in a row.
+    answer([() => Promise.resolve(busy), () => Promise.reject({ kind: "timeout", message: "imac took too long to answer" })]);
+    startLights();
+    await vi.advanceTimersByTimeAsync(LIGHT_MS * 2);
+    expect(app.state.status.get("p")).toMatchObject({ kind: "timeout" });
+    expect(lightOf(p)).toEqual({ color: "red", why: "2 items need you" });
+  });
+
   it("replaces stale remote agents when their swarm stops answering", async () => {
     vi.useFakeTimers();
     app.state.status.set("p", busy);
