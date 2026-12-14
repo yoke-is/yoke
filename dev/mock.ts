@@ -1403,6 +1403,11 @@ mockIPC(async (cmd, args) => {
       const thumb = /\/(Drawing|Sketch)-/.test(path) && drawn ? `data:image/png;base64,${drawn}` : mockThumb();
       return { path, name: path.split("/").pop(), ...(/\.(png|jpe?g|gif|heic|webp)$/i.test(path) ? { thumb, image: thumb } : {}) };
     }
+    // `?nocapacity`: the estimate can't tell, so the person types the total.
+    case "capacity_estimate":
+      return params.has("nocapacity")
+        ? { agents: null, complete: false, hosts: [{ host: "local", agents: null }] }
+        : { agents: 12, complete: true, hosts: [{ host: "local", agents: 8 }, { host: "imac", agents: 4 }] };
     case "deploy_inspect":
       if (params.get("shipping") === "error") throw { kind: "failed", message: "mock offline" };
       return {
