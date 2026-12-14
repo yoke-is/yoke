@@ -62,6 +62,9 @@ while IFS=: read -r file rel; do
   fi
 done < <(grep -rEo 'include_(str|bytes)!\("[^"]+"\)' src-tauri --include='*.rs' |
   sed -E 's/include_(str|bytes)!\("([^"]+)"\)/\2/')
+# The scan reads only a literal path on the same line; any other include form must fail, not pass unread.
+unread=$(grep -rnE 'include_(str|bytes)!\(' src-tauri --include='*.rs' | grep -vE 'include_(str|bytes)!\("[^"]+"\)')
+[ -z "$unread" ] || { echo "FAIL can't read these includes (use a literal path on one line):"; echo "$unread"; fail=1; }
 [ "$found" = 1 ] || { echo "FAIL found no file outside src-tauri/ embedded by the Rust code"; fail=1; }
 
 exit $fail
