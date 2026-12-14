@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 // @ts-expect-error: plain .mjs script without type declarations
-import { authorizeUrl, checkSecret, checkTarget, claims, SCOPES, verdict, withTestingToken } from "./clerk-sign-in-e2e.mjs";
+import { authorizeUrl, checkSecret, checkTarget, claims, SCOPES, verdict, waiveCaptcha, withTestingToken } from "./clerk-sign-in-e2e.mjs";
 
 const jwt = (body: string) => ["h", Buffer.from(body).toString("base64url"), "s"].join(".");
 
@@ -66,5 +66,12 @@ describe("clerk sign-in e2e harness", () => {
   it("mints testing tokens only with a development secret key", () => {
     expect(() => checkSecret("sk_test_abc")).not.toThrow();
     for (const key of ["sk_live_abc", "", undefined]) expect(() => checkSecret(key)).toThrow(/development instance/);
+  });
+
+  it("waives only a refused bot check, in the response or the client, and leaves other text alone", () => {
+    expect(JSON.parse(waiveCaptcha('{"response":{"captcha_bypass":false,"id":"x"}}'))).toEqual({ response: { captcha_bypass: true, id: "x" } });
+    expect(JSON.parse(waiveCaptcha('{"client":{"captcha_bypass":false}}'))).toEqual({ client: { captcha_bypass: true } });
+    const unchanged = ['{"response":{"captcha_bypass":true}}', '{"response":{"id":"x"}}', "not json", "null"];
+    for (const body of unchanged) expect(waiveCaptcha(body)).toBe(body);
   });
 });

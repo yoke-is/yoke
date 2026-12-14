@@ -48,6 +48,16 @@ export function withTestingToken(url, token) {
   return u.href;
 }
 
+/** A Frontend API answer with Clerk's bot check waived, as @clerk/testing does; other text as is. */
+export function waiveCaptcha(body) {
+  let json;
+  try { json = JSON.parse(body); } catch { return body; }
+  let changed = false;
+  for (const k of ["response", "client"])
+    if (json?.[k]?.captcha_bypass === false) { json[k].captcha_bypass = true; changed = true; }
+  return changed ? JSON.stringify(json) : body;
+}
+
 /** Only a development instance's secret key may mint testing tokens here. */
 export function checkSecret(key) {
   if (!/^sk_test_/.test(key ?? "")) throw new Error("CLERK_SECRET_KEY must be a development instance key (sk_test_...)");
@@ -100,21 +110,28 @@ async function main([mode, email, profile, prefix]) {
     const secret = process.env.CLERK_SECRET_KEY;
     if (secret) {
       checkSecret(secret);
-      const t = await getJson("https://api.clerk.com/v1/testing_tokens", { method: "POST", headers: { authorization: `Bearer ${secret}` } });
-      if (!t.token) throw new Error(`testing token refused: ${t.errors?.[0]?.code ?? t.error ?? "no token"}`);
-      // As @clerk/testing does: every Frontend API call carries the token, and the bot check is waived.
+      // Testing tokens are short-lived: mint one, and a fresh one when it is within 20 s of expiring.
+      let t = null;
+      const token = async () => {
+        if (t && Date.now() / 1000 < t.expires_at - 20) return t.token;
+        const next = await getJson("https://api.clerk.com/v1/testing_tokens", { method: "POST", headers: { authorization: `Bearer ${secret}` } });
+        if (!next.token) throw new Error(`testing token refused: ${next.errors?.[0]?.code ?? next.error ?? "no token"}`);
+        t = { token: next.token, expires_at: Number.isFinite(next.expires_at) ? next.expires_at : Date.now() / 1000 + 60 };
+        log("TESTING TOKEN minted");
+        return t.token;
+      };
+      await token();
+      // Every Frontend API call carries the token, and the bot check is waived in the answers.
       await ctx.route(`${issuer}/v1/**`, async (route) => {
-        const res = await route.fetch({ url: withTestingToken(route.request().url(), t.token) });
-        let body = await res.text();
         try {
-          const json = JSON.parse(body);
-          if (json?.response?.captcha_bypass === false) json.response.captcha_bypass = true;
-          if (json?.client?.captcha_bypass === false) json.client.captcha_bypass = true;
-          body = JSON.stringify(json);
-        } catch {}
-        await route.fulfill({ response: res, body });
+          const res = await route.fetch({ url: withTestingToken(route.request().url(), await token()) });
+          const json = /json/.test(res.headers()["content-type"] ?? "");
+          await route.fulfill(json ? { response: res, body: waiveCaptcha(await res.text()) } : { response: res });
+        } catch (e) {
+          log("TESTING TOKEN route:", String(e?.message ?? e).split("\n")[0].slice(0, 120));
+          await route.continue().catch(() => {});
+        }
       });
-      log("TESTING TOKEN on (expires", new Date(t.expires_at * 1000).toISOString().slice(11, 19) + ")");
     }
     const page = ctx.pages()[0] ?? (await ctx.newPage());
     const origins = new Set();
