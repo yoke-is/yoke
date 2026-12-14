@@ -133,7 +133,8 @@ export async function draw(p: Project) {
     notes.set(p.id,{kind:"error",text:"Only the host can attach sketches."});render();return;
   }
   if (document.querySelector(".composer-wrap")) {
-    let frozen: { key: string; path: string } | null = null;
+    // `image` is kept once attached, so a retry after the editable half failed attaches only that half.
+    let frozen: { key: string; path: string; image?: Attachment } | null = null;
     openInlineSketch(p.id, {
       load: () => call("sketch_draft", { id: p.id, draft: null, clear: false }),
       save: draft => call("sketch_draft", { id: p.id, draft, clear: draft === null }),
@@ -145,7 +146,7 @@ export async function draw(p: Project) {
         const key = JSON.stringify(draft);
         if (frozen?.key !== key) frozen = { key, path: await call<string>("drawing_save", { png: await blobToBase64(png), scene: draft.scene }) };
         if (!connectionsRunning()) throw new Error("stopped");
-        const image = await call<Attachment>("chat_attach", { id: p.id, path: frozen.path });
+        const image = frozen.image ??= await call<Attachment>("chat_attach", { id: p.id, path: frozen.path });
         if (!connectionsRunning()) throw new Error("stopped");
         const editable = await call<Attachment>("chat_attach", { id: p.id, path: frozen.path.replace(/\.png$/, ".excalidraw") });
         image.name = draft.note.trim() || "Sketch feedback";
