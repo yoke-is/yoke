@@ -151,7 +151,7 @@ function parseBlocks(src: string): Block[] {
       continue;
     }
     // A host's thread names its images by reference (chatImages.ts), with their data URL's length.
-    const image = /^!\[([^\]\n]*)\]\((data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}|yoke-image:[A-Za-z0-9]+\.\d+\.\d+\.(\d+))\)$/.exec(line.trim());
+    const image = /^!\[([^\]\n]*)\]\((data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}|yoke-image:[A-Za-z0-9]+\.\d+\.\d+\.(\d+)(?:\.\d+\.\d+)?)\)$/.exec(line.trim());
     if (image) {
       flushPara();
       flushList();

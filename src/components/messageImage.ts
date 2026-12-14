@@ -22,15 +22,19 @@ function whenNear(el: Element, show: () => void) {
 
 /** Embedded raster images never fetch a remote URL or depend on the sender's filesystem. */
 export function messageImage(src: string, alt: string): HTMLElement {
-  const ready = imageRef(src) ? loadedImage(src) : src;
+  const ref = imageRef(src);
+  const ready = ref ? loadedImage(src) : src;
   const lazy = ready === undefined;
-  const img = h("img", lazy ? { alt } : { src: ready, alt, loading: "lazy" }) as HTMLImageElement;
-  const button = h("button", { type: "button", class: lazy ? "message-image loading" : "message-image", "aria-label": `Enlarge ${alt || "image"}` }, img);
+  // Until it arrives, a blank picture of the image's own size takes its place, so the layout
+  // is the same before and after and nothing above the view moves.
+  const stand = lazy && ref?.size ? `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${ref.size.width}" height="${ref.size.height}"/>`)}` : undefined;
+  const img = h("img", lazy ? (stand ? { src: stand, alt } : { alt }) : { src: ready, alt, loading: "lazy" }) as HTMLImageElement;
+  const button = h("button", { type: "button", class: lazy ? (stand ? "message-image loading sized" : "message-image loading") : "message-image", "aria-label": `Enlarge ${alt || "image"}` }, img);
   let shown = ready ?? null;
   if (lazy) {
     whenNear(button, () => {
       imageData(src).then(
-        (data) => { shown = data; img.src = data; button.classList.remove("loading"); },
+        (data) => { shown = data; img.src = data; button.classList.remove("loading", "sized"); },
         () => { button.classList.remove("loading"); button.classList.add("missing"); button.disabled = true; img.alt = `${alt || "Image"} (couldn't load)`; },
       );
     });

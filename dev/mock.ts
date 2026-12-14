@@ -313,14 +313,33 @@ function wire<T>(cmd: string, value: T): T {
   return JSON.parse(json) as T;
 }
 const IMAGE_LINE = /^!\[([^\]\n]*)\]\((data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2})\)$/;
+/** A PNG, GIF or JPEG's size from its header, as chat.rs's `image_size` reads it. */
+function headerSize(data: string): string {
+  const b = atob(data.slice(data.indexOf(",") + 1));
+  const at = (i: number) => b.charCodeAt(i);
+  const be16 = (i: number) => (at(i) << 8) | at(i + 1);
+  if (b.startsWith("\x89PNG")) return `.${(be16(16) << 16) | be16(18)}.${(be16(20) << 16) | be16(22)}`;
+  if (b.startsWith("GIF8")) return `.${at(6) | (at(7) << 8)}.${at(8) | (at(9) << 8)}`;
+  if (at(0) === 0xff && at(1) === 0xd8) {
+    for (let pos = 2; pos + 9 <= b.length && at(pos) === 0xff;) {
+      const m = at(pos + 1);
+      if (m === 0xff) pos++;
+      else if (m >= 0xc0 && m <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(m)) return `.${be16(pos + 7)}.${be16(pos + 5)}`;
+      else if (m === 0xd9 || m === 0xda) break;
+      else pos += 2 + be16(pos + 2);
+    }
+  }
+  return "";
+}
 /** The events at `from` on in thread `id` as the window gets them: each image a reference
- *  (`yoke-image:<thread>.<index>.<n>.<length>`), as chat.rs's `refer_images` sends them. */
+ *  (`yoke-image:<thread>.<index>.<n>.<length>[.<width>.<height>]`), as chat.rs's
+ *  `refer_images` sends them. */
 function referImages(id: string, events: ChatEvent[], from = 0): ChatEvent[] {
   return events.map((e, i) => {
     let n = 0;
     const refer = (text: string) => text.split("\n").map((line) => {
       const m = IMAGE_LINE.exec(line.trim());
-      return m ? `![${m[1]}](yoke-image:${id}.${from + i}.${n++}.${m[2].length})` : line;
+      return m ? `![${m[1]}](yoke-image:${id}.${from + i}.${n++}.${m[2].length}${headerSize(m[2])})` : line;
     }).join("\n");
     const x = { ...e } as ChatEvent & { text?: string; context?: string };
     if (typeof x.text === "string") x.text = refer(x.text);
