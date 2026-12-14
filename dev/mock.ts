@@ -1304,6 +1304,8 @@ mockIPC(async (cmd, args) => {
     case "set_default_instructions":
       setDefaultInstructions(a.text);
       return null;
+    case "set_allocation":
+      return null;
     case "set_guidelines":
       localStorage.setItem(GUIDELINES_KEY, a.text.trim());
       return null;

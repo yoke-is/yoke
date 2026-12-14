@@ -45,6 +45,16 @@ pub struct Project {
     pub improving: bool,
 }
 
+/// The window's split of agents across its projects: whole-percent shares by project id
+/// that add up to 100, and the agent total the person typed, if any.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Allocation {
+    #[serde(default)]
+    pub shares: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub agents: Option<u32>,
+}
+
 impl Project {
     pub fn is_local(&self) -> bool {
         self.kitchen.host == LOCAL
@@ -317,6 +327,21 @@ impl Store {
         let tmp = path.with_extension("md.tmp");
         fs::write(&tmp, text.trim().to_string() + "\n")?;
         fs::rename(tmp, path)
+    }
+
+    /// How the person split the agents across projects; the default (no shares) until the
+    /// window first saves one, or when the file can't be read.
+    pub fn allocation(&self) -> Allocation {
+        read_json(&self.path("allocation.json"))
+            .unwrap_or_else(|e| {
+                eprintln!("yoke: allocation.json unreadable, sending without it: {e}");
+                None
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn set_allocation(&self, a: &Allocation) -> io::Result<()> {
+        write_json(&self.path("allocation.json"), a)
     }
 
     /// `None` until the first save: that is the first-run signal.
