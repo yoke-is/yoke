@@ -51,6 +51,8 @@ fn private_v4(a: std::net::Ipv4Addr) -> bool {
 
 /// A page only the host's own Mac or network can reach: loopback, private, link-local and
 /// carrier-grade NAT addresses, local-only name suffixes, and single-label intranet names.
+/// This reads the address as written: a public name whose DNS points at a private address still
+/// passes. A redirect to another origin is stopped by the wrapper's frame-src instead.
 fn host_only(url: &tauri::Url) -> bool {
     let Some(host) = url.host_str() else {
         return true;
@@ -68,17 +70,21 @@ fn host_only(url: &tauri::Url) -> bool {
         }
         Err(_) => {
             let name = host.trim_end_matches('.').to_ascii_lowercase();
-            !name.contains('.') || LOCAL_SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
+            !name.contains('.')
+                || LOCAL_SUFFIXES
+                    .iter()
+                    .any(|suffix| name.ends_with(suffix) || name == suffix[1..])
         }
     }
 }
 
 /// A guest's window runs on the guest's own Mac, so a page on the host's machine or intranet
-/// would load from the guest's network instead: refused.
-pub fn guest_may_open(text: &str) -> Result<()> {
-    if host_only(&target(text)?) {
+/// would load from the guest's network instead: refused for a guest, allowed for the host.
+pub fn viewer_may_open(guest: bool, text: &str) -> Result<()> {
+    if guest && host_only(&target(text)?) {
         return Err(BridgeError::Invalid(
-            "This page is on the host's own Mac or network. Only the host can load it.".into(),
+            "This page's address is on the host's own Mac or network. Only the host can load it."
+                .into(),
         ));
     }
     Ok(())
@@ -294,6 +300,7 @@ mod tests {
             "http://host.docker.internal/",
             "http://nas.home/",
             "http://printer.home.arpa/",
+            "http://home.arpa/",
             "http://intranet/",
             "http://wiki./",
             "http://127.0.0.1/",
@@ -309,7 +316,11 @@ mod tests {
             "http://[fe80::1]/",
             "http://[::ffff:10.0.0.1]/",
         ] {
-            assert!(guest_may_open(url).is_err(), "{url} should be host-only");
+            assert!(
+                viewer_may_open(true, url).is_err(),
+                "{url} should be host-only"
+            );
+            assert!(viewer_may_open(false, url).is_ok(), "the host loads {url}");
         }
     }
 
@@ -318,13 +329,18 @@ mod tests {
         for url in [
             "https://example.com/",
             "https://lan.example.com/",
+            "https://10.example.com/",
+            "https://100.64.example.com/",
             "https://internal.example/",
             "http://100.128.0.1/",
             "http://100.63.255.255/",
             "http://8.8.8.8/",
             "http://[2001:db8::1]/",
         ] {
-            assert!(guest_may_open(url).is_ok(), "{url} should be loadable");
+            assert!(
+                viewer_may_open(true, url).is_ok(),
+                "{url} should be loadable"
+            );
         }
     }
 }
