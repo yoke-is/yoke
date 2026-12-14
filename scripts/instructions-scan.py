@@ -15,7 +15,7 @@ import tempfile
 import urllib.request
 
 KEY_TITLE = "Exa API key (Yoke)"
-MISSING_KEY = "Add an Exa API key to turn on the weekly scan"
+MISSING_KEY = "The weekly scan needs an Exa API key in your Yoke vault."
 QUERY = ("Latest useful best practices for AGENTS.md and CLAUDE.md agent instruction "
          "files, official OpenAI Codex and Claude Code documentation, agents.md "
          "specification, and practitioner research from the last six months")

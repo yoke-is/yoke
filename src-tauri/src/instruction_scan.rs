@@ -18,6 +18,13 @@ fn unavailable() -> Status {
     }
 }
 
+fn not_set_up() -> Status {
+    Status {
+        state: "not-set-up",
+        message: "",
+    }
+}
+
 fn metadata(text: &str) -> Status {
     let Ok(serde_json::Value::Array(items)) = serde_json::from_str(text) else {
         return unavailable();
@@ -33,12 +40,27 @@ fn metadata(text: &str) -> Status {
     } else {
         Status {
             state: "missing-key",
-            message: "Add an Exa API key to turn on the weekly scan",
+            message: "The weekly scan needs an Exa API key in your Yoke vault.",
         }
     }
 }
 
 pub fn status() -> Status {
+    let Some(home) = std::env::var_os("HOME") else {
+        return not_set_up();
+    };
+    status_with(
+        &Path::new(&home).join(".local/bin/yoke-op"),
+        Path::new(&home),
+    )
+}
+
+/// A Mac without the vault helper has no weekly scan to report on: an error
+/// there would ask the person to fix a connection they never had.
+fn status_with(helper: &Path, home: &Path) -> Status {
+    if !helper.is_file() {
+        return not_set_up();
+    }
     let gate = &crate::onepassword::GATE;
     if gate.is_stopped() {
         return Status {
@@ -46,11 +68,7 @@ pub fn status() -> Status {
             message: "The weekly scan is paused while everything is stopped.",
         };
     }
-    let Some(home) = std::env::var_os("HOME") else {
-        return unavailable();
-    };
-    let helper = Path::new(&home).join(".local/bin/yoke-op");
-    let Some(program) = helper.to_str().filter(|_| helper.is_file()) else {
+    let Some(program) = helper.to_str() else {
         return unavailable();
     };
     let args: Vec<String> = ["item", "list", "--vault", "Yoke", "--format", "json"]
@@ -61,7 +79,7 @@ pub fn status() -> Status {
         Spec {
             program,
             args: &args,
-            cwd: Path::new(&home),
+            cwd: home,
             path: &exec::path_for(&[program]),
             stdin: None,
             timeout: Duration::from_secs(30),
@@ -83,7 +101,7 @@ mod tests {
         assert_eq!(metadata("[]").state, "missing-key");
         assert_eq!(
             metadata("[]").message,
-            "Add an Exa API key to turn on the weekly scan"
+            "The weekly scan needs an Exa API key in your Yoke vault."
         );
     }
 
@@ -98,6 +116,14 @@ mod tests {
         assert!(!serde_json::to_string(&view)
             .unwrap()
             .contains("never-show-this"));
+    }
+
+    #[test]
+    fn a_mac_without_the_vault_helper_is_not_set_up_and_shows_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let view = status_with(&dir.path().join(".local/bin/yoke-op"), dir.path());
+        assert_eq!(view.state, "not-set-up");
+        assert_eq!(view.message, "");
     }
 
     #[test]

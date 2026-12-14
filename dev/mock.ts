@@ -1219,7 +1219,7 @@ mockIPC(async (cmd, args) => {
       return rows;
     }
     case "instruction_scan_status":
-      return { state: "missing-key", message: "Add an Exa API key to turn on the weekly scan" };
+      return { state: "missing-key", message: "The weekly scan needs an Exa API key in your Yoke vault." };
     case "instruction_updates":
       return instructionUpdates.list();
     case "instruction_update_accept":
