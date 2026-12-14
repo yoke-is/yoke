@@ -1,5 +1,6 @@
 import { HOST, inlineText, stripMarkers, waitingAsks, type Author, type ChatEvent } from "./thread";
 import { parseMarkdown } from "./markdown";
+import { LOCAL } from "./logic";
 
 /** A standalone agent activity record, optionally marked as needing a human answer. */
 export interface AgentChat {
@@ -11,6 +12,19 @@ export interface AgentChat {
   text: string;
   activity?: "ticket" | "report" | "hired" | "clocked_out";
   observed?: boolean;
+}
+
+/** "this Mac → imac": where each end of an exchange runs, when they're on different Macs. A Mac
+ *  the record names wins; otherwise it's the Mac running that end's project. An end whose project
+ *  isn't known here gives no label rather than a guess. */
+export function agentChatMacs(e: AgentChat, projects: { id: string; kitchen: { host: string } }[]): string {
+  const mac = (end: AgentChat["from"]) => {
+    if (end.mac) return end.mac;
+    const host = projects.find((p) => p.id === end.project)?.kitchen.host;
+    return host === undefined ? null : host === LOCAL ? "this Mac" : host;
+  };
+  const from = mac(e.from), to = mac(e.to);
+  return from && to && from !== to ? `${from} → ${to}` : "";
 }
 
 /** Routine activity is opt-in; questions still waiting on this viewer remain visible. */

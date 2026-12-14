@@ -211,3 +211,23 @@ it("describes roster observations without attributing an unrecorded lifecycle ac
   expect([...document.querySelectorAll('.agent-chat-direction')].map((n) => n.textContent)).toEqual(["engjoined the roster", "engleft the roster"]);
   expect(document.querySelector('details.agent-chat')?.hasAttribute('open')).toBe(false);
 });
+
+it("names the Macs of a real cross-Mac exchange from its projects, and none for a same-Mac one", async () => {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./chatView");
+  const { saveAgentChats } = await import("../agentChatLogic");
+  saveAgentChats("local-host", true);
+  const pool = { id: "pool", name: "Pool House", folder: "/p", kitchen: { host: "imac", name: "pool" } };
+  app.state.projects = [p, pool];
+  try {
+    chat.threads.set("p", [
+      { type: "agent_chat", id: "out", at: 2, from: { name: "AD", project: "p" }, to: { name: "AP", project: "pool" }, text: "Check the relay" },
+      { type: "agent_chat", id: "local", at: 3, from: { name: "AD", project: "p" }, to: { name: "cook", project: "p" }, activity: "ticket", text: "Build it" },
+    ]);
+    const view = chatView(p as never);
+    const macs = [...view.querySelectorAll("details.agent-chat")].map((r) => r.querySelector(".agent-chat-mac")?.textContent ?? null);
+    expect(macs).toEqual(["this Mac → imac", null]);
+  } finally {
+    app.state.projects = [p];
+  }
+});
