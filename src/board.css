@@ -72,7 +72,7 @@
 /* A long owner's name ends in an ellipsis; the tooltip has it whole. */
 .board-view .card .s .worker { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 
-.board-view .chip, .board-view .drawer .chip {
+.board-view .chip:not(:where(.task-id-pill)), .board-view .drawer .chip:not(:where(.task-id-pill)) {
   display: inline-flex; align-items: center; gap: 5px;
   font: 500 11.5px/1 ui-monospace, "SF Mono", Menlo, monospace; padding: 3px 7px 3px 6px;
   border-radius: 5px; background: #fff; border: 1px solid var(--b-rule); color: var(--ink); white-space: nowrap;
@@ -91,7 +91,7 @@
 .board-view .board-hint { text-align: center; color: var(--b-faint); margin: 0 0 16px; }
 
 .board-view .drawer {
-  position: absolute; top: 0; right: 0; bottom: 0; width: min(420px, 90%); overflow-y: auto;
+  position: absolute; top: 0; right: 0; bottom: 0; width: min(max(420px, 50vw), 100%); overflow-y: auto;
   background: #fff; border-left: 1px solid var(--b-rule); box-shadow: -8px 0 24px rgba(21, 20, 15, 0.08);
   padding: 14px 20px 24px;
 }
@@ -131,7 +131,6 @@
 
 .board-view .drawer .mentions-list .snippet { margin-top: 2px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .board-view .drawer .mentions-list .snippet code { font: 12px ui-monospace, "SF Mono", monospace; }
-.board-view .drawer .mentions-list .bead-pill { display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; border-radius: 6px; background: var(--side); box-shadow: inset 0 0 0 1px var(--rule); font: 500 11.5px/1.5 ui-monospace, "SF Mono", monospace; vertical-align: 1px; }
 .board-view .drawer .comment { border-top: 1px solid var(--b-rule); padding: 8px 0; font-size: 13px; }
 .board-view .drawer .comment .who { color: var(--b-faint); font-size: 11.5px; }
 .board-view .drawer .comment .who b { color: var(--ink); }
@@ -141,7 +140,7 @@
 /* Priority chiclet (P0 red … P3 gray, P4 outlined) and the menu it opens; size is a muted code. */
 /* The pill shape, shared by the priority chiclet and the panel's size. */
 .board-view .prio, .bead-pill .prio, .board-view .size-pill {
-  display: inline-flex; align-items: center; justify-content: center; min-width: 22px; padding: 2px 4px; border-radius: 3px; white-space: nowrap;
+  display: inline-flex; align-items: center; justify-content: center; min-width: 22px; padding: 2px 4px; border-radius: var(--radius-chip); white-space: nowrap;
   font: 700 10.5px/1 system-ui, sans-serif; font-variant-numeric: tabular-nums;
 }
 .board-view .prio, .bead-pill .prio { color: #fff; background: var(--pc); border: 1px solid var(--pc); }
@@ -203,19 +202,19 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 
 .board-view .board-content { display: contents; }
 
-/* Details · Canvas: square tabs, the open one marked with an amber rule. */
+/* Details · Canvas: tabs, the open one marked with an amber rule. */
 .board-view .bead-tabs { display: flex; gap: 2px; margin-left: 10px; margin-right: auto; }
 .board-view .bead-tabs button {
-  background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0;
+  background: none; border: 0; border-bottom: 2px solid transparent; border-radius: var(--radius-chip);
   padding: 4px 8px; font: 500 12.5px/1.2 system-ui, sans-serif; color: var(--b-muted); cursor: pointer;
 }
 .board-view .bead-tabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--amber); }
 
-/* Epic rank: #N in the corner, a menu to pick another, and drag between epics. Square corners. */
+/* Epic rank: #N in the corner, a menu to pick another, and drag between epics. */
 .board-view .epic { position: relative; }
 .board-view .epic[data-drag] { cursor: grab; }
 .board-view .epic .rank {
-  position: absolute; top: 8px; right: 9px; padding: 2px 5px; border-radius: 0;
+  position: absolute; top: 8px; right: 9px; padding: 2px 5px; border-radius: var(--radius-chip);
   font: 600 11px/1 system-ui, sans-serif; color: var(--ink); background: #f1f0ec;
 }
 .board-view .epic .rank[role="button"] { cursor: pointer; }
@@ -231,19 +230,19 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .epic-ghost .kind, .epic-ghost .epic-board, .epic-ghost .s, .epic-ghost .rank { display: none; }
 .board-view .rank-menu {
   position: absolute; z-index: 5; display: flex; flex-direction: column; width: 190px; max-height: 320px; overflow-y: auto; padding: 4px;
-  background: #fff; border-radius: 0; box-shadow: 0 0 0 1px var(--b-rule), 0 8px 24px rgba(21, 20, 15, 0.12);
+  background: #fff; border-radius: var(--radius-control); box-shadow: 0 0 0 1px var(--b-rule), 0 8px 24px rgba(21, 20, 15, 0.12);
 }
 .board-view .rank-menu button {
-  display: flex; align-items: baseline; gap: 8px; text-align: left; height: 28px; padding: 0 8px; line-height: 28px; border: 0; border-radius: 0;
+  display: flex; align-items: baseline; gap: 8px; text-align: left; height: 28px; padding: 0 8px; line-height: 28px; border: 0; border-radius: var(--radius-chip);
   background: transparent; font-size: 12.5px; color: var(--ink); cursor: pointer; min-width: 0;
 }
 .board-view .rank-menu button b { flex: none; width: 26px; font-weight: 600; }
 .board-view .rank-menu button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--b-muted); }
 .board-view .rank-menu button:hover, .board-view .rank-menu button:focus-visible { background: #f1f0ec; }
 .board-view .rank-menu button[aria-checked="true"] { box-shadow: inset 3px 0 0 var(--amber); }
-/* An epic holding an open P0 shows first: this says why. Square, in the blocked red. */
+/* An epic holding an open P0 shows first: this says why, in the blocked red. */
 .board-view .epic .kind .p0-inside {
-  margin-left: 6px; padding: 1px 4px; border: 1px solid var(--bad, #a61b1b); border-radius: 0;
+  margin-left: 6px; padding: 1px 4px; border: 1px solid var(--bad, #a61b1b); border-radius: var(--radius-chip);
   color: var(--bad, #a61b1b); letter-spacing: 0.04em;
 }
 
@@ -282,6 +281,9 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .board-view .card { user-select: none; }
 .board-view .card > button.t { display: block; width: 100%; padding: 0; text-align: left; cursor: pointer; }
 
+.mention-media { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+.mention-media .message-media { margin: 0; }
+.mention-media .message-image img { width: 80px; height: 60px; object-fit: contain; }
 .board-view .risk-pill {
   display: inline-flex; align-items: center; padding: 2px 6px; border-radius: 4px;
   font: 500 11.5px/1.3 system-ui, sans-serif; color: var(--ink, #15140F);

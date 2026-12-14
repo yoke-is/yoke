@@ -10,7 +10,9 @@ import { agents, refreshBrief } from "../agents";
 import { enterFailed, typedOutcome, type Typed, agentName, agentTone, clockSeconds, kindOf, liveHeader, shouldFollow, tickClock, type Clock } from "../agentLogic";
 import { controlContext, withContext } from "../context";
 import { blobToBase64 } from "../base64";
-import { h } from "../dom";
+import { h, keepingFocus } from "../dom";
+import { liveOwnerLine, ownerTitle } from "../ownerLogic";
+import { markdown } from "./markdownView";
 import type { AgentState, Project, UiError } from "../logic";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
@@ -31,6 +33,7 @@ interface Live {
   el: HTMLElement;
   screen: HTMLPreElement;
   header: HTMLElement;
+  headerText?: string;
   title: HTMLElement;
   error: HTMLElement;
   control: HTMLElement;
@@ -70,7 +73,7 @@ export function openLive(p: Project, cook: string) {
     live.follow = shouldFollow(screen.scrollTop, screen.clientHeight, screen.scrollHeight);
   });
   screen.textContent = "Reading the screen…";
-  const header = h("p", { class: "live-line" });
+  const header = h("div", { class: "live-line" });
   const title = h("span", { class: "live-name" });
   const error = h("p", { class: "live-error", role: "status" });
   // The pop-out's own note: each screen read clears `error`, which would wipe it.
@@ -161,13 +164,29 @@ function paint() {
   const kind = kindOf(a?.backend);
   live.title.className = `live-name ${a ? `${agentTone(a)} mark-${markColor(live.project.id, a).color}` : "idle mark-gray"}`;
   const shown = agentName(live.project, a ?? { name: live.cook }, agents.aliases[live.project.id]);
-  live.title.replaceChildren(kind ? kindIcon(kind) : "", h("b", shown === live.cook ? {} : { title: `kitchen name: ${live.cook}` }, shown));
+  const owned = liveOwnerLine(a?.owner, live.project.kitchen.host, state.role === "guest");
+  live.title.replaceChildren(kind ? kindIcon(kind) : "", h("b", shown === live.cook ? {} : { title: `Agent name: ${live.cook}` }, shown), owned && a?.owner ? h("span", { class: "live-owner", title: ownerTitle(a.owner, state.role === "guest") }, ` · ${owned}`) : "");
   const brief = agents.briefs.get(live.project.id);
   const busy = (live.lastState ?? a?.state) === "busy";
   const ticket = busy && a?.active ? brief?.tickets[a.active] || a.active : null;
   live.clock = live.fresh ? tickClock(live.clock, a?.active ?? null, a?.active_seconds, Date.now()) : null;
   const seconds = busy && live.clock ? clockSeconds(live.clock, Date.now()) : null;
-  live.header.textContent = liveHeader({ busy, ticket, seconds, lastReport: brief?.last_reports[live.cook] ?? null });
+  // Both fields summarize kitchen messages, so use the same Markdown renderer as chat.
+  const line = liveHeader({ busy, ticket, seconds, lastReport: brief?.last_reports[live.cook] ?? null }).replace(/[\r\n]+/g, " ");
+  if (line !== live.headerText) {
+    const header = live.header;
+    const next = h("div", {}, ...markdown(line));
+    // Clock updates keep an unchanged link's element and keyboard focus.
+    const links = [...header.querySelectorAll<HTMLElement>("a[data-href]")];
+    keepingFocus(() => {
+      for (const link of next.querySelectorAll<HTMLElement>("a[data-href]")) {
+        const at = links.findIndex((old) => old.dataset.href === link.dataset.href && old.innerHTML === link.innerHTML);
+        if (at !== -1) link.replaceWith(links.splice(at, 1)[0]);
+      }
+      header.replaceChildren(next);
+    });
+    live.headerText = line;
+  }
 }
 
 async function peek() {
