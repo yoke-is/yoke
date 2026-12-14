@@ -12,11 +12,12 @@ use crate::preamble;
 use crate::quote::{sh_join, sh_quote};
 use crate::store::{self, Config, KitchenRef, Project, Store, ToolPaths, LOCAL};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -44,6 +45,8 @@ pub enum BridgeError {
     /// Output didn't look like what the tool documents.
     Parse(String),
     Invalid(String),
+    /// Recovery stopped before a ticket could be dispatched.
+    NotDelivered(String),
     Store(String),
     /// A refusal worded for the person; the UI may show it as is.
     Refused(String),
@@ -58,6 +61,7 @@ impl std::fmt::Display for BridgeError {
             BridgeError::Timeout(d) => write!(f, "timed out: {d}"),
             BridgeError::Parse(d) => write!(f, "unexpected output: {d}"),
             BridgeError::Invalid(d) => write!(f, "{d}"),
+            BridgeError::NotDelivered(d) => write!(f, "{d}"),
             BridgeError::Store(d) => write!(f, "settings: {d}"),
             BridgeError::Refused(d) => write!(f, "{d}"),
         }
@@ -194,6 +198,8 @@ pub fn chief_of_staff(project: &Project) -> (&KitchenRef, &'static str) {
     (&project.kitchen, "sous")
 }
 
+type RecoveryLocks = HashMap<(String, String, String), Arc<Mutex<()>>>;
+
 pub struct KitchenBridge {
     store: Store,
     config: Mutex<Config>,
@@ -210,6 +216,7 @@ pub struct KitchenBridge {
     /// in this app. It serializes all of them; each is one file copy with the
     /// call timeout.
     canvas_lock: Mutex<()>,
+    recovery_locks: Mutex<RecoveryLocks>,
 }
 
 impl KitchenBridge {
@@ -253,6 +260,7 @@ impl KitchenBridge {
             last_lookup: Mutex::new(None),
             guest: AtomicBool::new(false),
             canvas_lock: Mutex::new(()),
+            recovery_locks: Mutex::new(HashMap::new()),
         }
     }
 
@@ -878,12 +886,69 @@ impl KitchenBridge {
         author: &Author,
         id: &str,
     ) -> Result<Sent> {
+        let threads = crate::chat::Threads::new(self.store.dir());
+        self.send_ticket_in_thread(
+            project,
+            agent,
+            text,
+            context,
+            author,
+            id,
+            &project.id,
+            &threads,
+        )
+    }
+
+    /// Preserve recovery activity in the project that initiated the message.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn send_ticket_in_thread(
+        &self,
+        project: &Project,
+        agent: &str,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+        id: &str,
+        thread: &str,
+        threads: &crate::chat::Threads,
+    ) -> Result<Sent> {
         check_id(id)?;
         crate::agents::check_cook(agent)?;
         if text.trim().is_empty() {
             return Err(BridgeError::Invalid("empty message".into()));
         }
         let k = self.kitchen_of(project)?;
+        let target_lock = (k.host != LOCAL).then(|| {
+            self.recovery_locks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry((k.host.clone(), k.name.clone(), agent.into()))
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone()
+        });
+        // Serialize screen recovery only; ticket sends retain their existing async order.
+        let recovered = {
+            let _guard = target_lock
+                .as_ref()
+                .map(|lock| lock.lock().unwrap_or_else(|e| e.into_inner()));
+            if author.role != Role::Guest {
+                match crate::remote_recovery::prepare(self, threads, thread, project, agent) {
+                    Ok(recovered) => recovered,
+                    Err(error) => {
+                        if author.role != Role::Agent
+                            && crate::remote_recovery::running(self).is_ok()
+                        {
+                            if let Err(note_error) = crate::remote_recovery::note(threads, thread, project, agent, "<!-- yoke:needs-answer -->\nRemote recovery could not finish. Message not delivered; review the remote agent in Yoke.") {
+                                crate::report::record(&format!("remote recovery activity could not be saved: {note_error}"));
+                            }
+                        }
+                        return Err(BridgeError::NotDelivered(error.to_string()));
+                    }
+                }
+            } else {
+                false
+            }
+        };
         let guidelines = self.store.guidelines_or_empty();
         let scope = self.scope(project);
         let body = preamble::render_with_risks(
@@ -895,7 +960,25 @@ impl KitchenBridge {
             crate::chat::now_ms(),
             &crate::risk::for_ticket(self.store.dir()).map_err(BridgeError::Invalid)?,
         );
+        if project.kitchen.host != LOCAL {
+            crate::remote_recovery::running(self)
+                .map_err(|e| BridgeError::NotDelivered(e.to_string()))?;
+        }
         let out = self.kitchen_call(&k.host, &k.name, &["ticket", "--", agent, &body])?;
+        if recovered {
+            // Delivery already happened. A failed activity write must not invite a retry.
+            if let Err(e) = crate::remote_recovery::note(
+                threads,
+                thread,
+                project,
+                agent,
+                "Message queued for the remote agent after declining its permission request.",
+            ) {
+                crate::report::record(&format!(
+                    "remote recovery delivery activity could not be saved: {e}"
+                ));
+            }
+        }
         Ok(Sent {
             message_id: id.to_string(),
             ticket: out.trim().to_string(),
@@ -3037,7 +3120,7 @@ esac
                 .unwrap();
             assert!(sent.ticket.contains("t1"));
             let calls = rig.calls();
-            let argv = &calls[0];
+            let argv = calls.iter().find(|call| call[0] == "ticket").unwrap();
             assert_eq!(
                 &argv[..5],
                 &["ticket", "--kitchen", "chef", "--", "sous"],
