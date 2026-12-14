@@ -36,7 +36,7 @@ try{
  const expected='You’re on the demo list';await preview.getByRole('button',{name:expected,exact:true}).waitFor({timeout:4000});
  const wrapperUrl=await page.locator('.page-live-layer iframe').getAttribute('src');
  const wrapperKey=new URL(wrapperUrl,page.url()).href;
- assert.equal(requests.get(wrapperKey),1,'the frame requested its one-use wrapper exactly once');
+ assert.equal(requests.get(wrapperKey),1,'the frame requested its one-use wrapper exactly once; seen: '+JSON.stringify([...requests]));
  assert.equal(await page.evaluate(async url=>(await fetch(url)).status,wrapperUrl),404,'consumed wrappers cannot be requested again');
  const isolated=await preview.locator('body').evaluate(()=>{let blocked=false;try{void parent.document.body;}catch{blocked=true;}return{blocked,ipc:typeof window.__TAURI_INTERNALS__};});
  assert.deepEqual(isolated,{blocked:true,ipc:'undefined'});
@@ -49,6 +49,7 @@ try{
  await page.locator('.page-live-layer').getByRole('button',{name:'Close preview',exact:true}).click();
  await preview.getByRole('button',{name:expected,exact:true}).waitFor();
  assert.equal(frameLoads.get(wrapperKey),1,'expanding and closing moves the live frame without requesting its wrapper again');
+ // Positional: the explicit fetch above is this script's only other request for the address.
  assert.equal(requests.get(wrapperKey),2,'only the explicit repeat fetch followed the first load');
  await page.locator('.page-live-layer').getByRole('button',{name:'Reload',exact:true}).click();
  await preview.getByRole('button',{name:'Try the demo',exact:true}).waitFor();
