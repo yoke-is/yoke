@@ -283,10 +283,13 @@ describe('plain-words sign-in',()=>{
    await poll.next();clock.mockRestore();
    expect(view.textContent).toContain('stopped checking for your sign-in');
    expect(buttons(view)).toContain('Sign in to Codex on fake-worker.local');
+   app.call.mockResolvedValueOnce(codex);app.call.mockResolvedValueOnce(undefined);click(view,'Sign in to Codex on fake-worker.local');await flush();
+   expect(view.textContent).toContain('checks on its own');expect(view.textContent).not.toContain('stopped checking');
+   const later=Date.now();const clock2=vi.spyOn(Date,'now').mockReturnValue(later+600_001);await poll.next();clock2.mockRestore();
    app.call.mockResolvedValueOnce(codex);click(view,'Keep checking');await flush();
    expect(app.call.mock.calls.at(-1)?.[1].action).toBe('status');
    expect(view.textContent).toContain('checks on its own');expect(buttons(view)).not.toContain('Keep checking');
-   expect(poll.count()).toBe(2);
+   expect(poll.count()).toBe(3);
   } finally {poll.stop();}
  });
  it('says it stopped, and lets the person keep checking, when a check fails while waiting',async()=>{
@@ -310,6 +313,10 @@ describe('plain-words sign-in',()=>{
    app.call.mockResolvedValueOnce(claude);click(view,'Complete Claude sign-in');await flush();
    app.call.mockRejectedValueOnce(new Error('ssh dropped'));await poll.next();
    expect(view.textContent).toContain('stopped checking for your sign-in');expect(buttons(view)).toContain('Keep checking');
+   expect(buttons(view)).not.toContain('Complete Claude sign-in');
+   app.call.mockResolvedValueOnce(claude);click(view,'Keep checking');await flush();
+   expect(app.call.mock.calls.at(-1)?.[1].action).toBe('status');expect(view.textContent).toContain('Finishing your Claude sign-in');
+   app.call.mockRejectedValueOnce(new Error('ssh dropped'));await poll.next();
    app.call.mockResolvedValueOnce({phase:'missing',free_gb:40,tools:[],detail:'Cancelled'});click(view,'Cancel setup');await flush();
    app.call.mockResolvedValueOnce(codex);click(view,'Set up this Mac');await flush();
    expect(view.textContent).toContain('checks on its own');
