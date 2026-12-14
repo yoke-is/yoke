@@ -661,7 +661,7 @@ impl KitchenBridge {
     ) -> Result<(Output, String)> {
         self.no_guest()?;
         let started = Instant::now();
-        let alias = self.ssh_key_alias(host);
+        let mut alias = self.ssh_key_alias(host);
         let mut out = attempt(host, alias.as_deref(), timeout)?;
         let mut address = host.to_string();
         if out.code == Some(SSH_UNREACHABLE) && ssh_name_not_found(host, &out.stderr) {
@@ -672,7 +672,8 @@ impl KitchenBridge {
                     .ok_or_else(|| {
                         BridgeError::Timeout(format!("{host}: SSH lookup used the call timeout"))
                     })?;
-                out = attempt(&fallback, Some(ssh_hostname(host)), remaining)?;
+                alias = Some(ssh_hostname(host).to_string());
+                out = attempt(&fallback, alias.as_deref(), remaining)?;
                 if out.code.is_some_and(|code| code != SSH_UNREACHABLE) {
                     let mut c = self.config.lock().unwrap();
                     c.ssh_host_key_aliases.insert(
@@ -689,10 +690,12 @@ impl KitchenBridge {
             }
         }
         if out.code == Some(SSH_UNREACHABLE) {
-            return Err(BridgeError::Unreachable(format!(
-                "{host}: {}",
-                out.stderr.trim()
-            )));
+            let why = if out.stderr.contains("Host key verification failed") {
+                host_key_unconfirmed(host, &address, alias.as_deref())
+            } else {
+                out.stderr.trim().to_string()
+            };
+            return Err(BridgeError::Unreachable(format!("{host}: {why}")));
         }
         Ok((out, address))
     }
@@ -1851,6 +1854,20 @@ fn ssh_name_not_found(host: &str, stderr: &str) -> bool {
         .any(|line| line.to_ascii_lowercase().starts_with(&prefix))
 }
 
+/// What to do when ssh refuses a Mac whose key this Mac hasn't saved, or saved differently:
+/// the person confirms it once, by the same address and key name Yoke checks it by.
+fn host_key_unconfirmed(host: &str, address: &str, alias: Option<&str>) -> String {
+    let command = match alias {
+        Some(alias) => format!("ssh -o HostKeyAlias={alias} {address}"),
+        None => format!("ssh {address}"),
+    };
+    format!(
+        "Yoke couldn't confirm that the Mac answering is the one this Mac knows as {}. If it \
+         is, connect once in Terminal with `{command}` and accept its key, then try again.",
+        ssh_hostname(host)
+    )
+}
+
 fn ssh_key_args(mut args: Vec<String>, alias: Option<&str>) -> Vec<String> {
     if let Some(alias) = alias {
         // Refuse an unknown or changed key even if the person's ssh config would accept it.
@@ -2637,12 +2654,18 @@ HOME={root} exec /bin/sh -s
         assert_eq!(ssh_calls(&rig).len(), 1);
         let rig = mdns_rig();
         fs::write(rig.dir.path().join("key-error"), "").unwrap();
-        assert!(rig
-            .bridge
-            .list_kitchens("box")
-            .unwrap_err()
-            .to_string()
-            .contains("Host key verification failed"));
+        let err = rig.bridge.list_kitchens("box").unwrap_err();
+        assert!(matches!(err, BridgeError::Unreachable(_)), "{err:?}");
+        // ssh's own wording doesn't say what to do; the message names the one command that
+        // records this Mac's key under the name Yoke checks it by.
+        let err = err.to_string();
+        assert!(!err.contains("Host key verification failed"), "{err}");
+        // src/remoteStatus.ts reads this phrase to label the project 'Mac identity unverified'.
+        assert!(
+            err.contains("couldn't confirm that the Mac answering"),
+            "{err}"
+        );
+        assert!(err.contains("ssh -o HostKeyAlias=box box.local"), "{err}");
         assert_eq!(ssh_calls(&rig).len(), 2);
     }
 
