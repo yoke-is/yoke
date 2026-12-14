@@ -43,6 +43,19 @@ input, select { font: inherit; color: inherit; }
 .pane-handle::after { content: ""; position: absolute; inset: 0 3px; background: transparent; transition: background 0.12s; }
 .pane-handle:hover::after, .pane-handle:focus-visible::after, .resizing .pane-handle::after { background: var(--line); }
 .resizing { cursor: col-resize; user-select: none; }
+/* A closable side panel on the right of a view (components/sidePanel.ts), in the agents panel's look. */
+.side-panel { position: relative; flex: none; display: flex; flex-direction: column; min-width: 0; min-height: 0; width: var(--side-panel-w, 420px); border-left: 1px solid var(--rule); background: var(--white); }
+.side-panel-head { display: flex; align-items: flex-start; gap: 8px; padding: 14px 12px 8px 18px; flex: none; }
+.side-panel-titles { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1; }
+.side-panel-kicker { font: 600 11px/1 var(--text); color: var(--muted); text-transform: capitalize; }
+.side-panel-head h3 { font-size: 16px; margin: 0; overflow-wrap: anywhere; }
+.side-panel-close { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: var(--radius-control); color: var(--muted); cursor: pointer; }
+.side-panel-close:hover, .side-panel-close:focus-visible { color: var(--ink); background: rgba(21, 20, 15, .06); }
+.side-panel-body { flex: 1; min-height: 0; overflow: auto; padding: 4px 18px 16px; }
+.side-panel-resize { position: absolute; z-index: 2; left: -4px; top: 0; bottom: 0; width: 8px; cursor: col-resize; touch-action: none; }
+.side-panel-resize::after { content: ""; position: absolute; inset: 0 3px; background: transparent; transition: background 0.12s; }
+.side-panel-resize:hover::after, .side-panel-resize:focus-visible::after, .resizing .side-panel-resize::after { background: var(--line); }
+.side-panel-resize:focus-visible { outline: none; }
 .window > main { min-height: 0; overflow: auto; }
 
 /* Sidebar */
