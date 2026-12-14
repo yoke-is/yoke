@@ -59,6 +59,7 @@ pub mod shortcuts;
 pub mod sketch;
 pub mod sparkle;
 pub mod sparkle_live;
+pub mod spend;
 pub mod stop;
 pub mod store;
 pub mod team;
@@ -2225,8 +2226,17 @@ async fn set_plow_home(b: State<'_, Bridge>, path: Option<String>) -> R<bots::Bo
 }
 
 #[tauri::command]
-async fn accounts_list(b: State<'_, Bridge>) -> R<Vec<accounts::AccountView>> {
-    blocking(&b, |b| Ok(accounts::list(b.store(), &b.cook_usage())?)).await
+async fn accounts_list(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+) -> R<Vec<accounts::AccountView>> {
+    let stopped = s.is_stopped();
+    blocking(&b, move |b| {
+        let mut views = accounts::list(b.store(), &b.cook_usage())?;
+        spend::annotate(&mut views, stopped);
+        Ok(views)
+    })
+    .await
 }
 
 /// Make the account's folder and start its CLI login in Terminal.
