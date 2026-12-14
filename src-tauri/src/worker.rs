@@ -323,7 +323,8 @@ fi
 }
 
 /// Worker setup's own refusals are written for the person, so the UI shows them.
-fn failed(message: &str) -> BridgeError {
+/// Only fixed sentences: a runtime string could carry raw tool output onto the screen.
+fn failed(message: &'static str) -> BridgeError {
     BridgeError::Refused(message.into())
 }
 type Jobs = Mutex<HashMap<String, Arc<AtomicBool>>>;
@@ -1234,6 +1235,14 @@ pub fn act(
 mod tests {
     use super::*;
     use std::collections::VecDeque;
+    #[test]
+    fn setup_refusals_are_marked_for_the_person() {
+        assert_eq!(
+            failed("Worker setup stopped."),
+            BridgeError::Refused("Worker setup stopped.".into())
+        );
+    }
+
     struct Fake {
         replies: Mutex<VecDeque<Output>>,
         scripts: Mutex<Vec<String>>,
