@@ -19,8 +19,6 @@ export interface StopState {
   by?: string;
   /** What keeps running while stopped. */
   running: string[];
-  /** What may still run, unproven either way. */
-  unproven?: string[];
   /** Each project kitchen and where the stop left it. */
   kitchens?: KitchenStop[];
   /** Every kitchen has answered: Resume may run. */
@@ -115,9 +113,8 @@ export function stopSince(at: number | undefined): string {
 export function stopLine(s: StopState): string {
   const why = s.by === "unreadable" ? "Yoke couldn't read its saved stop, so it stays stopped. " : "";
   const running = s.running.length ? ` Still running: ${listed(s.running)}.` : "";
-  const unproven = (s.unproven ?? []).map((u) => ` ${u}.`).join("");
   const unsaved = s.saved ? "" : " The stop couldn't be saved, so restarting Yoke won't keep it.";
-  return `${why}Nothing new starts.${running}${unproven}${unsaved}`;
+  return `${why}Nothing new starts.${running}${unsaved}`;
 }
 
 function listed(xs: string[]): string {

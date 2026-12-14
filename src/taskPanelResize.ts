@@ -1,6 +1,6 @@
 import { h } from "./dom";
 
-const DEFAULT = 420;
+const FALLBACK = 420;
 function storageKey() {
   const label = (window as { __TAURI_INTERNALS__?: { metadata?: { currentWindow?: { label?: string } } } }).__TAURI_INTERNALS__?.metadata?.currentWindow?.label ?? "main";
   return `yoke.task-panel-width.${label}`;
@@ -9,13 +9,15 @@ function storageKey() {
 const drags = new WeakMap<HTMLElement, () => void>();
 export function stopTaskPanelResize(board: HTMLElement) { drags.get(board)?.(); }
 
-/** Keep the preference in pixels; CSS constrains it to the available Board on small windows. */
+/** Keep the preference in pixels; CSS constrains it to the available Board on small windows.
+ *  Until someone resizes, the panel keeps the stylesheet's half-window default. */
 export function taskPanelResize(board: HTMLElement): HTMLElement {
-  let width = DEFAULT;
+  let width: number | null = null;
   try {
     const saved = Number(board.style.getPropertyValue("--task-panel-w").replace("px", "") || localStorage.getItem(storageKey()));
     if (Number.isFinite(saved) && saved >= 280) width = Math.min(900, saved);
   } catch { /* Storage can be unavailable in a private webview. */ }
+  const current = () => width ?? (edge.parentElement?.getBoundingClientRect().width || FALLBACK);
   const apply = (px: number) => {
     const available = board.getBoundingClientRect().width;
     const max = Math.min(900, available > 0 ? available * .9 : 900);
@@ -27,16 +29,17 @@ export function taskPanelResize(board: HTMLElement): HTMLElement {
     }
     edge.setAttribute("aria-valuenow", String(width));
   };
-  const save = () => { try { localStorage.setItem(storageKey(), String(width)); } catch { /* Resizing still works without persistence. */ } };
+  const save = () => { if (width !== null) try { localStorage.setItem(storageKey(), String(width)); } catch { /* Resizing still works without persistence. */ } };
   const edge = h("div", { class: "task-panel-resize", role: "separator", "aria-label": "Resize the task panel", "aria-orientation": "vertical", "data-resize-handle": "", "aria-valuemin": "280", "aria-valuemax": "900", tabindex: "0" });
-  board.style.setProperty("--task-panel-w", `${width}px`);
-  edge.setAttribute("aria-valuenow", String(width));
+  if (width === null) board.style.removeProperty("--task-panel-w");
+  else board.style.setProperty("--task-panel-w", `${width}px`);
+  edge.setAttribute("aria-valuenow", String(Math.round(current())));
   edge.addEventListener("pointerdown", down => {
     if (down.button !== 0) return;
     stopTaskPanelResize(board);
     down.preventDefault(); down.stopPropagation();
     const start = down.clientX;
-    const initial = Math.min(width, board.getBoundingClientRect().width * .9 || width);
+    const initial = Math.min(current(), board.getBoundingClientRect().width * .9 || current());
     edge.setPointerCapture?.(down.pointerId);
     document.body.classList.add("resizing");
     const move = (event: PointerEvent) => apply(initial + start - event.clientX);
@@ -53,8 +56,8 @@ export function taskPanelResize(board: HTMLElement): HTMLElement {
     const step = event.key === "ArrowLeft" ? 16 : event.key === "ArrowRight" ? -16 : 0;
     if (!step) return;
     const available = board.getBoundingClientRect().width;
-    if (available > 0) width = Math.min(width, available * .9);
-    event.preventDefault(); event.stopPropagation(); apply(width + step); save();
+    const from = available > 0 ? Math.min(current(), available * .9) : current();
+    event.preventDefault(); event.stopPropagation(); apply(from + step); save();
   });
   return edge;
 }

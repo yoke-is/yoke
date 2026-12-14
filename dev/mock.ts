@@ -1,6 +1,7 @@
 // Browser preview of the UI with the Tauri backend mocked: `npm run dev`, then
 // open /dev/mock.html. Projects persist in localStorage so add/remove/reload
 // can be exercised. `?unreachable=1` makes remote hosts unreachable.
+import { rememberRemote } from "../src/remoteStatus";
 import { emit } from "@tauri-apps/api/event";
 import type { CanvasRoom, El, Part } from "../src/canvas/canvasSync";
 import { mockIPC } from "@tauri-apps/api/mocks";
@@ -19,6 +20,7 @@ const params = new URLSearchParams(location.search);
 const unreachable = params.has("unreachable");
 // `?slow=1`: kitchen_status takes 1.5s, to exercise late refreshes.
 const slow = params.has("slow");
+const remoteLastSeen = Date.now() - 30 * 60_000;
 // Chat: a progress note after 2 s and the answer after 5 s; `?silent=1` never answers.
 const silent = params.has("silent");
 let shots = 0;
@@ -158,7 +160,6 @@ let mockStop: {
   at?: number;
   by?: string;
   running: string[];
-  unproven: string[];
   kitchens: MockKitchen[];
   settled: boolean;
   checked: boolean;
@@ -170,7 +171,6 @@ let mockStop: {
   at: params.has("stopped") ? Date.now() - 4 * 60_000 : undefined,
   by: params.has("stopped") ? (params.get("stopped") === "unreadable" ? "unreadable" : "key") : undefined,
   running: ["Terminals"],
-  unproven: ["Schedules may still run"],
   kitchens: params.has("stopped") && params.get("stopped") !== "unreadable" ? stoppedKitchens(params.get("stopped")) : [],
   settled: true,
   checked: params.get("stopped") !== "unreadable",
@@ -574,6 +574,14 @@ mockIPC(async (cmd, args) => {
     case "kitchen_status": {
       if (slow) await new Promise((r) => setTimeout(r, 1500));
       const p = find(a.id);
+      // Remote outage fixtures retain an earlier confirmed sighting, without real SSH.
+      if (p && p.kitchen.host !== "local" && params.has("remote")) {
+        rememberRemote(p, remoteLastSeen);
+        if (params.get("remote") === "refused") throw { kind: "unreachable", message: "ssh: connect to host imac port 22: Connection refused" };
+        if (params.get("remote") === "dns") throw { kind: "unreachable", message: "ssh: Could not resolve hostname imac" };
+        if (params.get("remote") === "swarm-down") throw { kind: "failed", message: "kitchen daemon is not running" };
+        throw { kind: "unreachable", message: "ssh: connect to host imac port 22: No route to host" };
+      }
       if (p && p.kitchen.host !== "local" && unreachable) {
         throw { kind: "unreachable", message: `can't reach ${p.kitchen.host}: ssh: connect to host ${p.kitchen.host} port 22: Operation timed out` };
       }
@@ -879,8 +887,12 @@ mockIPC(async (cmd, args) => {
       await new Promise((r) => setTimeout(r, 400));
       const v = sparkle();
       if (!v.projects.includes(a.id)) return { state: "off" };
-      if (!v.has_key) return { state: "no_key" };
-      if (params.get("memory") === "error") return { state: "error", message: "Sparkle refused the API key. Check it in Settings." };
+      const balance = Number(localStorage.getItem("yoke-mock-credit-units") ?? (Number(params.get("credits") ?? 100) * 1_000_000));
+      const notice = localStorage.getItem("yoke-mock-ai") === "off" ? "AI Enabled is off on this Mac."
+        : params.has("credits-unavailable") ? "Memory is paused. Check your credits and try again shortly."
+        : balance < 50_000 ? "Memory is paused: no credits left." : null;
+      if (notice) return { state: "ready", moments: hooliMoments(), missing: [], notice };
+      if (params.get("memory") === "error") return { state: "error", message: "Sparkle refused this Memory allowance. Check your credits and try again." };
       // ?memory=undefined: the organization has no live "memory" moment, so none are found.
       if (params.get("memory") === "undefined") return { state: "ready", moments: hooliMoments().filter((m) => m.kind !== "memory"), missing: ["memory"] };
       // ?memory=reading: lines were just sent and Sparkle is still reading them.
@@ -1054,6 +1066,16 @@ mockIPC(async (cmd, args) => {
       const thumb = path.includes("/Drawing-") && drawn ? `data:image/png;base64,${drawn}` : mockThumb();
       return { path, name: path.split("/").pop(), ...(/\.(png|jpe?g|gif|heic|webp)$/i.test(path) ? { thumb, image: thumb } : {}) };
     }
+    case "deploy_inspect":
+      if (params.get("shipping") === "error") throw { kind: "failed", message: "mock offline" };
+      return {
+        repository: params.get("shipping") === "unknown" ? null : "hooli/search",
+        methods: params.get("shipping") === "unknown" ? [] : [
+          { name: "GitHub Releases", evidence: "Published release v2.8.0", candidate: false },
+          { name: "GitHub Actions", evidence: "Workflow candidate: Deploy search", candidate: true },
+        ],
+        instructions: null, warnings: [], needs_instructions: params.get("shipping") === "unknown",
+      };
     default:
       throw { kind: "failed", message: `mock: no handler for ${cmd}` };
   }
@@ -1067,7 +1089,8 @@ function saveSignin(label: string) {
   return { state: "saved", account: acc };
 }
 
-await import("../src/main");
+if (params.get("deploy") === "1") (await import("./deployMock")).mountDeployMock();
+else await import("../src/main");
 
 /** A stand-in for sips' thumbnail: a little window-like picture. */
 function mockThumb(size = 160): string {

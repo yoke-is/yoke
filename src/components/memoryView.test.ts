@@ -63,6 +63,13 @@ afterEach(() => {
 });
 
 describe("the Memory view", () => {
+  it("shows the credit pause while keeping previously found moments", async () => {
+    memory = { state: "ready", moments: [moment("kept-credit", "memory", "Kept while paused", "person:Pat", 1000, "Pat")], notice: "AI Enabled is off on this Mac." };
+    const el = await drawn();
+    expect(el.textContent).toContain("AI Enabled is off on this Mac.");
+    expect(el.textContent).toContain("Kept while paused");
+    expect([...el.querySelectorAll("button")].some((b) => b.textContent === "Open Settings")).toBe(true);
+  });
   it("shows a saved memory's task and source chat as pills that jump across tabs", async () => {
     const { chat } = await import("../chat");
     chat.threads.set("p1", [{ type: "sent", id: "m1", at: 1000, text: "Cap srch-44", to: "p1", label: "AD" }] as never);
@@ -100,6 +107,28 @@ describe("the Memory view", () => {
     pill.click();
     expect(memoryView(p).querySelector('.mem-edit[data-id="mem:crawl-cap"]')).not.toBeNull();
     expect(memoryView(p).querySelector('.mem-timeline [data-id="crawl-cap"]')?.classList.contains("on")).toBe(false);
+  });
+
+  it("reveals and selects the full found-memory id requested from another tab", async () => {
+    const id = "m03-full-found-memory-id";
+    memory = { state: "ready", moments: [moment(id, "memory", "A found memory below the viewport", "person:Pat", 1000, "Pat")] };
+    const { render } = await import("../app");
+    const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+    vi.mocked(render).mockImplementation(() => document.body.replaceChildren(memoryView(p)));
+    try {
+      focusMemory(id);
+      document.body.replaceChildren(memoryView(p));
+      await flush();
+      expect(document.querySelector(`.mem-timeline [data-id="${id}"].on`)).not.toBeNull();
+      expect(scroll.mock.contexts.some((row) => (row as HTMLElement).dataset.id === id)).toBe(true);
+      expect(document.querySelector(".mem-edit")).toBeNull();
+      scroll.mockClear();
+      const { leaveMemory } = await import("./memoryView");
+      leaveMemory();
+      document.body.replaceChildren(memoryView(p));
+      await flush();
+      expect(scroll).not.toHaveBeenCalled();
+    } finally { vi.mocked(render).mockReset(); scroll.mockRestore(); }
   });
 
   it("explains the redaction of what is sent and its limits", async () => {
@@ -144,10 +173,10 @@ describe("the Memory view", () => {
     }
   });
 
-  it("says where to add the Sparkle key when none is saved", async () => {
+  it("guides an older no-key response to sign-in and funded AI settings", async () => {
     memory = { state: "no_key" };
     const el = await drawn();
-    expect(el.querySelector(".mem-notice")!.textContent).toContain("Add a Sparkle API key in Settings, under Memory");
+    expect(el.querySelector(".mem-notice")!.textContent).toContain("Sign in to Yoke and check AI Enabled and your credits");
   });
 
   it("lists decisions, memories and actions, each credited to its human, with a filter for people or agents", async () => {
