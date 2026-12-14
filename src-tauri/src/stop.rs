@@ -2204,6 +2204,43 @@ mod tests {
     }
 
     #[test]
+    fn retry_reopens_a_short_mac_name_a_failed_resume_saved_over_its_local_address() {
+        let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::mdns_rig();
+        bridge
+            .store()
+            .add_project(
+                "Pool House iMac",
+                "/work",
+                KitchenRef {
+                    host: "box".into(),
+                    name: "chef".into(),
+                },
+            )
+            .unwrap();
+        let state = dir.path().join("stop");
+        std::fs::create_dir_all(&state).unwrap();
+        let failed = KitchenStop {
+            host: "box".into(),
+            name: "chef".into(),
+            id: Some("i1".into()),
+            before: Some(Before::Running),
+            result: Outcome::Suspended,
+            problem: Some("can't reach box: ssh: Could not resolve hostname box".into()),
+        };
+        crate::store::write_json(&state.join(REOPEN_FILE), &vec![failed]).unwrap();
+        let s = Arc::new(Stop::load(&state));
+        s.set_kitchens(Arc::new(bridge));
+        assert_eq!(s.state().not_reopened.len(), 1);
+        s.retry_reopen().unwrap();
+        until("the retry ran", || {
+            s.kitchen_turn_free() && !state.join(REOPEN_FILE).exists()
+        });
+        assert!(s.state().not_reopened.is_empty());
+        let log = std::fs::read_to_string(dir.path().join("kitchen.log")).unwrap();
+        assert!(log.contains("open\0--kitchen-id\0i1\0--resume"), "{log:?}");
+    }
+
+    #[test]
     fn retry_reopens_what_failed_and_forgets_it_once_reopened() {
         let fake = Arc::new(Fake::with(
             &[("local", "yoke"), ("local", "api")],
