@@ -1050,6 +1050,18 @@ mockIPC(async (cmd, args) => {
       localStorage.setItem(MEMORIES_KEY, JSON.stringify([...rest, { key: a.key, text, priority: a.priority ?? null, said }]));
       return null;
     }
+    case "memory_forget": {
+      const was = memories().find((m) => m.key === a.key);
+      if (!was) throw { kind: "invalid", message: `nothing is saved as mem:${a.key}` };
+      localStorage.setItem(MEMORIES_KEY, JSON.stringify(memories().filter((m) => m.key !== a.key)));
+      return was;
+    }
+    case "memory_restore": {
+      const m = a.memory as unknown as SavedMemory;
+      if (memories().some((x) => x.key === m.key)) throw { kind: "invalid", message: `mem:${m.key} was saved again after it was deleted; edit that one instead` };
+      localStorage.setItem(MEMORIES_KEY, JSON.stringify([...memories(), m]));
+      return null;
+    }
     case "memory_noise": {
       const rows = new Map<string, { kind: string; fires: number; dismissed: number }>();
       for (const project of sparkle().projects) for (const moment of hooliMoments()) {
