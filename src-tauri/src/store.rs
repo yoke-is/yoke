@@ -107,9 +107,58 @@ pub struct Config {
     /// Projects whose chat may be sent to Sparkle for the Memory view (off unless listed).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sparkle_projects: Vec<String>,
+    /// Of those, the projects whose agents' conversations may go too. Ticking a project in
+    /// Settings allows both; one ticked before agents' conversations were sent stays out of
+    /// this list until the host allows it in Memory.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sparkle_agent_projects: Vec<String>,
     /// The 1Password account and vault `.env` backups go to; none until the person picks one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub onepassword: Option<crate::onepassword::Choice>,
+}
+
+impl Config {
+    /// Tick or untick a project's Memory: ticking sends its chat and its agents' conversations.
+    pub fn set_sparkle(&mut self, project: &str, on: bool) {
+        self.sparkle_projects.retain(|p| p != project);
+        self.sparkle_agent_projects.retain(|p| p != project);
+        if on {
+            self.sparkle_projects.push(project.to_string());
+            self.sparkle_agent_projects.push(project.to_string());
+        }
+    }
+
+    /// Whether a ticked project still waits for the host to allow its agents' conversations.
+    pub fn sparkle_agents_pending(&self, project: &str) -> bool {
+        self.sparkle_projects.iter().any(|p| p == project)
+            && !self.sparkle_agent_projects.iter().any(|p| p == project)
+    }
+
+    /// What Memory may send for `project`, and whether it still has to ask: while the host
+    /// hasn't allowed agents' conversations with each other, its chat without them.
+    pub fn sparkle_events(
+        &self,
+        project: &str,
+        events: Vec<crate::chat::Event>,
+    ) -> (Vec<crate::chat::Event>, bool) {
+        if self.sparkle_agents_pending(project) {
+            (crate::sparkle::without_agent_chat(events), true)
+        } else {
+            (events, false)
+        }
+    }
+
+    /// Let a ticked project's agents' conversations go to Sparkle too. False when the project
+    /// isn't ticked, so an unticked one can't be allowed through this.
+    pub fn allow_sparkle_agents(&mut self, project: &str) -> bool {
+        if !self.sparkle_projects.iter().any(|p| p == project) {
+            return false;
+        }
+        if !self.sparkle_agent_projects.iter().any(|p| p == project) {
+            self.sparkle_agent_projects.push(project.to_string());
+        }
+        true
+    }
 }
 
 /// What Yoke did to a project on the person's behalf, kept so it can be undone.
@@ -820,6 +869,33 @@ mod tests {
             (now.name.as_str(), now.kitchen.name.as_str()),
             ("New", "found")
         );
+    }
+
+    #[test]
+    fn a_project_ticked_before_agents_were_sent_waits_for_the_host() {
+        // A config written before agents' conversations went to Sparkle: only the old list.
+        let mut c: Config = serde_json::from_str(r#"{"sparkle_projects":["old"]}"#).unwrap();
+        assert!(c.sparkle_agents_pending("old"));
+        assert!(
+            !c.sparkle_agents_pending("never"),
+            "an unticked project has nothing to ask"
+        );
+        // Ticking in Settings names agents' conversations, so it allows them at once.
+        c.set_sparkle("new", true);
+        assert!(!c.sparkle_agents_pending("new"));
+        assert!(
+            !c.allow_sparkle_agents("never"),
+            "only a ticked project can be allowed"
+        );
+        assert!(c.sparkle_agent_projects.iter().all(|p| p != "never"));
+        assert!(c.allow_sparkle_agents("old"));
+        assert!(!c.sparkle_agents_pending("old"));
+        // The answer is kept, and unticking forgets it, so ticking again asks nothing new.
+        let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert!(!back.sparkle_agents_pending("old"));
+        c.set_sparkle("old", false);
+        assert!(c.sparkle_agent_projects.iter().all(|p| p != "old"));
+        assert!(!c.sparkle_agents_pending("old"));
     }
 
     #[test]

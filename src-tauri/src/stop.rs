@@ -923,6 +923,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("account_signin_code", "sign in an account"),
     ("account_signin_name", "sign in an account"),
     ("bd_init", "set up beads"),
+    ("page_preview_open", "load a live page preview"),
     ("phone_pair", "pair a phone"),
     ("room_act", "manage a room"),
     // The host's window checks a shared canvas's file every few seconds: that pauses too.
@@ -1009,6 +1010,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "set_bot_alias",
     "set_sparkle",
     "set_sparkle_key",
+    "allow_memory_agents",
     "op_status",
     "op_vaults",
     "op_choose",
@@ -1071,6 +1073,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "screenshot_request_access",
     "screenshot_take",
     "drawing_save",
+    "sketch_draft",
     "screenshot_open_settings",
     "voice_status",
     "voice_stop",

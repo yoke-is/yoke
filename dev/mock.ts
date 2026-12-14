@@ -110,7 +110,11 @@ const updateChecks: string[] = [];
 // Memory: the local project is opted in with a key and gets Hooli's moments (add `?hooli=1` for
 // their beads on the board, so the graph links them). `?memory=error` fails the read.
 const SPARKLE_KEY = "yoke-mock-sparkle";
-const sparkle = (): { projects: string[]; has_key: boolean } => JSON.parse(localStorage.getItem(SPARKLE_KEY) ?? "null") ?? { projects: ["01SEEDLOCAL"], has_key: true };
+// ?agents-pending: the seed project was ticked before agents' conversations went to Sparkle.
+const sparkle = (): { projects: string[]; agent_projects: string[]; has_key: boolean } => {
+  const v = JSON.parse(localStorage.getItem(SPARKLE_KEY) ?? "null") ?? { projects: ["01SEEDLOCAL"], agent_projects: params.has("agents-pending") ? [] : ["01SEEDLOCAL"], has_key: true };
+  return { ...v, agent_projects: v.agent_projects ?? [] };
+};
 const saveSparkle = (v: unknown) => localStorage.setItem(SPARKLE_KEY, JSON.stringify(v));
 type MockFeedback = { action: number; moment: string; dismissed: boolean; actor: string; at: number };
 const feedbackLog = (project: string): MockFeedback[] => JSON.parse(localStorage.getItem(`yoke-mock-feedback-${project}`) ?? "[]");
@@ -943,9 +947,17 @@ mockIPC(async (cmd, args) => {
     case "set_sparkle": {
       const v = sparkle();
       v.projects = v.projects.filter((p) => p !== a.id).concat(a.on ? [a.id] : []);
+      v.agent_projects = v.agent_projects.filter((p) => p !== a.id).concat(a.on ? [a.id] : []);
       saveSparkle(v);
       if (!a.on) localStorage.removeItem(`yoke-mock-feedback-${a.id}`);
       return v.projects;
+    }
+    case "allow_memory_agents": {
+      const v = sparkle();
+      if (!v.projects.includes(a.id)) throw { kind: "invalid", message: "Memory is off for this project." };
+      if (!v.agent_projects.includes(a.id)) v.agent_projects.push(a.id);
+      saveSparkle(v);
+      return null;
     }
     case "set_sparkle_key": {
       const key = String(a.key).trim();
@@ -992,19 +1004,20 @@ mockIPC(async (cmd, args) => {
       await new Promise((r) => setTimeout(r, 400));
       const v = sparkle();
       if (!v.projects.includes(a.id)) return { state: "off" };
+      const askAgents = !v.agent_projects.includes(a.id);
       const balance = Number(localStorage.getItem("yoke-mock-credit-units") ?? (Number(params.get("credits") ?? 100) * 1_000_000));
       const notice = localStorage.getItem("yoke-mock-ai") === "off" ? "AI Enabled is off on this Mac."
         : params.has("credits-unavailable") ? "Memory is paused. Check your credits and try again shortly."
         : balance < 50_000 ? "Memory is paused: no credits left." : null;
-      if (notice) return { state: "ready", moments: hooliMoments(), feedback: dismissedFinds(String(a.id)), missing: [], notice };
+      if (notice) return { state: "ready", moments: hooliMoments(), feedback: dismissedFinds(String(a.id)), missing: [], ask_agents: askAgents, notice };
       // ?memory=own: credits aren't available, so Memory read with the person's own Sparkle key.
-      if (params.get("memory") === "own") return { state: "ready", moments: hooliMoments(), feedback: dismissedFinds(String(a.id)), missing: [], key: "own" };
+      if (params.get("memory") === "own") return { state: "ready", moments: hooliMoments(), feedback: dismissedFinds(String(a.id)), missing: [], ask_agents: askAgents, key: "own" };
       if (params.get("memory") === "error") return { state: "error", message: "Sparkle refused this Memory allowance. Check your credits and try again." };
       // ?memory=undefined: the organization has no live "memory" moment, so none are found.
-      if (params.get("memory") === "undefined") return { state: "ready", moments: hooliMoments().filter((m) => m.kind !== "memory"), feedback: dismissedFinds(String(a.id)), missing: ["memory"] };
+      if (params.get("memory") === "undefined") return { state: "ready", moments: hooliMoments().filter((m) => m.kind !== "memory"), feedback: dismissedFinds(String(a.id)), missing: ["memory"], ask_agents: askAgents };
       // ?memory=reading: lines were just sent and Sparkle is still reading them.
-      if (params.get("memory") === "reading") return { state: "ready", moments: hooliMoments(), feedback: dismissedFinds(String(a.id)), missing: [], reading: true };
-      return { state: "ready", moments: hooliMoments(), feedback: dismissedFinds(String(a.id)), missing: [] };
+      if (params.get("memory") === "reading") return { state: "ready", moments: hooliMoments(), feedback: dismissedFinds(String(a.id)), missing: [], ask_agents: askAgents, reading: true };
+      return { state: "ready", moments: hooliMoments(), feedback: dismissedFinds(String(a.id)), missing: [], ask_agents: askAgents };
     }
     case "account_signin_start":
       signin = { provider: a.provider, polls: 0, coded: false };
@@ -1162,9 +1175,20 @@ mockIPC(async (cmd, args) => {
       return `/tmp/yoke-shots/Screenshot-${++shots}.png`;
     case "screenshot_open_settings":
       return null;
+    case "page_preview_open": {
+      const url = new URL(String(a.url));
+      if (url.origin !== location.origin) throw {kind:"invalid",message:"The browser mock previews its local fixture only."};
+      return params.has("visual-work") ? `${location.origin}/dev/visual-preview-wrapper/${++shots}` : url.href;
+    }
+    case "sketch_draft": {
+      const key = `yoke-mock-sketch-${a.id}`;
+      if (a.clear) { localStorage.removeItem(key); return null; }
+      if (a.draft) { localStorage.setItem(key, JSON.stringify(a.draft)); return a.draft; }
+      return JSON.parse(localStorage.getItem(key) ?? "null");
+    }
     case "drawing_save":
       drawn = String(a.png);
-      return `/tmp/yoke-shots/Drawing-${++shots}.png`;
+      return `/tmp/yoke-shots/${a.scene ? "Sketch" : "Drawing"}-${++shots}.png`;
     case "chat_attach": {
       const path = String(a.path);
       // ?attach=fail-once: the first drawing's attach fails as a project on another Mac can, to show the retry.
@@ -1173,7 +1197,7 @@ mockIPC(async (cmd, args) => {
         throw { kind: "unreachable", message: "Couldn't reach imac." };
       }
       // A drawing shows itself; any other picture a stand-in for sips' thumbnail.
-      const thumb = path.includes("/Drawing-") && drawn ? `data:image/png;base64,${drawn}` : mockThumb();
+      const thumb = /\/(Drawing|Sketch)-/.test(path) && drawn ? `data:image/png;base64,${drawn}` : mockThumb();
       return { path, name: path.split("/").pop(), ...(/\.(png|jpe?g|gif|heic|webp)$/i.test(path) ? { thumb, image: thumb } : {}) };
     }
     case "deploy_inspect":

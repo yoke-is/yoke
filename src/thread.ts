@@ -1,3 +1,4 @@
+import { pageSummary } from "./pageMediaLogic";
 // Pure chat logic: the thread's events folded into turns, and @-mention routing.
 
 import { beadReferences, referenceTokens } from "./beadReferenceLogic";
@@ -452,7 +453,7 @@ const SNIPPET = 110;
  *  a code block as inline code, runs of whitespace as one space. */
 function oneLine(text: string): Inline[] {
   const runs: Inline[][] = parseMarkdown(text).flatMap((b) =>
-    b.kind === "table" ? [...b.header, ...b.rows.flat()] : b.kind === "image" ? [] : b.kind === "p" ? [b.inline] : b.kind === "code" ? [[{ kind: "code", text: b.text } as Inline]] : b.items,
+    b.kind === "table" ? [...b.header, ...b.rows.flat()] : b.kind === "image" ? [] : b.kind === "p" ? [b.inline] : b.kind === "code" ? [[{ kind: "code", text: pageSummary(b) ?? b.text } as Inline]] : b.items,
   );
   let space = true;
   const squash = (x: Inline): Inline | null => {
