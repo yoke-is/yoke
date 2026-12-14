@@ -39,6 +39,8 @@ jobs:
       - id: classify
         env:
           # The base-branch commit a PR or merge group is compared with; the shallow clone lacks it.
+          # A PR's base.sha can trail main by whatever landed since its last push, which can only add
+          # paths, so at worst the macOS legs run when they were not needed.
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           case "$GITHUB_EVENT_NAME" in
