@@ -242,6 +242,25 @@ it("Escape closes only the topmost overlay: the report, then What's new, then th
   expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
 });
 
+it("Escape closes the shortcut sheet before an overlay under it, and leaves a native modal to cancel itself", () => {
+  dispose = installShortcuts();
+  Object.assign(overlays, { report: true, whatsNew: false, closed: [] });
+  press("Slash", { metaKey: true });
+  press("Escape");
+  expect(shortcutSheet()).toBeNull();
+  expect(overlays.closed).toEqual([]);
+  const dialog = document.createElement("dialog");
+  dialog.setAttribute("open", "");
+  const confirm = document.createElement("button");
+  dialog.append(confirm);
+  document.body.append(dialog);
+  expect(press("Escape", {}, confirm).defaultPrevented).toBe(false);
+  expect(overlays.closed).toEqual([]);
+  dialog.remove();
+  press("Escape");
+  expect(overlays.closed).toEqual(["report"]);
+});
+
 it("⌘/ opens the sheet and Escape closes it", () => {
   dispose = installShortcuts();
   press("Slash", { metaKey: true });
