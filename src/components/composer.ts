@@ -238,11 +238,24 @@ export function referTo(p: Project, id: string) {
   const task = earlier && (earlier[1] === id || chat.beadIds.get(p.id)?.has(earlier[1]));
   const text = (task ? before.slice(earlier[0].length) : before).trimStart();
   refs.set(p.id, id);
+  applyDraft(p, text);
+}
+
+/** Stage an editable correction; the person still chooses when to send it. */
+export function writeDecisionChange(p: Project, key: string, summary: string) {
+  const live = built && current?.id === p.id ? built : null;
+  const before = live ? live.text.value : drafts.get(p.id) ?? "";
+  const text = `${before}${before ? "\n\n" : ""}Change the decision in msg-${key}: ${summary}\nMy choice: `;
+  applyDraft(p, text, text.length);
+}
+
+function applyDraft(p: Project, text: string, at = 0) {
+  const live = built && current?.id === p.id ? built : null;
   if (live) {
     setDraft(live, text);
     showRef(live);
   } else drafts.set(p.id, text);
-  aim = { project: p.id, at: 0 };
+  aim = { project: p.id, at };
   setView("chat");
   // The box may still be moving over from another project; that switch aims it when done.
   if (built) aimBox(built);
