@@ -154,9 +154,6 @@ pub struct AccountView {
     /// Claude only: whether the status-line tap that feeds the meter is installed.
     pub tap: bool,
     pub pending: bool,
-    /// Claude only: the monthly spend cap's use, read by [`crate::spend`]; `None` when there is no
-    /// cap or Yoke hasn't asked yet.
-    pub spend: Option<crate::spend::Spend>,
 }
 
 fn load(store: &Store) -> io::Result<Accounts> {
@@ -438,7 +435,6 @@ pub fn list(store: &Store, readings: &[(Option<String>, Value)]) -> io::Result<V
             meter,
             tap,
             pending: false,
-            spend: None,
         });
     }
     for v in views.iter_mut() {

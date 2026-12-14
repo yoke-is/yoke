@@ -176,20 +176,34 @@ fn cache() -> &'static Cache {
     C.get_or_init(Cache::default)
 }
 
-/// Adds each signed-in Claude account's monthly spend to `views`; asks nothing while `stopped`.
-pub fn annotate(views: &mut [AccountView], stopped: bool) {
+/// An account as Settings and the banner get it: its view and, for Claude, its monthly spend
+/// (`None` when there is no cap or Yoke hasn't asked yet).
+#[derive(Debug, Clone, Serialize)]
+pub struct Listed {
+    #[serde(flatten)]
+    pub view: AccountView,
+    pub spend: Option<Spend>,
+}
+
+/// Each account with its monthly spend, for signed-in Claude accounts; asks nothing while `stopped`.
+pub fn annotate(views: Vec<AccountView>, stopped: bool) -> Vec<Listed> {
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64);
-    for v in views.iter_mut() {
-        if v.account.provider != "claude" || !v.logged_in {
-            continue;
-        }
-        let acc = v.account.clone();
-        v.spend = cache().reading(&acc.id, now_ms / 1000, !stopped, || {
-            token(&acc, now_ms).map_or(Reading::Unknown, |t| ask(&t))
-        });
-    }
+    views
+        .into_iter()
+        .map(|view| {
+            let spend = (view.account.provider == "claude" && view.logged_in)
+                .then(|| {
+                    let acc = &view.account;
+                    cache().reading(&acc.id, now_ms / 1000, !stopped, || {
+                        token(acc, now_ms).map_or(Reading::Unknown, |t| ask(&t))
+                    })
+                })
+                .flatten();
+            Listed { view, spend }
+        })
+        .collect()
 }
 
 #[cfg(test)]
