@@ -369,10 +369,11 @@ async fn list_projects(b: State<'_, Bridge>, g: GuestState<'_>) -> R<Vec<Project
 async fn ensure_project_swarms(
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
+    host: Option<String>,
 ) -> R<team::SwarmReport> {
     let s = Arc::clone(s.inner());
     blocking(&b, move |b| {
-        let report = team::prepare_swarms(b, &|| !s.is_stopped())?;
+        let report = team::prepare_host_swarms(b, &|| !s.is_stopped(), host.as_deref())?;
         // A pass cut short by Stop left the rest unchecked, not failed.
         match stopped_refusal(s.is_stopped(), "ensure_project_swarms") {
             Some(stopped) => Err(stopped),
