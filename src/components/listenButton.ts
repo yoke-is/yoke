@@ -1,14 +1,14 @@
 // The Listen button on replies, and the window's one read-aloud player behind it. Read-aloud is
-// part of AI Enabled: without it on and credits active, no button shows and nothing is read.
+// part of AI Enabled: no button shows while it is known to be off, and nothing is read until
+// the reply's charge succeeds.
 import { listen } from "@tauri-apps/api/event";
-import { Square, Volume2 } from "lucide";
+import { Square, Volume2, type IconNode } from "lucide";
 import { call, render } from "../app";
-import type { AiStatus } from "../aiSettings";
+import { AI_STATUS_CHANGED, type AiStatus } from "../aiSettings";
 import { chargeMeter, macSpeaker } from "../speech/macSpeaker";
 import { createPlayer, type Player, type PlayerState } from "../speech/player";
-import { readAloudAvailable } from "../speech/speaker";
+import { readAloudOffered } from "../speech/speaker";
 import { onStop } from "../stopSignal";
-import { icon } from "./icons";
 
 /** Undefined until first read; null when it couldn't be read (treated as off). */
 let status: AiStatus | null | undefined;
@@ -25,15 +25,18 @@ function shared(): Player {
   return (player = p);
 }
 
+export { AI_STATUS_CHANGED };
+window.addEventListener(AI_STATUS_CHANGED, () => void readStatus());
+
 /** Reads AI Enabled's status; turning it off stops any reading. */
 function readStatus(): Promise<boolean> {
   return (reading ??= call<AiStatus>("ai_status")
     .then((s) => s, () => null)
     .then((s) => {
-      const was = readAloudAvailable(status);
+      const was = readAloudOffered(status);
       status = s;
       reading = null;
-      const now = readAloudAvailable(status);
+      const now = readAloudOffered(status);
       if (!now) player?.stop();
       if (was !== now) render();
       return now;
@@ -42,42 +45,52 @@ function readStatus(): Promise<boolean> {
 
 const playing = (s: PlayerState, key: string) => s.key === key && (s.status === "playing" || s.status === "charging");
 
-function draw(wrap: HTMLElement, s: PlayerState) {
-  const key = wrap.dataset.listen!;
-  const button = wrap.querySelector("button")!;
+/** A Lucide icon as a CSS mask image: the button draws it with one pseudo-element instead of an
+ *  SVG per reply, which keeps a long thread's element count down. */
+function maskUrl(node: IconNode): string {
+  const parts = node.map(([tag, attrs]) => `<${tag} ${Object.entries(attrs).map(([k, v]) => `${k}="${v}"`).join(" ")}/>`).join("");
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${parts}</svg>`;
+  return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+}
+document.documentElement.style.setProperty("--listen-icon", maskUrl(Volume2));
+document.documentElement.style.setProperty("--listen-stop-icon", maskUrl(Square));
+
+function draw(button: HTMLElement, s: PlayerState) {
+  const key = button.dataset.listen!;
   const on = playing(s, key);
   button.setAttribute("aria-label", on ? "Stop" : "Listen");
   button.dataset.tip = on ? "Stop" : "Listen";
   button.title = on ? "Stop reading aloud" : "Read this reply aloud (uses your Mac's voice)";
   button.classList.toggle("on", on);
-  button.replaceChildren(icon(on ? Square : Volume2, 14));
-  const notice = s.key === key && s.notice ? s.notice : "";
-  wrap.querySelector(".listen-notice")!.textContent = notice;
+  // The notice exists only while there is one to show.
+  const text = s.key === key && s.notice ? s.notice : "";
+  const next = button.nextElementSibling;
+  const shown = next?.classList.contains("listen-notice") ? next : null;
+  if (!text) shown?.remove();
+  else if (shown) shown.textContent = text;
+  else {
+    const notice = document.createElement("span");
+    notice.className = "listen-notice";
+    notice.setAttribute("role", "status");
+    notice.textContent = text;
+    button.after(notice);
+  }
 }
 
 function redraw(s: PlayerState) {
-  for (const wrap of document.querySelectorAll<HTMLElement>(".listen[data-listen]")) draw(wrap, s);
+  for (const button of document.querySelectorAll<HTMLElement>(".listen-button[data-listen]")) draw(button, s);
 }
 
 /** A Listen button reading `body()` (the reply's own text, without its header), or null while
- *  read-aloud isn't available. `key` names the reply. */
+ *  AI Enabled is known to be off. `key` names the reply. */
 export function listenButton(key: string, body: () => Element | null): HTMLElement | null {
-  if (status === undefined) {
-    void readStatus();
-    return null;
-  }
-  if (!readAloudAvailable(status)) return null;
+  if (status === undefined && !reading) void readStatus();
+  if (!readAloudOffered(status)) return null;
   bodies.set(key, body);
   const button = document.createElement("button");
   button.type = "button";
-  button.className = "copy listen-button";
-  const wrap = document.createElement("span");
-  wrap.className = "listen";
-  wrap.dataset.listen = key;
-  const notice = document.createElement("span");
-  notice.className = "listen-notice";
-  notice.setAttribute("role", "status");
-  wrap.append(button, notice);
+  button.className = "listen-button";
+  button.dataset.listen = key;
   button.addEventListener("click", (e) => {
     e.stopPropagation();
     const p = shared();
@@ -90,6 +103,6 @@ export function listenButton(key: string, body: () => Element | null): HTMLEleme
       if (ok && root) void p.play(key, root);
     });
   });
-  draw(wrap, player?.state ?? { key: null, status: "idle", paragraphs: [], paragraph: 0, word: null, notice: null });
-  return wrap;
+  draw(button, player?.state ?? { key: null, status: "idle", paragraphs: [], paragraph: 0, word: null, notice: null });
+  return button;
 }
