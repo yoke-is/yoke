@@ -1,0 +1,60 @@
+# Product design principles
+
+These principles apply to every Yoke user. They are product choices, not one person's saved preferences. Read them before designing or changing the app, site, UI copy or agent interactions. They define required design; they do not claim that every current screen already complies.
+
+## Protect human attention
+
+Human attention is the scarce resource. Keep the interface calm and still at rest, and make the next useful action clear.
+
+Ask the human last. Look up the answer, use available tools and consult other agents before interrupting a person. Within the person's authorization, make reversible decisions and keep working. When only the person can unblock progress, give the context, a recommendation and a one-key answer.
+
+Give each person an autonomy dial: an explicit choice of how much agents may do before asking. Honor the chosen level, keep it picked, and apply it consistently. The dial sets permission; it never makes an unauthorized action acceptable. Follow the product's approval, logging, undo and global-stop promises in [AGENTS.md](AGENTS.md#product-invariants-the-five-promises-are-code-not-copy).
+
+## Colour means what needs attention
+
+- **Red:** a human must act to unblock progress. Make the needed action visible. A dependency, busy runner or ordinary delay alone is not a red condition.
+- **Amber:** waiting, delayed or queued work. Do not turn a wait red merely because it takes time.
+- **Green:** measured, active progress. A blocked agent never shows green.
+- **Gray:** idle or inactive. When status is unknown, say so instead of suggesting progress or completion.
+
+Colour carries status, not decoration; use words or icons too. The one exception is the Memory map, whose groups may use distinct accessible colours to tell categories apart. Navigation motion settles and respects reduced motion. Keep counts consistent. Queued and done are different states. Never hide something a person must act on behind a “+N more” count.
+
+## References are controls
+
+Write IDs by kind: `task-xxxx`, `epic-xxxx`, `msg-<id>` and `mem-<key>`. Use the same clickable pill wherever a known reference appears, including message prose, bold text, lists, Filed as, agent rows, Board cards and task details. Resolve display aliases to the real record; do not invent links for unknown references. Raw storage prefixes such as `yoke-` belong in code and commands, not the displayed label.
+
+Task and epic pills show priority and known size together, such as `P1 · S`, with room above and below the badge. Do not invent a size. Their status marks are rounded squares; epics retain their layered icon. Do not wrap pills in parentheses.
+
+Existing project-agent names use their backend icon and name as a pill; clicking opens that agent's live screen. Pull-request references open the actual PR and show its state. Use the same meaning and action on every surface.
+
+## Say less
+
+Use familiar words and short, direct copy. Remove text that does not help the person decide or act. Never state the obvious: omit explanations such as “It installs when Yoke restarts.”
+
+Use **swarm** for a team of agents in the app, site, docs and replies, with software-factory language. “Kitchen” remains an internal CLI and implementation term.
+
+Everything on screen must be true. Do not claim a capability the code does not have. Keep branch names and raw errors out of user-facing copy; explain the useful next step. Preserve a person's selected settings.
+
+## Small corners, clear type
+
+Use 4–6px corner radii for standard buttons, inputs, chips, badges and switches. No capsule-shaped buttons or fully rounded pills. Tiny task-status squares use 2px corners; true circles such as avatars and a switch knob may remain circular. `src/radius.test.ts` rejects capsule shapes and any control corner outside 4–6px.
+
+Use ink `#15140F`, light surfaces and amber `#FFB200` as the primary accent. Amber is for marks and fills, never text. Text meets WCAG 4.5:1; see `src/contrast.test.ts`. Do not use emoji as interface decoration. Keep labels, focus and controls readable at compact widths.
+
+Voice in, text out: voice runs on-device (Silero VAD + Parakeet via sherpa-onnx) behind the `voice` feature. Do not add spoken replies or a wake word. When a feature is cut, delete it, including dead flags and default-off code.
+
+## No left-edge accent bars
+
+Never add a decorative colored bar or shading along the left edge of a navigation item, card, callout, quote, editor, or selected row. This includes left or inline-start accent borders, directional inset shadows, gradients, and pseudo-elements used as stripes. Neutral decorative stripes are also excluded.
+
+Show active or selected states with a plain background highlight, text weight, or a complete outline. Keep status in its dot, icon, or badge.
+
+Neutral one-pixel structural boundaries between panes, segmented controls, and tree branches remain valid. A timeline spine and a functional progress meter convey structure or measured progress rather than selection decoration.
+
+`src/noLeftAccents.test.ts` checks app styles and inline sources for left accent borders and directional inset shadows. Its structural-divider allowlist permits only the existing neutral one-pixel boundaries.
+
+## The site matches the app
+
+Yoke.is uses the app's icons, shapes, status meanings, wording and interactions. Keep its docs, Features demos and images aligned as features land. Generate shared app CSS from the app source, then inspect the rendered demos; matching CSS alone does not prove matching markup or behavior.
+
+These principles guide implementation. Verify the actual behavior before claiming a rule has shipped. Use the dev mock in a headless browser for visual checks; never launch the Yoke app on a person's desktop.

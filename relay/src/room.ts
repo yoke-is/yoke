@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { ClerkUnavailable, membership, verifyToken, type ClerkEnv, type Person } from "./clerk";
+import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
 
 export const FRAME_TYPES = ["send", "event", "beads", "agents", "presence", "ack", "yjs", "control", "ask", "notify"] as const;
@@ -20,6 +21,10 @@ export const BACKLOG_MAX = 500;
 export const YJS_BACKLOG_MAX = 500;
 export const BACKLOG_MS = 24 * 60 * 60 * 1000;
 export const INVITE_MS = 7 * 24 * 60 * 60 * 1000;
+/** How long an expired invite is kept, so redeeming it still answers "expired" rather than "unknown". */
+export const INVITE_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+/** Cleanup waits this long past the first item due, so one wake-up removes a batch rather than one row. */
+export const CLEANUP_SLACK_MS = 60 * 60 * 1000;
 export const MAX_BODY = 256 * 1024;
 /** How long a Clerk membership lookup is trusted before it is asked again. */
 export const MEMBER_TTL_MS = 5 * 60 * 1000;
@@ -31,6 +36,8 @@ export const HELD_MAX = 20;
 export const RELAY = "relay";
 /** Push devices a control room keeps. */
 export const DEVICES_MAX = 10;
+/** The close code every socket gets when the host deletes the room. */
+export const CLOSE_DELETED = 4005;
 
 export interface Frame {
   v: 1;
@@ -62,6 +69,7 @@ interface Attachment {
 
 interface RoomEnv extends ClerkEnv, PushEnv {
   AUTH_TIMEOUT_MS?: string;
+  DIRECTORY: DurableObjectNamespace<Directory>;
 }
 
 export function randomToken(bytes = 32): string {
@@ -93,9 +101,10 @@ export class Room extends DurableObject<RoomEnv> {
     this.upgrade();
   }
 
-  /** Brings a room made by an older relay up to this schema: its frames table predates the `yjs` column. */
+  /** Brings a room made by an older relay up to this schema: the invite expiry index, and the frames table's `yjs` column. */
   private upgrade() {
     if (!this.exists()) return;
+    this.sql.exec("CREATE INDEX IF NOT EXISTS invites_by_expiry ON invites (expires)");
     const table = this.sql.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'frames'").toArray()[0];
     if (!table || /\byjs\b/.test(table.sql)) return;
     this.ctx.storage.transactionSync(() => {
@@ -125,6 +134,7 @@ export class Room extends DurableObject<RoomEnv> {
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0);
+      CREATE INDEX IF NOT EXISTS invites_by_expiry ON invites (expires);
       CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY, admitted INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, role TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, checked INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS frames (seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, frame TEXT NOT NULL, yjs INTEGER NOT NULL DEFAULT 0);
@@ -173,8 +183,18 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   async fetch(request: Request): Promise<Response> {
-    if (!this.meta("owner")) return error("no_room", 404);
     const { pathname } = new URL(request.url);
+    if (!this.meta("owner")) {
+      // A client that was away when the room was deleted reconnects here: close its socket the
+      // way a delete closes open ones, so it stops retrying. Nothing is stored for the socket.
+      if (pathname === "/ws" && request.headers.get("upgrade")?.toLowerCase() === "websocket") {
+        const [client, server] = Object.values(new WebSocketPair());
+        server.accept();
+        server.close(CLOSE_DELETED, "room deleted");
+        return new Response(null, { status: 101, webSocket: client });
+      }
+      return error("no_room", 404);
+    }
     const method = request.method;
 
     if (pathname === "/ws") {
@@ -188,6 +208,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (caller instanceof Response) return caller;
     if (caller.user !== this.meta("owner")) return error("host_only", 403);
 
+    if (pathname === "/" && method === "DELETE") return this.destroy();
     const control = this.meta("kind") === "control";
     if (pathname === "/devices" || pathname.startsWith("/devices/")) {
       return control ? this.devices(request, pathname) : error("not_control_room", 409);
@@ -198,6 +219,7 @@ export class Room extends DurableObject<RoomEnv> {
       const secret = randomToken();
       const expires = Date.now() + INVITE_MS;
       this.sql.exec("INSERT INTO invites (id, hash, expires) VALUES (?, ?, ?)", id, await sha256(secret), expires);
+      await this.schedule();
       return json({ id, secret, expires }, 201);
     }
     let m = pathname.match(/^\/invites\/([0-9a-f]{16})$/);
@@ -236,6 +258,21 @@ export class Room extends DurableObject<RoomEnv> {
     return error("not_found", 404);
   }
 
+  /** Deletes the whole room for good. The owner's slot is freed first: if wiping then fails, the
+   * room outlives its slot and a retried delete finishes it, rather than the slot outliving the room. */
+  private async destroy(): Promise<Response> {
+    const owner = this.meta("owner")!;
+    await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).releaseRoom(this.meta("room")!);
+    for (const ws of this.ctx.getWebSockets()) {
+      ws.serializeAttachment({ deadline: 0 } satisfies Attachment);
+      ws.close(CLOSE_DELETED, "room deleted");
+    }
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+    this.seq = 0;
+    return new Response(null, { status: 204 });
+  }
+
   private async redeem(request: Request): Promise<Response> {
     const body = await request.json<{ invite?: unknown }>().catch(() => null);
     if (typeof body?.invite !== "string") return error("bad_invite", 400);
@@ -259,7 +296,10 @@ export class Room extends DurableObject<RoomEnv> {
     const { name, email } = caller.person;
     // So the host can offer Admit without polling /members. It ages out of the backlog like any frame,
     // so a host back after longer than that reads /members once after its hello.
-    if (added) this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name, email });
+    if (added) {
+      this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name, email });
+      await this.schedule();
+    }
     return json({ member, name, email }, 201);
   }
 
@@ -321,10 +361,28 @@ export class Room extends DurableObject<RoomEnv> {
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  /** Wakes for the earliest of: an auth deadline, a token's expiry, a membership due to be asked again. */
+  /** Deletes what nobody can read any more: frames past the backlog window and long-expired invites. */
+  private prune(now: number) {
+    this.sql.exec("DELETE FROM frames WHERE ts < ?", now - BACKLOG_MS);
+    this.sql.exec("DELETE FROM invites WHERE expires < ?", now - INVITE_KEEP_MS);
+  }
+
+  /** When the oldest frame or expired invite becomes due for prune(), or Infinity if nothing will. */
+  private cleanupDue(): number {
+    const row = this.sql
+      // Frames are stored in time order, so the lowest seq is the oldest; invites are found through their index.
+      .exec<{ f: number | null; i: number | null }>(
+        "SELECT (SELECT ts FROM frames ORDER BY seq LIMIT 1) f, (SELECT expires FROM invites ORDER BY expires LIMIT 1) i",
+      )
+      .one();
+    const due = Math.min(row.f === null ? Infinity : row.f + BACKLOG_MS, row.i === null ? Infinity : row.i + INVITE_KEEP_MS);
+    return due + CLEANUP_SLACK_MS;
+  }
+
+  /** Wakes for the earliest of: an auth deadline, a token's expiry, a membership due to be asked again, stored data to prune. */
   private async schedule() {
     const now = Date.now();
-    let next = Infinity;
+    let next = this.exists() ? this.cleanupDue() : Infinity;
     for (const ws of this.ctx.getWebSockets()) {
       // A socket already closing needs no wake-up, and its passed deadline would loop the alarm.
       if (ws.readyState !== WebSocket.OPEN) continue;
@@ -341,6 +399,7 @@ export class Room extends DurableObject<RoomEnv> {
   /** Closes sockets that never authenticated, whose token expired, or whose person left the org. */
   async alarm(): Promise<void> {
     const now = Date.now();
+    if (this.exists()) this.prune(now);
     const recheck = new Set<string>();
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment() as Attachment;

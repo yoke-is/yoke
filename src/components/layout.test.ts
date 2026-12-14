@@ -128,6 +128,61 @@ describe("resizable panes", () => {
     expect(root.getPropertyValue("--side-w")).toBe("284px");
   });
 
+  it("narrows the panes in a small window so the chat keeps room to read, without changing the saved widths", async () => {
+    const { loadPanes, paneHandle, showPanel } = await import("./panes");
+    const resize = (w: number) => {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: w });
+      window.dispatchEvent(new Event("resize"));
+    };
+    const root = document.documentElement.style;
+    const widths = () => [root.getPropertyValue("--side-w"), root.getPropertyValue("--panel-w")];
+    try {
+      // 760 is the app's minimum width: the sidebar gives way first, the chat keeps 360.
+      resize(760);
+      loadPanes();
+      expect(widths()).toEqual(["160px", "240px"]);
+      resize(720);
+      expect(widths()).toEqual(["160px", "200px"]);
+      resize(1400);
+      expect(widths()).toEqual(["232px", "264px"]);
+      expect(localStorage.getItem("yoke.panes.main")).toBeNull();
+      // Without the agents panel the sidebar keeps its width.
+      resize(760);
+      showPanel(false);
+      expect(root.getPropertyValue("--side-w")).toBe("232px");
+      showPanel(true);
+      expect(widths()).toEqual(["160px", "240px"]);
+      // Widening the sidebar in a small window shows on screen, takes from the panel, and saves what is shown.
+      paneHandle("side").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+      expect(widths()).toEqual(["176px", "224px"]);
+      expect(JSON.parse(localStorage.getItem("yoke.panes.main")!)).toEqual({ side: 176, panel: 264 });
+      // Narrowing a pane shown below its usual minimum never widens it.
+      loadPanes();
+      expect(widths()).toEqual(["160px", "240px"]);
+      paneHandle("side").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
+      expect(root.getPropertyValue("--side-w")).toBe("160px");
+      expect(JSON.parse(localStorage.getItem("yoke.panes.main")!).side).toBe(176);
+      // A width chosen below the usual minimum comes back the same after a reload.
+      paneHandle("side").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+      paneHandle("side").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
+      expect(JSON.parse(localStorage.getItem("yoke.panes.main")!).side).toBe(160);
+      resize(1400);
+      loadPanes();
+      expect(root.getPropertyValue("--side-w")).toBe("160px");
+      resize(760);
+      // Dragging past what fits saves the width on screen, not the overshoot.
+      const panel = paneHandle("panel");
+      panel.dispatchEvent(new PointerEvent("pointerdown", { clientX: 500, cancelable: true }));
+      window.dispatchEvent(new PointerEvent("pointermove", { clientX: 400 }));
+      window.dispatchEvent(new PointerEvent("pointerup", { clientX: 400 }));
+      expect(widths()).toEqual(["160px", "240px"]);
+      expect(JSON.parse(localStorage.getItem("yoke.panes.main")!).panel).toBe(240);
+    } finally {
+      showPanel(true);
+      resize(1024);
+    }
+  });
+
   it("ends a drag on pointercancel or when the window loses focus, and ignores other buttons", async () => {
     const { loadPanes, paneHandle } = await import("./panes");
     loadPanes();
@@ -199,6 +254,32 @@ describe("sidebar", () => {
 });
 
 describe("toolbar", () => {
+  it("uses a Settings breadcrumb whose Yoke button returns to the previous view", async () => {
+    app.state.mode = { kind: "settings" };
+    app.state.view = "board";
+    try {
+      const el = (await import("./toolbar")).toolbar();
+      const crumb = el.querySelector('nav[aria-label="Breadcrumb"]')!;
+      expect(crumb).not.toBeNull();
+      expect(crumb.textContent).toBe("Yoke › Settings");
+      expect(crumb.querySelector('[aria-current="page"]')?.textContent).toBe("Settings");
+      expect(crumb.querySelector('[role="heading"][aria-level="1"]')?.textContent).toBe("Settings");
+      expect(el.querySelector("h1")).toBeNull();
+      crumb.querySelector<HTMLButtonElement>("button")!.click();
+      expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
+      expect(app.state.view).toBe("board");
+    } finally { app.state.view = "chat"; }
+  });
+
+  it("keeps Stop after every host toolbar action", async () => {
+    const { stop } = await import("../stop");
+    stop.state = { stopped: false, running: [], saved: true, global_key: true };
+    const bar = (await import("./toolbar")).toolbar();
+    expect(bar.lastElementChild?.classList.contains("stop-act")).toBe(true);
+    expect(bar.querySelector(".bar-acts")?.nextElementSibling).toBe(bar.querySelector(".stop-act"));
+    stop.state = null;
+  });
+
   it("puts the Chat, Board and Memory tabs right after the project name, each an icon and its name", async () => {
     const bar = (await import("./toolbar")).toolbar();
     const toggle = bar.querySelector("h1 + .view-toggle")!;
@@ -260,7 +341,7 @@ describe("toolbar", () => {
     withText(bar, "Add agent")!.click();
     const { dialogOverlay } = await import("./dialogs");
     const d = dialogOverlay()!;
-    if (chats) d.querySelector<HTMLElement>(".type-tile.plow")!.click();
+    if (chats) d.querySelector<HTMLElement>(".type-tile.type-plow")!.click();
     await flush();
     return { bar, d, dialogOverlay };
   };
@@ -269,11 +350,12 @@ describe("toolbar", () => {
     const { d } = await openAddAgent(false);
     const tiles = [...d.querySelectorAll<HTMLButtonElement>(".agent-types .type-tile")];
     expect(tiles.map((t) => [t.querySelector(".label")!.textContent, t.disabled])).toEqual([
-      ["Claude", false], ["Codex", false], ["Plow agent", false], ["Grok", false], ["Muse", true],
+      ["Claude", false], ["Codex", false], ["Plow agent", false], ["Grok", false], ["Muse", true], ["Add a Claude account", false],
     ]);
-    expect(tiles.slice(4).every((t) => t.textContent!.includes("Coming soon"))).toBe(true);
-    // The tiles draw lettered glyphs, never product logos (the corner X is the only icon).
-    expect(d.querySelector(".agent-types svg, .agent-types img")).toBeNull();
+    expect(tiles[4].textContent).toContain("Coming soon");
+    expect(tiles.every((t) => t.querySelector(".product-icon svg"))).toBe(true);
+    expect(d.querySelector(".glyph")).toBeNull();
+    expect(tiles[5].querySelector(".account-icon .icon")).not.toBeNull();
     const advanced = d.querySelector<HTMLDetailsElement>("details.advanced")!;
     expect(advanced.open).toBe(false);
     expect(advanced.querySelector("summary")!.textContent).toBe("Advanced");
@@ -296,14 +378,14 @@ describe("toolbar", () => {
     const { d } = await openAddAgent(false);
     document.body.append(d);
     try {
-      withText(d, "GrGrokIn its own app for now")!.click();
+      withText(d, "GrokIn its own app for now")!.click();
       expect(d.querySelector(".hire-box")!.textContent).toContain("Grok can't join this chat yet.");
       withText(d, "Open Grok Bot")!.click();
       await vi.waitFor(() => expect(call).toHaveBeenCalledWith("open_in_app", { app: "grok" }));
-      withText(d, "CxCodexWorks in this project")!.click();
+      withText(d, "CodexWorks in this project")!.click();
       withText(d, "Open the Codex app")!.click();
       await vi.waitFor(() => expect(call).toHaveBeenCalledWith("open_in_app", { app: "codex" }));
-      withText(d, "ClClaudeWorks in this project")!.click();
+      withText(d, "ClaudeWorks in this project")!.click();
       expect(withText(d, "Open the Codex app")).toBeUndefined();
     } finally {
       d.remove();
@@ -314,32 +396,76 @@ describe("toolbar", () => {
     app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "codex-1", role: "eng", state: "idle", active: null }] }]]);
     const { d } = await openAddAgent(false);
     document.body.append(d);
-    withText(d, "CxCodexWorks in this project")!.click();
+    withText(d, "CodexWorks in this project")!.click();
     (byLabel(d, "Working folder") as HTMLInputElement).value = "/typed";
-    withText(d, "CxCodexWorks in this project")!.click();
+    withText(d, "CodexWorks in this project")!.click();
     expect((byLabel(d, "Working folder") as HTMLInputElement).value).toBe("/typed");
-    withText(d, "ClClaudeWorks in this project")!.click();
-    withText(d, "CxCodexWorks in this project")!.click();
+    withText(d, "ClaudeWorks in this project")!.click();
+    withText(d, "CodexWorks in this project")!.click();
     const name = byLabel(d, "Name") as HTMLInputElement;
     const folder = byLabel(d, "Working folder") as HTMLInputElement;
-    expect([name.value, folder.value]).toEqual(["codex-2", "/y"]);
+    expect([name.value, folder.value]).toEqual(["Atlas", "/y"]);
     withText(d, "Choose…")!.click();
     await vi.waitFor(() => expect(folder.value).toBe("/Users/me/picked"));
     const add = withText(d, "Add")!;
     expect(add.className).toBe("btn primary");
     add.click();
-    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("Added codex-2 on This Mac's Codex login. It's starting up and shows under Agents when it's ready."));
-    expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "codex-2", folder: "/Users/me/picked", backend: "codex", account: "codex-default" });
+    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("Added Atlas on This Mac's Codex login. It's starting up and shows under Agents when it's ready."));
+    expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "Atlas", folder: "/Users/me/picked", backend: "codex", account: "codex-default" });
     expect(app.refreshProject).toHaveBeenCalledWith("p");
-    expect(JSON.parse(localStorage.getItem("yoke.kept") ?? "[]")).toContain("p:codex-2");
-    expect(name.value).toBe("codex-3");
+    expect(JSON.parse(localStorage.getItem("yoke.kept") ?? "[]")).toContain("p:Atlas");
+    expect(name.value).toBe("Cedar");
+  });
+
+  it("shares pending name reservations when switching runtimes before status refresh", async () => {
+    const { d } = await openAddAgent(false);
+    document.body.append(d);
+    withText(d, "ClaudeWorks in this project")!.click();
+    const add = withText(d, "Add") as HTMLButtonElement;
+    await vi.waitFor(() => expect(add.disabled).toBe(false));
+    expect((byLabel(d, "Name") as HTMLInputElement).value).toBe("Atlas");
+    add.click();
+    withText(d, "CodexWorks in this project")!.click();
+    expect((byLabel(d, "Name") as HTMLInputElement).value).toBe("Cedar");
+  });
+
+  it("releases a pending name when the agent can't be added", async () => {
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    withText(d, "CodexWorks in this project")!.click();
+    hired = { state: "problem", message: "Yoke can't find Codex on box.", commands: [], setup: null };
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(d.querySelector(".hire-status .notice")).not.toBeNull());
+    withText(d, "ClaudeWorks in this project")!.click();
+    expect((byLabel(d, "Name") as HTMLInputElement).value).toBe("Atlas");
+    hired = new Error("no running swarm");
+    withText(d, "Add")!.click();
+    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("no running swarm"));
+    withText(d, "CodexWorks in this project")!.click();
+    expect((byLabel(d, "Name") as HTMLInputElement).value).toBe("Atlas");
+  });
+
+  it("skips roster names, saved labels and project handles across both runtime choices", async () => {
+    const { agents } = await import("../agents");
+    agents.aliases = { p: { ATLAS: "Cedar" } };
+    app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "ATLAS", role: "eng", state: "idle", active: null }] }]]);
+    const oldProjects = app.state.projects;
+    app.state.projects = [{ ...p, name: "Finch" }];
+    try {
+      const { d } = await openAddAgent(false);
+      document.body.append(d);
+      withText(d, "CodexWorks in this project")!.click();
+      expect((byLabel(d, "Name") as HTMLInputElement).value).toBe("Moss");
+      withText(d, "ClaudeWorks in this project")!.click();
+      expect((byLabel(d, "Name") as HTMLInputElement).value).toBe("Moss");
+    } finally { app.state.projects = oldProjects; }
   });
 
   it("says what to fix, each command to run in its own block with a copy button, when the agent can't be added", async () => {
     hired = { state: "problem", message: "Yoke can't find Codex on box. If it isn't installed, run these in Terminal on box, one at a time, to install it and sign in. Then click Add again.", commands: ["npm install -g @openai/codex", "codex login"], setup: null };
     const { d } = await openAddAgent();
     document.body.append(d);
-    withText(d, "CxCodexWorks in this project")!.click();
+    withText(d, "CodexWorks in this project")!.click();
     withText(d, "Add")!.click();
     await vi.waitFor(() => expect(d.querySelectorAll(".hire-status .code-block").length).toBe(2));
     const blocks = [...d.querySelectorAll(".hire-status .code-block")];
@@ -362,7 +488,7 @@ describe("toolbar", () => {
     hired = { state: "problem", message: "Claude Code isn't signed in on this Mac. Sign in, then click Add again.", commands: [], setup: "sign_in" };
     const { d } = await openAddAgent();
     document.body.append(d);
-    withText(d, "ClClaudeWorks in this project")!.click();
+    withText(d, "ClaudeWorks in this project")!.click();
     withText(d, "Add")!.click();
     await vi.waitFor(() => expect(withText(d, "Sign in to Claude…")).toBeTruthy());
     expect(d.querySelector(".hire-status code")).toBeNull();
@@ -376,7 +502,7 @@ describe("toolbar", () => {
     setupFails = "Claude Code's installer failed: offline";
     const { d } = await openAddAgent();
     document.body.append(d);
-    withText(d, "ClClaudeWorks in this project")!.click();
+    withText(d, "ClaudeWorks in this project")!.click();
     withText(d, "Add")!.click();
     await vi.waitFor(() => expect(withText(d, "Install Claude Code")).toBeTruthy());
     withText(d, "Install Claude Code")!.click();
@@ -396,16 +522,16 @@ describe("toolbar", () => {
     setupFails = "Claude Code's installer failed: offline";
     const { d } = await openAddAgent();
     document.body.append(d);
-    withText(d, "ClClaudeWorks in this project")!.click();
+    withText(d, "ClaudeWorks in this project")!.click();
     withText(d, "Add")!.click();
     await vi.waitFor(() => expect(withText(d, "Install Claude Code")).toBeTruthy());
     withText(d, "Install Claude Code")!.click();
     hired = { state: "hired" };
     withText(d, "Add")!.click();
-    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toContain("Added claude-1"));
+    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toContain("Added Atlas"));
     release();
     await flush();
-    expect(d.querySelector(".hire-status")!.textContent).toContain("Added claude-1");
+    expect(d.querySelector(".hire-status")!.textContent).toContain("Added Atlas");
     expect(d.textContent).not.toContain("didn't work");
   });
 
@@ -415,16 +541,16 @@ describe("toolbar", () => {
     setupGate = new Promise((r) => (release = r));
     const { d } = await openAddAgent();
     document.body.append(d);
-    withText(d, "ClClaudeWorks in this project")!.click();
+    withText(d, "ClaudeWorks in this project")!.click();
     withText(d, "Add")!.click();
     await vi.waitFor(() => expect(withText(d, "Sign in to Claude…")).toBeTruthy());
     withText(d, "Sign in to Claude…")!.click();
     hired = { state: "hired" };
     withText(d, "Add")!.click();
-    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toContain("Added claude-1"));
+    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toContain("Added Atlas"));
     release();
     await flush();
-    expect(d.querySelector(".hire-status")!.textContent).toContain("Added claude-1");
+    expect(d.querySelector(".hire-status")!.textContent).toContain("Added Atlas");
   });
 
   it("shows plow setup in its own block when Plow isn't installed", async () => {
@@ -442,7 +568,7 @@ describe("toolbar", () => {
     accounts = [acc("claude-default", "This Mac's Claude login", 80), acc("work", "work@x.com", 20), acc("gone", "gone@x.com", 0, false)];
     const { d } = await openAddAgent();
     document.body.append(d);
-    withText(d, "ClClaudeWorks in this project")!.click();
+    withText(d, "ClaudeWorks in this project")!.click();
     const pick = byLabel(d, "Account") as HTMLSelectElement;
     await vi.waitFor(() => expect(pick.value).toBe("work"));
     expect([...pick.options].map((o) => [o.textContent, o.disabled])).toEqual([
@@ -451,11 +577,41 @@ describe("toolbar", () => {
       ["gone@x.com · 0% used (signed out)", true],
     ]);
     withText(d, "Add")!.click();
-    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "claude-1", folder: "/y", backend: "claude", account: "work" }));
-    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("Added claude-1 on work@x.com. It's starting up and shows under Agents when it's ready."));
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "Atlas", folder: "/y", backend: "claude", account: "work" }));
+    await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("Added Atlas on work@x.com. It's starting up and shows under Agents when it's ready."));
     pick.value = "claude-default";
     withText(d, "Add")!.click();
-    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "claude-2", folder: "/y", backend: "claude", account: "claude-default" }));
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "Cedar", folder: "/y", backend: "claude", account: "claude-default" }));
+  });
+
+  it("starts a Claude account sign-in directly from Add agent without hiring", async () => {
+    const { d } = await openAddAgent(false);
+    document.body.append(d);
+    withText(d, "Add a Claude accountSign in to another plan")!.click();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("account_signin_start", { provider: "claude" }));
+    expect(d.querySelector('[aria-label="New Claude agent"]')).not.toBeNull();
+    expect(d.querySelector('.type-tile[aria-pressed="true"]')?.textContent).toContain("Claude");
+    expect(call.mock.calls.some(([cmd]) => cmd === "agent_hire")).toBe(false);
+    withText(d.querySelector(".signin")!, "Cancel")!.click();
+    expect(call).toHaveBeenCalledWith("account_signin_cancel");
+  });
+
+  it("keeps edited Claude fields and an active sign-in when the shortcut is clicked again", async () => {
+    const { d } = await openAddAgent(false);
+    document.body.append(d);
+    withText(d, "ClaudeWorks in this project")!.click();
+    const name = byLabel(d, "Name") as HTMLInputElement;
+    const folder = byLabel(d, "Working folder") as HTMLInputElement;
+    name.value = "my-agent";
+    folder.value = "/my/project";
+    withText(d, "Add a Claude accountSign in to another plan")!.click();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("account_signin_start", { provider: "claude" }));
+    expect((byLabel(d, "Name") as HTMLInputElement).value).toBe("my-agent");
+    expect((byLabel(d, "Working folder") as HTMLInputElement).value).toBe("/my/project");
+    withText(d, "Add a Claude accountSign in to another plan")!.click();
+    await flush();
+    expect(call.mock.calls.filter(([cmd]) => cmd === "account_signin_start")).toHaveLength(1);
+    withText(d.querySelector(".signin")!, "Cancel")!.click();
   });
 
   it("walks a Claude sign-in from link to saved account, and stops one left behind", async () => {
@@ -463,7 +619,7 @@ describe("toolbar", () => {
     try {
       const { d } = await openAddAgent();
       document.body.append(d);
-      withText(d, "ClClaudeWorks in this project")!.click();
+      withText(d, "ClaudeWorks in this project")!.click();
       const start = withText(d, "Sign in to another Claude account…") as HTMLButtonElement;
       start.click();
       expect(start.disabled).toBe(true);
@@ -518,11 +674,11 @@ describe("toolbar", () => {
       signinNext = { state: "starting", provider: "claude" };
       const { d } = await openAddAgent();
       document.body.append(d);
-      withText(d, "ClClaudeWorks in this project")!.click();
+      withText(d, "ClaudeWorks in this project")!.click();
       withText(d, "Sign in to another Claude account…")!.click();
       await flush();
       const first = d.querySelector(".signin")!;
-      withText(d, "CxCodexWorks in this project")!.click();
+      withText(d, "CodexWorks in this project")!.click();
       expect(first.isConnected).toBe(false);
       withText(d, "Sign in to another ChatGPT account…")!.click();
       await flush();
@@ -545,7 +701,7 @@ describe("toolbar", () => {
       signinNext = new Error("Yoke lost track of the sign-in");
       const { d } = await openAddAgent();
       document.body.append(d);
-      withText(d, "ClClaudeWorks in this project")!.click();
+      withText(d, "ClaudeWorks in this project")!.click();
       const start = withText(d, "Sign in to another Claude account…") as HTMLButtonElement;
       start.click();
       await flush();
@@ -591,11 +747,12 @@ describe("toolbar", () => {
       openDialog("bots", "p");
       const d = dialogOverlay()!;
       document.body.append(d);
-      withText(d, "ClClaudeWorks in this project")!.click();
+      withText(d, "ClaudeWorks in this project")!.click();
       expect(withText(d, "Choose…")).toBeUndefined();
-      expect((byLabel(d, "Name") as HTMLInputElement).value).toBe("claude-1");
+      expect(withText(d, "Add a Claude accountSign in to another plan")).toBeUndefined();
+      expect((byLabel(d, "Name") as HTMLInputElement).value).toBe("Atlas");
       withText(d, "Add")!.click();
-      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "claude-1", folder: "/y", backend: "claude" }));
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_hire", { id: "p", name: "Atlas", folder: "/y", backend: "claude" }));
       expect(d.querySelector('[aria-label="Account"]')).toBeNull();
     } finally {
       app.selectedProject = () => p;

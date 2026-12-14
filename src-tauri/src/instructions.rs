@@ -76,7 +76,7 @@ fn applies(agent: &AgentState) -> String {
     .into()
 }
 
-const OLD_KITCHEN: &str = "This agent's kitchen can't change an agent's instructions after it starts. Update kitchen, or add the agent again from Yoke.";
+const OLD_KITCHEN: &str = "This agent's swarm can't change an agent's instructions after it starts. Update the swarm runtime, or add the agent again from Yoke.";
 
 /// Start cook `name` with `text`: `hire` is the rest of kitchen's hire command (`["hire",
 /// "--cwd", ..., "--", name]`), to which this adds `--instructions`, or on an older kitchen, a
@@ -169,7 +169,7 @@ fn cook_of(b: &KitchenBridge, project: &Project, cook: &str) -> Result<(KitchenR
         .ok_or_else(|| BridgeError::Invalid(format!("{cook} isn't an agent here any more.")))?;
     if agent.role == "sous" {
         return Err(BridgeError::Invalid(
-            "The Concierge's instructions are the kitchen's own.".into(),
+            "The Concierge's instructions are the swarm's own.".into(),
         ));
     }
     Ok((b.kitchen_of(project)?, agent))
@@ -444,7 +444,10 @@ mod tests {
         // An agent hired with another role can't change until it's added again.
         let got = get(&rig.bridge, &p, "claude-1").unwrap();
         assert_eq!((got.text.as_str(), got.own), (SEED, false));
-        assert_eq!(got.locked.as_deref(), Some(OLD_KITCHEN));
+        assert_eq!(
+            got.locked.as_deref(),
+            Some("This agent's swarm can't change an agent's instructions after it starts. Update the swarm runtime, or add the agent again from Yoke.")
+        );
         assert_eq!(
             set(&rig.bridge, &p, "claude-1", "x")
                 .unwrap_err()

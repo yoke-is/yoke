@@ -11,7 +11,7 @@ it("edits all four saved risk definitions and restores them on a fresh Settings 
   if (cmd === "accounts_list") return [];
   return null;
  });
- const el = settingsView(call as never, () => {}); document.body.append(el);
+ const el = settingsView(call as never); document.body.append(el);
  await vi.waitFor(() => expect(el.querySelector('textarea[name="risk-low"]')).not.toBeNull());
  for (const [key, value] of Object.entries(saved)) {
   const input = el.querySelector<HTMLTextAreaElement>(`textarea[name="risk-${key}"]`)!;
@@ -20,7 +20,7 @@ it("edits all four saved risk definitions and restores them on a fresh Settings 
  el.querySelector<HTMLButtonElement>('button.save-risk-levels')!.click();
  await vi.waitFor(() => expect(saved.low).toBe("Wording edited"));
  closeSettings();el.remove();
- const reopened=settingsView(call as never, () => {});document.body.append(reopened);
+ const reopened=settingsView(call as never);document.body.append(reopened);
  await vi.waitFor(() => expect(reopened.querySelector<HTMLTextAreaElement>('textarea[name="risk-very_high"]')?.value).toBe("Real money edited"));
 });
 
@@ -31,7 +31,7 @@ it("keeps typed definitions and permits retry after a rejected save", async () =
   if (cmd === "accounts_list") return [];
   return null;
  });
- const el = settingsView(call as never, () => {}); document.body.append(el);
+ const el = settingsView(call as never); document.body.append(el);
  await vi.waitFor(() => expect(el.textContent).toContain("Showing defaults"));
  const input=el.querySelector<HTMLTextAreaElement>('textarea[name="risk-low"]')!; input.value="";
  el.querySelector<HTMLButtonElement>('button.save-risk-levels')!.click();
@@ -49,15 +49,15 @@ it("ships Medium and persists a Very high merge threshold on reload", async () =
   if (cmd === "accounts_list") return [];
   return null;
  });
- const el=settingsView(call as never, () => {});document.body.append(el);
+ const el=settingsView(call as never);document.body.append(el);
  await vi.waitFor(() => expect(el.querySelector('select[aria-label="Ask before merging at"]')).not.toBeNull());
  const select=el.querySelector<HTMLSelectElement>('select[aria-label="Ask before merging at"]')!;
  expect(select.value).toBe("medium");
  expect([...select.options].map(o=>o.textContent)).toEqual(["Low","Medium","High","Very high"]);
  select.value="very-high";select.dispatchEvent(new Event("change"));
- el.querySelector<HTMLButtonElement>('.save-risk-levels')!.click();
+ el.querySelector<HTMLButtonElement>('.save-autonomy')!.click();
  await vi.waitFor(()=>expect(threshold).toBe("very-high"));
  closeSettings();el.remove();
- const fresh=settingsView(call as never,()=>{});document.body.append(fresh);
+ const fresh=settingsView(call as never);document.body.append(fresh);
  await vi.waitFor(()=>expect(fresh.querySelector<HTMLSelectElement>('select[aria-label="Ask before merging at"]')?.value).toBe("very-high"));
 });

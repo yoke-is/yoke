@@ -92,7 +92,7 @@ impl Live {
     /// Open a live conversation for `title`, looking for the moment types Yoke shows.
     /// Not safe to repeat after a timeout: Sparkle may have opened one, and a second is another.
     pub fn open(&self, title: &str) -> Result<Opened, String> {
-        let body = serde_json::json!({ "title": title, "moment_types": MOMENT_TYPES, "metadata": { "source": "yoke" } });
+        let body = serde_json::json!({ "title": title, "medium": "chat", "moment_types": MOMENT_TYPES, "metadata": { "source": "yoke" } });
         let v: serde_json::Value = self
             .post("/conversations", body)?
             .into_json()
@@ -445,6 +445,7 @@ mod tests {
         assert_eq!(log[0].header("X-API-Key"), Some("spk_test_fake"));
         let body: serde_json::Value = serde_json::from_str(&log[0].body).unwrap();
         assert_eq!(body["title"], "Yoke");
+        assert_eq!(body["medium"], "chat");
         assert_eq!(body["metadata"]["source"], "yoke");
         assert_eq!(
             body["moment_types"].as_array().unwrap().len(),
@@ -515,7 +516,10 @@ mod tests {
     fn a_refused_key_says_so_in_words() {
         let (live, _) = fake(|_| (401, JSON, r#"{"title":"bad key spk_test_fake"}"#.into()));
         let err = live.open("Yoke").unwrap_err();
-        assert_eq!(err, "Sparkle refused the API key. Check it in Settings.");
+        assert_eq!(
+            err,
+            "Sparkle refused this Memory allowance. Check your credits and try again."
+        );
         assert!(!err.contains("spk_"));
     }
 

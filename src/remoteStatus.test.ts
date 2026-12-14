@@ -1,0 +1,89 @@
+// @vitest-environment happy-dom
+import { beforeEach, expect, it, vi } from "vitest";
+
+const stored = new Map<string, string>();
+const storage = { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => { stored.set(key, value); } };
+vi.stubGlobal("localStorage", storage);
+const p = { id: "p", name: "Pool House iMac", remote_agent: true, folder: "/p", kitchen: { host: "imac", name: "pool" } };
+beforeEach(() => { vi.resetModules(); vi.restoreAllMocks(); stored.clear(); });
+
+it("keeps confirmed last-seen history across failures and reloads without losing other Macs", async () => {
+  let health = await import("./remoteStatus");
+  const at = Date.now() - 60_000;
+  health.rememberRemote(p, at);
+  health.remoteProblem(p, { kind: "unreachable", message: "No route to host" });
+  expect(health.lastSeenRemote(p)).toBe(at);
+  vi.resetModules(); health = await import("./remoteStatus");
+  health.rememberRemote({ ...p, id: "other" });
+  vi.resetModules(); health = await import("./remoteStatus");
+  expect(health.lastSeenRemote(p)).toBe(at);
+  expect(health.lastSeenRemote({ ...p, kitchen: { ...p.kitchen, host: "changed" } })).toBeUndefined();
+});
+
+it("does not invent a sighting from absent, invalid, future or unavailable history", async () => {
+  const health = await import("./remoteStatus");
+  expect(health.lastSeenRemote(p)).toBeUndefined();
+  for (const value of ['{"p:imac":"yesterday"}', '{"p:imac":-1}', JSON.stringify({ "p:imac": Date.now() + 60_000 }), "null", "broken"]) {
+    localStorage.setItem("yoke.remote-last-seen", value);
+    expect(health.lastSeenRemote(p)).toBeUndefined();
+  }
+  vi.spyOn(storage, "setItem").mockImplementation(() => { throw Error("unavailable"); });
+  const at = Date.now() - 1000;
+  expect(() => health.rememberRemote(p, at)).not.toThrow();
+  expect(health.lastSeenRemote(p)).toBe(at);
+});
+
+it.each([
+  ["Permission denied (publickey)", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
+  ["Permission denied (gssapi-keyex,gssapi-with-mic,publickey)", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
+  ["Permission denied (hostbased)", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
+  ["Permission denied (password)", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
+  ["Permission denied (keyboard-interactive)", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
+  ["Permission denied, please try again.", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
+  ["Too many authentication failures", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
+  ["Authentication failed", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
+  ["Host key verification failed", "Mac identity unverified", "Verify the identity of {host} before reconnecting.", "unreachable"],
+  ["REMOTE HOST IDENTIFICATION HAS CHANGED!", "Mac identity unverified", "Verify the identity of {host} before reconnecting.", "unreachable"],
+  // Yoke's own wording for ssh's host key refusal (bridge.rs host_key_unconfirmed).
+  ["box: Yoke couldn't confirm that the Mac answering is the one this Mac knows as box. If it is, connect once in Terminal with `ssh -o HostKeyAlias=box box.local` and accept its key, then try again.", "Mac identity unverified", "Verify the identity of {host} before reconnecting.", "unreachable"],
+  ['Load key "/Users/me/.ssh/key": Permission denied', "SSH access unavailable", "Check SSH access on this Mac.", "unreachable"],
+  ['Load key "/Users/me/.ssh/key": invalid format', "SSH access unavailable", "Check SSH access on this Mac.", "unreachable"],
+  ["Bad owner or permissions on ~/.ssh/config", "SSH access unavailable", "Check SSH access on this Mac.", "unreachable"],
+  ["UNPROTECTED PRIVATE KEY FILE!", "SSH access unavailable", "Check SSH access on this Mac.", "unreachable"],
+  ['Load key key: Permission denied\nuser@host: Permission denied (publickey)', "SSH access unavailable", "Check SSH access on this Mac.", "unreachable"],
+  ["An unrecognized SSH failure", "Connection unavailable", "Check SSH access from this Mac to {host}.", "unreachable"],
+  ["Permission denied", "Connection unavailable", "Check SSH access from this Mac to {host}.", "unreachable"],
+  ["Connection refused", "Connection unavailable", "Check Remote Login on {host}.", "unreachable"],
+  ["ssh: Could not resolve hostname imac", "Address not found", "Check the saved address for {host}.", "unreachable"],
+  ["Name or service not known", "Address not found", "Check the saved address for {host}.", "unreachable"],
+  ["nodename nor servname provided", "Address not found", "Check the saved address for {host}.", "unreachable"],
+  ["No route to host", "Offline · Mac unreachable", "Check that {host} is awake and online.", "unreachable"],
+  ["kitchen: permission denied", "Swarm unavailable", "Check the swarm on {host}.", "failed"],
+  ["authentication token missing in kitchen status", "Swarm unavailable", "Check the swarm on {host}.", "parse"],
+  ["unexpected JSON", "Status unavailable", "Check Yoke on {host}.", "parse"],
+  ["status timed out", "Connection timed out", "Check that {host} is awake and online.", "timeout"],
+])("classifies %s as %s with one concrete action", async (message, label, action, kind) => {
+  const { remoteProblem } = await import("./remoteStatus");
+  for (const remote_agent of [true, false]) {
+    const project = { ...p, remote_agent, name: remote_agent ? p.name : "Site" };
+    const host = remote_agent ? p.name : p.kitchen.host;
+    expect(remoteProblem(project, { kind, message })).toMatchObject({ label, action: action.replace("{host}", host) });
+  }
+});
+
+it("does not infer an outage from empty, exited or loading agent records", async () => {
+  const { remoteProblem } = await import("./remoteStatus");
+  expect(remoteProblem(p, { kitchen_id: "k", agents: [] })).toMatchObject({ label: "No agents in swarm", connected: true });
+  expect(remoteProblem(p, { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "exited", active: null }] })).toBeNull();
+  expect(remoteProblem(p, "loading")).toBeNull();
+});
+
+it("shows the year for older sightings without a repeated live announcement", async () => {
+  const { rememberRemote } = await import("./remoteStatus");
+  const { remoteProblemNote } = await import("./components/remoteProblem");
+  const year = new Date().getFullYear() - 1;
+  rememberRemote(p, new Date(year, 0, 2, 12).getTime());
+  const note = remoteProblemNote(p, { label: "Mac unreachable", action: "Check the Mac." });
+  expect(note.querySelector("time")?.textContent).toContain(String(year));
+  expect(note.getAttribute("role")).not.toBe("status");
+});

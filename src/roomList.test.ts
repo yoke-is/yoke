@@ -1,0 +1,127 @@
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  roomCount,
+  roomLabel,
+  roomListSection,
+  type OwnedRoom,
+} from "./roomList";
+
+const flush = async () => {
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+};
+const HERE: OwnedRoom = {
+  room: "0123456789abcdef0123456789abcdef",
+  created: Date.UTC(2026, 10, 2),
+  project: "p1",
+  name: "Website",
+};
+const ELSEWHERE: OwnedRoom = {
+  room: "fedcba9876543210fedcba9876543210",
+  created: Date.UTC(2026, 8, 14),
+  project: null,
+  name: null,
+};
+
+function fake(rooms = [HERE, ELSEWHERE]) {
+  const state = { rooms, failDelete: false, failList: false };
+  const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+    if (cmd === "room_owned") {
+      if (state.failList)
+        throw {
+          kind: "failed",
+          message:
+            "The relay didn't accept your sign-in. Sign out and sign in again.",
+        };
+      return { rooms: state.rooms, quota: 50 };
+    }
+    if (cmd === "room_delete") {
+      if (state.failDelete)
+        throw { kind: "failed", message: "couldn't reach the relay" };
+      state.rooms = state.rooms.filter((r) => r.room !== args?.room);
+      return null;
+    }
+    throw new Error(cmd);
+  });
+  return { call, state };
+}
+const buttons = (el: HTMLElement, label: string) =>
+  [...el.querySelectorAll<HTMLButtonElement>("button")].filter(
+    (b) => b.textContent === label,
+  );
+
+async function mount(call: unknown) {
+  const el = roomListSection(call as never);
+  document.body.append(el);
+  await flush();
+  return el;
+}
+
+afterEach(() => document.body.replaceChildren());
+
+describe("room list", () => {
+  it("names each room by its project here, and counts rooms against the limit", async () => {
+    const el = await mount(fake().call);
+    expect(el.textContent).toContain("2 of 50 rooms");
+    const rows = [...el.querySelectorAll("li")].map(
+      (li) => li.querySelector(".room-name")?.textContent ?? "",
+    );
+    expect(rows[0]).toMatch(/^Website · opened /);
+    expect(rows[1]).toMatch(/^Not open on this Mac · opened /);
+    expect(roomLabel(ELSEWHERE)).toBe("Not open on this Mac");
+    expect(roomLabel({ ...ELSEWHERE, project: "gone" })).toBe("A project no longer on this Mac");
+    expect(roomCount(1, 1)).toBe("1 of 1 room");
+  });
+
+  it("deletes a room only on a second, explicit press", async () => {
+    const { call, state } = fake();
+    const el = await mount(call);
+    buttons(el, "Delete")[0].click();
+    await flush();
+    expect(call).not.toHaveBeenCalledWith("room_delete", expect.anything());
+    expect(el.textContent).toContain(
+      "Delete for good? Guests are disconnected and its links stop working.",
+    );
+    buttons(el, "Cancel")[0].click();
+    await flush();
+    expect(buttons(el, "Delete room")).toHaveLength(0);
+
+    buttons(el, "Delete")[0].click();
+    await flush();
+    buttons(el, "Delete room")[0].click();
+    await flush();
+    expect(call).toHaveBeenCalledWith("room_delete", { room: HERE.room });
+    expect(state.rooms).toEqual([ELSEWHERE]);
+    expect(el.textContent).toContain("Deleted the room for Website.");
+    expect(el.textContent).toContain("1 of 50 rooms");
+  });
+
+  it("says why a list or a delete failed, in the relay's plain words", async () => {
+    const { call, state } = fake();
+    state.failList = true;
+    let el = await mount(call);
+    expect(el.textContent).toContain(
+      "Can't list your rooms: The relay didn't accept your sign-in.",
+    );
+    expect(el.querySelector("li")).toBeNull();
+    document.body.replaceChildren();
+
+    state.failList = false;
+    state.failDelete = true;
+    el = await mount(call);
+    buttons(el, "Delete")[0].click();
+    await flush();
+    buttons(el, "Delete room")[0].click();
+    await flush();
+    expect(el.textContent).toContain(
+      "Couldn't delete the room: couldn't reach the relay",
+    );
+    expect(el.querySelectorAll("li")).toHaveLength(2);
+  });
+
+  it("says so when there are no rooms", async () => {
+    const el = await mount(fake([]).call);
+    expect(el.textContent).toContain("0 of 50 rooms");
+    expect(el.textContent).toContain("You haven't opened any rooms.");
+  });
+});

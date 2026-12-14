@@ -3,7 +3,10 @@ import { SignJWT, generateKeyPair, importPKCS8, importSPKI, jwtVerify } from "jo
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
 import { ALERT, EXPIRY_S, JWT_MIN_MS, JWT_TTL_MS, providerToken, pushAll } from "../src/push";
-import { AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, DEVICES_MAX, HELD_MAX, MEMBER_TTL_MS, Room, YJS_BACKLOG_MAX } from "../src/room";
+import { ROOM_QUOTA, ROOM_QUOTA_MESSAGE } from "../src/index";
+import {
+  AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, CLEANUP_SLACK_MS, DEVICES_MAX, HELD_MAX, INVITE_KEEP_MS, MEMBER_TTL_MS, Room, YJS_BACKLOG_MAX,
+} from "../src/room";
 
 const BASE = "https://relay.test";
 type Msg = Record<string, any>;
@@ -16,6 +19,10 @@ const clerk = {
   calls: 0,
   /** While set, every lookup waits on it, so a test can act while a request is mid-await. */
   gate: null as Promise<void> | null,
+  /** When set, only this user's lookups wait on `gate`; others (another room's alarm) pass. */
+  gateFor: null as string | null,
+  /** Called with each lookup's user id as it reaches Clerk. */
+  onLookup: null as ((user: string) => void) | null,
   orgs: new Map<string, Map<string, Seat>>(),
   /** Org id -> the org's name in Clerk. */
   names: new Map<string, string>(),
@@ -28,7 +35,7 @@ const apns = {
 const realFetch = globalThis.fetch;
 beforeEach(() => {
   clerk.down = clerk.garbled = false;
-  clerk.gate = null;
+  clerk.gate = clerk.gateFor = clerk.onLookup = null;
   apns.sent = [];
   apns.answer.clear();
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -40,7 +47,9 @@ beforeEach(() => {
     }
     if (url.origin !== "https://api.clerk.test") return realFetch(input, init);
     clerk.calls++;
-    if (clerk.gate) await clerk.gate;
+    const looking = url.searchParams.get("user_id") ?? "";
+    clerk.onLookup?.(looking);
+    if (clerk.gate && (!clerk.gateFor || clerk.gateFor === looking)) await clerk.gate;
     if (clerk.down) throw new TypeError("network down");
     if (clerk.garbled) return new Response("<html>bad gateway</html>", { status: 200 });
     const auth = new Headers(init?.headers).get("authorization");
@@ -223,6 +232,19 @@ async function authed(room: string, token: string, since?: number): Promise<Clie
   return { ...c, hello };
 }
 
+/** Waits until the room has stored every frame up to `seq`: a sleep can end before a loaded runner has handled them. */
+async function stored(room: string, seq: number) {
+  const end = Date.now() + 5000;
+  for (;;) {
+    const at = await runInDurableObject(stub(room), (_: Room, state) =>
+      state.storage.sql.exec<{ s: number | null }>("SELECT max(seq) AS s FROM frames").one().s,
+    );
+    if (at !== null && at >= seq) return;
+    if (Date.now() > end) throw new Error(`room stored up to seq ${at}, not ${seq}`);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
 /** Makes cached memberships in the room (all, or one user's) older than their TTL. */
 async function ageCache(room: string, user?: string) {
   await runInDurableObject(stub(room), (_: Room, state) => {
@@ -230,14 +252,26 @@ async function ageCache(room: string, user?: string) {
   });
 }
 
-/** Holds Clerk lookups until the returned function is called. */
-function holdClerk(): () => void {
+/** Holds Clerk lookups (all, or one user's) until the returned function is called. */
+function holdClerk(user?: string): () => void {
   let release!: () => void;
   clerk.gate = new Promise((r) => (release = r));
+  clerk.gateFor = user ?? null;
   return () => {
-    clerk.gate = null;
+    clerk.gate = clerk.gateFor = null;
     release();
   };
+}
+
+/** Resolves when a lookup for `user` reaches Clerk: that user's, not whichever lookup comes first. */
+function lookupOf(user: string): Promise<void> {
+  return new Promise((resolve) => {
+    clerk.onLookup = (u) => {
+      if (u !== user) return;
+      clerk.onLookup = null;
+      resolve();
+    };
+  });
 }
 
 async function until(cond: () => boolean) {
@@ -255,13 +289,13 @@ describe("health", () => {
 });
 
 describe("rooms", () => {
-  it("any member of the org can create a room, and becomes its host; only POST", async () => {
+  it("any member of the org can create a room, and becomes its host; only POST creates", async () => {
     const org = newOrg();
     const r = await createRoom(org, seat(org, "Mo", "org:member"));
     expect(r.room).toMatch(/^[0-9a-f]{32}$/);
     const c = await authed(r.room, r.hostToken);
     expect(c.hello).toMatchObject({ member: r.host, role: "host", admitted: true, host: r.host });
-    expect((await call("/api/rooms", { method: "GET" })).status).toBe(405);
+    expect((await call("/api/rooms", { method: "PUT" })).status).toBe(405);
   });
 
   it("refuses to create a room without a valid token, an org id, or membership of that org", async () => {
@@ -387,10 +421,10 @@ describe("org names", () => {
 
   it("tells a member their org's name, which Clerk's token leaves out with one org", async () => {
     const org = newOrg();
-    clerk.names.set(org, "  Zight hackathon ");
+    clerk.names.set(org, "  Hooli hackathon ");
     const res = await ask(org, await token(seat(org)));
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ org, name: "Zight hackathon" });
+    expect(await res.json()).toEqual({ org, name: "Hooli hackathon" });
   });
 
   it("answers null when Clerk gives the org no name", async () => {
@@ -561,15 +595,18 @@ describe("membership", () => {
     const r = await createRoom();
     const g = await guest(r);
     await ageCache(r.room, g.member);
-    const release = holdClerk();
-    const before = clerk.calls;
+    const release = holdClerk(g.member);
+    const held = lookupOf(g.member);
+    // Another room's lookup (an alarm's membership recheck) can reach Clerk first; it neither
+    // stands in for the guest's lookup nor gets held.
+    const elsewhere = fetch(`https://api.clerk.test/v1/organizations/${r.org}/memberships?user_id=user_elsewhere`);
     const c = await connect(r.room);
     c.send({ type: "auth", token: g.token });
-    await until(() => clerk.calls > before);
-    clerk.gate = null; // the host's own lookup is cached; only the guest's is held
+    await held;
     expect((await call(`/api/rooms/${r.room}/members/${g.member}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
     release();
     expect(await c.closed).toBe(4001);
+    await elsewhere;
   });
 
   it("two people redeeming one invite at once: only one gets in", async () => {
@@ -609,11 +646,20 @@ describe("membership", () => {
 
   it("closes a socket when its access token expires", async () => {
     const r = await createRoom();
-    const short = await token(r.host, { exp: Math.floor(Date.now() / 1000) + 2 });
-    const c = await authed(r.room, short);
-    const t0 = Date.now();
+    // Sooner than the membership recheck, so the token's expiry is the alarm's next wake-up.
+    const exp = Math.floor(Date.now() / 1000) + 20;
+    const c = await authed(r.room, await token(r.host, { exp }));
+    await runInDurableObject(stub(r.room), async (relay: Room, state) => {
+      expect(await state.storage.getAlarm()).toBe(exp * 1000);
+      // Run that alarm as it fires, with the clock at the expiry, rather than waiting for it in real time.
+      vi.useFakeTimers({ toFake: ["Date"], now: exp * 1000 });
+      try {
+        await relay.alarm();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
     expect(await c.closed).toBe(4002);
-    expect(Date.now() - t0).toBeLessThan(4000);
   });
 });
 
@@ -736,7 +782,8 @@ describe("sockets", () => {
     const host = await authed(room, hostToken, 1);
     for (const body of ["one", "two", "three"]) host.send({ type: "event", body });
     host.send({ type: "presence", body: "online" });
-    await host.quiet(100);
+    await stored(room, 3);
+    await host.quiet();
 
     const gc = await connect(room);
     gc.send({ type: "auth", token: g.token, since: 2 });
@@ -749,7 +796,8 @@ describe("sockets", () => {
     host.ws.close(1000);
     gc.send({ type: "send", body: "while you were out" });
     gc.send({ type: "send", body: "and this" });
-    await gc.quiet(100);
+    await stored(room, 6);
+    await gc.quiet();
     const back = await connect(room);
     back.send({ type: "auth", token: hostToken, since: 4 });
     expect(await back.next()).toMatchObject({ type: "hello", seq: 6 });
@@ -765,7 +813,7 @@ describe("sockets", () => {
     const host = await authed(room, hostToken, 1);
     host.send({ type: "event", body: "old" });
     host.send({ type: "event", body: "new" });
-    await host.quiet(100);
+    await stored(room, 2);
     await runInDurableObject(env.ROOMS.get(env.ROOMS.idFromName(room)), (_: Room, state) => {
       state.storage.sql.exec("UPDATE frames SET ts = ? WHERE seq = 2", Date.now() - BACKLOG_MS - 1000);
     });
@@ -969,6 +1017,104 @@ describe("sockets", () => {
     again.send({ type: "auth", token: g.token });
     expect(await again.closed).toBe(4001);
     expect((await call(`/api/rooms/${room}/members/${g.member}`, { method: "DELETE", token: hostToken })).status).toBe(404);
+  });
+});
+
+describe("idle storage", () => {
+  it("an alarm deletes frames older than the backlog window once nobody is connected", async () => {
+    const r = await createRoom();
+    const host = await authed(r.room, r.hostToken);
+    host.send({ type: "event", body: "old" });
+    host.send({ type: "event", body: "new" });
+    // The relay drops messages it handles after the socket closed, so both frames must be stored first.
+    await stored(r.room, 2);
+    host.ws.close(1000);
+    await host.closed;
+    await runInDurableObject(stub(r.room), async (relay: Room, state) => {
+      state.storage.sql.exec("UPDATE frames SET ts = ? WHERE seq = 1", Date.now() - BACKLOG_MS - 1000);
+      await relay.alarm();
+      const left = state.storage.sql.exec<{ seq: number; ts: number }>("SELECT seq, ts FROM frames").toArray();
+      expect(left.map((f) => f.seq)).toEqual([2]);
+      // Nothing else is pending, so the next wake-up is when the remaining frame ages out.
+      expect(await state.storage.getAlarm()).toBe(left[0].ts + BACKLOG_MS + CLEANUP_SLACK_MS);
+    });
+  });
+
+  it("prunes while a socket is open, keeps it open, and still wakes first for that socket", async () => {
+    const r = await createRoom();
+    const g = await guest(r);
+    const host = await authed(r.room, r.hostToken);
+    const gc = await authed(r.room, g.token);
+    host.send({ type: "event", body: "old" });
+    host.send({ type: "event", body: "new" });
+    expect((await gc.next()).body).toBe("old");
+    expect((await gc.next()).body).toBe("new");
+    await runInDurableObject(stub(r.room), async (relay: Room, state) => {
+      const newest = state.storage.sql.exec<{ s: number }>("SELECT max(seq) s FROM frames").one().s;
+      state.storage.sql.exec("UPDATE frames SET ts = ? WHERE seq < ?", Date.now() - BACKLOG_MS - 1000, newest);
+      await relay.alarm();
+      const left = state.storage.sql.exec<{ seq: number; ts: number }>("SELECT seq, ts FROM frames").toArray();
+      expect(left.map((f) => f.seq)).toEqual([newest]);
+      // The open sockets' membership recheck comes long before the remaining frame's cleanup.
+      const at = (await state.storage.getAlarm())!;
+      expect(at).toBeLessThanOrEqual(Date.now() + MEMBER_TTL_MS);
+      expect(at).toBeLessThan(left[0].ts + BACKLOG_MS + CLEANUP_SLACK_MS);
+    });
+    host.send({ type: "event", body: "still here" });
+    expect((await gc.next()).body).toBe("still here");
+  });
+
+  it("adds the invite expiry index to a room made before it existed", async () => {
+    const r = await createRoom();
+    await runInDurableObject(stub(r.room), (relay: Room, state) => {
+      const index = () => state.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'invites_by_expiry'").toArray().length;
+      state.storage.sql.exec("DROP INDEX invites_by_expiry");
+      expect(index()).toBe(0);
+      (relay as unknown as { upgrade(): void }).upgrade();
+      expect(index()).toBe(1);
+    });
+  });
+
+  it("a room with no frames, invites or sockets sets no alarm", async () => {
+    const r = await createRoom();
+    await runInDurableObject(stub(r.room), async (relay: Room, state) => {
+      await relay.alarm();
+      expect(await state.storage.getAlarm()).toBeNull();
+    });
+  });
+
+  it(`deletes an invite ${INVITE_KEEP_MS / 86400_000} days after it expires, and says expired until then`, async () => {
+    const r = await createRoom();
+    const stale = await invite(r);
+    const recent = await invite(r);
+    // Minting an invite over HTTP, with no socket open, is enough to schedule its cleanup.
+    const expires = await runInDurableObject(stub(r.room), async (_: Room, state) => {
+      const at = await state.storage.getAlarm();
+      const first = state.storage.sql.exec<{ e: number }>("SELECT min(expires) e FROM invites").one().e;
+      expect(at).toBe(first + INVITE_KEEP_MS + CLEANUP_SLACK_MS);
+      return first;
+    });
+    expect(expires).toBeGreaterThan(Date.now());
+    await runInDurableObject(stub(r.room), async (relay: Room, state) => {
+      const hashes = state.storage.sql.exec<{ id: string }>("SELECT id FROM invites ORDER BY rowid").toArray().map((i) => i.id);
+      state.storage.sql.exec("UPDATE invites SET expires = ? WHERE id = ?", Date.now() - INVITE_KEEP_MS - 1000, hashes[0]);
+      state.storage.sql.exec("UPDATE invites SET expires = ? WHERE id = ?", Date.now() - 1000, hashes[1]);
+      await relay.alarm();
+      expect(state.storage.sql.exec("SELECT id FROM invites").toArray().map((i) => i.id)).toEqual([hashes[1]]);
+    });
+    expect((await redeem(r.room, stale, await token(seat(r.org)))).status).toBe(403);
+    expect((await redeem(r.room, recent, await token(seat(r.org)))).status).toBe(410);
+  });
+
+  it("a guest redeeming over HTTP schedules cleanup of the member frame it stores", async () => {
+    const r = await createRoom();
+    const secret = await invite(r);
+    await runInDurableObject(stub(r.room), (_: Room, state) => state.storage.deleteAlarm());
+    expect((await redeem(r.room, secret, await token(seat(r.org)))).status).toBe(201);
+    await runInDurableObject(stub(r.room), async (_: Room, state) => {
+      const ts = state.storage.sql.exec<{ ts: number }>("SELECT ts FROM frames").one().ts;
+      expect(await state.storage.getAlarm()).toBe(ts + BACKLOG_MS + CLEANUP_SLACK_MS);
+    });
   });
 });
 
@@ -1283,5 +1429,116 @@ describe("push", () => {
     }
     await pushAll(env, [{ ...d, env: "staging" }], "r", 1);
     expect(apns.sent).toEqual([]);
+  });
+});
+
+describe("room quota", () => {
+  /** A room made by `tok` from a fresh address, so the per-IP limiter stays out of the way. */
+  const make = (tok: string, org: string, kind?: string) =>
+    SELF.fetch(`${BASE}/api/rooms`, {
+      method: "POST",
+      headers: { "cf-connecting-ip": `203.0.113.${++ip % 250}`, authorization: `Bearer ${tok}` },
+      body: JSON.stringify(kind ? { org, kind } : { org }),
+    });
+  const directory = (user: string) => env.DIRECTORY.get(env.DIRECTORY.idFromName(user));
+  /** Records `count` project rooms as already owned by `user`, without making each one. */
+  async function own(user: string, org: string, count: number) {
+    await runInDurableObject(directory(user), (_: unknown, state) => {
+      for (let i = 0; i < count; i++) state.storage.sql.exec("INSERT INTO rooms (id, org, kind, created) VALUES (?, ?, 'project', ?)", `${user}-${i}`, org, i);
+    });
+  }
+
+  it(`allows ${ROOM_QUOTA} project rooms per account and refuses the next with room_quota and the app's copy`, async () => {
+    expect(ROOM_QUOTA).toBe(50);
+    const org = newOrg();
+    const user = seat(org);
+    const tok = await token(user);
+    await own(user, org, ROOM_QUOTA - 1);
+    expect((await make(tok, org)).status).toBe(201);
+    const refused = await make(tok, org);
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({ error: "room_quota", message: ROOM_QUOTA_MESSAGE });
+    expect(ROOM_QUOTA_MESSAGE).toBe("You've reached 50 rooms. Delete a room you no longer use to make a new one.");
+  });
+
+  it("counts rooms per account across orgs, and never counts control rooms", async () => {
+    const a = newOrg();
+    const b = newOrg();
+    const user = seat(a);
+    clerk.orgs.get(b)!.set(user, clerk.orgs.get(a)!.get(user)!);
+    const tok = await token(user);
+    await own(user, a, ROOM_QUOTA);
+    expect(await (await make(tok, b)).json()).toMatchObject({ error: "room_quota" });
+    expect((await make(tok, a, "control")).status).toBe(201);
+    expect((await make(tok, b, "control")).status).toBe(201);
+    // Someone else in the same org still has all of theirs.
+    expect((await make(await token(seat(a)), a)).status).toBe(201);
+  });
+
+  it("lists the caller's own rooms, newest last, and no one else's", async () => {
+    const org = newOrg();
+    const user = seat(org);
+    const tok = await token(user);
+    const first = ((await (await make(tok, org)).json()) as Msg).room;
+    const phone = ((await (await make(tok, org, "control")).json()) as Msg).room;
+    await make(await token(seat(org)), org);
+    const res = await call("/api/rooms", { method: "GET", token: tok });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Msg;
+    expect(body.quota).toBe(ROOM_QUOTA);
+    expect(body.rooms.map((r: Msg) => [r.room, r.org, r.kind])).toEqual([[first, org, "project"], [phone, org, "control"]]);
+    expect(typeof body.rooms[0].created).toBe("number");
+    expect((await call("/api/rooms", { method: "GET" })).status).toBe(401);
+    expect((await call("/api/rooms", { method: "PUT", token: tok })).status).toBe(405);
+  });
+
+  it("the host deletes a room: its storage is wiped, its sockets close, and the slot is free again", async () => {
+    const org = newOrg();
+    const user = seat(org, "Hal", "org:admin");
+    const tok = await token(user);
+    await own(user, org, ROOM_QUOTA - 1);
+    const room = ((await (await make(tok, org)).json()) as Msg).room;
+    const r = { room, org, host: user, hostToken: tok };
+    const g = await guest(r);
+    const host = await authed(room, tok);
+    const visitor = await authed(room, g.token);
+    expect((await make(tok, org)).status).toBe(403);
+
+    // Only the host may delete it.
+    expect((await call(`/api/rooms/${room}`, { method: "DELETE", token: g.token })).status).toBe(403);
+    expect((await call(`/api/rooms/${room}`, { method: "DELETE" })).status).toBe(401);
+    expect((await call(`/api/rooms/${room}`, { method: "GET", token: tok })).status).toBe(405);
+
+    expect((await call(`/api/rooms/${room}`, { method: "DELETE", token: tok })).status).toBe(204);
+    expect(await host.closed).toBe(4005);
+    expect(await visitor.closed).toBe(4005);
+    const left = await runInDurableObject(stub(room), async (_: Room, state) => ({
+      tables: state.storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_%' ESCAPE '\\'").toArray(),
+      alarm: await state.storage.getAlarm(),
+    }));
+    expect(left).toEqual({ tables: [], alarm: null });
+    expect((await call(`/api/rooms/${room}/members`, { method: "GET", token: tok })).status).toBe(404);
+    expect((await call(`/api/rooms/${room}`, { method: "DELETE", token: tok })).status).toBe(404);
+    const listed = (await (await call("/api/rooms", { method: "GET", token: tok })).json()) as Msg;
+    expect(listed.rooms.map((x: Msg) => x.room)).not.toContain(room);
+    expect((await make(tok, org)).status).toBe(201);
+  });
+
+  it("a client that reconnects after the delete is told the room was deleted, not given a 404", async () => {
+    const org = newOrg();
+    const user = seat(org);
+    const tok = await token(user);
+    const room = ((await (await make(tok, org)).json()) as Msg).room;
+    expect((await call(`/api/rooms/${room}`, { method: "DELETE", token: tok })).status).toBe(204);
+
+    const late = await connect(room);
+    expect(await late.closed).toBe(4005);
+    // Nothing was stored by answering it: the room stays gone.
+    const tables = await runInDurableObject(stub(room), (_: Room, state) =>
+      state.storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_%' ESCAPE '\\'").toArray(),
+    );
+    expect(tables).toEqual([]);
+    // A plain request still gets a 404.
+    expect((await SELF.fetch(`${BASE}/api/rooms/${room}/ws`)).status).toBe(404);
   });
 });

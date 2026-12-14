@@ -1,0 +1,3339 @@
+//! Worker bootstrap over the existing bridge. Never copies a login or removes user files.
+use crate::bridge::{BridgeError, KitchenBridge, Result};
+use crate::exec::Output;
+use crate::quote::sh_quote;
+use crate::store::KitchenRef;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex, OnceLock,
+};
+use std::time::Duration;
+
+#[derive(Clone, Deserialize)]
+pub struct Target {
+    pub host: String,
+    pub folder: String,
+    pub name: String,
+    #[serde(default)]
+    pub signin_code: Option<String>,
+}
+impl Target {
+    fn validate(&self) -> Result<()> {
+        let host = self.host.as_bytes();
+        let address = self
+            .host
+            .rsplit('@')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if host.is_empty()
+            || host.len() > 253
+            || !host[0].is_ascii_alphanumeric()
+            || !host
+                .iter()
+                .all(|c| c.is_ascii_alphanumeric() || b"_.@-".contains(c))
+            || ["local", "localhost", "0.0.0.0", "127.1"].contains(&address.as_str())
+            || address.is_empty()
+            || address.parse::<u32>().is_ok()
+            || address.starts_with("0x")
+            || address.starts_with("127.")
+            || !self.folder.starts_with('/')
+            || self.folder.contains(['\n', '\r', '\0'])
+            || self.name.trim().is_empty()
+        {
+            return Err(BridgeError::Invalid(
+                "Choose the other Mac's SSH address, full project folder and swarm name.".into(),
+            ));
+        }
+        Ok(())
+    }
+    fn key(&self) -> String {
+        format!(
+            "{:x}",
+            Sha256::digest(format!("{}\n{}", self.host, self.folder))
+        )
+    }
+    fn cook(&self) -> String {
+        format!("worker-{}", &self.key()[..8])
+    }
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct Tool {
+    id: &'static str,
+    ready: bool,
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct Check {
+    #[serde(skip)]
+    arch: String,
+    #[serde(skip)]
+    folder: String,
+    /// Claude is signed in on the worker itself; a reused engine stands in for it only while
+    /// that engine keeps running.
+    #[serde(skip)]
+    supervisor_signed_in: bool,
+    phase: &'static str,
+    cleanup_pending: bool,
+    tools: Vec<Tool>,
+    free_gb: f64,
+    detail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+    provider: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project: Option<String>,
+}
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    Check,
+    Install,
+    Login,
+    LoginCode,
+    Status,
+    Start,
+    Cancel,
+    Disconnect,
+    Cleanup,
+    RepairHistory,
+}
+
+trait Remote {
+    fn run(&self, script: &str, timeout: Duration) -> Result<Output>;
+    fn artifact(&self, _name: &str, _arch: &str) -> Result<Vec<u8>> {
+        Err(failed("No verified worker artifact is available."))
+    }
+}
+fn script(target: &Target, body: &str) -> String {
+    format!("{{\numask 077\nroot=\"$HOME/.local/share/yoke-worker\"\nexport CLAUDE_CONFIG_DIR=\"$root/claude\"\nfolder={}\nexport PATH=\"$root/bin:$root/node/bin:$root/cargo/bin:$root/npm/bin:$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin${{PATH:+:$PATH}}\"\n[ ! -d \"$root/rustup\" ] || export CARGO_HOME=\"$root/cargo\" RUSTUP_HOME=\"$root/rustup\"\n{}\n}}\n", sh_quote(&target.folder), body)
+}
+#[cfg(test)]
+fn inspect(remote: &impl Remote, target: &Target) -> Result<Check> {
+    inspect_with(remote, target, &|_| false)
+}
+/// `running_engine(canonical folder)` says whether a swarm engine already runs for this folder.
+/// Start reuses such an engine instead of opening one, so the supervisor's own Claude sign-in
+/// is only needed when there is none.
+fn inspect_with(
+    remote: &impl Remote,
+    target: &Target,
+    running_engine: &dyn Fn(&str) -> bool,
+) -> Result<Check> {
+    target.validate()?;
+    let out = remote.run(
+        &script(target, include_str!("worker/probe.sh")),
+        Duration::from_secs(30),
+    )?;
+    if !out.success() || out.stdout.len() > 65536 {
+        return Err(failed("Couldn't read the worker Mac."));
+    }
+    let fields: HashMap<_, _> = out
+        .stdout
+        .lines()
+        .filter_map(|l| l.split_once('='))
+        .collect();
+    let yes = |key| fields.get(key) == Some(&"1");
+    let free_gb = fields
+        .get("free_kb")
+        .and_then(|s| s.parse::<u64>().ok())
+        .ok_or_else(|| failed("Couldn't read free disk space."))? as f64
+        / 1048576.0;
+    let tools: Vec<_> = [
+        ("Codex", "codex"),
+        ("Rust", "rustc"),
+        ("Node.js", "node"),
+        ("Swarm engine", "kitchen"),
+        ("Session host", "tmux"),
+        ("Supervisor", "claude"),
+    ]
+    .into_iter()
+    .map(|(id, key)| Tool {
+        id,
+        ready: yes(key),
+    })
+    .collect();
+    let folder = fields
+        .get("folder_real")
+        .filter(|p| p.starts_with('/') && !p.chars().any(char::is_control))
+        .map_or_else(|| target.folder.clone(), |p| p.to_string());
+    let supervisor_signed_in = yes("supervisor_signed_in");
+    let usable = fields.get("os") == Some(&"Darwin")
+        && matches!(fields.get("arch"), Some(&"arm64" | &"x86_64"))
+        && yes("folder")
+        && free_gb >= 6.0
+        && tools.iter().all(|t| t.ready);
+    let supervisor = supervisor_signed_in || (usable && running_engine(&folder));
+    let (mut phase, mut detail) = if fields.get("os") != Some(&"Darwin")
+        || !matches!(fields.get("arch"), Some(&"arm64" | &"x86_64"))
+    {
+        (
+            "blocked",
+            "This setup supports Apple silicon and Intel Macs.",
+        )
+    } else if !yes("folder") {
+        (
+            "blocked",
+            "That project folder isn't on this Mac. Check its full path.",
+        )
+    } else if free_gb < 6.0 {
+        ("blocked","At least 6 GB is needed. Setup removes only its own temporary downloads; your files were kept.")
+    } else if tools.iter().any(|t| !t.ready) {
+        ("missing", "Yoke can install the missing tools on this Mac.")
+    } else if !supervisor {
+        (
+            "signin",
+            "Tools are ready. Sign in to Claude for the swarm supervisor, then Codex for workers.",
+        )
+    } else if !yes("signed_in") {
+        (
+            "signin",
+            "Tools are ready. Sign in once to run Codex agents.",
+        )
+    } else {
+        ("ready", "Signed in. Ready to start worker agents.")
+    };
+    let mut code = fields
+        .get("code")
+        .filter(|s| {
+            s.len() <= 10
+                && s.bytes()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'-')
+        })
+        .map(|s| s.to_string());
+    let provider = if supervisor { "codex" } else { "claude" };
+    if provider == "claude" {
+        code = None;
+    }
+    let url = if provider == "codex" {
+        code.as_ref()
+            .map(|_| "https://auth.openai.com/codex/device".to_string())
+    } else {
+        fields
+            .get("signin_url")
+            .filter(|url| {
+                url.len() < 8192
+                    && (url.starts_with("https://claude.ai/oauth/authorize?")
+                        || url.starts_with("https://console.anthropic.com/oauth/authorize?"))
+                    && !url.chars().any(char::is_control)
+            })
+            .map(|s| s.to_string())
+    };
+    if phase == "signin"
+        && provider == "claude"
+        && fields.contains_key("signin_url")
+        && url.is_none()
+    {
+        phase = "blocked";
+        detail = "Claude's sign-in link couldn't be read. Cancel setup and try again.";
+    }
+    Ok(Check {
+        cleanup_pending: false,
+        arch: fields.get("arch").unwrap_or(&"").to_string(),
+        folder,
+        supervisor_signed_in,
+        provider,
+        phase,
+        tools,
+        free_gb,
+        detail: detail.into(),
+        code,
+        url,
+        project: None,
+    })
+}
+#[cfg(test)]
+fn prepare(remote: &impl Remote, target: &Target) -> Result<Check> {
+    prepare_with(remote, target, &|_| false)
+}
+fn prepare_with(
+    remote: &impl Remote,
+    target: &Target,
+    running_engine: &dyn Fn(&str) -> bool,
+) -> Result<Check> {
+    let before = inspect_with(remote, target, running_engine)?;
+    if before.phase != "missing" {
+        return Ok(before);
+    }
+    for (id, name) in [("Swarm engine", "kitchen"), ("Session host", "tmux")] {
+        if before.tools.iter().any(|t| t.id == id && !t.ready) {
+            let bytes = remote.artifact(name, &before.arch)?;
+            install_artifact(remote, target, name, &bytes)?;
+        }
+    }
+    let out = remote.run(
+        &script(target, include_str!("worker/install.sh")),
+        Duration::from_secs(900),
+    )?;
+    if !out.success() {
+        return Err(failed(
+            "Tool installation didn't finish. Existing tools and project files were kept.",
+        ));
+    }
+    inspect_with(remote, target, running_engine)
+}
+fn install_artifact(remote: &impl Remote, target: &Target, name: &str, bytes: &[u8]) -> Result<()> {
+    use base64::Engine;
+    if !["kitchen", "tmux"].contains(&name) || bytes.is_empty() {
+        return Err(failed("Invalid worker artifact."));
+    }
+    let hash = format!("{:x}", Sha256::digest(bytes));
+    let raw_encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+    // Short heredoc lines keep /bin/sh's parser fast for real release-sized executables.
+    let mut encoded = String::with_capacity(raw_encoded.len() + raw_encoded.len() / 76 + 1);
+    for line in raw_encoded.as_bytes().chunks(76) {
+        encoded.push_str(std::str::from_utf8(line).expect("base64 is ASCII"));
+        encoded.push('\n');
+    }
+    let body = format!(
+        r#"set -eu
+[ ! -L "$root" ] && [ ! -L "$root/bin" ] || exit 22
+mkdir -p "$root/bin"
+# Preserve any executable installed before this request.
+command -v {name} >/dev/null 2>&1 && exit 0
+scratch=$(mktemp -d "$root/download.XXXXXX")
+printf 'Yoke worker download scratch\n' > "$scratch/.yoke-owned"
+trap 'rm -rf "$scratch"' EXIT HUP INT TERM
+base64 -D > "$scratch/{name}" <<'YOKE_ARTIFACT'
+{encoded}
+YOKE_ARTIFACT
+printf '%s  %s\n' {hash} "$scratch/{name}" | shasum -a 256 -c - >/dev/null
+chmod 700 "$scratch/{name}"
+# A hard link publishes completely written bytes without replacing an existing file.
+if [ ! -e "$root/bin/{name}" ] && [ ! -L "$root/bin/{name}" ]; then
+  ln "$scratch/{name}" "$root/bin/{name}"
+fi
+"#
+    );
+    if !remote
+        .run(
+            &script(target, &body),
+            Duration::from_secs(90 + (bytes.len() as u64 / 32768).min(810)),
+        )?
+        .success()
+    {
+        return Err(failed(
+            "Verified worker tools couldn't be installed. Existing files were kept.",
+        ));
+    }
+    Ok(())
+}
+
+/// Worker setup's own refusals are written for the person, so the UI shows them.
+/// Only fixed sentences: a runtime string could carry raw tool output onto the screen.
+fn failed(message: &'static str) -> BridgeError {
+    BridgeError::Refused(message.into())
+}
+type Jobs = Mutex<HashMap<String, Arc<AtomicBool>>>;
+static CONNECTION_LOCK: Mutex<()> = Mutex::new(());
+static INSTALLING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+struct InstallGuard(String);
+impl Drop for InstallGuard {
+    fn drop(&mut self) {
+        INSTALLING.lock().unwrap().retain(|h| h != &self.0);
+    }
+}
+static JOBS: OnceLock<Jobs> = OnceLock::new();
+/// Each new Claude sign-in first retires any earlier attempt it can prove is its own.
+const SUPERVISOR_LOGIN: &str = concat!(
+    include_str!("worker/supervisor-stop.sh"),
+    include_str!("worker/supervisor-login.sh")
+);
+static LOGINS: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+static LOGIN_ERRORS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+fn jobs() -> &'static Jobs {
+    JOBS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+struct BridgeRemote<'a> {
+    bridge: &'a KitchenBridge,
+    host: &'a str,
+    stop: Arc<crate::stop::Stop>,
+    cancel: Arc<AtomicBool>,
+}
+impl Remote for BridgeRemote<'_> {
+    fn artifact(&self, name: &str, arch: &str) -> Result<Vec<u8>> {
+        if self.stop.is_stopped() || self.cancel.load(Ordering::SeqCst) {
+            return Err(failed("Worker setup stopped."));
+        }
+        let arch = arch.to_string();
+        let name = name.to_string();
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        // one-shot: bounded artifact retrieval; a cancelled request drops the result without installing it.
+        std::thread::spawn(move || {
+            let result = match name.as_str() {
+                "kitchen" => crate::setup::kitchen_binary_for(&arch),
+                "tmux" => crate::setup::worker_tmux_for(&arch),
+                _ => Err("unknown worker artifact".into()),
+            };
+            let _ = send.send(result);
+        });
+        loop {
+            if self.stop.is_stopped() || self.cancel.load(Ordering::SeqCst) {
+                return Err(failed("Worker setup stopped."));
+            }
+            match receive.recv_timeout(Duration::from_millis(100)) {
+                Ok(result) => return result.map_err(|_| failed("A verified tool for this Mac couldn't be obtained. Try an updated Yoke build.")),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {},
+                Err(_) => return Err(failed("Worker artifact download didn't finish.")),
+            }
+        }
+    }
+    fn run(&self, script: &str, timeout: Duration) -> Result<Output> {
+        self.bridge.worker_script(self.host, script, timeout, &|| {
+            self.stop.is_stopped() || self.cancel.load(Ordering::SeqCst)
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Connection {
+    host: String,
+    folder: String,
+    project: String,
+    cook: String,
+    kitchen: String,
+    created_project: bool,
+    #[serde(default)]
+    created_engine: bool,
+}
+fn connections(b: &KitchenBridge) -> std::path::PathBuf {
+    b.store().dir().join("worker-connections.json")
+}
+fn load(b: &KitchenBridge) -> Result<Vec<Connection>> {
+    match std::fs::read(connections(b)) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|_| failed("Worker connection history couldn't be read.")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(e.into()),
+    }
+}
+fn save(b: &KitchenBridge, all: &[Connection]) -> Result<()> {
+    crate::store::write_json(&connections(b), &all).map_err(Into::into)
+}
+
+#[derive(Serialize, Deserialize)]
+struct OwnedEngine {
+    host: String,
+    folder: String,
+    kitchen: String,
+}
+fn owned_engines(b: &KitchenBridge) -> Result<Vec<OwnedEngine>> {
+    match std::fs::read(b.store().dir().join("worker-engines.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|_| failed("Worker engine history couldn't be read.")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(e.into()),
+    }
+}
+fn remember_engine(b: &KitchenBridge, target: &Target, id: &str) -> Result<()> {
+    let mut engines = owned_engines(b)?;
+    if !engines
+        .iter()
+        .any(|e| e.host == target.host && e.kitchen == id)
+    {
+        engines.push(OwnedEngine {
+            host: target.host.clone(),
+            folder: target.folder.clone(),
+            kitchen: id.into(),
+        });
+        crate::store::write_json(&b.store().dir().join("worker-engines.json"), &engines)?;
+    }
+    Ok(())
+}
+static CLEANUP_WARNINGS: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+fn cleanup_memory_key(b: &KitchenBridge, target: &Target) -> String {
+    format!("{}:{}", b.store().dir().display(), target.key())
+}
+fn cleanup_entries(b: &KitchenBridge) -> Result<Vec<String>> {
+    match std::fs::read(b.store().dir().join("worker-cleanup.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|_| failed("Worker cleanup history couldn't be read.")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(e.into()),
+    }
+}
+fn cleanup_detail(b: &KitchenBridge, target: &Target) -> Option<&'static str> {
+    let in_memory = CLEANUP_WARNINGS
+        .get_or_init(|| Mutex::new(Default::default()))
+        .lock()
+        .unwrap()
+        .contains(&cleanup_memory_key(b, target));
+    match cleanup_entries(b) {
+        Ok(entries) if in_memory || entries.contains(&target.key()) => Some("The supervisor may still be running. Retry setup or disconnect this worker to confirm it stopped."),
+        Ok(_) => None,
+        Err(_) => Some("Worker cleanup history couldn't be read. Existing agents were kept."),
+    }
+}
+fn clear_cleanup(b: &KitchenBridge, target: &Target) -> Result<()> {
+    let mut entries = cleanup_entries(b)?;
+    let key = target.key();
+    if entries.contains(&key) {
+        entries.retain(|entry| entry != &key);
+        crate::store::write_json(&b.store().dir().join("worker-cleanup.json"), &entries)?;
+    }
+    CLEANUP_WARNINGS
+        .get_or_init(|| Mutex::new(Default::default()))
+        .lock()
+        .unwrap()
+        .remove(&cleanup_memory_key(b, target));
+    Ok(())
+}
+/// A history file, the words the person sees for it, and whether its loader reads it.
+type History = (&'static str, &'static str, fn(&KitchenBridge) -> bool);
+/// Set aside every setup history Yoke can't parse, keeping its bytes beside it, and start each
+/// one again without claiming anything it can't confirm: no engine counts as Yoke's, and every
+/// worker still known keeps its pending cleanup until a retry or disconnect reaches that Mac.
+/// Changes nothing if a history can't even be read (permissions, say).
+fn repair_history(b: &KitchenBridge, target: &Target) -> Result<String> {
+    let dir = b.store().dir();
+    // Each history with the loader that reads it, so a file of the wrong shape counts as broken.
+    let histories: [History; 3] = [
+        ("worker-connections.json", "worker connections", |b| {
+            load(b).is_ok()
+        }),
+        ("worker-engines.json", "swarm engines", |b| {
+            owned_engines(b).is_ok()
+        }),
+        ("worker-cleanup.json", "pending cleanups", |b| {
+            cleanup_entries(b).is_ok()
+        }),
+    ];
+    let mut broken = vec![];
+    for (name, label, reads) in histories {
+        match std::fs::File::open(dir.join(name)) {
+            Ok(_) if reads(b) => {}
+            Ok(_) => broken.push((name, label)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {
+                return Err(failed(
+                    "Yoke can't open its worker setup history. Check the permissions of the worker files in Yoke's data folder; nothing was changed.",
+                ))
+            }
+        }
+    }
+    if broken.is_empty() {
+        return Ok("Setup history reads correctly; nothing needed repair.".into());
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    for (name, _) in &broken {
+        std::fs::rename(
+            dir.join(name),
+            dir.join(format!("{name}.unreadable-{stamp}")),
+        )?;
+    }
+    let mut lost = vec![];
+    let was_broken = |name: &str| broken.iter().any(|(n, _)| *n == name);
+    if was_broken("worker-connections.json") {
+        save(b, &[])?;
+        lost.push("which worker projects Yoke created");
+    }
+    if was_broken("worker-engines.json") {
+        crate::store::write_json(&dir.join("worker-engines.json"), &Vec::<OwnedEngine>::new())?;
+        lost.push("which swarm engines Yoke started, so none is treated as Yoke's");
+    }
+    let mut pending = cleanup_entries(b)?;
+    for key in load(b)?
+        .iter()
+        .map(|c| Target {
+            host: c.host.clone(),
+            folder: c.folder.clone(),
+            ..target.clone()
+        })
+        .map(|t| t.key())
+        .chain([target.key()])
+    {
+        if !pending.contains(&key) {
+            pending.push(key);
+        }
+    }
+    crate::store::write_json(&dir.join("worker-cleanup.json"), &pending)?;
+    let mut detail = format!(
+        "Set aside setup history Yoke couldn't read ({}), keeping copies of the originals in Yoke's data folder.",
+        broken
+            .iter()
+            .map(|(_, label)| *label)
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    if !lost.is_empty() {
+        detail.push_str(&format!(" Yoke can't confirm {}.", lost.join(", or ")));
+    }
+    Ok(detail)
+}
+fn empty_check(target: &Target, detail: &str) -> Check {
+    Check {
+        arch: String::new(),
+        folder: target.folder.clone(),
+        supervisor_signed_in: false,
+        provider: "codex",
+        phase: "blocked",
+        cleanup_pending: false,
+        tools: vec![],
+        free_gb: 0.0,
+        detail: detail.into(),
+        code: None,
+        url: None,
+        project: None,
+    }
+}
+
+fn cleanup_note(b: &KitchenBridge, target: &Target, id: Option<&str>) {
+    CLEANUP_WARNINGS
+        .get_or_init(|| Mutex::new(Default::default()))
+        .lock()
+        .unwrap()
+        .insert(cleanup_memory_key(b, target));
+    let _ = std::fs::create_dir_all(b.store().dir());
+    if let Ok(mut entries) = cleanup_entries(b) {
+        let key = target.key();
+        if !entries.contains(&key) {
+            entries.push(key);
+            let _ =
+                crate::store::write_json(&b.store().dir().join("worker-cleanup.json"), &entries);
+        }
+    }
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(b.store().dir().join("worker-actions.jsonl"))
+    {
+        let event = serde_json::json!({"outcome":"supervisor cleanup needs attention","host":target.host,"folder":target.folder,"engine":id});
+        if let Ok(mut bytes) = serde_json::to_vec(&event) {
+            bytes.push(b'\n');
+            let _ = file.write_all(&bytes);
+        }
+    }
+}
+
+/// Failed setup must not strand a supervisor it just created. Suspending preserves its work.
+struct NewEngine<'a> {
+    bridge: &'a KitchenBridge,
+    target: &'a Target,
+    armed: bool,
+    id: Option<String>,
+    canonical: String,
+    before: Vec<String>,
+}
+impl Drop for NewEngine<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let id = self.id.clone().or_else(|| {
+                let engines = self.bridge.list_kitchens(&self.target.host).ok()?;
+                select_engine(&engines, self.target, &self.canonical, None)
+                    .filter(|k| !self.before.contains(&k.id))
+                    .map(|k| k.id.clone())
+            });
+            let Some(id) = id else {
+                cleanup_note(self.bridge, self.target, None);
+                return;
+            };
+            if remember_engine(self.bridge, self.target, &id).is_err() {
+                cleanup_note(self.bridge, self.target, Some(&id));
+            }
+            let body = format!("kitchen --kitchen-id {} suspend </dev/null", sh_quote(&id));
+            if !self
+                .bridge
+                .worker_script(
+                    &self.target.host,
+                    &script(self.target, &body),
+                    Duration::from_secs(30),
+                    &|| false,
+                )
+                .is_ok_and(|out| out.success())
+            {
+                cleanup_note(self.bridge, self.target, Some(&id));
+            }
+        }
+    }
+}
+
+fn select_engine<'a>(
+    kitchens: &'a [crate::bridge::KitchenInfo],
+    target: &Target,
+    canonical: &str,
+    saved: Option<&str>,
+) -> Option<&'a crate::bridge::KitchenInfo> {
+    kitchens
+        .iter()
+        .filter(|k| {
+            saved == Some(k.id.as_str())
+                || saved == Some(k.name.as_str())
+                || k.cwd
+                    .as_deref()
+                    .is_some_and(|cwd| cwd == canonical || cwd == target.folder)
+        })
+        .max_by_key(|k| {
+            (
+                k.running,
+                saved == Some(k.id.as_str()) || saved == Some(k.name.as_str()),
+            )
+        })
+}
+/// The engine setup would use for this folder: one whose cwd is the folder, or the one the
+/// saved project for that folder names. Setup check, Start and cleanup all decide from this.
+fn matching_engine<'a>(
+    b: &KitchenBridge,
+    kitchens: &'a [crate::bridge::KitchenInfo],
+    target: &Target,
+    canonical: &str,
+) -> Result<Option<&'a crate::bridge::KitchenInfo>> {
+    let projects = b.store().load_projects()?.unwrap_or_default();
+    let saved = projects.iter().find(|p| {
+        p.kitchen.host == target.host && (p.folder == target.folder || p.folder == canonical)
+    });
+    Ok(select_engine(
+        kitchens,
+        target,
+        canonical,
+        saved.map(|p| p.kitchen.name.as_str()),
+    ))
+}
+fn wait_for_engine(
+    mut list: impl FnMut() -> Result<Vec<crate::bridge::KitchenInfo>>,
+    target: &Target,
+    canonical: &str,
+    cancelled: impl Fn() -> bool,
+    pause: Duration,
+) -> Result<crate::bridge::KitchenInfo> {
+    for _ in 0..20 {
+        if cancelled() {
+            return Err(failed("Worker setup stopped."));
+        }
+        let engines = list()?;
+        if let Some(engine) = select_engine(&engines, target, canonical, None).filter(|k| k.running)
+        {
+            return Ok(engine.clone());
+        }
+        std::thread::sleep(pause);
+    }
+    Err(failed("The new supervisor hasn't confirmed it is running."))
+}
+
+fn valid_signin_code(code: &str) -> bool {
+    !code.is_empty()
+        && code.len() <= 4096
+        && code
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.#~+/=%".contains(&c))
+}
+
+fn connected(b: &KitchenBridge, target: &Target, mut check: Check) -> Check {
+    if let Some(detail) = cleanup_detail(b, target) {
+        check.cleanup_pending = true;
+        check.phase = "blocked";
+        check.detail = detail.into();
+    }
+    if let Ok(all) = load(b) {
+        check.project = all
+            .iter()
+            .find(|c| c.host == target.host && c.folder == target.folder)
+            .map(|c| c.project.clone());
+    }
+    check
+}
+
+fn signin_result(target: &Target, mut check: Check) -> Check {
+    let key = format!("{}:{}", target.host, check.provider);
+    if check.phase == "signin"
+        && LOGIN_ERRORS
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap()
+            .contains_key(&key)
+    {
+        check.phase = "blocked";
+        check.detail = "Sign-in didn't finish. Cancel setup and try again.".into();
+    }
+    check
+}
+
+fn log_action(b: &KitchenBridge, target: &Target, action: Action) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let label = match action {
+        Action::Install => "install tools",
+        Action::Login => "device sign-in",
+        Action::LoginCode => "complete supervisor sign-in",
+        Action::Start => "start worker",
+        Action::Disconnect => "disconnect worker",
+        Action::Cleanup => "clean owned downloads",
+        Action::RepairHistory => "repair unreadable history",
+        Action::Cancel => "cancel setup",
+        _ => return Ok(()),
+    };
+    std::fs::create_dir_all(b.store().dir())?;
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(b.store().dir().join("worker-actions.jsonl"))?;
+    let event = serde_json::json!({"at":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis(),"requested":label,"host":target.host,"folder":target.folder});
+    let mut bytes =
+        serde_json::to_vec(&event).map_err(|_| failed("Couldn't record worker setup."))?;
+    bytes.push(b'\n');
+    file.write_all(&bytes)?;
+    Ok(())
+}
+
+/// One folder on the worker and the folders inside it, for the folder picker.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct Folders {
+    path: String,
+    folders: Vec<String>,
+}
+
+/// The folders inside `path` on `host`, or inside its home folder when `path` is empty. Reads only.
+pub fn folders(
+    b: &KitchenBridge,
+    stop: Arc<crate::stop::Stop>,
+    host: &str,
+    path: &str,
+) -> Result<Folders> {
+    let target = Target {
+        host: host.into(),
+        folder: "/".into(),
+        name: "folders".into(),
+        signin_code: None,
+    };
+    target.validate()?;
+    let remote = BridgeRemote {
+        bridge: b,
+        host,
+        stop,
+        cancel: Arc::new(AtomicBool::new(false)),
+    };
+    list_folders(&remote, path)
+}
+
+fn list_folders(remote: &dyn Remote, path: &str) -> Result<Folders> {
+    if !(path.is_empty() || path.starts_with('/')) || path.chars().any(char::is_control) {
+        return Err(failed("Choose a folder from the list."));
+    }
+    let body = format!(
+        "dir={}\n{}",
+        sh_quote(path),
+        include_str!("worker/folders.sh")
+    );
+    let out = remote.run(&body, Duration::from_secs(20))?;
+    let mut parts = out.stdout.split('\0');
+    let path = parts
+        .next()
+        .filter(|p| out.success() && p.starts_with('/'))
+        .ok_or_else(|| failed("Yoke couldn't open that folder on the worker Mac."))?
+        .to_string();
+    let mut folders: Vec<String> = parts
+        .filter(|n| !n.is_empty() && !n.chars().any(char::is_control))
+        .map(String::from)
+        .collect();
+    folders.sort_by_key(|n| n.to_lowercase());
+    Ok(Folders { path, folders })
+}
+
+pub fn act(
+    b: Arc<KitchenBridge>,
+    stop: Arc<crate::stop::Stop>,
+    target: Target,
+    action: Action,
+) -> Result<Check> {
+    target.validate()?;
+    let audit = log_action(&b, &target, action);
+    if !matches!(action, Action::Cancel) {
+        audit?;
+    }
+    let key = target.key();
+    if matches!(action, Action::Cancel) {
+        LOGIN_ERRORS
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap()
+            .retain(|key, _| {
+                key != &format!("{}:claude", target.host)
+                    && key != &format!("{}:codex", target.host)
+            });
+        if let Some(flag) = jobs().lock().unwrap().get(&key) {
+            flag.store(true, Ordering::SeqCst);
+        }
+        // Dropping SSH can leave the remote shell and its sign-in running; end that
+        // attempt now so its link disappears and a retry starts at once. The budget
+        // covers the stop script's longest wait (25 s).
+        let signin_stopped = b
+            .worker_script(
+                &target.host,
+                &script(&target, include_str!("worker/supervisor-stop.sh")),
+                Duration::from_secs(40),
+                // The global Stop still wins; a sign-in it interrupts ends at its watchdog's limit.
+                &|| stop.is_stopped(),
+            )
+            .is_ok_and(|out| out.success());
+        let detail = if signin_stopped {
+            "Cancellation requested. Check this Mac to confirm setup stopped. Installed tools and project files were kept."
+        } else {
+            "Cancellation requested, but Yoke couldn't confirm that a Claude sign-in on this Mac ended. Check this Mac to confirm setup stopped. Installed tools and project files were kept."
+        };
+        return Ok(connected(&b, &target, empty_check(&target, detail)));
+    }
+    if matches!(action, Action::RepairHistory) {
+        let _connection = CONNECTION_LOCK.lock().unwrap();
+        let repaired = repair_history(&b, &target)?;
+        let mut check = connected(&b, &target, empty_check(&target, &repaired));
+        if check.detail != repaired {
+            check.detail = format!("{repaired} {}", check.detail);
+        }
+        return Ok(check);
+    }
+    if stop.is_stopped() {
+        return Err(failed(
+            "Yoke is stopped. Resume before setting up a worker.",
+        ));
+    }
+    let (cancel, fresh) = {
+        let mut all = jobs().lock().unwrap();
+        let fresh =
+            !all.contains_key(&key) || all.get(&key).is_some_and(|f| f.load(Ordering::SeqCst));
+        if fresh {
+            all.insert(key.clone(), Arc::new(AtomicBool::new(false)));
+        }
+        (Arc::clone(all.get(&key).unwrap()), fresh)
+    };
+    if fresh {
+        let flag = Arc::clone(&cancel);
+        stop.subscribe(move |stopped| {
+            if stopped {
+                flag.store(true, Ordering::SeqCst);
+            }
+        });
+    }
+    let remote = BridgeRemote {
+        bridge: &b,
+        host: &target.host,
+        stop: Arc::clone(&stop),
+        cancel: Arc::clone(&cancel),
+    };
+    // A failed read counts as no engine: the person is asked to sign in rather than misled.
+    let running_engine = |canonical: &str| {
+        b.list_kitchens(&target.host).is_ok_and(|kitchens| {
+            matching_engine(&b, &kitchens, &target, canonical)
+                .is_ok_and(|k| k.is_some_and(|k| k.running))
+        })
+    };
+    match action {
+        Action::Cleanup => {
+            {
+                let mut hosts = INSTALLING.lock().unwrap();
+                if hosts.contains(&target.host) {
+                    return Err(failed("Setup is still using its downloads on this Mac."));
+                }
+                hosts.push(target.host.clone());
+            }
+            let _guard = InstallGuard(target.host.clone());
+            if !remote
+                .run(
+                    &script(&target, include_str!("worker/cleanup.sh")),
+                    Duration::from_secs(30),
+                )?
+                .success()
+            {
+                return Err(failed(
+                    "Old setup downloads couldn't be cleaned. Your files were kept.",
+                ));
+            }
+            inspect_with(&remote, &target, &running_engine)
+        }
+        Action::Install => {
+            {
+                let mut hosts = INSTALLING.lock().unwrap();
+                if hosts.contains(&target.host) {
+                    return Err(failed("Setup is already running on this Mac."));
+                }
+                hosts.push(target.host.clone());
+            }
+            let _guard = InstallGuard(target.host.clone());
+            let check = inspect_with(&remote, &target, &running_engine)?;
+            if check.phase == "blocked" {
+                return Ok(check);
+            }
+            prepare_with(&remote, &target, &running_engine)
+        }
+        Action::Check | Action::Status => {
+            let check = if let Some(detail) = cleanup_detail(&b, &target) {
+                empty_check(&target, detail)
+            } else {
+                inspect_with(&remote, &target, &running_engine)?
+            };
+            Ok(signin_result(&target, connected(&b, &target, check)))
+        }
+        Action::Login => {
+            let check = inspect_with(&remote, &target, &running_engine)?;
+            if check.phase != "signin" {
+                return Ok(check);
+            }
+            let login_key = format!("{}:{}", target.host, check.provider);
+            if !LOGINS
+                .get_or_init(|| Mutex::new(Default::default()))
+                .lock()
+                .unwrap()
+                .insert(login_key.clone())
+            {
+                return Ok(check);
+            }
+            LOGIN_ERRORS
+                .get_or_init(|| Mutex::new(HashMap::new()))
+                .lock()
+                .unwrap()
+                .remove(&login_key);
+            let bridge = Arc::clone(&b);
+            let host = target.host.clone();
+            let body = if check.provider == "claude" {
+                script(&target, SUPERVISOR_LOGIN)
+            } else {
+                script(&target, include_str!("worker/login.sh"))
+            };
+            // one-shot: one cancellable device-auth attempt; never restarted on Resume.
+            std::thread::spawn(move || {
+                let finished = bridge
+                    .worker_script(&host, &body, Duration::from_secs(600), &|| {
+                        stop.is_stopped() || cancel.load(Ordering::SeqCst)
+                    })
+                    .is_ok_and(|out| out.success());
+                if !finished && !stop.is_stopped() && !cancel.load(Ordering::SeqCst) {
+                    LOGIN_ERRORS
+                        .get_or_init(|| Mutex::new(HashMap::new()))
+                        .lock()
+                        .unwrap()
+                        .insert(login_key.clone(), "Sign-in didn't finish.".into());
+                }
+                LOGINS.get().unwrap().lock().unwrap().remove(&login_key);
+            });
+            Ok(check)
+        }
+        Action::LoginCode => {
+            let code = target.signin_code.as_deref().unwrap_or_default();
+            if !valid_signin_code(code) {
+                return Err(failed("Paste the sign-in code shown by Claude."));
+            }
+            let body = format!(
+                "code={}\n{}",
+                sh_quote(code),
+                include_str!("worker/supervisor-code.sh")
+            );
+            if !remote
+                .run(&script(&target, &body), Duration::from_secs(30))?
+                .success()
+            {
+                return Err(failed("The sign-in attempt ended. Start sign-in again."));
+            }
+            inspect_with(&remote, &target, &running_engine)
+        }
+        Action::Start => {
+            let _connection = CONNECTION_LOCK.lock().unwrap();
+            let mut check = inspect_with(&remote, &target, &running_engine)?;
+            if check.phase != "ready" {
+                return Ok(check);
+            }
+            // Distinguish an absent engine from a failed remote read; never open on an error.
+            let kitchens = b.list_kitchens(&target.host)?;
+            let matching = matching_engine(&b, &kitchens, &target, &check.folder)?;
+            let previous = load(&b)?;
+            let engines_owned = owned_engines(&b)?;
+            let owned = matching.is_some_and(|k| {
+                previous.iter().any(|c| {
+                    c.host == target.host
+                        && c.folder == target.folder
+                        && c.kitchen == k.id
+                        && c.created_engine
+                }) || engines_owned
+                    .iter()
+                    .any(|e| e.host == target.host && e.kitchen == k.id)
+            });
+            if matching.is_some_and(|k| !k.running) && !owned {
+                return Err(failed(
+                    "This folder has a stopped swarm. Resume it before connecting a worker.",
+                ));
+            }
+            let needs_open = matching.is_none_or(|k| !k.running);
+            let mut created_engine = matching.is_none() || owned;
+            let mut new_engine = NewEngine {
+                bridge: &b,
+                target: &target,
+                armed: false,
+                id: matching.filter(|_| owned).map(|k| k.id.clone()),
+                canonical: check.folder.clone(),
+                before: kitchens.iter().map(|k| k.id.clone()).collect(),
+            };
+            let engine = if needs_open {
+                if !check.supervisor_signed_in {
+                    return Err(failed("The swarm supervisor for this folder stopped. Check again to sign in to Claude for a new one."));
+                }
+                if !remote
+                    .run(
+                        &script(&target, include_str!("worker/supervisor-ready.sh")),
+                        Duration::from_secs(30),
+                    )?
+                    .success()
+                {
+                    return Err(failed("The supervisor's private project profile couldn't be prepared. Existing profiles were kept."));
+                }
+                if stop.is_stopped() || cancel.load(Ordering::SeqCst) {
+                    return Err(failed("Worker setup stopped."));
+                }
+                new_engine.armed = created_engine;
+                let body = format!(
+                    "cd {} || exit 1\nkitchen open --detach {} </dev/null",
+                    sh_quote(&target.folder),
+                    if matching.is_some() { "--resume" } else { "" }
+                );
+                if !remote
+                    .run(&script(&target, &body), Duration::from_secs(90))?
+                    .success()
+                {
+                    return Err(failed(
+                        "The swarm supervisor couldn't start. Existing swarms were kept.",
+                    ));
+                }
+                wait_for_engine(
+                    || b.list_kitchens(&target.host),
+                    &target,
+                    &check.folder,
+                    || stop.is_stopped() || cancel.load(Ordering::SeqCst),
+                    Duration::from_millis(500),
+                )?
+            } else {
+                matching.unwrap().clone()
+            };
+            if created_engine && !owned && new_engine.before.contains(&engine.id) {
+                created_engine = false;
+                new_engine.armed = false;
+            }
+            new_engine.id = Some(engine.id.clone());
+            if created_engine {
+                remember_engine(&b, &target, &engine.id)?;
+            }
+            let mut all = load(&b)?;
+            let owned_before = all
+                .iter()
+                .any(|c| c.host == target.host && c.folder == target.folder);
+            let projects = b.store().load_projects()?.unwrap_or_default();
+            all.retain(|c| {
+                c.host != target.host
+                    || c.folder != target.folder
+                    || projects.iter().any(|p| p.id == c.project)
+            });
+            let existing = all
+                .iter()
+                .position(|c| c.host == target.host && c.folder == target.folder);
+            if !owned_before {
+                let text = b.kitchen_call(&target.host, &engine.id, &["status"])?;
+                let status: serde_json::Value = serde_json::from_str(&text)
+                    .map_err(|_| failed("Couldn't read existing workers."))?;
+                if status
+                    .get("agents")
+                    .and_then(|a| a.as_array())
+                    .is_some_and(|a| {
+                        a.iter().any(|a| {
+                            a.get("name").and_then(|n| n.as_str()) == Some(target.cook().as_str())
+                        })
+                    })
+                {
+                    return Err(failed(
+                        "That worker name is already in use. Existing agents were kept.",
+                    ));
+                }
+            }
+            let project = if let Some(i) = existing {
+                b.store().get_project(&all[i].project)?
+            } else {
+                let projects = b.store().load_projects()?.unwrap_or_default();
+                let old = projects
+                    .iter()
+                    .find(|p| p.kitchen.host == target.host && p.folder == target.folder);
+                let created = old.is_none();
+                let p = if let Some(p) = old {
+                    p.clone()
+                } else {
+                    b.store().add_project(
+                        &target.name,
+                        &target.folder,
+                        KitchenRef {
+                            host: target.host.clone(),
+                            name: engine.id.clone(),
+                        },
+                    )?
+                };
+                all.push(Connection {
+                    host: target.host.clone(),
+                    folder: target.folder.clone(),
+                    project: p.id.clone(),
+                    cook: target.cook(),
+                    kitchen: engine.id.clone(),
+                    created_project: created,
+                    created_engine,
+                });
+                if let Err(error) = save(&b, &all) {
+                    if created {
+                        let _ = b.store().remove_project(&p.id);
+                    }
+                    return Err(error);
+                }
+                p
+            };
+            let cook = target.cook();
+            let start=format!("cd {} || exit 1\nkitchen --kitchen-id {} hire --backend codex --cwd {} {} </dev/null",sh_quote(&target.folder),sh_quote(&engine.id),sh_quote(&target.folder),sh_quote(&cook));
+            if !b.status(&project)?.agents.iter().any(|a| a.name == cook) {
+                let out = remote.run(&script(&target, &start), Duration::from_secs(90))?;
+                if !out.success() {
+                    return Err(failed("Worker couldn't start. Its connection is recorded; retry or disconnect it."));
+                }
+            }
+            let mut confirmed = false;
+            for _ in 0..20 {
+                if stop.is_stopped() || cancel.load(Ordering::SeqCst) {
+                    return Err(failed("Worker setup stopped."));
+                }
+                let status = b.status(&project)?;
+                if status.agents.iter().any(|a| {
+                    a.name == cook
+                        && a.backend.as_deref() == Some("codex")
+                        && a.blocked.is_none()
+                        && matches!(a.state.as_str(), "idle" | "busy")
+                }) {
+                    confirmed = true;
+                    break;
+                }
+                if status
+                    .agents
+                    .iter()
+                    .any(|a| a.name == cook && (a.blocked.is_some() || a.state == "blocked"))
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            if !confirmed {
+                return Err(failed("The worker hasn't confirmed it is running. Check its live screen before continuing."));
+            }
+            if stop.is_stopped() || cancel.load(Ordering::SeqCst) {
+                return Err(failed("Worker setup stopped."));
+            }
+            clear_cleanup(&b, &target)?;
+            new_engine.armed = false;
+            check.phase = "running";
+            check.detail="Worker agent is running on your other Mac. Disconnect stops only this worker; installed tools stay.".into();
+            check.project = Some(project.id);
+            Ok(check)
+        }
+        Action::Disconnect => {
+            let _connection = CONNECTION_LOCK.lock().unwrap();
+            let mut all = load(&b)?;
+            let i = match all
+                .iter()
+                .position(|c| c.host == target.host && c.folder == target.folder)
+            {
+                Some(i) => i,
+                None => {
+                    let engines = owned_engines(&b)?;
+                    let owned: Vec<_> = engines
+                        .iter()
+                        .filter(|e| e.host == target.host && e.folder == target.folder)
+                        .collect();
+                    if !owned.is_empty() {
+                        let listed = b.list_kitchens(&target.host)?;
+                        if owned.iter().any(|engine| {
+                            listed.iter().any(|k| k.id == engine.kitchen && k.running)
+                        }) {
+                            return Err(failed("The supervisor is still running. Retry setup to reconnect, then disconnect it."));
+                        }
+                        clear_cleanup(&b, &target)?;
+                        return Ok(empty_check(&target, "Setup disconnected before a worker connection was added. Installed tools and project files were kept."));
+                    }
+                    if cleanup_detail(&b, &target).is_some() {
+                        let out = remote.run(
+                            &script(&target, "cd \"$folder\" || exit 1\npwd -P"),
+                            Duration::from_secs(30),
+                        )?;
+                        let canonical = out.stdout.trim_end_matches(['\r', '\n']);
+                        if !out.success()
+                            || canonical.len() > 8192
+                            || !canonical.starts_with('/')
+                            || canonical.chars().any(char::is_control)
+                        {
+                            return Err(failed("The project folder couldn't be checked. Cleanup attention was kept."));
+                        }
+                        let listed = b.list_kitchens(&target.host)?;
+                        if let Some(k) =
+                            matching_engine(&b, &listed, &target, canonical)?.filter(|k| k.running)
+                        {
+                            return Err(failed(match k.cwd.as_deref() {
+                                Some(cwd) if cwd == canonical || cwd == target.folder => "A supervisor is running in that folder. Existing agents were kept; retry setup to reconnect before disconnecting.",
+                                Some(_) => "The swarm saved for this project is running from another folder on that Mac. Existing agents were kept; retry setup to reconnect before disconnecting.",
+                                None => "A swarm for this project is still running on that Mac. Existing agents were kept; retry setup to reconnect before disconnecting.",
+                            }));
+                        }
+                        clear_cleanup(&b, &target)?;
+                        return Ok(empty_check(&target, "Setup disconnected. No running supervisor was found for this folder; installed tools and project files were kept."));
+                    }
+                    return Err(failed("No worker connection is recorded for this folder."));
+                }
+            };
+            let c = &all[i];
+            let body = format!(
+                "kitchen --kitchen-id {} clock-out {} </dev/null",
+                sh_quote(&c.kitchen),
+                sh_quote(&c.cook)
+            );
+            let already_stopped = c.created_engine
+                && !b
+                    .list_kitchens(&c.host)?
+                    .iter()
+                    .any(|k| k.id == c.kitchen && k.running);
+            if !already_stopped {
+                let status: serde_json::Value =
+                    serde_json::from_str(&b.kitchen_call(&c.host, &c.kitchen, &["status"])?)
+                        .map_err(|_| {
+                            failed("Couldn't confirm worker state. Its connection was kept.")
+                        })?;
+                let agents = status
+                    .get("agents")
+                    .and_then(|a| a.as_array())
+                    .ok_or_else(|| {
+                        failed("Couldn't confirm worker state. Its connection was kept.")
+                    })?;
+                let present = agents
+                    .iter()
+                    .any(|a| a.get("name").and_then(|n| n.as_str()) == Some(c.cook.as_str()));
+                if present
+                    && !remote
+                        .run(&script(&target, &body), Duration::from_secs(30))?
+                        .success()
+                {
+                    return Err(failed(
+                        "The worker didn't confirm it stopped. Its connection was kept.",
+                    ));
+                }
+                if c.created_engine {
+                    let current: serde_json::Value =
+                        serde_json::from_str(&b.kitchen_call(&c.host, &c.kitchen, &["status"])?)
+                            .map_err(|_| {
+                                failed("Couldn't confirm swarm state. Its connection was kept.")
+                            })?;
+                    let agents = current
+                        .get("agents")
+                        .and_then(|a| a.as_array())
+                        .ok_or_else(|| {
+                            failed("Couldn't confirm swarm state. Its connection was kept.")
+                        })?;
+                    if agents
+                        .iter()
+                        .all(|a| a.get("role").and_then(|r| r.as_str()) == Some("sous"))
+                    {
+                        let body = format!(
+                            "kitchen --kitchen-id {} suspend </dev/null",
+                            sh_quote(&c.kitchen)
+                        );
+                        if !remote
+                            .run(&script(&target, &body), Duration::from_secs(30))?
+                            .success()
+                        {
+                            return Err(failed(
+                            "The supervisor didn't confirm it stopped. Its connection was kept.",
+                        ));
+                        }
+                    }
+                }
+            }
+            clear_cleanup(&b, &target)?;
+            if c.created_project
+                && b.store()
+                    .load_projects()?
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|p| p.id == c.project)
+            {
+                b.store().remove_project(&c.project)?;
+            }
+            all.remove(i);
+            save(&b, &all)?;
+            Ok(Check {
+                cleanup_pending: false,
+                arch: String::new(),
+                folder: target.folder.clone(),
+                supervisor_signed_in: false,
+                provider: "codex",
+                phase: "blocked",
+                tools: vec![],
+                free_gb: 0.0,
+                detail: "Worker disconnected. Installed tools and project files were kept.".into(),
+                code: None,
+                url: None,
+                project: None,
+            })
+        }
+        Action::Cancel | Action::RepairHistory => unreachable!(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+    #[test]
+    fn setup_refusals_are_marked_for_the_person() {
+        assert_eq!(
+            failed("Worker setup stopped."),
+            BridgeError::Refused("Worker setup stopped.".into())
+        );
+    }
+
+    struct Fake {
+        replies: Mutex<VecDeque<Output>>,
+        scripts: Mutex<Vec<String>>,
+        artifacts: Mutex<Vec<(String, String)>>,
+    }
+    impl Remote for Fake {
+        fn artifact(&self, name: &str, arch: &str) -> Result<Vec<u8>> {
+            self.artifacts
+                .lock()
+                .unwrap()
+                .push((name.into(), arch.into()));
+            Ok(format!("fake {name} for {arch}").into_bytes())
+        }
+        fn run(&self, body: &str, _: Duration) -> Result<Output> {
+            self.scripts.lock().unwrap().push(body.into());
+            Ok(self
+                .replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("unexpected remote call"))
+        }
+    }
+    fn out(text: String) -> Output {
+        Output {
+            code: Some(0),
+            stdout: text,
+            stderr: String::new(),
+        }
+    }
+    fn facts(ready: bool, signed: bool) -> String {
+        format!("os=Darwin\narch=arm64\nfree_kb=41943040\nfolder=1\nkitchen=1\ntmux=1\nclaude=1\nsupervisor_signed_in=1\ncodex={}\nrustc={}\nnode={}\nsigned_in={}\n",u8::from(ready),u8::from(ready),u8::from(ready),u8::from(signed))
+    }
+    fn fake(replies: Vec<Output>) -> Fake {
+        Fake {
+            replies: Mutex::new(replies.into()),
+            scripts: Mutex::new(vec![]),
+            artifacts: Mutex::new(vec![]),
+        }
+    }
+    #[test]
+    fn folder_picker_lists_subfolders_of_the_real_path_and_skips_files() {
+        let home = tempfile::tempdir().unwrap();
+        for d in ["projects", "Apps", "with space", ".hidden"] {
+            std::fs::create_dir(home.path().join(d)).unwrap();
+        }
+        std::fs::write(home.path().join("notes.txt"), "x").unwrap();
+        std::fs::create_dir(home.path().join("projects/app")).unwrap();
+        let run = |path: &str| {
+            let body = format!(
+                "dir={}\n{}",
+                sh_quote(path),
+                include_str!("worker/folders.sh")
+            );
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", &body])
+                .env("HOME", home.path())
+                .output()
+                .unwrap();
+            Output {
+                code: out.status.code(),
+                stdout: String::from_utf8(out.stdout).unwrap(),
+                stderr: String::new(),
+            }
+        };
+        let real = home.path().canonicalize().unwrap().display().to_string();
+        let listed = |path: &str| list_folders(&shell(run(path)), path);
+        assert_eq!(
+            listed("").unwrap(),
+            Folders {
+                path: real.clone(),
+                folders: vec!["Apps".into(), "projects".into(), "with space".into()]
+            }
+        );
+        assert_eq!(
+            listed(&format!("{real}/projects")).unwrap().folders,
+            vec!["app".to_string()]
+        );
+        assert!(listed(&format!("{real}/projects/app"))
+            .unwrap()
+            .folders
+            .is_empty());
+        assert!(listed(&format!("{real}/missing")).is_err());
+    }
+
+    #[test]
+    fn folder_picker_refuses_relative_or_multiline_paths_without_contacting_the_mac() {
+        let remote = shell(Output {
+            code: Some(0),
+            stdout: "/Users/fake".into(),
+            stderr: String::new(),
+        });
+        assert!(list_folders(&remote, "projects").is_err());
+        assert!(list_folders(&remote, "/Users/fake\n/etc").is_err());
+        assert_eq!(remote.calls.get(), 0);
+    }
+
+    /// A worker Mac that answers every script with the same output, counting the calls.
+    struct Shell {
+        out: Output,
+        calls: std::cell::Cell<usize>,
+    }
+    fn shell(out: Output) -> Shell {
+        Shell {
+            out,
+            calls: std::cell::Cell::new(0),
+        }
+    }
+    impl Remote for Shell {
+        fn run(&self, _: &str, _: Duration) -> Result<Output> {
+            self.calls.set(self.calls.get() + 1);
+            Ok(Output {
+                code: self.out.code,
+                stdout: self.out.stdout.clone(),
+                stderr: String::new(),
+            })
+        }
+    }
+
+    #[test]
+    fn worker_path_never_searches_the_current_folder_when_path_is_empty() {
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", &script(&target(), "printf '%s' \"$PATH\"")])
+            .env_clear()
+            .env("HOME", "/nonexistent")
+            .env("PATH", "")
+            .output()
+            .unwrap();
+        let path = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            path.starts_with("/nonexistent/.local/share/yoke-worker/bin:"),
+            "{path}"
+        );
+        assert!(path.split(':').all(|dir| !dir.is_empty()), "{path}");
+    }
+
+    fn target() -> Target {
+        Target {
+            host: "fake-worker.local".into(),
+            folder: "/Users/test/project 'quoted'".into(),
+            name: "Worker".into(),
+            signin_code: None,
+        }
+    }
+    #[test]
+    fn installs_missing_tools_then_requires_signin_on_the_fake_remote() {
+        let f = fake(vec![
+            out(facts(false, false)),
+            out(String::new()),
+            out(facts(true, false)),
+        ]);
+        let check = prepare(&f, &target()).unwrap();
+        assert_eq!(check.phase, "signin");
+        let scripts = f.scripts.lock().unwrap();
+        assert_eq!(scripts.len(), 3);
+        assert!(scripts[1].contains("shasum -a 256 -c"));
+        assert!(scripts[1].contains("--ignore-scripts"));
+        assert!(scripts[1].contains("folder='/Users/test/project '\\''quoted'\\'''"));
+        assert!(!scripts[1].contains("sudo"));
+        assert!(!scripts[1].contains("rm -rf \"$HOME"));
+    }
+    #[test]
+    fn a_bare_mac_offers_setup_instead_of_requiring_a_running_engine() {
+        for arch in ["arm64", "x86_64"] {
+            let text = facts(false, false)
+                .replace("arch=arm64", &format!("arch={arch}"))
+                .replace("kitchen=1", "kitchen=0")
+                .replace("tmux=1", "tmux=0");
+            let f = fake(vec![out(text)]);
+            assert_eq!(inspect(&f, &target()).unwrap().phase, "missing");
+            assert_eq!(f.scripts.lock().unwrap().len(), 1);
+        }
+    }
+    #[test]
+    fn a_bare_mac_installs_verified_engine_and_session_host_for_its_own_architecture() {
+        for arch in ["arm64", "x86_64"] {
+            let missing = facts(false, false)
+                .replace("arch=arm64", &format!("arch={arch}"))
+                .replace("kitchen=1", "kitchen=0")
+                .replace("tmux=1", "tmux=0")
+                .replace("claude=1", "claude=0")
+                .replace("supervisor_signed_in=1", "supervisor_signed_in=0");
+            let installed =
+                facts(true, false).replace("supervisor_signed_in=1", "supervisor_signed_in=0");
+            let f = fake(vec![
+                out(missing),
+                out(String::new()),
+                out(String::new()),
+                out(String::new()),
+                out(installed),
+            ]);
+            let check = prepare(&f, &target()).unwrap();
+            assert_eq!(check.phase, "signin");
+            assert_eq!(check.provider, "claude");
+            assert_eq!(
+                *f.artifacts.lock().unwrap(),
+                vec![
+                    ("kitchen".into(), arch.into()),
+                    ("tmux".into(), arch.into())
+                ]
+            );
+            let scripts = f.scripts.lock().unwrap();
+            for body in &scripts[1..3] {
+                assert!(body.contains("shasum -a 256 -c"));
+                assert!(body.contains("ln \"$scratch/"));
+                assert!(!body.contains("mv "));
+            }
+            assert!(scripts[3].contains("@anthropic-ai/claude-code"));
+        }
+    }
+    #[test]
+    fn supervisor_then_codex_signin_keeps_credentials_on_the_worker() {
+        let text = facts(true, false).replace("supervisor_signed_in=1", "supervisor_signed_in=0");
+        let text = format!(
+            "{text}signin_url=https://claude.ai/oauth/authorize?code=true\ntoken=private\n"
+        );
+        let check = inspect(&fake(vec![out(text)]), &target()).unwrap();
+        assert_eq!(check.provider, "claude");
+        assert_eq!(check.phase, "signin");
+        assert!(check.url.unwrap().starts_with("https://claude.ai/"));
+        let check = inspect(&fake(vec![out(facts(true, false))]), &target()).unwrap();
+        assert_eq!(check.provider, "codex");
+        assert_eq!(check.phase, "signin");
+        assert!(!serde_json::to_string(&check).unwrap().contains("private"));
+        let check = inspect(&fake(vec![out(facts(true, true))]), &target()).unwrap();
+        assert_eq!(check.phase, "ready");
+    }
+    #[test]
+    fn low_disk_never_runs_an_installer() {
+        let f = fake(vec![out(facts(false, false).replace("41943040", "1024"))]);
+        assert_eq!(prepare(&f, &target()).unwrap().phase, "blocked");
+        assert_eq!(f.scripts.lock().unwrap().len(), 1);
+    }
+    #[test]
+    fn a_failed_installer_is_not_reported_ready() {
+        let f = fake(vec![
+            out(facts(false, false)),
+            Output {
+                code: Some(1),
+                stdout: String::new(),
+                stderr: "private raw failure".into(),
+            },
+        ]);
+        let error = prepare(&f, &target()).unwrap_err().to_string();
+        assert!(!error.contains("private raw"));
+        assert!(error.contains("didn't finish"));
+    }
+    #[test]
+    fn invalid_and_local_hosts_never_reach_the_remote() {
+        let f = fake(vec![]);
+        for host in [
+            "local",
+            "localhost",
+            "127.0.0.1",
+            "user@LocalHost",
+            "127.1",
+            "0.0.0.0",
+            "-oProxyCommand=touch x",
+            "host;evil",
+        ] {
+            let mut t = target();
+            t.host = host.into();
+            assert!(inspect(&f, &t).is_err());
+        }
+        assert!(f.scripts.lock().unwrap().is_empty());
+    }
+    #[test]
+    fn signin_never_returns_tokens_or_unrecognized_device_codes() {
+        let mut text = facts(true, false);
+        text.push_str("token=secret\ncode=FAKE-CODE\n");
+        let c = inspect(&fake(vec![out(text)]), &target()).unwrap();
+        let json = serde_json::to_string(&c).unwrap();
+        assert!(!json.contains("secret"));
+        assert_eq!(c.code.as_deref(), Some("FAKE-CODE"));
+        assert_eq!(
+            c.url.as_deref(),
+            Some("https://auth.openai.com/codex/device")
+        );
+    }
+    #[test]
+    fn bridge_uses_only_its_fake_ssh_and_can_be_cancelled() {
+        let rig = crate::bridge::tests::Rig::new();
+        let out = rig
+            .bridge
+            .worker_script("box", "printf fake-worker", Duration::from_secs(2), &|| {
+                false
+            })
+            .unwrap();
+        assert_eq!(out.stdout, "fake-worker");
+        let before = std::time::Instant::now();
+        assert!(rig
+            .bridge
+            .worker_script("box", "sleep 20", Duration::from_secs(2), &|| true)
+            .is_err());
+        assert!(before.elapsed() < Duration::from_secs(2));
+    }
+    #[test]
+    fn artifact_transfer_runs_atomically_and_rejects_corrupted_bytes_without_touching_existing_files(
+    ) {
+        struct Shell {
+            home: std::path::PathBuf,
+            corrupt: bool,
+        }
+        impl Remote for Shell {
+            fn run(&self, body: &str, _: Duration) -> Result<Output> {
+                let mut body = body
+                    .lines()
+                    .map(|line| {
+                        if line.starts_with("export PATH=") {
+                            "export PATH=\"$root/bin:/usr/bin:/bin\""
+                        } else {
+                            line
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if self.corrupt {
+                    body = body.replace("IyEvYmluL3NoCg==", "YmFk");
+                }
+                use std::io::Write;
+                let mut child = std::process::Command::new("/bin/sh")
+                    .arg("-s")
+                    .env_clear()
+                    .env("HOME", &self.home)
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()?;
+                child.stdin.take().unwrap().write_all(body.as_bytes())?;
+                let output = child.wait_with_output()?;
+                Ok(Output {
+                    code: output.status.code(),
+                    stdout: String::from_utf8_lossy(&output.stdout).into(),
+                    stderr: String::from_utf8_lossy(&output.stderr).into(),
+                })
+            }
+        }
+        for (corrupt, large) in [(false, false), (true, false), (false, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let remote = Shell {
+                home: dir.path().into(),
+                corrupt,
+            };
+            let payload = if large {
+                vec![b'x'; 8 * 1024 * 1024]
+            } else {
+                b"#!/bin/sh\n".to_vec()
+            };
+            let result = install_artifact(&remote, &target(), "kitchen", &payload);
+            let dest = dir.path().join(".local/share/yoke-worker/bin/kitchen");
+            assert_eq!(result.is_ok(), !corrupt);
+            assert_eq!(dest.exists(), !corrupt);
+            if !corrupt {
+                install_artifact(&remote, &target(), "kitchen", b"replacement").unwrap();
+                assert_eq!(std::fs::read(&dest).unwrap(), payload);
+            }
+            let root = dest.parent().unwrap().parent().unwrap();
+            assert!(!std::fs::read_dir(root).unwrap().any(|entry| entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("download.")));
+        }
+    }
+    #[test]
+    fn supervisor_signin_script_receives_the_browser_code_without_returning_credentials() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("fake-bin");
+        std::fs::create_dir(&bin).unwrap();
+        let claude = bin.join("claude");
+        std::fs::write(
+            &claude,
+            r#"#!/bin/sh
+[ "$1 $2" = 'auth login' ] || exit 1
+"$BROWSER" 'https://claude.ai/oauth/authorize?fake=1'
+IFS= read -r code
+[ "$code" = 'fake-once#state' ] || exit 2
+printf 'credential remains remote' > "$HOME/signed-in"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let root = dir.path().join(".local/share/yoke-worker");
+        let stale = root.join("auth.claude.stale1");
+        std::fs::create_dir_all(&stale).unwrap();
+        std::fs::write(stale.join(".yoke-owned"), "Yoke worker Claude sign-in\n").unwrap();
+        std::fs::write(stale.join("pid"), "999999990\n").unwrap();
+        std::fs::write(root.join("claude-current"), stale.display().to_string()).unwrap();
+        let keep = root.join("auth.claude.personal");
+        std::fs::create_dir(&keep).unwrap();
+        std::fs::write(keep.join("notes"), "keep").unwrap();
+        let body = script(&target(), SUPERVISOR_LOGIN).replacen(
+            "export PATH=\"",
+            &format!("export PATH=\"{}:", bin.display()),
+            1,
+        );
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", &body])
+            .env_clear()
+            .env("HOME", dir.path())
+            .env("PATH", "/usr/bin:/bin")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let attempt = loop {
+            let attempt = std::fs::read_to_string(root.join("claude-current"))
+                .ok()
+                .map(|s| std::path::PathBuf::from(s.trim()));
+            if let Some(attempt) = attempt.filter(|p| p.join("url").exists()) {
+                break attempt;
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("fake sign-in never published its browser URL");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let code_body = format!(
+            "code={}\n{}",
+            sh_quote("fake-once#state"),
+            include_str!("worker/supervisor-code.sh")
+        );
+        let delivered = std::process::Command::new("/bin/sh")
+            .args(["-c", &script(&target(), &code_body)])
+            .env_clear()
+            .env("HOME", dir.path())
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap();
+        if !delivered.status.success() {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("fake code delivery failed");
+        }
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.stdout.is_empty());
+        assert!(output.stderr.is_empty());
+        assert!(dir.path().join("signed-in").exists());
+        assert!(!attempt.exists());
+        assert!(!stale.exists());
+        assert!(!root.join("claude-current").exists());
+        assert_eq!(std::fs::read_to_string(keep.join("notes")).unwrap(), "keep");
+    }
+    /// Fake worker tools under `home`; each `claude auth login` records its PID and a
+    /// helper that ignores SIGTERM, so only a group drain that escalates can end it.
+    fn fake_claude_worker(home: &std::path::Path) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let root = home.join(".local/share/yoke-worker");
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let tool = |name: &str, body: &str| {
+            std::fs::write(bin.join(name), body).unwrap();
+            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+        };
+        tool(
+            "claude",
+            r#"#!/bin/sh
+case "$1 $2" in
+'--version ') exit 0 ;;
+'auth status') if [ -f "$HOME/signed-in" ]; then echo '{"loggedIn":true}'; else echo '{"loggedIn":false}'; fi; exit 0 ;;
+'auth login') ;;
+*) exit 1 ;;
+esac
+n=$(ls "$HOME" | grep -c '^leader\.')
+(trap '' TERM; exec sleep 60) &
+printf '%s\n' "$!" > "$HOME/helper.$n"
+printf '%s\n' "$$" > "$HOME/leader.$n"
+"$BROWSER" "https://claude.ai/oauth/authorize?fake=$n"
+IFS= read -r code
+[ "$code" = fake-once ] || exit 2
+: > "$HOME/signed-in"
+"#,
+        );
+        tool("codex", "#!/bin/sh\n[ \"$1\" = --version ]\n");
+        tool("rustc", "#!/bin/sh\nexit 0\n");
+        tool("kitchen", "#!/bin/sh\nexit 0\n");
+        tool("tmux", "#!/bin/sh\nexit 0\n");
+        let node = std::process::Command::new("/bin/sh")
+            .args(["-c", "command -v node"])
+            .output()
+            .unwrap();
+        let node = String::from_utf8(node.stdout).unwrap();
+        std::os::unix::fs::symlink(node.trim(), bin.join("node")).unwrap();
+        root
+    }
+    fn read_pid(path: &std::path::Path) -> i32 {
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+    fn alive(pid: i32) -> bool {
+        // SAFETY: signal zero only probes a PID this test's fake processes recorded.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+    fn wait_until(what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(secs);
+        while !ok() {
+            assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    /// The attempt the marker names, once its browser link is published.
+    fn published_attempt(root: &std::path::Path) -> Option<std::path::PathBuf> {
+        std::fs::read_to_string(root.join("claude-current"))
+            .ok()
+            .map(|s| std::path::PathBuf::from(s.trim()))
+            .filter(|p| p.join("url").exists())
+    }
+    /// End a sign-in shell through its own trap, which drains its auth group.
+    fn end_signin(child: &mut std::process::Child) {
+        if child.try_wait().unwrap().is_none() {
+            // SAFETY: the child is this test's own unreaped process.
+            unsafe {
+                libc::kill(child.id() as i32, libc::SIGTERM);
+            }
+        }
+        let _ = child.wait();
+    }
+    /// Last resort after a failed assertion; a passing test leaves nothing to kill.
+    fn kill_recorded(home: &std::path::Path) {
+        for entry in std::fs::read_dir(home).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("leader.") || name.starts_with("helper.") {
+                // SAFETY: these PIDs were written by this test's own fake CLI.
+                unsafe {
+                    libc::kill(read_pid(&entry.path()), libc::SIGKILL);
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn canceled_claude_signin_over_fake_ssh_stops_the_remote_attempt_and_retries_at_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
+        let home = dir.path().to_path_buf();
+        let root = fake_claude_worker(&home);
+        let folder = home.join("project");
+        std::fs::create_dir(&folder).unwrap();
+        // Like sshd without a terminal: dropping the connection leaves the remote shell running.
+        let ssh = format!(
+            "#!/bin/sh\nbody=$(cat)\nprintf '%s\\n' \"$body\" | HOME={home} /bin/sh -s &\nwait\n",
+            home = sh_quote(&home.display().to_string())
+        );
+        std::fs::write(home.join("ssh"), ssh).unwrap();
+        std::fs::set_permissions(home.join("ssh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bridge = Arc::new(bridge);
+        let stop = Arc::new(crate::stop::Stop::load(&home));
+        let target = Target {
+            host: "box".into(),
+            folder: folder.display().to_string(),
+            name: "Worker".into(),
+            signin_code: None,
+        };
+        let run = |action, target: &Target| {
+            act(
+                Arc::clone(&bridge),
+                Arc::clone(&stop),
+                target.clone(),
+                action,
+            )
+        };
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let check = run(Action::Login, &target).unwrap();
+            assert_eq!((check.phase, check.provider), ("signin", "claude"));
+            wait_until("first sign-in link", 10, || {
+                published_attempt(&root).is_some() && home.join("helper.0").exists()
+            });
+            let first = published_attempt(&root).unwrap();
+            let owner = read_pid(&first.join("pid"));
+            let (leader, helper) = (
+                read_pid(&home.join("leader.0")),
+                read_pid(&home.join("helper.0")),
+            );
+            run(Action::Cancel, &target).unwrap();
+            for pid in [owner, leader, helper] {
+                wait_until("canceled attempt's processes exit", 10, || !alive(pid));
+            }
+            assert!(!first.exists());
+            assert!(!root.join("claude-current").exists());
+            let check = run(Action::Check, &target).unwrap();
+            assert_eq!(check.phase, "signin");
+            assert!(check.url.is_none(), "a canceled attempt's link is gone");
+            run(Action::Login, &target).unwrap();
+            wait_until("retried sign-in link", 10, || {
+                published_attempt(&root).is_some_and(|a| a != first)
+                    && home.join("helper.1").exists()
+            });
+            let check = run(Action::Check, &target).unwrap();
+            assert!(check.url.unwrap().ends_with("fake=1"));
+            let helper = read_pid(&home.join("helper.1"));
+            let mut with_code = target.clone();
+            with_code.signin_code = Some("fake-once".into());
+            run(Action::LoginCode, &with_code).unwrap();
+            wait_until("retried sign-in finishes", 15, || {
+                !root.join("claude-current").exists()
+            });
+            assert!(home.join("signed-in").exists());
+            // The leader exited first; its helper ignored SIGTERM and was still drained.
+            wait_until("helper drained", 5, || !alive(helper));
+        }));
+        if let Err(panic) = result {
+            kill_recorded(&home);
+            std::panic::resume_unwind(panic);
+        }
+    }
+    #[test]
+    fn a_new_claude_signin_retires_a_surviving_attempt_and_drains_its_auth_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        let root = fake_claude_worker(&home);
+        // Separate sessions may differ in zone and locale; identities must still match.
+        let spawn = |zone: &str| {
+            std::process::Command::new("/bin/sh")
+                .args(["-c", &script(&target(), SUPERVISOR_LOGIN)])
+                .env_clear()
+                .env("HOME", &home)
+                .env("PATH", "/usr/bin:/bin")
+                .env("TZ", zone)
+                .env("LC_ALL", "fr_FR.UTF-8")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let first = Arc::new(Mutex::new(spawn("Asia/Tokyo")));
+        let first_pid = first.lock().unwrap().id() as i32;
+        // Reap the surviving shell as soon as it exits, as sshd would.
+        let reaper = {
+            let first = Arc::clone(&first);
+            std::thread::spawn(move || {
+                while first.lock().unwrap().try_wait().unwrap().is_none() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            })
+        };
+        let mut second = None;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            wait_until("first sign-in link", 10, || {
+                published_attempt(&root).is_some() && home.join("helper.0").exists()
+            });
+            let attempt = published_attempt(&root).unwrap();
+            let (leader, helper) = (
+                read_pid(&home.join("leader.0")),
+                read_pid(&home.join("helper.0")),
+            );
+            second = Some(spawn("America/Los_Angeles"));
+            wait_until("retried sign-in link", 15, || {
+                published_attempt(&root).is_some_and(|a| a != attempt)
+                    && home.join("helper.1").exists()
+            });
+            for pid in [first_pid, leader, helper] {
+                assert!(!alive(pid), "a retired attempt's process {pid} remains");
+            }
+            assert!(!attempt.exists());
+        }));
+        for child in second.iter_mut() {
+            end_signin(child);
+        }
+        {
+            // Holding the lock keeps the reaper from freeing the PID while it is signaled.
+            let mut first = first.lock().unwrap();
+            if first.try_wait().unwrap().is_none() {
+                let _ = first.kill();
+            }
+        }
+        let _ = reaper.join();
+        if let Err(panic) = result {
+            kill_recorded(&home);
+            std::panic::resume_unwind(panic);
+        }
+    }
+    #[test]
+    fn stopping_a_signin_drains_auth_helpers_that_outlived_their_leader_and_watchdog() {
+        use std::os::unix::process::CommandExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(".local/share/yoke-worker");
+        let attempt = root.join("auth.claude.orphan");
+        std::fs::create_dir_all(&attempt).unwrap();
+        std::fs::write(attempt.join(".yoke-owned"), "Yoke worker Claude sign-in\n").unwrap();
+        std::fs::write(attempt.join("pid"), "999999990\n").unwrap();
+        // A group leader that records itself as the auth group, leaves a helper that
+        // ignores SIGTERM, and exits; its watchdog is already gone.
+        let leader = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"printf '%s %s\n' "$$" "$(LC_ALL=C TZ=UTC ps -o lstart= -p $$ | sed 's/^ *//; s/ *$//')" > "$1/group"
+(trap '' TERM; exec sleep 60) &
+printf '%s\n' "$!" > "$1/helper""#,
+                "sh",
+            ])
+            .arg(&attempt)
+            .process_group(0)
+            .status()
+            .unwrap();
+        assert!(leader.success());
+        let helper = read_pid(&attempt.join("helper"));
+        std::fs::write(root.join("claude-current"), attempt.display().to_string()).unwrap();
+        let stopped = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                &script(&target(), include_str!("worker/supervisor-stop.sh")),
+            ])
+            .env_clear()
+            .env("HOME", dir.path())
+            .env("PATH", "/usr/bin:/bin")
+            .status()
+            .unwrap();
+        let result = std::panic::catch_unwind(|| {
+            assert!(stopped.success());
+            wait_until("orphaned helper drained", 5, || !alive(helper));
+            assert!(!attempt.exists());
+            assert!(!root.join("claude-current").exists());
+        });
+        if let Err(panic) = result {
+            // SAFETY: the helper PID was recorded by this test's own fixture.
+            unsafe {
+                libc::kill(helper, libc::SIGKILL);
+            }
+            std::panic::resume_unwind(panic);
+        }
+    }
+    #[test]
+    fn a_recycled_signin_pid_is_never_signaled() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        let root = fake_claude_worker(&home);
+        let mut unrelated = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = unrelated.id();
+        let stale = root.join("auth.claude.recyc1");
+        std::fs::create_dir_all(&stale).unwrap();
+        std::fs::write(stale.join(".yoke-owned"), "Yoke worker Claude sign-in\n").unwrap();
+        std::fs::write(stale.join("pid"), format!("{pid}\n")).unwrap();
+        // The PID now names an unrelated process: its start time does not match.
+        let identity = format!("{pid} Thu Jan  1 00:00:00 1970\n");
+        for file in ["owner", "watchdog", "group"] {
+            std::fs::write(stale.join(file), &identity).unwrap();
+        }
+        std::fs::write(root.join("claude-current"), stale.display().to_string()).unwrap();
+        let mut login = std::process::Command::new("/bin/sh")
+            .args(["-c", &script(&target(), SUPERVISOR_LOGIN)])
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", "/usr/bin:/bin")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            wait_until("sign-in proceeds past the recycled PID", 10, || {
+                published_attempt(&root).is_some_and(|a| a != stale)
+            });
+            assert!(unrelated.try_wait().unwrap().is_none());
+            assert!(!stale.exists());
+        }));
+        end_signin(&mut login);
+        let still_running = unrelated.try_wait().unwrap().is_none();
+        let _ = unrelated.kill();
+        let _ = unrelated.wait();
+        if let Err(panic) = result {
+            kill_recorded(&home);
+            std::panic::resume_unwind(panic);
+        }
+        assert!(still_running, "the unrelated process was signaled");
+    }
+    #[test]
+    fn remote_signin_watchdog_terminates_its_own_child_group_without_an_ssh_disconnect() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("auth.pid");
+        let claude = dir.path().join("claude");
+        std::fs::write(
+            &claude,
+            "#!/bin/sh\nprintf '%s\\n' \"$$\" > \"$TEST_PID_FILE\"\nsleep 20\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Arm the fixture deadline only after its fake CLI reports starting, independent of scheduling delay.
+        let shell = include_str!("worker/supervisor-login.sh");
+        let js = shell
+            .split("<<'NODE'\n")
+            .nth(1)
+            .unwrap()
+            .split("\nNODE\n")
+            .next()
+            .unwrap()
+            .replace("const timeoutMs = 600000;", "const timeoutMs = 100;")
+            .replace("const timer = setTimeout(terminate, timeoutMs);", "let timer; const receipt = setInterval(function () { if (require('fs').existsSync(process.env.TEST_PID_FILE)) { clearInterval(receipt); timer = setTimeout(terminate, timeoutMs); } }, 10);");
+        let js = js.replace(
+            "function finish(code) {",
+            "function finish(code) { clearInterval(receipt);",
+        );
+        assert!(js.contains("const receipt = setInterval"));
+        assert!(js.contains("function finish(code) { clearInterval(receipt);"));
+        let mut child = std::process::Command::new("node")
+            .args(["-e", &js])
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    dir.path().display(),
+                    std::env::var("PATH").unwrap()
+                ),
+            )
+            .env("TEST_PID_FILE", &pid_file)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(4);
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() >= deadline {
+                if let Ok(pid) = std::fs::read_to_string(&pid_file)
+                    .unwrap_or_default()
+                    .trim()
+                    .parse::<i32>()
+                {
+                    // SAFETY: the PID was recorded by this test's own detached fake CLI.
+                    unsafe {
+                        libc::kill(-pid, libc::SIGKILL);
+                    }
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("remote watchdog did not end its fake login");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!child.wait_with_output().unwrap().status.success());
+        let pid = std::fs::read_to_string(pid_file)
+            .unwrap()
+            .trim()
+            .parse::<i32>()
+            .unwrap();
+        // SAFETY: signal zero only checks the fake CLI PID, which Node should have reaped.
+        assert_ne!(unsafe { libc::kill(pid, 0) }, 0);
+    }
+    #[test]
+    fn supervisor_preparation_trusts_only_the_selected_project_in_its_private_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let global = dir.path().join(".claude.json");
+        std::fs::write(&global, "global account kept byte-for-byte").unwrap();
+        let profile = dir.path().join(".local/share/yoke-worker/claude");
+        std::fs::create_dir_all(&profile).unwrap();
+        let config = profile.join(".claude.json");
+        std::fs::write(
+            &config,
+            r#"{"account":"kept","projects":{"/other":{"setting":"kept"}}}"#,
+        )
+        .unwrap();
+        let mut t = target();
+        t.folder = project.display().to_string();
+        let run = |t: &Target| {
+            std::process::Command::new("/bin/sh")
+                .args(["-c", &script(t, include_str!("worker/supervisor-ready.sh"))])
+                .env("HOME", dir.path())
+                .output()
+                .unwrap()
+        };
+        let result = run(&t);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+        assert_eq!(value["account"], "kept");
+        assert_eq!(value["projects"]["/other"]["setting"], "kept");
+        let canonical = std::fs::canonicalize(&project).unwrap();
+        assert_eq!(
+            value["projects"][canonical.display().to_string()]["hasTrustDialogAccepted"],
+            true
+        );
+        let before = std::fs::read(&config).unwrap();
+        t.folder = dir.path().display().to_string();
+        assert!(!run(&t).status.success());
+        assert_eq!(std::fs::read(&config).unwrap(), before);
+        assert_eq!(
+            std::fs::read_to_string(global).unwrap(),
+            "global account kept byte-for-byte"
+        );
+    }
+    #[test]
+    fn invalid_auth_codes_and_unexpected_signin_urls_are_rejected() {
+        for code in [
+            String::new(),
+            "x".repeat(4097),
+            "$(id)".into(),
+            "one\ntwo".into(),
+            "code;id".into(),
+        ] {
+            assert!(!valid_signin_code(&code));
+        }
+        assert!(valid_signin_code("one-use_code#state"));
+        assert!(valid_signin_code("one-use~+/=%#state"));
+        for url in [
+            "https://hostile.test/oauth/authorize?code=1",
+            "https://claude.ai.attacker.test/oauth/authorize?x=1",
+            "file:///private/key",
+        ] {
+            let text =
+                facts(true, false).replace("supervisor_signed_in=1", "supervisor_signed_in=0");
+            let check = inspect(
+                &fake(vec![out(format!("{text}signin_url={url}\n"))]),
+                &target(),
+            )
+            .unwrap();
+            assert_eq!(check.phase, "blocked");
+            assert!(check.url.is_none());
+        }
+    }
+    #[test]
+    fn engine_selection_prefers_running_and_accepts_typed_canonical_and_saved_paths() {
+        let t = target();
+        let make = |id: &str, cwd: &str, running| crate::bridge::KitchenInfo {
+            id: id.into(),
+            name: id.into(),
+            cwd: Some(cwd.into()),
+            running,
+        };
+        let engines = vec![
+            make("old", &t.folder, false),
+            make("running", &t.folder, true),
+        ];
+        assert_eq!(
+            select_engine(&engines, &t, "/canonical", None).unwrap().id,
+            "running"
+        );
+        let engines = vec![
+            make("canonical", "/canonical", true),
+            make("saved", "/alias", true),
+        ];
+        assert_eq!(
+            select_engine(&engines, &t, "/canonical", Some("saved"))
+                .unwrap()
+                .id,
+            "saved"
+        );
+        assert_eq!(
+            select_engine(&engines, &t, "/canonical", None).unwrap().id,
+            "canonical"
+        );
+    }
+    #[test]
+    fn a_supervisor_may_register_after_open_returns_but_stop_ends_the_wait() {
+        let t = target();
+        let mut calls = 0;
+        let found = wait_for_engine(
+            || {
+                calls += 1;
+                Ok(if calls < 3 {
+                    vec![]
+                } else {
+                    vec![crate::bridge::KitchenInfo {
+                        id: "new".into(),
+                        name: "new".into(),
+                        cwd: Some(t.folder.clone()),
+                        running: true,
+                    }]
+                })
+            },
+            &t,
+            &t.folder,
+            || false,
+            Duration::ZERO,
+        )
+        .unwrap();
+        assert_eq!(found.id, "new");
+        assert_eq!(calls, 3);
+        assert!(wait_for_engine(
+            || panic!("cancelled setup must not poll"),
+            &t,
+            &t.folder,
+            || true,
+            Duration::ZERO
+        )
+        .is_err());
+    }
+    #[test]
+    fn generated_scripts_are_valid_shell_without_executing_them() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        for body in [
+            include_str!("worker/probe.sh"),
+            include_str!("worker/install.sh"),
+            include_str!("worker/login.sh"),
+            SUPERVISOR_LOGIN,
+            include_str!("worker/supervisor-stop.sh"),
+            include_str!("worker/supervisor-ready.sh"),
+            include_str!("worker/cleanup.sh"),
+        ] {
+            let mut child = Command::new("/bin/sh")
+                .arg("-n")
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(script(&target(), body).as_bytes())
+                .unwrap();
+            assert!(child.wait().unwrap().success());
+        }
+    }
+    #[test]
+    fn fake_remote_starts_confirms_and_disconnects_only_its_worker() {
+        use std::os::unix::fs::PermissionsExt;
+        let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
+        let folder = dir.path().join("project");
+        std::fs::create_dir(&folder).unwrap();
+        let target = Target {
+            host: "box".into(),
+            folder: folder.display().to_string(),
+            name: "Worker".into(),
+            signin_code: None,
+        };
+        let cook = target.cook();
+        let marker = dir.path().join("worker.started");
+        let log = dir.path().join("worker.actions");
+        let status=serde_json::json!({"kitchen_id":"i1","agents":[{"name":cook,"role":"eng","state":"idle","backend":"codex"}]}).to_string();
+        let kitchens=serde_json::json!({"kitchens":[{"id":"i1","name":"chef","cwd":target.folder,"running":true}]}).to_string();
+        let body=format!("#!/bin/sh\n[ \"$1\" != --kitchen-id ] || shift 2\nprintf '%s\\n' \"$1\" >> {log}\ncase \"$1\" in\nls) printf '%s\\n' {kitchens} ;;\nstatus) if [ -f {marker} ]; then printf '%s\\n' {status}; else printf '%s\\n' '{{\"kitchen_id\":\"i1\",\"agents\":[]}}'; fi ;;\nhire) touch {marker} ;;\nclock-out) rm -f {marker} ;;\nesac\n",log=sh_quote(&log.display().to_string()),marker=sh_quote(&marker.display().to_string()),status=sh_quote(&status),kitchens=sh_quote(&kitchens));
+        std::fs::write(dir.path().join("kitchen"), body).unwrap();
+        let bin = dir.path().join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("kitchen"), bin.join("kitchen")).unwrap();
+        let ssh=format!("#!/bin/sh\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *) printf '%s' \"$body\" | HOME={home} /bin/sh -s ;; esac\n",facts=sh_quote(&facts(true,true)),home=sh_quote(&dir.path().display().to_string()));
+        std::fs::write(dir.path().join("ssh"), ssh).unwrap();
+        std::fs::set_permissions(
+            dir.path().join("ssh"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        let bridge = Arc::new(bridge);
+        let stop = Arc::new(crate::stop::Stop::load(dir.path()));
+        let check = act(
+            Arc::clone(&bridge),
+            Arc::clone(&stop),
+            target.clone(),
+            Action::Start,
+        )
+        .unwrap();
+        assert_eq!(check.phase, "running");
+        assert!(marker.exists());
+        let status_text = std::fs::read_to_string(dir.path().join("kitchen")).unwrap();
+        let held = status_text.replace(
+            "\"state\":\"idle\"",
+            "\"state\":\"idle\",\"blocked\":{\"reason\":\"login\"}",
+        );
+        std::fs::write(dir.path().join("kitchen"), held).unwrap();
+        let held_result = act(
+            Arc::clone(&bridge),
+            Arc::clone(&stop),
+            target.clone(),
+            Action::Start,
+        );
+        assert!(
+            held_result.is_err(),
+            "an idle-but-blocked worker cannot be reported running"
+        );
+        std::fs::write(dir.path().join("kitchen"), status_text).unwrap();
+        let record = load(&bridge).unwrap();
+        assert_eq!(record.len(), 1);
+        let again = act(
+            Arc::clone(&bridge),
+            Arc::clone(&stop),
+            target.clone(),
+            Action::Start,
+        )
+        .unwrap();
+        assert_eq!(again.phase, "running");
+        assert_eq!(
+            std::fs::read_to_string(&log)
+                .unwrap()
+                .lines()
+                .filter(|l| *l == "hire")
+                .count(),
+            1
+        );
+        act(Arc::clone(&bridge), stop, target, Action::Disconnect).unwrap();
+        assert!(!marker.exists());
+        assert!(load(&bridge).unwrap().is_empty());
+        assert!(folder.is_dir());
+        assert!(bridge
+            .store()
+            .load_projects()
+            .unwrap()
+            .unwrap_or_default()
+            .is_empty());
+    }
+    #[test]
+    fn fake_mac_starts_its_own_supervisor_and_undo_or_failed_start_suspends_only_that_engine() {
+        use std::os::unix::fs::PermissionsExt;
+        for mode in ["ready", "blocked", "blocked_disconnect", "stopped"] {
+            let blocked = mode.starts_with("blocked");
+            let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
+            let folder = dir.path().join("project");
+            std::fs::create_dir(&folder).unwrap();
+            let target = Target {
+                host: "box".into(),
+                folder: folder.display().to_string(),
+                name: "New worker".into(),
+                signin_code: None,
+            };
+            let engine = dir.path().join("engine.started");
+            let registered = dir.path().join("engine.registered");
+            let cook = dir.path().join("cook.started");
+            let log = dir.path().join("actions");
+            let kitchens = serde_json::json!({"kitchens":[{"id":"new","name":"new","cwd":target.folder,"running":true},{"id":"other","name":"other","cwd":"/untouched","running":true}]}).to_string();
+            let suspended = kitchens.replace("\"running\":true", "\"running\":false");
+            let other = serde_json::json!({"kitchens":[{"id":"other","name":"other","cwd":"/untouched","running":true}]}).to_string();
+            let state = if blocked { "blocked" } else { "idle" };
+            let status = serde_json::json!({"kitchen_id":"new","agents":[{"name":"sous","role":"sous","state":"idle","backend":"claude"},{"name":target.cook(),"role":"eng","state":state,"backend":"codex"}]}).to_string();
+            let empty = serde_json::json!({"kitchen_id":"new","agents":[{"name":"sous","role":"sous","state":"idle","backend":"claude"}]}).to_string();
+            let body = format!(
+                r#"#!/bin/sh
+id=''
+if [ "$1" = --kitchen-id ]; then id="$2"; shift 2; fi
+printf '%s %s\n' "$1" "$id" >> {log}
+[ "$id" != other ] || exit 99
+case "$1" in
+ls) if [ -f {engine} ]; then printf '%s\n' {kitchens}; elif [ -f {registered} ]; then printf '%s\n' {suspended}; else printf '%s\n' {other}; fi ;;
+open) touch {registered} {engine}; {open_pause} ;;
+status) [ -f {engine} ] || exit 44; if [ -f {cook} ]; then printf '%s\n' {status}; else printf '%s\n' {empty}; fi ;;
+hire) touch {cook} ;;
+clock-out) rm -f {cook} ;;
+suspend) rm -f {engine} ;;
+esac
+"#,
+                open_pause = if mode == "stopped" { "sleep 10" } else { ":" },
+                log = sh_quote(&log.display().to_string()),
+                engine = sh_quote(&engine.display().to_string()),
+                registered = sh_quote(&registered.display().to_string()),
+                suspended = sh_quote(&suspended),
+                cook = sh_quote(&cook.display().to_string()),
+                kitchens = sh_quote(&kitchens),
+                other = sh_quote(&other),
+                status = sh_quote(&status),
+                empty = sh_quote(&empty)
+            );
+            std::fs::write(dir.path().join("kitchen"), body).unwrap();
+            let bin = dir.path().join(".local/bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::os::unix::fs::symlink(dir.path().join("kitchen"), bin.join("kitchen")).unwrap();
+            // Only the project-ready Node step is stubbed; the real shell executes the start/undo path.
+            std::fs::write(bin.join("node"), "#!/bin/sh\ncat >/dev/null\n").unwrap();
+            std::fs::set_permissions(bin.join("node"), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+            let ssh = format!("#!/bin/sh\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *) printf '%s' \"$body\" | HOME={home} /bin/sh -s ;; esac\n",facts=sh_quote(&facts(true,true)),home=sh_quote(&dir.path().display().to_string()));
+            std::fs::write(dir.path().join("ssh"), ssh).unwrap();
+            std::fs::set_permissions(
+                dir.path().join("ssh"),
+                std::fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+            let b = Arc::new(bridge);
+            let stop = Arc::new(crate::stop::Stop::load(dir.path()));
+            let stopper = if mode == "stopped" {
+                let stop = Arc::clone(&stop);
+                let marker = engine.clone();
+                Some(std::thread::spawn(move || {
+                    let until = std::time::Instant::now() + Duration::from_secs(3);
+                    while !marker.exists() && std::time::Instant::now() < until {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    stop.stop("fake worker regression");
+                }))
+            } else {
+                None
+            };
+            let result = act(
+                Arc::clone(&b),
+                Arc::clone(&stop),
+                target.clone(),
+                Action::Start,
+            );
+            if let Some(stopper) = stopper {
+                stopper.join().unwrap();
+            }
+            if blocked || mode == "stopped" {
+                assert!(result.is_err());
+                assert!(
+                    !engine.exists(),
+                    "failed setup must suspend its newly created supervisor"
+                );
+                if mode == "stopped" {
+                    stop.resume(&[]).unwrap();
+                    let path = dir.path().join("kitchen");
+                    let body = std::fs::read_to_string(&path)
+                        .unwrap()
+                        .replace("sleep 10", ":");
+                    std::fs::write(path, body).unwrap();
+                    assert_eq!(
+                        act(
+                            Arc::clone(&b),
+                            Arc::clone(&stop),
+                            target.clone(),
+                            Action::Start
+                        )
+                        .unwrap()
+                        .phase,
+                        "running"
+                    );
+                    act(
+                        Arc::clone(&b),
+                        Arc::clone(&stop),
+                        target.clone(),
+                        Action::Disconnect,
+                    )
+                    .unwrap();
+                    assert!(load(&b).unwrap().is_empty());
+                    assert!(!engine.exists());
+                }
+                if blocked {
+                    if mode == "blocked" {
+                        let path = dir.path().join("kitchen");
+                        let body = std::fs::read_to_string(&path)
+                            .unwrap()
+                            .replace("\"state\":\"blocked\"", "\"state\":\"idle\"");
+                        std::fs::write(path, body).unwrap();
+                        assert_eq!(
+                            act(
+                                Arc::clone(&b),
+                                Arc::clone(&stop),
+                                target.clone(),
+                                Action::Start
+                            )
+                            .unwrap()
+                            .phase,
+                            "running"
+                        );
+                    }
+                    act(
+                        Arc::clone(&b),
+                        Arc::clone(&stop),
+                        target.clone(),
+                        Action::Disconnect,
+                    )
+                    .unwrap();
+                    assert!(load(&b).unwrap().is_empty());
+                    assert!(!engine.exists());
+                }
+            } else {
+                assert_eq!(result.unwrap().phase, "running");
+                assert!(engine.exists());
+                assert!(load(&b).unwrap()[0].created_engine);
+                act(Arc::clone(&b), stop, target, Action::Disconnect).unwrap();
+                assert!(!engine.exists());
+                assert!(!cook.exists());
+            }
+            let actions = std::fs::read_to_string(log).unwrap();
+            assert!(actions.contains("open "));
+            assert!(actions.contains("suspend "));
+            assert!(!actions.lines().any(|line| line.ends_with(" other")));
+            assert!(folder.is_dir());
+        }
+    }
+    #[test]
+    fn private_node_probe_uses_the_worker_copy_ahead_of_an_existing_node() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join(".local/bin");
+        let private = dir.path().join(".local/share/yoke-worker/node/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&private).unwrap();
+        let write = |path: &std::path::Path, text: &str| {
+            std::fs::write(path, text).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let old = "#!/bin/sh\ntouch \"$HOME/old-node-used\"\nexit 1\n";
+        write(&bin.join("node"), old);
+        write(
+            &private.join("node"),
+            "#!/bin/sh\ntouch \"$HOME/private-node-used\"\nexit 0\n",
+        );
+        for tool in ["codex", "rustc", "kitchen", "tmux"] {
+            write(&bin.join(tool), "#!/bin/sh\nexit 0\n");
+        }
+        write(
+            &bin.join("claude"),
+            "#!/bin/sh\nprintf '%s\\n' '{\"loggedIn\":true}'\n",
+        );
+        let mut t = target();
+        t.folder = dir.path().display().to_string();
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", &script(&t, include_str!("worker/probe.sh"))])
+            .env_clear()
+            .env("HOME", dir.path())
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert!(String::from_utf8_lossy(&out.stdout).contains("\nnode=1\n"));
+        assert!(dir.path().join("private-node-used").exists());
+        assert!(!dir.path().join("old-node-used").exists());
+        assert_eq!(std::fs::read_to_string(bin.join("node")).unwrap(), old);
+    }
+    /// A fake worker Mac whose `kitchen ls` lists one engine at the project folder (running per
+    /// `states`, one entry per call, the last repeating; empty lists none) and whose own Claude
+    /// is signed out while Codex is signed in.
+    fn reuse_rig(
+        states: &[bool],
+    ) -> (
+        tempfile::TempDir,
+        Arc<KitchenBridge>,
+        Arc<crate::stop::Stop>,
+        Target,
+        std::path::PathBuf,
+    ) {
+        use std::os::unix::fs::PermissionsExt;
+        let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
+        let folder = dir.path().join("project");
+        std::fs::create_dir(&folder).unwrap();
+        let target = Target {
+            host: "box".into(),
+            folder: folder.display().to_string(),
+            name: "Worker".into(),
+            signin_code: None,
+        };
+        let cook = target.cook();
+        let marker = dir.path().join("worker.started");
+        let log = dir.path().join("worker.actions");
+        let calls = dir.path().join("ls.calls");
+        let status=serde_json::json!({"kitchen_id":"i1","agents":[{"name":cook,"role":"eng","state":"idle","backend":"codex"}]}).to_string();
+        let listing = |running: bool| {
+            serde_json::json!({"kitchens":[{"id":"i1","name":"chef","cwd":target.folder,"running":running}]}).to_string()
+        };
+        let mut ls = String::from(
+            "n=$(( $(wc -l < \"$calls\" 2>/dev/null || echo 0) ))\necho >> \"$calls\"\ncase $n in\n",
+        );
+        if states.is_empty() {
+            ls.push_str("*) echo '{\"kitchens\":[]}' ;;\n");
+        }
+        for (i, running) in states.iter().enumerate() {
+            let pattern = if i + 1 == states.len() {
+                "*".to_string()
+            } else {
+                i.to_string()
+            };
+            ls.push_str(&format!(
+                "{pattern}) printf '%s\\n' {} ;;\n",
+                sh_quote(&listing(*running))
+            ));
+        }
+        ls.push_str("esac\n");
+        let body=format!("#!/bin/sh\ncalls={calls}\n[ \"$1\" != --kitchen-id ] || shift 2\nprintf '%s\\n' \"$1\" >> {log}\ncase \"$1\" in\nls) {ls} ;;\nstatus) if [ -f {marker} ]; then printf '%s\\n' {status}; else printf '%s\\n' '{{\"kitchen_id\":\"i1\",\"agents\":[]}}'; fi ;;\nhire) touch {marker} ;;\nclock-out) rm -f {marker} ;;\nesac\n",calls=sh_quote(&calls.display().to_string()),log=sh_quote(&log.display().to_string()),marker=sh_quote(&marker.display().to_string()),status=sh_quote(&status));
+        std::fs::write(dir.path().join("kitchen"), body).unwrap();
+        let bin = dir.path().join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("kitchen"), bin.join("kitchen")).unwrap();
+        let facts = facts(true, true).replace("supervisor_signed_in=1", "supervisor_signed_in=0");
+        let ssh=format!("#!/bin/sh\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *) printf '%s' \"$body\" | HOME={home} /bin/sh -s ;; esac\n",facts=sh_quote(&facts),home=sh_quote(&dir.path().display().to_string()));
+        std::fs::write(dir.path().join("ssh"), ssh).unwrap();
+        std::fs::set_permissions(
+            dir.path().join("ssh"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        let stop = Arc::new(crate::stop::Stop::load(dir.path()));
+        (dir, Arc::new(bridge), stop, target, log)
+    }
+    #[test]
+    fn a_running_engine_is_reused_without_a_second_claude_signin() {
+        let (_dir, bridge, stop, target, log) = reuse_rig(&[true]);
+        let check = act(
+            Arc::clone(&bridge),
+            Arc::clone(&stop),
+            target.clone(),
+            Action::Check,
+        )
+        .unwrap();
+        assert_eq!((check.phase, check.provider), ("ready", "codex"));
+        let started = act(bridge, stop, target, Action::Start).unwrap();
+        assert_eq!(started.phase, "running");
+        let actions = std::fs::read_to_string(&log).unwrap();
+        assert!(actions.lines().any(|l| l == "hire"), "{actions}");
+        assert!(!actions.lines().any(|l| l == "open"), "{actions}");
+    }
+    #[test]
+    fn without_a_running_engine_the_supervisor_still_signs_in_to_claude() {
+        for states in [&[][..], &[false][..]] {
+            let (_dir, bridge, stop, target, log) = reuse_rig(states);
+            let check = act(
+                Arc::clone(&bridge),
+                Arc::clone(&stop),
+                target.clone(),
+                Action::Check,
+            )
+            .unwrap();
+            assert_eq!((check.phase, check.provider), ("signin", "claude"));
+            let start = act(bridge, stop, target, Action::Start).unwrap();
+            assert_eq!(start.phase, "signin");
+            let actions = std::fs::read_to_string(&log).unwrap_or_default();
+            assert!(
+                !actions.lines().any(|l| l == "open" || l == "hire"),
+                "{actions}"
+            );
+        }
+    }
+    #[test]
+    fn an_unreadable_engine_list_still_asks_for_claude() {
+        let (dir, bridge, stop, target, _log) = reuse_rig(&[true]);
+        let kitchen = dir.path().join("kitchen");
+        let body = std::fs::read_to_string(&kitchen).unwrap().replacen(
+            "ls) ",
+            "ls) exit 3 ;;\nnever) ",
+            1,
+        );
+        std::fs::write(&kitchen, body).unwrap();
+        let check = act(bridge, stop, target, Action::Check).unwrap();
+        assert_eq!((check.phase, check.provider), ("signin", "claude"));
+    }
+    #[test]
+    fn a_saved_project_engine_from_another_folder_is_reused() {
+        let (dir, bridge, stop, target, log) = reuse_rig(&[true]);
+        let kitchen = dir.path().join("kitchen");
+        let body = std::fs::read_to_string(&kitchen).unwrap().replace(
+            &format!("\"cwd\":\"{}\"", target.folder),
+            "\"cwd\":\"/elsewhere\"",
+        );
+        std::fs::write(&kitchen, body).unwrap();
+        let unsaved = act(
+            Arc::clone(&bridge),
+            Arc::clone(&stop),
+            target.clone(),
+            Action::Check,
+        )
+        .unwrap();
+        assert_eq!(unsaved.provider, "claude");
+        bridge
+            .store()
+            .add_project(
+                "Worker",
+                &target.folder,
+                KitchenRef {
+                    host: "box".into(),
+                    name: "chef".into(),
+                },
+            )
+            .unwrap();
+        let check = act(
+            Arc::clone(&bridge),
+            Arc::clone(&stop),
+            target.clone(),
+            Action::Check,
+        )
+        .unwrap();
+        assert_eq!((check.phase, check.provider), ("ready", "codex"));
+        assert_eq!(
+            act(bridge, stop, target, Action::Start).unwrap().phase,
+            "running"
+        );
+        let actions = std::fs::read_to_string(&log).unwrap();
+        assert!(!actions.lines().any(|l| l == "open"), "{actions}");
+    }
+    #[test]
+    fn an_engine_that_stops_before_start_is_not_reopened_without_claude() {
+        let (_dir, bridge, stop, target, log) = reuse_rig(&[true, false]);
+        remember_engine(&bridge, &target, "i1").unwrap();
+        let error = act(bridge, stop, target, Action::Start)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("sign in to Claude"), "{error}");
+        let actions = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(
+            !actions.lines().any(|l| l == "open" || l == "hire"),
+            "{actions}"
+        );
+    }
+    #[test]
+    fn cleanup_names_a_saved_project_engine_by_what_its_folder_is_known_to_be() {
+        for known in [true, false] {
+            let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
+            if !known {
+                let kitchen = dir.path().join("kitchen");
+                let body = std::fs::read_to_string(&kitchen).unwrap();
+                assert!(body.contains(r#""cwd":"/work/chef","#));
+                std::fs::write(&kitchen, body.replace(r#""cwd":"/work/chef","#, "")).unwrap();
+            }
+            let folder = dir.path().join("project");
+            std::fs::create_dir(&folder).unwrap();
+            let t = Target {
+                host: "box".into(),
+                folder: folder.display().to_string(),
+                name: "Worker".into(),
+                signin_code: None,
+            };
+            bridge
+                .store()
+                .add_project(
+                    "Worker",
+                    &t.folder,
+                    KitchenRef {
+                        host: "box".into(),
+                        name: "chef".into(),
+                    },
+                )
+                .unwrap();
+            cleanup_note(&bridge, &t, None);
+            let bridge = Arc::new(bridge);
+            let error = act(
+                Arc::clone(&bridge),
+                Arc::new(crate::stop::Stop::load(dir.path())),
+                t.clone(),
+                Action::Disconnect,
+            )
+            .unwrap_err()
+            .to_string();
+            let expected = if known {
+                "running from another folder"
+            } else {
+                "still running on that Mac"
+            };
+            assert!(error.contains(expected), "{error}");
+            assert!(!error.contains("in that folder"), "{error}");
+            assert!(cleanup_detail(&bridge, &t).is_some());
+        }
+    }
+    #[test]
+    fn cleanup_review_stale_history_must_not_hide_a_newer_running_engine() {
+        let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
+        let t = Target {
+            host: "box".into(),
+            folder: "/work/chef".into(),
+            name: "Worker".into(),
+            signin_code: None,
+        };
+        remember_engine(&bridge, &t, "i0").unwrap();
+        remember_engine(&bridge, &t, "i1").unwrap();
+        let result = act(
+            Arc::new(bridge),
+            Arc::new(crate::stop::Stop::load(dir.path())),
+            t,
+            Action::Disconnect,
+        );
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("supervisor is still running"));
+    }
+    #[test]
+    fn cleanup_without_an_engine_id_can_be_disconnected_only_after_the_folder_is_clear() {
+        for live in [false, true] {
+            let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
+            let folder = dir.path().join("project");
+            std::fs::create_dir(&folder).unwrap();
+            let t = Target {
+                host: "box".into(),
+                folder: folder.display().to_string(),
+                name: "Worker".into(),
+                signin_code: None,
+            };
+            if live {
+                let kitchen = dir.path().join("kitchen");
+                let body = std::fs::read_to_string(&kitchen)
+                    .unwrap()
+                    .replace("/work/chef", &t.folder);
+                std::fs::write(kitchen, body).unwrap();
+            }
+            cleanup_note(&bridge, &t, None);
+            let bridge = Arc::new(bridge);
+            let result = act(
+                Arc::clone(&bridge),
+                Arc::new(crate::stop::Stop::load(dir.path())),
+                t.clone(),
+                Action::Disconnect,
+            );
+            if live {
+                let error = result.unwrap_err().to_string();
+                assert!(
+                    error.contains("supervisor is running in that folder"),
+                    "{error}"
+                );
+                assert!(cleanup_detail(&bridge, &t).is_some());
+            } else {
+                let check = result.unwrap();
+                assert!(check.detail.contains("disconnected"));
+                assert!(!check.cleanup_pending);
+                assert!(cleanup_detail(&bridge, &t).is_none());
+            }
+        }
+    }
+    #[test]
+    fn cleanup_review_failed_cleanup_is_visible_in_setup() {
+        let rig = crate::bridge::tests::Rig::new();
+        let t = target();
+        cleanup_note(&rig.bridge, &t, Some("unconfirmed"));
+        let ready = inspect(&fake(vec![out(facts(true, true))]), &t).unwrap();
+        let check = connected(&rig.bridge, &t, ready);
+        assert_eq!(check.phase, "blocked");
+        assert!(check.detail.contains("supervisor"));
+        assert!(check.cleanup_pending);
+        CLEANUP_WARNINGS
+            .get()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .remove(&cleanup_memory_key(&rig.bridge, &t));
+        assert!(cleanup_detail(&rig.bridge, &t).is_some());
+        clear_cleanup(&rig.bridge, &t).unwrap();
+        assert!(cleanup_detail(&rig.bridge, &t).is_none());
+    }
+    #[test]
+    fn unreadable_cleanup_history_is_visible_and_never_silently_erased() {
+        let rig = crate::bridge::tests::Rig::new();
+        std::fs::create_dir_all(rig.bridge.store().dir()).unwrap();
+        let path = rig.bridge.store().dir().join("worker-cleanup.json");
+        let original = b"unreadable attention data kept for recovery";
+        std::fs::write(&path, original).unwrap();
+        assert!(cleanup_detail(&rig.bridge, &target())
+            .unwrap()
+            .contains("couldn't be read"));
+        assert!(clear_cleanup(&rig.bridge, &target()).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
+    fn set_aside(dir: &std::path::Path, name: &str) -> Vec<u8> {
+        let kept: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                n.starts_with(&format!("{name}.unreadable-"))
+            })
+            .collect();
+        assert_eq!(kept.len(), 1, "one set-aside copy of {name}");
+        std::fs::read(kept[0].path()).unwrap()
+    }
+    #[test]
+    fn repairing_history_keeps_the_bytes_owns_no_engine_and_keeps_every_cleanup_pending() {
+        let rig = crate::bridge::tests::Rig::new();
+        let dir = rig.bridge.store().dir();
+        std::fs::create_dir_all(dir).unwrap();
+        let other = Target {
+            host: "other-worker.local".into(),
+            folder: "/Users/test/other".into(),
+            ..target()
+        };
+        save(
+            &rig.bridge,
+            &[Connection {
+                host: other.host.clone(),
+                folder: other.folder.clone(),
+                project: "other".into(),
+                cook: "c".into(),
+                kitchen: "k".into(),
+                created_project: true,
+                created_engine: true,
+            }],
+        )
+        .unwrap();
+        std::fs::write(dir.join("worker-engines.json"), b"engines{").unwrap();
+        std::fs::write(dir.join("worker-cleanup.json"), b"cleanup{").unwrap();
+        let detail = repair_history(&rig.bridge, &target()).unwrap();
+        assert!(
+            detail.contains("swarm engines, pending cleanups"),
+            "{detail}"
+        );
+        assert!(detail.contains("none is treated as Yoke's"), "{detail}");
+        assert_eq!(set_aside(dir, "worker-engines.json"), b"engines{");
+        assert_eq!(set_aside(dir, "worker-cleanup.json"), b"cleanup{");
+        assert!(owned_engines(&rig.bridge).unwrap().is_empty());
+        assert_eq!(
+            load(&rig.bridge).unwrap().len(),
+            1,
+            "readable history is kept as it was"
+        );
+        for t in [&other, &target()] {
+            assert!(cleanup_detail(&rig.bridge, t)
+                .unwrap()
+                .contains("may still be running"));
+        }
+    }
+    #[test]
+    fn repair_sets_aside_valid_json_of_the_wrong_shape_and_names_no_file_or_folder() {
+        let rig = crate::bridge::tests::Rig::new();
+        let dir = rig.bridge.store().dir();
+        std::fs::create_dir_all(dir).unwrap();
+        for name in [
+            "worker-connections.json",
+            "worker-engines.json",
+            "worker-cleanup.json",
+        ] {
+            std::fs::write(dir.join(name), br#"{"not":"a list"}"#).unwrap();
+        }
+        let detail = repair_history(&rig.bridge, &target()).unwrap();
+        for name in [
+            "worker-connections.json",
+            "worker-engines.json",
+            "worker-cleanup.json",
+        ] {
+            assert_eq!(set_aside(dir, name), br#"{"not":"a list"}"#);
+        }
+        assert!(!detail.contains(".json"), "{detail}");
+        assert!(!detail.contains(&dir.display().to_string()), "{detail}");
+        assert!(cleanup_detail(&rig.bridge, &target()).is_some());
+    }
+    #[test]
+    fn repairing_unreadable_connections_says_what_yoke_can_no_longer_confirm() {
+        let rig = crate::bridge::tests::Rig::new();
+        let dir = rig.bridge.store().dir();
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("worker-connections.json"), b"[{oops").unwrap();
+        let detail = repair_history(&rig.bridge, &target()).unwrap();
+        assert!(
+            detail.contains("which worker projects Yoke created"),
+            "{detail}"
+        );
+        assert_eq!(set_aside(dir, "worker-connections.json"), b"[{oops");
+        assert!(load(&rig.bridge).unwrap().is_empty());
+        assert!(cleanup_detail(&rig.bridge, &target()).is_some());
+    }
+    #[test]
+    fn repair_changes_nothing_when_history_cant_be_opened_or_is_fine() {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = crate::bridge::tests::Rig::new();
+        let dir = rig.bridge.store().dir();
+        std::fs::create_dir_all(dir).unwrap();
+        assert!(repair_history(&rig.bridge, &target())
+            .unwrap()
+            .contains("nothing needed repair"));
+        assert!(!dir.join("worker-cleanup.json").exists());
+        std::fs::write(dir.join("worker-engines.json"), b"engines{").unwrap();
+        let locked = dir.join("worker-cleanup.json");
+        std::fs::write(&locked, b"[]").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let refused = repair_history(&rig.bridge, &target());
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(refused.is_err());
+        assert_eq!(
+            std::fs::read(dir.join("worker-engines.json")).unwrap(),
+            b"engines{"
+        );
+        assert!(!std::fs::read_dir(dir).unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .contains(".unreadable-")));
+    }
+    #[test]
+    fn worker_scripts_keep_custom_tool_directories_from_the_bridge_login_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("custom tools");
+        std::fs::create_dir(&bin).unwrap();
+        let tool = bin.join("worker-login-proof");
+        std::fs::write(&tool, "#!/bin/sh\nprintf inherited-worker-path\n").unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", &script(&target(), "worker-login-proof")])
+            .env_clear()
+            .env("HOME", dir.path())
+            .env("PATH", &bin)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "inherited-worker-path"
+        );
+    }
+    #[test]
+    fn installer_skips_working_tools_and_cleans_only_its_own_failed_download() {
+        use std::os::unix::fs::PermissionsExt;
+        for fail in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let bin = temp.path().join("fake-bin");
+            std::fs::create_dir(&bin).unwrap();
+            let trace = temp.path().join("download-attempt");
+            let write = |name: &str, body: String| {
+                let p = bin.join(name);
+                std::fs::write(&p, body).unwrap();
+                std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            };
+            write(
+                "uname",
+                "#!/bin/sh\ncase \"$1\" in -s) echo Darwin ;; *) echo arm64 ;; esac\n".into(),
+            );
+            write(
+                "df",
+                "#!/bin/sh\necho 'disk 99999999 0 41943040 1% /'\n".into(),
+            );
+            for tool in ["node", "rustc", "codex", "claude", "kitchen", "tmux"] {
+                write(
+                    tool,
+                    format!(
+                        "#!/bin/sh\nexit {}\n",
+                        if fail && tool == "node" { 1 } else { 0 }
+                    ),
+                );
+            }
+            write(
+                "curl",
+                format!(
+                    "#!/bin/sh\ntouch {}\nexit 42\n",
+                    sh_quote(&trace.display().to_string())
+                ),
+            );
+            let root = temp.path().join(".local/share/yoke-worker");
+            std::fs::create_dir_all(root.join("download.keep")).unwrap();
+            let project = temp.path().join("project.txt");
+            std::fs::write(&project, "person's work").unwrap();
+            let target = Target {
+                host: "fake".into(),
+                folder: temp.path().display().to_string(),
+                name: "Fake".into(),
+                signin_code: None,
+            };
+            let result = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(script(&target, include_str!("worker/install.sh")).replacen(
+                    "export PATH=\"",
+                    &format!("export PATH=\"{}:", bin.display()),
+                    1,
+                ))
+                .env_clear()
+                .env("HOME", temp.path())
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                .output()
+                .unwrap();
+            assert_eq!(
+                result.status.success(),
+                !fail,
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert_eq!(trace.exists(), fail);
+            assert_eq!(std::fs::read_to_string(project).unwrap(), "person's work");
+            assert!(root.join("download.keep").is_dir());
+            assert_eq!(
+                std::fs::read_dir(root)
+                    .unwrap()
+                    .filter_map(|e| e.ok())
+                    .filter(|e| e.file_name().to_string_lossy().starts_with("download."))
+                    .count(),
+                1
+            );
+        }
+    }
+    #[test]
+    fn cleanup_removes_only_old_marked_scratch_and_keeps_links_and_personal_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join(".local/share/yoke-worker");
+        std::fs::create_dir_all(&root).unwrap();
+        let old = root.join("download.old");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join(".yoke-owned"), "Yoke worker download scratch\n").unwrap();
+        std::fs::File::open(&old)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(std::time::SystemTime::now() - Duration::from_secs(3 * 86400)),
+            )
+            .unwrap();
+        let keep = root.join("download.personal");
+        std::fs::create_dir(&keep).unwrap();
+        std::fs::write(keep.join("notes"), "keep").unwrap();
+        std::os::unix::fs::symlink(&keep, root.join("download.link")).unwrap();
+        let before = std::time::SystemTime::now() - Duration::from_secs(3 * 86400);
+        std::fs::File::open(&keep)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(before))
+            .unwrap();
+        let fresh = root.join("download.fresh");
+        std::fs::create_dir(&fresh).unwrap();
+        std::fs::write(fresh.join(".yoke-owned"), "Yoke worker download scratch\n").unwrap();
+        let wrong = root.join("download.wrong");
+        std::fs::create_dir(&wrong).unwrap();
+        std::fs::write(wrong.join(".yoke-owned"), "not Yoke").unwrap();
+        std::fs::File::open(&wrong)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(before))
+            .unwrap();
+        let t = Target {
+            host: "fake".into(),
+            folder: "/tmp/fake".into(),
+            name: "Fake".into(),
+            signin_code: None,
+        };
+        assert!(std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(script(&t, include_str!("worker/cleanup.sh")))
+            .env("HOME", temp.path())
+            .status()
+            .unwrap()
+            .success());
+        assert!(!old.exists());
+        assert!(fresh.is_dir());
+        assert!(wrong.is_dir());
+        assert_eq!(std::fs::read_to_string(keep.join("notes")).unwrap(), "keep");
+        assert!(root.join("download.link").is_symlink());
+    }
+    #[test]
+    fn a_resumed_noncheck_action_replaces_its_cancelled_token_before_fake_ssh() {
+        let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
+        let mut t = target();
+        t.host = "down".into();
+        jobs()
+            .lock()
+            .unwrap()
+            .insert(t.key(), Arc::new(AtomicBool::new(true)));
+        let error = act(
+            Arc::new(bridge),
+            Arc::new(crate::stop::Stop::load(dir.path())),
+            t.clone(),
+            Action::Install,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, BridgeError::Unreachable(_)),
+            "it must reach fake SSH, not reuse a cancelled token: {error}"
+        );
+        assert!(!jobs()
+            .lock()
+            .unwrap()
+            .get(&t.key())
+            .unwrap()
+            .load(Ordering::SeqCst));
+    }
+}

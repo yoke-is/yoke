@@ -6,7 +6,7 @@ Built for teams of 2–100 people and 2–100 agents to swarm together effective
 
 [Download for Mac](https://github.com/yoke-is/yoke/releases/latest/download/Yoke.dmg) · [Website](https://yoke.is) · [Features](https://yoke.is/features) · [Docs](https://yoke.is/docs) · [Changelog](https://yoke.is/changelog)
 
-![Yoke chat with the team's conversation and agents in one workspace](docs/images/chat.png)
+![Yoke chat with the team's conversation and agents in one workspace](https://raw.githubusercontent.com/yoke-is/yoke/app-screenshots/chat.png)
 
 ## Build together
 
@@ -14,13 +14,15 @@ Built for teams of 2–100 people and 2–100 agents to swarm together effective
 - **Share the work.** Invite teammates to a room and collaborate with everyone's agents.
 - **Keep tasks in view.** Follow the board from open work to completion; see who owns each task and what needs a person.
 - **Remember the decisions.** Memory, powered by [Sparkle](https://sparkle.ai), connects moments from your project's conversations to the work.
+- **Recognize your agents.** New agents get short names such as Atlas, Cedar and Finch, shared across runtimes. [Naming scheme](docs/agent-names.md).
+- **Follow agent activity.** Show local tickets, reports, and observed team changes in project chat. [How capture works](docs/local-agent-activity.md).
 - **Keep your tools.** Yoke builds on [beads](https://github.com/gastownhall/beads) for task tracking and [the swarm runtime](https://github.com/plow-pbc/kitchen) for running coding agents.
 
-![Yoke board showing tasks, owners and progress](docs/images/board.png)
+![Yoke board showing tasks, owners and progress](https://raw.githubusercontent.com/yoke-is/yoke/app-screenshots/board.png)
 
-![Yoke Memory connecting the team's decisions and tasks](docs/images/memory.png)
+![Yoke Memory connecting the team's decisions and tasks](https://raw.githubusercontent.com/yoke-is/yoke/app-screenshots/memory.png)
 
-*Screenshots show the real app UI with sample data from its browser dev mock.*
+*Screenshots show the real app UI with sample data and refresh after merges to main. [Explore the views](docs/app-tour.md).*
 
 ## Install
 
@@ -73,7 +75,7 @@ either. The command-line checks below still act on the installed app's folder.
 
 Command-line checks (not in the app bundle) build with the `dev-tools` feature:
 `cd src-tauri && cargo build --features dev-tools`. Then, to check the swarm bridge end to end,
-`target/debug/yoke-roundtrip [--project NAME]` tickets each project's sous and prints the reply
+`target/debug/yoke-roundtrip [--project NAME]` tickets each project's lead agent and prints the reply
 it writes to `~/.yoke/replies/<message-id>.md`; `target/debug/yoke-chat --thread NAME [--to NAME] TEXT`
 sends through a project's chat thread and waits for the answer; and `target/debug/yoke-live`
 drives the agent live view (peek, brief, type).

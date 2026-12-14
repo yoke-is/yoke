@@ -1,0 +1,1542 @@
+//! Human availability and durable, single-attempt iMessage copies of Yoke feedback.
+use crate::bots::{self, ChatKind, ChatList, SendFailure};
+use crate::bridge::{BridgeError, KitchenBridge, Result};
+use crate::chat::{Event, Role, Threads};
+use crate::presence_media::Media;
+use crate::store;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    Here,
+    Away,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Destination {
+    pub id: String,
+    pub name: String,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Attempt {
+    Pending,
+    Attempted,
+    Sent,
+    Uncertain,
+    Failed,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Job {
+    id: String,
+    project: String,
+    name: String,
+    index: usize,
+    key: String,
+    at: u64,
+    dismissed: bool,
+    parts: Vec<Attempt>,
+    error: Option<String>,
+}
+impl Job {
+    fn pending(&self) -> bool {
+        !self.dismissed && (self.parts.is_empty() || self.parts.contains(&Attempt::Pending))
+    }
+    /// Part `part` may or may not have arrived: it and every part not yet sent
+    /// are held, so nothing more of this update goes out on its own.
+    fn hold(&mut self, part: usize) {
+        let mut held = false;
+        for (i, p) in self.parts.iter_mut().enumerate() {
+            if i == part {
+                *p = Attempt::Uncertain;
+            } else if *p == Attempt::Pending {
+                *p = Attempt::Uncertain;
+                held = true;
+            }
+        }
+        let rest = if held {
+            ", so it held the rest of that update"
+        } else {
+            ""
+        };
+        self.error = Some(format!(
+            "Yoke couldn't confirm an iMessage copy{rest}. Check iMessage; your next reply in Yoke clears this."
+        ));
+    }
+    fn finished(&self) -> bool {
+        self.dismissed || (!self.parts.is_empty() && self.parts.iter().all(|p| *p == Attempt::Sent))
+    }
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Cursor {
+    rows: usize,
+    bytes: u64,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Saved {
+    mode: Mode,
+    automatic: bool,
+    auto_after_minutes: u32,
+    recipient: Option<Destination>,
+    plow_home: Option<String>,
+    began: u64,
+    human_at: u64,
+    cursors: BTreeMap<String, Cursor>,
+    jobs: Vec<Job>,
+    problem: Option<String>,
+}
+impl Saved {
+    fn new(now: u64) -> Self {
+        Self {
+            mode: Mode::Here,
+            automatic: false,
+            auto_after_minutes: 10,
+            recipient: None,
+            plow_home: None,
+            began: now,
+            human_at: now,
+            cursors: BTreeMap::new(),
+            jobs: Vec::new(),
+            problem: None,
+        }
+    }
+    fn acknowledge(&mut self, at: u64) {
+        self.human_at = self.human_at.max(at);
+        for job in &mut self.jobs {
+            if job.at <= at {
+                job.dismissed = true;
+            }
+        }
+        if self.automatic {
+            self.mode = Mode::Here;
+            self.automatic = false;
+        }
+    }
+}
+#[derive(Debug, Clone, Serialize)]
+pub struct Snapshot {
+    pub mode: Mode,
+    pub automatic: bool,
+    pub auto_after_minutes: u32,
+    pub recipient: Option<Destination>,
+    pub pending: usize,
+    pub problem: Option<String>,
+    pub last_delivery: Option<String>,
+    pub stopped: bool,
+    pub can_retry: bool,
+}
+fn snapshot(s: &Saved, stopped: bool) -> Snapshot {
+    let unresolved = s.jobs.iter().rev().find(|j| {
+        !j.dismissed
+            && j.parts
+                .iter()
+                .any(|p| matches!(p, Attempt::Attempted | Attempt::Uncertain | Attempt::Failed))
+    });
+    Snapshot {
+        mode: s.mode, automatic: s.automatic, auto_after_minutes: s.auto_after_minutes,
+        recipient: s.recipient.clone(), pending: s.jobs.iter().filter(|j| j.pending()).count(),
+        problem: s.problem.clone().or_else(|| unresolved.and_then(|j| j.error.clone()).or_else(|| unresolved.map(|_| "An iMessage copy could not be confirmed. Check iMessage before sending again.".into()))),
+        last_delivery: s.jobs.iter().rev().find(|j| !j.parts.is_empty() && j.parts.iter().all(|p| *p == Attempt::Sent)).map(|j| format!("Sent an update from {} to iMessage.", j.name)),
+        stopped,
+        can_retry: s.jobs.iter().any(|j| !j.dismissed && j.parts.contains(&Attempt::Failed)),
+    }
+}
+
+pub struct Presence {
+    dir: PathBuf,
+    edit_guard: Mutex<()>,
+    running: AtomicBool,
+    /// Whether the last tick couldn't look for updates; the window shows it.
+    unobserved: AtomicBool,
+}
+impl Presence {
+    pub fn new(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            edit_guard: Mutex::new(()),
+            running: AtomicBool::new(false),
+            unobserved: AtomicBool::new(false),
+        }
+    }
+    fn persist(&self, state: &Saved) -> Result<()> {
+        let path = self.dir.join("presence.json");
+        store::write_json(&path, state)?;
+        File::open(&path)?.sync_all()?;
+        File::open(&self.dir)?.sync_all()?;
+        Ok(())
+    }
+    fn edit<T>(&self, now: u64, change: impl FnOnce(&mut Saved) -> Result<T>) -> Result<T> {
+        let _guard = self.edit_guard.lock().unwrap_or_else(|e| e.into_inner());
+        fs::create_dir_all(&self.dir)?;
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let lock = options.open(self.dir.join("presence.lock"))?;
+        lock.lock()?;
+        let loaded = store::read_json::<Saved>(&self.dir.join("presence.json"))?;
+        let fresh = loaded.is_none();
+        let mut state = loaded.unwrap_or_else(|| Saved::new(now));
+        let old = state.clone();
+        let value = change(&mut state)?;
+        if fresh || state != old {
+            self.audit(&old, &state, now)?;
+            self.persist(&state)?;
+        }
+        Ok(value)
+    }
+
+    fn audit(&self, old: &Saved, new: &Saved, now: u64) -> Result<()> {
+        let mut entries = Vec::new();
+        if (
+            old.mode,
+            old.automatic,
+            old.auto_after_minutes,
+            &old.recipient,
+        ) != (
+            new.mode,
+            new.automatic,
+            new.auto_after_minutes,
+            &new.recipient,
+        ) {
+            entries.push(serde_json::json!({"at":now,"kind":"routing_change_requested","mode":new.mode,"automatic":new.automatic,"auto_after_minutes":new.auto_after_minutes,"recipient":new.recipient}));
+        }
+        for job in &new.jobs {
+            let before = old.jobs.iter().find(|j| j.id == job.id);
+            if before.is_none_or(|j| j.parts != job.parts || j.dismissed != job.dismissed) {
+                entries.push(serde_json::json!({"at":now,"kind":"copy_transition_requested","id":job.id,"project":job.project,"parts":job.parts,"dismissed":job.dismissed}));
+            }
+        }
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let mut options = OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(self.dir.join("presence-actions.jsonl"))?;
+        for entry in entries {
+            file.write_all(
+                serde_json::to_string(&entry)
+                    .map_err(std::io::Error::other)?
+                    .as_bytes(),
+            )?;
+            file.write_all(b"\n")?;
+        }
+        file.sync_all()?;
+        Ok(())
+    }
+
+    pub fn state(&self, now: u64, stopped: bool) -> Result<Snapshot> {
+        let mut snap = self.edit(now, |s| Ok(snapshot(s, stopped)))?;
+        // While stopped nothing ticks, so an old failure says nothing about now.
+        if snap.problem.is_none() && !stopped && self.unobserved.load(Ordering::SeqCst) {
+            snap.problem =
+                Some("Yoke couldn't check for new updates. The app log has the details.".into());
+        }
+        Ok(snap)
+    }
+    pub fn set(&self, mode: Mode, now: u64, stopped: bool) -> Result<Snapshot> {
+        self.edit(now, |s| {
+            if mode == Mode::Away && s.recipient.is_none() {
+                return Err(BridgeError::Invalid(
+                    "Choose your private iMessage chat first.".into(),
+                ));
+            }
+            if mode == Mode::Here {
+                s.acknowledge(now);
+            }
+            s.mode = mode;
+            s.automatic = false;
+            Ok(snapshot(s, stopped))
+        })
+    }
+    pub fn destinations(b: &KitchenBridge) -> Result<Vec<Destination>> {
+        match bots::chat_list(b)? {
+            ChatList::Ready { chats } => Ok(chats
+                .into_iter()
+                .filter(|c| c.kind == ChatKind::OwnLine)
+                .map(|c| Destination {
+                    id: c.uid,
+                    name: c.name,
+                })
+                .collect()),
+            ChatList::NoPlow => Err(BridgeError::Invalid(
+                "Install and connect Plow on this Mac to use iMessage.".into(),
+            )),
+            ChatList::SignedOut { .. } => Err(BridgeError::Invalid(
+                "Connect this Mac's Plow line before choosing your iMessage chat.".into(),
+            )),
+        }
+    }
+    pub fn configure(
+        &self,
+        b: &KitchenBridge,
+        chat: Option<String>,
+        minutes: u32,
+        now: u64,
+        stopped: bool,
+    ) -> Result<Snapshot> {
+        if ![0, 5, 10, 30].contains(&minutes) {
+            return Err(BridgeError::Invalid(
+                "Choose Never, 5, 10 or 30 minutes.".into(),
+            ));
+        }
+        let recipient = match chat {
+            Some(id) => Some(
+                Self::destinations(b)?
+                    .into_iter()
+                    .find(|d| d.id == id)
+                    .ok_or_else(|| {
+                        BridgeError::Invalid(
+                            "Choose a private iMessage chat with this Mac's Plow line.".into(),
+                        )
+                    })?,
+            ),
+            None => None,
+        };
+        let home = bots::load(b.store())?.plow_home;
+        self.edit(now, |s| {
+            s.recipient = recipient;
+            s.plow_home = home;
+            s.auto_after_minutes = minutes;
+            if s.recipient.is_none() {
+                s.mode = Mode::Here;
+                s.automatic = false;
+            }
+            Ok(snapshot(s, stopped))
+        })
+    }
+    pub fn retry(&self, now: u64, stopped: bool) -> Result<Snapshot> {
+        self.edit(now, |s| {
+            for job in s.jobs.iter_mut().filter(|j| !j.dismissed) {
+                for part in &mut job.parts {
+                    if *part == Attempt::Failed {
+                        *part = Attempt::Pending;
+                    }
+                }
+                if job.pending() {
+                    job.error = None;
+                }
+            }
+            Ok(snapshot(s, stopped))
+        })
+    }
+    fn observe(&self, b: &KitchenBridge, threads: &Threads, now: u64) -> Result<()> {
+        let projects = b.store().load_projects()?.unwrap_or_default();
+        self.edit(now, |s| {
+            s.problem = None;
+            let ids: HashSet<_> = projects.iter().map(|p| p.id.as_str()).collect();
+            s.cursors.retain(|id, _| ids.contains(id.as_str()));
+            for job in &mut s.jobs {
+                if !ids.contains(job.project.as_str()) {
+                    job.dismissed = true;
+                }
+            }
+            for p in &projects {
+                let path = self.dir.join("threads").join(format!("{}.jsonl", p.id));
+                let bytes = match fs::metadata(&path) {
+                    Ok(m) => m.len(),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+                    Err(_) => {
+                        s.problem = Some(format!("Yoke couldn't read updates for {}.", p.name));
+                        continue;
+                    }
+                };
+                if s.cursors.get(&p.id).is_some_and(|c| c.bytes == bytes) {
+                    continue;
+                }
+                let events = match threads.load(&p.id) {
+                    Ok(e) => e,
+                    Err(_) => {
+                        s.problem = Some(format!("Yoke couldn't read updates for {}.", p.name));
+                        continue;
+                    }
+                };
+                let cursor = s.cursors.get(&p.id).map_or(0, |c| c.rows);
+                if cursor <= events.len() {
+                    for (index, event) in events.iter().enumerate().skip(cursor) {
+                        if let Some(at) =
+                            host_response(event).filter(|at| *at >= s.began && *at > s.human_at)
+                        {
+                            s.acknowledge(at.min(now));
+                        }
+                        if let Some(feedback) = feedback(&events, event) {
+                            if feedback.at >= s.began
+                                && feedback.at > s.human_at
+                                && !s
+                                    .jobs
+                                    .iter()
+                                    .any(|j| j.project == p.id && j.key == feedback.key)
+                            {
+                                s.jobs.push(Job {
+                                    id: store::new_id(),
+                                    project: p.id.clone(),
+                                    name: p.name.clone(),
+                                    index,
+                                    key: feedback.key,
+                                    at: feedback.at.min(now),
+                                    dismissed: false,
+                                    parts: Vec::new(),
+                                    error: None,
+                                });
+                            }
+                        }
+                    }
+                } else {
+                    s.problem = Some(format!(
+                        "{}'s chat history changed; old updates were not sent again.",
+                        p.name
+                    ));
+                }
+                s.cursors.insert(
+                    p.id.clone(),
+                    Cursor {
+                        rows: events.len(),
+                        bytes,
+                    },
+                );
+            }
+            if s.mode == Mode::Here && s.recipient.is_some() && s.auto_after_minutes > 0 {
+                if let Some(first) = s.jobs.iter().filter(|j| j.pending()).map(|j| j.at).min() {
+                    if now.saturating_sub(first.max(s.human_at))
+                        >= u64::from(s.auto_after_minutes) * 60_000
+                    {
+                        s.mode = Mode::Away;
+                        s.automatic = true;
+                    }
+                }
+            }
+            let mut done = s.jobs.iter().filter(|j| j.finished()).count();
+            s.jobs.retain(|j| {
+                if j.finished() && done > 100 {
+                    done -= 1;
+                    false
+                } else {
+                    true
+                }
+            });
+            Ok(())
+        })
+    }
+    fn fail(&self, id: &str, message: &str, now: u64) -> Result<()> {
+        self.edit(now, |s| {
+            if let Some(job) = s.jobs.iter_mut().find(|j| j.id == id) {
+                if job.parts.is_empty() {
+                    job.parts.push(Attempt::Failed);
+                }
+                for p in &mut job.parts {
+                    if *p == Attempt::Pending {
+                        *p = Attempt::Failed;
+                    }
+                }
+                job.error = Some(message.into());
+            }
+            Ok(())
+        })
+    }
+    /// Two or more updates nothing has been tried for yet go as one iMessage that names each
+    /// of them, instead of one message per update. Their screenshots stay in Yoke. Returns
+    /// whether a digest was tried.
+    fn digest(
+        &self,
+        b: &KitchenBridge,
+        threads: &Threads,
+        now: u64,
+        allowed: &impl Fn() -> bool,
+    ) -> Result<bool> {
+        let untouched = |j: &Job| j.pending() && j.parts.iter().all(|p| *p == Attempt::Pending);
+        let chosen = self.edit(now, |s| {
+            if s.mode != Mode::Away || !allowed() {
+                return Ok(None);
+            }
+            let jobs: Vec<Job> = s.jobs.iter().filter(|j| untouched(j)).cloned().collect();
+            Ok(s.recipient
+                .clone()
+                .filter(|_| jobs.len() >= 2)
+                .map(|dest| (dest, jobs, s.plow_home.clone())))
+        })?;
+        let Some((dest, jobs, home)) = chosen else {
+            return Ok(false);
+        };
+        if bots::load(b.store())?.plow_home != home {
+            return Ok(false);
+        }
+        let plow = bots::owner_line(b, &dest.id)?;
+        let mut loaded: BTreeMap<String, Vec<Event>> = BTreeMap::new();
+        let mut lines = Vec::new();
+        let mut included = Vec::new();
+        for job in &jobs {
+            if !loaded.contains_key(&job.project) {
+                let Ok(events) = threads.load(&job.project) else {
+                    continue;
+                };
+                loaded.insert(job.project.clone(), events);
+            }
+            let events = &loaded[&job.project];
+            let Some(item) = events
+                .get(job.index)
+                .and_then(|e| feedback(events, e))
+                .filter(|f| f.key == job.key)
+            else {
+                continue;
+            };
+            let Ok(media) = Media::from_markdown(&self.dir, item.text) else {
+                continue;
+            };
+            let first = media
+                .text
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("(a screenshot)");
+            let mut line = format!("• {}: {}", job.name, clip(first, 140));
+            match media.files.len() {
+                0 => {}
+                1 => line.push_str(" (1 screenshot in Yoke)"),
+                n => line.push_str(&format!(" ({n} screenshots in Yoke)")),
+            }
+            lines.push(line);
+            included.push(job.id.clone());
+        }
+        // One update left is sent whole, with its screenshots, by the ordinary path.
+        if included.len() < 2 {
+            return Ok(false);
+        }
+        let more = lines.len().saturating_sub(DIGEST_LINES);
+        lines.truncate(DIGEST_LINES);
+        if more > 0 {
+            lines.push(format!("…and {more} more in Yoke"));
+        }
+        let text = format!(
+            "{} updates while you were away · Yoke\n{}",
+            included.len(),
+            lines.join("\n")
+        );
+        let marked = std::cell::RefCell::new(Vec::<String>::new());
+        let result = plow.notify_files(&dest.id, &text, &[], || {
+            self.edit(now, |s| {
+                if !allowed()
+                    || s.mode != Mode::Away
+                    || s.recipient.as_ref() != Some(&dest)
+                    || s.plow_home != home
+                {
+                    return Ok(false);
+                }
+                let mut ids = marked.borrow_mut();
+                for j in s.jobs.iter_mut() {
+                    if included.contains(&j.id) && untouched(j) {
+                        j.parts = vec![Attempt::Attempted];
+                        ids.push(j.id.clone());
+                    }
+                }
+                Ok(!ids.is_empty())
+            })
+        });
+        let ids = marked.into_inner();
+        let each = |f: &dyn Fn(&mut Job)| {
+            self.edit(now, |s| {
+                for j in s.jobs.iter_mut().filter(|j| ids.contains(&j.id)) {
+                    f(j);
+                }
+                Ok(())
+            })
+        };
+        match result {
+            Ok(None) => return Ok(false),
+            Ok(Some(true)) => each(&|j| j.parts = vec![Attempt::Sent])?,
+            Ok(Some(false)) | Err(SendFailure::After(_)) => each(&|j| j.hold(0))?,
+            // Nothing was marked or sent: the one-by-one path takes over and reports each update.
+            Err(SendFailure::Before(e)) => return Err(e),
+        }
+        Ok(true)
+    }
+
+    pub fn tick(
+        &self,
+        b: &KitchenBridge,
+        threads: &Threads,
+        now: u64,
+        allowed: &impl Fn() -> bool,
+    ) -> Result<Snapshot> {
+        if self.running.swap(true, Ordering::SeqCst) {
+            return self.state(now, !allowed());
+        }
+        struct Running<'a>(&'a AtomicBool);
+        impl Drop for Running<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        let _running = Running(&self.running);
+        let observed = self.observe(b, threads, now);
+        self.unobserved.store(observed.is_err(), Ordering::SeqCst);
+        observed?;
+        // A digest that can't be put together leaves the updates to the one-by-one path, which
+        // reports a broken one on its own.
+        match self.digest(b, threads, now, allowed) {
+            Ok(true) => return self.state(now, !allowed()),
+            Ok(false) => {}
+            Err(e) => crate::applog::write(&format!(
+                "Away digest not sent; sending updates one by one: {e}"
+            )),
+        }
+        let chosen = self.edit(now, |s| {
+            Ok(if s.mode == Mode::Away && allowed() {
+                s.recipient.clone().and_then(|dest| {
+                    s.jobs
+                        .iter()
+                        .find(|j| j.pending())
+                        .cloned()
+                        .map(|job| (dest, job, s.plow_home.clone()))
+                })
+            } else {
+                None
+            })
+        })?;
+        if let Some((dest, job, home)) = chosen {
+            let outcome = (|| -> Result<()> {
+                if bots::load(b.store())?.plow_home != home {
+                    return Err(BridgeError::Invalid(
+                        "Plow's line changed. Choose your private chat again.".into(),
+                    ));
+                }
+                let plow = bots::owner_line(b, &dest.id)?;
+                let events = threads.load(&job.project)?;
+                let item = events
+                    .get(job.index)
+                    .and_then(|e| feedback(&events, e))
+                    .filter(|f| f.key == job.key)
+                    .ok_or_else(|| {
+                        BridgeError::Invalid("This update is no longer in the saved chat.".into())
+                    })?;
+                let media = Media::from_markdown(&self.dir, item.text)?;
+                let parts = media.files.len().div_ceil(4).max(1);
+                self.edit(now, |s| {
+                    if let Some(j) = s.jobs.iter_mut().find(|j| j.id == job.id) {
+                        // Untouched parts are re-laid: a retry after a failure that came
+                        // before the screenshots were counted holds one placeholder part.
+                        if j.parts.iter().all(|p| *p == Attempt::Pending) {
+                            j.parts = vec![Attempt::Pending; parts];
+                        }
+                    }
+                    Ok(())
+                })?;
+                for part in 0..parts {
+                    let pending = self.edit(now, |s| {
+                        Ok(s.jobs
+                            .iter()
+                            .find(|j| j.id == job.id && !j.dismissed)
+                            .is_some_and(|j| j.parts.get(part) == Some(&Attempt::Pending)))
+                    })?;
+                    if !pending {
+                        continue;
+                    }
+                    let files = &media.files[(part * 4).min(media.files.len())
+                        ..((part + 1) * 4).min(media.files.len())];
+                    let text = if part == 0 {
+                        format!("{} · Yoke\n{}", job.name, media.text)
+                    } else {
+                        format!(
+                            "{} · Yoke — more screenshots ({}/{})",
+                            job.name,
+                            part + 1,
+                            parts
+                        )
+                    };
+                    let result = plow.notify_files(&dest.id, &text, files, || {
+                        self.edit(now, |s| {
+                            if !allowed()
+                                || s.mode != Mode::Away
+                                || s.recipient.as_ref() != Some(&dest)
+                                || s.plow_home != home
+                            {
+                                return Ok(false);
+                            }
+                            let Some(j) =
+                                s.jobs.iter_mut().find(|j| j.id == job.id && !j.dismissed)
+                            else {
+                                return Ok(false);
+                            };
+                            if j.parts.get(part) != Some(&Attempt::Pending) {
+                                return Ok(false);
+                            }
+                            j.parts[part] = Attempt::Attempted;
+                            Ok(true)
+                        })
+                    });
+                    match result {
+                        Ok(None) => break,
+                        Ok(Some(confirmed)) => {
+                            self.edit(now, |s| {
+                                if let Some(j) = s.jobs.iter_mut().find(|j| j.id == job.id) {
+                                    if confirmed {
+                                        j.parts[part] = Attempt::Sent;
+                                    } else {
+                                        j.hold(part);
+                                    }
+                                }
+                                Ok(())
+                            })?;
+                            if !confirmed {
+                                break;
+                            }
+                        }
+                        Err(SendFailure::Before(_)) => {
+                            self.fail(&job.id, "The iMessage copy was not sent. Check Plow's setup, then try again.", now)?;
+                            break;
+                        }
+                        Err(SendFailure::After(_)) => {
+                            self.edit(now, |s| {
+                                if let Some(j) = s.jobs.iter_mut().find(|j| j.id == job.id) {
+                                    j.hold(part);
+                                }
+                                Ok(())
+                            })?;
+                            break;
+                        }
+                    }
+                }
+                Ok(())
+            })();
+            if outcome.is_err() {
+                self.fail(&job.id, "Yoke couldn't complete the iMessage copy. Check Plow and iMessage before trying again.", now)?;
+            }
+        }
+        self.state(now, !allowed())
+    }
+}
+
+/// Updates a digest names one by one; the rest are counted.
+const DIGEST_LINES: usize = 20;
+
+fn clip(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        text.to_string()
+    } else {
+        format!("{}…", text.chars().take(max - 1).collect::<String>())
+    }
+}
+
+struct Feedback<'a> {
+    key: String,
+    at: u64,
+    text: &'a str,
+}
+fn host_response(e: &Event) -> Option<u64> {
+    match e {
+        Event::Sent { at, author, .. } if author.role == Role::Host => Some(*at),
+        Event::Bot {
+            id,
+            at,
+            role,
+            author,
+            ..
+        } if role == "me" && author.role == Role::Host && !id.starts_with("plow-outbox-") => {
+            Some(*at)
+        }
+        _ => None,
+    }
+}
+fn feedback<'a>(events: &[Event], e: &'a Event) -> Option<Feedback<'a>> {
+    let host_request = |id: &str| {
+        events.iter().any(|x| matches!(x, Event::Sent { id: request, author, .. } if request == id && author.role == Role::Host))
+    };
+    match e {
+        Event::Posted { id, at, text, .. } => Some(Feedback { key: format!("post:{id}"), at: *at, text }),
+        Event::Reply { id, file, at, text, .. } if host_request(id) && !text.trim_start().starts_with("<!-- yoke:room-conversation -->") => Some(Feedback { key: format!("reply:{id}:{file}"), at: *at, text }),
+        Event::Bot { id, at, role, text, .. } if role == "bot" && !id.starts_with("plow-outbox-") && events.iter().any(|x| matches!(x, Event::Bot { id: request, role, author, .. } if request == id && role == "me" && author.role == Role::Host)) => Some(Feedback { key: format!("bot:{id}:{at}"), at: *at, text }),
+        _ => None,
+    }
+}
+
+/// How often the background loop ticks presence.
+pub const TICK_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Ticks presence on its own thread, so Away copies and automatic Away don't wait on a window
+/// that is hidden or napping. Halts on the global stop within a tick and starts again on Resume.
+pub struct PresenceLoop {
+    tick: Box<dyn Fn() + Send + Sync>,
+    every: std::time::Duration,
+    /// Bumped by every halt and resume: a loop runs only while it holds the current one, so a
+    /// tick that outlived its halt never ticks beside the next loop.
+    generation: std::sync::atomic::AtomicU64,
+    /// The generation the last loop started for, so one generation never runs two.
+    started_for: std::sync::atomic::AtomicU64,
+    halted: AtomicBool,
+    loops: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    me: std::sync::Weak<Self>,
+}
+
+impl PresenceLoop {
+    pub fn new(
+        every: std::time::Duration,
+        tick: impl Fn() + Send + Sync + 'static,
+    ) -> std::sync::Arc<Self> {
+        std::sync::Arc::new_cyclic(|me| Self {
+            tick: Box::new(tick),
+            every,
+            generation: std::sync::atomic::AtomicU64::new(0),
+            started_for: std::sync::atomic::AtomicU64::new(u64::MAX),
+            halted: AtomicBool::new(false),
+            loops: Mutex::new(Vec::new()),
+            me: me.clone(),
+        })
+    }
+
+    /// Start ticking, unless halted or a loop already started since the last halt or resume.
+    pub fn start(&self) {
+        let Some(me) = self.me.upgrade() else { return };
+        let mut loops = self.loops.lock().unwrap_or_else(|e| e.into_inner());
+        let mine = self.generation.load(Ordering::SeqCst);
+        if self.halted.load(Ordering::SeqCst)
+            || self.started_for.swap(mine, Ordering::SeqCst) == mine
+        {
+            return;
+        }
+        loops.retain(|t| !t.is_finished());
+        loops.push(crate::stop::spawn("presence", move || me.run(mine)));
+    }
+
+    fn current(&self, mine: u64) -> bool {
+        self.generation.load(Ordering::SeqCst) == mine
+    }
+
+    fn run(&self, mine: u64) {
+        let step = std::time::Duration::from_millis(50).min(self.every);
+        let mut panicking = false;
+        while self.current(mine) {
+            let tick = std::panic::AssertUnwindSafe(|| (self.tick)());
+            let panicked = std::panic::catch_unwind(tick).is_err();
+            // Logged once per run of panics, not every tick.
+            if panicked && !panicking {
+                crate::applog::write("Here/Away: a presence tick panicked; trying again each tick");
+            }
+            panicking = panicked;
+            let until = std::time::Instant::now() + self.every;
+            while std::time::Instant::now() < until && self.current(mine) {
+                std::thread::sleep(step);
+            }
+        }
+    }
+}
+
+impl crate::stop::Halt for PresenceLoop {
+    fn halt(&self) {
+        let _loops = self.loops.lock().unwrap_or_else(|e| e.into_inner());
+        self.halted.store(true, Ordering::SeqCst);
+        self.generation.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Waits for the halted loop to end; one that doesn't in time ends after its tick.
+    fn settle(&self) {
+        crate::stop::wait_ended(&self.loops, crate::stop::SETTLE_LIMIT);
+    }
+
+    fn resume(&self) {
+        {
+            let _loops = self.loops.lock().unwrap_or_else(|e| e.into_inner());
+            self.halted.store(false, Ordering::SeqCst);
+            self.generation.fetch_add(1, Ordering::SeqCst);
+        }
+        self.start();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::tests::Rig;
+    use crate::chat::Author;
+    use crate::store::KitchenRef;
+    use base64::Engine;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest-of-a-picture";
+
+    /// A `plow` that lists one private chat with the owner and one group, and
+    /// records each send's argv, stdin and attached files under `sends/N`.
+    /// An `unknown` file makes a send end with Plow's outcome-unknown code; a
+    /// `nolist` file makes listing chats fail.
+    fn fake_plow(rig: &Rig) -> PathBuf {
+        let d = rig.dir.path().join("plow-fake");
+        fs::create_dir_all(d.join("sends")).unwrap();
+        let line = r#"{"line":{"display_name":"Cedar","object":"line","uid":"lin_1"},"relationship":"self","type":"agent"}"#;
+        let owner = r#"{"display_name":"Ada","role":"owner","type":"member","uid":"cpt_x"}"#;
+        let other = r#"{"display_name":"Sam","role":"member","type":"member","uid":"cpt_y"}"#;
+        let list = format!(
+            r#"{{"chats":[{{"uid":"cht_me","display_name":null,"participants":[{line},{owner}]}},{{"uid":"cht_group","display_name":"Team","participants":[{line},{owner},{other}]}}]}}"#
+        );
+        let script = format!(
+            r#"#!/bin/sh
+d='{d}'
+if [ "$1 $2" = "chat list" ] && [ -e "$d/nolist" ]; then echo 'plow is down' >&2; exit 1; fi
+if [ "$1 $2" = "chat list" ]; then echo '{list}'; exit 0; fi
+n=$(ls "$d/sends" | wc -l | tr -d ' ')
+mkdir "$d/sends/$n"
+printf '%s|' "$@" > "$d/sends/$n/argv"
+cat > "$d/sends/$n/stdin"
+i=0; prev=''
+for a; do
+  if [ "$prev" = "--file" ]; then cp "$a" "$d/sends/$n/file$i"; i=$((i+1)); fi
+  prev="$a"
+done
+if [ -e "$d/unknown" ]; then exit 5; fi
+echo '{{"message":{{"uid":"msg_'$n'"}}}}'
+"#,
+            d = d.display()
+        );
+        let p = d.join("plow");
+        fs::write(&p, script).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        rig.bridge
+            .set_tool("plow", Some(p.to_str().unwrap()))
+            .unwrap();
+        d
+    }
+
+    fn sends(d: &Path) -> Vec<(String, String)> {
+        let mut out: Vec<_> = fs::read_dir(d.join("sends"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        out.sort();
+        out.iter()
+            .map(|s| {
+                (
+                    fs::read_to_string(s.join("argv")).unwrap(),
+                    fs::read_to_string(s.join("stdin")).unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    struct Setup {
+        rig: Rig,
+        threads: Threads,
+        presence: Presence,
+        plow: PathBuf,
+        project: String,
+    }
+
+    /// A project, the fake Plow, and presence first read at t=1000 with the
+    /// private chat chosen and Auto-Away after 10 minutes.
+    fn setup() -> Setup {
+        let rig = Rig::new();
+        let dir = rig.bridge.store().dir().to_path_buf();
+        let project = rig
+            .bridge
+            .store()
+            .add_project(
+                "Yoke",
+                "/y",
+                KitchenRef {
+                    host: "local".into(),
+                    name: "yoke".into(),
+                },
+            )
+            .unwrap()
+            .id;
+        let plow = fake_plow(&rig);
+        let presence = Presence::new(dir.clone());
+        presence.state(1_000, false).unwrap();
+        presence
+            .configure(&rig.bridge, Some("cht_me".into()), 10, 1_000, false)
+            .unwrap();
+        Setup {
+            threads: Threads::new(&dir),
+            rig,
+            presence,
+            plow,
+            project,
+        }
+    }
+
+    /// Appends `e` to the project's thread file, as the poller does.
+    fn add(s: &Setup, e: &Event) {
+        let dir = s.rig.bridge.store().dir().join("threads");
+        fs::create_dir_all(&dir).unwrap();
+        let mut f = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join(format!("{}.jsonl", s.project)))
+            .unwrap();
+        writeln!(f, "{}", serde_json::to_string(e).unwrap()).unwrap();
+    }
+
+    fn post(s: &Setup, id: &str, at: u64, text: &str) {
+        let e = Event::Posted {
+            id: id.into(),
+            at,
+            file: format!("{id}.md"),
+            text: text.into(),
+        };
+        add(s, &e);
+    }
+
+    fn host_says(s: &Setup, id: &str, at: u64) {
+        let author = Author {
+            role: Role::Host,
+            ..Author::default()
+        };
+        let e = Event::Sent {
+            id: id.into(),
+            at,
+            text: "ok".into(),
+            to: s.project.clone(),
+            label: String::new(),
+            cook: None,
+            context: None,
+            author,
+        };
+        add(s, &e);
+    }
+
+    fn tick(s: &Setup, now: u64, allowed: bool) -> Snapshot {
+        s.presence
+            .tick(&s.rig.bridge, &s.threads, now, &|| allowed)
+            .unwrap()
+    }
+
+    #[test]
+    fn only_a_private_chat_with_the_owner_can_be_the_destination() {
+        let s = setup();
+        let ids: Vec<_> = Presence::destinations(&s.rig.bridge)
+            .unwrap()
+            .into_iter()
+            .map(|d| d.id)
+            .collect();
+        assert_eq!(ids, ["cht_me"]);
+        assert!(s
+            .presence
+            .configure(&s.rig.bridge, Some("cht_group".into()), 10, 2_000, false)
+            .is_err());
+        assert!(s
+            .presence
+            .configure(&s.rig.bridge, Some("cht_me".into()), 7, 2_000, false)
+            .is_err());
+    }
+
+    #[test]
+    fn here_keeps_feedback_in_yoke_and_away_copies_it_once_with_its_screenshot() {
+        let s = setup();
+        let img = base64::engine::general_purpose::STANDARD.encode(PNG);
+        post(
+            &s,
+            "o1",
+            2_000,
+            &format!("Done, see:\n\n![shot](data:image/png;base64,{img})"),
+        );
+        assert_eq!(tick(&s, 3_000, true).pending, 1);
+        assert!(sends(&s.plow).is_empty(), "Here sends nothing");
+
+        s.presence.set(Mode::Away, 4_000, false).unwrap();
+        // Choosing Away isn't a reply: the unanswered update goes now.
+        let snap = tick(&s, 5_000, true);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(
+            sent[0].0.starts_with("chat|send|cht_me|-|--file|"),
+            "{}",
+            sent[0].0
+        );
+        assert!(
+            sent[0].1.starts_with("Yoke · Yoke\nDone, see:"),
+            "{}",
+            sent[0].1
+        );
+        assert!(
+            !sent[0].1.contains("base64"),
+            "image data stays out of the text"
+        );
+        assert_eq!(fs::read(s.plow.join("sends/0/file0")).unwrap(), PNG);
+        assert_eq!(snap.pending, 0);
+        assert!(snap.last_delivery.is_some());
+
+        tick(&s, 6_000, true);
+        assert_eq!(sends(&s.plow).len(), 1, "never sent twice");
+        let log =
+            fs::read_to_string(s.rig.bridge.store().dir().join("presence-actions.jsonl")).unwrap();
+        assert!(
+            log.contains("routing_change_requested") && log.contains("copy_transition_requested"),
+            "{log}"
+        );
+    }
+
+    #[test]
+    fn a_backlog_of_updates_goes_as_one_digest_naming_each() {
+        let s = setup();
+        let img = base64::engine::general_purpose::STANDARD.encode(PNG);
+        post(&s, "o1", 2_000, "Shipped the login fix.");
+        post(
+            &s,
+            "o2",
+            2_100,
+            &format!("Board redesign ready\n\n![a](data:image/png;base64,{img})\n![b](data:image/png;base64,{img})"),
+        );
+        post(&s, "o3", 2_200, "Which release should this go in?");
+        assert_eq!(tick(&s, 3_000, true).pending, 3);
+        s.presence.set(Mode::Away, 4_000, false).unwrap();
+        let snap = tick(&s, 5_000, true);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        let text = &sent[0].1;
+        assert!(
+            text.starts_with("3 updates while you were away · Yoke\n"),
+            "{text}"
+        );
+        assert!(text.contains("• Yoke: Shipped the login fix."), "{text}");
+        assert!(
+            text.contains("• Yoke: Board redesign ready (2 screenshots in Yoke)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("• Yoke: Which release should this go in?"),
+            "{text}"
+        );
+        assert!(!sent[0].0.contains("--file"), "{}", sent[0].0);
+        assert_eq!(snap.pending, 0);
+        tick(&s, 6_000, true);
+        assert_eq!(sends(&s.plow).len(), 1, "never sent again");
+        // A later single update goes whole, as before.
+        post(&s, "o4", 7_000, "One more thing.");
+        tick(&s, 8_000, true);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 2);
+        assert!(
+            sent[1].1.starts_with("Yoke · Yoke\nOne more thing."),
+            "{}",
+            sent[1].1
+        );
+    }
+
+    #[test]
+    fn an_unconfirmed_digest_holds_every_update_in_it() {
+        let s = setup();
+        post(&s, "o1", 2_000, "First.");
+        post(&s, "o2", 2_100, "Second.");
+        s.presence.set(Mode::Away, 4_000, false).unwrap();
+        fs::write(s.plow.join("unknown"), "").unwrap();
+        tick(&s, 5_000, true);
+        fs::remove_file(s.plow.join("unknown")).unwrap();
+        tick(&s, 6_000, true);
+        tick(&s, 7_000, true);
+        assert_eq!(
+            sends(&s.plow).len(),
+            1,
+            "an unconfirmed digest is never retried"
+        );
+    }
+
+    #[test]
+    fn an_unconfirmed_digest_reports_its_updates_as_unconfirmed() {
+        let s = setup();
+        post(&s, "o1", 2_000, "First.");
+        post(&s, "o2", 2_100, "Second.");
+        s.presence.set(Mode::Away, 4_000, false).unwrap();
+        fs::write(s.plow.join("unknown"), "").unwrap();
+        let snap = tick(&s, 5_000, true);
+        assert_eq!(snap.pending, 0);
+        assert!(snap.problem.is_some(), "{snap:?}");
+        assert!(
+            !snap.can_retry,
+            "an unconfirmed copy is never offered again"
+        );
+        assert!(snap.last_delivery.is_none());
+    }
+
+    #[test]
+    fn an_unreadable_update_is_left_out_of_the_digest_and_failed_on_its_own() {
+        let s = setup();
+        post(&s, "o1", 2_000, "First.");
+        post(&s, "o2", 2_100, "Broken\n\n![x](data:image/png;base64,a)");
+        post(&s, "o3", 2_200, "Third.");
+        s.presence.set(Mode::Away, 4_000, false).unwrap();
+        tick(&s, 5_000, true);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(
+            sent[0]
+                .1
+                .starts_with("2 updates while you were away · Yoke\n"),
+            "{}",
+            sent[0].1
+        );
+        assert!(!sent[0].1.contains("Broken"), "{}", sent[0].1);
+        let snap = tick(&s, 6_000, true);
+        assert_eq!(sends(&s.plow).len(), 1, "the broken one isn't sent");
+        assert_eq!(snap.pending, 0);
+        assert!(snap.can_retry, "the broken one is failed: {snap:?}");
+    }
+
+    #[test]
+    fn a_digest_that_cannot_be_set_up_falls_back_to_one_by_one() {
+        let s = setup();
+        post(&s, "o1", 2_000, "First.");
+        post(&s, "o2", 2_100, "Second.");
+        s.presence.set(Mode::Away, 4_000, false).unwrap();
+        fs::write(s.plow.join("nolist"), "").unwrap();
+        let snap = tick(&s, 5_000, true);
+        assert!(sends(&s.plow).is_empty());
+        assert_eq!(
+            snap.pending, 1,
+            "the one-by-one path failed the first update"
+        );
+        assert!(snap.can_retry);
+        fs::remove_file(s.plow.join("nolist")).unwrap();
+        tick(&s, 6_000, true);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(
+            sent[0].1.starts_with("Yoke · Yoke\nSecond."),
+            "{}",
+            sent[0].1
+        );
+    }
+
+    #[test]
+    fn a_long_digest_names_twenty_and_counts_the_rest() {
+        let s = setup();
+        for i in 0..22u64 {
+            post(&s, &format!("o{i}"), 2_000 + i, &format!("Update {i}."));
+        }
+        s.presence.set(Mode::Away, 4_000, false).unwrap();
+        let snap = tick(&s, 5_000, true);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        let text = &sent[0].1;
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "22 updates while you were away · Yoke");
+        assert_eq!(lines.iter().filter(|l| l.starts_with("• ")).count(), 20);
+        assert_eq!(*lines.last().unwrap(), "…and 2 more in Yoke");
+        assert!(text.contains("• Yoke: Update 19.") && !text.contains("Update 20."));
+        assert_eq!(snap.pending, 0, "every update in the digest is sent");
+        tick(&s, 6_000, true);
+        assert_eq!(sends(&s.plow).len(), 1);
+    }
+
+    #[test]
+    fn unanswered_feedback_turns_away_after_the_timer_and_a_reply_brings_it_back() {
+        let s = setup();
+        post(&s, "o1", 2_000, "A question for you");
+        assert_eq!(tick(&s, 2_000 + 9 * 60_000, true).mode, Mode::Here);
+        assert!(sends(&s.plow).is_empty());
+
+        let snap = tick(&s, 2_000 + 10 * 60_000, true);
+        assert_eq!((snap.mode, snap.automatic), (Mode::Away, true));
+        assert_eq!(sends(&s.plow).len(), 1);
+
+        host_says(&s, "m1", 2_000 + 11 * 60_000);
+        let snap = tick(&s, 2_000 + 12 * 60_000, true);
+        assert_eq!((snap.mode, snap.automatic), (Mode::Here, false));
+        post(&s, "o2", 2_000 + 13 * 60_000, "Another");
+        tick(&s, 2_000 + 14 * 60_000, true);
+        assert_eq!(sends(&s.plow).len(), 1, "back Here: nothing more goes out");
+    }
+
+    #[test]
+    fn a_reply_before_the_timer_keeps_it_here() {
+        let s = setup();
+        post(&s, "o1", 2_000, "Progress");
+        host_says(&s, "m1", 3_000);
+        let snap = tick(&s, 2_000 + 30 * 60_000, true);
+        assert_eq!((snap.mode, snap.pending), (Mode::Here, 0));
+        assert!(sends(&s.plow).is_empty());
+    }
+
+    #[test]
+    fn stop_holds_copies_and_an_unconfirmed_send_is_never_retried() {
+        let s = setup();
+        s.presence.set(Mode::Away, 1_500, false).unwrap();
+        post(&s, "o1", 2_000, "Update");
+        tick(&s, 3_000, false);
+        assert!(sends(&s.plow).is_empty(), "Stop sends nothing");
+
+        fs::write(s.plow.join("unknown"), "").unwrap();
+        let snap = tick(&s, 4_000, true);
+        assert_eq!(sends(&s.plow).len(), 1);
+        assert!(
+            snap.problem.as_deref().is_some_and(|p| !p.contains("held")),
+            "one part: nothing held, {snap:?}"
+        );
+        assert!(
+            !snap.can_retry,
+            "an uncertain copy is not offered for retry"
+        );
+        fs::remove_file(s.plow.join("unknown")).unwrap();
+        s.presence.retry(5_000, false).unwrap();
+        tick(&s, 6_000, true);
+        assert_eq!(sends(&s.plow).len(), 1, "uncertain stays unsent");
+    }
+
+    fn shots(n: usize) -> String {
+        let img = base64::engine::general_purpose::STANDARD.encode(PNG);
+        (0..n)
+            .map(|i| format!("![s{i}](data:image/png;base64,{img})\n"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn a_retried_copy_sends_every_screenshot_in_groups_of_four() {
+        let s = setup();
+        s.presence.set(Mode::Away, 1_500, false).unwrap();
+        post(&s, "o1", 2_000, &format!("Five shots\n\n{}", shots(5)));
+        fs::write(s.plow.join("nolist"), "").unwrap();
+        let snap = tick(&s, 3_000, true);
+        assert!(snap.can_retry && sends(&s.plow).is_empty(), "{snap:?}");
+        tick(&s, 4_000, true);
+        assert!(sends(&s.plow).is_empty(), "a failed copy waits for Retry");
+
+        fs::remove_file(s.plow.join("nolist")).unwrap();
+        s.presence.retry(5_000, false).unwrap();
+        let snap = tick(&s, 6_000, true);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert_eq!(sent[0].0.matches("--file").count(), 4);
+        assert_eq!(sent[1].0.matches("--file").count(), 1);
+        assert!(
+            sent[1].1.contains("more screenshots (2/2)"),
+            "{}",
+            sent[1].1
+        );
+        assert!(
+            snap.last_delivery.is_some() && snap.problem.is_none(),
+            "{snap:?}"
+        );
+    }
+
+    #[test]
+    fn after_an_unconfirmed_part_the_rest_of_that_update_is_held() {
+        let s = setup();
+        s.presence.set(Mode::Away, 1_500, false).unwrap();
+        post(&s, "o1", 2_000, &format!("Five shots\n\n{}", shots(5)));
+        fs::write(s.plow.join("unknown"), "").unwrap();
+        tick(&s, 3_000, true);
+        fs::remove_file(s.plow.join("unknown")).unwrap();
+        let snap = tick(&s, 4_000, true);
+        assert_eq!(
+            sends(&s.plow).len(),
+            1,
+            "part 2 doesn't follow an unconfirmed part 1"
+        );
+        assert_eq!(snap.pending, 0);
+        assert!(
+            snap.problem
+                .as_deref()
+                .is_some_and(|p| p.contains("held the rest")),
+            "{snap:?}"
+        );
+        assert!(!snap.can_retry);
+        // As the message says, a reply in Yoke clears it.
+        host_says(&s, "m1", 5_000);
+        assert!(tick(&s, 6_000, true).problem.is_none());
+    }
+
+    fn wait_for(what: impl Fn() -> bool) -> bool {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < until {
+            if what() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        what()
+    }
+
+    #[test]
+    fn the_background_loop_sends_an_away_copy_with_no_window_asking() {
+        use crate::stop::Halt;
+        let s = std::sync::Arc::new(setup());
+        s.presence
+            .set(Mode::Away, crate::chat::now_ms(), false)
+            .unwrap();
+        post(&s, "o1", crate::chat::now_ms(), "Finished the build");
+        let t = std::sync::Arc::clone(&s);
+        let looping = PresenceLoop::new(std::time::Duration::from_millis(20), move || {
+            t.presence
+                .tick(&t.rig.bridge, &t.threads, crate::chat::now_ms(), &|| true)
+                .unwrap();
+        });
+        looping.start();
+        let started = || fs::read_dir(s.plow.join("sends")).unwrap().count();
+        assert!(wait_for(|| started() == 1));
+        looping.halt();
+        looping.settle();
+        assert_eq!(sends(&s.plow).len(), 1, "never sent twice");
+        assert!(sends(&s.plow)[0].1.contains("Finished the build"));
+    }
+
+    #[test]
+    fn a_stop_halts_the_loop_within_a_tick_and_resume_starts_it_again() {
+        use crate::stop::Halt;
+        use std::sync::atomic::AtomicUsize;
+        let ticks = std::sync::Arc::new(AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&ticks);
+        let every = std::time::Duration::from_secs(60);
+        let looping = PresenceLoop::new(every, move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+        looping.start();
+        assert!(wait_for(|| ticks.load(Ordering::SeqCst) == 1));
+
+        // Mid-wait, a tick being far longer than the test: the halt still ends the loop now.
+        let halted_at = std::time::Instant::now();
+        looping.halt();
+        assert!(crate::stop::wait_ended(
+            &looping.loops,
+            std::time::Duration::from_secs(2)
+        ));
+        assert!(halted_at.elapsed() < std::time::Duration::from_secs(1));
+        looping.start();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(
+            ticks.load(Ordering::SeqCst),
+            1,
+            "a halted loop doesn't start"
+        );
+
+        looping.settle();
+        looping.resume();
+        assert!(
+            wait_for(|| ticks.load(Ordering::SeqCst) == 2),
+            "Resume ticks again"
+        );
+        looping.halt();
+        looping.settle();
+    }
+
+    #[test]
+    fn a_tick_that_outlives_its_halt_ends_instead_of_ticking_beside_the_next_loop() {
+        use crate::stop::Halt;
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = Mutex::new(Some(held));
+        let ticks = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let seen = std::sync::Arc::clone(&ticks);
+        let looping = PresenceLoop::new(std::time::Duration::from_millis(20), move || {
+            seen.lock().unwrap().push(std::thread::current().id());
+            // The first tick hangs, as a slow Plow can, until the test lets it go.
+            let first = held.lock().unwrap().take();
+            if let Some(h) = first {
+                h.recv().unwrap();
+            }
+        });
+        looping.start();
+        looping.start();
+        assert_eq!(
+            looping.loops.lock().unwrap().len(),
+            1,
+            "one start per generation"
+        );
+        assert!(wait_for(|| ticks.lock().unwrap().len() == 1));
+        let stale = ticks.lock().unwrap()[0];
+
+        // Settle gave up on the hung tick; Resume goes ahead beside it.
+        looping.halt();
+        looping.resume();
+        assert!(
+            wait_for(|| ticks.lock().unwrap().len() >= 3),
+            "the new loop ticks"
+        );
+        release.send(()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        looping.halt();
+        assert!(crate::stop::wait_ended(
+            &looping.loops,
+            std::time::Duration::from_secs(2)
+        ));
+        let by_stale = ticks
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|t| **t == stale)
+            .count();
+        assert_eq!(by_stale, 1, "the stale loop never ticked again");
+    }
+
+    #[test]
+    fn a_panicking_tick_is_logged_and_the_loop_keeps_ticking() {
+        use crate::stop::Halt;
+        use std::sync::atomic::AtomicUsize;
+        let ticks = std::sync::Arc::new(AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&ticks);
+        let looping = PresenceLoop::new(std::time::Duration::from_millis(20), move || {
+            if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("a broken tick");
+            }
+        });
+        looping.start();
+        assert!(wait_for(|| ticks.load(Ordering::SeqCst) >= 2));
+        looping.halt();
+        looping.settle();
+    }
+
+    #[test]
+    fn a_tick_that_cant_read_the_projects_shows_a_problem_until_one_can() {
+        let s = setup();
+        let projects = s.rig.bridge.store().dir().join("projects.json");
+        let saved = fs::read(&projects).unwrap();
+        fs::write(&projects, "not json").unwrap();
+        assert!(s
+            .presence
+            .tick(&s.rig.bridge, &s.threads, 2_000, &|| true)
+            .is_err());
+        let problem = s.presence.state(2_000, false).unwrap().problem;
+        assert_eq!(
+            problem.as_deref(),
+            Some("Yoke couldn't check for new updates. The app log has the details.")
+        );
+        assert_eq!(
+            s.presence.state(2_000, true).unwrap().problem,
+            None,
+            "not while stopped"
+        );
+        fs::write(&projects, saved).unwrap();
+        assert_eq!(tick(&s, 3_000, true).problem, None);
+    }
+
+    #[test]
+    fn the_global_stop_governs_the_loop() {
+        use std::sync::atomic::AtomicUsize;
+        let d = tempfile::tempdir().unwrap();
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(d.path()));
+        let ticks = std::sync::Arc::new(AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&ticks);
+        let looping = PresenceLoop::new(std::time::Duration::from_millis(20), move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+        stop.govern(std::sync::Arc::clone(&looping) as std::sync::Arc<dyn crate::stop::Halt>);
+        looping.start();
+        assert!(wait_for(|| ticks.load(Ordering::SeqCst) >= 1));
+
+        stop.stop("key");
+        assert!(crate::stop::wait_ended(
+            &looping.loops,
+            std::time::Duration::from_secs(2)
+        ));
+        let stopped_at = ticks.load(Ordering::SeqCst);
+        stop.resume(&[]).unwrap();
+        assert!(
+            wait_for(|| ticks.load(Ordering::SeqCst) > stopped_at),
+            "Resume ticks again"
+        );
+        stop.stop("key");
+        assert!(crate::stop::wait_ended(
+            &looping.loops,
+            std::time::Duration::from_secs(2)
+        ));
+    }
+}

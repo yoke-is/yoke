@@ -20,7 +20,7 @@ describe("context builders", () => {
   });
   it("summarize a project's facts", () => {
     expect(factsContext(p, "set up")).toEqual({
-      kind: "project-facts", project: "Yoke", chief_of_staff: "sous of yoke on this Mac", folder: "/work/yoke", beads: "set up",
+      kind: "project-facts", project: "Yoke", chief_of_staff: "lead agent of yoke on this Mac", folder: "/work/yoke", beads: "set up",
     });
   });
 });

@@ -56,10 +56,15 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+die() { echo "release-local: $*" >&2; exit 1; }
+
+# Reject invalid public notes before any build or credential lookup.
+if [ -n "$notes" ]; then
+  [ -s "$notes" ] || die "no release notes in $notes"
+  node scripts/changelog/release-copy.mjs "$notes"
+fi
 test_build=""
 [ -n "$test_config$update_url" ] && test_build=1 && echo "release-local: TEST BUILD (--test-config / --update-url): not for release" >&2
-
-die() { echo "release-local: $*" >&2; exit 1; }
 
 # Notarize with the keychain profile, unless NOTARY_PROFILE is unset and the environment holds
 # an App Store Connect key (any of its three variables: a partial key stops here) or a whole
@@ -82,7 +87,6 @@ else
   xcrun notarytool store-credentials $PROFILE --apple-id YOU@EXAMPLE.COM --team-id TEAMID"
 fi
 echo "release-local: notarizing with the $notary_desc" >&2
-[ -z "$notes" ] || [ -s "$notes" ] || die "no release notes in $notes"
 [ -n "$notes$test_build" ] || echo "release-local: WARNING: no --notes FILE; latest.json will carry no release notes" >&2
 
 # Clerk's issuer and the "Yoke desktop" OAuth client id are public and compiled into the app

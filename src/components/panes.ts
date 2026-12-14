@@ -6,6 +6,10 @@ import { h } from "../dom";
 export type Pane = "side" | "panel";
 export const LIMITS: Record<Pane, [number, number]> = { side: [180, 420], panel: [200, 520] };
 const DEFAULTS: Record<Pane, number> = { side: 232, panel: 264 };
+/** Room the chat keeps between the panes when the window is too small for both at full width. */
+const READABLE_MAIN = 360;
+/** The narrowest a pane gets in a small window. */
+const PANE_FLOOR = 160;
 
 function windowLabel(): string {
   const w = window as { __TAURI_INTERNALS__?: { metadata?: { currentWindow?: { label?: string } } } };
@@ -13,12 +17,42 @@ function windowLabel(): string {
 }
 const key = () => `yoke.panes.${windowLabel()}`;
 
-export function clampWidth(pane: Pane, px: number): number {
-  const [lo, hi] = LIMITS[pane];
-  return Math.round(Math.min(hi, Math.max(lo, px)));
+/** A pane width within its limits; `lo` drops to PANE_FLOOR for widths a small window allowed. */
+export function clampWidth(pane: Pane, px: number, lo = LIMITS[pane][0]): number {
+  return Math.round(Math.min(LIMITS[pane][1], Math.max(lo, px)));
 }
 
+/** The widths the person chose; a small window shows them narrower without changing them. */
 const widths: Record<Pane, number> = { ...DEFAULTS };
+const shown: Record<Pane, number> = { ...DEFAULTS };
+
+/** Whether the agents panel is on screen; without it the sidebar has the spare width to itself. */
+let panelShown = true;
+/** The pane the person resized last keeps its width; the other gives way first. Until then the sidebar gives way. */
+let lead: Pane = "panel";
+
+/** Narrow the panes, each no further than PANE_FLOOR, until the chat between them has READABLE_MAIN. */
+function fit() {
+  const spare = window.innerWidth - READABLE_MAIN;
+  const floor = (p: Pane) => Math.min(widths[p], PANE_FLOOR);
+  if (!panelShown) {
+    shown.side = Math.max(floor("side"), Math.min(widths.side, spare));
+    shown.panel = widths.panel;
+  } else {
+    const other: Pane = lead === "side" ? "panel" : "side";
+    shown[lead] = Math.max(floor(lead), Math.min(widths[lead], spare - floor(other)));
+    shown[other] = Math.max(floor(other), Math.min(widths[other], spare - shown[lead]));
+  }
+  for (const p of ["side", "panel"] as Pane[]) document.documentElement.style.setProperty(`--${p}-w`, `${shown[p]}px`);
+}
+
+/** Tell the panes whether this render shows the agents panel. */
+export function showPanel(on: boolean) {
+  if (on === panelShown) return;
+  panelShown = on;
+  fit();
+}
+let listening = false;
 
 /** Read this window's saved widths and apply them. */
 export function loadPanes() {
@@ -28,12 +62,24 @@ export function loadPanes() {
   } catch {
     // A damaged entry: the defaults.
   }
-  for (const p of ["side", "panel"] as Pane[]) setWidth(p, Number(saved[p]) || DEFAULTS[p]);
+  // A width saved in a small window may be below the usual minimum, down to PANE_FLOOR.
+  for (const p of ["side", "panel"] as Pane[]) widths[p] = clampWidth(p, Number(saved[p]) || DEFAULTS[p], PANE_FLOOR);
+  lead = "panel";
+  fit();
+  if (!listening) window.addEventListener("resize", fit);
+  listening = true;
 }
 
+/** A resize starts from the width on screen, so in a small window what the person sees is what is saved. */
 function setWidth(pane: Pane, px: number) {
-  widths[pane] = clampWidth(pane, px);
-  document.documentElement.style.setProperty(`--${pane}-w`, `${widths[pane]}px`);
+  // A pane a small window already shows below its usual minimum can go down to PANE_FLOOR, so making it smaller never widens it.
+  const want = clampWidth(pane, px, shown[pane] < LIMITS[pane][0] ? PANE_FLOOR : LIMITS[pane][0]);
+  // Nothing would change on screen: keep the saved width.
+  if (want === shown[pane]) return;
+  widths[pane] = want;
+  lead = pane;
+  fit();
+  widths[pane] = shown[pane];
 }
 
 const save = () => localStorage.setItem(key(), JSON.stringify(widths));
@@ -46,7 +92,7 @@ export function paneHandle(pane: Pane): HTMLElement {
   el.addEventListener("pointerdown", (down) => {
     if (down.button !== 0) return;
     down.preventDefault();
-    const [x0, w0] = [down.clientX, widths[pane]];
+    const [x0, w0] = [down.clientX, shown[pane]];
     document.body.classList.add("resizing");
     // Captured, so a release outside the window still arrives. Listened for on the window, not
     // the handle: a render mid-drag replaces the handle.
@@ -66,7 +112,7 @@ export function paneHandle(pane: Pane): HTMLElement {
     const step = e.key === "ArrowRight" ? 16 : e.key === "ArrowLeft" ? -16 : 0;
     if (!step) return;
     e.preventDefault();
-    setWidth(pane, widths[pane] + dir * step);
+    setWidth(pane, shown[pane] + dir * step);
     save();
   });
   return el;

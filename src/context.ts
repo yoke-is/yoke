@@ -4,7 +4,7 @@
 
 import { kitchenLabel, type AgentState, type Project } from "./logic";
 
-export type View = "chat" | "board" | "memory";
+export type View = "chat" | "board" | "memory" | "deploy";
 
 export type YokeContext =
   | { kind: "project"; id: string; name: string; host: string; kitchen: string; folder: string; selected: boolean }
@@ -52,7 +52,7 @@ export function factsContext(p: Project, beads: string): YokeContext {
   return {
     kind: "project-facts",
     project: p.name,
-    chief_of_staff: `sous of ${kitchenLabel(p)}`,
+    chief_of_staff: `lead agent of ${kitchenLabel(p)}`,
     folder: p.folder,
     beads,
   };

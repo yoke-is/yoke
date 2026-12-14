@@ -1,0 +1,16 @@
+.deploy-view { overflow: auto; padding: 28px 32px; min-width: 0; }
+.deploy-title { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.deploy-title h2 { margin: 0 0 6px; font: 650 24px var(--display); }
+.deploy-view p { color: var(--muted); margin: 6px 0 12px; }
+.deploy-refresh, .deploy-document { border: 1px solid var(--rule); padding: 7px 12px; border-radius: 6px; }
+.deploy-refresh:disabled, .deploy-document:disabled { opacity: 0.6; }
+.deploy-explanation { max-width: 720px; padding: 20px 0; }
+.deploy-methods { list-style: none; padding: 0; margin: 0; }
+.deploy-methods li { border-top: 1px solid var(--rule); padding: 16px 0; }
+.deploy-methods li > div { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.deploy-candidate { font-size: 11px; padding: 2px 6px; border: 1px solid var(--rule); border-radius: 5px; }
+.deploy-warning { padding: 12px; background: var(--side); border-radius: 6px; }
+.deploy-note { border: 1px solid var(--rule); border-radius: 8px; padding: 18px; margin-top: 20px; }
+.deploy-note h3 { margin: 0 0 8px; }
+.deploy-note pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+@media (max-width: 900px) { .deploy-view { padding: 20px; } }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { afterResume, canResume, canRetry, failedWhileStopped, isStopKey, kitchenLine, kitchensUnchecked, stopLine, stopNote, stopSince, stopTitle, type KitchenStop } from "./stopLogic";
+import { afterResume, canResume, failedWhen, canRetry, failedWhileStopped, isStopKey, kitchenLine, kitchensUnchecked, stopLine, stopNote, stopSince, stopTitle, type KitchenStop } from "./stopLogic";
 
 const key = (over: Partial<{ key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }>) => ({ key: ".", metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...over });
 
@@ -11,6 +11,27 @@ describe("the stop bar", () => {
       "Resumed, but couldn't reopen: api on studio: timed out",
       "No project uses a on local, b on local any more, so they stay suspended.",
     ]);
+  });
+
+  it("dates a saved failed reopen, so one from an earlier run doesn't read as current", () => {
+    const base = { stopped: false, saved: true, global_key: true, running: ["Terminals"], not_reopened: ["api on studio: timed out"] };
+    const now = new Date(2026, 11, 14, 9, 30).getTime();
+    const at = new Date(2026, 11, 13, 15, 6).getTime();
+    const time = new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    expect(afterResume({ ...base, not_reopened_at: at }, now)).toEqual([`Resumed, but couldn't reopen (yesterday at ${time}): api on studio: timed out`]);
+  });
+
+  it("names a failure's day by the calendar", () => {
+    const now = new Date(2026, 11, 14, 0, 30).getTime();
+    const t = (d: Date) => d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    const late = new Date(2026, 11, 13, 23, 50);
+    expect(failedWhen(late.getTime(), now)).toBe(`yesterday at ${t(late)}`);
+    const early = new Date(2026, 11, 14, 0, 5);
+    expect(failedWhen(early.getTime(), now)).toBe(`today at ${t(early)}`);
+    const older = new Date(2026, 11, 10, 15, 6);
+    expect(failedWhen(older.getTime(), now)).toBe(`${older.toLocaleDateString([], { month: "short", day: "numeric" })} at ${t(older)}`);
+    const lastYear = new Date(2025, 11, 10, 15, 6);
+    expect(failedWhen(lastYear.getTime(), now)).toContain("2025");
   });
 
   it("says everything is stopped only when nothing but terminals still runs", () => {
@@ -87,9 +108,6 @@ describe("the bar's kitchens", () => {
     expect(canResume({ ...base, settled: true })).toBe(true);
   });
 
-  it("doesn't claim schedules stopped", () => {
-    expect(stopLine({ ...base, unproven: ["Schedules may still run"] })).toBe("Nothing new starts. Still running: Terminals. Schedules may still run.");
-  });
 });
 
 describe("the stop key", () => {

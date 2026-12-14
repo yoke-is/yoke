@@ -10,11 +10,20 @@ setup.startSetup.mockImplementation(() => void (setup.roleAtSetup = app.state.ro
 const stored = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => stored.get(k) ?? null, setItem: (k: string, v: string) => void stored.set(k, v), removeItem: (k: string) => void stored.delete(k) });
 
-const { guestBanner, welcome } = await import("./guest");
+const { guestBanner, pendingTurns, welcome } = await import("./guest");
+const { encodeReply } = await import("./replyLogic");
 
 const view = (over: object) => ({ room: "r", member: "m1", name: "Sam", connected: true, host_online: false, admitted: false, removed: false, problem: null, omitted_beads: 0, outbox: [], ...over });
 
 describe("guest banner", () => {
+  it("tells a guest whose host deleted the room that it is gone, not that they were removed", () => {
+    app.state.joined = view({ removed: true, deleted: true });
+    expect(guestBanner()?.textContent).toBe("The host deleted this room. Leave it to join another.");
+    app.state.joined = view({ removed: true });
+    expect(guestBanner()?.textContent).toBe("The host removed you from this room. Leave it to join another.");
+    app.state.joined = view({ removed: true, left_org: true });
+    expect(guestBanner()?.textContent).toBe("You're no longer in the host's organization, so this room is closed to you. Leave it to join another.");
+  });
   it("tells a guest waiting for Admit so, not that the host is offline", () => {
     // Before Admit the relay forwards nothing from the host, presence included.
     app.state.joined = view({ admitted: false, host_online: false });
@@ -182,5 +191,18 @@ describe("watching for invite links", () => {
     expect(app.call.mock.calls.map((c) => c[0])).toEqual(["take_join_link"]);
     onLink({ payload: "" } as never);
     await vi.waitFor(() => expect(app.call.mock.calls.map((c) => c[0])).toEqual(["take_join_link", "take_join_link"]));
+  });
+});
+
+describe("pending turns", () => {
+  // A guest's reply waits in the room outbox until the host acknowledges it; while it waits it
+  // still shows the message it quotes, not an empty selection line.
+  it("shows a queued reply's quote", () => {
+    const context = encodeReply({ id: "msg-1", source: "e1", from: "AD", text: "Can we ship Friday?" });
+    app.state.joined = view({ admitted: true, host_online: false, outbox: [{ id: "o1", at: 1, text: "Yes, Friday works", context }] });
+    const project = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
+    const el = pendingTurns(project as never)[0];
+    expect(el.textContent).toContain("Can we ship Friday?");
+    expect(el.textContent).not.toContain("Selected:");
   });
 });

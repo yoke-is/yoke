@@ -17,7 +17,7 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, 
 
 /** The core supplies availability. A missing balance is never shown as zero or free credits. */
 export function aiSettings(call: Call): { element: HTMLElement; dispose: () => void } {
-  const element = h("section", { "aria-label": "AI Enabled settings" });
+  const element = h("section", { "aria-label": "Credits" });
   let status: AiStatus | null = null;
   let message = "";
   let readProblem = "";
@@ -79,12 +79,12 @@ export function aiSettings(call: Call): { element: HTMLElement; dispose: () => v
     refresh.disabled = saving || loading;
     refresh.onclick = () => { message = ""; void load(); };
     element.replaceChildren(
-      h("h2", {}, "AI Enabled"),
-      h("label", { class: "check" }, box, "AI Enabled"),
-      h("p", { role: "status", "aria-label": "Credit balance" }, balanceText),
+      h("h2", {}, "Credits"),
+      h("p", { role: "status", "aria-label": "Credit balance", class: "credit-balance" }, balanceText),
       h("p", { class: "help", "aria-live": "polite" }, notice),
+      h("label", { class: "check" }, box, "AI Enabled"),
       h("p", { class: "help" }, "On by default on this Mac. Credit-based AI pauses at zero credits. Turning it off here keeps it off when credits return. 1 credit = $0.01."),
-      h("p", { class: "help" }, "Memory charging is not active yet."),
+      h("p", { class: "help" }, "Memory costs 3 credits per minute of Sparkle’s measured chat use. Unused reserved credits are returned after each reading."),
       ...(message ? [h("p", { role: "status" }, message)] : []),
       refresh,
     );

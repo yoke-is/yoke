@@ -82,10 +82,18 @@ export function ago(ms: number): string {
 
 /** The rail of the thread on screen, for the keyboard. */
 let active: { thread: HTMLElement; step: (dir: 1 | -1) => void } | null = null;
+let preview: { el: HTMLElement; dismiss: () => void } | null = null;
 /** Each thread's current rail, told when it scrolls or resizes. */
 const onChange = new WeakMap<HTMLElement, { scroll: () => void; resize: () => void }>();
 
+document.addEventListener("click", () => { preview?.dismiss(); });
+window.addEventListener("blur", () => { preview?.dismiss(); });
+document.addEventListener("pointerdown", (e) => {
+  if (preview && !preview.el.contains(e.target as Node)) preview.dismiss();
+});
+
 document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") preview?.dismiss();
   if (!e.altKey || e.metaKey || e.ctrlKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
   if (!active?.thread.isConnected) return;
   // Text being typed keeps Option+arrow for moving the caret; an empty field has none to move.
@@ -151,6 +159,10 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     hot?.classList.remove("hot");
     hot = d ? dotEls[dots.indexOf(d)] : null;
     hot?.classList.add("hot");
+    if (d) {
+      if (preview?.el !== el) preview?.dismiss();
+      preview = { el, dismiss: cancel };
+    } else if (preview?.el === el) preview = null;
     card.hidden = !d;
     if (!d) return;
     const p = prompts[d.first];
@@ -185,6 +197,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     drag = null;
     el.classList.remove("scrub");
     if (click) jump(nearest(yOf(e))?.first ?? -1);
+    showCard(null);
   });
   const cancel = () => {
     drag = null;
@@ -202,7 +215,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
       cancel();
     }
   });
-  el.addEventListener("pointerleave", () => drag || showCard(null));
+  el.addEventListener("pointerleave", () => showCard(null));
 
   if (!onChange.has(thread)) {
     thread.addEventListener("scroll", () => onChange.get(thread)?.scroll());
@@ -210,7 +223,7 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
   }
   // The thread's events and the keyboard go to this rail.
   const claim = () => {
-    onChange.set(thread, { scroll: mark, resize: layout });
+    onChange.set(thread, { scroll: () => { if (!drag) showCard(null); mark(); }, resize: layout });
     active = { thread, step: (dir) => {
       layout();
       jump(stepTarget(tops, thread.scrollTop, thread.clientHeight, thread.scrollHeight, dir));

@@ -1,0 +1,74 @@
+// @vitest-environment happy-dom
+import { afterEach, expect, it, vi } from "vitest";
+vi.mock("./app", () => ({ call: vi.fn(), render: vi.fn(), state: { projects: [] } }));
+import { closeSettings, settingsView } from "./settings";
+afterEach(() => { closeSettings(); document.body.replaceChildren(); });
+function fixture(over: Record<string, unknown> = {}) {
+ let saved: Record<string, unknown> = { low:"Copy", medium:"Features", high:"Data", very_high:"Unrecoverable loss", ask_before_merging_at:"medium", ...over };
+ const impl=async(cmd:string,args?:Record<string,unknown>)=>{
+  if(cmd==='get_settings')return {bots:{aliases:{}},tools:{},guidelines:'',instructions:'',risk_levels:{...saved}};
+  if(cmd==='set_risk_levels')saved={...args!.definitions as Record<string,unknown>};
+  if(cmd==='accounts_list')return [];
+  return null;
+ };
+ const call=vi.fn(impl);
+ const open=()=>{const el=settingsView(call as never);document.body.append(el);return el};
+ return {call,impl,open,saved:()=>saved};
+}
+it("puts a middle-default autonomy slider first and absorbs the merge control", async()=>{
+ const f=fixture(),el=f.open();
+ await vi.waitFor(()=>expect(el.querySelector<HTMLInputElement>('input[aria-label="How autonomous should Yoke be?"]')).not.toBeNull());
+ const slider=el.querySelector<HTMLInputElement>('input[type="range"]')!;
+ expect(el.querySelector('section h2')?.textContent).toBe('Autonomy');
+ expect([slider.min,slider.max,slider.value]).toEqual(['0','4','2']);
+ expect(el.querySelector('.autonomy-title')?.textContent).toBe('Teammate');
+ expect(el.querySelectorAll('select[aria-label="Ask before merging at"]')).toHaveLength(1);
+ expect(el.querySelector('select[aria-label="Ask before merging at"]')?.closest('section')?.querySelector('h2')?.textContent).toBe('Autonomy');
+});
+it("saves YOLO with deployment override, shows YOLO-ish and restores it on reload",async()=>{
+ const f=fixture(),el=f.open();
+ await vi.waitFor(()=>expect(el.querySelector('input[aria-label="How autonomous should Yoke be?"]')).not.toBeNull());
+ const slider=el.querySelector<HTMLInputElement>('input[aria-label="How autonomous should Yoke be?"]')!;
+ slider.value='4';slider.dispatchEvent(new Event('input'));
+ const deploy=el.querySelector<HTMLInputElement>('input[aria-label="Automatic deploys"]')!;
+ expect(deploy.checked).toBe(true);deploy.checked=false;deploy.dispatchEvent(new Event('change'));
+ expect(el.querySelector('.autonomy-title')?.textContent).toBe('YOLO-ish');
+ expect(el.querySelector('.autonomy-overrides')?.textContent).toContain('Automatic deploys: off');
+ expect(el.querySelector('.autonomy .help')?.textContent).toContain('YOLO defaults:');
+ el.querySelector<HTMLButtonElement>('.save-autonomy')!.click();
+ await vi.waitFor(()=>expect(f.saved().autonomy).toBe('yolo'));
+ expect(f.saved().ask_before_merging_at).toBe('very-high');expect(f.saved().automatic_deploys).toBe(false);
+ closeSettings();el.remove();const fresh=f.open();
+ await vi.waitFor(()=>expect(fresh.querySelector('.autonomy-title')?.textContent).toBe('YOLO-ish'));
+ expect(fresh.querySelector<HTMLInputElement>('input[aria-label="Automatic deploys"]')!.checked).toBe(false);
+});
+it("preserves a legacy Very high threshold without silently enabling deploys",async()=>{
+ const f=fixture({ask_before_merging_at:'very-high'}),el=f.open();
+ await vi.waitFor(()=>expect(el.querySelector('.autonomy-title')?.textContent).toBe('YOLO-ish'));
+ expect(el.querySelector<HTMLSelectElement>('select[aria-label="Ask before merging at"]')!.value).toBe('very-high');
+ expect(el.querySelector<HTMLInputElement>('input[aria-label="Automatic deploys"]')!.checked).toBe(false);
+});
+it("keeps the chosen profile and overrides after a failed save and permits retry",async()=>{
+ const f=fixture(),el=f.open();
+ await vi.waitFor(()=>expect(el.querySelector('input[aria-label="How autonomous should Yoke be?"]')).not.toBeNull());
+ const slider=el.querySelector<HTMLInputElement>('input[aria-label="How autonomous should Yoke be?"]')!;
+ slider.value='4';slider.dispatchEvent(new Event('input'));
+ const base=f.impl;let fail=true;
+ f.call.mockImplementation(async(cmd,args)=>{if(cmd==='set_risk_levels'&&fail){fail=false;throw {message:'Could not save policy.'}}return base(cmd,args)});
+ el.querySelector<HTMLButtonElement>('.save-autonomy')!.click();
+ await vi.waitFor(()=>expect(el.textContent).toContain('Could not save policy.'));
+ expect(slider.value).toBe('4');expect(el.querySelector<HTMLButtonElement>('.save-autonomy')!.disabled).toBe(false);
+ el.querySelector<HTMLButtonElement>('.save-autonomy')!.click();
+ await vi.waitFor(()=>expect(f.saved().autonomy).toBe('yolo'));
+});
+it("saving risk definitions preserves stored policy instead of applying an unsaved slider",async()=>{
+ const f=fixture(),el=f.open();
+ await vi.waitFor(()=>expect(el.querySelector('input[aria-label="How autonomous should Yoke be?"]')).not.toBeNull());
+ const slider=el.querySelector<HTMLInputElement>('input[aria-label="How autonomous should Yoke be?"]')!;
+ slider.value='4';slider.dispatchEvent(new Event('input'));
+ el.querySelector<HTMLTextAreaElement>('textarea[name="risk-low"]')!.value='Edited copy definition';
+ el.querySelector<HTMLButtonElement>('.save-risk-levels')!.click();
+ await vi.waitFor(()=>expect(f.saved().low).toBe('Edited copy definition'));
+ expect(f.saved().ask_before_merging_at).toBe('medium');expect(f.saved().autonomy).toBeUndefined();
+ expect(slider.value).toBe('4');
+});

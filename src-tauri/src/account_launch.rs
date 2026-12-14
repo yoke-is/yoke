@@ -337,7 +337,7 @@ fn write_shim(instance: &Path, cooks: &BTreeMap<String, Vec<String>>) -> io::Res
     if !ours {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
-            "This kitchen already has its own claude command, so Yoke can't start an agent on another account in it. Update kitchen and try again.",
+            "This swarm already has its own claude command, so Yoke can't start an agent on another account in it. Update the swarm runtime and try again.",
         ));
     }
     if cooks.is_empty() {
