@@ -583,7 +583,7 @@ async fn auth_delete_account(b: State<'_, Bridge>, expected_user: String) -> R<(
         auth::delete_account(
             &expected_user,
             |token| yoke_account::delete(&relay::base(), token),
-            |user| memory_store::clear(&store, user),
+            |user| memory_store::clear_deleted(&store, user),
         )
     })
     .await
@@ -1869,21 +1869,20 @@ async fn memory_feedback(
         let (dir, who) = memory_store::current(b.store().dir()).map_err(BridgeError::Invalid)?;
         // Held like a read's writes: a sign-out or Delete account can't clear this folder
         // while a dismiss is writing into it.
-        let mut done = Ok(Vec::new());
-        auth::while_user(&who, &mut || {
-            done = sparkle::feedback(
-                &dir,
-                &id,
-                &moment,
-                dismissed,
-                expected,
-                &b.host_author().name,
-                &|| b.config().sparkle_projects.contains(&id),
-            );
-            Ok(())
-        })
-        .map_err(|e| BridgeError::Invalid(e.to_string()))?;
-        Ok(done.map_err(BridgeError::Invalid)?)
+        let hold = |change: &mut dyn FnMut() -> Result<(), String>| {
+            auth::while_user(&who, change).map_err(|e| e.to_string())
+        };
+        Ok(sparkle::feedback_held(
+            &dir,
+            &id,
+            &moment,
+            dismissed,
+            expected,
+            &b.host_author().name,
+            &|| b.config().sparkle_projects.contains(&id),
+            &hold,
+        )
+        .map_err(BridgeError::Invalid)?)
     })
     .await
 }
@@ -1906,15 +1905,6 @@ async fn memory_read(
             Ok(found) => found,
             Err(message) => return Ok(sparkle::MemoryState::Error { message }),
         };
-        if let auth::LocalUser::Known(user) = &who {
-            let store = b.store().dir();
-            if let Err(e) = auth::while_user(&who, &mut || memory_store::adopt_legacy(store, user))
-            {
-                return Ok(sparkle::MemoryState::Error {
-                    message: e.to_string(),
-                });
-            }
-        }
         if b.config().no_ai_enabled {
             return Ok(sparkle::paused(&dir, &id, "AI Enabled is off on this Mac."));
         }
@@ -2867,6 +2857,9 @@ pub fn run() {
     let store = Store::new(Store::default_dir());
     let threads = Arc::new(Threads::new(store.dir()));
     let store_dir = store.dir().to_path_buf();
+    // Before any Memory read, so no cache made after the upgrade is mistaken for an earlier one.
+    // A failure is logged, tried again next launch, and reported by a later clear.
+    let _ = memory_store::drop_legacy(&store_dir);
     let presence = Arc::new(presence::Presence::new(store_dir.clone()));
     let bridge = Arc::new(KitchenBridge::open_unresolved(store));
     let guest = Arc::new(guest::Guest::new(store_dir.clone()));
