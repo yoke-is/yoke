@@ -57,7 +57,8 @@ impl Job {
             }
         }
         self.error = Some(
-            "Yoke could not confirm the iMessage copy. Check iMessage before sending again.".into(),
+            "Yoke couldn't confirm an iMessage copy, so it held the rest of that update. Check iMessage; your next reply in Yoke clears this."
+                .into(),
         );
     }
     fn finished(&self) -> bool {
@@ -930,5 +931,8 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         );
         assert_eq!(snap.pending, 0);
         assert!(snap.problem.is_some() && !snap.can_retry, "{snap:?}");
+        // As the message says, a reply in Yoke clears it.
+        host_says(&s, "m1", 5_000);
+        assert!(tick(&s, 6_000, true).problem.is_none());
     }
 }

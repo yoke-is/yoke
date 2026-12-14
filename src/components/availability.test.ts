@@ -17,7 +17,7 @@ describe("Here / Away", () => {
   beforeEach(() => {
     call.mockReset();
     app.state.role = "host";
-    Object.assign(availability, { value: { ...here }, busy: false, open: false, choices: null, error: null, choosingAway: false });
+    Object.assign(availability, { value: { ...here }, busy: false, open: false, choices: null, error: null, choicesError: null, choosingAway: false });
   });
 
   it("shows which is chosen and switches to Away", async () => {
@@ -79,6 +79,10 @@ describe("Here / Away", () => {
     call.mockRejectedValueOnce({ kind: "invalid", message: "Install and connect Plow" });
     await availabilitySettings();
     expect(availability.choices).toEqual([]);
+    call.mockResolvedValueOnce({ ...here });
+    await refreshAvailability(true);
+    expect(availability.choicesError).toBe("Install and connect Plow");
+    expect(availabilityControl()!.querySelector(".availability-popover .availability-error")?.textContent).toBe("Install and connect Plow");
     availability.open = false;
     call.mockResolvedValueOnce([{ id: "cht_me", name: "Just you" }]);
     await availabilitySettings();

@@ -49,7 +49,7 @@ export function availabilityControl(): HTMLElement | null {
       b.disabled = availability.busy || chosen;
       return b;
     }),
-    availability.choices?.length === 0 ? h("p", { class: "note" }, "No private chat found. Check Plow’s setup on this Mac.") : null,
+    availability.choicesError ? h("p", { class: "availability-error" }, availability.choicesError) : availability.choices?.length === 0 ? h("p", { class: "note" }, "No private chat found. Check Plow’s setup on this Mac.") : null,
     value?.pending ? h("p", { class: "note" }, `${value.pending} update${value.pending === 1 ? "" : "s"} since your last reply.`) : null,
     value?.last_delivery ? h("p", { class: "note" }, value.last_delivery) : null,
     problem ? h("p", { class: "availability-error" }, problem) : null,
