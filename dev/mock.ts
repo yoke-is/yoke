@@ -293,6 +293,22 @@ const status: KitchenStatus = {
     { name: "guest", role: "eng", state: "blocked", active: null, queued: 1, backend: "claude", blocked: { reason: "Claude stopped picking up tickets; ticket requeued; restart the agent." } },
   ],
 };
+// `?remotecooks`: AP plus four cooks; the hook changes the next polled snapshot.
+const remoteSample = (id: string) => params.has("remotecooks") && id === "01SEEDREMOTE";
+const remoteStatus: KitchenStatus = { kitchen_id: "mock-remote", agents: [
+  { name: "sous", role: "sous", state: "busy", active: null, backend: "claude", owner: DROdio },
+  { name: "ph-1", role: "eng", state: "busy", active: "remote-1", backend: "codex", owner: DROdio },
+  { name: "ph-2", role: "eng", state: "busy", active: "remote-2", backend: "claude", queued: 2, owner: DROdio },
+  { name: "ph-3", role: "eng", state: "idle", active: null, backend: "codex", owner: DROdio },
+  { name: "ph-4", role: "eng", state: "blocked", active: "remote-4", backend: "claude", blocked: { reason: "permission prompt" }, owner: DROdio },
+] };
+const remoteTasks = remoteStatus.agents.filter((a) => a.role !== "sous").map((a, i) => bead({ id: `yoke-ph${i + 1}`, title: `Remote work for ${a.name}`, status: "in_progress", issue_type: "task", assignee: a.name }));
+const remoteBrief = { tickets: { "remote-1": "yoke-ph1: Build the remote feature", "remote-2": "yoke-ph2: Review the changes", "remote-4": "yoke-ph4: Check permissions" }, last_reports: {} };
+if (params.has("remotecooks")) (window as unknown as { __remoteCookState: (name: string, state: string | null) => void }).__remoteCookState = (name, state) => {
+  if (state === null) remoteStatus.agents = remoteStatus.agents.filter((a) => a.name !== name);
+  else { const a = remoteStatus.agents.find((a) => a.name === name); if (a) a.state = state; }
+};
+
 /** Each project's room, once Invite people opens one. */
 const rooms = new Map<string, unknown>();
 let phones = [{ id: "0123456789abcdef", name: "iPhone 16 Pro", env: "production", created: 1 }];
@@ -609,6 +625,7 @@ mockIPC(async (cmd, args) => {
     retired.add(a.cook);
     return null;
   }
+  if (cmd === "agent_brief" && remoteSample(a.id)) return remoteBrief;
   if ((cmd.startsWith("agent_") && cmd !== "agent_hire") || cmd === "set_agent_alias") return agentMock(cmd, a);
   if (cmd.startsWith("terminal_")) return terminalMock(cmd, args as Record<string, unknown>);
   switch (cmd) {
@@ -784,10 +801,11 @@ mockIPC(async (cmd, args) => {
       const resting = (x: KitchenStatus["agents"][number]) => (suspended ? { ...x, state: "stopped" } : x);
       // `?limitpause`: kitchen's pause on a spend limit, as the 2026-12 one read, for the red banner.
       const limitPaused = (x: KitchenStatus["agents"][number]) => (params.has("limitpause") && x.role !== "sous" ? { ...x, state: "paused", paused: "rate_limit: You've hit your monthly spend limit · your weekly limit resets 3pm" } : x);
-      return { ...status, agents: [...status.agents, ...joined].filter((x) => !retired.has(x.name) && calm(x)).map(atPrompt).map(resting).map(limitPaused) };
+      const listed = remoteSample(a.id) ? remoteStatus.agents : [...status.agents, ...joined];
+      return { ...(remoteSample(a.id) ? remoteStatus : status), agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(atPrompt).map(resting).map(limitPaused) };
     }
     case "has_beads":
-      return find(a.id)?.kitchen.host === "local";
+      return remoteSample(a.id) || find(a.id)?.kitchen.host === "local";
     case "nearby_macs": await new Promise((r) => setTimeout(r, 400)); return params.has("worker-no-macs") ? [] : params.has("worker-one-mac") ? [{name:"Pool House iMac",host:"Pool-House-iMac.local"}] : [{name:"Pool House iMac",host:"Pool-House-iMac.local"},{name:"Studio Mac mini",host:"Studio-Mac-mini.local"}];
     case "worker_folders": { const tree: Record<string,string[]> = {"/Users/drodio":["Desktop","Documents","Downloads","Projects"],"/Users/drodio/Projects":["shop-app","yoke","notes-site"],"/Users":["drodio","Shared"],"/":["Applications","Library","Users"]}; const path = a.path || "/Users/drodio"; await new Promise((r) => setTimeout(r, 200)); return {path, folders: tree[path] ?? []}; }
     case "worker_cleanup": return {phase:"missing",free_gb:8.4,tools:[{id:"Codex",ready:false},{id:"Rust",ready:false},{id:"Node.js",ready:false}],detail:"Old setup downloads were cleaned. Your files were kept.",demo:true};
@@ -858,6 +876,7 @@ mockIPC(async (cmd, args) => {
       return null;
     }
     case "beads_list":
+      if (remoteSample(a.id)) return remoteTasks;
       if (find(a.id)?.kitchen.host !== "local") throw { kind: "failed", message: "command failed: bd list: Error: no beads database found" };
       if (a.id === SHARED) return sharedBeads().map((b) => bead(b as Record<string, unknown>));
       return (await beads()).map((b) => {
@@ -915,7 +934,7 @@ mockIPC(async (cmd, args) => {
       ((window as unknown as { __opened?: string[] }).__opened ??= []).push(String(a.url));
       return null;
     case "bead_show": {
-      const b = (await beads()).find((x) => (x as { id: string }).id === a.bead);
+      const b = (remoteSample(a.id) ? remoteTasks : await beads()).find((x) => (x as { id: string }).id === a.bead);
       if (!b) throw { kind: "failed", message: `no bead ${a.bead}` };
       return { bead: bead(b as Record<string, unknown>), comments: [{ author: "AD", text: params.has("media") && a.bead === "yoke-7k2.4" ? `Filed from the Yoke chat.\n\n![Comment image](${mockThumb(240)})` : "Filed from the Yoke chat.", created_at: "2026-12-11T07:55:00Z" }, ...(comments.get(a.bead) ?? [])] };
     }
