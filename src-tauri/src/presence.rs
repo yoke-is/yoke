@@ -152,6 +152,8 @@ pub struct Presence {
     dir: PathBuf,
     edit_guard: Mutex<()>,
     running: AtomicBool,
+    /// Whether the last tick couldn't look for updates; the window shows it.
+    unobserved: AtomicBool,
 }
 impl Presence {
     pub fn new(dir: PathBuf) -> Self {
@@ -159,6 +161,7 @@ impl Presence {
             dir,
             edit_guard: Mutex::new(()),
             running: AtomicBool::new(false),
+            unobserved: AtomicBool::new(false),
         }
     }
     fn persist(&self, state: &Saved) -> Result<()> {
@@ -237,7 +240,13 @@ impl Presence {
     }
 
     pub fn state(&self, now: u64, stopped: bool) -> Result<Snapshot> {
-        self.edit(now, |s| Ok(snapshot(s, stopped)))
+        let mut snap = self.edit(now, |s| Ok(snapshot(s, stopped)))?;
+        // While stopped nothing ticks, so an old failure says nothing about now.
+        if snap.problem.is_none() && !stopped && self.unobserved.load(Ordering::SeqCst) {
+            snap.problem =
+                Some("Yoke couldn't check for new updates. The app log has the details.".into());
+        }
+        Ok(snap)
     }
     pub fn set(&self, mode: Mode, now: u64, stopped: bool) -> Result<Snapshot> {
         self.edit(now, |s| {
@@ -455,7 +464,9 @@ impl Presence {
             }
         }
         let _running = Running(&self.running);
-        self.observe(b, threads, now)?;
+        let observed = self.observe(b, threads, now);
+        self.unobserved.store(observed.is_err(), Ordering::SeqCst);
+        observed?;
         let chosen = self.edit(now, |s| {
             Ok(if s.mode == Mode::Away && allowed() {
                 s.recipient.clone().and_then(|dest| {
@@ -611,6 +622,99 @@ fn feedback<'a>(events: &[Event], e: &'a Event) -> Option<Feedback<'a>> {
         Event::Reply { id, file, at, text, .. } if host_request(id) && !text.trim_start().starts_with("<!-- yoke:room-conversation -->") => Some(Feedback { key: format!("reply:{id}:{file}"), at: *at, text }),
         Event::Bot { id, at, role, text, .. } if role == "bot" && !id.starts_with("plow-outbox-") && events.iter().any(|x| matches!(x, Event::Bot { id: request, role, author, .. } if request == id && role == "me" && author.role == Role::Host)) => Some(Feedback { key: format!("bot:{id}:{at}"), at: *at, text }),
         _ => None,
+    }
+}
+
+/// How often the background loop ticks presence.
+pub const TICK_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Ticks presence on its own thread, so Away copies and automatic Away don't wait on a window
+/// that is hidden or napping. Halts on the global stop within a tick and starts again on Resume.
+pub struct PresenceLoop {
+    tick: Box<dyn Fn() + Send + Sync>,
+    every: std::time::Duration,
+    /// Bumped by every halt and resume: a loop runs only while it holds the current one, so a
+    /// tick that outlived its halt never ticks beside the next loop.
+    generation: std::sync::atomic::AtomicU64,
+    /// The generation the last loop started for, so one generation never runs two.
+    started_for: std::sync::atomic::AtomicU64,
+    halted: AtomicBool,
+    loops: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    me: std::sync::Weak<Self>,
+}
+
+impl PresenceLoop {
+    pub fn new(
+        every: std::time::Duration,
+        tick: impl Fn() + Send + Sync + 'static,
+    ) -> std::sync::Arc<Self> {
+        std::sync::Arc::new_cyclic(|me| Self {
+            tick: Box::new(tick),
+            every,
+            generation: std::sync::atomic::AtomicU64::new(0),
+            started_for: std::sync::atomic::AtomicU64::new(u64::MAX),
+            halted: AtomicBool::new(false),
+            loops: Mutex::new(Vec::new()),
+            me: me.clone(),
+        })
+    }
+
+    /// Start ticking, unless halted or a loop already started since the last halt or resume.
+    pub fn start(&self) {
+        let Some(me) = self.me.upgrade() else { return };
+        let mut loops = self.loops.lock().unwrap_or_else(|e| e.into_inner());
+        let mine = self.generation.load(Ordering::SeqCst);
+        if self.halted.load(Ordering::SeqCst)
+            || self.started_for.swap(mine, Ordering::SeqCst) == mine
+        {
+            return;
+        }
+        loops.retain(|t| !t.is_finished());
+        loops.push(crate::stop::spawn("presence", move || me.run(mine)));
+    }
+
+    fn current(&self, mine: u64) -> bool {
+        self.generation.load(Ordering::SeqCst) == mine
+    }
+
+    fn run(&self, mine: u64) {
+        let step = std::time::Duration::from_millis(50).min(self.every);
+        let mut panicking = false;
+        while self.current(mine) {
+            let tick = std::panic::AssertUnwindSafe(|| (self.tick)());
+            let panicked = std::panic::catch_unwind(tick).is_err();
+            // Logged once per run of panics, not every tick.
+            if panicked && !panicking {
+                crate::applog::write("Here/Away: a presence tick panicked; trying again each tick");
+            }
+            panicking = panicked;
+            let until = std::time::Instant::now() + self.every;
+            while std::time::Instant::now() < until && self.current(mine) {
+                std::thread::sleep(step);
+            }
+        }
+    }
+}
+
+impl crate::stop::Halt for PresenceLoop {
+    fn halt(&self) {
+        let _loops = self.loops.lock().unwrap_or_else(|e| e.into_inner());
+        self.halted.store(true, Ordering::SeqCst);
+        self.generation.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Waits for the halted loop to end; one that doesn't in time ends after its tick.
+    fn settle(&self) {
+        crate::stop::wait_ended(&self.loops, crate::stop::SETTLE_LIMIT);
+    }
+
+    fn resume(&self) {
+        {
+            let _loops = self.loops.lock().unwrap_or_else(|e| e.into_inner());
+            self.halted.store(false, Ordering::SeqCst);
+            self.generation.fetch_add(1, Ordering::SeqCst);
+        }
+        self.start();
     }
 }
 
@@ -951,5 +1055,199 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         // As the message says, a reply in Yoke clears it.
         host_says(&s, "m1", 5_000);
         assert!(tick(&s, 6_000, true).problem.is_none());
+    }
+
+    fn wait_for(what: impl Fn() -> bool) -> bool {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < until {
+            if what() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        what()
+    }
+
+    #[test]
+    fn the_background_loop_sends_an_away_copy_with_no_window_asking() {
+        use crate::stop::Halt;
+        let s = std::sync::Arc::new(setup());
+        s.presence
+            .set(Mode::Away, crate::chat::now_ms(), false)
+            .unwrap();
+        post(&s, "o1", crate::chat::now_ms(), "Finished the build");
+        let t = std::sync::Arc::clone(&s);
+        let looping = PresenceLoop::new(std::time::Duration::from_millis(20), move || {
+            t.presence
+                .tick(&t.rig.bridge, &t.threads, crate::chat::now_ms(), &|| true)
+                .unwrap();
+        });
+        looping.start();
+        let started = || fs::read_dir(s.plow.join("sends")).unwrap().count();
+        assert!(wait_for(|| started() == 1));
+        looping.halt();
+        looping.settle();
+        assert_eq!(sends(&s.plow).len(), 1, "never sent twice");
+        assert!(sends(&s.plow)[0].1.contains("Finished the build"));
+    }
+
+    #[test]
+    fn a_stop_halts_the_loop_within_a_tick_and_resume_starts_it_again() {
+        use crate::stop::Halt;
+        use std::sync::atomic::AtomicUsize;
+        let ticks = std::sync::Arc::new(AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&ticks);
+        let every = std::time::Duration::from_secs(60);
+        let looping = PresenceLoop::new(every, move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+        looping.start();
+        assert!(wait_for(|| ticks.load(Ordering::SeqCst) == 1));
+
+        // Mid-wait, a tick being far longer than the test: the halt still ends the loop now.
+        let halted_at = std::time::Instant::now();
+        looping.halt();
+        assert!(crate::stop::wait_ended(
+            &looping.loops,
+            std::time::Duration::from_secs(2)
+        ));
+        assert!(halted_at.elapsed() < std::time::Duration::from_secs(1));
+        looping.start();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(
+            ticks.load(Ordering::SeqCst),
+            1,
+            "a halted loop doesn't start"
+        );
+
+        looping.settle();
+        looping.resume();
+        assert!(
+            wait_for(|| ticks.load(Ordering::SeqCst) == 2),
+            "Resume ticks again"
+        );
+        looping.halt();
+        looping.settle();
+    }
+
+    #[test]
+    fn a_tick_that_outlives_its_halt_ends_instead_of_ticking_beside_the_next_loop() {
+        use crate::stop::Halt;
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = Mutex::new(Some(held));
+        let ticks = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let seen = std::sync::Arc::clone(&ticks);
+        let looping = PresenceLoop::new(std::time::Duration::from_millis(20), move || {
+            seen.lock().unwrap().push(std::thread::current().id());
+            // The first tick hangs, as a slow Plow can, until the test lets it go.
+            let first = held.lock().unwrap().take();
+            if let Some(h) = first {
+                h.recv().unwrap();
+            }
+        });
+        looping.start();
+        looping.start();
+        assert_eq!(
+            looping.loops.lock().unwrap().len(),
+            1,
+            "one start per generation"
+        );
+        assert!(wait_for(|| ticks.lock().unwrap().len() == 1));
+        let stale = ticks.lock().unwrap()[0];
+
+        // Settle gave up on the hung tick; Resume goes ahead beside it.
+        looping.halt();
+        looping.resume();
+        assert!(
+            wait_for(|| ticks.lock().unwrap().len() >= 3),
+            "the new loop ticks"
+        );
+        release.send(()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        looping.halt();
+        assert!(crate::stop::wait_ended(
+            &looping.loops,
+            std::time::Duration::from_secs(2)
+        ));
+        let by_stale = ticks
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|t| **t == stale)
+            .count();
+        assert_eq!(by_stale, 1, "the stale loop never ticked again");
+    }
+
+    #[test]
+    fn a_panicking_tick_is_logged_and_the_loop_keeps_ticking() {
+        use crate::stop::Halt;
+        use std::sync::atomic::AtomicUsize;
+        let ticks = std::sync::Arc::new(AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&ticks);
+        let looping = PresenceLoop::new(std::time::Duration::from_millis(20), move || {
+            if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("a broken tick");
+            }
+        });
+        looping.start();
+        assert!(wait_for(|| ticks.load(Ordering::SeqCst) >= 2));
+        looping.halt();
+        looping.settle();
+    }
+
+    #[test]
+    fn a_tick_that_cant_read_the_projects_shows_a_problem_until_one_can() {
+        let s = setup();
+        let projects = s.rig.bridge.store().dir().join("projects.json");
+        let saved = fs::read(&projects).unwrap();
+        fs::write(&projects, "not json").unwrap();
+        assert!(s
+            .presence
+            .tick(&s.rig.bridge, &s.threads, 2_000, &|| true)
+            .is_err());
+        let problem = s.presence.state(2_000, false).unwrap().problem;
+        assert_eq!(
+            problem.as_deref(),
+            Some("Yoke couldn't check for new updates. The app log has the details.")
+        );
+        assert_eq!(
+            s.presence.state(2_000, true).unwrap().problem,
+            None,
+            "not while stopped"
+        );
+        fs::write(&projects, saved).unwrap();
+        assert_eq!(tick(&s, 3_000, true).problem, None);
+    }
+
+    #[test]
+    fn the_global_stop_governs_the_loop() {
+        use std::sync::atomic::AtomicUsize;
+        let d = tempfile::tempdir().unwrap();
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(d.path()));
+        let ticks = std::sync::Arc::new(AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&ticks);
+        let looping = PresenceLoop::new(std::time::Duration::from_millis(20), move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+        stop.govern(std::sync::Arc::clone(&looping) as std::sync::Arc<dyn crate::stop::Halt>);
+        looping.start();
+        assert!(wait_for(|| ticks.load(Ordering::SeqCst) >= 1));
+
+        stop.stop("key");
+        assert!(crate::stop::wait_ended(
+            &looping.loops,
+            std::time::Duration::from_secs(2)
+        ));
+        let stopped_at = ticks.load(Ordering::SeqCst);
+        stop.resume(&[]).unwrap();
+        assert!(
+            wait_for(|| ticks.load(Ordering::SeqCst) > stopped_at),
+            "Resume ticks again"
+        );
+        stop.stop("key");
+        assert!(crate::stop::wait_ended(
+            &looping.loops,
+            std::time::Duration::from_secs(2)
+        ));
     }
 }

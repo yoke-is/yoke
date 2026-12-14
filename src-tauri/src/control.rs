@@ -871,6 +871,9 @@ impl Control {
         };
         let mut out = Vec::new();
         for e in &events[from..] {
+            if matches!(e, Event::AgentChat { .. }) {
+                continue;
+            }
             out.push(self.out(
                 "event",
                 &fresh_id(),
@@ -3282,6 +3285,31 @@ mod tests {
             context: None,
             author,
         }
+    }
+
+    #[test]
+    fn private_agent_chat_is_not_sent_to_older_phone_clients() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        h.thread.borrow_mut().push(
+            serde_json::from_value(serde_json::json!({
+                "type":"agent_chat", "id":"a", "at":1,
+                "from":{"name":"AD","project":"P"}, "to":{"name":"AP","project":"R"},
+                "text":"private agent task"
+            }))
+            .unwrap(),
+        );
+        assert!(!kinds(&c.tick(&h)).contains(&"event"));
+        h.thread
+            .borrow_mut()
+            .push(sent("human", "Public update", Author::default()));
+        assert_eq!(
+            kinds(&c.tick(&h))
+                .iter()
+                .filter(|kind| **kind == "event")
+                .count(),
+            1
+        );
     }
 
     #[test]

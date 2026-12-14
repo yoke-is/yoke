@@ -289,6 +289,42 @@ const retired = new Set<string>();
 const threadKey = (id: string) => `yoke-mock-thread-${id}`;
 const thread = (id: string): ChatEvent[] => JSON.parse(localStorage.getItem(threadKey(id)) ?? "[]");
 const record = (id: string, e: ChatEvent) => localStorage.setItem(threadKey(id), JSON.stringify([...thread(id), e]));
+// `?agentactivity`: routine activity is collapsible; a marked permission question stays visible.
+if (params.has("agentactivity") && !thread(seed[0].id).some((e) => e.id === "01ACTIVITYTICKET")) {
+  const project = seed[0].id;
+  const at = Date.now() - 8 * 60_000;
+  const ad = { name: "AD", project };
+  const cook = { name: "cx-v", project };
+  const ap = { name: "AP", project: seed[1].id, mac: "Pool House iMac" };
+  const events: ChatEvent[] = [
+    { type: "sent", id: "01ACTIVITYHUMAN", at, to: project, label: "AD", text: "Keep me in the loop while the agents coordinate." },
+    { type: "reply", id: "01ACTIVITYHUMAN", at: at + 30_000, file: "activity-ack.md", seq: null, is_final: true, text: "I’ll keep agent activity here. Anything that needs you will stay visible." },
+    { type: "agent_chat", id: "01ACTIVITYTICKET", at: at + 60_000, from: ad, to: cook, activity: "ticket", text: "Build the Memory map out · task-n7hv\n\nKeep the source message beside each memory and verify the compact layout.\n\nDone when: the dev mock is verified and the change ships with tests." },
+    { type: "agent_chat", id: "01ACTIVITYREPORT", at: at + 2 * 60_000, from: cook, to: ad, activity: "report", text: "Done · PR #350 · tests passed\n\nThe map and source message fit at desktop and compact widths. All tests passed." },
+    { type: "agent_chat", id: "01ACTIVITYHIRE", at: at + 3 * 60_000, from: ad, to: { name: "cx-z", project }, activity: "hired", text: "Codex · project Yoke\n\nAdded to the project’s agent team with Codex." },
+    { type: "agent_chat", id: "01ACTIVITYOUT", at: at + 4 * 60_000, from: ad, to: { name: "cx-old", project }, activity: "clocked_out", text: "Work complete\n\nThe agent finished its ticket and clocked out." },
+    { type: "agent_chat", id: "01ACTIVITYREMOTE", at: at + 5 * 60_000, from: ad, to: ap, text: "Verify relay delivery across both Macs\n\nKeep your replies in this project chat." },
+    { type: "agent_chat", id: "01ACTIVITYNEEDS", at: at + 6 * 60_000, from: ap, to: ad, text: "<!-- yoke:needs-answer -->\nAP is waiting on a permission prompt on Pool House iMac. Review the request on that Mac to let it continue." },
+  ];
+  for (const e of events) record(project, e);
+}
+
+// `?agentchats`: both directions of an agent exchange among human-facing messages.
+if (params.has("agentchats") && !thread(seed[0].id).some((e) => e.type === "agent_chat")) {
+  const project = seed[0].id;
+  const at = Date.now() - 5 * 60_000;
+  const ad = { name: "AD", project };
+  const ap = { name: "AP", project: seed[1].id };
+  const events: ChatEvent[] = [
+    { type: "sent", id: "01AGENTHUMAN", at, to: project, label: "AD", text: "Please coordinate the relay work with AP." },
+    { type: "reply", id: "01AGENTHUMAN", at: at + 60_000, file: "agent-chat-ack.md", seq: null, is_final: true, text: "I’ll coordinate here so you can follow along." },
+    { type: "agent_chat", id: "01AGENTOUT", at: at + 2 * 60_000, from: ad, to: ap, text: "Can you verify the relay on the Pool House iMac? Keep replies in this project chat." },
+    { type: "agent_chat", id: "01AGENTBACK", at: at + 3 * 60_000, from: ap, to: ad, text: "On it. I’ll check delivery across both Macs and report the result here." },
+    { type: "posted", id: "01AGENTUPDATE", at: at + 4 * 60_000, file: "agent-chat-update.md", text: "AP is checking delivery. I’ll bring you the result." },
+  ];
+  for (const e of events) record(project, e);
+}
+
 // `?prompts=120`: the local project's thread starts with that many answered prompts, for the prompt rail.
 const longThread = Number(params.get("prompts") ?? 0);
 if (longThread && !thread(seed[0].id).length) {
