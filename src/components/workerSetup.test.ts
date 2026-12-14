@@ -158,5 +158,16 @@ it('asks for a Mac before browsing and explains a folder listing that fails',asy
  expect(app.call.mock.calls.some(c=>c[0]==='worker_folders')).toBe(false);
  address(view).value='fake-worker.local';
  app.call.mockRejectedValueOnce(new Error('ssh failed'));click(view,'Choose a folder');await flush();
- expect(view.textContent).toContain("couldn't open folders on that Mac");
+ expect(view.textContent).toContain("couldn't open that folder");
+});
+it('drops a folder listing from one Mac when another is picked, and can start again from home',async()=>{
+ const view=await opened([{name:'Pool House iMac',host:'Pool-House-iMac.local'},{name:'Studio Mac mini',host:'Studio-Mac-mini.local'}]);
+ const radios=()=>view.querySelectorAll<HTMLInputElement>('.worker-mac input');radios()[0].click();
+ let late!:(v:unknown)=>void;app.call.mockReturnValueOnce(new Promise(r=>late=r));click(view,'Choose a folder');
+ radios()[1].click();late({path:'/Users/pool',folders:['PoolOnly']});await flush();
+ expect(view.textContent).not.toContain('PoolOnly');expect(view.querySelector<HTMLElement>('.worker-browser')!.hidden).toBe(true);
+ view.querySelector<HTMLInputElement>('input[placeholder="/Users/you/projects/app"]')!.value='/Users/me/not-yet';
+ app.call.mockRejectedValueOnce(new Error('exit 3'));click(view,'Choose a folder');await flush();
+ app.call.mockResolvedValueOnce({path:'/Users/studio',folders:['Projects']});click(view,'Start from the home folder');await flush();
+ expect(app.call.mock.calls.at(-1)).toEqual(['worker_folders',{host:'Studio-Mac-mini.local',path:''}]);expect(view.textContent).toContain('/Users/studio');
 });

@@ -19,6 +19,10 @@ export function workerSetup(): HTMLElement {
   const folder = field("Project folder on that Mac", "/Users/you/projects/app");
   const name = field("Swarm name", "Worker swarm");
   const result = h("div", { class: "worker-result", "aria-live": "polite" });
+  const browser = h("div", { class: "worker-browser", "aria-label": "Folders on that Mac" });
+  browser.hidden = true;
+  let browsing = 0;
+  const closeBrowser = () => { browsing++; browser.hidden = true; browser.replaceChildren(); };
   const macs = h("div", { class: "worker-macs", role: "radiogroup", "aria-label": "Mac to set up" });
   const finding = h("p", { class: "note", "aria-live": "polite" });
   const typeInstead = button("Type its address instead", () => { showAddress(); host.input.focus(); }, "link");
@@ -26,11 +30,12 @@ export function workerSetup(): HTMLElement {
   lookAgain.hidden = true;
   let autoName = "";
   const choose = (m: NearbyMac) => {
+    if (host.input.value !== m.host) closeBrowser();
     host.input.value = m.host;
     if (!name.input.value.trim() || name.input.value === autoName) name.input.value = autoName = m.name;
   };
   const showAddress = () => { host.label.hidden = false; typeInstead.hidden = true; };
-  host.input.addEventListener("input", () => macs.querySelectorAll<HTMLInputElement>("input").forEach(r => r.checked = false));
+  host.input.addEventListener("input", () => { closeBrowser(); macs.querySelectorAll<HTMLInputElement>("input").forEach(r => r.checked = false); });
   let looking = 0;
   async function look() {
     const mine = ++looking;
@@ -52,15 +57,11 @@ export function workerSetup(): HTMLElement {
     }));
     const again = [...macs.querySelectorAll<HTMLInputElement>("input")].find(r => r.value === host.input.value);
     if (again) again.checked = true;
-    else if (host.label.hidden) { host.input.value = ""; if (name.input.value === autoName) name.input.value = autoName = ""; }
+    else if (host.label.hidden) { if (host.input.value) closeBrowser(); host.input.value = ""; if (name.input.value === autoName) name.input.value = autoName = ""; }
     if (found.length === 1 && !host.input.value.trim()) { (macs.querySelector("input") as HTMLInputElement).checked = true; choose(found[0]); }
     paint();
   }
   const picker = h("fieldset", { class: "worker-picker" }, h("legend", {}, "Which Mac?"), finding, macs, h("div", { class: "worker-picker-links" }, lookAgain, typeInstead), host.label);
-  const browser = h("div", { class: "worker-browser", "aria-label": "Folders on that Mac" });
-  browser.hidden = true;
-  let browsing = 0;
-  const closeBrowser = () => { browsing++; browser.hidden = true; browser.replaceChildren(); };
   async function openFolder(path: string) {
     const where = host.input.value.trim();
     if (!where) { error.textContent = "Pick a Mac first."; return; }
@@ -85,8 +86,9 @@ export function workerSetup(): HTMLElement {
     } catch {
       if (mine !== browsing) return;
       browser.replaceChildren(
-        h("p", {}, "Yoke couldn't open folders on that Mac. Check that it's on and Remote Login is turned on, or type the folder's path."),
+        h("p", {}, "Yoke couldn't open that folder. Check that the Mac is on with Remote Login turned on and that the folder exists there, or type the folder's path."),
         button("Try again", () => void openFolder(path), "link"),
+        ...(path ? [button("Start from the home folder", () => void openFolder(""), "link")] : []),
         button("Close", closeBrowser, "link"));
     }
   }
