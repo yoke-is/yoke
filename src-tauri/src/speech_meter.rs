@@ -1,16 +1,12 @@
 //! Read-aloud charges. Speech is made on the Mac, so the relay can't meter it: before a reply
-//! starts playing the app asks the relay to debit credits for its spoken length, and the speech
-//! engine refuses to speak a reply that hasn't been charged for the current playback.
+//! starts playing the app asks the relay to debit credits for its spoken length. The speech
+//! engine records a successful charge and refuses to speak a reply without one.
 use crate::relay::Token;
 use serde::{Deserialize, Serialize};
-use std::sync::Mutex;
 use std::time::Duration;
 
 /// The longest reply one charge may cover; the relay refuses more.
 pub const MAX_CHARS: u64 = 100_000;
-
-pub const AI_OFF: &str = "AI Enabled is off on this Mac.";
-pub const NOT_CHARGED: &str = "This reply hasn't been charged for read-aloud.";
 
 /// What the player shows for a charge: play, or one of the AI Enabled notices.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -22,7 +18,7 @@ pub enum Charge {
     AiOff,
     NoCredits,
     Unavailable,
-    /// Paid, but a newer start or an end came first, so this start must not play.
+    /// Paid, but a stop or a newer start came first, so this start must not play.
     Superseded,
 }
 
@@ -32,97 +28,32 @@ struct Receipt {
     balance_units: u64,
 }
 
-/// The reply whose playback was last charged. One reply plays at a time, so a newer charge
-/// replaces it, and ending a playback clears it so the next start must be charged again.
-#[derive(Default)]
-pub struct Meter {
-    state: Mutex<State>,
+/// Ask the relay to charge one start of playback, `chars` spoken code points long.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn pay(enabled: bool, chars: u64) -> Charge {
+    pay_at(
+        enabled,
+        chars,
+        &crate::relay::base(),
+        &crate::relay::clerk_token(),
+    )
 }
 
-/// `generation` moves on every start and end, so a charge answered after a newer start or an
-/// end can't make its reply playable again.
-#[derive(Default)]
-struct State {
-    playing: Option<String>,
-    generation: u64,
-}
-
-impl Meter {
-    /// Charge one start of playback of `reply_key`, `chars` spoken code points long.
-    pub fn charge(&self, enabled: bool, reply_key: &str, chars: u64) -> Charge {
-        self.charge_at(
-            enabled,
-            reply_key,
-            chars,
-            &crate::relay::base(),
-            &crate::relay::clerk_token(),
-        )
+pub(crate) fn pay_at(enabled: bool, chars: u64, base: &str, token: &Token) -> Charge {
+    if !enabled {
+        return Charge::AiOff;
     }
-
-    fn charge_at(
-        &self,
-        enabled: bool,
-        reply_key: &str,
-        chars: u64,
-        base: &str,
-        token: &Token,
-    ) -> Charge {
-        let generation = self.end();
-        if !enabled {
-            return Charge::AiOff;
-        }
-        if reply_key.is_empty() || chars == 0 || chars > MAX_CHARS {
-            return Charge::Unavailable;
-        }
-        let operation = crate::store::new_id();
-        // A lost answer may still have debited; the relay returns the same receipt for a retry
-        // with the same operation and count, so one retry can't charge twice.
-        let mut outcome = post(base, token, &operation, chars);
-        if outcome.1 {
-            outcome = post(base, token, &operation, chars);
-        }
-        let mut state = self.lock();
-        if !matches!(outcome.0, Charge::Ok { .. }) {
-            return outcome.0;
-        }
-        if state.generation != generation {
-            return Charge::Superseded;
-        }
-        state.playing = Some(reply_key.to_string());
-        outcome.0
+    if chars == 0 || chars > MAX_CHARS {
+        return Charge::Unavailable;
     }
-
-    /// The speech engine's gate before each utterance of a reply. Until an engine calls it, only
-    /// tests do.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn may_speak(&self, enabled: bool, reply_key: &str) -> Result<(), String> {
-        if !enabled {
-            return Err(AI_OFF.into());
-        }
-        if self.lock().playing.as_deref() == Some(reply_key) && !reply_key.is_empty() {
-            Ok(())
-        } else {
-            Err(NOT_CHARGED.into())
-        }
+    let operation = crate::store::new_id();
+    // A lost answer may still have debited; the relay returns the same receipt for a retry with
+    // the same operation and count, so one retry can't charge twice.
+    let mut outcome = post(base, token, &operation, chars);
+    if outcome.1 {
+        outcome = post(base, token, &operation, chars);
     }
-
-    /// Playback stopped or finished: speaking this reply again needs a new charge.
-    pub fn end(&self) -> u64 {
-        let mut state = self.lock();
-        state.playing = None;
-        state.generation += 1;
-        state.generation
-    }
-
-    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
-    }
-}
-
-/// The app's one meter, shared by the charge command and the speech engine.
-pub fn meter() -> &'static Meter {
-    static METER: std::sync::OnceLock<Meter> = std::sync::OnceLock::new();
-    METER.get_or_init(Meter::default)
+    outcome.0
 }
 
 /// The relay's answer, and whether it may be worth one retry: only a lost answer or a server
@@ -162,19 +93,21 @@ fn post(base: &str, token: &Token, operation: &str, chars: u64) -> (Charge, bool
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex as StdMutex};
 
     /// A fake relay answering each request in turn, recording each request's JSON body.
-    fn relay(answers: Vec<(&'static str, &'static str)>) -> (String, Arc<StdMutex<Vec<String>>>) {
+    pub(crate) fn relay(
+        answers: Vec<(&'static str, &'static str)>,
+    ) -> (String, Arc<StdMutex<Vec<String>>>) {
         relay_held(answers, None)
     }
 
     /// Like `relay`, but holds its first answer until `hold` receives.
-    fn relay_held(
+    pub(crate) fn relay_held(
         answers: Vec<(&'static str, &'static str)>,
         mut hold: Option<std::sync::mpsc::Receiver<()>>,
     ) -> (String, Arc<StdMutex<Vec<String>>>) {
@@ -182,6 +115,7 @@ mod tests {
         let base = format!("http://{}", listener.local_addr().unwrap());
         let seen = Arc::new(StdMutex::new(Vec::new()));
         let log = Arc::clone(&seen);
+        // one-shot: a stand-in relay that answers the test's requests, then ends
         std::thread::spawn(move || {
             for (code, body) in answers {
                 let (mut socket, _) = listener.accept().unwrap();
@@ -232,27 +166,21 @@ mod tests {
         (base, seen)
     }
 
-    fn token() -> Token {
+    pub(crate) fn token() -> Token {
         Arc::new(|| Ok("test-token".into()))
     }
 
-    const PAID: (&str, &str) = ("200 OK", r#"{"ok":true,"balance_units":99000000}"#);
+    pub(crate) const PAID: (&str, &str) = ("200 OK", r#"{"ok":true,"balance_units":99000000}"#);
 
     #[test]
-    fn speaking_is_refused_without_a_charge_and_allowed_after_one() {
-        let meter = Meter::default();
-        assert_eq!(meter.may_speak(true, "reply-1"), Err(NOT_CHARGED.into()));
+    fn a_charge_sends_only_the_count_and_a_fresh_operation() {
         let (base, seen) = relay(vec![PAID]);
         assert_eq!(
-            meter.charge_at(true, "reply-1", 1489, &base, &token()),
+            pay_at(true, 1489, &base, &token()),
             Charge::Ok {
                 balance_units: 99_000_000
             }
         );
-        // Every paragraph of the charged reply may play; another reply may not.
-        assert_eq!(meter.may_speak(true, "reply-1"), Ok(()));
-        assert_eq!(meter.may_speak(true, "reply-1"), Ok(()));
-        assert_eq!(meter.may_speak(true, "reply-2"), Err(NOT_CHARGED.into()));
         let body: serde_json::Value = serde_json::from_str(&seen.lock().unwrap()[0]).unwrap();
         assert_eq!(body["chars"], 1489);
         assert!(ulid::Ulid::from_string(body["operation"].as_str().unwrap()).is_ok());
@@ -260,53 +188,29 @@ mod tests {
     }
 
     #[test]
-    fn ending_a_playback_needs_a_new_charge_to_speak_again() {
-        let meter = Meter::default();
-        let (base, _) = relay(vec![PAID]);
-        meter.charge_at(true, "reply-1", 10, &base, &token());
-        meter.end();
-        assert_eq!(meter.may_speak(true, "reply-1"), Err(NOT_CHARGED.into()));
+    fn ai_enabled_off_and_bad_counts_are_refused_without_a_request() {
+        // Nothing listens here, so a request would answer Unavailable.
+        let nowhere = "http://127.0.0.1:9";
+        assert_eq!(pay_at(false, 10, nowhere, &token()), Charge::AiOff);
+        for chars in [0, MAX_CHARS + 1] {
+            assert_eq!(pay_at(true, chars, nowhere, &token()), Charge::Unavailable);
+        }
     }
 
     #[test]
-    fn ai_enabled_off_refuses_speaking_and_charging_without_a_request() {
-        let meter = Meter::default();
-        let (base, _) = relay(vec![PAID]);
-        meter.charge_at(true, "reply-1", 10, &base, &token());
-        assert_eq!(meter.may_speak(false, "reply-1"), Err(AI_OFF.into()));
-        // No relay is listening at this address, so a request would answer Unavailable.
-        assert_eq!(
-            meter.charge_at(false, "reply-1", 10, "http://127.0.0.1:9", &token()),
-            Charge::AiOff
-        );
-        assert_eq!(meter.may_speak(true, "reply-1"), Err(NOT_CHARGED.into()));
-    }
-
-    #[test]
-    fn no_credits_refuses_and_clears_the_previous_playback() {
-        let meter = Meter::default();
-        let (base, _) = relay(vec![
-            PAID,
-            (
-                "402 Payment Required",
-                r#"{"error":"insufficient_credits"}"#,
-            ),
-        ]);
-        meter.charge_at(true, "reply-1", 10, &base, &token());
-        assert_eq!(
-            meter.charge_at(true, "reply-2", 10, &base, &token()),
-            Charge::NoCredits
-        );
-        assert_eq!(meter.may_speak(true, "reply-2"), Err(NOT_CHARGED.into()));
-        assert_eq!(meter.may_speak(true, "reply-1"), Err(NOT_CHARGED.into()));
+    fn an_empty_balance_is_no_credits() {
+        let (base, _) = relay(vec![(
+            "402 Payment Required",
+            r#"{"error":"insufficient_credits"}"#,
+        )]);
+        assert_eq!(pay_at(true, 10, &base, &token()), Charge::NoCredits);
     }
 
     #[test]
     fn a_lost_answer_is_retried_once_with_the_same_operation() {
-        let meter = Meter::default();
         let (base, seen) = relay(vec![("", ""), PAID]);
         assert!(matches!(
-            meter.charge_at(true, "reply-1", 2500, &base, &token()),
+            pay_at(true, 2500, &base, &token()),
             Charge::Ok { .. }
         ));
         let seen = seen.lock().unwrap();
@@ -319,10 +223,9 @@ mod tests {
 
     #[test]
     fn a_server_failure_is_retried_once_but_a_refusal_is_not() {
-        let meter = Meter::default();
         let (base, seen) = relay(vec![("503 Service Unavailable", "{}"), PAID]);
         assert!(matches!(
-            meter.charge_at(true, "r", 10, &base, &token()),
+            pay_at(true, 10, &base, &token()),
             Charge::Ok { .. }
         ));
         assert_eq!(seen.lock().unwrap().len(), 2);
@@ -330,19 +233,15 @@ mod tests {
             ("409 Conflict", r#"{"error":"operation_conflict"}"#),
             PAID,
         ]);
-        assert_eq!(
-            meter.charge_at(true, "r", 10, &base, &token()),
-            Charge::Unavailable
-        );
+        assert_eq!(pay_at(true, 10, &base, &token()), Charge::Unavailable);
         assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     #[test]
-    fn a_cut_off_answer_is_retried_with_the_same_operation() {
-        let meter = Meter::default();
+    fn an_unreadable_answer_is_retried_with_the_same_operation() {
         let (base, seen) = relay(vec![("200 OK", r#"{"ok":tr"#), PAID]);
         assert!(matches!(
-            meter.charge_at(true, "r", 10, &base, &token()),
+            pay_at(true, 10, &base, &token()),
             Charge::Ok { .. }
         ));
         let seen = seen.lock().unwrap();
@@ -351,64 +250,11 @@ mod tests {
     }
 
     #[test]
-    fn a_playback_ended_while_its_charge_was_in_flight_stays_unplayable() {
-        let meter = Arc::new(Meter::default());
-        let (release, hold) = std::sync::mpsc::channel();
-        let (base, seen) = relay_held(vec![PAID], Some(hold));
-        let charging = {
-            let meter = Arc::clone(&meter);
-            std::thread::spawn(move || meter.charge_at(true, "reply-1", 10, &base, &token()))
-        };
-        while seen.lock().unwrap().is_empty() {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        meter.end();
-        release.send(()).unwrap();
-        assert_eq!(charging.join().unwrap(), Charge::Superseded);
-        assert_eq!(meter.may_speak(true, "reply-1"), Err(NOT_CHARGED.into()));
-    }
-
-    #[test]
-    fn a_refused_count_ends_the_previous_playback() {
-        let meter = Meter::default();
-        let (base, _) = relay(vec![PAID]);
-        meter.charge_at(true, "reply-1", 10, &base, &token());
-        meter.charge_at(true, "reply-2", 0, &base, &token());
-        assert_eq!(meter.may_speak(true, "reply-1"), Err(NOT_CHARGED.into()));
-    }
-
-    #[test]
-    fn an_unreachable_or_odd_relay_is_unavailable_and_does_not_allow_speaking() {
-        let meter = Meter::default();
-        let (base, _) = relay(vec![
-            ("409 Conflict", r#"{"error":"operation_conflict"}"#),
-            ("200 OK", r#"{"ok":false,"balance_units":0}"#),
-        ]);
-        assert_eq!(
-            meter.charge_at(true, "r", 10, &base, &token()),
-            Charge::Unavailable
-        );
-        assert_eq!(
-            meter.charge_at(true, "r", 10, &base, &token()),
-            Charge::Unavailable
-        );
-        assert_eq!(meter.may_speak(true, "r"), Err(NOT_CHARGED.into()));
+    fn an_odd_answer_or_no_sign_in_is_unavailable() {
+        let (base, _) = relay(vec![("200 OK", r#"{"ok":false,"balance_units":0}"#)]);
+        assert_eq!(pay_at(true, 10, &base, &token()), Charge::Unavailable);
         let signed_out: Token = Arc::new(|| Err("signed out".into()));
-        assert_eq!(
-            meter.charge_at(true, "r", 10, &base, &signed_out),
-            Charge::Unavailable
-        );
-    }
-
-    #[test]
-    fn counts_outside_one_to_the_maximum_are_refused_without_a_request() {
-        let meter = Meter::default();
-        for chars in [0, MAX_CHARS + 1] {
-            assert_eq!(
-                meter.charge_at(true, "r", chars, "http://127.0.0.1:9", &token()),
-                Charge::Unavailable
-            );
-        }
+        assert_eq!(pay_at(true, 10, &base, &signed_out), Charge::Unavailable);
     }
 
     #[test]

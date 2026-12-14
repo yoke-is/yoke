@@ -59,6 +59,9 @@ pub mod shortcuts;
 pub mod sketch;
 pub mod sparkle;
 pub mod sparkle_live;
+#[cfg(feature = "voice")]
+pub mod speech;
+#[cfg(feature = "voice")]
 mod speech_meter;
 pub mod stop;
 pub mod store;
@@ -210,6 +213,9 @@ const HOST_ONLY: &[&str] = &[
     "set_ai_enabled",
     // Read-aloud spends the signed-in person's credits.
     "tts_charge",
+    "tts_voices",
+    "tts_speak",
+    "tts_stop",
     // 1Password is the host's own account and vaults.
     "op_status",
     "op_vaults",
@@ -1589,19 +1595,6 @@ async fn set_auto_update(b: State<'_, Bridge>, on: bool) -> R<bool> {
 #[tauri::command]
 async fn ai_status(b: State<'_, Bridge>) -> R<ai::Status> {
     blocking(&b, |b| Ok(ai::status(!b.config().no_ai_enabled))).await
-}
-
-/// Charge one start of read-aloud playback before its first paragraph plays.
-#[tauri::command]
-async fn tts_charge(
-    b: State<'_, Bridge>,
-    reply_key: String,
-    chars: u64,
-) -> R<speech_meter::Charge> {
-    blocking(&b, move |b| {
-        Ok(speech_meter::meter().charge(!b.config().no_ai_enabled, &reply_key, chars))
-    })
-    .await
 }
 
 #[tauri::command]
@@ -3268,6 +3261,8 @@ pub fn run() {
         });
     #[cfg(feature = "voice")]
     let (builder, voice_handler) = (builder.manage(voice::state()), voice::handler());
+    #[cfg(all(feature = "voice", target_os = "macos"))]
+    let (builder, speech_handler) = (builder.manage(speech::state()), speech::handler());
     let core_handler: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![
             deploy_inspect,
@@ -3340,7 +3335,6 @@ pub fn run() {
             set_allocation,
             ai_status,
             set_ai_enabled,
-            tts_charge,
             set_guidelines,
             set_risk_levels,
             set_replacements,
@@ -3468,6 +3462,10 @@ pub fn run() {
             #[cfg(feature = "voice")]
             if invoke.message.command().starts_with("voice_") {
                 return voice_handler(invoke);
+            }
+            #[cfg(all(feature = "voice", target_os = "macos"))]
+            if invoke.message.command().starts_with("tts_") {
+                return speech_handler(invoke);
             }
             core_handler(invoke)
         })
@@ -3714,6 +3712,7 @@ mod tests {
     fn every_command_is_either_host_only_or_guest_safe() {
         let mut cmds = handled(include_str!("lib.rs"));
         cmds.extend(handled(include_str!("voice/mod.rs")));
+        cmds.extend(handled(include_str!("speech.rs")));
         for cmd in &cmds {
             assert!(
                 HOST_ONLY.contains(cmd) != GUEST_SAFE.contains(cmd),
@@ -3733,6 +3732,7 @@ mod tests {
         use crate::stop::{REFUSED, SAFE_WHILE_STOPPED};
         let mut cmds = handled(include_str!("lib.rs"));
         cmds.extend(handled(include_str!("voice/mod.rs")));
+        cmds.extend(handled(include_str!("speech.rs")));
         let refused: Vec<&str> = REFUSED.iter().map(|(c, _)| *c).collect();
         for cmd in &cmds {
             assert!(

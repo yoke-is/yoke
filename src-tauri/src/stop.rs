@@ -959,6 +959,11 @@ pub const REFUSED: &[(&str, &str)] = &[
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
 /// drawings, managing rooms (nothing is deleted on its own), and the stop itself.
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
+    // Read-aloud on this Mac's own voices: listing voices and stopping touch nothing else. A new
+    // reply can't start while stopped, since tts_charge is refused; tts_speak isn't.
+    "tts_voices",
+    "tts_speak",
+    "tts_stop",
     // Cancel remains available; worker::act refuses every other action while stopped.
     "worker_setup",
     // A few seconds of Bonjour browsing on the local network; it connects to no Mac and starts nothing.
