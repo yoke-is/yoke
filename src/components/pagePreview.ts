@@ -81,8 +81,9 @@ class Viewer {
       const src=await this.access.frame(this.page.src);
       if(live.get(this.key)!==this||serial!==this.serial||started!==generation||!this.access.running())return;
       const frame=h("iframe",{title:this.page.alt,sandbox:"allow-scripts allow-forms",referrerpolicy:"no-referrer",allow:"camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'"});
-      frame.addEventListener("load",()=>{if(this.frame===frame&&frame.isConnected){write(this.status,"Live page requested · redirects to another site may be blocked. Open externally if blank.");this.sync();}});
-      frame.addEventListener("error",()=>{if(this.frame===frame)this.snapshot("Unavailable. The last snapshot is still available.");});
+      frame.addEventListener("load",()=>{if(this.frame===frame&&frame.isConnected){write(this.status,"Live page requested. If it stays blank, use Open externally.");this.sync();}});
+      // Best effort: browsers rarely fire error on a frame, so the load status above carries the blank-page cue.
+      frame.addEventListener("error",()=>{if(this.frame===frame)this.snapshot("Unavailable · redirects to another site may be blocked. Open externally; the last snapshot is still available.");});
       this.frame=frame;frame.src=src;this.surface.replaceChildren(frame);
     }catch{this.snapshot("Unavailable. Open the page externally or retry.");}
     finally{if(serial===this.serial){this.pending=false;if(live.get(this.key)===this)this.sync();}}
