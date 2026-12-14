@@ -392,7 +392,7 @@ export function memoryView(p: Project): HTMLElement {
     h("header", { class: "mem-history-head" }, h("h2", {}, "Timeline"), scope, button("Newest", () => { const list = document.querySelector(".mem-timeline"); if (list) list.scrollTop = 0; })),
     savedNotes(p, got, saved, historyItems.length > 0),
     historyItems.length ? timeline(p, nav.contextOnly ? scoped : historyItems, nav.focus) : h("p", { class: "mem-note" }, emptyNote(m)));
-  const body = h("div", { class: "mem-body" }, memoryMap(graph, nav, (id) => explore(p.id, id), () => closePanel(p.id, nav), (node) => destination(p, node)), history);
+  const body = h("div", { class: "mem-body" }, memoryMap(graph, nav, (id) => explore(p.id, id), () => closePanel(p.id, nav), (node) => destination(p, node), (node) => node.item?.origin === "saved" && node.item.key === editing ? editor(p, node.item) : null), history);
   return h("main", { class: "memory" }, head(), h("p", { class: "mem-redaction" }, "When chat is sent to Sparkle, secret-looking strings are replaced with [REDACTED SECRET]. This screen may miss secrets and may also hide ordinary hashes, identifiers or paths."), sparkleNote(p, m), agentsAsk(p, m), feedbackNotes(p, m), body);
 }
 
@@ -501,7 +501,7 @@ function editor(p: Project, it: Item): HTMLElement {
   pri.value = d.priority === null ? "" : String(d.priority);
   pri.addEventListener("change", () => { d.priority = pri.value === "" ? null : Number(pri.value); remember(); });
   return h(
-    "li",
+    "div",
     { class: "mem-edit on", "data-id": it.id },
     h("div", { class: "mem-edit-head" }, memoryPill(it.key!, undefined, { project: p.id, text: it.text }), credit(it, true)),
     text,
@@ -612,7 +612,7 @@ function timeline(p: Project, items: Item[], selected: string | null): HTMLEleme
       last = d;
     }
     if (it.origin === "saved") {
-      const row = it.key === editing ? editor(p, it) : savedRow(p, it);
+      const row = savedRow(p, it);
       row.dataset.thought = `item:${it.id}`;
       row.classList.toggle("on", selected === `item:${it.id}`);
       list.append(row); continue;

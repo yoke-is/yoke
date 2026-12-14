@@ -336,6 +336,22 @@ describe("the Memory view", () => {
     expect(calls.filter(([c]) => c === "memory_read")).toHaveLength(2);
   });
 
+  it("opens a saved memory clicked in the timeline in the side panel, not inline in the list", async () => {
+    memory = { state: "no_key" };
+    const el = await drawn();
+    el.querySelector<HTMLButtonElement>('.mem-timeline [data-id="mem:never-idle"] .mem-open')!.click();
+    const after = memoryView(p);
+    const panel = after.querySelector<HTMLElement>('.side-panel[data-panel="memory"]')!;
+    expect(panel).not.toBeNull();
+    const editor = panel.querySelector<HTMLElement>('.mem-edit[data-id="mem:never-idle"]')!;
+    expect(editor.querySelector("textarea")!.value).toBe("No agent is idle");
+    expect(editor.querySelector("select")).not.toBeNull();
+    expect(editor.querySelector(".mem-pill")).not.toBeNull();
+    expect(editor.querySelector(".mem-who")).not.toBeNull();
+    expect(after.querySelector(".mem-timeline .mem-edit")).toBeNull();
+    expect(after.querySelector('.mem-timeline [data-id="mem:never-idle"]')?.classList.contains("on")).toBe(true);
+  });
+
   it("opens a memory a chat pill asked for, ready to edit, and saves its text and priority", async () => {
     memory = { state: "no_key" };
     focusMemory("never-idle");
