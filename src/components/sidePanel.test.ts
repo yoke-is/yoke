@@ -87,6 +87,35 @@ it("measures against the view it sits beside, not the whole window with the side
   expect(1000 - 232 - panelWidth()).toBe(VIEW_MIN);
 });
 
+it("tells a screen reader the widest the edge can go beside this view, not the absolute limit", async () => {
+  const win = document.createElement("div");
+  const main = document.createElement("main");
+  const panel = sidePanel({ name: "range", label: "Range", title: "Range", onClose: vi.fn() });
+  const edge = panel.querySelector<HTMLElement>(".side-panel-resize")!;
+  panel.getBoundingClientRect = () => ({ width: 420 }) as DOMRect;
+  main.getBoundingClientRect = () => ({ width: 348 }) as DOMRect;
+  win.append(main, panel);
+  document.body.append(win);
+  await new Promise((r) => requestAnimationFrame(r));
+  expect(edge.getAttribute("aria-valuemax")).toBe(String(768 - VIEW_MIN));
+  // Its saved width is wider than the cap; the stylesheet draws it at the cap, and so says the edge.
+  panel.getBoundingClientRect = () => ({ width: 448 }) as DOMRect;
+  main.getBoundingClientRect = () => ({ width: 320 }) as DOMRect;
+  edge.dispatchEvent(new FocusEvent("focus"));
+  expect(edge.getAttribute("aria-valuenow")).toBe("448");
+  panel.getBoundingClientRect = () => ({ width: 420 }) as DOMRect;
+  main.getBoundingClientRect = () => ({ width: 348 }) as DOMRect;
+  // The window grows: the range follows when the edge is reached again.
+  main.getBoundingClientRect = () => ({ width: 1100 }) as DOMRect;
+  edge.dispatchEvent(new FocusEvent("focus"));
+  expect(edge.getAttribute("aria-valuemax")).toBe("900");
+  // So narrow that both split the space: the minimum can't exceed the maximum.
+  main.getBoundingClientRect = () => ({ width: 80 }) as DOMRect;
+  edge.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+  expect(edge.getAttribute("aria-valuemax")).toBe("250");
+  expect(edge.getAttribute("aria-valuemin")).toBe("250");
+});
+
 it("caps a saved width in the stylesheets with the same minimum for the view beside it", () => {
   const css = (name: string) => readFileSync(`${__dirname}/../${name}`, "utf8");
   expect(css("styles.css")).toContain(`.window > .side-panel { max-width: max(calc((100vw - var(--side-w, 232px)) / 2), calc(100vw - var(--side-w, 232px) - ${VIEW_MIN}px)); }`);
