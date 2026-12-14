@@ -61,7 +61,9 @@ host 403 `host_only` on host routes, and Clerk being unreachable 503.
 |---|---|---|
 | `GET /api/health` | anyone, no token | 200 `{service: "yoke-relay", protocol: 2}`; the app shows room controls only for a protocol it speaks. 2 is this Clerk contract; 1 was the earlier host-token one, which Yoke 0.1.7 and older speak |
 | `GET /api/orgs/<org>` | any member of `org` (rate-limited per person) | 200 `{org, name}` from Clerk's membership answer (`name` null if the org has none). Clerk's token names an org only when two or more were granted, so the app asks here for the sign-in chip |
-| `POST /api/rooms` `{org, kind?}` | any member of `org` (rate-limited per IP) | 201 `{room, org, kind}`; the caller is the host. `kind` is `project` (the default) or `control`; anything else is 400 `bad_kind` |
+| `POST /api/rooms` `{org, kind?}` | any member of `org` (rate-limited per IP) | 201 `{room, org, kind}`; the caller is the host. `kind` is `project` (the default) or `control`; anything else is 400 `bad_kind`. One account may own 50 project rooms across all its orgs (control rooms don't count); past that it is 403 `{error: "room_quota", message}`, where `message` is the copy the app shows |
+| `GET /api/rooms` | signed in (rate-limited per person) | 200 `{rooms: [{room, org, kind, created}], quota: 50}`: the rooms the caller created and hasn't deleted, oldest first. Rooms created before the quota existed aren't listed or counted |
+| `DELETE /api/rooms/<room>` | host | 204: the room is deleted for good (members, invites, devices, backlog), every socket closes with 4005, and its quota slot is free. The room's links stop working (404) |
 | `POST /api/rooms/<room>/invites` | host | 201 `{id, secret, expires}`; single use, 7 days |
 | `DELETE /api/rooms/<room>/invites/<id>` | host | 204 |
 | `POST /api/rooms/<room>/redeem` `{invite}` | an org member with the secret | 201 `{member, name, email}`; 403 used or unknown, 410 expired, 409 for the host. Any `name` sent is ignored |
@@ -128,7 +130,7 @@ refuses it. Alerts for one room replace each other on the phone
    with 4001. A guest's `device` is ignored.
    The token's user must be the host or a member who redeemed an invite, and
    still in the room's org. Close codes: 4001 no auth in time, a bad token, or
-   not in this room; 4004 not a member of the org; 4013 Clerk unreachable (retry).
+   not in this room; 4004 not a member of the org; 4013 Clerk unreachable (retry); 4005 the host deleted the room (don't reconnect).
 2. The relay answers `{"v":1,"type":"hello","member","role","admitted","host","seq"}`
    (`role` is `host`, `remote` or `guest`; `host` is the room creator's user id:
    the `from` of the host's frames),
