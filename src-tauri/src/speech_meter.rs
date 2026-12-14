@@ -150,7 +150,7 @@ fn post(base: &str, token: &Token, operation: &str, chars: u64) -> (Charge, bool
                     balance_units,
                 }) => (Charge::Ok { balance_units }, false),
                 Ok(_) => (Charge::Unavailable, false),
-                // A cut-off answer may follow a debit; the same operation retries safely.
+                // An answer cut off or unreadable may follow a debit; the same operation retries safely.
                 Err(_) => (Charge::Unavailable, true),
             }
         }
