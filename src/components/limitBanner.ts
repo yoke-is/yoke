@@ -35,15 +35,12 @@ export function limitBar(now = Date.now()): HTMLElement | null {
 }
 
 // The bar is rebuilt on every render and poll, and a new alert node is read out again each time,
-// so screen readers hear the banner from one region outside the redrawn window instead, told only
-// when what it says changes.
-let live: HTMLElement | null = null;
+// so screen readers hear the banner from one region outside the redrawn window instead, made once
+// and empty so its first message is a change, and told only when what it says changes.
+const live = document.body.appendChild(h("div", { class: "visually-hidden limit-live", "aria-live": "assertive" }));
 function announce(b: LimitBanner | null): void {
-  if (!live?.isConnected) live = document.body.appendChild(h("div", { class: "visually-hidden limit-live" }));
   const text = announcement(b);
-  if (live.textContent === text) return;
-  live.setAttribute("aria-live", b && b.level !== "info" ? "assertive" : "polite");
-  live.textContent = text;
+  if (live.textContent !== text) live.textContent = text;
 }
 
 /** Every cook kitchen reports as paused, across the projects whose status Yoke has read. */

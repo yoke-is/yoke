@@ -29,7 +29,7 @@ describe("limitBar", () => {
     state.role = "host";
     setLimitAccounts([{ ...main, meter: { ...main.meter, windows: [{ ...main.meter.windows[0], used_percent: 82 }] } }]);
     expect(limitBar(NOW * 1000)).not.toBeNull();
-    expect(live().getAttribute("aria-live")).toBe("polite");
+    expect(live().getAttribute("aria-live")).toBe("assertive");
     setLimitAccounts([{ ...main, meter: { ...main.meter, windows: [{ ...main.meter.windows[0], used_percent: 50 }] } }]);
     expect(limitBar(NOW * 1000)).toBeNull();
     expect(live().textContent).toBe("");
