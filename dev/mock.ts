@@ -821,7 +821,7 @@ mockIPC(async (cmd, args) => {
         record(input.id,{...original,id,at:Date.now(),file:`${id}.md`,resend_of:original.id});
         localStorage.setItem(agentReceipt(id),"true");
       }
-      return agentSnapshot("chat_agent_action", input.id, thread(input.id));
+      return agentSnapshot("chat_agent_action", input.id, thread(input.id), (args as { since?: unknown }).since);
     }
     // The dock badge shows in the tab title; banners are kept in window.__banners, and
     // window.__clickBanner(i) stands in for a click on one.

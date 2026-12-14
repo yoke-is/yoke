@@ -1203,15 +1203,23 @@ async fn chat_agent_action(
     message: String,
     action: chat::AgentAction,
     confirm: bool,
+    since: Option<u64>,
 ) -> R<Polled> {
     let host = g.mode() == guest::Mode::Host;
     let t = Arc::clone(t.inner());
     let s = Arc::clone(s.inner());
     blocking(&b, move |b| {
-        Ok(
-            t.agent_action(b, &id, &message, action, host, confirm, &|| !s.is_stopped())?
-                .refer_images(&id),
-        )
+        Ok(t.agent_action_since(
+            b,
+            &id,
+            &message,
+            action,
+            host,
+            confirm,
+            &|| !s.is_stopped(),
+            since,
+        )?
+        .refer_images(&id))
     })
     .await
 }
