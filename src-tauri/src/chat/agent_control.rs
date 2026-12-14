@@ -1,0 +1,848 @@
+//! Host controls operate on recorded outgoing requests, never on activity-only rows.
+use super::*;
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentAction {
+    Cancel,
+    Resend,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AgentRequestState {
+    pub id: String,
+    pub state: &'static str,
+    pub can_cancel: bool,
+    pub can_resend: bool,
+    pub can_poll: bool,
+    pub resend_id: Option<String>,
+}
+
+/// What request states need from a thread, kept up to date from the lines appended after
+/// byte `read`, so a poll reads only the new end of the file.
+#[derive(Default)]
+pub(super) struct RequestIndex {
+    read: u64,
+    /// Eligible outgoing requests (id, sent at), oldest first.
+    requests: Vec<(String, u64)>,
+    finished: HashSet<String>,
+    cancelled: HashSet<String>,
+    /// Original request id → the first resend of it.
+    resends: HashMap<String, String>,
+    /// Cancelled request id → whether its notice was confirmed. The receipt is written once,
+    /// while the request is held, so once read outside that it never changes.
+    cancel_receipts: HashMap<String, bool>,
+}
+
+impl RequestIndex {
+    fn add(&mut self, event: &Event, thread: &str) {
+        if eligible(event, thread) {
+            if let Event::AgentChat { id, at, .. } = event {
+                self.requests.push((id.clone(), *at));
+            }
+        }
+        match event {
+            Event::AgentChat {
+                reply_to: Some(request),
+                is_final: true,
+                ..
+            } => {
+                self.finished.insert(request.clone());
+            }
+            Event::Cancelled { id, .. } => {
+                self.cancelled.insert(id.clone());
+            }
+            _ => {}
+        }
+        if let Event::AgentChat {
+            id,
+            resend_of: Some(old),
+            ..
+        } = event
+        {
+            self.resends
+                .entry(old.clone())
+                .or_insert_with(|| id.clone());
+        }
+    }
+}
+
+pub(super) struct Active<'a> {
+    set: &'a Mutex<HashSet<String>>,
+    key: String,
+}
+impl Drop for Active<'_> {
+    fn drop(&mut self) {
+        self.set
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.key);
+    }
+}
+
+fn eligible(event: &Event, thread: &str) -> bool {
+    matches!(event, Event::AgentChat {id,from,reply_to:None,request_hash:Some(_),..} if from.project==thread && check_name(id).is_ok())
+}
+
+impl Threads {
+    pub(super) fn agent_enter(&self, thread: &str, id: &str) -> Result<Active<'_>> {
+        let key = format!("{thread}/{id}");
+        if !self
+            .cancelling
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.clone())
+        {
+            return Err(BridgeError::Invalid(
+                "this request is already being updated".into(),
+            ));
+        }
+        Ok(Active {
+            set: &self.cancelling,
+            key,
+        })
+    }
+
+    fn cancellation_path(&self, id: &str) -> PathBuf {
+        self.dir
+            .join("agent-cancellations")
+            .join(format!("{id}.json"))
+    }
+
+    /// What followed cursor `since` (the whole thread without one), with the host's request
+    /// controls, which depend on the whole thread.
+    pub(super) fn snapshot(
+        &self,
+        thread: &str,
+        since: Option<u64>,
+        errors: Vec<(String, String)>,
+    ) -> Result<Polled> {
+        let mut polled = self.polled(thread, since, errors)?;
+        polled.agent_requests = self.agent_requests(thread)?;
+        Ok(polled)
+    }
+
+    /// The thread's outgoing requests and their controls. Only lines appended since the last
+    /// call are read; a file that no longer continues where it left off is read again whole.
+    pub fn agent_requests(&self, thread: &str) -> io::Result<Vec<AgentRequestState>> {
+        let mut indexes = self.requests.lock().unwrap_or_else(|e| e.into_inner());
+        let index = indexes.entry(thread.to_string()).or_default();
+        let (lines, read, full) = self.read_lines(thread, Some(index.read))?;
+        if full {
+            *index = RequestIndex::default();
+        }
+        for (_, event) in &lines {
+            index.add(event, thread);
+        }
+        index.read = read;
+        let requests = std::mem::take(&mut index.requests);
+        let states = requests
+            .iter()
+            .map(|(id, at)| self.request_state(thread, index, id, *at))
+            .collect();
+        index.requests = requests;
+        Ok(states)
+    }
+
+    fn request_state(
+        &self,
+        thread: &str,
+        index: &mut RequestIndex,
+        id: &str,
+        at: u64,
+    ) -> AgentRequestState {
+        let busy = self
+            .cancelling
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&format!("{thread}/{id}"));
+        let resend_id = index.resends.get(id).cloned();
+        let state = if index.finished.contains(id) {
+            "finished"
+        } else if index.cancelled.contains(id) {
+            if busy {
+                "cancelling"
+            } else if *index
+                .cancel_receipts
+                .entry(id.to_string())
+                .or_insert_with(|| {
+                    fs::read(self.cancellation_path(id))
+                        .ok()
+                        .and_then(|bytes| serde_json::from_slice::<bool>(&bytes).ok())
+                        == Some(true)
+                })
+            {
+                "cancel_requested"
+            } else {
+                "cancel_unconfirmed"
+            }
+        } else if now_ms().saturating_sub(at) >= POLL_FOR_MS {
+            "expired"
+        } else if busy && !self.dispatch_path(id).exists() {
+            "sending"
+        } else if self.dispatch_confirmed(id) {
+            "open"
+        } else {
+            "uncertain"
+        };
+        let active = matches!(state, "open" | "uncertain");
+        AgentRequestState {
+            id: id.to_string(),
+            state,
+            can_cancel: active,
+            can_resend: state == "uncertain" && resend_id.is_none(),
+            can_poll: active || state == "sending",
+            resend_id,
+        }
+    }
+
+    /// A host action is reserved in the log before external work. Restart never
+    /// turns an unconfirmed attempt into an automatic second dispatch.
+    #[allow(clippy::too_many_arguments)]
+    pub fn agent_action(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        message: &str,
+        action: AgentAction,
+        host: bool,
+        confirm: bool,
+        deliver: &dyn Fn() -> bool,
+    ) -> Result<Polled> {
+        self.agent_action_since(
+            bridge, thread, message, action, host, confirm, deliver, None,
+        )
+    }
+
+    /// `agent_action`, answering with only what was recorded after cursor `since`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn agent_action_since(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        message: &str,
+        action: AgentAction,
+        host: bool,
+        confirm: bool,
+        deliver: &dyn Fn() -> bool,
+        since: Option<u64>,
+    ) -> Result<Polled> {
+        if !host {
+            return Err(BridgeError::Invalid(
+                "only the host can update agent requests".into(),
+            ));
+        }
+        check_name(message)?;
+        let active = self.agent_enter(thread, message)?;
+        let result = self.perform_agent_action(bridge, thread, message, action, confirm, deliver);
+        drop(active);
+        result?;
+        self.snapshot(thread, since, Vec::new())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn perform_agent_action(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        message: &str,
+        action: AgentAction,
+        confirm: bool,
+        deliver: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        let events = self.load(thread)?;
+        let original = events
+            .iter()
+            .find(|e| eligible(e, thread) && matches!(e,Event::AgentChat {id,..} if id==message))
+            .ok_or_else(|| BridgeError::Invalid("no outgoing agent request here".into()))?;
+        let cancelled = events
+            .iter()
+            .any(|e| matches!(e,Event::Cancelled {id,..} if id==message));
+        if matches!(action, AgentAction::Cancel) && cancelled {
+            return Ok(());
+        }
+        if matches!(action, AgentAction::Resend)
+            && events
+                .iter()
+                .any(|e| matches!(e,Event::AgentChat {resend_of:Some(id),..} if id==message))
+        {
+            return Ok(());
+        }
+        if !open_messages(&events, now_ms())
+            .iter()
+            .any(|(id, _)| id == message)
+        {
+            return Err(BridgeError::Invalid(
+                "this request is no longer open".into(),
+            ));
+        }
+        match action {
+            AgentAction::Resend => {
+                if self.dispatch_confirmed(message) {
+                    return Err(BridgeError::Invalid(
+                        "delivery was confirmed; wait for its reply".into(),
+                    ));
+                }
+                if !confirm {
+                    return Err(BridgeError::Invalid(
+                        "confirm that the recipient may already have the first request".into(),
+                    ));
+                }
+                if !deliver() {
+                    return Err(BridgeError::Invalid("requests are paused by Stop".into()));
+                }
+                self.resend_agent(
+                    bridge,
+                    &bridge.store().get_project(thread)?,
+                    original,
+                    deliver,
+                )
+            }
+            AgentAction::Cancel => {
+                let Event::AgentChat { to, from, text, .. } = original else {
+                    unreachable!()
+                };
+                let target = bridge.store().get_project(&to.project)?;
+                let chief = if target.chief.trim().is_empty() {
+                    "Concierge"
+                } else {
+                    target.chief.trim()
+                };
+                let cook = (to.project == thread && to.name != chief).then_some(to.name.as_str());
+                {
+                    let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
+                    if !self
+                        .open_messages(thread)?
+                        .iter()
+                        .any(|(id, _)| id == message)
+                    {
+                        return Err(BridgeError::Invalid(
+                            "this request is no longer open".into(),
+                        ));
+                    }
+                    self.append(
+                        thread,
+                        &[Event::Cancelled {
+                            id: message.into(),
+                            at: now_ms(),
+                        }],
+                    )?;
+                }
+                let quoted = format!("Agent request from {}: {}", from.name, text);
+                let confirmed = bridge
+                    .cancel_to_sous(&target, message, &quoted, cook)
+                    .is_ok();
+                crate::store::write_json(&self.cancellation_path(message), &confirmed)?;
+                Ok(())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::tests::Rig;
+
+    fn setup() -> (Rig, Project, Threads, String) {
+        let rig = Rig::new();
+        let source = rig.project("box", "ad", "/");
+        let source = rig.bridge.store().set_chief(&source.id, "AD").unwrap();
+        let target = rig.project("box", "ap", "/");
+        rig.bridge.store().set_chief(&target.id, "AP").unwrap();
+        let threads = Threads::new(rig.bridge.store().dir());
+        let out = rig.dir.path().join(".yoke/outbox").join(&source.id);
+        fs::create_dir_all(&out).unwrap();
+        fs::write(
+            out.join("ask.md"),
+            format!(
+                "{}\n{}",
+                agent::MARKER,
+                serde_json::json!({"from":"AD","text":"@AP check the build"})
+            ),
+        )
+        .unwrap();
+        let result = threads.outbox(&rig.bridge, &source.id).unwrap();
+        let id = result.agent_requests[0].id.clone();
+        (rig, source, threads, id)
+    }
+    fn uncertain(t: &Threads, id: &str) {
+        fs::remove_file(t.dir.join("agent-dispatches").join(format!("{id}.json"))).unwrap();
+    }
+    fn tickets(rig: &Rig) -> usize {
+        rig.calls().iter().filter(|a| a[0] == "ticket").count()
+    }
+    fn state(t: &Threads, p: &Project, id: &str) -> AgentRequestState {
+        t.snapshot(&p.id, None, vec![])
+            .unwrap()
+            .agent_requests
+            .into_iter()
+            .find(|s| s.id == id)
+            .unwrap()
+    }
+
+    #[test]
+    fn an_idle_poll_keeps_request_states_without_rereading_the_thread() {
+        let (rig, p, t, id) = setup();
+        let image = format!("![shot](data:image/png;base64,{})", "A".repeat(2 << 20));
+        t.append(
+            &p.id,
+            &[Event::Posted {
+                id: "01IMAGE".into(),
+                at: 1,
+                file: "shot.md".into(),
+                text: image,
+            }],
+        )
+        .unwrap();
+        let first = t.outbox_since(&rig.bridge, &p.id, &|| true, None).unwrap();
+        let read = || t.read.swap(0, std::sync::atomic::Ordering::Relaxed);
+        read();
+        let idle = t
+            .outbox_since(&rig.bridge, &p.id, &|| true, first.cursor)
+            .unwrap();
+        assert!(idle.events.is_empty());
+        assert_eq!(idle.agent_requests[0].state, "open");
+        assert!(read() < 1024, "an idle poll read the 2 MB thread");
+
+        t.append(
+            &p.id,
+            &[Event::Cancelled {
+                id: id.clone(),
+                at: now_ms(),
+            }],
+        )
+        .unwrap();
+        let next = t
+            .outbox_since(&rig.bridge, &p.id, &|| true, idle.cursor)
+            .unwrap();
+        assert_eq!(next.agent_requests[0].state, "cancel_unconfirmed");
+        assert!(
+            read() < 1024,
+            "a poll with one new line read the 2 MB thread"
+        );
+        // A window without a cursor still gets every request.
+        let whole = t.outbox_since(&rig.bridge, &p.id, &|| true, None).unwrap();
+        assert_eq!(whole.agent_requests.len(), 1);
+    }
+
+    #[test]
+    fn request_states_follow_a_thread_file_that_was_replaced() {
+        let (_rig, p, t, id) = setup();
+        assert_eq!(t.agent_requests(&p.id).unwrap()[0].id, id);
+        fs::remove_file(t.path(&p.id)).unwrap();
+        assert!(t.agent_requests(&p.id).unwrap().is_empty());
+        t.append(&p.id, &[Event::Cancelled { id, at: 1 }]).unwrap();
+        assert!(t.agent_requests(&p.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn only_an_attempt_without_an_outcome_shows_as_sending() {
+        let (_rig, p, t, id) = setup();
+        let held = t.agent_enter(&p.id, &id).unwrap();
+        assert_eq!(state(&t, &p, &id).state, "open");
+        crate::store::write_json(&t.dispatch_path(&id), &false).unwrap();
+        assert_eq!(state(&t, &p, &id).state, "uncertain");
+        fs::remove_file(t.dispatch_path(&id)).unwrap();
+        assert_eq!(state(&t, &p, &id).state, "sending");
+        drop(held);
+        assert_eq!(state(&t, &p, &id).state, "uncertain");
+    }
+
+    #[test]
+    fn cancel_notifies_the_target_once_and_survives_restart() {
+        let (rig, p, t, id) = setup();
+        assert!(state(&t, &p, &id).can_cancel);
+        t.agent_action(
+            &rig.bridge,
+            &p.id,
+            &id,
+            AgentAction::Cancel,
+            true,
+            false,
+            &|| false,
+        )
+        .unwrap();
+        t.agent_action(
+            &rig.bridge,
+            &p.id,
+            &id,
+            AgentAction::Cancel,
+            true,
+            false,
+            &|| true,
+        )
+        .unwrap();
+        let reopened = Threads::new(rig.bridge.store().dir());
+        reopened
+            .agent_action(
+                &rig.bridge,
+                &p.id,
+                &id,
+                AgentAction::Cancel,
+                true,
+                false,
+                &|| true,
+            )
+            .unwrap();
+        let calls = rig.calls();
+        let notice: Vec<_> = calls
+            .iter()
+            .filter(|a| a.iter().any(|s| s == "--notice"))
+            .collect();
+        assert_eq!(notice.len(), 1);
+        assert!(notice[0].iter().any(|s| s == "ap"));
+        assert!(notice[0].last().unwrap().contains(&id));
+        assert!(notice[0].last().unwrap().contains("Agent request from AD"));
+        let result = reopened.snapshot(&p.id, None, vec![]).unwrap();
+        assert_eq!(
+            result
+                .events
+                .iter()
+                .filter(|e| matches!(e, Event::Cancelled { .. }))
+                .count(),
+            1
+        );
+        assert_eq!(state(&reopened, &p, &id).state, "cancel_requested");
+        assert!(!state(&reopened, &p, &id).can_poll);
+        assert_eq!(tickets(&rig), 2);
+    }
+
+    #[test]
+    fn a_settled_cancellation_is_read_once_not_on_every_poll() {
+        let (rig, p, t, id) = setup();
+        t.agent_action(
+            &rig.bridge,
+            &p.id,
+            &id,
+            AgentAction::Cancel,
+            true,
+            false,
+            &|| true,
+        )
+        .unwrap();
+        assert_eq!(state(&t, &p, &id).state, "cancel_requested");
+        // A poll that read the receipt again would now report the cancellation unconfirmed.
+        fs::write(t.cancellation_path(&id), "not json").unwrap();
+        assert_eq!(state(&t, &p, &id).state, "cancel_requested");
+        assert_eq!(
+            state(&Threads::new(rig.bridge.store().dir()), &p, &id).state,
+            "cancel_unconfirmed"
+        );
+    }
+
+    #[test]
+    fn an_action_with_a_cursor_answers_with_only_the_new_lines() {
+        let (rig, p, t, id) = setup();
+        let before = t.snapshot(&p.id, None, vec![]).unwrap();
+        let answer = t
+            .agent_action_since(
+                &rig.bridge,
+                &p.id,
+                &id,
+                AgentAction::Cancel,
+                true,
+                false,
+                &|| true,
+                before.cursor,
+            )
+            .unwrap();
+        assert!(matches!(answer.events.as_slice(), [Event::Cancelled { id: c, .. }] if *c == id));
+        assert_eq!(
+            answer
+                .agent_requests
+                .iter()
+                .find(|r| r.id == id)
+                .unwrap()
+                .state,
+            "cancel_requested"
+        );
+    }
+
+    fn quote(path: &Path) -> String {
+        format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
+    }
+
+    #[test]
+    fn cancellation_is_durable_before_the_notice_leaves() {
+        let (rig, p, t, id) = setup();
+        let script = rig.dir.path().join("kitchen");
+        let original = fs::read_to_string(&script).unwrap();
+        let marker = rig.dir.path().join("reserved-before-notice");
+        let prefix = format!(
+            r#"ticket) case " $* " in *" --notice "*) grep -q '"type":"cancelled"' {} && touch {} ;; esac; echo"#,
+            quote(&t.path(&p.id)),
+            quote(&marker)
+        );
+        fs::write(&script, original.replace("ticket) echo", &prefix)).unwrap();
+        t.agent_action(
+            &rig.bridge,
+            &p.id,
+            &id,
+            AgentAction::Cancel,
+            true,
+            false,
+            &|| true,
+        )
+        .unwrap();
+        assert!(marker.exists());
+    }
+
+    #[test]
+    fn an_uncertain_resend_is_not_repeated_after_restart() {
+        let (rig, p, t, id) = setup();
+        uncertain(&t, &id);
+        let attempts = rig.dir.path().join("failed-attempts");
+        fs::write(
+            rig.dir.path().join("kitchen"),
+            format!(
+                "#!/bin/sh\nprintf 'attempt\\n' >> {}\nexit 1\n",
+                quote(&attempts)
+            ),
+        )
+        .unwrap();
+        let first = t
+            .agent_action(
+                &rig.bridge,
+                &p.id,
+                &id,
+                AgentAction::Resend,
+                true,
+                true,
+                &|| true,
+            )
+            .unwrap();
+        let new = first
+            .agent_requests
+            .iter()
+            .find(|s| s.id == id)
+            .unwrap()
+            .resend_id
+            .clone()
+            .unwrap();
+        assert_eq!(state(&t, &p, &new).state, "uncertain");
+        let reopened = Threads::new(rig.bridge.store().dir());
+        reopened
+            .agent_action(
+                &rig.bridge,
+                &p.id,
+                &id,
+                AgentAction::Resend,
+                true,
+                true,
+                &|| true,
+            )
+            .unwrap();
+        assert_eq!(fs::read_to_string(attempts).unwrap().lines().count(), 1);
+    }
+
+    #[test]
+    fn a_reserved_cancel_without_receipt_stays_unconfirmed_and_is_not_repeated() {
+        let (rig, p, t, id) = setup();
+        t.append(
+            &p.id,
+            &[Event::Cancelled {
+                id: id.clone(),
+                at: now_ms(),
+            }],
+        )
+        .unwrap();
+        let reopened = Threads::new(rig.bridge.store().dir());
+        assert_eq!(state(&reopened, &p, &id).state, "cancel_unconfirmed");
+        reopened
+            .agent_action(
+                &rig.bridge,
+                &p.id,
+                &id,
+                AgentAction::Cancel,
+                true,
+                false,
+                &|| true,
+            )
+            .unwrap();
+        assert_eq!(tickets(&rig), 1);
+    }
+
+    #[test]
+    fn failed_cancellation_is_not_reported_as_delivered() {
+        let (rig, p, t, id) = setup();
+        fs::write(rig.dir.path().join("kitchen"), "#!/bin/sh\nexit 1\n").unwrap();
+        t.agent_action(
+            &rig.bridge,
+            &p.id,
+            &id,
+            AgentAction::Cancel,
+            true,
+            false,
+            &|| true,
+        )
+        .unwrap();
+        assert_eq!(state(&t, &p, &id).state, "cancel_unconfirmed");
+    }
+
+    #[test]
+    fn uncertain_resend_requires_confirmation_and_has_one_new_id_after_restart() {
+        let (rig, p, t, id) = setup();
+        uncertain(&t, &id);
+        assert_eq!(state(&t, &p, &id).state, "uncertain");
+        assert!(t
+            .agent_action(
+                &rig.bridge,
+                &p.id,
+                &id,
+                AgentAction::Resend,
+                true,
+                false,
+                &|| true
+            )
+            .is_err());
+        assert_eq!(tickets(&rig), 1);
+        let result = t
+            .agent_action(
+                &rig.bridge,
+                &p.id,
+                &id,
+                AgentAction::Resend,
+                true,
+                true,
+                &|| true,
+            )
+            .unwrap();
+        let new = result
+            .agent_requests
+            .iter()
+            .find(|s| s.id == id)
+            .unwrap()
+            .resend_id
+            .clone()
+            .unwrap();
+        assert_ne!(id, new);
+        assert_eq!(state(&t, &p, &new).state, "open");
+        let reopened = Threads::new(rig.bridge.store().dir());
+        reopened
+            .agent_action(
+                &rig.bridge,
+                &p.id,
+                &id,
+                AgentAction::Resend,
+                true,
+                true,
+                &|| true,
+            )
+            .unwrap();
+        assert_eq!(state(&reopened, &p, &id).resend_id, Some(new.clone()));
+        assert_eq!(tickets(&rig), 2);
+        reopened
+            .agent_action(
+                &rig.bridge,
+                &p.id,
+                &id,
+                AgentAction::Cancel,
+                true,
+                false,
+                &|| false,
+            )
+            .unwrap();
+        assert_eq!(state(&reopened, &p, &id).state, "cancel_requested");
+        assert!(state(&reopened, &p, &new).can_cancel);
+        assert_eq!(tickets(&rig), 3);
+    }
+
+    #[test]
+    fn final_replies_disable_both_actions_and_guests_are_denied() {
+        let (rig, p, t, id) = setup();
+        uncertain(&t, &id);
+        for action in [AgentAction::Cancel, AgentAction::Resend] {
+            assert!(t
+                .agent_action(&rig.bridge, &p.id, &id, action, false, true, &|| true)
+                .is_err());
+        }
+        let replies = rig.dir.path().join(".yoke/replies");
+        fs::create_dir_all(&replies).unwrap();
+        fs::write(replies.join(format!("{id}.md")), "Done").unwrap();
+        t.poll(&rig.bridge, &p.id).unwrap();
+        assert_eq!(state(&t, &p, &id).state, "finished");
+        for action in [AgentAction::Cancel, AgentAction::Resend] {
+            assert!(t
+                .agent_action(&rig.bridge, &p.id, &id, action, true, true, &|| true)
+                .is_err());
+        }
+        assert_eq!(tickets(&rig), 1);
+    }
+
+    #[test]
+    fn resend_obeys_stop_and_never_retargets_a_changed_recipient() {
+        let (rig, p, t, id) = setup();
+        uncertain(&t, &id);
+        assert!(t
+            .agent_action(
+                &rig.bridge,
+                &p.id,
+                &id,
+                AgentAction::Resend,
+                true,
+                true,
+                &|| false
+            )
+            .is_err());
+        let target = rig
+            .bridge
+            .store()
+            .load_projects()
+            .unwrap()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.chief == "AP")
+            .unwrap();
+        rig.bridge
+            .store()
+            .set_chief(&target.id, "Someone else")
+            .unwrap();
+        assert!(t
+            .agent_action(
+                &rig.bridge,
+                &p.id,
+                &id,
+                AgentAction::Resend,
+                true,
+                true,
+                &|| true
+            )
+            .is_err());
+        assert_eq!(tickets(&rig), 1);
+    }
+
+    #[test]
+    fn concurrent_resend_clicks_dispatch_only_once() {
+        let (rig, p, t, id) = setup();
+        uncertain(&t, &id);
+        std::thread::scope(|scope| {
+            let a = scope.spawn(|| {
+                t.agent_action(
+                    &rig.bridge,
+                    &p.id,
+                    &id,
+                    AgentAction::Resend,
+                    true,
+                    true,
+                    &|| true,
+                )
+            });
+            let b = scope.spawn(|| {
+                t.agent_action(
+                    &rig.bridge,
+                    &p.id,
+                    &id,
+                    AgentAction::Resend,
+                    true,
+                    true,
+                    &|| true,
+                )
+            });
+            let a = a.join().unwrap();
+            let b = b.join().unwrap();
+            assert!(a.is_ok() || b.is_ok());
+        });
+        assert_eq!(tickets(&rig), 2);
+    }
+}

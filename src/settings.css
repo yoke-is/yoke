@@ -3,14 +3,13 @@
 .settings-nav { position: sticky; top: 12px; display: flex; flex-direction: column; gap: 2px; max-height: calc(100vh - 180px); overflow-y: auto; padding: 6px 0; }
 .settings .settings-nav button { border: 0; background: none; padding: 6px 10px; text-align: left; color: var(--ink-2); }
 .settings .settings-nav button:hover { background: var(--side); }
-.settings .settings-nav button[aria-current] { background: var(--side); color: var(--ink); box-shadow: inset 3px 0 var(--amber); font-weight: 600; }
+.settings .settings-nav button[aria-current] { background: var(--side); color: var(--ink); font-weight: 600; }
 .settings-content { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
 .settings-content > section { scroll-margin-top: 16px; }
 @media (max-width: 700px) {
   .settings-layout { grid-template-columns: 126px minmax(0, 1fr); gap: 14px; }
   .settings .settings-nav button { padding: 6px 8px; }
 }
-.settings-head { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); padding-bottom: 12px; }
 .settings h2 { font-size: 15px; margin: 18px 0 4px; }
 .settings .help { color: var(--ink-2); margin: 0 0 10px; }
 .settings .row { display: flex; gap: 8px; align-items: center; }
@@ -50,13 +49,35 @@
 .settings .phone-paired .help { margin: 0 0 8px; }
 .settings .phone-list { list-style: none; margin: 0 0 14px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .settings .phone-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; max-width: 420px; }
+.settings .room-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.settings .room-rows li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; max-width: 640px; }
+.settings .room-rows .row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.settings button.danger { color: var(--danger); }
 .settings .voiceprint p { margin: 0 0 10px; }
-.settings .voiceprint .passage blockquote { margin: 0 0 12px; padding: 10px 14px; border-left: 3px solid var(--amber); background: var(--side); font-size: 15px; line-height: 1.5; color: var(--ink); }
+.settings .voiceprint .passage blockquote { margin: 0 0 12px; padding: 10px 14px; background: var(--side); font-size: 15px; line-height: 1.5; color: var(--ink); }
 .settings .instruction-updates h3 { font-size: 13.5px; margin: 14px 0 4px; }
 .settings .instruction-updates ol { margin: 0 0 8px; padding: 0 0 0 20px; display: flex; flex-direction: column; gap: 10px; }
 .settings .instruction-updates li { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
 .settings .instruction-updates li p { margin: 0 0 6px; }
-.settings .instruction-updates blockquote { margin: 0 0 8px; padding: 6px 10px; border-left: 3px solid var(--amber); background: var(--side); white-space: pre-wrap; overflow-wrap: anywhere; }
-.settings .instruction-updates li.accepted blockquote, .settings .instruction-updates li.skipped blockquote { border-left-color: var(--line); }
+.settings .instruction-updates blockquote { margin: 0 0 8px; padding: 6px 10px; background: var(--side); white-space: pre-wrap; overflow-wrap: anywhere; }
 .settings .instruction-updates .muted { color: var(--ink-2); }
 .settings .instruction-updates button.link { border: 0; padding: 0; background: none; color: var(--ink); text-decoration: underline; text-align: left; overflow-wrap: anywhere; }
+.settings .moment-noise { overflow-x: auto; }
+.settings .moment-noise h3 { font-size: 13.5px; margin: 14px 0 4px; }
+.settings .moment-noise table { border-collapse: collapse; width: 100%; min-width: 500px; font-size: 12.5px; }
+.settings .moment-noise th, .settings .moment-noise td { text-align: left; padding: 6px 10px 6px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+
+.settings .autonomy { border: 1px solid var(--line); border-radius: 8px; padding: 16px; background: var(--white); }
+.settings .autonomy-title { font-size: 18px; color: var(--ink); }
+.settings .autonomy-track { width: 100%; padding: 5px 0; border-bottom: 2px solid transparent; }
+.settings .autonomy-track.custom { border-bottom: 2px dotted var(--muted); }
+.settings .autonomy input[type=range] { width: 100%; accent-color: var(--ink); padding: 0; }
+.settings .autonomy-levels { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--muted); }
+.settings .autonomy details { margin: 12px 0; }
+.settings .autonomy summary { cursor: pointer; font-weight: 500; }
+.settings .autonomy details label { margin-top: 8px; }
+.settings .autonomy dl { display: grid; grid-template-columns: auto 1fr; gap: 8px 14px; font-size: 12px; }
+.settings .autonomy dt { font-weight: 600; }
+.settings .autonomy dd { margin: 0; }
+.settings .autonomy-overrides { margin: 8px 0; padding-left: 18px; font-size: 12px; }
+.settings .credit-balance { margin: 4px 0; font: 600 20px/1.3 var(--display); color: var(--ink); }

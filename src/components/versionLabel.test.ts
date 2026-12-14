@@ -11,6 +11,8 @@ const call = vi.fn(async (cmd: string, a?: unknown) => {
   return null;
 });
 vi.mock("../app", () => ({ call, render: vi.fn() }));
+const reviewAutonomyAfterUpdate = vi.fn();
+vi.mock("./autonomyReview", () => ({ reviewAutonomyAfterUpdate }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
 async function launch() {
@@ -25,6 +27,7 @@ describe("what's new", () => {
   beforeEach(() => {
     vi.resetModules();
     call.mockClear();
+    reviewAutonomyAfterUpdate.mockClear();
     backend = { whats_new: ({ again }) => (again ? notes : null) };
   });
 
@@ -76,23 +79,24 @@ describe("what's new", () => {
 
   it("Escape closes an enlarged demo first, then the dialog", async () => {
     backend.whats_new = () => ({ version: "0.2.0", notes: "### Agents\n- **Rows:** one line. <!-- demo:agent-row -->" });
-    const { whatsNewModal } = await launch();
+    const { whatsNewModal, escapeWhatsNew } = await launch();
     const modal = whatsNewModal()!;
     document.body.replaceChildren(modal);
     modal.querySelector<HTMLElement>(".demo-open")!.click();
     expect(modal.querySelector(".demo-zoom")).not.toBeNull();
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(escapeWhatsNew()).toBe(true);
     expect(modal.querySelector(".demo-zoom")).toBeNull();
     expect(whatsNewModal()).not.toBeNull();
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(escapeWhatsNew()).toBe(true);
     expect(whatsNewModal()).toBeNull();
+    expect(escapeWhatsNew()).toBe(false);
     document.body.replaceChildren();
   });
 
   it("closes on Escape and on a click outside, but not on a click inside", async () => {
     backend.whats_new = () => notes;
-    const { whatsNewModal } = await launch();
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    const { whatsNewModal, escapeWhatsNew } = await launch();
+    expect(escapeWhatsNew()).toBe(true);
     expect(whatsNewModal()).toBeNull();
     backend.whats_new = () => notes;
     const again = await launch();
@@ -110,5 +114,20 @@ describe("what's new", () => {
     await vi.waitFor(() => expect(whatsNewModal()).not.toBeNull());
     expect(call).toHaveBeenCalledWith("whats_new", { again: true });
     expect(call).toHaveBeenCalledWith("update_check");
+  });
+
+  it("offers the autonomy review only when What's new opens by itself after an update", async () => {
+    const quiet = await launch();
+    (quiet.versionLabel()!.querySelector("button.version") as HTMLElement).click();
+    await vi.waitFor(() => expect(quiet.whatsNewModal()).not.toBeNull());
+    expect(reviewAutonomyAfterUpdate).not.toHaveBeenCalled();
+
+    vi.resetModules();
+    backend.whats_new = () => notes;
+    const updated = await launch();
+    expect(reviewAutonomyAfterUpdate).toHaveBeenCalledTimes(1);
+    expect(updated.upgradeNoticeOpen()).toBe(true);
+    updated.whatsNewModal()!.querySelector<HTMLElement>("[aria-label=Close]")!.click();
+    expect(updated.upgradeNoticeOpen()).toBe(false);
   });
 });
