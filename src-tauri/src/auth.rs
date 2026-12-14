@@ -19,6 +19,11 @@ const SCOPES: &str = "openid profile email offline_access user:org:read";
 /// How long a browser tab can sit before sign-in gives up on it.
 const SIGN_IN_WAIT: Duration = Duration::from_secs(300);
 
+/// What a deletion says when the Keychain kept the deleted account's sign-in: Clerk refuses
+/// that token now, and the next use of it forgets it here.
+const FORGET_FAILED: &str =
+    "Yoke couldn't remove its saved sign-in from this Mac; it is dropped the next time Yoke uses it.";
+
 /// What a confirmation says when someone else signed in after it opened.
 const ACCOUNT_CHANGED: &str = "A different account is signed in now. Close this and try again.";
 
@@ -339,6 +344,9 @@ impl Auth {
     }
 
     /// The signed-in person, refused when it is no longer the one a confirmation was shown for.
+    /// Account actions run entirely under the auth lock, network calls included: nothing can
+    /// sign someone else in between this check and forgetting the session. Other auth calls
+    /// and Memory writes wait for the action, which the person is watching finish.
     fn confirm(&mut self, expected: &str) -> Result<Person, AuthError> {
         let person = self.person()?.ok_or(AuthError::SignedOut)?;
         if person.user_id != expected {
@@ -376,8 +384,23 @@ impl Auth {
         delete(&token).map_err(AuthError::Account)?;
         let cleared = clear(&person.user_id);
         // The account is gone, so its session is too, whatever happened to the local files.
-        self.forget()?;
-        cleared.map_err(|e| AuthError::Account(format!("Your account was deleted. {e}")))
+        // Whatever fails from here on, the person hears first that the account is gone.
+        let forgot = self.forget();
+        let mut left = Vec::new();
+        if let Err(e) = cleared {
+            left.push(e);
+        }
+        if forgot.is_err() {
+            left.push(FORGET_FAILED.to_string());
+        }
+        if left.is_empty() {
+            Ok(())
+        } else {
+            Err(AuthError::Account(format!(
+                "Your account was deleted. {}",
+                left.join(" ")
+            )))
+        }
     }
 
     /// Revoke the refresh token at Clerk, then forget it here even if Clerk can't be reached.
@@ -1280,6 +1303,38 @@ mod tests {
             .unwrap_err();
         assert_eq!(e.to_string(), "Your account was deleted. Couldn't remove.");
         assert_eq!(vault.get().unwrap(), None);
+    }
+
+    #[test]
+    fn a_deleted_account_says_so_first_even_when_the_keychain_keeps_its_sign_in() {
+        #[derive(Clone, Default)]
+        struct Stuck(Mem);
+        impl Vault for Stuck {
+            fn get(&self) -> Result<Option<String>, String> {
+                self.0.get()
+            }
+            fn set(&self, t: &str) -> Result<(), String> {
+                self.0.set(t)
+            }
+            fn clear(&self) -> Result<(), String> {
+                Err("keychain locked".into())
+            }
+        }
+        let (cfg, _) = clerk_ok();
+        let vault = Stuck::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault));
+        let e = auth
+            .delete_account("user_1", |_| Ok(()), |_| Err("Couldn't remove.".into()))
+            .unwrap_err();
+        assert_eq!(
+            e,
+            AuthError::Account(format!(
+                "Your account was deleted. Couldn't remove. {FORGET_FAILED}"
+            ))
+        );
+        assert!(!e.to_string().contains("keychain locked"));
+        assert_eq!(auth.local_user(), Ok(LocalUser::Unresolved));
     }
 
     #[test]

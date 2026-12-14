@@ -620,7 +620,9 @@ pub fn read_held(
         if !still_on() {
             off()?;
         }
-        // Nor once the person who started it is no longer the one signed in.
+        // Nor once the person who started it is no longer the one signed in. Best effort: a
+        // sign-out landing after this check can still let this one send through, but what
+        // comes back is never kept for them.
         hold(&mut || Ok(()))?;
         let reused = cache.open.is_some();
         let mut open = match cache.open.take() {
