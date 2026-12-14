@@ -51,12 +51,16 @@ fn current_for(store: &Path, who: LocalUser) -> Result<(PathBuf, LocalUser), Str
 
 /// Caches kept before Memory had per-person folders (`<store>/memory/`) are removed, once,
 /// the first time anyone signed in reads or clears Memory. They were shared by everyone on
-/// this Mac, so they belong to no one person; Memory reads them again from Sparkle. A failure
-/// is logged and left for the next try: it never stops a Memory read.
-pub fn drop_legacy(store: &Path) {
+/// this Mac, so they belong to no one person. The next read starts as a new person's does: the
+/// chat's recent lines go to Sparkle again, in a new conversation. A cache made signed out
+/// before that first sign-in sits in the same folder and goes with it.
+///
+/// A failure is logged and tried again next time, and returns the folder still there. A
+/// Memory read goes on without it; clearing a person's Memory reports it.
+pub fn drop_legacy(store: &Path) -> Result<(), PathBuf> {
     let marker = store.join(PEOPLE).join(LEGACY_REMOVED);
     if marker.exists() {
-        return;
+        return Ok(());
     }
     let legacy = store.join("memory");
     match std::fs::remove_dir_all(&legacy) {
@@ -67,7 +71,7 @@ pub fn drop_legacy(store: &Path) {
                 "yoke: couldn't remove the earlier Memory cache {}: {e}",
                 legacy.display()
             );
-            return;
+            return Err(legacy);
         }
     }
     let wrote =
@@ -75,6 +79,7 @@ pub fn drop_legacy(store: &Path) {
     if let Err(e) = wrote {
         eprintln!("yoke: couldn't record that the earlier Memory cache is gone: {e}");
     }
+    Ok(())
 }
 
 /// Delete everything Memory kept on this Mac for `user`, and nothing anyone else's.
@@ -84,21 +89,22 @@ pub fn clear(store: &Path, user: &str) -> Result<(), String> {
 }
 
 /// [`clear`] once `user`'s account is deleted: they are signed out by then and can't try
-/// again here, so a failure says where the files are instead.
+/// again here, so a failure says where the files are instead. `~/Library` is hidden in
+/// Finder, so it says how to get there.
 pub fn clear_deleted(store: &Path, user: &str) -> Result<(), String> {
     remove_person(store, user)?.map_err(|dir| {
         format!(
-            "Yoke couldn't remove your Memory files from this Mac. To remove them, delete the folder {} in Finder.",
+            "Yoke couldn't remove your Memory files from this Mac. To remove them, choose Go > Go to Folder in Finder, enter {}, and delete that folder.",
             dir.display()
         )
     })
 }
 
-/// Remove `user`'s folder: `Err` for an id that can't name one, `Ok(Err(folder))` when the
-/// folder is still there.
+/// Remove `user`'s folder and the earlier shared caches: `Err` for an id that can't name a
+/// folder, `Ok(Err(folder))` when a folder is still there.
 fn remove_person(store: &Path, user: &str) -> Result<Result<(), PathBuf>, String> {
     let dir = root(store, Some(user))?;
-    drop_legacy(store);
+    let legacy = drop_legacy(store);
     Ok(match std::fs::remove_dir_all(&dir) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -106,7 +112,8 @@ fn remove_person(store: &Path, user: &str) -> Result<Result<(), PathBuf>, String
             eprintln!("yoke: couldn't remove {}: {e}", dir.display());
             Err(dir)
         }
-    })
+    }
+    .and(legacy))
 }
 
 /// Forget one project's kept Memory for everyone on this Mac (when it is opted out or
@@ -199,7 +206,7 @@ mod tests {
         keep(&ana, "p1", "ana's");
         keep(&bo, "p1", "bo's");
         // A Mac whose earlier caches are already gone: its signed-out cache is no one's.
-        drop_legacy(s);
+        drop_legacy(s).unwrap();
         keep(s, "p1", "signed out");
         clear(s, "user_ana").unwrap();
         assert!(!ana.exists());
@@ -217,21 +224,33 @@ mod tests {
         keep(s, "p1", "from before");
         let ana = root(s, Some("user_ana")).unwrap();
         let bo = root(s, Some("user_bo")).unwrap();
-        drop_legacy(s);
+        drop_legacy(s).unwrap();
         assert_eq!(seen(&ana, "p1"), 0, "nobody inherits the shared cache");
         assert_eq!(seen(s, "p1"), 0, "removed from the shared place too");
         // A cache made signed out afterwards stays, and is never moved into anyone.
         keep(s, "p1", "signed out later");
-        drop_legacy(s);
-        drop_legacy(s);
+        drop_legacy(s).unwrap();
+        drop_legacy(s).unwrap();
         assert_eq!(seen(s, "p1"), 1);
         assert_eq!(seen(&bo, "p1"), 0);
         assert_eq!(seen(&ana, "p1"), 0);
     }
 
-    fn read_only(dir: &Path, on: bool) {
+    /// `dir` read-only until dropped, so a failing test still leaves a removable tempdir.
+    struct ReadOnly<'a>(&'a Path);
+    impl<'a> ReadOnly<'a> {
+        fn new(dir: &'a Path) -> Self {
+            set_mode(dir, 0o555);
+            ReadOnly(dir)
+        }
+    }
+    impl Drop for ReadOnly<'_> {
+        fn drop(&mut self) {
+            set_mode(self.0, 0o755);
+        }
+    }
+    fn set_mode(dir: &Path, mode: u32) {
         use std::os::unix::fs::PermissionsExt;
-        let mode = if on { 0o555 } else { 0o755 };
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
     }
 
@@ -239,24 +258,24 @@ mod tests {
     fn an_earlier_cache_that_wont_go_never_stops_memory_and_goes_on_a_later_try() {
         let store = tempfile::tempdir().unwrap();
         let s = store.path();
+        let legacy = s.join("memory");
         keep(s, "p1", "from before");
-        read_only(&s.join("memory"), true);
-        drop_legacy(s);
-        let (ana, _) = current_for(s, LocalUser::Known("user_ana".into())).unwrap();
-        keep(&ana, "p1", "ana's");
-        assert_eq!(
-            seen(&ana, "p1"),
-            1,
-            "Memory still reads and writes the person's own folder"
-        );
-        assert!(
-            !s.join(PEOPLE).join(LEGACY_REMOVED).exists(),
-            "not marked done"
-        );
-        read_only(&s.join("memory"), false);
-        drop_legacy(s);
-        assert!(!s.join("memory").exists());
-        assert_eq!(seen(&ana, "p1"), 1);
+        {
+            let _locked = ReadOnly::new(&legacy);
+            assert_eq!(drop_legacy(s), Err(legacy.clone()));
+            let (ana, _) = current_for(s, LocalUser::Known("user_ana".into())).unwrap();
+            keep(&ana, "p1", "ana's");
+            assert_eq!(seen(&ana, "p1"), 1, "the person's own folder still works");
+            assert!(
+                !s.join(PEOPLE).join(LEGACY_REMOVED).exists(),
+                "not marked done"
+            );
+            // Clearing someone says what is left rather than reporting success.
+            let left = clear_deleted(s, "user_bo").unwrap_err();
+            assert!(left.contains(&legacy.display().to_string()), "{left}");
+        }
+        drop_legacy(s).unwrap();
+        assert!(!legacy.exists());
     }
 
     #[test]
@@ -265,10 +284,14 @@ mod tests {
         let s = store.path();
         let ana = root(s, Some("user_ana")).unwrap();
         keep(&ana, "p1", "ana's");
-        read_only(&s.join(PEOPLE), true);
-        let removing = clear(s, "user_ana").unwrap_err();
-        let deleted = clear_deleted(s, "user_ana").unwrap_err();
-        read_only(&s.join(PEOPLE), false);
+        let (removing, deleted) = {
+            let people = s.join(PEOPLE);
+            let _locked = ReadOnly::new(&people);
+            (
+                clear(s, "user_ana").unwrap_err(),
+                clear_deleted(s, "user_ana").unwrap_err(),
+            )
+        };
         assert!(removing.ends_with("Try again."), "{removing}");
         assert!(!deleted.contains("Try again"), "{deleted}");
         assert!(deleted.contains(&ana.display().to_string()), "{deleted}");
@@ -277,7 +300,7 @@ mod tests {
     }
 
     #[test]
-    fn clearing_the_first_person_also_clears_earlier_caches_not_yet_moved() {
+    fn clearing_a_person_also_removes_earlier_caches() {
         let store = tempfile::tempdir().unwrap();
         let s = store.path();
         keep(s, "p1", "from before");
