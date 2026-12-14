@@ -95,6 +95,9 @@ pub struct Config {
     /// Tool paths per remote host.
     #[serde(default)]
     pub remote_tools: BTreeMap<String, ToolPaths>,
+    /// Successful .local addresses keep the original known_hosts lookup name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ssh_host_key_aliases: BTreeMap<String, String>,
     /// Off switch for automatic update checks (on by default).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_auto_update: bool,

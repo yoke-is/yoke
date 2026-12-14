@@ -1,3 +1,4 @@
+import { commandPaletteButton } from "../commandPalette";
 import logoUrl from "../assets/yoke-logo.svg";
 import { loadProjects, removeProject, renameProject, select, setMode, state } from "../app";
 import { controlContext, projectContext, withContext } from "../context";
@@ -59,6 +60,7 @@ export function sidebar(): HTMLElement {
     list,
     h("div", { class: "grow" }),
     personChip(),
+    commandPaletteButton(),
     state.role === "guest"
       ? null
       : withContext(button([icon(SwarmIcon), "Swarms"], () => setMode({ kind: "kitchens" }), "add"), controlContext("Open Swarms: every project's Concierge and agents")),
