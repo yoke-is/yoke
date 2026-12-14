@@ -9,14 +9,17 @@
 set -euo pipefail
 repo=${GITHUB_REPOSITORY:?}
 
-# "branch sha" for every group the queue holds now. If this lookup fails, stop: cancel nothing.
+# Runs first, refs second: a group's ref exists before its run, so every run listed here whose
+# group is still live has its ref in the later lookup. Either lookup failing cancels nothing.
+runs=""
+for status in queued in_progress waiting pending requested; do
+  runs+=$(gh api --paginate "repos/$repo/actions/runs?event=merge_group&status=$status&per_page=100" \
+    --jq '.workflow_runs[] | select(.path == ".github/workflows/ci.yml") | "\(.id) \(.head_branch) \(.head_sha)"')$'\n'
+done
+
+# "branch sha" for every group the queue holds now.
 live=$(gh api --paginate "repos/$repo/git/matching-refs/heads/gh-readonly-queue/" \
   --jq '.[] | (.ref | ltrimstr("refs/heads/")) + " " + .object.sha')
-
-runs=$(for status in queued in_progress waiting pending requested; do
-  gh api "repos/$repo/actions/runs?event=merge_group&status=$status&per_page=100" \
-    --jq '.workflow_runs[] | select(.path == ".github/workflows/ci.yml") | "\(.id) \(.head_branch) \(.head_sha)"'
-done)
 
 while read -r id branch sha; do
   [ -n "${id:-}" ] || continue
