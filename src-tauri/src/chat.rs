@@ -509,6 +509,8 @@ pub struct Threads {
     outbox_errors: Mutex<HashMap<String, String>>,
     /// Each thread's outgoing agent requests, read up to a byte of its append-only file.
     requests: Mutex<HashMap<String, agent_control::RequestIndex>>,
+    /// Each thread's messages still waiting for an answer, read the same way.
+    open: Mutex<HashMap<String, OpenIndex>>,
     /// Bytes read from thread files, for the poll cost tests.
     #[cfg(test)]
     read: std::sync::atomic::AtomicU64,
@@ -524,9 +526,25 @@ impl Threads {
             cancelling: Mutex::new(HashSet::new()),
             outbox_errors: Mutex::new(HashMap::new()),
             requests: Mutex::new(HashMap::new()),
+            open: Mutex::new(HashMap::new()),
             #[cfg(test)]
             read: Default::default(),
         }
+    }
+
+    /// The thread's messages still waiting for an answer, as `open_messages` finds them. Only
+    /// lines appended since the last call are read; a file that no longer continues where it
+    /// left off is read again whole.
+    pub(crate) fn open_messages(&self, thread: &str) -> io::Result<Vec<(String, String)>> {
+        let mut indexes = self.open.lock().unwrap_or_else(|e| e.into_inner());
+        let index = indexes.entry(thread.to_string()).or_default();
+        let (lines, read, full) = self.read_lines(thread, Some(index.read))?;
+        if full {
+            *index = OpenIndex::default();
+        }
+        lines.iter().for_each(|(_, e)| index.add(e));
+        index.read = read;
+        Ok(index.open(now_ms()))
     }
 
     #[cfg(test)]
@@ -945,7 +963,7 @@ impl Threads {
             .ok()
             .flatten()
             .map(|ps| ps.into_iter().map(|p| p.id).collect());
-        for (id, to) in open_messages(&self.load(thread)?, now_ms()) {
+        for (id, to) in self.open_messages(thread)? {
             // Its project was removed from Yoke: nowhere to look, and no point retrying.
             if known.as_ref().is_some_and(|k| !k.contains(&to)) {
                 continue;
@@ -1197,6 +1215,10 @@ impl Threads {
     fn poll_message(&self, bridge: &KitchenBridge, thread: &str, id: &str, to: &str) -> Result<()> {
         let project = bridge.store().get_project(to)?;
         let replies = bridge.poll_replies(&project, id)?;
+        // Nothing to record or move: leave the thread file unread.
+        if replies.is_empty() {
+            return Ok(());
+        }
         let fresh = {
             let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
             let events = self.load(thread)?;
@@ -1229,29 +1251,36 @@ fn file_of(e: &Event) -> Option<String> {
 /// (message id, target project id) of messages with no final reply, sent
 /// within the polling window.
 pub fn open_messages(events: &[Event], now: u64) -> Vec<(String, String)> {
-    let answered: HashSet<&str> = events
-        .iter()
-        .filter_map(|e| match e {
+    let mut index = OpenIndex::default();
+    events.iter().for_each(|e| index.add(e));
+    index.open(now)
+}
+
+/// What `open_messages` needs from a thread, kept up to date from the lines appended after
+/// byte `read`, so a poll reads only the new end of the file.
+#[derive(Default)]
+struct OpenIndex {
+    read: u64,
+    /// Messages that wait for an answer (id, sent at, where the answer comes from), oldest first.
+    asked: Vec<(String, u64, String)>,
+    answered: HashSet<String>,
+}
+
+impl OpenIndex {
+    fn add(&mut self, event: &Event) {
+        match event {
             Event::Reply {
                 id, is_final: true, ..
             }
-            | Event::Cancelled { id, .. } => Some(id.as_str()),
-            Event::AgentChat {
+            | Event::Cancelled { id, .. }
+            | Event::AgentChat {
                 reply_to: Some(id),
                 is_final: true,
                 ..
-            } => Some(id.as_str()),
-            _ => None,
-        })
-        .collect();
-    events
-        .iter()
-        .filter_map(|e| match e {
-            Event::Sent { id, at, to, .. }
-                if !answered.contains(id.as_str()) && now.saturating_sub(*at) < POLL_FOR_MS =>
-            {
-                Some((id.clone(), to.clone()))
+            } => {
+                self.answered.insert(id.clone());
             }
+            Event::Sent { id, at, to, .. } => self.asked.push((id.clone(), *at, to.clone())),
             Event::AgentChat {
                 id,
                 at,
@@ -1259,12 +1288,21 @@ pub fn open_messages(events: &[Event], now: u64) -> Vec<(String, String)> {
                 reply_to: None,
                 activity: None,
                 ..
-            } if !answered.contains(id.as_str()) && now.saturating_sub(*at) < POLL_FOR_MS => {
-                Some((id.clone(), to.project.clone()))
-            }
-            _ => None,
-        })
-        .collect()
+            } => self.asked.push((id.clone(), *at, to.project.clone())),
+            _ => {}
+        }
+    }
+
+    fn open(&mut self, now: u64) -> Vec<(String, String)> {
+        // An answer is for good, so answered messages needn't be kept.
+        let answered = &self.answered;
+        self.asked.retain(|(id, ..)| !answered.contains(id));
+        self.asked
+            .iter()
+            .filter(|(_, at, _)| now.saturating_sub(*at) < POLL_FOR_MS)
+            .map(|(id, _, to)| (id.clone(), to.clone()))
+            .collect()
+    }
 }
 
 /// Reply events for files not already recorded for `id`.
@@ -2490,6 +2528,66 @@ exit 5
         assert_eq!(rig.calls().len(), calls.len());
         // Read back as written.
         assert_eq!(t.load(&p.id).unwrap(), events);
+    }
+
+    #[test]
+    fn an_idle_poll_with_an_open_message_reads_only_the_new_end_of_the_thread() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "k", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let Event::Sent { id, .. } = t.send(&rig.bridge, &p.id, &p, "Rewrite the relay").unwrap()
+        else {
+            panic!("not a sent event")
+        };
+        let image = format!("![shot](data:image/png;base64,{})", "A".repeat(2 << 20));
+        t.append(
+            &p.id,
+            &[Event::Posted {
+                id: "01IMAGE".into(),
+                at: 1,
+                file: "shot.md".into(),
+                text: image,
+            }],
+        )
+        .unwrap();
+        let first = t.poll_since(&rig.bridge, &p.id, None).unwrap();
+        let read = || t.read.swap(0, std::sync::atomic::Ordering::Relaxed);
+        read();
+        let idle = t.poll_since(&rig.bridge, &p.id, first.cursor).unwrap();
+        assert!(idle.events.is_empty());
+        assert_eq!(t.open_messages(&p.id).unwrap().len(), 1);
+        assert!(read() < 1024, "an idle poll read the 2 MB thread");
+
+        // A cancellation appended later closes the message from the new line alone.
+        t.append(
+            &p.id,
+            &[Event::Cancelled {
+                id: id.clone(),
+                at: now_ms(),
+            }],
+        )
+        .unwrap();
+        assert!(t.open_messages(&p.id).unwrap().is_empty());
+        assert!(read() < 1024);
+    }
+
+    #[test]
+    fn open_messages_follow_a_thread_file_that_was_replaced() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "k", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        t.send(&rig.bridge, &p.id, &p, "First").unwrap();
+        assert_eq!(t.open_messages(&p.id).unwrap().len(), 1);
+        fs::remove_file(t.path(&p.id)).unwrap();
+        assert!(t.open_messages(&p.id).unwrap().is_empty());
+        let Event::Sent { id, .. } = t.send(&rig.bridge, &p.id, &p, "Second").unwrap() else {
+            panic!("not a sent event")
+        };
+        assert_eq!(
+            t.open_messages(&p.id).unwrap(),
+            open_messages(&t.load(&p.id).unwrap(), now_ms())
+        );
+        assert_eq!(t.open_messages(&p.id).unwrap()[0].0, id);
     }
 
     #[test]
