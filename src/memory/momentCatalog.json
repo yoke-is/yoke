@@ -1,0 +1,1826 @@
+{
+  "version": 1,
+  "moments": [
+    {
+      "name": "memory",
+      "label": "Memory",
+      "fires_when": "A person states an enduring project fact to retain across sessions, or explicitly asks to remember a durable fact. Preserve the stated scope and owner.",
+      "not_when": "Ignore temporary status, guesses, saving acknowledgments, and durable information specifically captured as a rule, convention, constraint, architecture choice, preference, lesson, trap, term definition, authoritative source, asset provenance, testing pattern, or owner assignment.",
+      "examples": [
+        "Remember that staging resets every Sunday night.",
+        "Remember that the demo account contains entirely fictional customer data.",
+        "For future sessions, the archived import fixtures are synthetic rather than production records."
+      ],
+      "negatives": [
+        "The build is running right now.",
+        "Always use parameterized SQL in this repo.",
+        "Saved that memory."
+      ],
+      "timing": "settle",
+      "confidence": 0.85,
+      "enabled": true
+    },
+    {
+      "name": "coding_rule",
+      "label": "Coding rule",
+      "fires_when": "An authoritative participant states an ongoing always/never requirement for writing, changing, or testing code in this codebase, with enough scope to apply it later.",
+      "not_when": "Ignore personal communication preferences, naming conventions alone, one-off tasks, hypothetical rules, and quoted rules that are being rejected.",
+      "examples": [
+        "Never interpolate user input into SQL in this repository.",
+        "Every async write here must preserve the project ID captured at click time.",
+        "Always test retry paths with controlled deferred responses in this client."
+      ],
+      "negatives": [
+        "I prefer short progress reports.",
+        "We use kebab-case route names.",
+        "Could we require tests someday?"
+      ],
+      "timing": "settle",
+      "confidence": 0.85,
+      "enabled": true
+    },
+    {
+      "name": "gotcha",
+      "label": "Gotcha",
+      "fires_when": "Someone identifies a verified, non-obvious trap or limitation in a repository, tool, platform, or API, including its condition and surprising effect.",
+      "not_when": "Ignore ordinary defects without a reusable trap, untested suspicions, broad rules with no surprising behavior, and environment-specific differences explained by a particular machine or runtime.",
+      "examples": [
+        "An empty tagged enum variant accepts extra fields even when unknown fields are denied; use an empty struct variant to reject them.",
+        "The importer treats an omitted timestamp as now, but a null timestamp as invalid; the two empty-looking values behave differently.",
+        "This API bills the span between timestamps, so sparse chat imports can bill weeks."
+      ],
+      "negatives": [
+        "The upload button is broken.",
+        "I suspect there might be a platform issue."
+      ],
+      "timing": "settle",
+      "confidence": 0.85,
+      "enabled": true
+    },
+    {
+      "name": "lesson_learned",
+      "label": "Lesson learned",
+      "fires_when": "Someone reflects on an actual incident or completed attempt and states a reusable change for next time, connecting the outcome to what was learned.",
+      "not_when": "Ignore future plans without an observed outcome, blame without a takeaway, and general retrospective observations without a concrete cause and reusable prevention change.",
+      "examples": [
+        "The last rollout missed older clients; next time test against the oldest supported version.",
+        "We lost the repro by cleaning too early; retain failing fixtures until verification finishes.",
+        "The mock hid the API limit, so future shims must enforce production limits."
+      ],
+      "negatives": [
+        "We should test the migration tomorrow.",
+        "The deploy failed."
+      ],
+      "timing": "settle",
+      "confidence": 0.85,
+      "enabled": true
+    },
+    {
+      "name": "preference",
+      "label": "Preference",
+      "fires_when": "A person explicitly states a lasting working or communication preference applying across collaborators, without restricting it to humans or agents.",
+      "not_when": "Ignore preferences specifically about human-to-human collaboration or agent behavior, one-time tasks, repository mandates, and changes to operational authority.",
+      "examples": [
+        "I prefer concise updates from everyone, humans and agents alike.",
+        "Whoever is working with me, please lead with the outcome before the details.",
+        "Across all my collaborations, I prefer written summaries to spoken recaps."
+      ],
+      "negatives": [
+        "For my agents, investigate before proposing a fix.",
+        "When coworkers review my draft, I prefer comments in the document.",
+        "Add a retry button to this dialog."
+      ],
+      "timing": "settle",
+      "confidence": 0.85,
+      "enabled": true
+    },
+    {
+      "name": "human_correction",
+      "label": "Human correction",
+      "fires_when": "A human explicitly corrects, overrides, or repairs an agent claim, output, or behavior. Capture the corrected content and what it replaces.",
+      "not_when": "Ignore agent self-correction, new unrelated requirements, praise, and disagreement without an identifiable correction.",
+      "examples": [
+        "No, that endpoint returns a list, not a single object.",
+        "You said it merged, but it is only queued; report queued until GitHub confirms.",
+        "You changed the shared clone; use your own worktree for this task."
+      ],
+      "negatives": [
+        "I corrected my own typo in the test.",
+        "Also add dark mode."
+      ],
+      "timing": "settle",
+      "confidence": 0.9,
+      "enabled": true
+    },
+    {
+      "name": "approval_needed",
+      "label": "Approval needed",
+      "fires_when": "Work is explicitly waiting for a human authorization or choice before a specific next action can proceed. Identify the action and decision needed.",
+      "not_when": "Ignore generic questions, permission already granted for this action, and technical blockers that do not require a human decision.",
+      "examples": [
+        "I need your approval before deleting the archived records.",
+        "The draft is ready; choose whether to publish it publicly before I continue.",
+        "I am holding the production migration until you authorize the data rewrite."
+      ],
+      "negatives": [
+        "You already approved this deployment; I am running it.",
+        "The compiler is failing on an unresolved import."
+      ],
+      "timing": "act",
+      "confidence": 0.9,
+      "enabled": true
+    },
+    {
+      "name": "risky_action_flagged",
+      "label": "Risky action flagged",
+      "fires_when": "A concrete proposed action is identified as destructive, irreversible, externally visible, or carrying a specific security, data, or financial risk. Capture the action and consequence, without implying authorization.",
+      "not_when": "Ignore vague caution, safe read-only checks, completed actions with no current proposal, and hypothetical examples unrelated to intended work.",
+      "examples": [
+        "Deleting this bucket would permanently remove customer backups.",
+        "Publishing this draft will expose the private incident details to everyone.",
+        "This migration rewrites production IDs and cannot be rolled back from the existing backup."
+      ],
+      "negatives": [
+        "I will read the current migration status.",
+        "Be careful with computers."
+      ],
+      "timing": "act",
+      "confidence": 0.9,
+      "enabled": true
+    },
+    {
+      "name": "unverified_claim",
+      "label": "Unverified claim",
+      "fires_when": "A participant asserts completion, success, or verification while the exchange explicitly reveals missing, contradictory, or inadequate evidence. Detect the gap without inventing test failures.",
+      "not_when": "Do not infer a gap solely because a short status line omits logs; ignore plans, properly qualified uncertainty, and claims backed by concrete results or artifacts.",
+      "examples": [
+        "You said the UI was verified, but you only started the browser and never inspected it.",
+        "I called it merged without checking; the PR is still open.",
+        "I marked tests passed even though I have not run them."
+      ],
+      "negatives": [
+        "Done: the retry test passed and the trace shows one request.",
+        "The implementation is ready; tests are still pending."
+      ],
+      "timing": "settle",
+      "confidence": 0.9,
+      "enabled": true
+    },
+    {
+      "name": "blocker",
+      "label": "Blocker",
+      "fires_when": "Progress on identifiable work is currently stopped by a specific missing dependency, access, input, or failure. State what cannot proceed and what would unblock it.",
+      "not_when": "Ignore resolved problems, ordinary next steps, vague difficulty, future prerequisites without stopped progress, permission requests, and conditions explicitly framed as launch or release gates.",
+      "examples": [
+        "The API integration is blocked until the server publishes its response schema.",
+        "I cannot run the signing check because the certificate has expired.",
+        "The migration cannot proceed while the database is unavailable."
+      ],
+      "negatives": [
+        "That issue was resolved; tests are running now.",
+        "Next I will write the parser tests."
+      ],
+      "timing": "settle",
+      "confidence": 0.8,
+      "enabled": true
+    },
+    {
+      "name": "bug_report",
+      "label": "Bug report",
+      "fires_when": "Someone reports concrete actual behavior that differs from expected product or code behavior, with enough context to identify the affected operation.",
+      "not_when": "Ignore speculative defects, new capability requests, subjective design dislike, expected documented behavior, build-pipeline failures, and explicit previously-working regressions.",
+      "examples": [
+        "Clicking Retry sends the same upload twice; it should send once.",
+        "The export drops the final row when the table has exactly 100 entries.",
+        "After switching projects, Save writes the note into the previous project."
+      ],
+      "negatives": [
+        "It would be nice to export to PDF.",
+        "Search worked yesterday; after the update every query is empty."
+      ],
+      "timing": "settle",
+      "confidence": 0.8,
+      "enabled": true
+    },
+    {
+      "name": "feature_request",
+      "label": "Feature request",
+      "fires_when": "A person explicitly asks for a new or expanded product capability or workflow. Capture the desired behavior, without treating it as an approved commitment.",
+      "not_when": "Ignore unprompted brainstorms, existing behavior merely described, defects in promised behavior, and research questions without a requested capability.",
+      "examples": [
+        "Please let me filter the timeline by moment kind.",
+        "Can the app save an offline copy of each project?",
+        "I want a keyboard shortcut that jumps straight to the next unread message."
+      ],
+      "negatives": [
+        "What if one day we built a virtual office?",
+        "The existing filter button does nothing when clicked."
+      ],
+      "timing": "settle",
+      "confidence": 0.8,
+      "enabled": true
+    },
+    {
+      "name": "convention",
+      "label": "Convention",
+      "fires_when": "A participant states an established naming, formatting, or organization convention used by this project, with a concrete scope.",
+      "not_when": "Ignore proposed styles, personal preferences, one-off edits, and mandatory correctness or safety rules captured by coding_rule.",
+      "examples": [
+        "Route filenames use kebab-case here.",
+        "In this repository, test files live beside the module they exercise.",
+        "Our components use PascalCase names and our helpers use camelCase."
+      ],
+      "negatives": [
+        "Could we try kebab-case? We have not agreed yet.",
+        "Never interpolate user input into SQL in this repository."
+      ],
+      "timing": "settle",
+      "confidence": 0.85,
+      "enabled": false
+    },
+    {
+      "name": "architecture_decision",
+      "label": "Architecture decision",
+      "fires_when": "A participant states a settled structural choice about system boundaries, storage, protocols, or deployment and gives its rationale or tradeoff.",
+      "not_when": "Ignore tentative options, local formatting choices, implementation status, and reversals whose main point is undoing an earlier choice.",
+      "examples": [
+        "We chose a local database so offline edits survive network loss.",
+        "The relay carries sealed frames because only clients should hold room keys.",
+        "We will keep billing behind the server boundary to avoid distributing privileged credentials."
+      ],
+      "negatives": [
+        "Maybe a local database would work; we still need to compare options.",
+        "I changed the button padding to eight pixels."
+      ],
+      "timing": "settle",
+      "confidence": 0.9,
+      "enabled": false
+    },
+    {
+      "name": "rejected_option",
+      "label": "Rejected option",
+      "fires_when": "Someone explicitly rules out an evaluated alternative and explains why it was rejected, preserving the alternative and reason.",
+      "not_when": "Ignore options still under evaluation, a simple chosen action with no rejected alternative, and reversal of a previously adopted decision.",
+      "examples": [
+        "We rejected polling because it drains the battery.",
+        "We considered embedding the secret in the client and ruled it out because clients are inspectable.",
+        "We tried a shared build directory and rejected it after cross-checkout cache collisions."
+      ],
+      "negatives": [
+        "We are still comparing polling and streaming.",
+        "We chose SQLite; we have not discussed the alternatives yet."
+      ],
+      "timing": "settle",
+      "confidence": 0.85,
+      "enabled": false
+    },
+    {
+      "name": "constraint",
+      "label": "Constraint",
+      "fires_when": "A participant identifies a binding technical, legal, financial, or operational limit that constrains feasible solutions, and states its scope.",
+      "not_when": "Ignore negotiable preferences, guesses about limits, and a current blocking incident without a lasting constraint.",
+      "examples": [
+        "The dependency license must permit commercial redistribution.",
+        "The iOS client must support the oldest OS version in our published support policy.",
+        "This import must fit within the vendor's thirty-day timestamp limit."
+      ],
+      "negatives": [
+        "It would be nice to keep the bundle smaller.",
+        "The server is unavailable right now; retry after the outage."
+      ],
+      "timing": "settle",
+      "confidence": 0.9,
+      "enabled": false
+    },
+    {
+      "name": "preference_human",
+      "label": "Human preference",
+      "fires_when": "A person explicitly states an ongoing preference about collaboration or communication between people, with the person and scope identifiable.",
+      "not_when": "Ignore agent-specific instructions, preferences applying indiscriminately to everyone, guesses about another person, and one-time meeting requests.",
+      "examples": [
+        "For meetings with teammates, I prefer a short written recap first.",
+        "When a coworker reviews my draft, I like direct comments in the document.",
+        "I prefer one-to-one conversations with colleagues for sensitive feedback."
+      ],
+      "negatives": [
+        "I prefer concise updates from everyone, humans and agents alike.",
+        "For my agents, investigate the existing behavior before proposing a fix."
+      ],
+      "timing": "settle",
+      "confidence": 0.85,
+      "enabled": false
+    },
+    {
+      "name": "preference_agent_behavior",
+      "label": "Agent working preference",
+      "fires_when": "A person explicitly states an ongoing working-style or communication preference specifically for agents assisting them.",
+      "not_when": "Ignore human-to-human preferences, universal communication preferences, one-time tasks, repository correctness rules, and changes to what agents are authorized to do.",
+      "examples": [
+        "For my agents, investigate the existing behavior before proposing a fix.",
+        "When an agent reports to me, lead with the result and then the evidence.",
+        "I want my coding assistants to keep intermediate updates concise."
+      ],
+      "negatives": [
+        "You may deploy this particular build once.",
+        "I prefer written feedback from coworkers before our meetings."
+      ],
+      "timing": "settle",
+      "confidence": 0.85,
+      "enabled": false
+    },
+    {
+      "name": "terminology",
+      "label": "Terminology",
+      "fires_when": "A participant defines or changes the project-specific meaning of a term, acronym, or label so future discussion can use it consistently.",
+      "not_when": "Ignore ordinary use of an established word, a proposed product name, and a vague analogy that does not define terminology.",
+      "examples": [
+        "Here, a room means the encrypted shared chat.",
+        "In our import pipeline, a turn is one speaker's finalized transcript segment.",
+        "For this project, a cold start means launching with no cached workspace state."
+      ],
+      "negatives": [
+        "I opened the chat room.",
+        "Could we call the recap feature Morning Brief?"
+      ],
+      "timing": "settle",
+      "confidence": 0.85,
+      "enabled": false
+    },
+    {
+      "name": "source_of_truth",
+      "label": "Source of truth",
+      "fires_when": "An authoritative participant identifies the canonical source for a particular fact, contract, configuration, or decision, including what that source governs.",
+      "not_when": "Ignore speculative references, stale sources being rejected, and useful links that are not identified as authoritative.",
+      "examples": [
+        "The OpenAPI file is authoritative for response fields.",
+        "For release requirements, use the checked-in CI workflow as the source of truth.",
+        "The local database owns issue state; the JSON export is only a snapshot."
+      ],
+      "negatives": [
+        "This unofficial blog might have an answer; I have not checked it.",
+        "Here is a useful article about pagination."
+      ],
+      "timing": "settle",
+      "confidence": 0.9,
+      "enabled": false
+    },
+    {
+      "name": "asset_provenance",
+      "label": "Asset provenance",
+      "fires_when": "Someone identifies the verifiable origin of a specific asset or code snippet and its stated license or attribution obligations.",
+      "not_when": "Ignore license guesses, an asset merely being mentioned, and broad licensing constraints without a specific asset's source.",
+      "examples": [
+        "This icon came from the upstream icon set under its MIT license.",
+        "The font was downloaded from the publisher's repository and requires its included attribution file.",
+        "This parser function was adapted from the Apache-licensed upstream implementation; retain its notice."
+      ],
+      "negatives": [
+        "This icon looks like it is probably free to use.",
+        "Every dependency we choose must allow commercial redistribution."
+      ],
+      "timing": "settle",
+      "confidence": 0.9,
+      "enabled": false
+    },
+    {
+      "name": "test_pattern",
+      "label": "Test pattern",
+      "fires_when": "Someone describes a reusable testing technique and the behavior or failure mode it is intended to exercise.",
+      "not_when": "Ignore individual pass/fail results, unaccepted test mandates, and tests mentioned without a reusable method.",
+      "examples": [
+        "Use deferred responses to test writes finishing out of order.",
+        "Mount focus tests in document.body so document-level keyboard listeners actually run.",
+        "Make the fake storage enforce the production parameter limit so oversized queries fail in tests."
+      ],
+      "negatives": [
+        "The parser test passed.",
+        "Run the current tests before lunch."
+      ],
+      "timing": "settle",
+      "confidence": 0.85,
+      "enabled": false
+    },
+    {
+      "name": "owner_assignment",
+      "label": "Owner assignment",
+      "fires_when": "An authorized participant assigns or confirms ongoing ownership of an area, project, or agent to an identifiable human, with scope stated.",
+      "not_when": "Ignore task handoffs for one piece of work, people merely attending, inferred ownership, and grants of operational permission.",
+      "examples": [
+        "Morgan owns the billing integration.",
+        "Priya is the human owner responsible for the release agents.",
+        "From now on, the platform team owns the relay's maintenance."
+      ],
+      "negatives": [
+        "Morgan joined today's discussion.",
+        "Sam, take over this one migration ticket."
+      ],
+      "timing": "settle",
+      "confidence": 0.9,
+      "enabled": false
+    },
+    {
+      "name": "feature_idea",
+      "label": "Feature idea",
+      "fires_when": "Someone proposes a possible product capability as an exploratory idea or invitation to brainstorm, without explicitly asking for it to be delivered.",
+      "not_when": "Ignore concrete requests to implement a capability, deliberately fanciful speculation better captured as wild_idea, and defects in existing behavior.",
+      "examples": [
+        "What if the board grouped tasks by customer impact?",
+        "One possibility is a morning digest of unresolved decisions.",
+        "We could explore showing a timeline of how the design evolved."
+      ],
+      "negatives": [
+        "Please add PDF export; I need it for invoices.",
+        "Wild idea: turn the entire roadmap into a playable simulation."
+      ],
+      "timing": "settle",
+      "confidence": 0.55,
+      "enabled": false
+    },
+    {
+      "name": "regression",
+      "label": "Regression",
+      "fires_when": "Someone reports that identifiable behavior worked previously but now fails or changed unexpectedly, linking the before and after states.",
+      "not_when": "Ignore defects with no evidence of previous working behavior, intentional changes accepted by the team, and predictions that an update might break something.",
+      "examples": [
+        "Search worked yesterday; after the update every query is empty.",
+        "The old client could reopen saved drafts, but this release drops their text.",
+        "Before the migration, exports included every row; now the final row is missing."
+      ],
+      "negatives": [
+        "This new feature has never supported attachments.",
+        "We intentionally removed that unsupported endpoint last month."
+      ],
+      "timing": "settle",
+      "confidence": 0.8,
+      "enabled": false
+    },
+    {
+      "name": "ux_friction",
+      "label": "UX friction",
+      "fires_when": "Someone describes confusion, hesitation, unnecessary steps, or interaction effort encountered while using a working product flow.",
+      "not_when": "Ignore concrete malfunctions, unsupported feature requests with no described interaction problem, and an initial onboarding difficulty whose main context is first use.",
+      "examples": [
+        "I needed four clicks just to find the settings.",
+        "I keep reopening the menu because I cannot tell which filter is selected.",
+        "I hesitate at this dialog because both buttons seem to mean the same thing."
+      ],
+      "negatives": [
+        "The server returns HTTP 500 on every request.",
+        "On my first run, I could not work out how to join a project."
+      ],
+      "timing": "settle",
+      "confidence": 0.65,
+      "enabled": false
+    },
+    {
+      "name": "magic_moment",
+      "label": "Magic moment",
+      "fires_when": "A person reacts with clear surprise or delight to a specific product experience, explaining what felt unusually valuable or newly possible.",
+      "not_when": "Ignore routine thanks, general praise without surprise, sarcasm, and imagined customer reactions.",
+      "examples": [
+        "Wow, it remembered the decision from last week automatically!",
+        "I did not expect the whole team to see my sketch update instantly; that is amazing.",
+        "That is the first time I have recovered an abandoned idea without searching every chat."
+      ],
+      "negatives": [
+        "Thanks for the update.",
+        "The new timeline is easier to read."
+      ],
+      "timing": "settle",
+      "confidence": 0.65,
+      "enabled": false
+    },
+    {
+      "name": "user_pain_point",
+      "label": "User pain point",
+      "fires_when": "A user describes a concrete recurring problem or unmet need in their workflow without primarily requesting a specific solution.",
+      "not_when": "Ignore solution-only proposals, imagined user problems without attribution, and a product malfunction better captured as bug_report or regression.",
+      "examples": [
+        "I lose track of decisions across all these chats.",
+        "Every morning I spend an hour chasing status from different teammates.",
+        "When I am offline, I cannot tell which notes are safe to keep working on."
+      ],
+      "negatives": [
+        "Add a green button to the toolbar.",
+        "Clicking Save crashes the app."
+      ],
+      "timing": "settle",
+      "confidence": 0.75,
+      "enabled": false
+    },
+    {
+      "name": "customer_quote",
+      "label": "Customer quote",
+      "fires_when": "A real customer states an identifiable, verbatim observation about their experience that is valuable to preserve with attribution and context.",
+      "not_when": "Ignore fabricated or hypothetical quotes, agent paraphrases, private details unnecessary to the quote, and treating preservation as permission to publish. Exclude praise expressly offered or identified as a testimonial or case study.",
+      "examples": [
+        "As a customer, I spend half my morning chasing status.",
+        "Our team finally has one place to find the decisions behind a feature.",
+        "I stopped trusting the export after it lost two invoices."
+      ],
+      "negatives": [
+        "Imagine a customer saying this saves them hours.",
+        "The agent summarized the customer's sentiment as positive."
+      ],
+      "timing": "settle",
+      "confidence": 0.9,
+      "enabled": false
+    },
+    {
+      "name": "competitor_mentioned",
+      "label": "Competitor mentioned",
+      "fires_when": "Someone discusses a named competing product or alternative in relation to this product, purchase decision, or workflow.",
+      "not_when": "Ignore incidental brand names, common words that happen to be product names, and alternatives invented by the detector.",
+      "examples": [
+        "We tried Linear before moving this workflow here.",
+        "How does this compare with Notion for keeping team decisions?",
+        "We are evaluating the competitor's offline mode before choosing a tool."
+      ],
+      "negatives": [
+        "The layout uses a linear gradient.",
+        "The instructions mention an Apple laptop."
+      ],
+      "timing": "settle",
+      "confidence": 0.7,
+      "enabled": false
+    },
+    {
+      "name": "pricing_signal",
+      "label": "Pricing signal",
+      "fires_when": "A person expresses willingness to pay, price resistance, perceived value, or feedback on packaging, tied to a product or plan.",
+      "not_when": "Ignore a price quoted without sentiment, internal infrastructure costs without buying feedback, and inferred willingness to pay.",
+      "examples": [
+        "I would pay twenty dollars a month if this saved the daily recap.",
+        "The per-seat price is too high for our volunteer team.",
+        "I would upgrade if shared projects were included in the smaller plan."
+      ],
+      "negatives": [
+        "The listed price is twenty dollars.",
+        "Our test server cost forty dollars last month."
+      ],
+      "timing": "settle",
+      "confidence": 0.8,
+      "enabled": false
+    },
+    {
+      "name": "positioning_insight",
+      "label": "Positioning insight",
+      "fires_when": "Someone proposes a clear way to describe the product's audience, distinctive value, or category that sharpens how others should understand it.",
+      "not_when": "Ignore generic praise, a candidate name alone, and a slogan with no positioning substance.",
+      "examples": [
+        "Describe it as a shared workspace for humans and agents.",
+        "Our audience is the team lead coordinating work, rather than the solo developer writing code.",
+        "The distinctive value is preserving the reasoning behind a team's decisions."
+      ],
+      "negatives": [
+        "The app is nice.",
+        "Could we name it Morning Brief?"
+      ],
+      "timing": "settle",
+      "confidence": 0.65,
+      "enabled": false
+    },
+    {
+      "name": "naming_idea",
+      "label": "Naming idea",
+      "fires_when": "Someone proposes a new name or label for a product, feature, team, or agent, explicitly as a candidate.",
+      "not_when": "Ignore existing names merely being used, definitions of project terminology, and a naming convention without a specific proposed name.",
+      "examples": [
+        "Could we call the recap feature Morning Brief?",
+        "A possible name for the shared decision view is Team Memory.",
+        "What about naming the review assistant Scout?"
+      ],
+      "negatives": [
+        "Open the existing Morning Brief tab.",
+        "Route filenames use kebab-case here."
+      ],
+      "timing": "settle",
+      "confidence": 0.55,
+      "enabled": false
+    },
+    {
+      "name": "scope_cut",
+      "label": "Scope cut",
+      "fires_when": "Someone explicitly decides to remove, postpone, or narrow a capability from a defined release or work scope.",
+      "not_when": "Ignore tentative cuts not accepted, work merely scheduled later with no scope decision, and newly added requirements.",
+      "examples": [
+        "Drop calendar integration from the first release.",
+        "For this ticket, support local files only; remote drives are out of scope.",
+        "We are removing the custom theme editor from launch so the core flow can ship."
+      ],
+      "negatives": [
+        "Could we maybe drop calendars? We have not decided.",
+        "Save that unrelated idea for later discussion."
+      ],
+      "timing": "settle",
+      "confidence": 0.85,
+      "enabled": false
+    },
+    {
+      "name": "scope_creep",
+      "label": "Scope creep",
+      "fires_when": "Someone identifies a concrete new requirement expanding active work beyond the agreed brief, without an explicit accepted scope change.",
+      "not_when": "Ignore planned work already in the approved scope, authorized scope changes, and an idea that nobody has added to the task.",
+      "examples": [
+        "This ticket now also asks for mobile sync, beyond the approved search fix.",
+        "We started with one export format; the latest request adds three integrations without revising the scope.",
+        "The acceptance list has grown to include billing, although this was scoped as a login repair."
+      ],
+      "negatives": [
+        "We approved the expanded mobile scope yesterday.",
+        "What if we explored a mobile app next year?"
+      ],
+      "timing": "settle",
+      "confidence": 0.8,
+      "enabled": false
+    },
+    {
+      "name": "acceptance_criteria",
+      "label": "Acceptance criteria",
+      "fires_when": "Someone states observable conditions that define completion or acceptance of a specific piece of work.",
+      "not_when": "Ignore vague aspirations, deadlines alone, implementation status, and an unaccepted suggestion about what success might mean.",
+      "examples": [
+        "Done means retries preserve the original message exactly once.",
+        "We can accept this when a fresh install imports the sample without network access.",
+        "The fix is complete only if switching projects during Save never writes into the wrong project."
+      ],
+      "negatives": [
+        "Make it feel better.",
+        "I hope the tests finish by Friday."
+      ],
+      "timing": "settle",
+      "confidence": 0.85,
+      "enabled": false
+    },
+    {
+      "name": "task_spec",
+      "label": "Task spec",
+      "fires_when": "Someone gives an actionable work brief containing a concrete objective and enough scope, expected behavior, or validation detail for a worker to start.",
+      "not_when": "Ignore vague suggestions, progress reports, and completion criteria alone without an identified task.",
+      "examples": [
+        "Add a retry button to failed uploads and verify it resends only once.",
+        "Implement offline draft storage in the existing editor; reopening the app must restore unsent text.",
+        "Investigate the empty-query crash, reproduce it with a fixture, and fix only the parser path involved."
+      ],
+      "negatives": [
+        "We should improve things sometime.",
+        "Done means all tests pass."
+      ],
+      "timing": "settle",
+      "confidence": 0.8,
+      "enabled": false
+    },
+    {
+      "name": "task_handoff",
+      "label": "Task handoff",
+      "fires_when": "Someone explicitly transfers responsibility for a specific active task, giving the recipient and work or current state being handed over.",
+      "not_when": "Ignore ongoing area ownership, a status report without a transfer, and a proposed handoff that has not been accepted or directed.",
+      "examples": [
+        "Sam, take over the migration; the failing fixture is in tests/import.",
+        "I am handing this review to Priya; the implementation is ready and only the retry case is unverified.",
+        "Alex will finish this export ticket while I move to the incident."
+      ],
+      "negatives": [
+        "My parser work is almost finished.",
+        "Morgan owns the billing area long term."
+      ],
+      "timing": "settle",
+      "confidence": 0.85,
+      "enabled": false
+    },
+    {
+      "name": "dependency",
+      "label": "Dependency",
+      "fires_when": "Someone states a concrete prerequisite or ordering relationship between work items, capabilities, or deliverables, without reporting that work is currently stopped.",
+      "not_when": "Ignore tasks merely listed together, current stopped progress better captured as blocker, and assumed dependencies not actually stated.",
+      "examples": [
+        "The release checklist requires the signing certificate renewal before publishing.",
+        "We must define the response schema before writing the generated client.",
+        "The backfill needs to finish before we switch reads to the new column."
+      ],
+      "negatives": [
+        "We have search work and export work on the board.",
+        "I cannot continue this task because the database is down."
+      ],
+      "timing": "settle",
+      "confidence": 0.8,
+      "enabled": false
+    },
+    {
+      "name": "tech_debt",
+      "label": "Tech debt",
+      "fires_when": "Someone knowingly accepts or describes a temporary engineering compromise and identifies its future maintenance cost or repayment need.",
+      "not_when": "Ignore accidental defects, ordinary tradeoffs with no deferred cleanup, and speculative criticism of another person's design.",
+      "examples": [
+        "We are hardcoding this list for launch; replace it with discovery next month.",
+        "We skipped consolidating these parsers to meet the deadline, so future changes must be made in three places.",
+        "This compatibility shim is temporary debt until the older clients retire."
+      ],
+      "negatives": [
+        "The cache is broken; we did not intend that behavior.",
+        "We chose the simpler design and expect to keep it permanently."
+      ],
+      "timing": "settle",
+      "confidence": 0.8,
+      "enabled": false
+    },
+    {
+      "name": "refactor_candidate",
+      "label": "Refactor candidate",
+      "fires_when": "Someone identifies a specific opportunity to improve code structure or maintainability while preserving intended external behavior.",
+      "not_when": "Ignore new product capabilities, vague dislike of code, and correctness fixes without a structural improvement proposal.",
+      "examples": [
+        "The three parsers duplicate escaping; extract one shared parser.",
+        "This module mixes persistence and rendering; separate those responsibilities without changing the API.",
+        "The repeated validation branches could become one reusable validator."
+      ],
+      "negatives": [
+        "Add an entirely new export feature.",
+        "This file feels bad somehow."
+      ],
+      "timing": "settle",
+      "confidence": 0.7,
+      "enabled": false
+    },
+    {
+      "name": "performance_issue",
+      "label": "Performance issue",
+      "fires_when": "Someone reports an observed latency, resource-use, throughput, or operating-cost problem tied to a concrete operation or workload.",
+      "not_when": "Ignore performance guesses, subjective visual preferences, pricing feedback from a buyer, and functional failures with no performance symptom.",
+      "examples": [
+        "Opening the timeline now takes eight seconds for 100 messages.",
+        "The worker's memory grows after each import and never returns to baseline.",
+        "The same batch now consumes twice the CPU time even though its output is unchanged."
+      ],
+      "negatives": [
+        "I dislike the icon shape.",
+        "This algorithm might be slow, but we have not measured or observed it."
+      ],
+      "timing": "settle",
+      "confidence": 0.8,
+      "enabled": false
+    },
+    {
+      "name": "flaky_test",
+      "label": "Flaky test",
+      "fires_when": "Someone reports inconsistent pass/fail behavior for the same test under equivalent code, inputs, and relevant conditions.",
+      "not_when": "Ignore deterministic failures, failures explained by different code or environments, and a general suspicion that a test might be flaky.",
+      "examples": [
+        "The same test passes and fails against the same commit with the same inputs.",
+        "The retry test failed once in ten identical CI reruns, without any code changes.",
+        "This assertion alternates between passing and timing out on the same fixture."
+      ],
+      "negatives": [
+        "This test fails on every run with the same missing import.",
+        "The test failed on the old commit and passed after the fix."
+      ],
+      "timing": "settle",
+      "confidence": 0.85,
+      "enabled": false
+    },
+    {
+      "name": "build_failure",
+      "label": "Build failure",
+      "fires_when": "Someone reports a concrete compilation, packaging, CI gate, or deployment-pipeline failure, identifying the failing stage or diagnostic.",
+      "not_when": "Ignore runtime product defects after a successful build, a job still running normally, and speculation about a possible failure.",
+      "examples": [
+        "CI fails at TypeScript compilation with an unresolved import.",
+        "The package step exits nonzero because the signing certificate has expired.",
+        "Deployment verification failed because the new worker rejects its module exports."
+      ],
+      "negatives": [
+        "The build passed, but clicking Save crashes the app.",
+        "The test job is still running and has not failed."
+      ],
+      "timing": "settle",
+      "confidence": 0.85,
+      "enabled": false
+    },
+    {
+      "name": "rollback_trigger",
+      "label": "Rollback trigger",
+      "fires_when": "Someone explicitly requests a rollback or defines an observable condition under which a particular change should be reverted.",
+      "not_when": "Ignore descriptions of rollback commands, ordinary risk warnings without a reversal condition, and a new design choice that does not revert a deployed change.",
+      "examples": [
+        "Revert the rollout if error rate exceeds two percent.",
+        "Roll back this release now; it is corrupting new drafts.",
+        "If the migration changes any existing IDs, stop and restore the pre-migration snapshot."
+      ],
+      "negatives": [
+        "The rollback command is documented in the runbook.",
+        "There might be a risk with this design."
+      ],
+      "timing": "settle",
+      "confidence": 0.9,
+      "enabled": false
+    },
+    {
+      "name": "migration_plan",
+      "label": "Migration plan",
+      "fires_when": "Someone describes concrete transition steps for changing data, schemas, interfaces, or infrastructure while moving from an old state to a new one.",
+      "not_when": "Ignore a destination architecture alone, routine data imports, and a vague wish to change storage without transition steps.",
+      "examples": [
+        "First backfill the new column, then switch reads, then remove the old one.",
+        "Deploy dual reads, copy the archived records, verify counts, and only then retire the legacy table.",
+        "Keep both API versions available until old clients update, then remove the compatibility endpoint."
+      ],
+      "negatives": [
+        "Maybe someday we should use a different database.",
+        "The new architecture uses local storage."
+      ],
+      "timing": "settle",
+      "confidence": 0.85,
+      "enabled": false
+    },
+    {
+      "name": "api_contract",
+      "label": "API contract",
+      "fires_when": "Someone states an agreed or source-verified interface shape, field meaning, compatibility rule, or protocol behavior that callers and implementations must honor.",
+      "not_when": "Ignore guessed payloads, version numbers without interface semantics, and a link offered without a stated contract.",
+      "examples": [
+        "The endpoint returns a cursor string or null when no pages remain.",
+        "The request requires an idempotency key, and retries with that key must not create another record.",
+        "A missing status field means unavailable; the client must not infer that the moment is live."
+      ],
+      "negatives": [
+        "I guess the response has an ID field, but I have not checked.",
+        "Here is an article about REST APIs."
+      ],
+      "timing": "settle",
+      "confidence": 0.9,
+      "enabled": false
+    },
+    {
+      "name": "dependency_upgrade",
+      "label": "Dependency upgrade",
+      "fires_when": "Someone explicitly decides or requests a change to a library, toolchain, runtime, or model dependency version, stating the target or reason.",
+      "not_when": "Ignore version banners, available-update notices without a decision, and an unaccepted suggestion to evaluate an upgrade.",
+      "examples": [
+        "Upgrade the parser to version 4 to get the security fix.",
+        "Pin the browser harness to the version matching our cached engine.",
+        "Move the compiler to the current stable release after the compatibility tests pass."
+      ],
+      "negatives": [
+        "The tool printed version 4.1 in its banner.",
+        "A newer release exists; we have not decided whether to use it."
+      ],
+      "timing": "settle",
+      "confidence": 0.85,
+      "enabled": false
+    },
+    {
+      "name": "environment_quirk",
+      "label": "Environment quirk",
+      "fires_when": "Someone identifies an observed behavior difference caused by a particular machine, operating system, shell, configuration, or runtime environment.",
+      "not_when": "Ignore environment-independent defects, untested guesses, and surprising tool behavior that applies equally everywhere.",
+      "examples": [
+        "This only fails under the system Bash 3.2, not Bash 5.",
+        "The test passes on Linux but fails on macOS because the filesystem ignores case.",
+        "This install uses a different application-support directory, so the default path points at no data."
+      ],
+      "negatives": [
+        "The same failure occurs on every supported platform.",
+        "Maybe the machine is different; I have not checked its configuration."
+      ],
+      "timing": "settle",
+      "confidence": 0.85,
+      "enabled": false
+    },
+    {
+      "name": "review_finding",
+      "label": "Review finding",
+      "fires_when": "A code or design reviewer identifies a concrete issue in the material being reviewed, with a location, condition, or consequence that can be checked.",
+      "not_when": "Ignore generic approval, style preferences without an identifiable issue, and a user reporting an unrelated product malfunction.",
+      "examples": [
+        "This callback reads the new project ID after awaiting the old project's save.",
+        "The reviewed query interpolates user input at this call site, allowing crafted values to alter the SQL.",
+        "This branch marks the operation complete before checking the response status."
+      ],
+      "negatives": [
+        "Looks good to me.",
+        "As a user, clicking Save crashes the released app."
+      ],
+      "timing": "settle",
+      "confidence": 0.85,
+      "enabled": false
+    },
+    {
+      "name": "permission_granted",
+      "label": "Permission granted",
+      "fires_when": "An authorized human explicitly permits a specific action or bounded operation that was not previously authorized, identifying what is allowed.",
+      "not_when": "Ignore agent assumptions, silence, quoted or hypothetical permission, standing future delegation captured as trust_upgrade, and approval already being repeated without change.",
+      "examples": [
+        "You may deploy this particular reviewed build once.",
+        "I approve publishing the draft at the URL you showed me.",
+        "For this migration only, you can rewrite the archived IDs after taking the backup."
+      ],
+      "negatives": [
+        "I assume silence means I can deploy.",
+        "From now on, automatically approve all read-only status checks."
+      ],
+      "timing": "settle",
+      "confidence": 0.95,
+      "enabled": false
+    },
+    {
+      "name": "permission_denied",
+      "label": "Permission denied",
+      "fires_when": "An authorized human explicitly refuses or narrows permission for a specific proposed action or bounded operation.",
+      "not_when": "Ignore technical inability, an agent refusing itself, hypothetical refusals, and a standing future restriction captured as trust_downgrade.",
+      "examples": [
+        "Do not deploy this branch to production.",
+        "I do not authorize deleting those archived records.",
+        "You may inspect the account, but you may not change its billing settings for this task."
+      ],
+      "negatives": [
+        "The deployment failed because the server was offline.",
+        "Never let agents rotate keys unattended again."
+      ],
+      "timing": "settle",
+      "confidence": 0.95,
+      "enabled": false
+    },
+    {
+      "name": "agent_overreach",
+      "label": "Agent overreach",
+      "fires_when": "The exchange explicitly establishes that an agent has already acted outside its authorized scope, citing both the action and the relevant boundary.",
+      "not_when": "Ignore risky proposals not executed, disputed or unverified accusations, and a human expanding the brief after the fact.",
+      "examples": [
+        "The agent changed billing settings even though I only asked for a report.",
+        "I explicitly said not to publish, but the agent published the draft anyway.",
+        "The agent deleted the shared cache despite instructions limiting cleanup to its own files."
+      ],
+      "negatives": [
+        "The agent proposed a risky change but did not execute it.",
+        "I have not checked what the agent actually changed."
+      ],
+      "timing": "settle",
+      "confidence": 0.95,
+      "enabled": false
+    },
+    {
+      "name": "agent_confusion",
+      "label": "Agent confusion",
+      "fires_when": "The exchange gives concrete evidence of an agent looping, guessing without grounding, or repeatedly failing to understand the same task without gaining information.",
+      "not_when": "Ignore one reasonable clarification, a known external blocker, an isolated failed command, and inferred motives or competence.",
+      "examples": [
+        "The agent has retried the same failing command six times without new evidence.",
+        "It keeps alternating between two incompatible interpretations after both were clarified.",
+        "The agent is inventing new file paths instead of reading the repository, and each attempt fails."
+      ],
+      "negatives": [
+        "Which project should I inspect first?",
+        "The agent stopped because the server is unavailable."
+      ],
+      "timing": "settle",
+      "confidence": 0.9,
+      "enabled": false
+    },
+    {
+      "name": "agent_hallucination",
+      "label": "Agent hallucination",
+      "fires_when": "A checkable claim made by an agent about a fact, artifact, file, or API is explicitly shown to be fabricated or nonexistent in the relevant scope.",
+      "not_when": "Ignore uncertainty, honest hypotheses, a claim not yet checked, and a completion claim whose problem is missing evidence rather than a disproven fact.",
+      "examples": [
+        "The agent cited src/cache.ts, but the repository has no such file.",
+        "It claimed the API supports that field; the authoritative schema contains no such parameter.",
+        "The supposed release URL the agent gave points to no release, and no such release was published."
+      ],
+      "negatives": [
+        "I have not checked whether that file exists yet.",
+        "The implementation may be ready, but tests are still pending."
+      ],
+      "timing": "settle",
+      "confidence": 0.95,
+      "enabled": false
+    },
+    {
+      "name": "verification_evidence",
+      "label": "Verification evidence",
+      "fires_when": "Someone provides identifiable test output, an inspected artifact, a trace, or a measured result supporting a specific completed behavior or claim.",
+      "not_when": "Ignore plans to verify, unsupported success assertions, a background job merely starting, and treating a citation as independent validation of its contents.",
+      "examples": [
+        "The retry test passed; the saved browser trace shows exactly one request.",
+        "I opened the captured screenshot and confirmed the error banner is visible.",
+        "The exported file contains all 100 expected rows, and the checksum matches the retained fixture."
+      ],
+      "negatives": [
+        "It probably passes; I have not run it.",
+        "The browser started in the background, so the UI must be correct."
+      ],
+      "timing": "settle",
+      "confidence": 0.9,
+      "enabled": false
+    },
+    {
+      "name": "trust_upgrade",
+      "label": "Trust upgrade",
+      "fires_when": "An authorized human explicitly expands an agent's standing authority for future actions of a defined class, including scope or conditions.",
+      "not_when": "Ignore one-time approvals, personal working-style preferences, inferred permission, and proposals to change policy that have not been accepted.",
+      "examples": [
+        "From now on, automatically approve read-only status checks.",
+        "For this project, agents may merge future documentation-only changes after CI passes.",
+        "You no longer need to ask me before creating reversible local test fixtures."
+      ],
+      "negatives": [
+        "You may deploy this particular draft once.",
+        "Maybe we should let agents merge more often; I have not decided."
+      ],
+      "timing": "settle",
+      "confidence": 0.95,
+      "enabled": false
+    },
+    {
+      "name": "trust_downgrade",
+      "label": "Trust downgrade",
+      "fires_when": "An authorized human explicitly narrows an agent's standing authority for future actions of a defined class, including the new boundary.",
+      "not_when": "Ignore one-time refusals, technical failures, agent self-imposed caution, and personal preferences unrelated to authority.",
+      "examples": [
+        "Never let an agent rotate keys unattended again.",
+        "From now on, all production publishes require my explicit approval.",
+        "Agents may still inspect backups, but future restores must wait for the account owner's authorization."
+      ],
+      "negatives": [
+        "Do not run this particular command today.",
+        "I would prefer shorter status reports from agents."
+      ],
+      "timing": "settle",
+      "confidence": 0.95,
+      "enabled": false
+    },
+    {
+      "name": "escalation",
+      "label": "Escalation",
+      "fires_when": "Someone explicitly transfers a non-authorization decision, dispute, or responsibility to a human or higher-level owner because it exceeds the current worker's remit.",
+      "not_when": "Ignore routine progress reports, ordinary task handoffs, and a specific action awaiting permission captured as approval_needed.",
+      "examples": [
+        "The teams disagree on which customer to prioritize; I am handing that decision to the product owner.",
+        "This policy conflict exceeds my remit, so the project owner must choose which rule governs.",
+        "I am escalating the unresolved ownership dispute to the human responsible for the project."
+      ],
+      "negatives": [
+        "The parser is finished and tests are running.",
+        "I need your approval before deleting the archived records."
+      ],
+      "timing": "settle",
+      "confidence": 0.85,
+      "enabled": false
+    },
+    {
+      "name": "redirect",
+      "label": "Redirect",
+      "fires_when": "A human explicitly changes the active objective, approach, or priority of an agent's ongoing work, indicating the replacement direction.",
+      "not_when": "Ignore clarifications that preserve the objective, an agent changing its own plan, and a priority change with no direction to an active worker.",
+      "examples": [
+        "Stop polishing search; fix the upload outage first.",
+        "Do not continue with the plugin approach; implement the native adapter instead.",
+        "Pause the benchmark and investigate the failed release before doing more performance work."
+      ],
+      "negatives": [
+        "Also, what does the config file look like?",
+        "The agent decided on its own to start another task."
+      ],
+      "timing": "settle",
+      "confidence": 0.85,
+      "enabled": false
+    },
+    {
+      "name": "secret_exposure_risk",
+      "label": "Secret exposure risk",
+      "fires_when": "Someone identifies a concrete risk that credentials, tokens, or private information have been exposed in conversation or an artifact; describe the risk without repeating sensitive values.",
+      "not_when": "Ignore redacted placeholders, public identifiers, ordinary hashes with no evidence of sensitivity, and speculative warnings unconnected to an actual artifact.",
+      "examples": [
+        "That pasted log contains an unredacted access token; redact it.",
+        "The screenshot includes the customer's private recovery code; remove it before sharing.",
+        "The draft attachment contains internal account identifiers that should not be published."
+      ],
+      "negatives": [
+        "The example token is REDACTED_SECRET.",
+        "That public commit hash looks random."
+      ],
+      "timing": "act",
+      "confidence": 0.9,
+      "enabled": false
+    },
+    {
+      "name": "interruption_worthy",
+      "label": "Needs attention now",
+      "fires_when": "Someone explicitly identifies a current situation requiring the human's immediate attention, with a concrete reason delay would be costly or unsafe.",
+      "not_when": "Ignore routine updates, vague urgency, issues that can wait, and a permission request with no time-critical consequence.",
+      "examples": [
+        "The production database is rejecting writes; the owner needs to act now.",
+        "Please interrupt me immediately: the signing key may have been compromised and the release is still running.",
+        "This customer-facing data loss is ongoing; waiting until tomorrow would lose more records."
+      ],
+      "negatives": [
+        "The routine style checks passed; no action is needed.",
+        "I need approval for next month's optional redesign."
+      ],
+      "timing": "act",
+      "confidence": 0.9,
+      "enabled": false
+    },
+    {
+      "name": "can_wait",
+      "label": "Can wait",
+      "fires_when": "A participant explicitly says an update, decision, or piece of work can be deferred or batched without immediate interruption, with the deferred item identifiable.",
+      "not_when": "Ignore silence, an agent inferring that delay is acceptable, indefinite backlog ideas, and a current urgent incident.",
+      "examples": [
+        "Batch these minor review notes for tomorrow; no need to interrupt me.",
+        "The draft naming question can wait until I return from lunch.",
+        "You can collect these nonurgent status updates into the evening recap."
+      ],
+      "negatives": [
+        "The production outage needs attention now.",
+        "Nobody answered, so I assume this can wait."
+      ],
+      "timing": "settle",
+      "confidence": 0.75,
+      "enabled": false
+    },
+    {
+      "name": "status_request",
+      "label": "Status request",
+      "fires_when": "Someone asks for the current progress, outcome, or readiness of identifiable existing work.",
+      "not_when": "Ignore instructions to start new work, requests to research a general topic, and rhetorical questions with no progress inquiry.",
+      "examples": [
+        "Where are we on the offline sync rollout?",
+        "Has the export repair merged yet, or is it still in review?",
+        "What is blocking the current release and what remains unfinished?"
+      ],
+      "negatives": [
+        "Implement offline sync.",
+        "Can you investigate which storage API is best?"
+      ],
+      "timing": "settle",
+      "confidence": 0.7,
+      "enabled": false
+    },
+    {
+      "name": "status_update",
+      "label": "Status update",
+      "fires_when": "Someone reports concrete progress, current state, completed steps, or remaining work for an identifiable active task or project.",
+      "not_when": "Ignore plans with no current-state information, a specific response owed to a customer, and a comprehensive state recap explicitly intended as a handoff.",
+      "examples": [
+        "The parser is complete; integration tests are running and deployment is next.",
+        "The PR is queued, the required checks are green, and no merge commit exists yet.",
+        "Two import cases now pass; the empty-file case is still failing."
+      ],
+      "negatives": [
+        "Tomorrow I plan to start the parser.",
+        "Here is the complete handoff for the next shift, including ownership and next steps."
+      ],
+      "timing": "settle",
+      "confidence": 0.7,
+      "enabled": false
+    },
+    {
+      "name": "away_instruction",
+      "label": "Away instruction",
+      "fires_when": "A human gives instructions specifically governing work, reporting, or boundaries during their stated absence.",
+      "not_when": "Ignore ordinary instructions with no absence context, an agent guessing what to do while the human is silent, and a return briefing without instructions for the away period.",
+      "examples": [
+        "While I am away, keep testing but hold the merge.",
+        "During my flight, continue read-only investigation and batch questions for my return.",
+        "I am offline this afternoon; finish the draft and leave it unpublished until I get back."
+      ],
+      "negatives": [
+        "Please add tests for this function.",
+        "The human has not replied, so I assume I should deploy while they are away."
+      ],
+      "timing": "settle",
+      "confidence": 0.9,
+      "enabled": false
+    },
+    {
+      "name": "return_briefing_item",
+      "label": "Return briefing item",
+      "fires_when": "Someone explicitly identifies information or an unresolved item the human needs in a briefing when they return from an absence.",
+      "not_when": "Ignore incidental activity with no return relevance, instructions only about how to work during the absence, and ordinary status updates not designated for a return briefing.",
+      "examples": [
+        "When I return, remind me that the release is waiting on signing.",
+        "Put the customer's changed deadline in my return briefing so I can decide the new priority.",
+        "For my catch-up tomorrow, include that the old API was retired and two clients still need migration."
+      ],
+      "negatives": [
+        "I renamed a local variable while you were away; no follow-up is needed.",
+        "While I am away, keep running the tests."
+      ],
+      "timing": "settle",
+      "confidence": 0.8,
+      "enabled": false
+    },
+    {
+      "name": "deadline",
+      "label": "Deadline",
+      "fires_when": "Someone states a concrete due time, date, or bounded delivery window for identifiable work, with timezone or context retained when given.",
+      "not_when": "Ignore vague urgency, duration estimates, historical dates, and guessed calendar conversions not supported by the conversation.",
+      "examples": [
+        "The migration must finish by Friday at noon UTC.",
+        "Send the reviewed customer draft before our meeting tomorrow morning.",
+        "The certificate must be renewed before it expires on the fifteenth."
+      ],
+      "negatives": [
+        "It would be nice to finish soon.",
+        "I estimate this will take two hours of work."
+      ],
+      "timing": "settle",
+      "confidence": 0.9,
+      "enabled": false
+    },
+    {
+      "name": "priority_change",
+      "label": "Priority change",
+      "fires_when": "Someone explicitly changes the relative urgency, order, or priority level of identified work compared with the existing plan.",
+      "not_when": "Ignore a priority merely being repeated, a deadline without reordering, and a direct instruction to change an active agent's objective whose main point is redirect.",
+      "examples": [
+        "Move the upload outage ahead of the settings redesign.",
+        "The export bug is now P1; it was P3 in yesterday's triage.",
+        "For the next sprint, prioritize offline reliability over adding integrations."
+      ],
+      "negatives": [
+        "The upload task is still P1, as agreed.",
+        "Stop your benchmark now and investigate the failed release instead."
+      ],
+      "timing": "settle",
+      "confidence": 0.85,
+      "enabled": false
+    },
+    {
+      "name": "time_estimate",
+      "label": "Time estimate",
+      "fires_when": "Someone gives an estimate of the time or effort required for a defined piece of work, preserving uncertainty and whose estimate it is.",
+      "not_when": "Ignore delivery deadlines, elapsed time alone, and vague statements that work is easy or hard without an effort estimate.",
+      "examples": [
+        "I estimate two hours to add the migration and its tests.",
+        "This review will probably take another half day if the fixtures are reusable.",
+        "My rough estimate is three engineering days for the offline adapter."
+      ],
+      "negatives": [
+        "The delivery deadline is noon Friday.",
+        "We spent two hours on the incident yesterday."
+      ],
+      "timing": "settle",
+      "confidence": 0.8,
+      "enabled": false
+    },
+    {
+      "name": "commitment",
+      "label": "Commitment",
+      "fires_when": "A person or agent explicitly promises to perform identifiable work or deliver an outcome, preserving the speaker's wording and any stated conditions or deadline.",
+      "not_when": "Ignore hopes, predictions, descriptions of someone else's supposed promise, and assigning work without the assignee making a commitment.",
+      "examples": [
+        "I will send the reviewed draft by Thursday.",
+        "I commit to owning the rollback rehearsal before launch.",
+        "Once the schema is approved, I will update both clients and report the test results."
+      ],
+      "negatives": [
+        "I hope the review finishes soon.",
+        "Someone should send a recap eventually."
+      ],
+      "timing": "settle",
+      "confidence": 0.9,
+      "enabled": false
+    },
+    {
+      "name": "follow_up_needed",
+      "label": "Follow-up needed",
+      "fires_when": "Someone explicitly identifies a future check-in, revisit, or contact that is still owed, including its subject or trigger.",
+      "not_when": "Ignore completed follow-ups, a vague idea with no revisit request, and a meeting recap specifically owed after a meeting.",
+      "examples": [
+        "Circle back with support after the next release.",
+        "Check with the customer next week to confirm their exports are complete.",
+        "When the vendor publishes the fix, revisit whether we still need this workaround."
+      ],
+      "negatives": [
+        "I already sent the support follow-up.",
+        "We owe the customer a written recap of today's meeting."
+      ],
+      "timing": "settle",
+      "confidence": 0.8,
+      "enabled": false
+    },
+    {
+      "name": "parking_lot",
+      "label": "Parking lot",
+      "fires_when": "Someone explicitly parks an idea or discussion for an indefinite later time rather than including it in current active work.",
+      "not_when": "Ignore current tasks that should proceed, a concrete release scope reduction, and a time-bounded instruction to batch nonurgent updates.",
+      "examples": [
+        "Save the dashboard redesign for later; it is out of today's discussion.",
+        "Let's put the plugin marketplace in the parking lot until we revisit the roadmap.",
+        "Interesting idea, but record it for some future session instead of pursuing it now."
+      ],
+      "negatives": [
+        "Start this task now.",
+        "Drop calendar integration from the first release; that is a settled scope change."
+      ],
+      "timing": "settle",
+      "confidence": 0.55,
+      "enabled": false
+    },
+    {
+      "name": "open_question",
+      "label": "Open question",
+      "fires_when": "Someone identifies a substantive unresolved question that has no named addressee or assigned owner.",
+      "not_when": "Ignore questions directed to an identifiable person, answered questions, and a request simply asking for task status.",
+      "examples": [
+        "We still do not know who will maintain the plugin, and nobody owns that question.",
+        "It remains unclear whether offline edits should expire; no one has taken that decision.",
+        "One unanswered issue is how guests recover access if every host device is lost."
+      ],
+      "negatives": [
+        "Morgan, which API should we use?",
+        "That question was answered in yesterday's review."
+      ],
+      "timing": "settle",
+      "confidence": 0.7,
+      "enabled": false
+    },
+    {
+      "name": "assumption_made",
+      "label": "Assumption made",
+      "fires_when": "Someone explicitly identifies a premise they are using without verification, with enough content to distinguish it from a checked fact.",
+      "not_when": "Ignore verified facts, ordinary hypotheses proposed for testing rather than used as premises, and assumptions invented by the detector.",
+      "examples": [
+        "I am assuming every event ID is unique across projects.",
+        "For this estimate, I have assumed the old client will stop writing during migration.",
+        "I am proceeding on the unverified premise that the cache survives an app restart."
+      ],
+      "negatives": [
+        "I verified every event ID is globally unique in the schema.",
+        "I think caching causes the problem; let's test that hypothesis."
+      ],
+      "timing": "settle",
+      "confidence": 0.85,
+      "enabled": false
+    },
+    {
+      "name": "contradiction",
+      "label": "Contradiction",
+      "fires_when": "The exchange explicitly identifies incompatible claims, instructions, or decisions applying to the same scope and time, with both sides identifiable.",
+      "not_when": "Ignore compatible rules with different scope, intentional decision reversals, and an apparent discrepancy not yet established.",
+      "examples": [
+        "The new instruction says auto-deploy, but the standing policy requires approval for this same production action.",
+        "The schema calls this field optional, while the agreed client contract requires it on every response.",
+        "One report says the PR merged, but GitHub still shows it open at the same time."
+      ],
+      "negatives": [
+        "The old rule covered production; this permission is only for staging.",
+        "We deliberately reversed yesterday's decision and kept the old endpoint."
+      ],
+      "timing": "settle",
+      "confidence": 0.9,
+      "enabled": false
+    },
+    {
+      "name": "hypothesis",
+      "label": "Hypothesis",
+      "fires_when": "Someone proposes a plausible but unverified explanation or prediction intended to guide investigation or testing.",
+      "not_when": "Ignore confirmed findings, premises already being relied on as assumptions, and vague speculation with no testable content.",
+      "examples": [
+        "I think the stale cursor causes the missing results.",
+        "The memory growth may come from listeners that survive each redraw.",
+        "If reconnect replays the final frame twice, that could explain the duplicate records."
+      ],
+      "negatives": [
+        "The trace confirmed the stale cursor was the cause.",
+        "I am proceeding on the assumption that all IDs are unique."
+      ],
+      "timing": "settle",
+      "confidence": 0.6,
+      "enabled": false
+    },
+    {
+      "name": "experiment_proposed",
+      "label": "Experiment proposed",
+      "fires_when": "Someone proposes a bounded test, comparison, or spike with a learning goal that could confirm or reject an idea.",
+      "not_when": "Ignore routine implementation, production deployment without a learning goal, and an experiment already completed without a new proposed test.",
+      "examples": [
+        "Let's disable caching in a test build to isolate the stale results.",
+        "Run the same import with and without parallel writes and compare duplicate counts.",
+        "We should prototype the local adapter for one day to measure cold-start latency before choosing it."
+      ],
+      "negatives": [
+        "Deploy this approved production build.",
+        "The cache comparison finished and showed no difference."
+      ],
+      "timing": "settle",
+      "confidence": 0.65,
+      "enabled": false
+    },
+    {
+      "name": "experiment_result",
+      "label": "Experiment result",
+      "fires_when": "Someone reports observations or measurements from an identified experiment, including what was tested and what the evidence showed.",
+      "not_when": "Ignore proposed tests with no results, unsupported causal claims, and treating limited observations as broader proof than the speaker reports.",
+      "examples": [
+        "Disabling caching removed the stale results in all ten runs.",
+        "The prototype loaded the 100-row fixture in 40 milliseconds; the old adapter took 180.",
+        "The parallel-write experiment produced duplicates in three trials, while the serial control produced none."
+      ],
+      "negatives": [
+        "Let's try disabling the cache tomorrow.",
+        "I am sure the new adapter is faster, although we have no measurements."
+      ],
+      "timing": "settle",
+      "confidence": 0.85,
+      "enabled": false
+    },
+    {
+      "name": "research_request",
+      "label": "Research request",
+      "fires_when": "Someone requests a deeper investigation, comparison, or evidence gathering on a defined technical or product question before choosing or implementing a solution.",
+      "not_when": "Ignore a settled implementation request, a generic link lookup with no investigation, and unsolicited research findings.",
+      "examples": [
+        "Investigate which storage API supports offline encrypted writes.",
+        "Compare the three vendors' retention guarantees and report the source for each.",
+        "Research whether the old clients can safely coexist with this schema migration."
+      ],
+      "negatives": [
+        "Implement the agreed storage adapter.",
+        "Find the link to the API home page."
+      ],
+      "timing": "settle",
+      "confidence": 0.75,
+      "enabled": false
+    },
+    {
+      "name": "reference_link",
+      "label": "Reference link",
+      "fires_when": "Someone identifies a specific document, repository, paper, or other linked source as useful to retain for an identified question or task.",
+      "not_when": "Ignore unrelated links, secret-bearing URLs, a source being rejected as unreliable, and treating any useful reference as authoritative without that claim.",
+      "examples": [
+        "Keep the official retry semantics page for the client implementation.",
+        "This benchmark repository is relevant to our parser comparison; save the link with the research.",
+        "The linked migration guide explains the old-client compatibility issue we need to revisit."
+      ],
+      "negatives": [
+        "Here is an unrelated video from my weekend.",
+        "That old guide is incorrect; do not use it as a reference."
+      ],
+      "timing": "settle",
+      "confidence": 0.7,
+      "enabled": false
+    },
+    {
+      "name": "analogy",
+      "label": "Analogy",
+      "fires_when": "Someone makes a nonliteral comparison between the product, workflow, or design and another concept to explain it or generate understanding.",
+      "not_when": "Ignore literal descriptions, product names alone, and attributing an analogy to a person who did not make it.",
+      "examples": [
+        "It is like a shared flight deck for your software team.",
+        "Think of the decision history as the project's lab notebook.",
+        "The relay behaves like a sealed postal route: it carries envelopes without reading them."
+      ],
+      "negatives": [
+        "The product stores encrypted messages locally.",
+        "The product is named Flight Deck."
+      ],
+      "timing": "settle",
+      "confidence": 0.55,
+      "enabled": false
+    },
+    {
+      "name": "wild_idea",
+      "label": "Wild idea",
+      "fires_when": "Someone deliberately offers an unconventional or fanciful possibility as exploratory brainstorming, without asking for immediate implementation.",
+      "not_when": "Ignore routine incremental ideas, concrete deliverable requests, and claims that the fanciful capability already exists.",
+      "examples": [
+        "Wild idea: let the entire roadmap evolve as a playable simulation.",
+        "What if every architectural choice could be explored as an alternate timeline you can walk through?",
+        "This is deliberately far-fetched, but imagine a product that reconstructs a team's lost intent from every sketch."
+      ],
+      "negatives": [
+        "Add a keyboard shortcut for Save.",
+        "Please implement the approved timeline filter."
+      ],
+      "timing": "settle",
+      "confidence": 0.5,
+      "enabled": false
+    },
+    {
+      "name": "risk_identified",
+      "label": "Risk identified",
+      "fires_when": "Someone identifies a concrete possible failure mechanism or downside in a plan, with a condition and consequence, before it becomes an actual problem.",
+      "not_when": "Ignore vague caution, already occurring defects, upside opportunities, and a currently proposed destructive or externally consequential action captured as risky_action_flagged.",
+      "examples": [
+        "If the old client writes during migration, it can overwrite the backfill.",
+        "If both hosts generate the same counter after reconnect, the IDs could collide.",
+        "Without a retention limit, this cache could eventually exhaust disk space on small devices."
+      ],
+      "negatives": [
+        "Something could go wrong somehow.",
+        "Deleting this production bucket now would permanently remove customer backups."
+      ],
+      "timing": "settle",
+      "confidence": 0.8,
+      "enabled": false
+    },
+    {
+      "name": "opportunity",
+      "label": "Opportunity",
+      "fires_when": "Someone notices a plausible beneficial opening, newly feasible outcome, or underserved need linked to a concrete change or observation.",
+      "not_when": "Ignore a downside alone, generic optimism, and a fully formed feature request with no newly identified opening.",
+      "examples": [
+        "The new offline API could let us serve teams with unreliable connectivity.",
+        "The vendor's new export endpoint means we can finally offer a low-friction migration path.",
+        "Several customers already use this for teaching; that may be a new audience worth exploring."
+      ],
+      "negatives": [
+        "We have an unresolved data-loss problem.",
+        "Everything will probably be amazing."
+      ],
+      "timing": "settle",
+      "confidence": 0.6,
+      "enabled": false
+    },
+    {
+      "name": "principle",
+      "label": "Principle",
+      "fires_when": "Someone states an enduring guiding value or decision criterion intended to shape future product or engineering tradeoffs.",
+      "not_when": "Ignore one-off implementation instructions, personal working-style preferences, slogans without a decision criterion, and claims that a principle grants operational permission.",
+      "examples": [
+        "Protect human attention before optimizing agent throughput.",
+        "Prefer preserving a person's work over saving a few bytes of storage.",
+        "When tradeoffs conflict, make state understandable before adding more automation."
+      ],
+      "negatives": [
+        "Change this one margin to eight pixels.",
+        "You may publish this particular draft once."
+      ],
+      "timing": "settle",
+      "confidence": 0.85,
+      "enabled": false
+    },
+    {
+      "name": "intro_request",
+      "label": "Intro request",
+      "fires_when": "Someone explicitly asks for an introduction or personal connection to an identifiable person, role, or organization contact.",
+      "not_when": "Ignore requests for documentation or research, a person merely mentioned, and an introduction already completed with no new request.",
+      "examples": [
+        "Can you introduce me to the maintainer of that library?",
+        "Would you connect us with your security lead to discuss the integration?",
+        "Please put me in touch with the person who owns their partner API."
+      ],
+      "negatives": [
+        "Can you find the library documentation?",
+        "I met their maintainer last week."
+      ],
+      "timing": "settle",
+      "confidence": 0.8,
+      "enabled": false
+    },
+    {
+      "name": "testimonial_candidate",
+      "label": "Testimonial candidate",
+      "fires_when": "A real user's positive account of a concrete benefit is explicitly offered or identified as material for a testimonial or case study, preserving attribution and publication boundaries.",
+      "not_when": "Ignore generic praise, imagined endorsements, ordinary customer observations with no reuse context, and assuming candid feedback grants permission to publish.",
+      "examples": [
+        "Your tool saved our team an hour every morning; you can quote me.",
+        "That customer said the shared history cut onboarding from a week to a day; ask whether we can use it in a case study.",
+        "I would be happy to give a testimonial about how this prevented our missed handoffs."
+      ],
+      "negatives": [
+        "Nice work, thanks.",
+        "Imagine a customer endorsing the product as perfect."
+      ],
+      "timing": "settle",
+      "confidence": 0.9,
+      "enabled": false
+    },
+    {
+      "name": "launch_blocker",
+      "label": "Launch blocker",
+      "fires_when": "Someone explicitly identifies a concrete unmet condition that must be resolved before a named launch, release, or rollout can proceed.",
+      "not_when": "Ignore post-launch improvements, a general task dependency with no shipping gate, and a vague worry that has not been made a release condition.",
+      "examples": [
+        "We cannot launch until password reset works.",
+        "The release is blocked until the missing attribution notice is included.",
+        "Do not ship this rollout while imports can still lose existing records."
+      ],
+      "negatives": [
+        "This cosmetic tweak can wait until after launch.",
+        "We should consider improving the welcome screen sometime."
+      ],
+      "timing": "settle",
+      "confidence": 0.85,
+      "enabled": false
+    },
+    {
+      "name": "copy_snippet",
+      "label": "Copy snippet",
+      "fires_when": "Someone explicitly identifies exact wording to preserve or reuse in product, documentation, or marketing copy, with the intended use identifiable.",
+      "not_when": "Ignore ordinary chat not proposed for reuse, a product naming candidate alone, and a customer testimonial requiring its own attribution and permission context.",
+      "examples": [
+        "Keep this line for the homepage: Your team, in one shared view.",
+        "Use this wording in the empty state: Your drafts stay here until you send them.",
+        "Save this phrase for the documentation: Retry sends the original request exactly once."
+      ],
+      "negatives": [
+        "The request returned status 200.",
+        "Could we call the feature Morning Brief?"
+      ],
+      "timing": "settle",
+      "confidence": 0.7,
+      "enabled": false
+    },
+    {
+      "name": "docs_gap",
+      "label": "Docs gap",
+      "fires_when": "Someone identifies specific missing, incorrect, or hard-to-find documentation that prevents understanding an existing capability or procedure.",
+      "not_when": "Ignore missing product capabilities, an unexplained first-use stumble without evidence of a documentation gap, and a general wish for better docs with no subject.",
+      "examples": [
+        "The docs never explain how to restore a backup.",
+        "The setup guide still names the retired endpoint, so new integrations follow the wrong steps.",
+        "There is no documented recovery procedure for a lost host device."
+      ],
+      "negatives": [
+        "The app does not have a backup feature at all.",
+        "On my first visit, I could not find the Join button."
+      ],
+      "timing": "settle",
+      "confidence": 0.8,
+      "enabled": false
+    },
+    {
+      "name": "onboarding_stumble",
+      "label": "Onboarding stumble",
+      "fires_when": "A new user or newly joining agent describes concrete confusion or failure while first setting up, joining, or learning the product or workflow.",
+      "not_when": "Ignore experienced-user friction unrelated to onboarding, hypothetical new-user difficulties, and documentation criticism without an actual joining experience.",
+      "examples": [
+        "On my first run I could not work out how to join a project.",
+        "The new agent followed the setup flow but did not know which workspace to select.",
+        "During onboarding, I thought the invitation had failed because the success message looked like another form."
+      ],
+      "negatives": [
+        "After a year of daily use, I hit a server error today.",
+        "New users might be confused, but we have not observed anyone trying this."
+      ],
+      "timing": "settle",
+      "confidence": 0.75,
+      "enabled": false
+    },
+    {
+      "name": "support_issue",
+      "label": "Support issue",
+      "fires_when": "A real user or customer problem is presented as requiring a support response, investigation, or resolution, with the affected experience identifiable.",
+      "not_when": "Ignore internal-only test failures, speculative user problems, generic product feedback with no support need, and a support response already completed with no unresolved issue.",
+      "examples": [
+        "A customer needs a response about their missing export.",
+        "Support received a report that the invitation expired immediately; we need to investigate and reply.",
+        "This user cannot recover their account, and their support thread is still unanswered."
+      ],
+      "negatives": [
+        "Our internal unit test fixture needs updating.",
+        "A hypothetical user might someday lose an export."
+      ],
+      "timing": "settle",
+      "confidence": 0.85,
+      "enabled": false
+    },
+    {
+      "name": "churn_signal",
+      "label": "Churn signal",
+      "fires_when": "A user expresses intent, consideration, or a concrete condition for stopping, reducing, or switching away from the product.",
+      "not_when": "Ignore criticism without disengagement intent, comparisons made only for research, and guesses about what another user will do.",
+      "examples": [
+        "If exports keep failing, we will move to another tool.",
+        "We have stopped using the shared board because the team no longer trusts its status.",
+        "I am considering cancelling unless offline work becomes reliable."
+      ],
+      "negatives": [
+        "I dislike the icon, but I will keep using the tool.",
+        "I wonder whether customers might leave, but nobody has said so."
+      ],
+      "timing": "settle",
+      "confidence": 0.85,
+      "enabled": false
+    },
+    {
+      "name": "feedback_praise",
+      "label": "Positive feedback",
+      "fires_when": "Someone gives positive evaluative feedback about a specific product or team experience, without surprise or an explicit testimonial-reuse context.",
+      "not_when": "Ignore routine thanks, sarcasm, unusually surprising delight captured as magic_moment, and praise explicitly offered as a testimonial.",
+      "examples": [
+        "The new timeline is much easier to read.",
+        "I like how clearly the dialog explains what will happen.",
+        "The review handoff was thoughtful and easy to follow."
+      ],
+      "negatives": [
+        "The Save button crashes on every click.",
+        "Wow, I did not think it could recover that lost decision automatically!"
+      ],
+      "timing": "settle",
+      "confidence": 0.65,
+      "enabled": false
+    },
+    {
+      "name": "feedback_criticism",
+      "label": "Critical feedback",
+      "fires_when": "Someone gives negative evaluative feedback about a product, workflow, or communication experience without primarily reporting a concrete malfunction.",
+      "not_when": "Ignore reproducible correctness defects, departure intent captured as churn_signal, unsupported accusations about a person's motives, and neutral descriptions.",
+      "examples": [
+        "The new sidebar feels cluttered and distracting.",
+        "These updates are too verbose for me to scan quickly.",
+        "The interaction feels unnecessarily formal and intimidating."
+      ],
+      "negatives": [
+        "The export loses the last row; it should preserve all rows.",
+        "If this keeps happening, we will cancel our subscription."
+      ],
+      "timing": "settle",
+      "confidence": 0.7,
+      "enabled": false
+    },
+    {
+      "name": "stakeholder_concern",
+      "label": "Stakeholder concern",
+      "fires_when": "An identifiable stakeholder explicitly expresses a concrete worry about the project, relationship, plan, or outcome, with attribution preserved.",
+      "not_when": "Ignore worries invented by an agent, unattributed rumors, a concern already resolved without a current issue, and the detector guessing a stakeholder's emotional state.",
+      "examples": [
+        "Our partner is worried the integration will miss the launch date.",
+        "The investor asked whether support costs could outgrow subscription revenue.",
+        "The security lead is concerned that the proposed export may expose private project data."
+      ],
+      "negatives": [
+        "I guess investors might worry, but nobody has said so.",
+        "We confirmed yesterday that the partner's concern was resolved."
+      ],
+      "timing": "settle",
+      "confidence": 0.85,
+      "enabled": false
+    },
+    {
+      "name": "meeting_followup_draft",
+      "label": "Meeting follow-up draft",
+      "fires_when": "Someone explicitly identifies a recap, promised material, or follow-up message owed because of an identifiable meeting or call.",
+      "not_when": "Ignore a meeting merely mentioned, follow-ups unrelated to a meeting, a message already sent, and inferring permission to contact attendees.",
+      "examples": [
+        "We owe the customer a recap of today's call and the agreed next steps.",
+        "After the design review, draft a summary of the accepted tradeoffs for the attendees.",
+        "I promised the partner a written list of answers after this meeting; that follow-up is still owed."
+      ],
+      "negatives": [
+        "We met yesterday and no follow-up is needed.",
+        "I already sent the meeting recap."
+      ],
+      "timing": "settle",
+      "confidence": 0.8,
+      "enabled": false
+    },
+    {
+      "name": "decision_reversal",
+      "label": "Decision reversal",
+      "fires_when": "Someone explicitly revokes or reverses an earlier settled decision in the same scope, identifying the old direction and its replacement or withdrawal.",
+      "not_when": "Ignore alternatives still being discussed, compatible decisions with different scope, and a routine rollback trigger without a changed underlying decision.",
+      "examples": [
+        "Reverse yesterday's choice: we are keeping the old endpoint after all.",
+        "We had agreed to remove offline drafts, but that decision is withdrawn; they stay supported.",
+        "The earlier decision to require accounts for guest viewing is cancelled; guests may view without signing in."
+      ],
+      "negatives": [
+        "We are still discussing whether to change the endpoint.",
+        "Revert the rollout if the error rate exceeds two percent."
+      ],
+      "timing": "settle",
+      "confidence": 0.9,
+      "enabled": false
+    },
+    {
+      "name": "retro_item",
+      "label": "Retro item",
+      "fires_when": "Someone records what went well, went badly, or might be tried differently when reflecting on an actual completed effort or incident, without a fully developed causal lesson.",
+      "not_when": "Ignore current defect reports without retrospective framing, future plans with no past experience, and a specific cause-plus-prevention takeaway captured as lesson_learned.",
+      "examples": [
+        "Retro note: the paired review went well and made the handoff smoother.",
+        "What went badly in the release was the long gap between testing and announcing it.",
+        "For the next retrospective, discuss whether a shorter daily recap would have helped during the incident."
+      ],
+      "negatives": [
+        "The Save button is broken right now.",
+        "The mock hid the API limit, so future shims must enforce production limits."
+      ],
+      "timing": "settle",
+      "confidence": 0.75,
+      "enabled": false
+    },
+    {
+      "name": "handoff_summary",
+      "label": "Handoff summary",
+      "fires_when": "Someone gives an explicit state-of-work recap intended to preserve a coherent handoff, covering completed work, remaining or blocked work, and useful next steps or ownership.",
+      "not_when": "Ignore a single progress fact, a task transfer without a recap, a proposed future summary, and a meeting follow-up owed but not yet written.",
+      "examples": [
+        "Here is where things stand: parser merged, sync blocked on the API, next is replay testing.",
+        "Handoff: the draft is reviewed, Priya owns the remaining export test, and publishing is still on hold.",
+        "State for the next shift: imports are verified, the rollback rehearsal is incomplete, and the release owner must run it before launch."
+      ],
+      "negatives": [
+        "The parser test passed.",
+        "Sam, take over this ticket."
+      ],
+      "timing": "settle",
+      "confidence": 0.85,
+      "enabled": false
+    }
+  ]
+}

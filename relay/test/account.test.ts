@@ -88,6 +88,23 @@ describe("DELETE /api/account", () => {
     ]);
   });
 
+  it("treats a Sparkle member that is already gone as purged, first time or on a retry", async () => {
+    sparkleStatus = 404;
+    expect((await call()).status).toBe(204);
+    expect(seen.map((r) => new URL(r.url).origin)).toEqual(["https://sparkle.test", "https://api.clerk.test"]);
+    // A retry after Clerk failed finds the member it already removed.
+    seen.length = 0;
+    sparkleStatus = 204;
+    clerkStatus = 500;
+    expect((await call()).status).toBe(502);
+    sparkleStatus = 404;
+    clerkStatus = 200;
+    expect((await call()).status).toBe(204);
+    expect(seen.map((r) => new URL(r.url).origin)).toEqual([
+      "https://sparkle.test", "https://api.clerk.test", "https://sparkle.test", "https://api.clerk.test",
+    ]);
+  });
+
   it("retries a failed purge before touching Clerk", async () => {
     sparkleStatus = 503;
     expect((await call()).status).toBe(502);

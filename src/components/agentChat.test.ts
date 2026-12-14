@@ -186,13 +186,13 @@ it("clears red needs-you state when the viewer answers, leaving the line collaps
   expect(view.querySelector<HTMLDetailsElement>('details[data-msg="resolved"]')!.open).toBe(false);
 });
 
-it("describes roster observations without attributing an unrecorded lifecycle action", async () => {
+it.each([true, false])("describes lifecycle history without inventing a requester: observed=%s", async (observed) => {
   const { chat } = await import("../chat");
   const chatView = await logPanel();
   chat.threads.set("p", (["hired", "clocked_out"] as const).map((activity, i) => ({
     type: "agent_chat" as const, id: `observed-${i}`, at: i + 1,
     from: { name: "Yoke", project: "p" }, to: { name: "eng", project: "p" },
-    activity, text: "Observed roster change", ...{ observed: true },
+    activity, text: "Observed roster change", ...{ observed },
   })));
   document.body.replaceChildren(chatView(p as never));
   expect([...document.querySelectorAll('.agent-chat-direction')].map((n) => n.textContent)).toEqual(["engjoined the roster", "engleft the roster"]);
@@ -255,4 +255,22 @@ it("draws earlier lines on request and keeps the window still while scrolled up 
   // Back at the bottom, the window shrinks to one page.
   list.dispatchEvent(new Event("scroll"));
   expect(ids()).toHaveLength(log.LOG_PAGE);
+});
+
+it("names the Macs of a real cross-Mac exchange from its projects, and none for a same-Mac one", async () => {
+  const { chat } = await import("../chat");
+  const agentChatLogPanel = await logPanel();
+  const pool = { id: "pool", name: "Pool House", folder: "/p", kitchen: { host: "imac", name: "pool" } };
+  app.state.projects = [p, pool];
+  try {
+    chat.threads.set("p", [
+      { type: "agent_chat", id: "out", at: 2, from: { name: "AD", project: "p" }, to: { name: "AP", project: "pool" }, text: "Check the relay" },
+      { type: "agent_chat", id: "local", at: 3, from: { name: "AD", project: "p" }, to: { name: "cook", project: "p" }, activity: "ticket", text: "Build it" },
+    ]);
+    const panel = agentChatLogPanel(p as never);
+    const macs = [...panel.querySelectorAll("details.agent-chat")].map((r) => r.querySelector(".agent-chat-mac")?.textContent ?? null);
+    expect(macs).toEqual(["this Mac → imac", null]);
+  } finally {
+    app.state.projects = [p];
+  }
 });

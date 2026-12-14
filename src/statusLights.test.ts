@@ -103,7 +103,7 @@ describe("status lights", () => {
     expect(app.state.status.get("p")).toEqual(recovered);
   });
 
-  it("turns red when the project's board has a blocked task, read every few rounds", async () => {
+  it("turns amber when the project's board has a task blocked on something else, read every few rounds", async () => {
     vi.useFakeTimers();
     const p = app.state.projects[0] as never;
     app.state.status.set("p", busy);
@@ -115,7 +115,7 @@ describe("status lights", () => {
     expect(lightOf(p)?.color).toBe("green");
     beads = blocked;
     await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY);
-    expect(lightOf(p)).toEqual({ color: "red", why: "1 task is blocked; 1 agent is working" });
+    expect(lightOf(p)).toEqual({ color: "amber", why: "1 task is blocked; 1 agent is working" });
     expect(chat.blocked.get("p")).toBe(1);
     // A board that can no longer be read doesn't keep claiming blocked tasks.
     answer(Array.from({ length: 20 }, () => () => Promise.resolve(busy)), () => Promise.reject({ kind: "failed", message: "bd broke" }));
@@ -158,7 +158,7 @@ describe("status lights", () => {
     expect(app.render).toHaveBeenCalled();
   });
 
-  it("goes amber for a task that needs the person, and green or gray from the project's own tasks, read every few rounds", async () => {
+  it("goes red for a task that needs the person, and green or gray from the project's own tasks, read every few rounds", async () => {
     vi.useFakeTimers();
     const p = app.state.projects[0] as never;
     app.state.status.set("p", busy);
@@ -174,18 +174,18 @@ describe("status lights", () => {
     expect(lightOf(p)).toEqual({ color: "green", why: "1 task is in progress; 1 agent is working" });
     beads = [task("w", "in_progress"), task("t", "open", ["needs-you"])];
     await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY);
-    expect(lightOf(p)).toEqual({ color: "amber", why: "1 item needs you; 1 agent is working" });
+    expect(lightOf(p)).toEqual({ color: "red", why: "1 task is blocked; 1 item needs you; 1 agent is working" });
     beads = [task("w", "in_progress"), task("t", "open", ["needs-you"]), task("b", "blocked")];
     await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY);
     expect(lightOf(p)?.color).toBe("red");
   });
 
-  it("goes amber while an agent's marked question waits on the person's answer", () => {
+  it("goes red while an agent's marked question waits on the person's answer", () => {
     const p = app.state.projects[0] as never;
     app.state.status.set("p", busy);
     const ask = "<!-- yoke:needs-answer -->\nWhich account should I bill?";
     chat.threads.set("p", [{ type: "posted", id: "o1", at: 2, file: "o1.md", text: ask }]);
-    expect(lightOf(p)).toEqual({ color: "amber", why: "1 question waits on your answer; 1 agent is working" });
+    expect(lightOf(p)).toEqual({ color: "red", why: "1 question waits on your answer; 1 agent is working" });
     chat.threads.set("p", [{ type: "posted", id: "o1", at: 2, file: "o1.md", text: ask }, { type: "sent", id: "m", at: 3, text: "The team one", to: "p", label: "Concierge" }]);
     expect(lightOf(p)?.color).toBe("green");
     chat.threads.delete("p");

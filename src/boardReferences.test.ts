@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { memoryId } from "./memoryIdLogic";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { boardView, openBead, stopBoard } from "./board";
 import { room, beads } from "./boardTestFixtures";
@@ -89,7 +90,8 @@ describe("memory references on the board", () => {
     const pills = [...el.querySelectorAll<HTMLButtonElement>(".drawer .mem-pill")];
     expect(pills).toHaveLength(2);
     for (const pill of pills) {
-      expect(pill.textContent).toBe("mem-crawl-cap");
+      expect(pill.textContent).toBe(memoryId({ project: room.id, source: "saved", storageId: "crawl-cap" }));
+      expect(pill.title).toContain("crawl-cap");
       expect(pill.querySelector("svg")).not.toBeNull();
       pill.click();
     }
