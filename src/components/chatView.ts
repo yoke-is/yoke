@@ -247,7 +247,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
         { class: "working slow" },
         `No answer from ${name} after 10 minutes.`,
         // Asking again resends as the viewer, so only for their own messages.
-        mine ? withContext(button("Ask again", () => askAgain(p, t), "link"), controlContext(`Send this message to ${name} again`, p)) : null,
+        mine ? withContext(button("Ask again", () => void askAgain(p, t), "link"), controlContext(`Send this message to ${name} again`, p)) : null,
       ),
     );
   }

@@ -305,11 +305,43 @@ const record = (id: string, e: ChatEvent) => {
   if (held) held.push(e);
   else localStorage.setItem(threadKey(id), JSON.stringify([...thread(id), e]));
 };
+/** `value` as it arrives over Tauri's IPC, as JSON, so its size costs what it would; each
+ *  answer's size is kept in `window.__chatBytes` for benchmarks. */
+function wire<T>(cmd: string, value: T): T {
+  const json = JSON.stringify(value);
+  ((window as unknown as { __chatBytes?: { cmd: string; bytes: number }[] }).__chatBytes ??= []).push({ cmd, bytes: json.length });
+  return JSON.parse(json) as T;
+}
+const IMAGE_LINE = /^!\[([^\]\n]*)\]\((data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2})\)$/;
+/** The events at `from` on in thread `id` as the window gets them: each image a reference
+ *  (`yoke-image:<thread>.<index>.<n>.<length>`), as chat.rs's `refer_images` sends them. */
+function referImages(id: string, events: ChatEvent[], from = 0): ChatEvent[] {
+  return events.map((e, i) => {
+    let n = 0;
+    const refer = (text: string) => text.split("\n").map((line) => {
+      const m = IMAGE_LINE.exec(line.trim());
+      return m ? `![${m[1]}](yoke-image:${id}.${from + i}.${n++}.${m[2].length})` : line;
+    }).join("\n");
+    const x = { ...e } as ChatEvent & { text?: string; context?: string };
+    if (typeof x.text === "string") x.text = refer(x.text);
+    if (typeof x.context === "string") x.context = refer(x.context);
+    return x;
+  });
+}
+/** The data URL a reference stands for. */
+function referredImage(reference: string): string {
+  const [id, at, n] = reference.replace(/^yoke-image:/, "").split(".");
+  const e = thread(id)[Number(at)] as (ChatEvent & { text?: string; context?: string }) | undefined;
+  const images = [e?.text, e?.context].flatMap((t) => (t ?? "").split("\n").map((l) => IMAGE_LINE.exec(l.trim())?.[2]).filter((d): d is string => !!d));
+  const data = images[Number(n)];
+  if (!data) throw { kind: "not_found", message: "That image is no longer in this thread." };
+  return data;
+}
 /** A poll's answer as the backend sends it: what followed cursor `since` (here an index into
- *  the thread), sent as JSON the way Tauri's IPC carries it, so its size costs what it would. */
-function polled(events: ChatEvent[], since: unknown) {
+ *  the thread). */
+function polled(cmd: string, id: string, events: ChatEvent[], since: unknown) {
   const from = typeof since === "number" && since <= events.length ? since : null;
-  return JSON.parse(JSON.stringify({ events: events.slice(from ?? 0), errors: [], cursor: events.length, full: from === null }));
+  return wire(cmd, { events: referImages(id, events.slice(from ?? 0), from ?? 0), errors: [], cursor: events.length, full: from === null });
 }
 // `?agentactivity`: routine activity is collapsible; a marked permission question stays visible.
 if (params.has("agentactivity") && !thread(seed[0].id).some((e) => e.id === "01ACTIVITYTICKET")) {
@@ -692,7 +724,9 @@ mockIPC(async (cmd, args) => {
     case "worker_disconnect": return {phase:"blocked",free_gb:0,tools:[],detail:"Worker disconnected. Installed tools and project files were kept.",demo:true};
     case "worker_cancel": return { phase:"blocked",free_gb:39.6,tools:[],detail:"Cancellation requested. Check this Mac to confirm setup stopped. Installed tools and your project files were kept.",demo:true };
     case "chat_history":
-      return thread(a.id);
+      return wire("chat_history", referImages(a.id, thread(a.id)));
+    case "chat_image":
+      return wire("chat_image", referredImage((args as { reference: string }).reference));
     case "chat_send": {
       const to = find(a.to);
       const context = a.context?.trim() || undefined;
@@ -707,14 +741,14 @@ mockIPC(async (cmd, args) => {
     }
     case "chat_cancel":
       record(a.id, { type: "cancelled", id: (args as { message: string }).message, at: Date.now() });
-      return thread(a.id);
+      return referImages(a.id, thread(a.id));
     case "chat_record":
       record(a.id, (args as { event: ChatEvent }).event);
       return null;
     case "chat_poll":
-      return polled(due(a.id), (args as { since?: unknown }).since);
+      return polled("chat_poll", a.id, due(a.id), (args as { since?: unknown }).since);
     case "chat_outbox":
-      return polled(thread(a.id), (args as { since?: unknown }).since);
+      return polled("chat_outbox", a.id, thread(a.id), (args as { since?: unknown }).since);
     // The dock badge shows in the tab title; banners are kept in window.__banners, and
     // window.__clickBanner(i) stands in for a click on one.
     case "set_badge":
