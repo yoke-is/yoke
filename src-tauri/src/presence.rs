@@ -48,6 +48,18 @@ impl Job {
     fn pending(&self) -> bool {
         !self.dismissed && (self.parts.is_empty() || self.parts.contains(&Attempt::Pending))
     }
+    /// Part `part` may or may not have arrived: it and every part not yet sent
+    /// are held, so nothing more of this update goes out on its own.
+    fn hold(&mut self, part: usize) {
+        for (i, p) in self.parts.iter_mut().enumerate() {
+            if i == part || *p == Attempt::Pending {
+                *p = Attempt::Uncertain;
+            }
+        }
+        self.error = Some(
+            "Yoke could not confirm the iMessage copy. Check iMessage before sending again.".into(),
+        );
+    }
     fn finished(&self) -> bool {
         self.dismissed || (!self.parts.is_empty() && self.parts.iter().all(|p| *p == Attempt::Sent))
     }
@@ -468,7 +480,9 @@ impl Presence {
                 let parts = media.files.len().div_ceil(4).max(1);
                 self.edit(now, |s| {
                     if let Some(j) = s.jobs.iter_mut().find(|j| j.id == job.id) {
-                        if j.parts.is_empty() {
+                        // Untouched parts are re-laid: a retry after a failure that came
+                        // before the screenshots were counted holds one placeholder part.
+                        if j.parts.iter().all(|p| *p == Attempt::Pending) {
                             j.parts = vec![Attempt::Pending; parts];
                         }
                     }
@@ -519,15 +533,34 @@ impl Presence {
                     });
                     match result {
                         Ok(None) => break,
-                        Ok(Some(confirmed)) => self.edit(now, |s| {
-                            if let Some(j) = s.jobs.iter_mut().find(|j| j.id == job.id) {
-                                j.parts[part] = if confirmed { Attempt::Sent } else { Attempt::Uncertain };
-                                if !confirmed { j.error = Some("Yoke could not confirm the iMessage copy. Check iMessage before sending again.".into()); }
+                        Ok(Some(confirmed)) => {
+                            self.edit(now, |s| {
+                                if let Some(j) = s.jobs.iter_mut().find(|j| j.id == job.id) {
+                                    if confirmed {
+                                        j.parts[part] = Attempt::Sent;
+                                    } else {
+                                        j.hold(part);
+                                    }
+                                }
+                                Ok(())
+                            })?;
+                            if !confirmed {
+                                break;
                             }
-                            Ok(())
-                        })?,
-                        Err(SendFailure::Before(_)) => { self.fail(&job.id, "The iMessage copy was not sent. Check Plow's setup, then try again.", now)?; break; }
-                        Err(SendFailure::After(_)) => { self.edit(now, |s| { if let Some(j) = s.jobs.iter_mut().find(|j| j.id == job.id) { j.parts[part] = Attempt::Uncertain; j.error = Some("Yoke could not confirm the iMessage copy. Check iMessage before sending again.".into()); } Ok(()) })?; break; }
+                        }
+                        Err(SendFailure::Before(_)) => {
+                            self.fail(&job.id, "The iMessage copy was not sent. Check Plow's setup, then try again.", now)?;
+                            break;
+                        }
+                        Err(SendFailure::After(_)) => {
+                            self.edit(now, |s| {
+                                if let Some(j) = s.jobs.iter_mut().find(|j| j.id == job.id) {
+                                    j.hold(part);
+                                }
+                                Ok(())
+                            })?;
+                            break;
+                        }
                     }
                 }
                 Ok(())
@@ -586,7 +619,8 @@ mod tests {
 
     /// A `plow` that lists one private chat with the owner and one group, and
     /// records each send's argv, stdin and attached files under `sends/N`.
-    /// An `unknown` file makes a send end with Plow's outcome-unknown code.
+    /// An `unknown` file makes a send end with Plow's outcome-unknown code; a
+    /// `nolist` file makes listing chats fail.
     fn fake_plow(rig: &Rig) -> PathBuf {
         let d = rig.dir.path().join("plow-fake");
         fs::create_dir_all(d.join("sends")).unwrap();
@@ -599,6 +633,7 @@ mod tests {
         let script = format!(
             r#"#!/bin/sh
 d='{d}'
+if [ "$1 $2" = "chat list" ] && [ -e "$d/nolist" ]; then echo 'plow is down' >&2; exit 1; fi
 if [ "$1 $2" = "chat list" ]; then echo '{list}'; exit 0; fi
 n=$(ls "$d/sends" | wc -l | tr -d ' ')
 mkdir "$d/sends/$n"
@@ -840,5 +875,60 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
         s.presence.retry(5_000, false).unwrap();
         tick(&s, 6_000, true);
         assert_eq!(sends(&s.plow).len(), 1, "uncertain stays unsent");
+    }
+
+    fn shots(n: usize) -> String {
+        let img = base64::engine::general_purpose::STANDARD.encode(PNG);
+        (0..n)
+            .map(|i| format!("![s{i}](data:image/png;base64,{img})\n"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn a_retried_copy_sends_every_screenshot_in_groups_of_four() {
+        let s = setup();
+        s.presence.set(Mode::Away, 1_500, false).unwrap();
+        post(&s, "o1", 2_000, &format!("Five shots\n\n{}", shots(5)));
+        fs::write(s.plow.join("nolist"), "").unwrap();
+        let snap = tick(&s, 3_000, true);
+        assert!(snap.can_retry && sends(&s.plow).is_empty(), "{snap:?}");
+        tick(&s, 4_000, true);
+        assert!(sends(&s.plow).is_empty(), "a failed copy waits for Retry");
+
+        fs::remove_file(s.plow.join("nolist")).unwrap();
+        s.presence.retry(5_000, false).unwrap();
+        let snap = tick(&s, 6_000, true);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert_eq!(sent[0].0.matches("--file").count(), 4);
+        assert_eq!(sent[1].0.matches("--file").count(), 1);
+        assert!(
+            sent[1].1.contains("more screenshots (2/2)"),
+            "{}",
+            sent[1].1
+        );
+        assert!(
+            snap.last_delivery.is_some() && snap.problem.is_none(),
+            "{snap:?}"
+        );
+    }
+
+    #[test]
+    fn after_an_unconfirmed_part_the_rest_of_that_update_is_held() {
+        let s = setup();
+        s.presence.set(Mode::Away, 1_500, false).unwrap();
+        post(&s, "o1", 2_000, &format!("Five shots\n\n{}", shots(5)));
+        fs::write(s.plow.join("unknown"), "").unwrap();
+        tick(&s, 3_000, true);
+        fs::remove_file(s.plow.join("unknown")).unwrap();
+        let snap = tick(&s, 4_000, true);
+        assert_eq!(
+            sends(&s.plow).len(),
+            1,
+            "part 2 doesn't follow an unconfirmed part 1"
+        );
+        assert_eq!(snap.pending, 0);
+        assert!(snap.problem.is_some() && !snap.can_retry, "{snap:?}");
     }
 }

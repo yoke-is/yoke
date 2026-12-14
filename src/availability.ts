@@ -41,7 +41,7 @@ export async function refreshAvailability(tick = false) {
   const mine = generation;
   try {
     const value = await call<Availability>(tick ? "presence_tick" : "presence_state");
-    if (mine === generation) { availability.value = value; render(); }
+    if (mine === generation) { availability.value = value; availability.error = null; render(); }
   } catch (e) {
     if (mine === generation) { availability.error = (e as UiError).message; render(); }
   } finally { reading = false; }
@@ -50,7 +50,8 @@ export async function availabilitySettings(away = false) {
   availability.open = !availability.open || away;
   availability.choosingAway = away;
   render();
-  if (!availability.open || availability.choices) return;
+  if (!availability.open) return;
+  // Read again on every open: Plow may have been connected since.
   try { availability.choices = await call<Destination[]>("presence_destinations"); }
   catch (e) { availability.error = (e as UiError).message; availability.choices = []; }
   render();

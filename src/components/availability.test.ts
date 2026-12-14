@@ -67,6 +67,24 @@ describe("Here / Away", () => {
     expect(availabilityControl()!.querySelector(".availability-note")?.textContent).toBe("iMessage paused");
   });
 
+  it("clears a failed read once a later read succeeds, and lists chats again on each open", async () => {
+    const { refreshAvailability, availabilitySettings } = await import("../availability");
+    call.mockRejectedValueOnce({ kind: "failed", message: "plow is down" });
+    await refreshAvailability(true);
+    expect(availability.error).toBe("plow is down");
+    call.mockResolvedValueOnce({ ...here });
+    await refreshAvailability(true);
+    expect(availability.error).toBeNull();
+
+    call.mockRejectedValueOnce({ kind: "invalid", message: "Install and connect Plow" });
+    await availabilitySettings();
+    expect(availability.choices).toEqual([]);
+    availability.open = false;
+    call.mockResolvedValueOnce([{ id: "cht_me", name: "Just you" }]);
+    await availabilitySettings();
+    expect(availability.choices).toEqual([{ id: "cht_me", name: "Just you" }]);
+  });
+
   it("is the host's alone", () => {
     app.state.role = "guest";
     expect(availabilityControl()).toBeNull();
