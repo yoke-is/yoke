@@ -5,6 +5,9 @@ import { button, h } from "../dom";
 import { openInApp, type DesktopApp } from "../openInApp";
 import { icon } from "./icons";
 import { toast } from "./toast";
+import { messagePill } from "./messageReference";
+import { copyButton } from "./copyButton";
+import "../reply.css";
 
 const MENU_NAME: Record<DesktopApp, string> = { grok: "Grok", codex: "Codex" };
 const deps = { call, copy: (t: string) => navigator.clipboard.writeText(t), toast };
@@ -24,15 +27,43 @@ async function draft(app: DesktopApp, text: string | Promise<string>) {
   await openIn(app, ready);
 }
 
-export function msgMenu(text: () => string | Promise<string>): HTMLElement {
+export interface MessageMenuReference {
+  key: string;
+  show: (key: string) => void;
+  /** Starts a reply that quotes this message. */
+  reply?: () => void;
+}
+
+export function msgMenu(text: () => string | Promise<string>, reference?: MessageMenuReference): HTMLElement {
   const item = (app: DesktopApp) => {
     const b = button(`Draft in ${MENU_NAME[app]}`, () => (close(), void draft(app, text())), "item");
     b.setAttribute("role", "menuitem");
     b.title = "Prepares this message in the desktop app. Long messages go on your clipboard to paste there.";
     return b;
   };
+  // Reply and the id row are built on first open: a long thread has a menu per message.
+  const replyItem = (ref: MessageMenuReference) => {
+    if (!ref.reply) return null;
+    const b = button("Reply", () => (close(), ref.reply!()), "item message-reply");
+    b.setAttribute("role", "menuitem");
+    b.title = "Quote this message in your reply";
+    return b;
+  };
+  const idRow = (ref: MessageMenuReference) => {
+    const idPill = messagePill(ref.key, (key) => { close(); ref.show(key); });
+    const copyId = copyButton(() => `msg-${ref.key.split("#")[0]}`, "Copy message id");
+    idPill.setAttribute("role", "menuitem");
+    copyId.setAttribute("role", "menuitem");
+    return h("div", { class: "message-menu-id", role: "none" }, idPill, copyId);
+  };
   const summary = h("summary", { class: "more", "aria-label": "More", title: "More" }, icon(Ellipsis, 14));
-  const menu = h("details", { class: "msg-menu" }, summary, h("div", { class: "items", role: "menu" }, item("grok"), item("codex"), h("p", { class: "draft-help", role: "none" }, "You send it in the other app. Claude desktop isn't available from this menu."))) as HTMLDetailsElement;
+  const items = h("div", { class: "items", role: "menu" }, item("grok"), item("codex"), h("p", { class: "draft-help", role: "none" }, "You send it in the other app. Claude desktop isn't available from this menu."));
+  const menu = h("details", { class: "msg-menu" }, summary, items) as HTMLDetailsElement;
+  if (reference) {
+    menu.addEventListener("toggle", () => {
+      if (menu.open && !items.querySelector(".message-menu-id")) items.prepend(...[replyItem(reference), idRow(reference)].filter((n) => n !== null));
+    });
+  }
   const close = () => (menu.open = false);
   menu.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && menu.open) {
