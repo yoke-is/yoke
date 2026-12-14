@@ -410,6 +410,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
       h("header", { class: "settings-head" }, h("h1", {}, "Settings"), btn("Done", () => close())),
       status ? h("p", { class: "notice" }, status) : null,
       autonomySection,
+      ai.element,
       h(
         "section",
         {},
@@ -435,7 +436,6 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
         }, "save-risk-levels")),
       ),
       accounts,
-      ai.element,
       phone,
       h(
         "section",

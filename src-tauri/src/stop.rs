@@ -1435,6 +1435,8 @@ mod tests {
         gate: Option<Arc<std::sync::Barrier>>,
         /// When set, each reopen waits here.
         reopen_gate: Option<Arc<std::sync::Barrier>>,
+        /// When set, reading the project kitchens waits here, holding the whole pass.
+        targets_gate: Option<Arc<std::sync::Barrier>>,
         /// When set, the projects can't be read.
         no_projects: Mutex<Option<String>>,
         /// Kitchens whose reopen fails.
@@ -1488,6 +1490,9 @@ mod tests {
                 !*self.panic_targets.lock().unwrap(),
                 "reading the projects panics"
             );
+            if let Some(g) = &self.targets_gate {
+                g.wait();
+            }
             match &*self.no_projects.lock().unwrap() {
                 Some(e) => Err(e.clone()),
                 None => Ok(self.targets.clone()),
@@ -1913,15 +1918,20 @@ mod tests {
 
     #[test]
     fn the_bar_isnt_told_kitchens_stopped_until_a_pass_has_checked_them() {
-        let fake = Arc::new(Fake::with(
+        let mut fake = Fake::with(
             &[("local", "yoke")],
             &[("local", vec![info("k1", "yoke", true)])],
-        ));
+        );
+        // Each pass waits here until the test lets it read the projects.
+        let gate = Arc::new(std::sync::Barrier::new(2));
+        fake.targets_gate = Some(Arc::clone(&gate));
+        let fake = Arc::new(fake);
         *fake.no_projects.lock().unwrap() = Some("projects.json: permission denied".into());
         let d = tempfile::tempdir().unwrap();
         let s = stop_with(d.path(), &fake);
         let st = s.stop("key");
         assert!(!st.settled && !st.checked, "not before the pass has run");
+        gate.wait();
         until("the pass ended", || s.state().settled);
         let st = s.state();
         assert!(!st.checked);
@@ -1931,12 +1941,14 @@ mod tests {
         );
         *fake.no_projects.lock().unwrap() = None;
         s.stop("button");
+        gate.wait();
         until("the retry ended", || s.state().settled);
         let st = s.state();
         assert!(st.checked && st.kitchens_problem.is_none());
         // A later retry that can't read the projects takes "checked" back.
         *fake.no_projects.lock().unwrap() = Some("gone".into());
         s.stop("button");
+        gate.wait();
         until("the second retry ended", || s.state().settled);
         assert!(!s.state().checked);
         // An older stopped.json has checked nothing.
