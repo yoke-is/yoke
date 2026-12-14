@@ -1,3 +1,4 @@
+import { availabilityControl } from "./availability";
 import { selectedProject, setView, state } from "../app";
 import { controlContext, withContext, type View } from "../context";
 import { button, h } from "../dom";
@@ -16,9 +17,9 @@ import { BotPlus, MessageSquare, SquareKanban, UserPlus, Rocket } from "lucide";
 export function toolbar(): HTMLElement {
   const p = selectedProject();
   if (state.mode.kind === "add" || state.mode.kind === "settings") {
-    return h("header", { class: "app-bar" }, h("h1", {}, state.mode.kind === "add" ? "Add a project" : "Settings"));
+    return h("header", { class: "app-bar" }, h("h1", {}, state.mode.kind === "add" ? "Add a project" : "Settings"), h("span", { class: "spacer" }), availabilityControl());
   }
-  if (!p) return h("header", { class: "app-bar" }, h("h1", {}, "Yoke"));
+  if (!p) return h("header", { class: "app-bar" }, h("h1", {}, "Yoke"), h("span", { class: "spacer" }), availabilityControl());
 
   const toggle = h("div", { class: "modes view-toggle", role: "group", "aria-label": "View" });
   const blocked = chat.blocked.get(p.id) ?? 0;
@@ -51,6 +52,7 @@ export function toolbar(): HTMLElement {
     toggle,
     h("span", { class: "meta" }, state.role === "guest" ? `The host's ${conciergeName(p)}${state.joined ? ` · you're ${state.joined.name}, a guest` : ""}` : `${conciergeName(p)} · ${kitchenLabel(p)}`),
     h("span", { class: "spacer" }),
+    availabilityControl(),
     // Rooms and bots are the host's (D9).
     state.role === "guest"
       ? null
