@@ -3215,6 +3215,7 @@ pub fn run() {
             stop_key_and_menu(app, &stop);
             match unblocker::Controller::new(
                 Arc::clone(app.state::<Bridge>().inner()),
+                Arc::clone(app.state::<Arc<Threads>>().inner()),
                 Arc::clone(&joined),
                 Arc::clone(&stop),
             ) {
