@@ -67,6 +67,7 @@ pub mod unblocker;
 pub mod updater;
 #[cfg(feature = "voice")]
 pub mod voice;
+pub mod voices;
 pub mod whatsnew;
 pub mod worker;
 pub mod yoke_account;
@@ -210,6 +211,9 @@ const HOST_ONLY: &[&str] = &[
     "allow_memory_agents",
     "ai_status",
     "set_ai_enabled",
+    // Read-aloud voices are chosen in the host's agent menus.
+    "voices_get",
+    "voices_set",
     // 1Password is the host's own account and vaults.
     "op_status",
     "op_vaults",
@@ -2340,6 +2344,17 @@ async fn bot_poll(
     .await
 }
 
+/// Each agent's read-aloud voice and speed, and the defaults (`voices.json`).
+#[tauri::command]
+async fn voices_get(b: State<'_, Bridge>) -> R<voices::Voices> {
+    blocking(&b, |b| Ok(voices::load(b.store())?)).await
+}
+
+#[tauri::command]
+async fn voices_set(b: State<'_, Bridge>, change: voices::Change) -> R<voices::Voices> {
+    blocking(&b, move |b| Ok(voices::set(b.store(), change)?)).await
+}
+
 #[tauri::command]
 async fn agent_aliases(b: State<'_, Bridge>) -> R<agents::Aliases> {
     blocking(&b, |b| Ok(agents::load_aliases(b.store())?)).await
@@ -3354,6 +3369,8 @@ pub fn run() {
             set_allocation,
             ai_status,
             set_ai_enabled,
+            voices_get,
+            voices_set,
             set_guidelines,
             set_risk_levels,
             set_replacements,

@@ -1,0 +1,151 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const call = vi.fn(async (..._a: unknown[]) => null as unknown);
+const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, subtitle: "the app" };
+const app = {
+  call,
+  render: vi.fn(),
+  showNotice: vi.fn(),
+  refreshProject: vi.fn(async () => {}),
+  select: vi.fn(),
+  setMode: vi.fn(),
+  loadProjects: vi.fn(),
+  renameProject: vi.fn(),
+  removeProject: vi.fn(),
+  selectedProject: () => app.state.projects[0],
+  setView: vi.fn(),
+  state: { role: "host", projects: [p] as unknown[], selected: "p", view: "chat", mode: { kind: "view" } as { kind: string }, status: new Map(), loadError: null },
+};
+vi.mock("../app", () => app);
+afterEach(async () => (await import("./agentPreview")).stopPreviews());
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
+const mac = [
+  { id: "sam", name: "Samantha", language: "en-US", quality: "default", gender: "female" },
+  { id: "dan", name: "Daniel", language: "en-GB", quality: "default", gender: "male" },
+  { id: "com.apple.siri.natural.en-US.Aaron", name: "Aaron", language: "en-US", quality: "premium", gender: "male" },
+];
+let saved: { voices: Record<string, { default?: string; agents: Record<string, string> }>; speed: { default?: number; agents: Record<string, number> } };
+let aiOn = true;
+
+function answer() {
+  call.mockImplementation(async (...a: unknown[]) => {
+    const [cmd, args] = a as [string, { change?: Record<string, unknown> }];
+    if (cmd === "tts_voices") return mac;
+    if (cmd === "voices_get") return saved;
+    if (cmd === "ai_status") return { enabled: aiOn, active: aiOn, balance_units: 0, units_per_credit: 1, problem: null };
+    if (cmd === "voices_set") {
+      const c = args.change!;
+      if (c.kind === "voice") saved.voices.system = { ...(saved.voices.system ?? { agents: {} }), agents: { ...saved.voices.system?.agents, [c.agent as string]: c.voice as string } };
+      else saved.speed.agents[c.agent as string] = c.speed as number;
+      return saved;
+    }
+    return null;
+  });
+}
+
+async function panel() {
+  const m = await import("./agentsPanel");
+  m.agentsPanel(p as never); // starts the loads
+  await tick();
+  await tick();
+  const el = m.agentsPanel(p as never);
+  document.body.replaceChildren(el);
+  return { el, again: () => document.body.replaceChildren(m.agentsPanel(p as never)) };
+}
+const rowOf = (name: string) => [...document.querySelectorAll("li.agent")].find((li) => li.querySelector(".name")?.textContent?.includes(name)) as HTMLElement;
+const open = async (name: string, again: () => void) => {
+  rowOf(name).querySelector<HTMLButtonElement>(".more-btn")!.click();
+  again();
+};
+const texts = (sel: string) => [...document.querySelectorAll(sel)].map((e) => e.textContent);
+
+describe("read aloud in the agent ⋯ menu", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    call.mockReset();
+    app.state.role = "host";
+    aiOn = true;
+    saved = { voices: { system: { default: "sam", agents: {} } }, speed: { agents: {} } };
+    app.state.status = new Map([
+      ["p", { kitchen_id: "k", agents: [
+        { name: "sous", role: "sous", state: "idle", active: null },
+        { name: "app", role: "eng", state: "idle", active: null, backend: "claude" },
+      ] }],
+    ]);
+    answer();
+    document.body.replaceChildren();
+  });
+
+  it("offers the voice, its submenu by accent and the speeds", async () => {
+    const { again } = await panel();
+    await open("app", again);
+    expect(texts(".agent-menu .menu-note")).toContain("Read aloud");
+    const toggle = document.querySelector<HTMLButtonElement>(".voice-toggle")!;
+    expect(toggle.textContent).toContain("Samantha");
+    toggle.click();
+    again();
+    const sub = document.querySelector(".voice-sub")!;
+    expect([...sub.querySelectorAll("[role=menuitemradio]")].map((e) => e.textContent)).toEqual(["Default (Samantha)", "Samantha", "Daniel"]);
+    expect(texts(".voice-accent")).toEqual(["American English", "British English"]);
+    expect(sub.textContent).not.toContain("Aaron");
+    expect(texts(".speed-chip")).toEqual(["Default", "0.75x", "1x", "1.25x", "1.5x", "1.75x", "2x"]);
+    expect(document.querySelector(".speed-chip[aria-checked=true]")!.textContent).toBe("Default");
+  });
+
+  it("saves a voice and a speed for that agent and shows them on its row", async () => {
+    const { again } = await panel();
+    await open("app", again);
+    document.querySelector<HTMLButtonElement>(".voice-toggle")!.click();
+    again();
+    [...document.querySelectorAll<HTMLButtonElement>(".voice-sub [role=menuitemradio]")].find((b) => b.textContent === "Daniel")!.click();
+    await tick();
+    expect(call).toHaveBeenCalledWith("voices_set", { change: { kind: "voice", source: "system", agent: "p/app", voice: "dan" } });
+    again();
+    await open("app", again);
+    [...document.querySelectorAll<HTMLButtonElement>(".speed-chip")].find((b) => b.textContent === "1.25x")!.click();
+    await tick();
+    expect(call).toHaveBeenCalledWith("voices_set", { change: { kind: "speed", agent: "p/app", speed: 1.25 } });
+    again();
+    expect(rowOf("app").querySelector(".voice-line")!.textContent).toBe("Voice: Daniel · 1.25x");
+    expect(rowOf("Concierge")?.querySelector(".voice-line") ?? null).toBeNull();
+  });
+
+  it("gives the Concierge a menu with only its voice", async () => {
+    const { again } = await panel();
+    const concierge = [...document.querySelectorAll("li.agent")].find((li) => !li.textContent?.includes("app")) as HTMLElement;
+    concierge.querySelector<HTMLButtonElement>(".more-btn")!.click();
+    again();
+    const items = texts(".agent-menu [role=menuitem]");
+    expect(items).toContain("VoiceSamantha▸");
+    expect(items).not.toContain("Edit instructions");
+  });
+
+  it("is not offered with AI Enabled off, nor to a guest", async () => {
+    aiOn = false;
+    const { again } = await panel();
+    await open("app", again);
+    expect(document.querySelector(".voice-toggle")).toBeNull();
+    expect(texts(".agent-menu [role=menuitem]")).toContain("Edit instructions");
+    app.state.role = "guest";
+    again();
+    expect(document.querySelector(".more-btn")).toBeNull();
+  });
+
+  it("previews only once the player has a preview to offer", async () => {
+    const { again } = await panel();
+    await open("app", again);
+    document.querySelector<HTMLButtonElement>(".voice-toggle")!.click();
+    again();
+    expect(document.querySelector(".voice-preview")).toBeNull();
+    expect(texts(".agent-menu [role=menuitem]")).not.toContain("Test voice");
+    const play = vi.fn();
+    (await import("../voices")).setVoicePreview(play);
+    again();
+    document.querySelector<HTMLButtonElement>(".voice-preview[aria-label='Preview Daniel']")!.click();
+    expect(play).toHaveBeenCalledWith("dan", 1);
+    [...document.querySelectorAll<HTMLButtonElement>("[role=menuitem]")].find((b) => b.textContent === "Test voice")!.click();
+    expect(play).toHaveBeenLastCalledWith("sam", 1);
+  });
+});

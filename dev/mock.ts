@@ -83,6 +83,11 @@ const savedAccounts: Record<string, unknown>[] = params.has("accounts")
 // Updates: `?update=ready` (default), `?update=none` or `?update=error`; `?noauto=1` starts
 // with the launch check off. Checks take a second; "Restart to update" reloads at v0.2.0.
 const AUTO_KEY = "yoke-mock-auto-update";
+const VOICES_KEY = "yoke-mock-voices";
+type MockVoices = { voices: Record<string, { default?: string | null; agents: Record<string, string> }>; speed: { default?: number | null; agents: Record<string, number> } };
+function mockVoices(): MockVoices {
+  return JSON.parse(localStorage.getItem(VOICES_KEY) ?? "null") ?? { voices: { system: { default: "com.apple.voice.compact.en-US.Samantha", agents: {} } }, speed: { agents: {} } };
+}
 if (params.has("noauto") && !localStorage.getItem(AUTO_KEY)) localStorage.setItem(AUTO_KEY, "off");
 const autoUpdate = () => localStorage.getItem(AUTO_KEY) !== "off";
 const updated = params.has("updated");
@@ -1096,6 +1101,30 @@ mockIPC(async (cmd, args) => {
     case "room_act":
       if (a.act === "close") rooms.delete(a.id);
       return rooms.get(a.id) ?? null;
+    case "tts_voices":
+      return [
+        { id: "com.apple.voice.compact.en-US.Samantha", name: "Samantha", language: "en-US", quality: "default", gender: "female" },
+        { id: "com.apple.voice.enhanced.en-US.Evan", name: "Evan", language: "en-US", quality: "enhanced", gender: "male" },
+        { id: "com.apple.siri.natural.en-US.Aaron", name: "Aaron", language: "en-US", quality: "premium", gender: "male" },
+        { id: "com.apple.voice.compact.en-GB.Daniel", name: "Daniel", language: "en-GB", quality: "default", gender: "male" },
+        { id: "com.apple.voice.compact.en-AU.Karen", name: "Karen", language: "en-AU", quality: "default", gender: "female" },
+        { id: "com.apple.voice.compact.fr-FR.Thomas", name: "Thomas", language: "fr-FR", quality: "default", gender: "male" },
+      ];
+    case "voices_get":
+      return mockVoices();
+    case "voices_set": {
+      const v = mockVoices();
+      const c = a.change as unknown as { kind: string; source?: string; agent?: string | null; voice?: string | null; speed?: number | null };
+      const pick = <T,>(m: { default?: T | null; agents: Record<string, T> }, value: T | null | undefined) => {
+        if (!c.agent) m.default = value ?? null;
+        else if (value == null) delete m.agents[c.agent];
+        else m.agents[c.agent] = value;
+      };
+      if (c.kind === "voice") pick((v.voices[c.source!] ??= { agents: {} }), c.voice);
+      else pick(v.speed, c.speed);
+      localStorage.setItem(VOICES_KEY, JSON.stringify(v));
+      return v;
+    }
     case "ai_status": {
       const enabled = localStorage.getItem("yoke-mock-ai") !== "off";
       const unavailable = params.has("credits-unavailable");
