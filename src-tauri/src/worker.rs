@@ -699,7 +699,6 @@ fn list_folders(remote: &dyn Remote, path: &str) -> Result<Folders> {
         .map(String::from)
         .collect();
     folders.sort_by_key(|n| n.to_lowercase());
-    folders.truncate(500);
     Ok(Folders { path, folders })
 }
 
