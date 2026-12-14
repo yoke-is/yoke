@@ -21,7 +21,8 @@ export async function passProtectCheck(resource, container, load = (url) => impo
   if (url.protocol !== 'https:' || url.port || url.username || url.password || !url.hostname.endsWith('.protect.clerk.com'))
     throw new Error('protect_check_invalid_sdk_url');
   if (!container) throw new Error('protect_check_no_container');
-  // Like Clerk's own UI, keep the container laid out (a challenge widget may measure it) and remove the widget when done.
+  // Like Clerk's own UI, keep the container laid out (a challenge widget may measure it), so visibility requests are
+  // ignored, and remove the widget once the script resolves, which it does only when its proof is final.
   let proofToken;
   try {
     const run = (await load(url.href))?.default;
