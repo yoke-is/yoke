@@ -183,8 +183,18 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   async fetch(request: Request): Promise<Response> {
-    if (!this.meta("owner")) return error("no_room", 404);
     const { pathname } = new URL(request.url);
+    if (!this.meta("owner")) {
+      // A client that was away when the room was deleted reconnects here: close its socket the
+      // way a delete closes open ones, so it stops retrying. Nothing is stored for the socket.
+      if (pathname === "/ws" && request.headers.get("upgrade")?.toLowerCase() === "websocket") {
+        const [client, server] = Object.values(new WebSocketPair());
+        server.accept();
+        server.close(CLOSE_DELETED, "room deleted");
+        return new Response(null, { status: 101, webSocket: client });
+      }
+      return error("no_room", 404);
+    }
     const method = request.method;
 
     if (pathname === "/ws") {
