@@ -1,3 +1,4 @@
+import { availabilityControl } from "./availability";
 import { selectedProject, setMode, setView, state } from "../app";
 import { controlContext, withContext, type View } from "../context";
 import { button, h } from "../dom";
@@ -19,16 +20,16 @@ export function toolbar(): HTMLElement {
     const back = withContext(button("Yoke", () => setMode({ kind: "view" }), "breadcrumb-back"), controlContext("Return from Swarms to Yoke"));
     return h("header", { class: "app-bar" }, h("nav", { class: "swarms-breadcrumb", "aria-label": "Breadcrumb" },
       back, h("span", { "aria-hidden": "true" }, " › "), h("span", { role: "heading", "aria-level": "1", "aria-current": "page" }, "Swarms"),
-    ), h("span", { class: "spacer" }), stopButton());
+    ), h("span", { class: "spacer" }), availabilityControl(), stopButton());
   }
   if (state.mode.kind === "settings") {
     const back = withContext(button("Yoke", () => setMode({ kind: "view" }), "breadcrumb-back"), controlContext("Return from Settings to Yoke"));
     return h("header", { class: "app-bar" }, h("nav", { class: "settings-breadcrumb", "aria-label": "Breadcrumb" },
       back, h("span", { "aria-hidden": "true" }, " › "), h("span", { role: "heading", "aria-level": "1", "aria-current": "page" }, "Settings"),
-    ));
+    ), h("span", { class: "spacer" }), availabilityControl());
   }
-  if (state.mode.kind === "add") return h("header", { class: "app-bar" }, h("h1", {}, "Add a project"));
-  if (!p) return h("header", { class: "app-bar" }, h("h1", {}, "Yoke"));
+  if (state.mode.kind === "add") return h("header", { class: "app-bar" }, h("h1", {}, "Add a project"), h("span", { class: "spacer" }), availabilityControl());
+  if (!p) return h("header", { class: "app-bar" }, h("h1", {}, "Yoke"), h("span", { class: "spacer" }), availabilityControl());
 
   const toggle = h("div", { class: "modes view-toggle", role: "group", "aria-label": "View" });
   const blocked = chat.blocked.get(p.id) ?? 0;
@@ -61,6 +62,7 @@ export function toolbar(): HTMLElement {
     toggle,
     h("span", { class: "meta" }, state.role === "guest" ? `The host's ${conciergeName(p)}${state.joined ? ` · you're ${state.joined.name}, a guest` : ""}` : `${conciergeName(p)} · ${kitchenLabel(p)}`),
     h("span", { class: "spacer" }),
+    availabilityControl(),
     // Rooms and bots are the host's (D9).
     state.role === "guest"
       ? null
