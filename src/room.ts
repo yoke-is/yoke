@@ -49,6 +49,7 @@ function readFailed(id: string, error: unknown) {
 }
 
 async function run(p: Project, f: RoomAction) {
+  failedReads.delete(p.id);
   notes.delete(p.id);
   retries.delete(p.id);
   unreadable.delete(p.id);
