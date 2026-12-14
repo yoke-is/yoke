@@ -1017,6 +1017,17 @@ describe("idle storage", () => {
     expect((await gc.next()).body).toBe("still here");
   });
 
+  it("adds the invite expiry index to a room made before it existed", async () => {
+    const r = await createRoom();
+    await runInDurableObject(stub(r.room), (relay: Room, state) => {
+      const index = () => state.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'invites_by_expiry'").toArray().length;
+      state.storage.sql.exec("DROP INDEX invites_by_expiry");
+      expect(index()).toBe(0);
+      (relay as unknown as { upgrade(): void }).upgrade();
+      expect(index()).toBe(1);
+    });
+  });
+
   it("a room with no frames, invites or sockets sets no alarm", async () => {
     const r = await createRoom();
     await runInDurableObject(stub(r.room), async (relay: Room, state) => {
