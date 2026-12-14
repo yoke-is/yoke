@@ -44,6 +44,8 @@ it.each([
   ["Authentication failed", "Connection needs attention", "Check Remote Login access on {host}.", "unreachable"],
   ["Host key verification failed", "Mac identity unverified", "Verify the identity of {host} before reconnecting.", "unreachable"],
   ["REMOTE HOST IDENTIFICATION HAS CHANGED!", "Mac identity unverified", "Verify the identity of {host} before reconnecting.", "unreachable"],
+  // Yoke's own wording for ssh's host key refusal (bridge.rs host_key_unconfirmed).
+  ["box: Yoke couldn't confirm that the Mac answering is the one this Mac knows as box. If it is, connect once in Terminal with `ssh -o HostKeyAlias=box box.local` and accept its key, then try again.", "Mac identity unverified", "Verify the identity of {host} before reconnecting.", "unreachable"],
   ['Load key "/Users/me/.ssh/key": Permission denied', "SSH access unavailable", "Check SSH access on this Mac.", "unreachable"],
   ['Load key "/Users/me/.ssh/key": invalid format', "SSH access unavailable", "Check SSH access on this Mac.", "unreachable"],
   ["Bad owner or permissions on ~/.ssh/config", "SSH access unavailable", "Check SSH access on this Mac.", "unreachable"],
