@@ -26,6 +26,9 @@ const MIN_REVIEW_INTERVAL: u64 = 5 * 60 * 1000;
 const PENDING_FOR: u64 = 30 * 60 * 1000;
 const HARD_PENDING_FOR: u64 = 2 * REVIEW_AFTER;
 const KEEP_LATE_REPLIES: u64 = 7 * 24 * REVIEW_AFTER;
+/// How long a review whose cancellation was delivered may still write before its
+/// project's handoffs are released.
+const CANCELLED_GRACE: u64 = PENDING_FOR;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct State {
@@ -150,7 +153,12 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
                     if !r.cancelled && port.active() && port.cancel(p, &r.id).is_ok() {
                         r.cancelled = true;
                     }
-                    r.poll_at = now.saturating_add(REVIEW_AFTER);
+                    let every = if r.cancelled && r.expires <= now.saturating_add(CANCELLED_GRACE) {
+                        MIN_REVIEW_INTERVAL
+                    } else {
+                        REVIEW_AFTER
+                    };
+                    r.poll_at = now.saturating_add(every);
                     true
                 });
             port.save(&next)?;
@@ -179,7 +187,7 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
                     let mut next = state.clone();
                     next.projects.get_mut(&p.id).unwrap().retired.push(Retired {
                         id: id.clone(),
-                        expires: now.saturating_add(KEEP_LATE_REPLIES),
+                        expires: now.saturating_add(CANCELLED_GRACE),
                         poll_at: now,
                         cancelled: true,
                     });
@@ -381,13 +389,28 @@ impl Controller {
             live,
             generation: live.generation.load(Ordering::SeqCst),
         };
-        let active = port.active();
+        let Some(review) = live
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .projects
+            .get(project)
+            .cloned()
+        else {
+            return true;
+        };
         // An unreadable policy can't vouch for a pending review.
-        let policy = port.policy().map(|p| digest(&p)).unwrap_or_default();
-        let state = live.state.lock().unwrap_or_else(|e| e.into_inner());
-        !state.projects.get(project).is_some_and(|r| {
-            r.holds_handoffs(&policy, port.generation, active, crate::chat::now_ms())
-        })
+        let policy = if review.pending.is_some() {
+            port.policy().map(|p| digest(&p)).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        !review.holds_handoffs(
+            &policy,
+            port.generation,
+            port.active(),
+            crate::chat::now_ms(),
+        )
     }
 }
 impl stop::Halt for Controller {
@@ -607,6 +630,27 @@ mod tests {
         assert_eq!(port.sent.borrow().len(), 3);
     }
     #[test]
+    fn only_another_policy_or_generation_supersedes_a_pending_review() {
+        let review = Review {
+            pending: Some("r".into()),
+            policy: "current".into(),
+            at: 100,
+            generation: Some(2),
+            ..Default::default()
+        };
+        assert!(!review.holds_handoffs("current", 2, true, 200));
+        assert!(review.holds_handoffs("current", 2, false, 200));
+        assert!(review.holds_handoffs("current", 3, true, 200));
+        // An unreadable policy is no policy at all.
+        assert!(review.holds_handoffs("", 2, true, 200));
+        // After a restart the generation is unknown, so only the policy decides.
+        let restarted: Review =
+            serde_json::from_str(&serde_json::to_string(&review).unwrap()).unwrap();
+        assert_eq!(restarted.generation, None);
+        assert!(!restarted.holds_handoffs("current", 0, true, 200));
+        assert!(restarted.holds_handoffs("changed", 0, true, 200));
+    }
+    #[test]
     fn a_superseded_review_holds_handoffs_until_its_final_reply() {
         for supersede in ["policy", "stop"] {
             let port = fake(vec![task("blocked", "open", &["needs-you"])]);
@@ -629,6 +673,20 @@ mod tests {
             step(&port, &mut state, &project(), now + 2).unwrap();
             assert_eq!(port.holds.borrow().last(), Some(&false), "{supersede}");
         }
+    }
+    #[test]
+    fn a_cancelled_review_that_never_replies_releases_handoffs_after_a_grace() {
+        let port = fake(vec![task("blocked", "open", &["needs-you"])]);
+        let mut state = State::default();
+        step(&port, &mut state, &project(), 100).unwrap();
+        port.generation.set(1);
+        let now = MIN_REVIEW_INTERVAL + 100;
+        step(&port, &mut state, &project(), now).unwrap();
+        assert_eq!(port.holds.borrow().last(), Some(&true));
+        step(&port, &mut state, &project(), now + CANCELLED_GRACE - 1).unwrap();
+        assert_eq!(port.holds.borrow().last(), Some(&true));
+        step(&port, &mut state, &project(), now + CANCELLED_GRACE).unwrap();
+        assert_eq!(port.holds.borrow().last(), Some(&false));
     }
     #[test]
     fn unchanged_blockers_back_off_until_eight_hours() {
