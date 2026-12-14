@@ -137,9 +137,15 @@ fn identity(e: ureq::Error) -> String {
             "The relay didn't accept your sign-in. Sign out and sign in again.".into()
         }
         ureq::Error::Status(403, r) => {
-            match r.into_json::<serde_json::Value>().ok().and_then(|v| v["error"].as_str().map(str::to_string)).as_deref() {
+            let body = r.into_json::<serde_json::Value>().unwrap_or_default();
+            match body["error"].as_str() {
                 Some("not_member") => "You aren't on this team yet. Ask the team's owner to add the email you signed in with.".into(),
                 Some("host_only") => "Only the person who opened this room can do that.".into(),
+                // The relay words this one, so its limit and advice stay in step with what it enforces.
+                Some("room_quota") => match body["message"].as_str().map(str::trim) {
+                    Some(m) if !m.is_empty() && m.len() <= 300 => m.into(),
+                    _ => ROOM_QUOTA.into(),
+                },
                 other => format!("the relay refused this ({})", other.unwrap_or("403")),
             }
         }
@@ -150,6 +156,56 @@ fn identity(e: ureq::Error) -> String {
         e => why(e),
     }
 }
+
+/// Shown when the relay refuses a new room for the quota without saying why.
+pub const ROOM_QUOTA: &str =
+    "You've reached the most rooms you can have. Delete a room you no longer use to make a new one.";
+
+/// A room the signed-in person created on the relay and hasn't deleted.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct OwnedRoom {
+    pub room: String,
+    pub org: String,
+    pub kind: String,
+    /// Milliseconds since the epoch.
+    pub created: u64,
+}
+
+/// The rooms the signed-in person created, oldest first, and how many project rooms they may own.
+#[derive(Debug, serde::Deserialize)]
+pub struct OwnedRooms {
+    pub rooms: Vec<OwnedRoom>,
+    pub quota: u32,
+}
+
+pub fn owned_rooms(base: &str, token: &Token) -> Result<OwnedRooms, String> {
+    agent()
+        .get(&format!("{base}/api/rooms"))
+        .set("Authorization", &bearer(token)?)
+        .call()
+        .map_err(identity)?
+        .into_json()
+        .map_err(|e| e.to_string())
+}
+
+/// Delete one of the signed-in person's rooms for good: every socket in it closes with
+/// [`CLOSE_DELETED`] and its links stop working. One already gone is fine.
+pub fn delete_room(base: &str, token: &Token, room: &str) -> Result<(), String> {
+    if room.len() != 32 || !room.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("that isn't a room id".into());
+    }
+    gone(
+        agent()
+            .delete(&format!("{base}/api/rooms/{room}"))
+            .set("Authorization", &bearer(token)?)
+            .call(),
+        &["no_room"],
+    )
+    .map(drop)
+}
+
+/// The close code of every socket in a room its host deleted: final, never reconnected.
+pub const CLOSE_DELETED: u16 = 4005;
 
 /// A new room on the relay for the Clerk organization `org`: its id. The caller becomes its host.
 pub fn create(base: &str, token: &Token, org: &str) -> Result<String, String> {
@@ -333,8 +389,15 @@ pub fn run(
         if let Err(e) = r {
             eprintln!("yoke: room connection: {e}");
         }
-        if online.swap(false, Ordering::Relaxed) {
+        let ended = {
+            let h = room.lock().unwrap_or_else(|e| e.into_inner());
+            h.is_closed() || h.is_cut_off()
+        };
+        if online.swap(false, Ordering::Relaxed) || ended {
             changed();
+        }
+        if ended {
+            return;
         }
         // Only a session the relay accepted resets the wait.
         backoff = if greeted {
@@ -498,7 +561,19 @@ fn session(
                         Err(e) => eprintln!("yoke: an unreadable relay frame: {e}"),
                     },
                     Message::Pong(_) => out.pong(),
-                    Message::Close(c) => return end(greeted, closed(greeted, c.as_ref())),
+                    Message::Close(c) => {
+                        if c.as_ref()
+                            .is_some_and(|c| u16::from(c.code) == CLOSE_DELETED)
+                        {
+                            // Deleted on the relay: its record and key are no use any more.
+                            if let Err(e) = lock().close() {
+                                eprintln!("yoke: forgetting a deleted room: {e}");
+                            }
+                        } else if c.as_ref().is_some_and(|c| u16::from(c.code) == 4004) {
+                            lock().cut_off();
+                        }
+                        return end(greeted, closed(greeted, c.as_ref()));
+                    }
                     _ => {}
                 }
             }
@@ -522,13 +597,16 @@ fn session(
     }
 }
 
-/// Why the relay closed a socket, in words for the log. Each case reconnects;
-/// 4002 (token expired) does so with a fresh token.
+/// Why the relay closed a socket, in words for the log. Each case but a deleted room and a
+/// host out of the room's organization reconnects; 4002 (token expired) does so with a fresh token.
 fn closed(greeted: bool, c: Option<&tungstenite::protocol::CloseFrame>) -> Result<(), String> {
     match c.map(|c| u16::from(c.code)) {
         Some(4002) => Err("the relay's sign-in expired; reconnecting with a fresh one".into()),
-        Some(4004) => Err("the relay says you're no longer in the room's organization".into()),
+        Some(4004) => Err(
+            "the relay says you're no longer in the room's organization; not reconnecting".into(),
+        ),
         Some(4013) => Err("the relay can't reach Yoke's sign-in service; retrying".into()),
+        Some(CLOSE_DELETED) => Err("the room was deleted; not reconnecting".into()),
         Some(4001) if !greeted => Err("the relay refused the host's sign-in".into()),
         _ if greeted => Ok(()),
         _ => Err("the relay closed the connection before saying hello".into()),
@@ -823,6 +901,90 @@ mod tests {
         o.reconnect();
         assert_eq!(kinds(&o.queue), ["b", "c"]);
         assert!(o.ping(), "a new connection may ping");
+    }
+
+    /// Serves one connection that the relay closes with `code`, then watches for longer than
+    /// the first backoff: whether the host connected again.
+    fn closed_once(
+        h: crate::room::HostRoom,
+        code: u16,
+        reason: &str,
+    ) -> (bool, Mutex<crate::room::HostRoom>) {
+        let sous = FakeSous::default();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut room = h.room.clone();
+        room.relay = format!("http://{}", l.local_addr().unwrap());
+        let url = socket_url(&room);
+        let room = Mutex::new(h);
+        let (_tx, rx) = mpsc::channel();
+        let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
+        let reconnected = std::thread::scope(|s| {
+            let relay = s.spawn(|| {
+                let (tcp, _) = l.accept().unwrap();
+                let mut ws = tungstenite::accept(tcp).unwrap();
+                ws.read().unwrap();
+                ws.close(Some(tungstenite::protocol::CloseFrame {
+                    code: code.into(),
+                    reason: reason.into(),
+                }))
+                .unwrap();
+                while ws.read().is_ok() {}
+                l.set_nonblocking(true).unwrap();
+                let until = Instant::now() + Duration::from_millis(2500);
+                while Instant::now() < until {
+                    if l.accept().is_ok() {
+                        stop.store(true, Ordering::Relaxed);
+                        return true;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                stop.store(true, Ordering::Relaxed);
+                false
+            });
+            run(
+                &room,
+                &sous,
+                &sam(),
+                &tokens(),
+                &url,
+                &rx,
+                &stop,
+                &online,
+                &|| {},
+            );
+            relay.join().unwrap()
+        });
+        (reconnected, room)
+    }
+
+    #[test]
+    fn a_deleted_room_is_forgotten_and_never_reconnected() {
+        let d = tempfile::tempdir().unwrap();
+        let h = host_room(d.path());
+        let saved = crate::room::path(d.path(), &h.room.project);
+        assert!(saved.exists());
+        let (reconnected, room) = closed_once(h, CLOSE_DELETED, "room deleted");
+        assert!(!reconnected, "a deleted room was reconnected");
+        assert!(room.lock().unwrap().is_closed());
+        assert!(!saved.exists(), "its record and key are forgotten");
+    }
+
+    #[test]
+    fn a_host_out_of_the_rooms_organization_stops_reconnecting_and_keeps_the_room() {
+        let d = tempfile::tempdir().unwrap();
+        let h = host_room(d.path());
+        let saved = crate::room::path(d.path(), &h.room.project);
+        let (reconnected, room) = closed_once(h, 4004, "not a member");
+        assert!(
+            !reconnected,
+            "a host out of the organization was reconnected"
+        );
+        let h = room.lock().unwrap();
+        assert!(h.is_cut_off() && !h.is_closed());
+        assert!(
+            saved.exists(),
+            "rejoining the organization can open it again"
+        );
     }
 
     #[test]

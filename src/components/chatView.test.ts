@@ -183,3 +183,53 @@ describe("a message's More menu", () => {
     }
   });
 });
+
+describe("a message whose image loaded by reference", () => {
+  const PNG = "data:image/png;base64,iVBORw0KGgo=";
+  const REF = `yoke-image:p.120.0.${PNG.length}.900.2`;
+  const thread = [
+    { type: "sent", id: "m1", at: 1, text: "show me", to: "p", label: "Concierge" },
+    { type: "reply", id: "m1", at: 2, file: "a.md", seq: null, is_final: true, text: `Here:\n![shot](${REF})` },
+  ];
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+
+  it("copies the image itself, not the reference", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    chat.threads.set("p", thread as never);
+    app.call.mockImplementation((async (cmd: string) => (cmd === "chat_image" ? PNG : null)) as never);
+    const written: Promise<Blob>[] = [];
+    vi.stubGlobal("ClipboardItem", class { constructor(items: Record<string, Promise<Blob>>) { written.push(items["text/plain"]); } });
+    Object.defineProperty(navigator, "clipboard", { value: { write: vi.fn(async () => {}), writeText: vi.fn(async () => {}) }, configurable: true });
+    try {
+      const copies = [...chatView(p as never).querySelectorAll<HTMLButtonElement>("button.copy")];
+      copies.at(-1)!.click();
+      await tick();
+      expect(written).toHaveLength(1);
+      expect(await (await written[0]).text()).toBe(`Here:\n![shot](${PNG})`);
+    } finally {
+      vi.unstubAllGlobals();
+      app.call.mockReset();
+    }
+  });
+
+  it("drafts the image itself in another app", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    chat.threads.set("p", thread as never);
+    app.call.mockImplementation((async (cmd: string) => (cmd === "chat_image" ? PNG : { prefilled: true })) as never);
+    const view = chatView(p as never);
+    document.body.append(view);
+    try {
+      [...view.querySelectorAll<HTMLDetailsElement>("details.msg-menu")].at(-1)!.querySelector<HTMLButtonElement>("button")!.click();
+      await tick();
+      await tick();
+      expect(app.call).toHaveBeenCalledWith("open_in_app", { app: "grok", text: `Here:\n![shot](${PNG})` });
+    } finally {
+      view.remove();
+      app.call.mockReset();
+    }
+  });
+});
