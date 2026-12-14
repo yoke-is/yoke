@@ -71,6 +71,7 @@ const msg = (e: unknown) => (e && typeof e === "object" && "message" in e ? Stri
 let view: HTMLElement | null = null;
 let removeScrollListener: (() => void) | null = null;
 let disposeAi: (() => void) | null = null;
+let cancelTry: (() => void) | null = null;
 
 let requestedSection: string | null = null;
 let revealSection: (() => void) | null = null;
@@ -82,7 +83,7 @@ export function focusSettingsSection(label: string) {
 }
 
 /** The Settings screen; built once while open so typing survives re-renders. */
-export function settingsView(call: Call, onClose: () => void): HTMLElement {
+export function settingsView(call: Call): HTMLElement {
   if (view) return view;
   const el = h("section", { class: "settings", "aria-label": "Settings" });
   view = el;
@@ -152,7 +153,6 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
   let data: SettingsData | null = null;
   let status = "";
   const tryLog = h("ul", { class: "try-log", "aria-live": "polite" });
-  let cancelTry: (() => void) | null = null;
 
   const load = async (beforeDraw?: () => void) => {
     try {
@@ -410,7 +410,6 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
       : null;
 
     const parts: (Node | null)[] = [
-      h("header", { class: "settings-head" }, h("h1", {}, "Settings"), btn("Done", () => close())),
       status ? h("p", { class: "notice" }, status) : null,
       autonomySection,
       ai.element,
@@ -552,20 +551,10 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
         ),
       ),
     ];
-    content.replaceChildren(...parts.slice(1).filter((x): x is Node => x !== null));
+    content.replaceChildren(...parts.filter((x): x is Node => x !== null));
     setRiskSaving(risksSaving);
     updateNav();
-    el.replaceChildren(parts[0]!, h("div", { class: "settings-layout" }, nav, content));
-  }
-
-  function close() {
-    cancelTry?.();
-    removeScrollListener?.();
-    removeScrollListener = null;
-    disposeAi?.();
-    disposeAi = null;
-    view = null;
-    onClose();
+    el.replaceChildren(h("div", { class: "settings-layout" }, nav, content));
   }
 
   draw();
@@ -575,6 +564,8 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
 
 /** Drop the cached screen (e.g. when navigating away). */
 export function closeSettings() {
+  cancelTry?.();
+  cancelTry = null;
   requestedSection = null;
   revealSection = null;
   disposeAi?.();

@@ -104,6 +104,9 @@ input, select { font: inherit; color: inherit; }
 
 /* Toolbar, shared by chat and board */
 .app-bar { grid-column: 2 / -1; display: flex; align-items: center; gap: 10px; padding: 0 16px 0 20px; border-bottom: 1px solid var(--rule); background: var(--white); min-width: 0; }
+.app-bar .settings-breadcrumb { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.app-bar .breadcrumb-back { cursor: pointer; }
+.app-bar .breadcrumb-back:hover { text-decoration: underline; }
 .app-bar .concierge-mark { display: inline-flex; flex: none; }
 .app-bar .concierge-mark .kind { width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; color: var(--idle); }
 .app-bar .concierge-mark .kind:empty::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: currentColor; }
