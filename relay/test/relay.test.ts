@@ -3,7 +3,9 @@ import { SignJWT, generateKeyPair, importPKCS8, importSPKI, jwtVerify } from "jo
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
 import { ALERT, EXPIRY_S, JWT_MIN_MS, JWT_TTL_MS, providerToken, pushAll } from "../src/push";
-import { AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, DEVICES_MAX, HELD_MAX, MEMBER_TTL_MS, Room, YJS_BACKLOG_MAX } from "../src/room";
+import {
+  AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, CLEANUP_SLACK_MS, DEVICES_MAX, HELD_MAX, INVITE_KEEP_MS, MEMBER_TTL_MS, Room, YJS_BACKLOG_MAX,
+} from "../src/room";
 
 const BASE = "https://relay.test";
 type Msg = Record<string, any>;
@@ -969,6 +971,68 @@ describe("sockets", () => {
     again.send({ type: "auth", token: g.token });
     expect(await again.closed).toBe(4001);
     expect((await call(`/api/rooms/${room}/members/${g.member}`, { method: "DELETE", token: hostToken })).status).toBe(404);
+  });
+});
+
+describe("idle storage", () => {
+  it("an alarm deletes frames older than the backlog window once nobody is connected", async () => {
+    const r = await createRoom();
+    const host = await authed(r.room, r.hostToken);
+    host.send({ type: "event", body: "old" });
+    host.send({ type: "event", body: "new" });
+    await host.quiet(100);
+    host.ws.close(1000);
+    await host.closed;
+    await runInDurableObject(stub(r.room), async (relay: Room, state) => {
+      state.storage.sql.exec("UPDATE frames SET ts = ? WHERE seq = 1", Date.now() - BACKLOG_MS - 1000);
+      await relay.alarm();
+      const left = state.storage.sql.exec<{ seq: number; ts: number }>("SELECT seq, ts FROM frames").toArray();
+      expect(left.map((f) => f.seq)).toEqual([2]);
+      // Nothing else is pending, so the next wake-up is when the remaining frame ages out.
+      expect(await state.storage.getAlarm()).toBe(left[0].ts + BACKLOG_MS + CLEANUP_SLACK_MS);
+    });
+  });
+
+  it("a room with no frames, invites or sockets sets no alarm", async () => {
+    const r = await createRoom();
+    await runInDurableObject(stub(r.room), async (relay: Room, state) => {
+      await relay.alarm();
+      expect(await state.storage.getAlarm()).toBeNull();
+    });
+  });
+
+  it(`deletes an invite ${INVITE_KEEP_MS / 86400_000} days after it expires, and says expired until then`, async () => {
+    const r = await createRoom();
+    const stale = await invite(r);
+    const recent = await invite(r);
+    // Minting an invite over HTTP, with no socket open, is enough to schedule its cleanup.
+    const expires = await runInDurableObject(stub(r.room), async (_: Room, state) => {
+      const at = await state.storage.getAlarm();
+      const first = state.storage.sql.exec<{ e: number }>("SELECT min(expires) e FROM invites").one().e;
+      expect(at).toBe(first + INVITE_KEEP_MS + CLEANUP_SLACK_MS);
+      return first;
+    });
+    expect(expires).toBeGreaterThan(Date.now());
+    await runInDurableObject(stub(r.room), async (relay: Room, state) => {
+      const hashes = state.storage.sql.exec<{ id: string }>("SELECT id FROM invites ORDER BY rowid").toArray().map((i) => i.id);
+      state.storage.sql.exec("UPDATE invites SET expires = ? WHERE id = ?", Date.now() - INVITE_KEEP_MS - 1000, hashes[0]);
+      state.storage.sql.exec("UPDATE invites SET expires = ? WHERE id = ?", Date.now() - 1000, hashes[1]);
+      await relay.alarm();
+      expect(state.storage.sql.exec("SELECT id FROM invites").toArray().map((i) => i.id)).toEqual([hashes[1]]);
+    });
+    expect((await redeem(r.room, stale, await token(seat(r.org)))).status).toBe(403);
+    expect((await redeem(r.room, recent, await token(seat(r.org)))).status).toBe(410);
+  });
+
+  it("a guest redeeming over HTTP schedules cleanup of the member frame it stores", async () => {
+    const r = await createRoom();
+    const secret = await invite(r);
+    await runInDurableObject(stub(r.room), (_: Room, state) => state.storage.deleteAlarm());
+    expect((await redeem(r.room, secret, await token(seat(r.org)))).status).toBe(201);
+    await runInDurableObject(stub(r.room), async (_: Room, state) => {
+      const ts = state.storage.sql.exec<{ ts: number }>("SELECT ts FROM frames").one().ts;
+      expect(await state.storage.getAlarm()).toBe(ts + BACKLOG_MS + CLEANUP_SLACK_MS);
+    });
   });
 });
 
