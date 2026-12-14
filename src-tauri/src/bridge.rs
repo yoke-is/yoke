@@ -755,7 +755,11 @@ impl KitchenBridge {
             }
         }
         // A routing repair must not erase Stop's knowledge of the previous swarm.
-        for action in self.store.actions().map_err(|e| e.to_string())? {
+        let actions = self.store.actions().unwrap_or_else(|error| {
+            eprintln!("yoke: could not read additional Stop targets from repair history: {error}");
+            Vec::new()
+        });
+        for action in actions {
             if action.kind == crate::store::ActionKind::OwnTeam
                 && projects.iter().any(|p| p.id == action.project)
             {

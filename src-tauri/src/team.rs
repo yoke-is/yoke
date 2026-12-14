@@ -953,6 +953,17 @@ mod stop_lock_tests {
     use super::*;
     use crate::bridge::tests::Rig;
     #[test]
+    fn corrupt_repair_history_does_not_hide_normal_stop_targets() {
+        let rig = Rig::new();
+        let p = rig.project("local", "chef", "/work/chef");
+        std::fs::write(
+            rig.bridge.store().dir().join("project-actions.json"),
+            "broken",
+        )
+        .unwrap();
+        assert!(rig.bridge.project_kitchens().unwrap().contains(&p.kitchen));
+    }
+    #[test]
     fn emergency_target_lookup_does_not_wait_for_the_provisioning_lock() {
         let rig = Rig::new();
         rig.project("local", "", "/work/chef");
