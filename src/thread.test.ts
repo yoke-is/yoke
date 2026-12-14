@@ -26,7 +26,7 @@ describe("route", () => {
     expect(to("@pool-house-imac hi", yoke, all)).toBe("I");
   });
   it("names an unnamed Concierge \"Concierge\", never after its project, and @Concierge means this project's", () => {
-    const other: Project = { ...plain, id: "Q", name: "Hooli M&A" };
+    const other: Project = { ...plain, id: "Q", name: "Hooli Labs" };
     expect(mentionables([other])[0]).toEqual({ handle: "Concierge", project: "Q", label: "Concierge" });
     expect(to("@Concierge hi", plain, [other, plain])).toBe("P");
     expect(to("@Concierge hi", other, [other, plain])).toBe("Q");
