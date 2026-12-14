@@ -1,0 +1,104 @@
+// The top-of-window warning when a Claude or Codex account nears a plan limit: which account,
+// which window, and what happens next in plain words. Readings come from Settings → Accounts'
+// meters, so this says nothing an account's meter doesn't show.
+import { span, type AccountView, type Window } from "./accounts";
+
+export type LimitLevel = "info" | "warn" | "danger";
+
+export interface LimitBanner {
+  level: LimitLevel;
+  text: string;
+}
+
+/** Use at which the banner turns blue, yellow and red. */
+export const LIMIT_LEVELS: [number, LimitLevel][] = [
+  [95, "danger"],
+  [90, "warn"],
+  [80, "info"],
+];
+
+const WINDOW_NAMES: Record<string, string> = { "5h": "5-hour", "7d": "weekly" };
+const PROVIDER: Record<AccountView["provider"], string> = { claude: "Claude", codex: "Codex" };
+
+/** An account's most-used window that hasn't reset since it was read. */
+export function worstWindow(a: AccountView, nowSec: number): Window | null {
+  let worst: Window | null = null;
+  for (const w of a.meter?.windows ?? []) if (w.resets_at > nowSec && (!worst || w.used_percent > worst.used_percent)) worst = w;
+  return worst;
+}
+
+function levelOf(pct: number): LimitLevel | null {
+  return LIMIT_LEVELS.find(([at]) => pct >= at)?.[1] ?? null;
+}
+
+/** The banner for the account closest to a limit, or null when every account is under 80%. */
+export function limitBanner(accounts: AccountView[], nowSec: number): LimitBanner | null {
+  let top: { a: AccountView; w: Window } | null = null;
+  for (const a of accounts) {
+    if (!a.logged_in) continue;
+    const w = worstWindow(a, nowSec);
+    if (w && (!top || w.used_percent > top.w.used_percent)) top = { a, w };
+  }
+  const level = top && levelOf(top.w.used_percent);
+  if (!top || !level) return null;
+  const { a, w } = top;
+  const kind = PROVIDER[a.provider];
+  const pct = Math.min(100, Math.round(w.used_percent));
+  const head = `${kind} account “${a.label}” is at ${pct}% of its ${WINDOW_NAMES[w.name] ?? w.name} limit.`;
+  // Kitchen un-pauses an agent only when someone releases or prompts it, not when the limit resets.
+  const resets = `The limit resets in ${span(w.resets_at - nowSec)}.`;
+  const next =
+    level === "info"
+      ? `Agents keep working; at 100% they pause until someone resumes them. ${resets}`
+      : `Agents on it pause at 100% and stay paused until someone resumes them. ${resets}`;
+  const other = otherAccount(accounts, a, nowSec, level === "info" ? "hint" : "stop");
+  return { level, text: `${head} ${next} ${other}` };
+}
+
+/** Where agents could go instead of `a`: a same-kind signed-in account with room, one whose
+ * usage isn't known yet, or none, said as a soft hint (`hint`) or as Yoke stopping (`stop`).
+ * Accounts in `full` have cooks paused on a limit, so they have no room whatever they read. */
+function otherAccount(accounts: AccountView[], a: AccountView, nowSec: number, none: "hint" | "stop", full: Set<string> = new Set()): string {
+  const kind = PROVIDER[a.provider];
+  // One with no reading yet is unknown, not empty.
+  const others = accounts.filter((o) => o.id !== a.id && o.provider === a.provider && o.logged_in && !full.has(o.id));
+  const roomy = others.find((o) => o.meter && (worstWindow(o, nowSec)?.used_percent ?? 0) < 80);
+  const unread = others.find((o) => !o.meter);
+  if (roomy) return `“${roomy.label}” is also signed in and has room.`;
+  if (unread) return `“${unread.label}” is also signed in; its usage isn't known yet.`;
+  if (none === "hint") {
+    return others.length
+      ? `Other signed-in ${kind} accounts are at 80% or more too.`
+      : `There's no other ${kind} account signed in: add one in Settings → Accounts.`;
+  }
+  return `There's no other ${kind} account with room, so Yoke will stop working soon. Add one in Settings → Accounts.`;
+}
+
+/** A cook kitchen reports as paused: its pause reason and the account it runs on. */
+export interface PausedCook {
+  paused: string;
+  backend?: string | null;
+  /** Yoke's saved account id; absent for the kitchen's usual login. */
+  account?: string | null;
+}
+
+/** Kitchen's pause reasons that mean a plan, rate or spend limit, not any other stop. */
+const LIMIT_PAUSE = /limit/i;
+
+/** The red banner when kitchen has paused cooks on a limit; it outranks the usage banner, since
+ * a spend limit shows nowhere else. Null when no cook is paused on one. */
+export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec: number): LimitBanner | null {
+  const hit = cooks.filter((c) => LIMIT_PAUSE.test(c.paused));
+  if (!hit.length) return null;
+  const providerOf = (x: PausedCook): AccountView["provider"] => (x.backend === "codex" ? "codex" : "claude");
+  const keyOf = (x: PausedCook) => x.account ?? `${providerOf(x)}-default`;
+  const c = hit[0];
+  const id = keyOf(c);
+  const a = accounts.find((x) => x.id === id);
+  const label = a?.label ?? (c.account ? "an account" : `This Mac's ${PROVIDER[providerOf(c)]} login`);
+  const same = hit.filter((x) => keyOf(x) === id).length;
+  const waiting = same === 1 ? "1 agent on it is paused until someone resumes it" : `${same} agents on it are paused until someone resumes them`;
+  const head = `Agents paused: “${label}” hit its limit. ${waiting}.`;
+  const others = hit.length > same ? ` ${hit.length - same} more paused on other accounts.` : "";
+  return { level: "danger", text: `${head}${others}${a ? ` ${otherAccount(accounts, a, nowSec, "stop", new Set(hit.map(keyOf)))}` : ""}` };
+}
