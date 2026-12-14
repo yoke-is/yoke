@@ -14,6 +14,7 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod activity;
+pub(crate) use activity::OBSERVED_NOTE;
 mod agent;
 
 /// An agent as named in the project's roster. Project ids disambiguate Macs.

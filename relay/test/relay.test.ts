@@ -611,11 +611,20 @@ describe("membership", () => {
 
   it("closes a socket when its access token expires", async () => {
     const r = await createRoom();
-    const short = await token(r.host, { exp: Math.floor(Date.now() / 1000) + 2 });
-    const c = await authed(r.room, short);
-    const t0 = Date.now();
+    // Sooner than the membership recheck, so the token's expiry is the alarm's next wake-up.
+    const exp = Math.floor(Date.now() / 1000) + 20;
+    const c = await authed(r.room, await token(r.host, { exp }));
+    await runInDurableObject(stub(r.room), async (relay: Room, state) => {
+      expect(await state.storage.getAlarm()).toBe(exp * 1000);
+      // Run that alarm as it fires, with the clock at the expiry, rather than waiting for it in real time.
+      vi.useFakeTimers({ toFake: ["Date"], now: exp * 1000 });
+      try {
+        await relay.alarm();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
     expect(await c.closed).toBe(4002);
-    expect(Date.now() - t0).toBeLessThan(4000);
   });
 });
 
