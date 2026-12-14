@@ -17,6 +17,7 @@ import { chat, noteBeads, threadTurns } from "../chat";
 import type { Turn } from "../thread";
 import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { memoryPill } from "./memoryReference";
+import { memoryId } from "../memoryIdLogic";
 import { showInChat } from "./chatView";
 
 const KIND: Record<Category, { icon: Icon; word: string }> = {
@@ -340,7 +341,7 @@ function destination(p: Project, node: Thought): HTMLElement {
     setView("memory");
     if (node.item!.key) revealFocus();
     else revealThought(node.id, true);
-  });
+  }, { project: p.id, source: node.item!.origin === "saved" ? "saved" : "sparkle", text: node.item!.text });
 }
 
 const toSettings = () => button("Open Settings", () => setMode({ kind: "settings" }), "primary");
@@ -364,7 +365,7 @@ export function memoryView(p: Project): HTMLElement {
   const found = m !== "loading" && m.state === "ready" ? memoryItems(m.moments.filter((item) => !m.feedback?.some((action) => action.moment === item.id)), known, "all") : [];
   const allSaved = Array.isArray(got.saved) ? savedItems(got.saved, known, "all") : [];
   const saved = allSaved.filter((item) => passes(item.source, filter));
-  const graph = mapGraph([...allSaved, ...found], got.beads, here.turns, chat.threads.get(p.id) ?? [], p.name);
+  const graph = mapGraph([...allSaved, ...found], got.beads, here.turns, chat.threads.get(p.id) ?? [], p.name, p.id);
   const historyItems = graph.items.filter((item) => passes(item.source, filter));
   graphs.set(p.id, graph);
   const nav = navFor(p.id);
@@ -481,7 +482,7 @@ function savedRow(p: Project, it: Item): HTMLElement {
   const remove = iconButton(Trash2, `Delete mem:${it.key}`, () => void forget(p, it.key!), "mem-action mem-delete");
   remove.disabled = deleting.has(draftKey(p.id, it.key!));
   const actions = h("span", { class: "mem-actions" }, iconButton(Pencil, `Edit mem:${it.key}`, open, "mem-action mem-edit-open"), remove);
-  return h("li", { class: "mem-row saved", "data-id": it.id }, h("div", { class: "mem-saved-line" }, edit_, actions), memoryPill(it.key!, open), credit(it, true));
+  return h("li", { class: "mem-row saved", "data-id": it.id }, h("div", { class: "mem-saved-line" }, edit_, actions), memoryPill(it.key!, open, { project: p.id, text: it.text }), credit(it, true));
 }
 
 function editor(p: Project, it: Item): HTMLElement {
@@ -502,7 +503,7 @@ function editor(p: Project, it: Item): HTMLElement {
   return h(
     "li",
     { class: "mem-edit on", "data-id": it.id },
-    h("div", { class: "mem-edit-head" }, memoryPill(it.key!), credit(it, true)),
+    h("div", { class: "mem-edit-head" }, memoryPill(it.key!, undefined, { project: p.id, text: it.text }), credit(it, true)),
     text,
     h(
       "div",
@@ -551,7 +552,7 @@ export const PILL_MS = 30_000;
 /** Saved memory `key` of `project` for a chat pill: undefined until read (the read redraws). */
 export function savedMemory(project: string, key: string): SavedMemory | undefined {
   const got = forPills.get(project);
-  const hit = got?.list.find((m) => m.key === key);
+  const hit = got?.list.find((m) => m.key === key) ?? got?.list.find((m) => memoryId({ project, source: "saved", storageId: m.key }) === `mem-${key}`);
   if (hit || asking.has(project) || (got && Date.now() - got.read < PILL_MS)) return hit;
   asking.add(project);
   call<SavedMemory[]>("memories_list", { id: project })
@@ -628,7 +629,7 @@ function timeline(p: Project, items: Item[], selected: string | null): HTMLEleme
         button(it.text, () => explore(p.id, `item:${it.id}`, false), "mem-text mem-history-select"),
         it.category === "memory" ? memoryPill(it.id, () => {
           explore(p.id, `item:${it.id}`);
-        }) : null,
+        }, { project: p.id, source: "sparkle", text: it.text }) : null,
         credit(it, true),
         dismiss,
       ),

@@ -1,3 +1,4 @@
+import { memoryId } from "./memoryIdLogic";
 // A thought's recorded neighborhood, independent of layout and routing.
 import { beadLabel, type Bead } from "./boardLogic";
 import { creditLine, type Item } from "./memoryLogic";
@@ -28,7 +29,7 @@ export interface MemoryNavigation {
   pages?: Record<string, number>;
 }
 
-export function mapGraph(items: Item[], beads: Bead[], turns: Turn[], events: ChatEvent[], project = "Project"): MemoryGraph {
+export function mapGraph(items: Item[], beads: Bead[], turns: Turn[], events: ChatEvent[], project = "Project", projectId = ""): MemoryGraph {
   const nodes = new Map<string, Thought>();
   const edges: MemoryGraph["edges"] = [];
   const byId = new Map(beads.map((b) => [b.id, b]));
@@ -39,7 +40,7 @@ export function mapGraph(items: Item[], beads: Bead[], turns: Turn[], events: Ch
   }
   for (const item of items) {
     const id = `item:${item.id}`;
-    nodes.set(id, { id, kind: item.category, label: `mem-${item.key ?? item.id}`, title: item.text, credit: creditLine(item), item });
+    nodes.set(id, { id, kind: item.category, label: memoryId({ project: projectId, source: item.origin === "saved" ? "saved" : "sparkle", storageId: item.key ?? item.id }), title: item.text, credit: creditLine(item), item });
     for (const bead of item.beads) if (byId.has(bead)) edges.push({ from: `bead:${bead}`, to: id, kind: "context" });
     for (const key of memoryLinks(item, beads, turns, events).chats) {
       const [message, reply] = key.split("#");
