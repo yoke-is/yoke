@@ -43,10 +43,12 @@ export function paneHandle(pane: Pane): HTMLElement {
   const label = pane === "side" ? "Resize the sidebar" : "Resize the agents panel";
   const el = h("div", { class: `pane-handle for-${pane}`, role: "separator", "aria-orientation": "vertical", "aria-label": label, title: label, tabindex: "0" });
   const dir = pane === "side" ? 1 : -1;
+  // A narrow window shows a pane narrower than its saved width; resizing starts from what is shown.
+  const shown = () => Math.round(el.parentElement?.querySelector(`:scope > .${pane}`)?.getBoundingClientRect().width || widths[pane]);
   el.addEventListener("pointerdown", (down) => {
     if (down.button !== 0) return;
     down.preventDefault();
-    const [x0, w0] = [down.clientX, widths[pane]];
+    const [x0, w0] = [down.clientX, shown()];
     document.body.classList.add("resizing");
     // Captured, so a release outside the window still arrives. Listened for on the window, not
     // the handle: a render mid-drag replaces the handle.
@@ -66,7 +68,7 @@ export function paneHandle(pane: Pane): HTMLElement {
     const step = e.key === "ArrowRight" ? 16 : e.key === "ArrowLeft" ? -16 : 0;
     if (!step) return;
     e.preventDefault();
-    setWidth(pane, widths[pane] + dir * step);
+    setWidth(pane, shown() + dir * step);
     save();
   });
   return el;

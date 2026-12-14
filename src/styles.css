@@ -39,7 +39,7 @@ input, select { font: inherit; color: inherit; }
   --panel: max(200px, min(var(--panel-w, 264px), calc(100vw - 360px - var(--side))));
   position: relative; width: 100vw; height: 100vh; display: grid; grid-template-columns: var(--side) minmax(0, 1fr) var(--panel); grid-template-rows: 52px 1fr; overflow: hidden;
 }
-.window.no-panel { grid-template-columns: var(--side) minmax(0, 1fr); }
+.window.no-panel { --side: max(180px, min(var(--side-w, 232px), calc(100vw - 360px))); grid-template-columns: var(--side) minmax(0, 1fr); }
 /* Drag handles on the panes' inner edges; a thin line shows on hover and while dragging. */
 .pane-handle { position: absolute; top: 0; bottom: 0; z-index: 6; width: 8px; cursor: col-resize; }
 .pane-handle.for-side { left: calc(var(--side) - 4px); }
@@ -211,7 +211,7 @@ input, select { font: inherit; color: inherit; }
 .facts { display: grid; grid-template-columns: 120px 1fr; gap: 8px 16px; margin: 0; font-size: 13.5px; }
 .facts dt { color: var(--faint); }
 .facts dd { margin: 0; overflow-wrap: anywhere; }
-.facts dd.room { display: grid; gap: 4px; word-break: normal; }
+.facts dd.room { display: grid; gap: 4px; }
 .room-held { color: var(--ink, inherit); }
 .room-note { color: var(--faint); }
 .room-context { margin: 2px 0; white-space: pre-wrap; font-size: 12px; color: var(--faint); }
