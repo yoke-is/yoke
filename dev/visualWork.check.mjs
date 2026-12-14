@@ -1,15 +1,26 @@
 import {chromium,webkit} from 'playwright-core';
 import {readFile,mkdir} from 'node:fs/promises';
 import assert from 'node:assert/strict';
+assert.ok(process.env.PREVIEW_ORIGIN,'PREVIEW_ORIGIN must name the owned local mock server');
+assert.ok(process.env.PREVIEW_FIXTURE,'PREVIEW_FIXTURE must name the Rust protocol-response fixture');
+const wrapper=JSON.parse(await readFile(process.env.PREVIEW_FIXTURE,'utf8'));
 const out=process.env.SCREENSHOT_DIR||'/private/tmp/visual-work';await mkdir(out,{recursive:true});
 for (const engine of ['chromium','webkit']) {
-const browser=await (engine==='chromium'?chromium.launch({headless:true,executablePath:process.env.CHROME_PATH}):webkit.launch({headless:true}));
+const browser=await (engine==='chromium'?chromium.launch({headless:true,executablePath:process.env.CHROME_PATH,// The app's WKWebView has no Local Network Access checks; Chrome's would block the local fixture inside a route-served wrapper.
+ args:['--disable-features=LocalNetworkAccessChecks']}):webkit.launch({headless:true}));
 try{
  const page=await browser.newPage({viewport:{width:1440,height:1100}});page.setDefaultTimeout(15000);const errors=[];page.on('pageerror',error=>errors.push(error.message));
  const csp=JSON.parse(await readFile('src-tauri/tauri.conf.json','utf8')).app.security.csp;
  await page.route('**/dev/mock.html*',async route=>{const response=await route.fetch();await route.fulfill({response,headers:{...response.headers(),'content-security-policy':csp}});});
  // The fixture uses the built-in board, independently of any developer's optional local dump.
  await page.route('**/dev/beads.local.json*',route=>route.fulfill({status:404,contentType:'application/json',headers:{'access-control-allow-origin':'*'},body:'{}'}));
+ // Each wrapper address replays, in order, the responses Rust's protocol gave one token (dev/previewWrapper.check.mjs).
+ const requests=new Map();
+ await page.route('**/dev/visual-preview-wrapper/*',route=>{
+  const url=route.request().url();const n=requests.get(url)??0;requests.set(url,n+1);
+  const recorded=wrapper.responses[Math.min(n,wrapper.responses.length-1)];
+  return route.fulfill({status:recorded.status,headers:recorded.headers,body:recorded.body});
+ });
  await page.goto(process.env.PREVIEW_ORIGIN+'/dev/mock.html?visual-work=1&update=none');
  const card=page.locator('.page-preview').first();
  try{await card.waitFor({timeout:30000});}catch(error){console.log('PAGE ERRORS',errors);console.log((await page.locator('body').innerText()).slice(0,7000));await page.screenshot({path:out+'/debug.png'});throw error;}
@@ -17,12 +28,13 @@ try{
  assert.equal(await card.locator('iframe').count(),0);
  await page.screenshot({path:out+'/'+engine+'-conversation.png'});
  await card.getByRole('button',{name:'Load live page',exact:true}).click();
- const preview=page.frameLocator('.page-live-layer iframe');
+ const preview=page.frameLocator('.page-live-layer iframe').frameLocator('iframe');
  await preview.locator('body').waitFor();
- await (await page.locator('.page-live-layer iframe').elementHandle()).contentFrame().then(frame=>frame.waitForLoadState());
  await preview.locator('button').evaluate(el=>new Promise(resolve=>{if(el.onclick)resolve();else window.addEventListener('load',resolve,{once:true});}));
  await preview.getByRole('button',{name:'Try the demo',exact:true}).click();
  const expected='You’re on the demo list';await preview.getByRole('button',{name:expected,exact:true}).waitFor({timeout:4000});
+ const wrapperUrl=await page.locator('.page-live-layer iframe').getAttribute('src');
+ assert.equal(await page.evaluate(async url=>(await fetch(url)).status,wrapperUrl),404,'consumed wrappers cannot be requested again');
  const isolated=await preview.locator('body').evaluate(()=>{let blocked=false;try{void parent.document.body;}catch{blocked=true;}return{blocked,ipc:typeof window.__TAURI_INTERNALS__};});
  assert.deepEqual(isolated,{blocked:true,ipc:'undefined'});
  await page.locator('.page-live-layer').getByRole('button',{name:'Expand',exact:true}).click();

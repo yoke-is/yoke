@@ -62,6 +62,25 @@ impl Previews {
             .remove(token)
     }
 
+    pub fn response(&self, token: &str, stopped: bool) -> tauri::http::Response<Vec<u8>> {
+        let page = if stopped { None } else { self.take(token) };
+        match page {
+            Some((html, policy)) => tauri::http::Response::builder()
+                .header("Content-Type", "text/html; charset=utf-8")
+                .header("Content-Security-Policy", policy)
+                .header("Cache-Control", "no-store")
+                .header("X-Content-Type-Options", "nosniff")
+                .body(html.into_bytes())
+                .expect("static response headers"),
+            None => tauri::http::Response::builder()
+                .status(404)
+                .header("Content-Type", "text/plain")
+                .header("Content-Security-Policy", "default-src 'none'")
+                .body(b"Preview expired or stopped. Load the page again.".to_vec())
+                .expect("static response headers"),
+        }
+    }
+
     pub fn clear(&self) {
         self.0
             .lock()
@@ -125,6 +144,61 @@ mod tests {
         assert!(html.contains("&amp;note="));
         assert!(previews.take(&token).is_none());
     }
+    fn recorded(response: &tauri::http::Response<Vec<u8>>) -> serde_json::Value {
+        let headers: BTreeMap<_, _> = response
+            .headers()
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.to_str().unwrap()))
+            .collect();
+        serde_json::json!({
+            "status": response.status().as_u16(),
+            "headers": headers,
+            "body": String::from_utf8(response.body().clone()).unwrap(),
+        })
+    }
+
+    /// Set YOKE_PREVIEW_FIXTURE to record these exact responses for dev/previewWrapper.check.mjs,
+    /// which serves them to a real browser in order.
+    #[test]
+    fn protocol_response_is_scoped_single_use_and_refused_while_stopped() {
+        let previews = Previews::default();
+        let url = std::env::var("YOKE_PREVIEW_TEST_URL")
+            .unwrap_or_else(|_| "https://example.test/page".into());
+        let token = previews.open(&url, "tauri://localhost").unwrap();
+        let first = previews.response(&token, false);
+        assert_eq!(first.status(), 200);
+        assert_eq!(first.headers()["cache-control"], "no-store");
+        assert_eq!(first.headers()["x-content-type-options"], "nosniff");
+        let origin = tauri::Url::parse(&url)
+            .unwrap()
+            .origin()
+            .ascii_serialization();
+        assert!(first.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .starts_with(&format!("default-src 'none'; frame-src {origin};")));
+        assert!(
+            String::from_utf8_lossy(first.body()).contains("sandbox=\"allow-scripts allow-forms\"")
+        );
+        let repeat = previews.response(&token, false);
+        assert_eq!(repeat.status(), 404);
+        assert_eq!(
+            repeat.headers()["content-security-policy"],
+            "default-src 'none'"
+        );
+        let unused = previews.open(&url, "tauri://localhost").unwrap();
+        let stopped = previews.response(&unused, true);
+        assert_eq!(stopped.status(), 404);
+        if let Ok(path) = std::env::var("YOKE_PREVIEW_FIXTURE") {
+            let fixture = serde_json::json!({
+                "url": url,
+                "responses": [recorded(&first), recorded(&repeat)],
+                "stopped": recorded(&stopped),
+            });
+            std::fs::write(path, serde_json::to_vec(&fixture).unwrap()).unwrap();
+        }
+    }
+
     #[test]
     fn unsafe_addresses_and_stale_tokens_cannot_open_pages() {
         let previews = Previews::default();
