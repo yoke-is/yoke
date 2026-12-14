@@ -1,4 +1,4 @@
-import { agentPreview, showsAgentChats, visibleChatEvents, type AgentChat } from "../agentChatLogic";
+import { agentPreview, interleaveByTime, showsAgentChats, visibleChatEvents, type AgentChat } from "../agentChatLogic";
 import { chatPreferencePerson } from "../agentChatPreference";
 import { agentReferences } from "./agentReference";
 import { agents } from "../agents";
@@ -112,11 +112,7 @@ function chatMessages(p: Project, turns: Turn[], known: Mentionable[], prompts: 
   const waiting = new Set(waitingAsks(stored, chat.viewer).filter((e) => e.type === "agent_chat").map((e) => e.id));
   const events = visibleChatEvents(stored, showsAgentChats(chatPreferencePerson()), chat.viewer);
   const agents = events.filter((e): e is AgentChat => e.type === "agent_chat").sort((a, b) => a.at - b.at);
-  for (const e of agents) {
-    const before = rows.findIndex((row) => row.at > e.at);
-    rows.splice(before < 0 ? rows.length : before, 0, { at: e.at, node: agentMessage(p, e, waiting.has(e.id)) });
-  }
-  return rows.map((r) => r.node);
+  return interleaveByTime(rows, agents.map((e) => ({ at: e.at, node: agentMessage(p, e, waiting.has(e.id)) }))).map((r) => r.node);
 }
 
 function agentMessage(p: Project, e: AgentChat, needsYou: boolean): HTMLElement {
