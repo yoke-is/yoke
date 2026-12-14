@@ -29,7 +29,7 @@ import { updateSafety } from "./updateSafety";
 import { startUpdates, updatePrompt, whatsNewModal } from "./components/versionLabel";
 import { reportModal } from "./components/reportProblem";
 import { dialogOverlay } from "./components/dialogs";
-import { loadPanes, paneHandle } from "./components/panes";
+import { loadPanes, paneHandle, showPanel } from "./components/panes";
 import { loadPerson, signInOverlay } from "./signin";
 import { logUiErrors } from "./uiErrors";
 import { stopBar, watchStop } from "./stop";
@@ -116,6 +116,7 @@ function draw(top: HTMLElement[]) {
   const ids = new Set(state.projects.map((x) => x.id));
   dropComposers(ids);
   dropScrollers(ids);
+  showPanel(!!panel);
   root.replaceChildren(
     ...top,
     h("div", { class: `window${panel ? "" : " no-panel"}` }, sidebar(), toolbar(), main, panel, paneHandle("side"), panel ? paneHandle("panel") : null, liveOverlay(), dialogOverlay(), updatePrompt(), whatsNewModal(), reportModal(), signInOverlay()),

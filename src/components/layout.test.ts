@@ -128,6 +128,61 @@ describe("resizable panes", () => {
     expect(root.getPropertyValue("--side-w")).toBe("284px");
   });
 
+  it("narrows the panes in a small window so the chat keeps room to read, without changing the saved widths", async () => {
+    const { loadPanes, paneHandle, showPanel } = await import("./panes");
+    const resize = (w: number) => {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: w });
+      window.dispatchEvent(new Event("resize"));
+    };
+    const root = document.documentElement.style;
+    const widths = () => [root.getPropertyValue("--side-w"), root.getPropertyValue("--panel-w")];
+    try {
+      // 760 is the app's minimum width: the sidebar gives way first, the chat keeps 360.
+      resize(760);
+      loadPanes();
+      expect(widths()).toEqual(["160px", "240px"]);
+      resize(720);
+      expect(widths()).toEqual(["160px", "200px"]);
+      resize(1400);
+      expect(widths()).toEqual(["232px", "264px"]);
+      expect(localStorage.getItem("yoke.panes.main")).toBeNull();
+      // Without the agents panel the sidebar keeps its width.
+      resize(760);
+      showPanel(false);
+      expect(root.getPropertyValue("--side-w")).toBe("232px");
+      showPanel(true);
+      expect(widths()).toEqual(["160px", "240px"]);
+      // Widening the sidebar in a small window shows on screen, takes from the panel, and saves what is shown.
+      paneHandle("side").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+      expect(widths()).toEqual(["176px", "224px"]);
+      expect(JSON.parse(localStorage.getItem("yoke.panes.main")!)).toEqual({ side: 176, panel: 264 });
+      // Narrowing a pane shown below its usual minimum never widens it.
+      loadPanes();
+      expect(widths()).toEqual(["160px", "240px"]);
+      paneHandle("side").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
+      expect(root.getPropertyValue("--side-w")).toBe("160px");
+      expect(JSON.parse(localStorage.getItem("yoke.panes.main")!).side).toBe(176);
+      // A width chosen below the usual minimum comes back the same after a reload.
+      paneHandle("side").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+      paneHandle("side").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
+      expect(JSON.parse(localStorage.getItem("yoke.panes.main")!).side).toBe(160);
+      resize(1400);
+      loadPanes();
+      expect(root.getPropertyValue("--side-w")).toBe("160px");
+      resize(760);
+      // Dragging past what fits saves the width on screen, not the overshoot.
+      const panel = paneHandle("panel");
+      panel.dispatchEvent(new PointerEvent("pointerdown", { clientX: 500, cancelable: true }));
+      window.dispatchEvent(new PointerEvent("pointermove", { clientX: 400 }));
+      window.dispatchEvent(new PointerEvent("pointerup", { clientX: 400 }));
+      expect(widths()).toEqual(["160px", "240px"]);
+      expect(JSON.parse(localStorage.getItem("yoke.panes.main")!).panel).toBe(240);
+    } finally {
+      showPanel(true);
+      resize(1024);
+    }
+  });
+
   it("ends a drag on pointercancel or when the window loses focus, and ignores other buttons", async () => {
     const { loadPanes, paneHandle } = await import("./panes");
     loadPanes();
