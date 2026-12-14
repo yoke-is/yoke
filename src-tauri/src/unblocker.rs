@@ -49,8 +49,9 @@ struct Review {
     #[serde(default)]
     retired: Vec<Retired>,
     /// The unblocker generation that dispatched `pending`; a Stop moves to a new one. Not
-    /// saved: a generation counts only within one launch, so a review loaded at launch has
-    /// none. It is still polled rather than cancelled, but holds handoffs until it ends.
+    /// saved: generations restart at 0 each launch, so a review loaded at launch has none.
+    /// It counts as generation 0 (any Stop since launch supersedes it) and is polled rather
+    /// than cancelled, but holds handoffs until it ends.
     #[serde(skip)]
     generation: Option<u64>,
 }
@@ -59,7 +60,7 @@ impl Review {
     /// Whether the pending review was dispatched under another policy or before a Stop.
     fn superseded(&self, policy: &str, generation: u64) -> bool {
         self.pending.is_some()
-            && (self.policy != policy || self.generation.is_some_and(|g| g != generation))
+            && (self.policy != policy || self.generation.unwrap_or(0) != generation)
     }
 
     /// Whether this project's Plow handoffs must stay queued. Outbox files don't say which
@@ -677,6 +678,30 @@ mod tests {
         assert!(state.projects["p"].pending.is_none());
         step(&port, &mut state, &project(), 400).unwrap();
         assert_eq!(port.holds.borrow().last(), Some(&false));
+    }
+    #[test]
+    fn a_stop_or_timeout_ends_a_review_loaded_at_launch() {
+        for (generation, now) in [(1, 200), (0, 100 + PENDING_FOR)] {
+            let port = fake(vec![]);
+            port.generation.set(generation);
+            let mut state = State::default();
+            state.projects.insert(
+                "p".into(),
+                Review {
+                    pending: Some("before-restart".into()),
+                    policy: digest("Current policy"),
+                    at: 100,
+                    ..Default::default()
+                },
+            );
+            step(&port, &mut state, &project(), now).unwrap();
+            assert_eq!(port.cancels.get(), 1, "generation {generation}");
+            assert!(state.projects["p"].pending.is_none());
+            assert_eq!(
+                state.projects["p"].retired[0].expires,
+                now + CANCELLED_GRACE
+            );
+        }
     }
     #[test]
     fn a_superseded_review_holds_handoffs_until_its_final_reply() {
