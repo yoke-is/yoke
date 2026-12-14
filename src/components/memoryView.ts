@@ -328,7 +328,7 @@ function emptyNote(m: MemoryState | "loading"): string {
 function sparkleNote(p: Project, m: MemoryState | "loading"): HTMLElement | null {
   if (m === "loading") return null;
   if (m.state === "ready") {
-    const words = [m.notice ?? null, missingNote(m.missing), m.reading ? "Sparkle is still reading the newest lines. Open Memory again in a minute for what it finds in them." : null].filter((w) => w !== null);
+    const words = [m.notice ?? null, m.key === "own" ? "Using your own Sparkle key: Yoke credits aren't available for Memory yet." : null, missingNote(m.missing), m.reading ? "Sparkle is still reading the newest lines. Open Memory again in a minute for what it finds in them." : null].filter((w) => w !== null);
     return words.length ? h("div", { class: "mem-notice" }, ...words.map((w) => h("span", {}, w)), m.notice ? m.notice === "AI Enabled is off on this Mac." ? toSettings() : button("Try again", () => void load(p), "") : null) : null;
   }
   if (m.state === "error") return h("div", { class: "mem-notice" }, h("span", {}, m.message), button("Try again", () => void load(p), ""));
