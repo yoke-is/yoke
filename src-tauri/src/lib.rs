@@ -2229,12 +2229,11 @@ async fn set_plow_home(b: State<'_, Bridge>, path: Option<String>) -> R<bots::Bo
 async fn accounts_list(
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
-) -> R<Vec<accounts::AccountView>> {
+) -> R<Vec<spend::Listed>> {
     let stopped = s.is_stopped();
     blocking(&b, move |b| {
-        let mut views = accounts::list(b.store(), &b.cook_usage())?;
-        spend::annotate(&mut views, stopped);
-        Ok(views)
+        let views = accounts::list(b.store(), &b.cook_usage())?;
+        Ok(spend::annotate(views, stopped))
     })
     .await
 }
