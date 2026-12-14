@@ -90,7 +90,7 @@ describe("the own-team line", () => {
   });
 });
 
-it("never offers manual separation or restores a sharing banner", async () => {
+it("offers nothing to a project that merely shares a swarm, and never asks for the old sharing offer", async () => {
   const {teamLine}=await import("./team");
   app.call.mockClear();
   app.call.mockImplementation((async (cmd:string)=>cmd==="team_offer"?true:null) as never);
@@ -113,4 +113,39 @@ it("offers Undo for an automatic swarm separation, moving the project back to th
   [...line.querySelectorAll("button")].find((b) => b.textContent === "Undo")!.click();
   await settle();
   expect(app.call).toHaveBeenCalledWith("undo_project_action", { action: "A4" });
+});
+
+it("offers its own swarm again to a project that shares by choice, as read after a restart", async () => {
+  const { teamLine } = await import("./team");
+  const k = { ...d, id: "k", name: "Kit", kitchen: yoke.kitchen };
+  app.state.projects = [yoke, k];
+  const undone = { ...action, id: "A5", project: "k", kind: "own_team", summary: "Prepared Kit's own swarm in /d.", after: { host: "local", name: "kit" }, undone: true };
+  const again = { ...undone, id: "A6", undone: false };
+  app.call.mockImplementation((async (cmd: string) =>
+    cmd === "team_shared_choice" ? undone : cmd === "give_own_team" ? again : null) as never);
+  teamLine(k as never);
+  await settle();
+  const line = teamLine(k as never)!;
+  expect(line.textContent).toContain("Shares Yoke's swarm.");
+  [...line.querySelectorAll("button")].find((b) => b.textContent === "Give it its own swarm")!.click();
+  await settle();
+  expect(app.call).toHaveBeenCalledWith("give_own_team", { id: "k" });
+  // What it just did comes back with its Undo, in place of the sharing line.
+  const after = teamLine(k as never)!;
+  expect(after.textContent).toContain("Undo");
+  expect(after.textContent).not.toContain("Shares");
+});
+
+it("shows the sharing line as soon as Undo moves a project back", async () => {
+  const { teamLine } = await import("./team");
+  const m = { ...d, id: "m", name: "Mo", kitchen: { host: "local", name: "mo" } };
+  app.state.projects = [yoke, m];
+  const separated = { ...action, id: "A7", project: "m", kind: "own_team", summary: "Prepared Mo's own swarm in /d.", after: m.kitchen };
+  app.call.mockImplementation((async (cmd: string) =>
+    cmd === "last_project_action" ? separated : cmd === "undo_project_action" ? { ...separated, undone: true } : null) as never);
+  teamLine(m as never);
+  await settle();
+  [...teamLine(m as never)!.querySelectorAll("button")].find((b) => b.textContent === "Undo")!.click();
+  await settle();
+  expect(teamLine(m as never)!.textContent).toContain("Shares Yoke's swarm.");
 });
