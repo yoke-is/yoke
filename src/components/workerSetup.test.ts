@@ -106,16 +106,36 @@ describe('Claude sign-in code draft',()=>{
   const view=await signin();const input=codeInput(view);input.value='fake-once#state';
   let finish!:(v:unknown)=>void;app.call.mockReturnValueOnce(new Promise(r=>finish=r));click(view,'Complete Claude sign-in');await flush();
   expect(input.value).toBe('fake-once#state');
-  finish({phase:'signin',provider:'codex',free_gb:40,tools:[],detail:'Sign in to Codex'});await flush();
-  expect(input.value).toBe('');expect(view.textContent).not.toContain('fake-once#state');
+  finish({...claude,detail:'Exchanging the code'});await flush();
+  expect(codeInput(view)).toBe(input);expect(input.value).toBe('');
  });
- it('clears the code when the provider changes or setup is cancelled',async()=>{
+ it('keeps a code corrected while the earlier one is being exchanged',async()=>{
+  const view=await signin();const input=codeInput(view);input.value='typo-code';
+  let finish!:(v:unknown)=>void;app.call.mockReturnValueOnce(new Promise(r=>finish=r));click(view,'Complete Claude sign-in');await flush();
+  input.value='fixed-code';finish({...claude,detail:'Exchanging the code'});await flush();
+  expect(input.value).toBe('fixed-code');
+ });
+ it('drops the code whenever the Claude step goes away',async()=>{
   const view=await signin();const input=codeInput(view);input.value='stale';
   app.call.mockResolvedValueOnce({phase:'signin',provider:'codex',free_gb:40,tools:[],detail:'Sign in to Codex'});click(view,'Check sign-in');await flush();
   expect(input.value).toBe('');
-  app.call.mockResolvedValueOnce(claude);click(view,'Check again');await flush();codeInput(view).value='again';
+  app.call.mockResolvedValueOnce(claude);click(view,'Check again');await flush();codeInput(view).value='signed-in-elsewhere';
+  app.call.mockResolvedValueOnce({phase:'ready',provider:'claude',free_gb:40,tools:[],detail:'Ready'});
+  app.call.mockReturnValueOnce(new Promise(()=>{}));click(view,'Check sign-in');await flush();
+  expect(input.value).toBe('');
+ });
+ it('clears the code on cancel and ignores the late answer it cancelled',async()=>{
+  const view=await signin();const input=codeInput(view);input.value='again';
   let finish!:(v:unknown)=>void;app.call.mockReturnValueOnce(new Promise(r=>finish=r));click(view,'Check sign-in');await flush();
   app.call.mockResolvedValueOnce({phase:'blocked',free_gb:0,tools:[],detail:'Cancelled'});click(view,'Cancel setup');await flush();
-  finish(claude);await flush();expect(input.value).toBe('');
+  expect(input.value).toBe('');
+  finish(claude);await flush();
+  expect(view.textContent).toContain('Cancelled');expect(codeInput(view)).toBeNull();expect(input.value).toBe('');
+ });
+ it('clears the code on cancel even when the cancel request fails',async()=>{
+  const view=await signin();const input=codeInput(view);input.value='half';
+  app.call.mockReturnValueOnce(new Promise(()=>{}));click(view,'Check sign-in');await flush();
+  app.call.mockRejectedValueOnce(new Error('cancel failed'));click(view,'Cancel setup');await flush();
+  expect(codeInput(view)).toBe(input);expect(input.value).toBe('');
  });
 });
