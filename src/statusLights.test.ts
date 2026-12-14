@@ -30,6 +30,29 @@ afterEach(() => {
 });
 
 describe("status lights", () => {
+  it("redraws after a background read only when what it shows changed", async () => {
+    vi.useFakeTimers();
+    const at = (seconds: number) => ({ kitchen_id: "k", agents: [{ name: "a", role: "eng", state: "busy", active: "t1", active_seconds: seconds }] });
+    app.state.status.set("p", at(10));
+    const failed = { kind: "failed", message: "kitchen daemon is not running" };
+    const reads: unknown[] = [at(25), failed, failed];
+    app.call.mockImplementation((async (cmd: string) => {
+      if (cmd !== "kitchen_status") return [];
+      const next = reads.shift();
+      if (next === failed) throw failed;
+      return next;
+    }) as never);
+    app.render.mockClear();
+    startLights();
+    // The ticket clock moves on every read; the live view keeps its own.
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(app.render).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(app.render).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(LIGHT_MS);
+    expect(app.render).toHaveBeenCalledTimes(1);
+  });
+
   it("surfaces remote failures and turns red when a host stops answering", async () => {
     vi.useFakeTimers();
     const p = app.state.projects[0] as never;

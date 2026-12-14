@@ -76,23 +76,24 @@ describe("what's new", () => {
 
   it("Escape closes an enlarged demo first, then the dialog", async () => {
     backend.whats_new = () => ({ version: "0.2.0", notes: "### Agents\n- **Rows:** one line. <!-- demo:agent-row -->" });
-    const { whatsNewModal } = await launch();
+    const { whatsNewModal, escapeWhatsNew } = await launch();
     const modal = whatsNewModal()!;
     document.body.replaceChildren(modal);
     modal.querySelector<HTMLElement>(".demo-open")!.click();
     expect(modal.querySelector(".demo-zoom")).not.toBeNull();
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(escapeWhatsNew()).toBe(true);
     expect(modal.querySelector(".demo-zoom")).toBeNull();
     expect(whatsNewModal()).not.toBeNull();
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(escapeWhatsNew()).toBe(true);
     expect(whatsNewModal()).toBeNull();
+    expect(escapeWhatsNew()).toBe(false);
     document.body.replaceChildren();
   });
 
   it("closes on Escape and on a click outside, but not on a click inside", async () => {
     backend.whats_new = () => notes;
-    const { whatsNewModal } = await launch();
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    const { whatsNewModal, escapeWhatsNew } = await launch();
+    expect(escapeWhatsNew()).toBe(true);
     expect(whatsNewModal()).toBeNull();
     backend.whats_new = () => notes;
     const again = await launch();
