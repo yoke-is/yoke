@@ -202,6 +202,7 @@ describe("the Memory view", () => {
     try {
       const el = await drawn();
       const ask = el.querySelector<HTMLElement>('[aria-label="Agent conversations"]')!;
+      expect(ask.textContent).toContain("and their terminal sessions");
       expect(ask.textContent).toContain("Until you allow it, Memory sends this project's chat as before, without those.");
       allowFails = true;
       [...ask.querySelectorAll("button")].find((b) => b.textContent === "Send agent conversations too")!.click();
@@ -215,6 +216,17 @@ describe("the Memory view", () => {
       expect(calls.filter(([c]) => c === "memory_read")).toHaveLength(2);
       expect(document.querySelector('[aria-label="Agent conversations"]')).toBeNull();
     } finally { vi.mocked(render).mockReset(); }
+  });
+
+  it("asks once about agents' terminal sessions for a project whose agent conversations were already allowed", async () => {
+    memory = { state: "ready", moments: [], ask_transcripts: true };
+    const el = await drawn();
+    const ask = el.querySelector<HTMLElement>('[aria-label="Agent conversations"]')!;
+    expect(ask.textContent).toContain("terminal sessions");
+    expect(ask.textContent).toContain("Until you allow it, Memory sends this project's chat and agent conversations as before, without those.");
+    [...ask.querySelectorAll("button")].find((b) => b.textContent === "Send terminal sessions too")!.click();
+    await flush();
+    expect(calls.filter(([c]) => c === "allow_memory_agents")).toEqual([["allow_memory_agents", { id: "p1" }]]);
   });
 
   it("asks nothing about agent conversations for a project already allowed", async () => {

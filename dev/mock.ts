@@ -119,9 +119,9 @@ const updateChecks: string[] = [];
 // their beads on the board, so the graph links them). `?memory=error` fails the read.
 const SPARKLE_KEY = "yoke-mock-sparkle";
 // ?agents-pending: the seed project was ticked before agents' conversations went to Sparkle.
-const sparkle = (): { projects: string[]; agent_projects: string[]; has_key: boolean } => {
-  const v = JSON.parse(localStorage.getItem(SPARKLE_KEY) ?? "null") ?? { projects: ["01SEEDLOCAL"], agent_projects: params.has("agents-pending") ? [] : ["01SEEDLOCAL"], has_key: true };
-  return { ...v, agent_projects: v.agent_projects ?? [] };
+const sparkle = (): { projects: string[]; agent_projects: string[]; transcript_projects: string[]; has_key: boolean } => {
+  const v = JSON.parse(localStorage.getItem(SPARKLE_KEY) ?? "null") ?? { projects: ["01SEEDLOCAL"], agent_projects: params.has("agents-pending") ? [] : ["01SEEDLOCAL"], transcript_projects: params.has("agents-pending") || params.has("sessions-pending") ? [] : ["01SEEDLOCAL"], has_key: true };
+  return { ...v, agent_projects: v.agent_projects ?? [], transcript_projects: v.transcript_projects ?? [] };
 };
 const saveSparkle = (v: unknown) => localStorage.setItem(SPARKLE_KEY, JSON.stringify(v));
 type MockFeedback = { action: number; moment: string; dismissed: boolean; actor: string; at: number };
@@ -1160,6 +1160,7 @@ mockIPC(async (cmd, args) => {
       const v = sparkle();
       v.projects = v.projects.filter((p) => p !== a.id).concat(a.on ? [a.id] : []);
       v.agent_projects = v.agent_projects.filter((p) => p !== a.id).concat(a.on ? [a.id] : []);
+      v.transcript_projects = v.transcript_projects.filter((p) => p !== a.id).concat(a.on ? [a.id] : []);
       saveSparkle(v);
       if (!a.on) localStorage.removeItem(`yoke-mock-feedback-${a.id}`);
       return v.projects;
@@ -1168,6 +1169,7 @@ mockIPC(async (cmd, args) => {
       const v = sparkle();
       if (!v.projects.includes(a.id)) throw { kind: "invalid", message: "Memory is off for this project." };
       if (!v.agent_projects.includes(a.id)) v.agent_projects.push(a.id);
+      if (!v.transcript_projects.includes(a.id)) v.transcript_projects.push(a.id);
       saveSparkle(v);
       return null;
     }
@@ -1229,19 +1231,20 @@ mockIPC(async (cmd, args) => {
       const v = sparkle();
       if (!v.projects.includes(a.id)) return { state: "off" };
       const askAgents = !v.agent_projects.includes(a.id);
+      const askTranscripts = !v.transcript_projects.includes(a.id);
       const balance = Number(localStorage.getItem("yoke-mock-credit-units") ?? (Number(params.get("credits") ?? 100) * 1_000_000));
       const notice = localStorage.getItem("yoke-mock-ai") === "off" ? "AI Enabled is off on this Mac."
         : params.has("credits-unavailable") ? "Memory is paused. Check your credits and try again shortly."
         : balance < 50_000 ? "Memory is paused: no credits left." : null;
-      if (notice) return { state: "ready", moments: hooliMoments(), feedback: dismissedFinds(String(a.id)), missing: [], ask_agents: askAgents, notice };
+      if (notice) return { state: "ready", moments: hooliMoments(), feedback: dismissedFinds(String(a.id)), missing: [], ask_agents: askAgents, ask_transcripts: askTranscripts, notice };
       // ?memory=own: credits aren't available, so Memory read with the person's own Sparkle key.
-      if (params.get("memory") === "own") return { state: "ready", moments: hooliMoments(), feedback: dismissedFinds(String(a.id)), missing: [], ask_agents: askAgents, key: "own" };
+      if (params.get("memory") === "own") return { state: "ready", moments: hooliMoments(), feedback: dismissedFinds(String(a.id)), missing: [], ask_agents: askAgents, ask_transcripts: askTranscripts, key: "own" };
       if (params.get("memory") === "error") return { state: "error", message: "Sparkle refused this Memory allowance. Check your credits and try again." };
       // ?memory=undefined: the organization has no live "memory" moment, so none are found.
-      if (params.get("memory") === "undefined") return { state: "ready", moments: hooliMoments().filter((m) => m.kind !== "memory"), feedback: dismissedFinds(String(a.id)), missing: ["memory"], ask_agents: askAgents };
+      if (params.get("memory") === "undefined") return { state: "ready", moments: hooliMoments().filter((m) => m.kind !== "memory"), feedback: dismissedFinds(String(a.id)), missing: ["memory"], ask_agents: askAgents, ask_transcripts: askTranscripts };
       // ?memory=reading: lines were just sent and Sparkle is still reading them.
-      if (params.get("memory") === "reading") return { state: "ready", moments: hooliMoments(), feedback: dismissedFinds(String(a.id)), missing: [], ask_agents: askAgents, reading: true };
-      return { state: "ready", moments: hooliMoments(), feedback: dismissedFinds(String(a.id)), missing: [], ask_agents: askAgents };
+      if (params.get("memory") === "reading") return { state: "ready", moments: hooliMoments(), feedback: dismissedFinds(String(a.id)), missing: [], ask_agents: askAgents, ask_transcripts: askTranscripts, reading: true };
+      return { state: "ready", moments: hooliMoments(), feedback: dismissedFinds(String(a.id)), missing: [], ask_agents: askAgents, ask_transcripts: askTranscripts };
     }
     case "account_signin_start":
       signin = { provider: a.provider, polls: 0, coded: false };

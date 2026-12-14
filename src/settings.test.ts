@@ -202,8 +202,8 @@ describe("Settings: Memory", () => {
       expect(box.checked).toBe(false);
       expect(el.querySelector<HTMLInputElement>('input[name="sparkle_p2"]')!.checked).toBe(false);
       // The consent names everything that goes: agents' conversations are sent too, and only on opening Memory.
-      expect(box.closest("label")!.textContent).toMatch(/chat and agent conversations to Sparkle$/);
-      expect(el.textContent).toContain("including your agents' conversations, tickets and reports");
+      expect(box.closest("label")!.textContent).toMatch(/chat, agent conversations and agents' terminal sessions to Sparkle$/);
+      expect(el.textContent).toContain("including your agents' conversations, tickets and reports, and their terminal sessions");
       expect(el.textContent).toContain("It sends only when someone opens Memory.");
       box.checked = true;
       box.dispatchEvent(new Event("change"));
@@ -221,7 +221,7 @@ describe("Settings: Memory", () => {
 
   it("says a project ticked before agent conversations were sent still sends only its chat", async () => {
     const call = vi.fn(async (cmd: string) => {
-      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "", sparkle: { projects: ["p1", "p2"], agent_projects: ["p2"], has_key: false } };
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "", sparkle: { projects: ["p1", "p2"], agent_projects: ["p2"], transcript_projects: [], has_key: false } };
       if (cmd === "accounts_list") return [];
       return null;
     });
@@ -232,8 +232,8 @@ describe("Settings: Memory", () => {
     try {
       await flush();
       const label = (id: string) => el.querySelector<HTMLInputElement>(`input[name="sparkle_${id}"]`)!.closest("label")!.textContent;
-      expect(label("p1")).toMatch(/chat to Sparkle \(agents' conversations with each other wait for your OK in Memory\)$/);
-      expect(label("p2")).toMatch(/chat and agent conversations to Sparkle$/);
+      expect(label("p1")).toMatch(/chat to Sparkle \(agents' conversations with each other and their terminal sessions wait for your OK in Memory\)$/);
+      expect(label("p2")).toMatch(/chat and agent conversations to Sparkle \(agents' terminal sessions wait for your OK in Memory\)$/);
     } finally {
       el.remove();
     }
