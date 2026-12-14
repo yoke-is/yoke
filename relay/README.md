@@ -29,6 +29,10 @@ npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
 npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/orgs/*, /api/health and /join/*
 ```
 
+The Clerk and APNs settings live in the Cloudflare dashboard. `keep_vars = true` in `wrangler.toml` keeps
+them through a deploy; without it a deploy would replace them with the file's (none) and switch room
+sign-in off.
+
 ## Identity (Clerk)
 
 Every route but the join page takes a Clerk OAuth access token, as
