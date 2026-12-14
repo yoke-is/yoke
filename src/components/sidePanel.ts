@@ -50,10 +50,16 @@ export function clampPanelWidth(px: number, available: number): number {
 
 const closers = new WeakMap<HTMLElement, () => void>();
 
+/** Lets the app's Escape handler close `panel`, a right-hand panel not built by `sidePanel`. */
+export function closesOnEscape(panel: HTMLElement, onClose: () => void): void {
+  panel.setAttribute("data-closes-on-escape", "");
+  closers.set(panel, onClose);
+}
+
 /** Close the newest open side panel; false when none is open. The app's one Escape handler
  *  (shortcuts.ts) calls this after dialogs, menus and fields have had the key. */
 export function closeSidePanel(): boolean {
-  const panel = [...document.querySelectorAll<HTMLElement>(".side-panel")].filter((el) => closers.has(el)).at(-1);
+  const panel = [...document.querySelectorAll<HTMLElement>("[data-closes-on-escape]")].filter((el) => closers.has(el)).at(-1);
   if (!panel) return false;
   closers.get(panel)!();
   return true;
@@ -74,7 +80,7 @@ export function sidePanel(o: SidePanelOptions, ...content: (Node | null)[]): HTM
       h("div", { class: "side-panel-titles" }, o.kicker ? h("span", { class: "side-panel-kicker" }, o.kicker) : null, h("h3", {}, o.title)),
       close),
     h("div", { class: "side-panel-body" }, ...content));
-  closers.set(panel, o.onClose);
+  closesOnEscape(panel, o.onClose);
   const show = (width: number | null, el = panel) => {
     if (width === null) el.style.removeProperty("--side-panel-w");
     else el.style.setProperty("--side-panel-w", `${width}px`);
