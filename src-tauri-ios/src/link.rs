@@ -148,6 +148,22 @@ pub enum CommandState {
 /// How many answered commands are remembered for a page that missed the event.
 const SETTLED_MAX: usize = 16;
 
+/// A stop report the page can read: `{settled, checked, stopping, not_stopped}`, each swarm
+/// `{name, host}` with `host` null for one on the Mac itself. A Mac that sends another shape
+/// is ignored, and the phone says it hasn't confirmed.
+fn is_report(r: &serde_json::Value) -> bool {
+    let swarms = |v: &serde_json::Value| {
+        v.as_array().is_some_and(|a| {
+            a.iter()
+                .all(|s| s["name"].is_string() && (s["host"].is_string() || s["host"].is_null()))
+        })
+    };
+    r["settled"].is_boolean()
+        && r["checked"].is_boolean()
+        && swarms(&r["stopping"])
+        && swarms(&r["not_stopped"])
+}
+
 /// A command the Mac answered: its id, its ack, and the stop report that may follow it.
 type Settled = (String, serde_json::Value, Option<serde_json::Value>);
 
@@ -599,7 +615,7 @@ pub fn run(
                     // The report comes in a second ack for an id this phone already settled.
                     let settled = ack["status"].is_string() && link.settle(id, ack);
                     let reported =
-                        f.body["stopped"].is_object() && link.report(id, &f.body["stopped"]);
+                        is_report(&f.body["stopped"]) && link.report(id, &f.body["stopped"]);
                     if settled || reported {
                         if let Some(state) = link.command_state(id) {
                             emit(Update::Command {
@@ -1446,6 +1462,12 @@ mod tests {
         assert_eq!(p.link.command_state(&id), Some(with_report));
         // A replay of the report is not news.
         ws.send(reported(8)).unwrap();
+        assert!(!is_report(
+            &serde_json::json!({"settled": true, "checked": true, "stopping": []})
+        ));
+        assert!(!is_report(
+            &serde_json::json!({"settled": true, "checked": true, "stopping": [], "not_stopped": [{"host": "box"}]})
+        ));
         ws.send(ack("someone-elses", 9)).unwrap();
         assert!(p.acks.recv_timeout(Duration::from_millis(300)).is_err());
         // Settled: a new connection has nothing to send.
