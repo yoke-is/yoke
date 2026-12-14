@@ -50,16 +50,16 @@ struct Review {
     retired: Vec<Retired>,
     /// The unblocker generation that dispatched `pending`; a Stop moves to a new one. Not
     /// saved: a generation counts only within one launch, so a review loaded at launch has
-    /// none and nothing running can vouch for it.
+    /// none. It is still polled rather than cancelled, but holds handoffs until it ends.
     #[serde(skip)]
     generation: Option<u64>,
 }
 
 impl Review {
-    /// Whether the pending review was dispatched under another policy, before a Stop or by an
-    /// earlier launch.
+    /// Whether the pending review was dispatched under another policy or before a Stop.
     fn superseded(&self, policy: &str, generation: u64) -> bool {
-        self.pending.is_some() && (self.policy != policy || self.generation != Some(generation))
+        self.pending.is_some()
+            && (self.policy != policy || self.generation.is_some_and(|g| g != generation))
     }
 
     /// Whether this project's Plow handoffs must stay queued. Outbox files don't say which
@@ -68,7 +68,8 @@ impl Review {
     fn holds_handoffs(&self, policy: &str, generation: u64, active: bool, now: u64) -> bool {
         let pending = self.pending.is_some() && now < self.at.saturating_add(KEEP_LATE_REPLIES);
         self.retired.iter().any(|r| now < r.expires)
-            || (pending && (!active || self.superseded(policy, generation)))
+            || (pending
+                && (!active || self.generation.is_none() || self.superseded(policy, generation)))
     }
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -651,6 +652,31 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&review).unwrap()).unwrap();
         assert_eq!(restarted.generation, None);
         assert!(restarted.holds_handoffs("current", 0, true, 200));
+    }
+    #[test]
+    fn a_review_loaded_at_launch_is_polled_not_cancelled_and_holds_until_it_ends() {
+        let port = fake(vec![task("blocked", "open", &["needs-you"])]);
+        let mut state = State::default();
+        state.projects.insert(
+            "p".into(),
+            Review {
+                pending: Some("before-restart".into()),
+                policy: digest("Current policy"),
+                at: 100,
+                ..Default::default()
+            },
+        );
+        step(&port, &mut state, &project(), 200).unwrap();
+        assert_eq!(port.holds.borrow().last(), Some(&true));
+        assert_eq!(port.cancels.get(), 0);
+        assert!(state.projects["p"].pending.is_some());
+        port.done.set(true);
+        step(&port, &mut state, &project(), 300).unwrap();
+        assert_eq!(port.cancels.get(), 0);
+        assert!(state.projects["p"].retired.is_empty());
+        assert!(state.projects["p"].pending.is_none());
+        step(&port, &mut state, &project(), 400).unwrap();
+        assert_eq!(port.holds.borrow().last(), Some(&false));
     }
     #[test]
     fn a_superseded_review_holds_handoffs_until_its_final_reply() {
