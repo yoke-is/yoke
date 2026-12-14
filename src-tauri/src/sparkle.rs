@@ -1228,6 +1228,7 @@ mod tests {
             reply_to: reply_to.map(String::from),
             is_final,
             request_hash: None,
+            resend_of: None,
             activity,
             observed: activity
                 .is_some_and(|a| {

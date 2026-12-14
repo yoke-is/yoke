@@ -11,6 +11,11 @@ export interface AgentChat {
   text: string;
   activity?: "ticket" | "report" | "hired" | "clocked_out";
   observed?: boolean;
+  file?: string;
+  reply_to?: string;
+  is_final?: boolean;
+  request_hash?: string;
+  resend_of?: string;
 }
 
 /** The project chat: every human-facing event, plus agent lines still waiting on this viewer.

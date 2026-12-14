@@ -113,6 +113,7 @@ const HOST_ONLY: &[&str] = &[
     "chat_cancel",
     // Reads an image out of the host's thread file; a guest's room sends its images inline.
     "chat_image",
+    "chat_agent_action",
     // The terminal is the person's own shell on this Mac.
     "terminal_open",
     "terminal_write",
@@ -1190,6 +1191,31 @@ async fn presence_retry(
     })
     .await
 }
+/// Host lifecycle controls for an outgoing agent request; peers cannot invoke them.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn chat_agent_action(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    g: GuestState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    message: String,
+    action: chat::AgentAction,
+    confirm: bool,
+) -> R<Polled> {
+    let host = g.mode() == guest::Mode::Host;
+    let t = Arc::clone(t.inner());
+    let s = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        Ok(
+            t.agent_action(b, &id, &message, action, host, confirm, &|| !s.is_stopped())?
+                .refer_images(&id),
+        )
+    })
+    .await
+}
+
 /// Collect replies to the thread's open messages; returns what was recorded after cursor
 /// `since` (the `cursor` a poll returned), or the whole thread without one.
 #[tauri::command]
@@ -3228,6 +3254,7 @@ pub fn run() {
             chat_outbox,
             chat_record,
             chat_cancel,
+            chat_agent_action,
             beads_list,
             bead_show,
             bead_set_priority,
