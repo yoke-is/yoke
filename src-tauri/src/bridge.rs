@@ -1045,7 +1045,7 @@ impl KitchenBridge {
         if text.trim().is_empty() {
             return Err(BridgeError::Invalid("empty message".into()));
         }
-        self.send_ticket_id_with(project, agent, &store::new_id(), text, context, author)
+        self.send_ticket_id_with(project, agent, id, text, context, author, thread, threads)
     }
 
     /// A scheduled review has a durable reply id and is never recorded as a human ask.
@@ -1056,8 +1056,18 @@ impl KitchenBridge {
             name: "Yoke automatic review".into(),
             ..Author::default()
         };
-        self.send_ticket_id_with(project, agent, id, text, None, &author)
-            .map(|_| ())
+        let threads = crate::chat::Threads::new(self.store.dir());
+        self.send_ticket_id_with(
+            project,
+            agent,
+            id,
+            text,
+            None,
+            &author,
+            &project.id,
+            &threads,
+        )
+        .map(|_| ())
     }
 
     /// Withdraw a scheduled review without attributing the request to a person.
@@ -1074,6 +1084,7 @@ impl KitchenBridge {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn send_ticket_id_with(
         &self,
         project: &Project,
@@ -1082,6 +1093,8 @@ impl KitchenBridge {
         text: &str,
         context: Option<&str>,
         author: &Author,
+        thread: &str,
+        threads: &crate::chat::Threads,
     ) -> Result<Sent> {
         check_id(id)?;
         let k = self.kitchen_of(project)?;
@@ -3391,6 +3404,27 @@ esac
             assert!(
                 body.ends_with("it's $HOME `x`\nline two\n"),
                 "host {host}: {body:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn send_ticket_with_id_keeps_the_callers_message_id() {
+        // Agent messages are delivered under their durable id; a fresh id would orphan the reply.
+        for host in [LOCAL, "box"] {
+            let rig = Rig::new();
+            let p = rig.project(host, "chef", "/work/chef");
+            let id = store::new_id();
+            let sent = rig
+                .bridge
+                .send_ticket_with_id(&p, "sous", "hello", None, &Author::default(), &id)
+                .unwrap();
+            assert_eq!(sent.message_id, id, "host {host}");
+            let calls = rig.calls();
+            let argv = calls.iter().find(|call| call[0] == "ticket").unwrap();
+            assert!(
+                argv[5].contains(&format!("~/.yoke/replies/{id}.md")),
+                "host {host}"
             );
         }
     }
