@@ -652,6 +652,25 @@ mod tests {
     }
 
     #[test]
+    fn finish_then_another_reply_then_the_first_is_refused() {
+        let (speech, stub, _seen, emit) = setup();
+        speech.record_charge("r1");
+        speech
+            .speak(req("a", "a", "r1"), true, Arc::clone(&emit))
+            .unwrap();
+        stub.sink(0)(SynthEvent::Done);
+        speech.record_charge("r2");
+        speech
+            .speak(req("b", "b", "r2"), true, Arc::clone(&emit))
+            .unwrap();
+        stub.sink(1)(SynthEvent::Done);
+        assert_eq!(
+            speech.speak(req("a", "a", "r1"), true, emit),
+            Err(Refusal::NotCharged)
+        );
+    }
+
+    #[test]
     fn stop_spends_a_charge_that_has_not_started_playing() {
         let (speech, _stub, _seen, emit) = setup();
         speech.record_charge("r1");
