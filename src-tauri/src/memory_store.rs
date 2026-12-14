@@ -5,6 +5,9 @@ use crate::auth::LocalUser;
 use std::path::{Path, PathBuf};
 
 const PEOPLE: &str = "memory-accounts";
+/// Left in `memory-accounts/` once the caches from before per-person folders have had their
+/// one chance to move, so a later signed-out cache never moves into someone's folder.
+const ADOPTED: &str = ".legacy-adopted";
 
 /// What Memory says when a saved session hasn't been loaded yet this launch.
 pub const UNRESOLVED: &str =
@@ -46,9 +49,35 @@ fn current_for(store: &Path, who: LocalUser) -> Result<(PathBuf, LocalUser), Str
     Ok((dir, who))
 }
 
-/// Delete everything Memory kept on this Mac for `user`, and nothing anyone else's.
+/// Caches kept before Memory had per-person folders (`<store>/memory/`) move, once, into the
+/// first signed-in person's folder: they keep what they already paid Sparkle to read, and
+/// removing or deleting their account clears it with the rest. Call with that person's
+/// identity held, so nobody else can sign in while the folder moves.
+pub fn adopt_legacy(store: &Path, user: &str) -> Result<(), String> {
+    let dir = root(store, Some(user))?;
+    let marker = store.join(PEOPLE).join(ADOPTED);
+    if marker.exists() {
+        return Ok(());
+    }
+    let failed = |e: std::io::Error| {
+        eprintln!("yoke: couldn't move the earlier Memory cache: {e}");
+        "Yoke couldn't move your earlier Memory on this Mac. Try again.".to_string()
+    };
+    std::fs::create_dir_all(&dir).map_err(failed)?;
+    let legacy = store.join("memory");
+    let target = dir.join("memory");
+    if legacy.is_dir() && !target.exists() {
+        // Same store folder, same filesystem: a rename, never a copy left behind.
+        std::fs::rename(&legacy, &target).map_err(failed)?;
+    }
+    std::fs::write(&marker, "").map_err(failed)
+}
+
+/// Delete everything Memory kept on this Mac for `user`, and nothing anyone else's. Earlier
+/// caches still waiting to move are theirs too, when they are the first to sign in.
 pub fn clear(store: &Path, user: &str) -> Result<(), String> {
     let dir = root(store, Some(user))?;
+    adopt_legacy(store, user)?;
     match std::fs::remove_dir_all(&dir) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -156,6 +185,35 @@ mod tests {
         // Clearing again, or someone with nothing kept, is not an error.
         clear(s, "user_ana").unwrap();
         clear(s, "user_new").unwrap();
+    }
+
+    #[test]
+    fn earlier_caches_move_once_into_the_first_signed_in_person_only() {
+        let store = tempfile::tempdir().unwrap();
+        let s = store.path();
+        keep(s, "p1", "from before");
+        let ana = root(s, Some("user_ana")).unwrap();
+        let bo = root(s, Some("user_bo")).unwrap();
+        adopt_legacy(s, "user_ana").unwrap();
+        assert_eq!(seen(&ana, "p1"), 1, "the upgrader keeps what Memory found");
+        assert_eq!(seen(s, "p1"), 0, "moved, not copied");
+        // A cache made signed out afterwards is never adopted by anyone.
+        keep(s, "p1", "signed out later");
+        adopt_legacy(s, "user_bo").unwrap();
+        adopt_legacy(s, "user_ana").unwrap();
+        assert_eq!(seen(&bo, "p1"), 0, "a second person starts empty");
+        assert_eq!(seen(s, "p1"), 1);
+        assert_eq!(seen(&ana, "p1"), 1);
+    }
+
+    #[test]
+    fn clearing_the_first_person_also_clears_earlier_caches_not_yet_moved() {
+        let store = tempfile::tempdir().unwrap();
+        let s = store.path();
+        keep(s, "p1", "from before");
+        clear(s, "user_ana").unwrap();
+        assert_eq!(seen(s, "p1"), 0, "signed out no longer shows it");
+        assert!(!root(s, Some("user_ana")).unwrap().exists());
     }
 
     #[test]

@@ -113,8 +113,10 @@ function accountDialog(a: NonNullable<typeof account>): HTMLElement {
     account = null;
     render();
   };
-  // Someone else signed in (or nobody is) since this opened: nothing here may act for them.
+  // Nobody, or someone else, is signed in since this opened: nothing here may act for them.
+  // Only someone else is worth saying; signed out, the action's own message says why.
   const stale = person?.user_id !== a.owner;
+  const other = !!person && person.user_id !== a.owner;
   const go = button(a.busy ? "Working…" : deleting ? "Delete account permanently" : "Remove this Mac", () => void finishAccount(), "btn danger");
   go.disabled = a.busy || stale || (deleting && !a.agreed);
   const agree = h("input", { type: "checkbox" }) as HTMLInputElement;
@@ -144,7 +146,7 @@ function accountDialog(a: NonNullable<typeof account>): HTMLElement {
             "This deletes what Memory kept for you on this Mac and signs you out here. Your account, your credits and your Memory at Sparkle stay as they are, and other Macs you're signed in on stay signed in.",
           ),
       deleting ? h("label", { class: "confirm" }, agree, h("span", {}, "I understand this deletes my account for good and can't be undone.")) : null,
-      stale ? h("p", { class: "error", role: "alert" }, "A different account is signed in now. Close this and try again.") : null,
+      other ? h("p", { class: "error", role: "alert" }, "A different account is signed in now. Close this and try again.") : null,
       a.error ? h("p", { class: "error", role: "alert" }, a.error) : null,
       h("div", { class: "actions" }, button("Cancel", close, "btn"), go),
     ),

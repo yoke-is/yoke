@@ -1671,6 +1671,15 @@ async fn memory_read(
             Ok(found) => found,
             Err(message) => return Ok(sparkle::MemoryState::Error { message }),
         };
+        if let auth::LocalUser::Known(user) = &who {
+            let store = b.store().dir();
+            if let Err(e) = auth::while_user(&who, &mut || memory_store::adopt_legacy(store, user))
+            {
+                return Ok(sparkle::MemoryState::Error {
+                    message: e.to_string(),
+                });
+            }
+        }
         if b.config().no_ai_enabled {
             return Ok(sparkle::paused(&dir, &id, "AI Enabled is off on this Mac."));
         }

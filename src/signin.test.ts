@@ -361,6 +361,27 @@ describe("Remove this Mac and Delete account", () => {
     expect(personChip()).toBeNull();
   });
 
+  it("after a deletion that signed out but failed locally, says only that, and can't run again", async () => {
+    click(await menu(), "Delete account");
+    agree();
+    fail = { kind: "account", message: "Your account was deleted. Yoke couldn't remove your Memory files on this Mac. Try again." };
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "auth_person") return who;
+      if (cmd === "auth_delete_account") {
+        who = null;
+        throw fail;
+      }
+      return null;
+    });
+    click(dialog(), "Delete account permanently");
+    await settle();
+    await settle();
+    expect(dialog().textContent).toContain("Your account was deleted.");
+    expect(dialog().textContent).not.toContain("A different account");
+    expect(confirmButton("Delete account permanently").disabled).toBe(true);
+    expect(personChip()).toBeNull();
+  });
+
   it("removes this Mac without touching the account, and says other Macs stay signed in", async () => {
     click(await menu(), "Remove this Mac");
     expect(dialog().querySelector("h2")!.textContent).toBe("Remove this Mac?");
