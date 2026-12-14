@@ -122,6 +122,7 @@ A release is cut on a person's Mac with `scripts/release-local.sh --notes FILE` 
 - Changelog gaps only warn while changelog-sync's latest run on main failed, and block again once it succeeds. A commit changelog-sync judged not user-facing has no entry, but yoke.is/changelog/handled.json lists it as handled, so it needs no waiver; the gate lists those commits in its report.
 - The release notes (`--notes`) are plain language, with a "What's new" section; they also feed the in-app What's new and latest.json.
 - In What's new, each `###` section gets a banner, and a bullet ending in `<!-- demo:ID -->` gets that demo's thumbnail (ids in `src/components/whatsNewDemos.ts`; GitHub doesn't show the comment). A bullet for a feature with no demo yet gets none.
+- Before the version-bump PR, give every feature bullet its own `<!-- demo:ID -->` and a scene in `scripts/screenshots/release-scenes.mjs`, then run `python3 scripts/check-ui.py -- node scripts/screenshots/release-features.mjs --version X.Y.Z` from a clean checkout. It replaces `src/assets/whats-new/release/` with real captures of that release only, which What's new shows in that release instead of an animated demo. Look at each image, then commit them. `npm test` fails while a bundled release has a feature bullet without its capture.
 
 ## Ending a task: the report
 Every task ends with a report in this shape:
