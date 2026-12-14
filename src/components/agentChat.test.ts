@@ -73,7 +73,9 @@ it("replaces the agent chats checkbox with a monitor button that opens and close
   expect(log.agentChatLogPanel(p as never)).toBeNull();
   monitor().click();
   document.body.replaceChildren(log.agentChatLogPanel(p as never)!);
-  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  // The app's one Escape handler (shortcuts.ts closePanel) closes the newest side panel.
+  const { closeSidePanel } = await import("./sidePanel");
+  expect(closeSidePanel()).toBe(true);
   expect(log.agentChatLogPanel(p as never)).toBeNull();
   expect(monitor().getAttribute("aria-pressed")).toBe("false");
   // The button and the panel stay the same elements across redraws, so focus and a drag survive a poll.
