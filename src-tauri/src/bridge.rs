@@ -2558,7 +2558,11 @@ HOME={root} exec /bin/sh -s
         // records this Mac's key under the name Yoke checks it by.
         let err = err.to_string();
         assert!(!err.contains("Host key verification failed"), "{err}");
-        assert!(err.contains("couldn't confirm"), "{err}");
+        // src/remoteStatus.ts reads this phrase to label the project 'Mac identity unverified'.
+        assert!(
+            err.contains("couldn't confirm that the Mac answering"),
+            "{err}"
+        );
         assert!(err.contains("ssh -o HostKeyAlias=box box.local"), "{err}");
         assert_eq!(ssh_calls(&rig).len(), 2);
     }
