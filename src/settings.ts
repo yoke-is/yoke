@@ -1,4 +1,5 @@
 // Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the toolbar's Add agent.
+import { capacitySection } from "./capacity";
 import { aiSettings } from "./aiSettings";
 import "./settings.css";
 import { AUTONOMY_LEVELS, autonomyState, autonomyOverrides, type RiskCode, type RiskSettings } from "./autonomyLogic";
@@ -14,6 +15,7 @@ import { state } from "./app";
 import { voiceprintSection } from "./voiceprint";
 import { instructionUpdatesSection } from "./instructionUpdates";
 import { stop } from "./stop";
+import { momentNoise } from "./momentNoise";
 import { stopNote } from "./stopLogic";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -69,6 +71,7 @@ const msg = (e: unknown) => (e && typeof e === "object" && "message" in e ? Stri
 let view: HTMLElement | null = null;
 let removeScrollListener: (() => void) | null = null;
 let disposeAi: (() => void) | null = null;
+let cancelTry: (() => void) | null = null;
 
 let requestedSection: string | null = null;
 let revealSection: (() => void) | null = null;
@@ -80,7 +83,7 @@ export function focusSettingsSection(label: string) {
 }
 
 /** The Settings screen; built once while open so typing survives re-renders. */
-export function settingsView(call: Call, onClose: () => void): HTMLElement {
+export function settingsView(call: Call): HTMLElement {
   if (view) return view;
   const el = h("section", { class: "settings", "aria-label": "Settings" });
   view = el;
@@ -150,7 +153,6 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
   let data: SettingsData | null = null;
   let status = "";
   const tryLog = h("ul", { class: "try-log", "aria-live": "polite" });
-  let cancelTry: (() => void) | null = null;
 
   const load = async (beforeDraw?: () => void) => {
     try {
@@ -184,6 +186,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
   const ai = aiSettings(call);
   disposeAi = ai.dispose;
   const accounts = accountsSection(call);
+  const capacity = capacitySection(call);
   const phone = phoneSection(call);
   const onePassword = onePasswordSection(call);
   const yourVoice = voiceprintSection(call);
@@ -407,7 +410,6 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
       : null;
 
     const parts: (Node | null)[] = [
-      h("header", { class: "settings-head" }, h("h1", {}, "Settings"), btn("Done", () => close())),
       status ? h("p", { class: "notice" }, status) : null,
       autonomySection,
       ai.element,
@@ -449,6 +451,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
         replacementTable,
         h("div", { class: "row" }, btn("Add replacement", addReplacement)),
       ),
+      capacity,
       yourVoice,
       h(
         "section",
@@ -473,6 +476,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
         h("p", { class: "help" }, "Memory sends a project's chat to Sparkle (sparkle.ai), which finds the decisions, memories and actions in it. Nothing is sent unless you turn a project on here, AI Enabled is on, and credits are available. Memory costs 3 credits per minute of Sparkle's measured chat use. Sparkle keeps what it's sent in your Yoke-managed Sparkle account."),
         ...sendBoxes,
         keyControl,
+        momentNoise(call, state.projects),
       ),
       onePassword,
       h("section", {},
@@ -547,20 +551,10 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
         ),
       ),
     ];
-    content.replaceChildren(...parts.slice(1).filter((x): x is Node => x !== null));
+    content.replaceChildren(...parts.filter((x): x is Node => x !== null));
     setRiskSaving(risksSaving);
     updateNav();
-    el.replaceChildren(parts[0]!, h("div", { class: "settings-layout" }, nav, content));
-  }
-
-  function close() {
-    cancelTry?.();
-    removeScrollListener?.();
-    removeScrollListener = null;
-    disposeAi?.();
-    disposeAi = null;
-    view = null;
-    onClose();
+    el.replaceChildren(h("div", { class: "settings-layout" }, nav, content));
   }
 
   draw();
@@ -570,6 +564,8 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
 
 /** Drop the cached screen (e.g. when navigating away). */
 export function closeSettings() {
+  cancelTry?.();
+  cancelTry = null;
   requestedSection = null;
   revealSection = null;
   disposeAi?.();

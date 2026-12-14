@@ -16,7 +16,7 @@ import { scanAndPair, type PairedView } from "./pairingLogic";
 import { followLink } from "./linkLogic";
 import { createPushRegistration } from "./pushLogic";
 import { followControl, type Mirror } from "./controlLogic";
-import { afterLink, afterState, type CommandState, type StopAction } from "./stopLogic";
+import { afterLink, afterState, afterWait, REPORT_WAIT_MS, type CommandState, type Stop, type StopAction } from "./stopLogic";
 import type { Link, Tab } from "./shellLogic";
 import "./mobile.css";
 
@@ -154,19 +154,31 @@ async function stop(does: StopAction) {
 
 /** Read where the stop on its way is: events can be missed while the page sleeps. */
 function refreshStop() {
-  if (state.stop.kind !== "sent") return;
+  if (state.stop.kind !== "sent" && state.stop.kind !== "received") return;
   const id = state.stop.id;
   invoke<CommandState | null>("command_state", { id }).then(
     (c) => {
-      state.stop = afterState(state.stop, id, c);
+      moveStop(afterState(state.stop, id, c));
       render();
     },
     () => {},
   );
 }
 
+/** Takes the stop's next state; once the Mac acks, its report has a while to arrive. */
+function moveStop(next: Stop) {
+  const was = state.stop;
+  state.stop = next;
+  if (next.kind === "received" && !(was.kind === "received" && was.id === next.id)) {
+    setTimeout(() => {
+      state.stop = afterWait(state.stop, next.id);
+      render();
+    }, REPORT_WAIT_MS);
+  }
+}
+
 listen<{ id: string; state: CommandState }>("control-command", (e) => {
-  state.stop = afterState(state.stop, e.payload.id, e.payload.state);
+  moveStop(afterState(state.stop, e.payload.id, e.payload.state));
   render();
 }).catch(() => {});
 
