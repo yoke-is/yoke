@@ -106,12 +106,14 @@ describe("What's new with demos", () => {
     expect(closeDemo()).toBe(false);
   });
 
-  it("every demo builds, and v0.1.10's notes name only demos that exist", () => {
+  it("every demo builds, and v0.1.10's notes name only demos that exist, but Memory's", () => {
     for (const id of DEMO_IDS) expect(demo(id)?.getAttribute("aria-label")).toBeTruthy();
     const named = notesParts(WHATS_NEW_NOTES).flatMap((p) => [...p.body.matchAll(DEMO_MARK)].map((m) => m[1]));
     expect(named.length).toBe(13);
-    for (const id of named) expect(DEMO_IDS).toContain(id);
-    expect(shown(WHATS_NEW_NOTES).querySelectorAll(".demo-open").length).toBe(13);
+    // Memory's section banner is its picture; published notes still mark it, and it shows no thumbnail.
+    expect(DEMO_IDS).not.toContain("memory");
+    for (const id of named.filter((id) => id !== "memory")) expect(DEMO_IDS).toContain(id);
+    expect(shown(WHATS_NEW_NOTES).querySelectorAll(".demo-open").length).toBe(12);
   });
 });
 

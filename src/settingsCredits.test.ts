@@ -11,7 +11,7 @@ function open(ai: Record<string, unknown>) {
     if (cmd === "ai_status") return { enabled: true, units_per_credit: 1_000_000, ...ai };
     return null;
   });
-  const el = settingsView(call as never, () => {});
+  const el = settingsView(call as never);
   document.body.append(el);
   return el;
 }

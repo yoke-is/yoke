@@ -28,7 +28,8 @@ it("covers every heading in the current version's release document",()=>{
  const sources=all.map(section=>{const image=section.querySelector<HTMLImageElement>('.section-banner img');expect(image,`Missing graphite artwork for ${section.querySelector('h3')?.textContent}`).not.toBeNull();return image!.getAttribute('src')});
  expect(new Set(sources).size).toBe(all.length);
 });
-it("keeps the Memory thumbnail at the same fidelity as its section artwork",async()=>{
- const {demo}=await import('./whatsNewDemos');const thumbnail=demo('memory')!;expect(thumbnail.getAttribute('aria-label')).toContain('connected project memories');
- expect(thumbnail.querySelector('img')?.getAttribute('src')).toBe(sections()[0].querySelector('.section-banner img')?.getAttribute('src'));
+it("shows each section's picture once: the Memory bullet gets no thumbnail of its banner",()=>{
+ const memory=sections()[0];expect(memory.querySelector('h3')?.textContent).toBe('Memory');
+ expect(memory.querySelectorAll('img')).toHaveLength(1);
+ expect(memory.querySelector('.demo-thumb')).toBeNull();
 });

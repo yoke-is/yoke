@@ -136,12 +136,38 @@ pub enum CommandState {
     Leaving,
     /// Written to the relay; the Mac acts on it when it reads it.
     Sent,
-    /// The Mac's ack, as it sent it: `{"status": ..}`.
-    Acked { ack: serde_json::Value },
+    /// The Mac's ack, as it sent it: `{"status": ..}`. After a stop the Mac acks again with
+    /// `report`: whether the stop pass settled, and which swarms are stopping or didn't stop.
+    Acked {
+        ack: serde_json::Value,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        report: Option<serde_json::Value>,
+    },
 }
 
 /// How many answered commands are remembered for a page that missed the event.
 const SETTLED_MAX: usize = 16;
+
+/// A stop report the page can read: `{settled, checked, stopping, not_stopped}`, each swarm
+/// `{name, host}` with `host` null for one on the Mac itself. A Mac that sends another shape
+/// is ignored, and the phone says it hasn't confirmed.
+fn is_report(r: &serde_json::Value) -> bool {
+    let swarms = |v: &serde_json::Value| {
+        v.as_array().is_some_and(|a| {
+            a.iter().all(|s| {
+                s["name"].as_str().is_some_and(|n| !n.is_empty())
+                    && (s["host"].is_string() || s["host"].is_null())
+            })
+        })
+    };
+    r["settled"].is_boolean()
+        && r["checked"].is_boolean()
+        && swarms(&r["stopping"])
+        && swarms(&r["not_stopped"])
+}
+
+/// A command the Mac answered: its id, its ack, and the stop report that may follow it.
+type Settled = (String, serde_json::Value, Option<serde_json::Value>);
 
 /// A command for the Mac, kept until the Mac acks it. Sent again, with the same id,
 /// on every new connection: the Mac acts on an id once and acks a repeat as handled.
@@ -281,7 +307,7 @@ pub struct Link {
     stop: AtomicBool,
     view: Mutex<Option<View>>,
     commands: Mutex<Vec<Command>>,
-    settled: Mutex<std::collections::VecDeque<(String, serde_json::Value)>>,
+    settled: Mutex<std::collections::VecDeque<Settled>>,
     mirror: Mutex<Mirror>,
 }
 
@@ -326,8 +352,11 @@ impl Link {
             });
         }
         let settled = self.settled.lock().unwrap_or_else(|e| e.into_inner());
-        let (_, ack) = settled.iter().find(|(s, _)| s == id)?;
-        Some(CommandState::Acked { ack: ack.clone() })
+        let (_, ack, report) = settled.iter().find(|(s, _, _)| s == id)?;
+        Some(CommandState::Acked {
+            ack: ack.clone(),
+            report: report.clone(),
+        })
     }
 
     /// Take back a command that hasn't left the phone. False once it has: the relay holds it.
@@ -401,11 +430,24 @@ impl Link {
         }
         // Still holding `commands`: `command_state` never sees it in neither place.
         let mut settled = self.settled.lock().unwrap_or_else(|e| e.into_inner());
-        settled.push_back((id.into(), ack.clone()));
+        settled.push_back((id.into(), ack.clone(), None));
         while settled.len() > SETTLED_MAX {
             settled.pop_front();
         }
         true
+    }
+
+    /// The Mac's stop report for settled command `id`. True the first time: a repeat (the
+    /// relay replaying its backlog) is not news.
+    fn report(&self, id: &str, report: &serde_json::Value) -> bool {
+        let mut settled = self.settled.lock().unwrap_or_else(|e| e.into_inner());
+        match settled.iter_mut().find(|(s, _, _)| s == id) {
+            Some((_, _, r @ None)) => {
+                *r = Some(report.clone());
+                true
+            }
+            _ => false,
+        }
     }
 
     /// What the Mac has said, for a page that just opened or missed events.
@@ -572,11 +614,17 @@ pub fn run(
             Incoming::Frame(f) if f.kind == "ack" => {
                 let ack = &f.body["ack"];
                 if let Some(id) = f.body["id"].as_str() {
-                    if ack["status"].is_string() && link.settle(id, ack) {
-                        emit(Update::Command {
-                            id: id.into(),
-                            state: CommandState::Acked { ack: ack.clone() },
-                        });
+                    // The report comes in a second ack for an id this phone already settled.
+                    let settled = ack["status"].is_string() && link.settle(id, ack);
+                    let reported =
+                        is_report(&f.body["stopped"]) && link.report(id, &f.body["stopped"]);
+                    if settled || reported {
+                        if let Some(state) = link.command_state(id) {
+                            emit(Update::Command {
+                                id: id.into(),
+                                state,
+                            });
+                        }
                     }
                 }
             }
@@ -1379,6 +1427,7 @@ mod tests {
         ws.send(ack(&id, 6)).unwrap();
         let acked = CommandState::Acked {
             ack: serde_json::json!({"status": "done"}),
+            report: None,
         };
         assert_eq!(
             p.acks.recv_timeout(Duration::from_secs(5)).unwrap(),
@@ -1388,6 +1437,51 @@ mod tests {
         // A page that missed the event reads the answer back.
         assert_eq!(p.link.command_state(&id), Some(acked));
         assert_eq!(p.link.command_state("someone-elses"), None);
+        // After the stop pass the Mac acks the same id again, with where it left the swarms.
+        let report = serde_json::json!({
+            "settled": true,
+            "checked": true,
+            "stopping": [],
+            "not_stopped": [{"name": "b", "host": "box"}],
+        });
+        let reported = |seq| {
+            p.sealed(
+                seq,
+                "host",
+                "ack",
+                serde_json::json!({"id": id, "ack": {"status": "done"}, "stopped": report.clone()}),
+            )
+        };
+        // A report the page couldn't read is dropped, not passed on.
+        for (seq, bad) in [
+            (7, serde_json::json!({"settled": true})),
+            (
+                8,
+                serde_json::json!({"settled": true, "checked": true, "stopping": [], "not_stopped": [{"name": "", "host": null}]}),
+            ),
+        ] {
+            ws.send(p.sealed(
+                seq,
+                "host",
+                "ack",
+                serde_json::json!({"id": id, "ack": {"status": "done"}, "stopped": bad}),
+            ))
+            .unwrap();
+        }
+        ws.send(reported(9)).unwrap();
+        let with_report = CommandState::Acked {
+            ack: serde_json::json!({"status": "done"}),
+            report: Some(report.clone()),
+        };
+        assert_eq!(
+            p.acks.recv_timeout(Duration::from_secs(5)).unwrap(),
+            (id.clone(), with_report.clone())
+        );
+        assert_eq!(p.link.command_state(&id), Some(with_report));
+        // A replay of the report is not news.
+        ws.send(reported(10)).unwrap();
+        ws.send(ack("someone-elses", 11)).unwrap();
+        assert!(p.acks.recv_timeout(Duration::from_millis(300)).is_err());
         // Settled: a new connection has nothing to send.
         p.link.wake();
         let (_, mut ws) = conns.recv_timeout(Duration::from_secs(5)).unwrap();

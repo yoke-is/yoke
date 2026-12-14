@@ -20,7 +20,7 @@ const ANA: { user_id: string; name: string; email: string; org: string | null; o
   name: "Ana Lee",
   email: "ana@example.com",
   org: "org_9",
-  org_name: "Zight hackathon",
+  org_name: "Hooli hackathon",
 };
 const project = { id: "p1", name: "Site", folder: "/x", kitchen: { host: "local", name: "site" } };
 const calls = () => app.call.mock.calls.map((c) => c[0]);
@@ -234,8 +234,8 @@ describe("sign-in", () => {
   it("shows Clerk's name and org on the chip; Sign out returns to signed-out", async () => {
     await signInFrom();
     const chip = personChip()!;
-    expect(chip.textContent).toBe("Ana LeeZight hackathon");
-    click(chip, "Ana LeeZight hackathon");
+    expect(chip.textContent).toBe("Ana LeeHooli hackathon");
+    click(chip, "Ana LeeHooli hackathon");
     click(personChip()!, "Manage team");
     expect(calls()).toContain("auth_manage_team");
     click(personChip()!, "Sign out");

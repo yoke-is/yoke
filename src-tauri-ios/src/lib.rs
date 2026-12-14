@@ -94,20 +94,31 @@ fn unpair(
     session: tauri::State<'_, Session>,
 ) -> Result<(), String> {
     let receipt = push.0.unpair(s.0.as_ref())?;
-    // Local Unpair never waits for the network. The old room's revoke is best effort,
-    // bounded by the registry client's five-second request timeout.
-    if let Some(receipt) = receipt {
-        let session = session.inner().clone();
-        let notifications = Arc::clone(&push.0);
-        std::thread::spawn(move || {
-            if let Ok(jwt) = with(&session, Auth::access_token) {
-                let _ = notifications.revoke(&receipt, &jwt);
-            }
-        });
+    // Local Unpair never waits for the network. A revoke that fails now stays queued.
+    if receipt.is_some() {
+        retry_revokes(&session, &push.0);
     }
     w.0.forget_commands();
     w.0.wake();
     Ok(())
+}
+
+/// Off the calling thread, deletes the registrations Unpair or sign-out left queued
+/// for the signed-in account. One run at a time; each request is bounded by the
+/// registry timeout.
+fn retry_revokes(session: &Session, push: &Arc<push::Push>) {
+    if !push.pending() || !push.claim() {
+        return;
+    }
+    let session = session.clone();
+    let push = Arc::clone(push);
+    std::thread::spawn(move || {
+        push.drain(|| {
+            if let Ok(jwt) = with(&session, Auth::access_token) {
+                let _ = push.retry(&jwt);
+            }
+        })
+    });
 }
 
 /// Permission and APNs callbacks stay native; the page receives no token or registry id.
@@ -183,9 +194,14 @@ fn link_state(w: tauri::State<'_, Wire>) -> Option<link::View> {
     w.0.view()
 }
 
-/// The app came back to the foreground: connect again and catch up.
+/// The app came back to the foreground: connect again, catch up, and retry removals.
 #[tauri::command]
-fn link_wake(w: tauri::State<'_, Wire>) {
+fn link_wake(
+    w: tauri::State<'_, Wire>,
+    session: tauri::State<'_, Session>,
+    push: tauri::State<'_, Notifications>,
+) {
+    retry_revokes(&session, &push.0);
     w.0.wake();
 }
 
@@ -262,10 +278,12 @@ async fn sign_in(
     app: tauri::AppHandle,
     session: tauri::State<'_, Session>,
     w: tauri::State<'_, Wire>,
+    push: tauri::State<'_, Notifications>,
 ) -> Result<Account, String> {
     let r = sign_in_with(app, &session).await;
     // A cancelled or failed sign-in changed nothing: the connection stays as it is.
     if r.is_ok() {
+        retry_revokes(&session, &push.0);
         w.0.wake();
     }
     r
@@ -313,13 +331,12 @@ async fn sign_out(
     w: tauri::State<'_, Wire>,
     push: tauri::State<'_, Notifications>,
 ) -> Result<Account, String> {
-    let receipt = push.0.invalidate();
+    push.0.invalidate();
     let notifications = Arc::clone(&push.0);
     let r = off_thread(&session, move |auth| {
-        if let Some(receipt) = receipt {
-            if let Ok(jwt) = auth.access_token() {
-                let _ = notifications.revoke(&receipt, &jwt);
-            }
+        // Whatever fails stays queued until this account signs in again.
+        if let Ok(jwt) = auth.access_token() {
+            let _ = notifications.retry(&jwt);
         }
         auth.sign_out()
     })
@@ -340,10 +357,17 @@ pub fn run() {
         service: "is.yoke.ios",
         account: "pairing",
     }));
-    let push = Notifications(Arc::new(push::Push::new(Arc::new(store::Keychain {
-        service: "is.yoke.ios",
-        account: "push-device",
-    }))));
+    let push = Notifications(Arc::new(push::Push::new(
+        Arc::new(store::Keychain {
+            service: "is.yoke.ios",
+            account: "push-device",
+        }),
+        Arc::new(store::Keychain {
+            service: "is.yoke.ios",
+            account: "push-revokes",
+        }),
+    )));
+    let revokes = Arc::clone(&push.0);
     let wire = Arc::new(link::Link::default());
     builder
         .plugin(tauri_plugin_yoke_web_auth::init())
@@ -354,10 +378,21 @@ pub fn run() {
         .manage(Wire(Arc::clone(&wire)))
         .setup(move |app| {
             let handle = app.handle().clone();
+            // Launch: removals left by an earlier run go out as soon as there's a token.
+            retry_revokes(&session, &revokes);
+            let accepted = std::sync::atomic::AtomicBool::new(false);
             std::thread::spawn(move || {
                 link::run(&wire, &|| target(pairing.0.as_ref()), &session, &|u| {
                     let _ = match u {
-                        link::Update::View(v) => handle.emit("link", v),
+                        link::Update::View(v) => {
+                            // The relay accepted this account again: the network is back.
+                            let now = push::authorized(Some(v.clone()));
+                            let was = accepted.swap(now, std::sync::atomic::Ordering::SeqCst);
+                            if now && !was {
+                                retry_revokes(&session, &revokes);
+                            }
+                            handle.emit("link", v)
+                        }
                         // Missed by a page that wasn't listening: `control_state` has it all.
                         link::Update::Mirror(m) => handle.emit("control", m),
                         link::Update::Command { id, state } => handle.emit(
