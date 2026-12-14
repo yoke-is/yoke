@@ -54,11 +54,14 @@ try{
  await sketch.getByRole('button',{name:'Attach sketch',exact:true}).click();
  await page.waitForFunction(()=>!document.querySelector('.inline-sketch'));
  assert.ok((await page.locator('.composer-wrap').innerText()).includes('.excalidraw'));
- console.log(engine+': draft and attachment passed; task media');
- await page.getByRole('button',{name:'Board',exact:true}).click();
+ await page.locator('.composer-wrap textarea').fill('re: yoke-7k2.6 Please use this sketch.');
+ await page.locator('.composer-wrap .vc-send').click();
+ await page.waitForFunction(()=>Object.keys(localStorage).some(k=>k.startsWith('yoke-mock-thread-')&&JSON.parse(localStorage.getItem(k)).some(e=>e.type==='sent'&&e.text.includes('Please use this sketch.')&&e.text.includes('.excalidraw'))));
+ console.log(engine+': draft, matching attachments and normal Send passed; task media');
+ await page.getByRole('button',{name:/^Board/}).click();
  await page.locator('[data-bead="yoke-7k2.6"] button.t').click();
  const media=page.locator('.task-media');await media.waitFor();
- assert.equal(await media.locator('.message-image').count(),3);assert.equal(await media.locator('.page-preview').count(),1);
+ assert.equal(await media.locator('.message-image').count(),4);assert.equal(await media.locator('.page-preview').count(),1);
  await page.screenshot({path:out+'/'+engine+'-task-media.png'});
  await media.getByRole('button',{name:'Show source message',exact:true}).click();await card.waitFor();
  await page.setViewportSize({width:800,height:900});await page.screenshot({path:out+'/'+engine+'-compact.png'});
