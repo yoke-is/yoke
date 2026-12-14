@@ -28,9 +28,10 @@ export class SparkleBudget {
     return response;
   }
   async cap(seconds: number): Promise<number> {
-    // The independent monthly ceiling is deliberately generous; the funded cumulative ceiling
-    // is the authoritative budget and survives calendar rollovers and transcript deletion.
-    const response = await this.send("", "PUT", { monthly_minutes: seconds === 0 ? 0 : 1_000_000, total_seconds: seconds }, crypto.randomUUID());
+    // The funded cumulative ceiling is the whole budget: it survives calendar rollovers and
+    // transcript deletion. The body names no monthly cap, so whatever monthly cap Sparkle holds
+    // for the member is left as it is.
+    const response = await this.send("", "PUT", { total_seconds: seconds }, crypto.randomUUID());
     const value = await response.json<{ total_seconds?: number; used_seconds?: number; organization_id?: string }>();
     if (!value.organization_id || !/^[A-Za-z0-9_-]{1,128}$/.test(value.organization_id) || value.total_seconds !== seconds || !Number.isSafeInteger(value.used_seconds) || value.used_seconds! < 0
       || value.used_seconds! > 1_000_000_000) throw new Error("memory_protocol_unavailable");

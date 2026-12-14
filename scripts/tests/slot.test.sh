@@ -18,8 +18,9 @@ job() { printf '[ -e %s/in ] && echo x >> %s/overlap; touch %s/in; sleep 1; rm -
 started() { ps -o lstart= -p "$1"; }
 
 fresh
-bash "$slot" -- sh -c 'exit 7'
+bash "$slot" -- sh -c 'exit 7' 2> "$tmp/err"
 expect "the exit status is the command's" 7 $?
+expect "a run that didn't wait says nothing" "" "$(cat "$tmp/err")"
 expect "the slot is given back afterwards" "" "$(ls "$YOKE_SLOT_DIR")"
 
 fresh; d="$tmp/one"; mkdir -p "$d"
@@ -42,10 +43,20 @@ printf '%s\n%s\nbusy\n' "$live" "$(started $live)" > "$YOKE_SLOT_DIR/0/owner"
 s=$(date +%s); YOKE_SLOTS=1 YOKE_SLOT_TIMEOUT=2 bash "$slot" -- sh -c 'exit 3' 2> "$tmp/err"
 st=$?; waited=$(( $(date +%s) - s ))
 expect "a waiter says it is waiting" yes "$(grep -q 'slots are busy' "$tmp/err" && echo yes)"
+expect "a timed-out waiter says the work runs without a slot" yes "$(grep -Eq 'no slot came free in [0-9]+s; running anyway' "$tmp/err" && echo yes)"
 expect "a full pool runs the command anyway after the timeout" 3 "$st"
 expect "and waited for the timeout first" yes "$([ "$waited" -ge 2 ] && [ "$waited" -lt 10 ] && echo yes)"
 expect "a live holder's slot is left alone" "$live" "$(head -1 "$YOKE_SLOT_DIR/0/owner")"
 kill $live 2>/dev/null; wait $live 2>/dev/null
+
+fresh; mkdir -p "$YOKE_SLOT_DIR/0"
+sleep 30 & live=$!
+printf '%s\n%s\nbusy\n' "$live" "$(started $live)" > "$YOKE_SLOT_DIR/0/owner"
+: > "$tmp/err"; YOKE_SLOTS=1 YOKE_SLOT_TIMEOUT=10 bash "$slot" -- true 2> "$tmp/err" & waiter=$!
+# The holder goes only once the waiter has said it is waiting, so a slow start can't skip the wait.
+for _ in $(seq 100); do grep -q 'slots are busy' "$tmp/err" && break; sleep 0.1; done
+kill $live 2>/dev/null; wait $live 2>/dev/null; wait $waiter
+expect "a waiter that gets a slot says how long it waited before starting" yes "$(grep -Eq 'got a slot after [0-9]+s; starting' "$tmp/err" && echo yes)"
 
 fresh; mkfifo "$tmp/in$n"
 YOKE_SLOTS=1 bash "$slot" --hold --label vitest < "$tmp/in$n" > "$tmp/out$n" & holder=$!

@@ -71,6 +71,10 @@ pub struct Check {
     arch: String,
     #[serde(skip)]
     folder: String,
+    /// Claude is signed in on the worker itself; a reused engine stands in for it only while
+    /// that engine keeps running.
+    #[serde(skip)]
+    supervisor_signed_in: bool,
     phase: &'static str,
     cleanup_pending: bool,
     tools: Vec<Tool>,
@@ -107,7 +111,18 @@ trait Remote {
 fn script(target: &Target, body: &str) -> String {
     format!("{{\numask 077\nroot=\"$HOME/.local/share/yoke-worker\"\nexport CLAUDE_CONFIG_DIR=\"$root/claude\"\nfolder={}\nexport PATH=\"$root/bin:$root/node/bin:$root/cargo/bin:$root/npm/bin:$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin${{PATH:+:$PATH}}\"\n[ ! -d \"$root/rustup\" ] || export CARGO_HOME=\"$root/cargo\" RUSTUP_HOME=\"$root/rustup\"\n{}\n}}\n", sh_quote(&target.folder), body)
 }
+#[cfg(test)]
 fn inspect(remote: &impl Remote, target: &Target) -> Result<Check> {
+    inspect_with(remote, target, &|_| false)
+}
+/// `running_engine(canonical folder)` says whether a swarm engine already runs for this folder.
+/// Start reuses such an engine instead of opening one, so the supervisor's own Claude sign-in
+/// is only needed when there is none.
+fn inspect_with(
+    remote: &impl Remote,
+    target: &Target,
+    running_engine: &dyn Fn(&str) -> bool,
+) -> Result<Check> {
     target.validate()?;
     let out = remote.run(
         &script(target, include_str!("worker/probe.sh")),
@@ -141,6 +156,17 @@ fn inspect(remote: &impl Remote, target: &Target) -> Result<Check> {
         ready: yes(key),
     })
     .collect();
+    let folder = fields
+        .get("folder_real")
+        .filter(|p| p.starts_with('/') && !p.chars().any(char::is_control))
+        .map_or_else(|| target.folder.clone(), |p| p.to_string());
+    let supervisor_signed_in = yes("supervisor_signed_in");
+    let usable = fields.get("os") == Some(&"Darwin")
+        && matches!(fields.get("arch"), Some(&"arm64" | &"x86_64"))
+        && yes("folder")
+        && free_gb >= 6.0
+        && tools.iter().all(|t| t.ready);
+    let supervisor = supervisor_signed_in || (usable && running_engine(&folder));
     let (mut phase, mut detail) = if fields.get("os") != Some(&"Darwin")
         || !matches!(fields.get("arch"), Some(&"arm64" | &"x86_64"))
     {
@@ -157,7 +183,7 @@ fn inspect(remote: &impl Remote, target: &Target) -> Result<Check> {
         ("blocked","At least 6 GB is needed. Setup removes only its own temporary downloads; your files were kept.")
     } else if tools.iter().any(|t| !t.ready) {
         ("missing", "Yoke can install the missing tools on this Mac.")
-    } else if !yes("supervisor_signed_in") {
+    } else if !supervisor {
         (
             "signin",
             "Tools are ready. Sign in to Claude for the swarm supervisor, then Codex for workers.",
@@ -178,11 +204,7 @@ fn inspect(remote: &impl Remote, target: &Target) -> Result<Check> {
                     .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'-')
         })
         .map(|s| s.to_string());
-    let provider = if yes("supervisor_signed_in") {
-        "codex"
-    } else {
-        "claude"
-    };
+    let provider = if supervisor { "codex" } else { "claude" };
     if provider == "claude" {
         code = None;
     }
@@ -211,10 +233,8 @@ fn inspect(remote: &impl Remote, target: &Target) -> Result<Check> {
     Ok(Check {
         cleanup_pending: false,
         arch: fields.get("arch").unwrap_or(&"").to_string(),
-        folder: fields
-            .get("folder_real")
-            .filter(|p| p.starts_with('/') && !p.chars().any(char::is_control))
-            .map_or_else(|| target.folder.clone(), |p| p.to_string()),
+        folder,
+        supervisor_signed_in,
         provider,
         phase,
         tools,
@@ -225,8 +245,16 @@ fn inspect(remote: &impl Remote, target: &Target) -> Result<Check> {
         project: None,
     })
 }
+#[cfg(test)]
 fn prepare(remote: &impl Remote, target: &Target) -> Result<Check> {
-    let before = inspect(remote, target)?;
+    prepare_with(remote, target, &|_| false)
+}
+fn prepare_with(
+    remote: &impl Remote,
+    target: &Target,
+    running_engine: &dyn Fn(&str) -> bool,
+) -> Result<Check> {
+    let before = inspect_with(remote, target, running_engine)?;
     if before.phase != "missing" {
         return Ok(before);
     }
@@ -245,7 +273,7 @@ fn prepare(remote: &impl Remote, target: &Target) -> Result<Check> {
             "Tool installation didn't finish. Existing tools and project files were kept.",
         ));
     }
-    inspect(remote, target)
+    inspect_with(remote, target, running_engine)
 }
 fn install_artifact(remote: &impl Remote, target: &Target, name: &str, bytes: &[u8]) -> Result<()> {
     use base64::Engine;
@@ -294,8 +322,10 @@ fi
     Ok(())
 }
 
-fn failed(message: &str) -> BridgeError {
-    BridgeError::Failed(message.into())
+/// Worker setup's own refusals are written for the person, so the UI shows them.
+/// Only fixed sentences: a runtime string could carry raw tool output onto the screen.
+fn failed(message: &'static str) -> BridgeError {
+    BridgeError::Refused(message.into())
 }
 type Jobs = Mutex<HashMap<String, Arc<AtomicBool>>>;
 static CONNECTION_LOCK: Mutex<()> = Mutex::new(());
@@ -455,6 +485,7 @@ fn empty_check(target: &Target, detail: &str) -> Check {
     Check {
         arch: String::new(),
         folder: target.folder.clone(),
+        supervisor_signed_in: false,
         provider: "codex",
         phase: "blocked",
         cleanup_pending: false,
@@ -561,6 +592,25 @@ fn select_engine<'a>(
                 saved == Some(k.id.as_str()) || saved == Some(k.name.as_str()),
             )
         })
+}
+/// The engine setup would use for this folder: one whose cwd is the folder, or the one the
+/// saved project for that folder names. Setup check, Start and cleanup all decide from this.
+fn matching_engine<'a>(
+    b: &KitchenBridge,
+    kitchens: &'a [crate::bridge::KitchenInfo],
+    target: &Target,
+    canonical: &str,
+) -> Result<Option<&'a crate::bridge::KitchenInfo>> {
+    let projects = b.store().load_projects()?.unwrap_or_default();
+    let saved = projects.iter().find(|p| {
+        p.kitchen.host == target.host && (p.folder == target.folder || p.folder == canonical)
+    });
+    Ok(select_engine(
+        kitchens,
+        target,
+        canonical,
+        saved.map(|p| p.kitchen.name.as_str()),
+    ))
 }
 fn wait_for_engine(
     mut list: impl FnMut() -> Result<Vec<crate::bridge::KitchenInfo>>,
@@ -773,6 +823,13 @@ pub fn act(
         stop: Arc::clone(&stop),
         cancel: Arc::clone(&cancel),
     };
+    // A failed read counts as no engine: the person is asked to sign in rather than misled.
+    let running_engine = |canonical: &str| {
+        b.list_kitchens(&target.host).is_ok_and(|kitchens| {
+            matching_engine(&b, &kitchens, &target, canonical)
+                .is_ok_and(|k| k.is_some_and(|k| k.running))
+        })
+    };
     match action {
         Action::Cleanup => {
             {
@@ -794,7 +851,7 @@ pub fn act(
                     "Old setup downloads couldn't be cleaned. Your files were kept.",
                 ));
             }
-            inspect(&remote, &target)
+            inspect_with(&remote, &target, &running_engine)
         }
         Action::Install => {
             {
@@ -805,22 +862,22 @@ pub fn act(
                 hosts.push(target.host.clone());
             }
             let _guard = InstallGuard(target.host.clone());
-            let check = inspect(&remote, &target)?;
+            let check = inspect_with(&remote, &target, &running_engine)?;
             if check.phase == "blocked" {
                 return Ok(check);
             }
-            prepare(&remote, &target)
+            prepare_with(&remote, &target, &running_engine)
         }
         Action::Check | Action::Status => {
             let check = if let Some(detail) = cleanup_detail(&b, &target) {
                 empty_check(&target, detail)
             } else {
-                inspect(&remote, &target)?
+                inspect_with(&remote, &target, &running_engine)?
             };
             Ok(signin_result(&target, connected(&b, &target, check)))
         }
         Action::Login => {
-            let check = inspect(&remote, &target)?;
+            let check = inspect_with(&remote, &target, &running_engine)?;
             if check.phase != "signin" {
                 return Ok(check);
             }
@@ -879,27 +936,17 @@ pub fn act(
             {
                 return Err(failed("The sign-in attempt ended. Start sign-in again."));
             }
-            inspect(&remote, &target)
+            inspect_with(&remote, &target, &running_engine)
         }
         Action::Start => {
             let _connection = CONNECTION_LOCK.lock().unwrap();
-            let mut check = inspect(&remote, &target)?;
+            let mut check = inspect_with(&remote, &target, &running_engine)?;
             if check.phase != "ready" {
                 return Ok(check);
             }
             // Distinguish an absent engine from a failed remote read; never open on an error.
             let kitchens = b.list_kitchens(&target.host)?;
-            let projects = b.store().load_projects()?.unwrap_or_default();
-            let saved = projects.iter().find(|p| {
-                p.kitchen.host == target.host
-                    && (p.folder == target.folder || p.folder == check.folder)
-            });
-            let matching = select_engine(
-                &kitchens,
-                &target,
-                &check.folder,
-                saved.map(|p| p.kitchen.name.as_str()),
-            );
+            let matching = matching_engine(&b, &kitchens, &target, &check.folder)?;
             let previous = load(&b)?;
             let engines_owned = owned_engines(&b)?;
             let owned = matching.is_some_and(|k| {
@@ -928,6 +975,9 @@ pub fn act(
                 before: kitchens.iter().map(|k| k.id.clone()).collect(),
             };
             let engine = if needs_open {
+                if !check.supervisor_signed_in {
+                    return Err(failed("The swarm supervisor for this folder stopped. Check again to sign in to Claude for a new one."));
+                }
                 if !remote
                     .run(
                         &script(&target, include_str!("worker/supervisor-ready.sh")),
@@ -1123,20 +1173,14 @@ pub fn act(
                             return Err(failed("The project folder couldn't be checked. Cleanup attention was kept."));
                         }
                         let listed = b.list_kitchens(&target.host)?;
-                        let projects = b.store().load_projects()?.unwrap_or_default();
-                        let saved = projects.iter().find(|p| {
-                            p.kitchen.host == target.host
-                                && (p.folder == target.folder || p.folder == canonical)
-                        });
-                        if select_engine(
-                            &listed,
-                            &target,
-                            canonical,
-                            saved.map(|p| p.kitchen.name.as_str()),
-                        )
-                        .is_some_and(|k| k.running)
+                        if let Some(k) =
+                            matching_engine(&b, &listed, &target, canonical)?.filter(|k| k.running)
                         {
-                            return Err(failed("A supervisor is running in that folder. Existing agents were kept; retry setup to reconnect before disconnecting."));
+                            return Err(failed(match k.cwd.as_deref() {
+                                Some(cwd) if cwd == canonical || cwd == target.folder => "A supervisor is running in that folder. Existing agents were kept; retry setup to reconnect before disconnecting.",
+                                Some(_) => "The swarm saved for this project is running from another folder on that Mac. Existing agents were kept; retry setup to reconnect before disconnecting.",
+                                None => "A swarm for this project is still running on that Mac. Existing agents were kept; retry setup to reconnect before disconnecting.",
+                            }));
                         }
                         clear_cleanup(&b, &target)?;
                         return Ok(empty_check(&target, "Setup disconnected. No running supervisor was found for this folder; installed tools and project files were kept."));
@@ -1226,6 +1270,7 @@ pub fn act(
                 cleanup_pending: false,
                 arch: String::new(),
                 folder: target.folder.clone(),
+                supervisor_signed_in: false,
                 provider: "codex",
                 phase: "blocked",
                 tools: vec![],
@@ -1244,6 +1289,14 @@ pub fn act(
 mod tests {
     use super::*;
     use std::collections::VecDeque;
+    #[test]
+    fn setup_refusals_are_marked_for_the_person() {
+        assert_eq!(
+            failed("Worker setup stopped."),
+            BridgeError::Refused("Worker setup stopped.".into())
+        );
+    }
+
     struct Fake {
         replies: Mutex<VecDeque<Output>>,
         scripts: Mutex<Vec<String>>,
@@ -2561,6 +2614,227 @@ esac
         assert!(dir.path().join("private-node-used").exists());
         assert!(!dir.path().join("old-node-used").exists());
         assert_eq!(std::fs::read_to_string(bin.join("node")).unwrap(), old);
+    }
+    /// A fake worker Mac whose `kitchen ls` lists one engine at the project folder (running per
+    /// `states`, one entry per call, the last repeating; empty lists none) and whose own Claude
+    /// is signed out while Codex is signed in.
+    fn reuse_rig(
+        states: &[bool],
+    ) -> (
+        tempfile::TempDir,
+        Arc<KitchenBridge>,
+        Arc<crate::stop::Stop>,
+        Target,
+        std::path::PathBuf,
+    ) {
+        use std::os::unix::fs::PermissionsExt;
+        let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
+        let folder = dir.path().join("project");
+        std::fs::create_dir(&folder).unwrap();
+        let target = Target {
+            host: "box".into(),
+            folder: folder.display().to_string(),
+            name: "Worker".into(),
+            signin_code: None,
+        };
+        let cook = target.cook();
+        let marker = dir.path().join("worker.started");
+        let log = dir.path().join("worker.actions");
+        let calls = dir.path().join("ls.calls");
+        let status=serde_json::json!({"kitchen_id":"i1","agents":[{"name":cook,"role":"eng","state":"idle","backend":"codex"}]}).to_string();
+        let listing = |running: bool| {
+            serde_json::json!({"kitchens":[{"id":"i1","name":"chef","cwd":target.folder,"running":running}]}).to_string()
+        };
+        let mut ls = String::from(
+            "n=$(( $(wc -l < \"$calls\" 2>/dev/null || echo 0) ))\necho >> \"$calls\"\ncase $n in\n",
+        );
+        if states.is_empty() {
+            ls.push_str("*) echo '{\"kitchens\":[]}' ;;\n");
+        }
+        for (i, running) in states.iter().enumerate() {
+            let pattern = if i + 1 == states.len() {
+                "*".to_string()
+            } else {
+                i.to_string()
+            };
+            ls.push_str(&format!(
+                "{pattern}) printf '%s\\n' {} ;;\n",
+                sh_quote(&listing(*running))
+            ));
+        }
+        ls.push_str("esac\n");
+        let body=format!("#!/bin/sh\ncalls={calls}\n[ \"$1\" != --kitchen-id ] || shift 2\nprintf '%s\\n' \"$1\" >> {log}\ncase \"$1\" in\nls) {ls} ;;\nstatus) if [ -f {marker} ]; then printf '%s\\n' {status}; else printf '%s\\n' '{{\"kitchen_id\":\"i1\",\"agents\":[]}}'; fi ;;\nhire) touch {marker} ;;\nclock-out) rm -f {marker} ;;\nesac\n",calls=sh_quote(&calls.display().to_string()),log=sh_quote(&log.display().to_string()),marker=sh_quote(&marker.display().to_string()),status=sh_quote(&status));
+        std::fs::write(dir.path().join("kitchen"), body).unwrap();
+        let bin = dir.path().join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("kitchen"), bin.join("kitchen")).unwrap();
+        let facts = facts(true, true).replace("supervisor_signed_in=1", "supervisor_signed_in=0");
+        let ssh=format!("#!/bin/sh\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *) printf '%s' \"$body\" | HOME={home} /bin/sh -s ;; esac\n",facts=sh_quote(&facts),home=sh_quote(&dir.path().display().to_string()));
+        std::fs::write(dir.path().join("ssh"), ssh).unwrap();
+        std::fs::set_permissions(
+            dir.path().join("ssh"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        let stop = Arc::new(crate::stop::Stop::load(dir.path()));
+        (dir, Arc::new(bridge), stop, target, log)
+    }
+    #[test]
+    fn a_running_engine_is_reused_without_a_second_claude_signin() {
+        let (_dir, bridge, stop, target, log) = reuse_rig(&[true]);
+        let check = act(
+            Arc::clone(&bridge),
+            Arc::clone(&stop),
+            target.clone(),
+            Action::Check,
+        )
+        .unwrap();
+        assert_eq!((check.phase, check.provider), ("ready", "codex"));
+        let started = act(bridge, stop, target, Action::Start).unwrap();
+        assert_eq!(started.phase, "running");
+        let actions = std::fs::read_to_string(&log).unwrap();
+        assert!(actions.lines().any(|l| l == "hire"), "{actions}");
+        assert!(!actions.lines().any(|l| l == "open"), "{actions}");
+    }
+    #[test]
+    fn without_a_running_engine_the_supervisor_still_signs_in_to_claude() {
+        for states in [&[][..], &[false][..]] {
+            let (_dir, bridge, stop, target, log) = reuse_rig(states);
+            let check = act(
+                Arc::clone(&bridge),
+                Arc::clone(&stop),
+                target.clone(),
+                Action::Check,
+            )
+            .unwrap();
+            assert_eq!((check.phase, check.provider), ("signin", "claude"));
+            let start = act(bridge, stop, target, Action::Start).unwrap();
+            assert_eq!(start.phase, "signin");
+            let actions = std::fs::read_to_string(&log).unwrap_or_default();
+            assert!(
+                !actions.lines().any(|l| l == "open" || l == "hire"),
+                "{actions}"
+            );
+        }
+    }
+    #[test]
+    fn an_unreadable_engine_list_still_asks_for_claude() {
+        let (dir, bridge, stop, target, _log) = reuse_rig(&[true]);
+        let kitchen = dir.path().join("kitchen");
+        let body = std::fs::read_to_string(&kitchen).unwrap().replacen(
+            "ls) ",
+            "ls) exit 3 ;;\nnever) ",
+            1,
+        );
+        std::fs::write(&kitchen, body).unwrap();
+        let check = act(bridge, stop, target, Action::Check).unwrap();
+        assert_eq!((check.phase, check.provider), ("signin", "claude"));
+    }
+    #[test]
+    fn a_saved_project_engine_from_another_folder_is_reused() {
+        let (dir, bridge, stop, target, log) = reuse_rig(&[true]);
+        let kitchen = dir.path().join("kitchen");
+        let body = std::fs::read_to_string(&kitchen).unwrap().replace(
+            &format!("\"cwd\":\"{}\"", target.folder),
+            "\"cwd\":\"/elsewhere\"",
+        );
+        std::fs::write(&kitchen, body).unwrap();
+        let unsaved = act(
+            Arc::clone(&bridge),
+            Arc::clone(&stop),
+            target.clone(),
+            Action::Check,
+        )
+        .unwrap();
+        assert_eq!(unsaved.provider, "claude");
+        bridge
+            .store()
+            .add_project(
+                "Worker",
+                &target.folder,
+                KitchenRef {
+                    host: "box".into(),
+                    name: "chef".into(),
+                },
+            )
+            .unwrap();
+        let check = act(
+            Arc::clone(&bridge),
+            Arc::clone(&stop),
+            target.clone(),
+            Action::Check,
+        )
+        .unwrap();
+        assert_eq!((check.phase, check.provider), ("ready", "codex"));
+        assert_eq!(
+            act(bridge, stop, target, Action::Start).unwrap().phase,
+            "running"
+        );
+        let actions = std::fs::read_to_string(&log).unwrap();
+        assert!(!actions.lines().any(|l| l == "open"), "{actions}");
+    }
+    #[test]
+    fn an_engine_that_stops_before_start_is_not_reopened_without_claude() {
+        let (_dir, bridge, stop, target, log) = reuse_rig(&[true, false]);
+        remember_engine(&bridge, &target, "i1").unwrap();
+        let error = act(bridge, stop, target, Action::Start)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("sign in to Claude"), "{error}");
+        let actions = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(
+            !actions.lines().any(|l| l == "open" || l == "hire"),
+            "{actions}"
+        );
+    }
+    #[test]
+    fn cleanup_names_a_saved_project_engine_by_what_its_folder_is_known_to_be() {
+        for known in [true, false] {
+            let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
+            if !known {
+                let kitchen = dir.path().join("kitchen");
+                let body = std::fs::read_to_string(&kitchen).unwrap();
+                assert!(body.contains(r#""cwd":"/work/chef","#));
+                std::fs::write(&kitchen, body.replace(r#""cwd":"/work/chef","#, "")).unwrap();
+            }
+            let folder = dir.path().join("project");
+            std::fs::create_dir(&folder).unwrap();
+            let t = Target {
+                host: "box".into(),
+                folder: folder.display().to_string(),
+                name: "Worker".into(),
+                signin_code: None,
+            };
+            bridge
+                .store()
+                .add_project(
+                    "Worker",
+                    &t.folder,
+                    KitchenRef {
+                        host: "box".into(),
+                        name: "chef".into(),
+                    },
+                )
+                .unwrap();
+            cleanup_note(&bridge, &t, None);
+            let bridge = Arc::new(bridge);
+            let error = act(
+                Arc::clone(&bridge),
+                Arc::new(crate::stop::Stop::load(dir.path())),
+                t.clone(),
+                Action::Disconnect,
+            )
+            .unwrap_err()
+            .to_string();
+            let expected = if known {
+                "running from another folder"
+            } else {
+                "still running on that Mac"
+            };
+            assert!(error.contains(expected), "{error}");
+            assert!(!error.contains("in that folder"), "{error}");
+            assert!(cleanup_detail(&bridge, &t).is_some());
+        }
     }
     #[test]
     fn cleanup_review_stale_history_must_not_hide_a_newer_running_engine() {
