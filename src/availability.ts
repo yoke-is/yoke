@@ -39,12 +39,15 @@ export async function refreshAvailability() {
   if (state.role !== "host" || reading) return;
   reading = true;
   const mine = generation;
+  // A redraw rebuilds the whole window, which is slow on a long thread: only redraw for news.
+  const shown = JSON.stringify([availability.value, availability.error]);
   try {
     const value = await call<Availability>("presence_state");
-    if (mine === generation) { availability.value = value; availability.error = null; render(); }
+    if (mine === generation) { availability.value = value; availability.error = null; }
   } catch (e) {
-    if (mine === generation) { availability.error = (e as UiError).message; render(); }
+    if (mine === generation) availability.error = (e as UiError).message;
   } finally { reading = false; }
+  if (mine === generation && JSON.stringify([availability.value, availability.error]) !== shown) render();
 }
 export async function availabilitySettings(away = false) {
   availability.open = !availability.open || away;
