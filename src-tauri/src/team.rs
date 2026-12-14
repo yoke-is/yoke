@@ -447,6 +447,7 @@ mod tests {
             chief: String::new(),
             subtitle: String::new(),
             remote_agent: None,
+            improving: false,
         }
     }
 
@@ -708,6 +709,7 @@ mod automatic_tests {
             chief: "Lead".into(),
             subtitle: String::new(),
             remote_agent: None,
+            improving: false,
         }
     }
     #[test]
@@ -774,6 +776,7 @@ mod failure_tests {
             chief: String::new(),
             subtitle: String::new(),
             remote_agent: None,
+            improving: false,
         };
         let occupied = Project {
             id: "occupied".into(),
@@ -820,6 +823,7 @@ mod healthy_tests {
             chief: String::new(),
             subtitle: String::new(),
             remote_agent: None,
+            improving: false,
         };
         rig.bridge
             .store()
@@ -862,6 +866,7 @@ mod recovery_tests {
             chief: String::new(),
             subtitle: String::new(),
             remote_agent: None,
+            improving: false,
         };
         rig.bridge.store().save_projects(&[p]).unwrap();
         assert!(ensure_swarms(&rig.bridge).is_err());
@@ -893,6 +898,7 @@ mod recovery_tests {
             chief: String::new(),
             subtitle: String::new(),
             remote_agent: None,
+            improving: false,
         };
         rig.bridge.store().save_projects(&[p]).unwrap();
         assert!(ensure_swarms(&rig.bridge).is_err());
@@ -939,6 +945,7 @@ mod path_tests {
             chief: String::new(),
             subtitle: String::new(),
             remote_agent: None,
+            improving: false,
         };
         rig.bridge.store().save_projects(&[p]).unwrap();
         let ready = ensure_swarms(&rig.bridge).unwrap();

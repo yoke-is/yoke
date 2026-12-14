@@ -20,12 +20,12 @@ try {
   await page.locator('.mem-plex-leaf').first().waitFor();
   await page.locator('.mem-plex-leaf').first().click();
   await page.locator('.mem-detail-text').waitFor();
-  results.push(['memory',await page.locator('.mem-map-detail').evaluate(e=>e.getBoundingClientRect().width)]);
+  results.push(['memory',await page.locator('.memory .side-panel').evaluate(e=>e.getBoundingClientRect().width)]);
   await page.screenshot({path:process.argv[2]+'-memory.png'});
   console.log(JSON.stringify(results));
   const expected = await page.evaluate(() => innerWidth / 2);
   for (const [view,width] of results) assert(Math.abs(width-expected)<2, `${view}: expected half-window width ${expected}, got ${width}`);
   await page.setViewportSize({width:700,height:900});
-  await page.waitForFunction(() => { const pane = document.querySelector('.mem-map-detail'); return Math.abs(pane.getBoundingClientRect().width - pane.parentElement.getBoundingClientRect().width) < 2; });
-  assert(await page.locator('.mem-map-detail').evaluate(e=>e.getBoundingClientRect().right<=innerWidth), 'Stacked mobile detail must fill its container and fit');
+  await page.waitForFunction(() => { const pane = document.querySelector('.memory .side-panel'); return Math.abs(pane.getBoundingClientRect().width - pane.parentElement.getBoundingClientRect().width) < 2; });
+  assert(await page.locator('.memory .side-panel').evaluate(e=>e.getBoundingClientRect().right<=innerWidth), 'Stacked mobile detail must fill its container and fit');
 } finally { await browser.close(); }

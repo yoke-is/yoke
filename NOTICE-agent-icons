@@ -1,0 +1,46 @@
+Add agent product artwork
+=========================
+
+All artwork is bundled locally. Product marks identify the products offered in
+Add agent; their trademarks remain with their respective owners. Yoke's MIT
+license does not relicense third-party trademarks or proprietary artwork.
+
+Claude, Codex and Grok
+---------------------
+Files: src/assets/kinds/claudecode.svg, codex.svg, grok.svg.
+Source: @lobehub/icons-static-svg 1.107.0, previously bundled unchanged by
+commit b5f81288 (PR #201).
+https://www.npmjs.com/package/@lobehub/icons-static-svg/v/1.107.0
+https://github.com/lobehub/lobe-icons
+License: MIT, copyright (c) 2023 LobeHub; full text in
+LICENSES/MIT-lobehub-icons.txt. Marks: Anthropic, OpenAI and xAI respectively.
+The account tile reuses claudecode.svg, with a Lucide Plus overlay (lucide
+1.90.0, ISC, LICENSES/ISC-lucide.txt).
+
+Muse
+----
+File: src/assets/kinds/muse.svg, unchanged.
+Source: LobeHub lobe-icons commit c71762f85b4eb965f369de91a1063cd5cebbd623.
+https://github.com/lobehub/lobe-icons/blob/c71762f85b4eb965f369de91a1063cd5cebbd623/packages/static-svg/icons/muse.svg
+License at that revision:
+https://github.com/lobehub/lobe-icons/blob/c71762f85b4eb965f369de91a1063cd5cebbd623/LICENSE
+MIT, copyright (c) 2023 LobeHub; full text in LICENSES/MIT-lobehub-icons.txt.
+Product identity checked against https://muse.ai/ (Meta), 2026-12-13.
+Meta's own product announcement:
+https://about.fb.com/news/2026/09/introducing-muse-personal-ai-agent/
+The live Muse page identifies its owner as Meta (footer: copyright Meta 2026).
+
+Plow
+----
+File: src/assets/kinds/plow.svg.
+Source: the inline SVG brand mark published at https://plow.co/, retrieved
+2026-12-13. Extracted verbatim from <svg> through </svg>, with a final newline.
+SHA-256: c0db94ad85eda6c9d3f45a4cdc52d87f2ccf46d176f9d089092e6e6862e77592.
+Owner identified on that page: The Plow Collective, Inc.
+License: used with permission, granted by DROdio on 2026-12-13, to ship this
+mark in Yoke. The permission covers Yoke itself; it grants no sublicense to
+forks or other redistributors, who need their own. This is proprietary
+product-identification artwork, not Apache/MIT artwork; Yoke's MIT license
+does not cover it, and no broader license or endorsement is asserted. The mark
+is used solely to identify the existing Plow integration. Do not infer a
+license from the licenses of unrelated plow-pbc repositories.
