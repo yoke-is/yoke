@@ -53,6 +53,19 @@ describe("POST /api/speech/charge", () => {
       expect(response.status).toBe(401);
       expect(response.headers.get("cache-control")).toBe("no-store");
     }
+    const basic = await worker.fetch(new Request("https://relay.test/api/speech/charge", {
+      method: "POST", headers: { authorization: `Basic ${bearer}` }, body: JSON.stringify({ operation: ulid(), chars: 10 }),
+    }), settings);
+    expect(basic.status).toBe(401);
+    expect((await ledger()).entries.every((e) => !e.operation.startsWith("speech:"))).toBe(true);
+  });
+
+  it("rejects a body that isn't JSON", async () => {
+    const response = await worker.fetch(new Request("https://relay.test/api/speech/charge", {
+      method: "POST", headers: { authorization: `Bearer ${bearer}` }, body: "{not json",
+    }), settings);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "invalid_operation" });
   });
 
   it.each([
