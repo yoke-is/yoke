@@ -6,13 +6,15 @@ type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 /** What the core's tts_charge answers for one start of playback. */
 type Charge = { status: "ok"; balance_units: number } | { status: "ai_off" } | { status: "no_credits" } | { status: "unavailable" } | { status: "superseded" };
 
-/** Shown when a charged reply fails to play; a stopped playback is not refunded. */
+/** Shown when the speech engine fails on a reply that was already charged. */
 export const PLAY_FAILED_NOTICE = "Couldn't read this reply aloud.";
 
-/** Replies whose start is being charged, so a second press can't charge twice. */
+/** Replies being charged or played, so a second press can't charge twice. */
 const starting = new Set<string>();
 
-/** A started reply either played, or didn't and says why; `settings` offers Open Settings. */
+/** A started reply either played, or didn't and says why; `settings` offers Open Settings. No
+ * notice means there was nothing to do: an empty reply, a press while it was already starting or
+ * playing, or a start that a stop overtook. */
 export type Started = { played: true } | { played: false; notice?: string; settings?: boolean };
 
 /** The length the relay charges for: spoken characters as Unicode code points. */
@@ -29,7 +31,7 @@ function refusal(charge: Charge | null, error?: unknown): Started {
 }
 
 /** Start one playback of a reply: charge for all of its spoken text once, then speak its
- * paragraphs. Nothing is spoken unless the charge succeeded; the core refuses it anyway. */
+ * paragraphs. Nothing is spoken unless the charge succeeded. */
 export async function startReply(
   call: Call,
   replyKey: string,
@@ -39,23 +41,25 @@ export async function startReply(
   const chars = spokenLength(paragraphs);
   if (chars === 0 || starting.has(replyKey)) return { played: false };
   starting.add(replyKey);
-  let charge: Charge;
   try {
-    charge = await call<Charge>("tts_charge", { replyKey, chars });
-  } catch (error) {
-    return refusal(null, error);
+    let charge: Charge;
+    try {
+      charge = await call<Charge>("tts_charge", { replyKey, chars });
+    } catch (error) {
+      return refusal(null, error);
+    }
+    // A stop or a newer start came while this one was being charged.
+    if (charge?.status === "superseded") return { played: false };
+    if (charge?.status !== "ok") return refusal(charge);
+    try {
+      await speak(paragraphs);
+    } catch {
+      return { played: false, notice: PLAY_FAILED_NOTICE, settings: false };
+    }
+    return { played: true };
   } finally {
     starting.delete(replyKey);
   }
-  // A stop or a newer start came while this one was being charged.
-  if (charge?.status === "superseded") return { played: false };
-  if (charge?.status !== "ok") return refusal(charge);
-  try {
-    await speak(paragraphs);
-  } catch {
-    return { played: false, notice: PLAY_FAILED_NOTICE, settings: false };
-  }
-  return { played: true };
 }
 
 /** The notice a refused start shows beside the reply, like Memory's. */
