@@ -51,7 +51,7 @@ describe("clerk sign-in e2e harness", () => {
     expect(claims(jwt("not json"))).toBeNull();
   });
 
-  it("passes only a token that names an organization, as signin.ts requires", () => {
+  it("verdict passes only a token that names an organization", () => {
     expect(verdict(claims(jwt('{"org_id":"org_1"}'))).pass).toBe(true);
     expect(verdict(claims(jwt('{"sub":"user_1"}')))).toEqual({ pass: false, why: expect.stringMatching(/Project access is not ready yet/) });
     expect(verdict(null).pass).toBe(false);

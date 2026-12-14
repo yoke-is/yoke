@@ -123,7 +123,7 @@ async function main([mode, email, profile, prefix]) {
       await page.reload();
       await page.waitForTimeout(3000);
       await shot("relay-signed-in");
-      log("RESULT", r.errors ? "FAIL" : "PASS signed in with no organization");
+      log("RESULT", r.errors ? `FAIL ${[...r.errors, r.message].filter(Boolean).join(", ") || "sign-up failed"}` : "PASS signed in with no organization");
       return r.errors ? 1 : 0;
     }
 
@@ -134,10 +134,10 @@ async function main([mode, email, profile, prefix]) {
     server = http.createServer((req, res) => {
       const u = new URL(req.url, "http://127.0.0.1");
       if (u.pathname !== "/callback") return void res.writeHead(404).end();
-      if (u.searchParams.get("state") !== state) return void res.writeHead(400).end("wrong state");
+      if (u.searchParams.get("state") !== state) { log("CALLBACK wrong state (ignored)"); return void res.writeHead(400).end("wrong state"); }
       if (!callback) {
         const code = u.searchParams.get("code");
-        callback = code ? { code } : { error: `${u.searchParams.get("error")} ${u.searchParams.get("error_description") ?? ""}`.trim() };
+        callback = code ? { code } : { error: `${u.searchParams.get("error") ?? "missing code"} ${u.searchParams.get("error_description") ?? ""}`.trim() };
         log("CALLBACK", code ? "code received" : `error=${callback.error}`);
       }
       res.writeHead(200, { "content-type": "text/html" }).end("<h1>Signed in. Return to Yoke.</h1>");
@@ -158,10 +158,11 @@ async function main([mode, email, profile, prefix]) {
       const text = (await page.locator("body").innerText().catch(() => "")).replace(/\s+/g, " ").slice(0, 200);
       const key = `${short(u.href)}|${text.slice(0, 60)}`;
       if (key !== last) { last = key; log("PAGE", short(u.href), "::", text.slice(0, 160)); await shot(u.hostname.split(".")[0] + u.pathname.replace(/\//g, "_")); }
-      if (u.origin === new URL(relay).origin) {
-        const btn = page.locator('form button[type="submit"]').first();
-        if (!(await btn.count())) continue;
-        if (await btn.isDisabled()) {
+      if (u.origin === new URL(relay).origin) try {
+        let btn = page.locator('form button[type="submit"]').first();
+        if (!(await btn.count())) btn = page.locator('button[type="submit"]').first();
+        if (!(await btn.count())) { if (!done.has("nobutton")) { done.add("nobutton"); log("WAIT no submit button on", short(u.href)); } continue; }
+        if (await btn.isDisabled({ timeout: 1000 })) {
           // A disabled button under an error is the page giving up, not the page working.
           const said = await alert();
           if (said) { log("STUCK", said); break; }
@@ -169,7 +170,7 @@ async function main([mode, email, profile, prefix]) {
         }
         const step = async (name, fill) => {
           if (done.has(name)) { log("STUCK", name, "::", await alert()); return "stop"; }
-          done.add(name); await fill(); log("ACT", name); await btn.click(); return "acted";
+          done.add(name); await fill(); log("ACT", name); await btn.click({ timeout: 5000 }); return "acted";
         };
         let r = null;
         if (await page.locator('input[name="email"]').count()) r = await step("email", () => page.locator('input[name="email"]').fill(email));
@@ -178,6 +179,10 @@ async function main([mode, email, profile, prefix]) {
           r = await step("names", async () => { await page.locator('input[name="first_name"]').fill("QA"); await page.locator('input[name="last_name"]').fill("Tester").catch(() => {}); });
         else if (/Continue as/.test(text)) r = await step("continue", async () => {});
         if (r === "stop") break;
+        continue;
+      } catch (e) {
+        // The page re-rendered under us (navigation between steps): poll again.
+        log("RETRY", e.message.split("\n")[0].slice(0, 120));
         continue;
       }
       const allow = page.getByRole("button", { name: /^(Allow|Authorize|Continue)$/i });
