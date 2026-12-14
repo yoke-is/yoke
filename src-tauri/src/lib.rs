@@ -293,6 +293,9 @@ const GUEST_SAFE: &[&str] = &[
     "voice_voiceprint",
     "voice_enroll",
     "voice_forget",
+    "tts_system_voices",
+    "tts_say",
+    "tts_stop",
 ];
 
 fn guest_may(cmd: &str) -> bool {
@@ -3448,7 +3451,10 @@ pub fn run() {
                 return true;
             }
             #[cfg(feature = "voice")]
-            if invoke.message.command().starts_with("voice_") {
+            if ["voice_", "tts_"]
+                .iter()
+                .any(|p| invoke.message.command().starts_with(p))
+            {
                 return voice_handler(invoke);
             }
             core_handler(invoke)

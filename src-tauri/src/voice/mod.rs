@@ -11,6 +11,7 @@ pub mod dsp;
 pub mod engine;
 pub mod model;
 pub mod permission;
+pub mod say;
 pub mod speaker;
 pub mod timeline;
 pub mod transcribe;
@@ -600,6 +601,62 @@ pub fn state() -> Arc<VoiceState> {
     Arc::new(VoiceState::default())
 }
 
+/// The Mac's voices that can read replies aloud, best quality first.
+#[tauri::command]
+fn tts_system_voices() -> Vec<say::SystemVoice> {
+    #[cfg(target_os = "macos")]
+    return say::offered(say::platform::voices());
+    #[cfg(not(target_os = "macos"))]
+    Vec::new()
+}
+
+#[cfg(target_os = "macos")]
+thread_local! {
+    /// Main thread only: AVSpeechSynthesizer isn't thread-safe.
+    static SPEECH: std::cell::RefCell<Option<say::platform::Mac>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Read `text` aloud with the Mac's own voice, replacing anything still being read.
+#[tauri::command]
+fn tts_say(
+    app: AppHandle,
+    text: String,
+    voice: Option<String>,
+    rate: Option<f32>,
+) -> Result<(), UiError> {
+    if !say::allowed(voice.as_deref()) {
+        return Err(err("voice", "That voice can't be used by other apps."));
+    }
+    #[cfg(target_os = "macos")]
+    app.run_on_main_thread(move || {
+        SPEECH.with_borrow_mut(|s| {
+            let engine = s.get_or_insert_with(say::platform::Mac::new);
+            say::say(engine, &text, voice.as_deref(), rate);
+        })
+    })
+    .map_err(|e| err("failed", e.to_string()))?;
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, text, rate);
+    Ok(())
+}
+
+/// Stop reading aloud.
+#[tauri::command]
+fn tts_stop(app: AppHandle) -> Result<(), UiError> {
+    #[cfg(target_os = "macos")]
+    app.run_on_main_thread(|| {
+        SPEECH.with_borrow_mut(|s| {
+            if let Some(engine) = s.as_mut() {
+                say::say(engine, "", None, None);
+            }
+        })
+    })
+    .map_err(|e| err("failed", e.to_string()))?;
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+    Ok(())
+}
+
 /// The voice commands, for the app's invoke handler to route `voice_*` calls to.
 pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
@@ -611,7 +668,10 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         voice_log,
         voice_voiceprint,
         voice_enroll,
-        voice_forget
+        voice_forget,
+        tts_system_voices,
+        tts_say,
+        tts_stop
     ]
 }
 

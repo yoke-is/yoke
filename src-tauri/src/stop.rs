@@ -1106,6 +1106,10 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "voice_log",
     "voice_voiceprint",
     "voice_forget",
+    // Reading aloud stays on the Mac and starts nothing.
+    "tts_system_voices",
+    "tts_say",
+    "tts_stop",
     "phone_devices",
     "phone_unpair",
     // Listing rooms reads only; deleting one, like unpairing, only cuts people off.
