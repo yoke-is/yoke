@@ -119,7 +119,7 @@ pub trait Kitchens: Send + Sync {
 }
 
 /// What the window shows.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
 pub struct StopState {
     pub stopped: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -414,6 +414,20 @@ impl Stop {
         }
         self.changed();
         self.state()
+    }
+
+    /// Stop, then wait up to `limit` for the pass over the kitchens to settle, and say where it
+    /// got: the state when it settled, or when the wait ran out.
+    pub fn stop_and_wait(self: &Arc<Self>, by: &str, limit: std::time::Duration) -> StopState {
+        self.stop(by);
+        let until = std::time::Instant::now() + limit;
+        loop {
+            let st = self.state();
+            if st.settled || std::time::Instant::now() >= until {
+                return st;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
 
     /// A pass that broke off has checked nothing it can vouch for.
