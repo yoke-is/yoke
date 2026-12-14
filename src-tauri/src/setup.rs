@@ -253,10 +253,13 @@ pub fn open_named_on(b: &KitchenBridge, host: &str, folder: &str, name: &str) ->
     }
     let kitchen = ensure_kitchen_on(b, host, folder).map_err(|e| {
         eprintln!("yoke: preparing project swarm: {e}");
-        crate::bridge::BridgeError::Failed(
+        let detail = e.to_string();
+        let message = if detail.contains("logged-in desktop session") || detail.contains("bootstrap") {
+            "Could not prepare this project's swarm. Log in to the selected Mac's desktop as its SSH account, then retry."
+        } else {
             "Could not prepare this project's swarm. Check its folder and setup, then retry."
-                .into(),
-        )
+        };
+        crate::bridge::BridgeError::Failed(message.into())
     })?;
     let folder = if host == LOCAL {
         folder

@@ -189,6 +189,7 @@ pub struct KitchenBridge {
     seed_lock: Mutex<()>,
     swarm_lock: Mutex<()>,
     swarm_pass: Mutex<()>,
+    verified_swarms: Mutex<std::collections::BTreeMap<String, (String, KitchenRef)>>,
     pending_swarms: Mutex<std::collections::BTreeSet<String>>,
     swarm_failures: Mutex<std::collections::BTreeMap<String, Instant>>,
     /// False when config.json exists but couldn't be read: then it's never
@@ -243,6 +244,7 @@ impl KitchenBridge {
             seed_lock: Mutex::new(()),
             swarm_lock: Mutex::new(()),
             swarm_pass: Mutex::new(()),
+            verified_swarms: Mutex::new(Default::default()),
             pending_swarms: Mutex::new(Default::default()),
             swarm_failures: Mutex::new(Default::default()),
             persist,
@@ -250,6 +252,21 @@ impl KitchenBridge {
             guest: AtomicBool::new(false),
             canvas_lock: Mutex::new(()),
         }
+    }
+
+    pub(crate) fn swarm_verified(&self, p: &Project) -> bool {
+        self.verified_swarms
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&p.id)
+            == Some(&(p.folder.clone(), p.kitchen.clone()))
+    }
+
+    pub(crate) fn verify_swarm(&self, p: &Project) {
+        self.verified_swarms
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(p.id.clone(), (p.folder.clone(), p.kitchen.clone()));
     }
 
     pub(crate) fn swarm_retry_ready(&self, id: &str) -> bool {
@@ -734,6 +751,18 @@ impl KitchenBridge {
                 // Preserve an unresolved target in Stop's report; never substitute an unrelated swarm.
                 if !found && p.kitchen.name.is_empty() && !out.contains(&p.kitchen) {
                     out.push(p.kitchen.clone());
+                }
+            }
+        }
+        // A routing repair must not erase Stop's knowledge of the previous swarm.
+        for action in self.store.actions().map_err(|e| e.to_string())? {
+            if action.kind == crate::store::ActionKind::OwnTeam
+                && projects.iter().any(|p| p.id == action.project)
+            {
+                if let Some(before) = action.before.filter(|k| !k.name.is_empty()) {
+                    if !out.contains(&before) {
+                        out.push(before);
+                    }
                 }
             }
         }
