@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 const PEOPLE: &str = "memory-accounts";
 /// Left in `memory-accounts/` once the caches from before per-person folders are gone, so a
-/// later signed-out cache is never removed by someone signing in.
+/// later signed-out cache is never removed.
 const LEGACY_REMOVED: &str = ".legacy-removed";
 
 /// What Memory says when a saved session hasn't been loaded yet this launch.
@@ -49,14 +49,14 @@ fn current_for(store: &Path, who: LocalUser) -> Result<(PathBuf, LocalUser), Str
     Ok((dir, who))
 }
 
-/// Caches kept before Memory had per-person folders (`<store>/memory/`) are removed, once,
-/// the first time anyone signed in reads or clears Memory. They were shared by everyone on
-/// this Mac, so they belong to no one person. The next read starts as a new person's does: the
-/// chat's recent lines go to Sparkle again, in a new conversation. A cache made signed out
-/// before that first sign-in sits in the same folder and goes with it.
+/// Caches kept before Memory had per-person folders (`<store>/memory/`) are removed, once, when
+/// Yoke first starts after the upgrade. They were shared by everyone on this Mac, so they
+/// belong to no one person. The next read starts as a new person's does: the chat's recent
+/// lines go to Sparkle again, in a new conversation.
 ///
-/// A failure is logged and tried again next time, and returns the folder still there. A
-/// Memory read goes on without it; clearing a person's Memory reports it.
+/// A failure is logged and tried again next launch, and returns the folder still there; once
+/// it is gone, a later signed-out cache in the same place is never touched. Clearing a
+/// person's Memory tries again and reports it.
 pub fn drop_legacy(store: &Path) -> Result<(), PathBuf> {
     let marker = store.join(PEOPLE).join(LEGACY_REMOVED);
     if marker.exists() {
