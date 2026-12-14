@@ -25,6 +25,8 @@ export function workerProblem(t: WorkerTarget): string | null {
   return null;
 }
 /** What the person calls the worker Mac: the name they picked it by, else the address they typed. */
+/** Setup history Yoke couldn't parse: offered a repair that keeps the original bytes. */
+export function unreadableHistory(text: string | null | undefined): boolean { return /history couldn't be read/.test(text ?? ""); }
 export function macLabel(host: string, picked: NearbyMac | null): string {
   return picked?.host === host ? picked.name : host.split("@").at(-1)!;
 }
