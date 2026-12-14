@@ -993,20 +993,28 @@ describe("idle storage", () => {
     });
   });
 
-  it("prunes while a socket is open, and still wakes first for that socket", async () => {
+  it("prunes while a socket is open, keeps it open, and still wakes first for that socket", async () => {
     const r = await createRoom();
+    const g = await guest(r);
     const host = await authed(r.room, r.hostToken);
+    const gc = await authed(r.room, g.token);
     host.send({ type: "event", body: "old" });
-    await host.quiet(100);
+    host.send({ type: "event", body: "new" });
+    expect((await gc.next()).body).toBe("old");
+    expect((await gc.next()).body).toBe("new");
     await runInDurableObject(stub(r.room), async (relay: Room, state) => {
-      state.storage.sql.exec("UPDATE frames SET ts = ?", Date.now() - BACKLOG_MS - 1000);
+      const newest = state.storage.sql.exec<{ s: number }>("SELECT max(seq) s FROM frames").one().s;
+      state.storage.sql.exec("UPDATE frames SET ts = ? WHERE seq < ?", Date.now() - BACKLOG_MS - 1000, newest);
       await relay.alarm();
-      expect(state.storage.sql.exec("SELECT seq FROM frames").toArray()).toEqual([]);
-      // The open socket's membership recheck is due well before any cleanup could be.
-      const at = await state.storage.getAlarm();
-      expect(at).not.toBeNull();
-      expect(at!).toBeLessThanOrEqual(Date.now() + MEMBER_TTL_MS);
+      const left = state.storage.sql.exec<{ seq: number; ts: number }>("SELECT seq, ts FROM frames").toArray();
+      expect(left.map((f) => f.seq)).toEqual([newest]);
+      // The open sockets' membership recheck comes long before the remaining frame's cleanup.
+      const at = (await state.storage.getAlarm())!;
+      expect(at).toBeLessThanOrEqual(Date.now() + MEMBER_TTL_MS);
+      expect(at).toBeLessThan(left[0].ts + BACKLOG_MS + CLEANUP_SLACK_MS);
     });
+    host.send({ type: "event", body: "still here" });
+    expect((await gc.next()).body).toBe("still here");
   });
 
   it("a room with no frames, invites or sockets sets no alarm", async () => {
