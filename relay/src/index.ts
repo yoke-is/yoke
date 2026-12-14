@@ -1,3 +1,4 @@
+import { authLogo, signInPage, type SignInEnv } from "./sign-in";
 import { CreditAccount, credits, type CreditEnv } from "./credits";
 import { memory, type SparkleEnv } from "./sparkle";
 import { deleteAccount } from "./account";
@@ -12,7 +13,7 @@ interface RateLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
-export interface Env extends ClerkEnv, SparkleEnv, CreditEnv, MailEnv {
+export interface Env extends ClerkEnv, SignInEnv, SparkleEnv, CreditEnv, MailEnv {
   ROOMS: DurableObjectNamespace<Room>;
   ROOMS_RL?: RateLimiter;
   AUTH_TIMEOUT_MS?: string;
@@ -38,11 +39,16 @@ async function createRoom(request: Request, env: Env): Promise<Response> {
   const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
   const token = await verifyToken(bearer, env);
   if (!token) return json({ error: "unauthorized" }, 401);
-  const body = await request.json<{ org?: unknown; kind?: unknown }>().catch(() => null);
+  const body = await request.json<{ org?: unknown; kind?: unknown; guest_scope?: unknown }>().catch(() => null);
   const org = body?.org;
   if (typeof org !== "string" || !/^org_\w+$/.test(org)) return json({ error: "bad_org" }, 400);
   const kind = body?.kind ?? "project";
   if (kind !== "project" && kind !== "control") return json({ error: "bad_kind" }, 400);
+  const guestScope = body?.guest_scope;
+  if (guestScope !== undefined && (guestScope !== "project" || kind !== "project")) return json({ error: "bad_guest_scope" }, 400);
+  // Self-service identities share a per-user budget across project and control creation.
+  if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `rooms:${token.user}` })).success)
+    return json({ error: "rate_limited" }, 429);
   // Any member of the org may create a room in it, and becomes its host.
   let person;
   try {
@@ -57,13 +63,13 @@ async function createRoom(request: Request, env: Env): Promise<Response> {
   if (!(await directory.claimRoom(room, org, kind, ROOM_QUOTA))) return json({ error: "room_quota", message: ROOM_QUOTA_MESSAGE }, 403);
   let created = false;
   try {
-    created = await env.ROOMS.get(env.ROOMS.idFromName(room)).init(org, token.user, person, kind, room);
+    created = await env.ROOMS.get(env.ROOMS.idFromName(room)).init(org, token.user, person, kind, room, guestScope === "project");
   } finally {
     // A room that wasn't made must not hold one of the person's slots.
     if (!created) await directory.releaseRoom(room);
   }
   if (!created) return json({ error: "conflict" }, 409);
-  return json({ room, org, kind }, 201);
+  return json({ room, org, kind, ...(guestScope === "project" ? { guest_scope: "project" } : {}) }, 201);
 }
 
 /** The rooms the caller created and hasn't deleted, with the quota their project rooms count against. */
@@ -97,6 +103,8 @@ async function orgName(request: Request, env: Env, org: string): Promise<Respons
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const { pathname } = new URL(request.url);
+    if (pathname === "/sign-in" || pathname === "/sign-up") return request.method === "GET" ? signInPage(env) : json({ error: "method_not_allowed" }, 405);
+    if (pathname === "/auth-logo.svg") return request.method === "GET" ? authLogo() : json({ error: "method_not_allowed" }, 405);
 
     // The app shows room controls only when this names a protocol it speaks.
     if (pathname === "/api/health") {

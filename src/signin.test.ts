@@ -11,7 +11,7 @@ vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {}, removeIt
 const board = vi.hoisted(() => ({ landOn: vi.fn() }));
 vi.mock("./board", () => board);
 
-const { loadPerson, personChip, resetSignIn, signInOverlay } = await import("./signin");
+const { loadPerson, personChip, resetSignIn, signedIn, signInOverlay } = await import("./signin");
 const { roomFacts } = await import("./room");
 const { welcome } = await import("./guest");
 
@@ -72,7 +72,7 @@ describe("sign-in", () => {
     await loadRoom(null);
     click(roomFacts(project), "Invite someone to this project");
     expect(calls()).not.toContain("room_create");
-    await signInFromStep("Sign in to create a room");
+    await signInFromStep("Sign in to share the Site project");
     expect(calls()).toContain("room_create");
   });
 
@@ -82,7 +82,7 @@ describe("sign-in", () => {
     await loadRoom({ online: true, hold: false, members: [], held: [] }, "p2");
     click(roomFacts({ ...project, id: "p2" }), "Copy invite link");
     expect(calls()).not.toContain("room_invite");
-    await signInFromStep("Sign in to invite people");
+    await signInFromStep("Sign in to share the Site project");
     expect(copy).toHaveBeenCalledWith("https://yoke.is/join/r#k=x");
   });
 
@@ -94,7 +94,7 @@ describe("sign-in", () => {
     vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
     await loadRoom({ online: true, hold: false, members: [], held: [] }, "p9");
     click(roomFacts({ ...project, id: "p9" }, "t-1"), "Copy invite link");
-    if (signInOverlay()) await signInFromStep("Sign in to invite people");
+    if (signInOverlay()) await signInFromStep("Sign in to share the Site project");
     await settle();
     expect(app.call).toHaveBeenCalledWith("room_invite", { id: "p9", bead: "t-1" });
     expect(copy).toHaveBeenCalled();
@@ -205,7 +205,7 @@ describe("sign-in", () => {
     await settle();
     click(roomFacts({ ...project, id: "p6" }), "Invite someone to this project");
     const step = signInOverlay()!;
-    expect(step.querySelector("h2")!.textContent).toBe("Sign in to create a room");
+    expect(step.querySelector("h2")!.textContent).toBe("Sign in to share the Site project");
     expect(step.querySelector(".help")!.textContent).toBe("Sign-in isn't available yet. We'll turn it on soon.");
     expect([...step.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual(["Close"]);
     expect(step.textContent).not.toMatch(/YOKE_|clerk|\.json|\//i);
@@ -234,10 +234,10 @@ describe("sign-in", () => {
   it("shows Clerk's name and org on the chip; Sign out returns to signed-out", async () => {
     await signInFrom();
     const chip = personChip()!;
-    expect(chip.textContent).toBe("Ana LeeHooli hackathon");
-    click(chip, "Ana LeeHooli hackathon");
-    click(personChip()!, "Manage team");
-    expect(calls()).toContain("auth_manage_team");
+    expect(chip.textContent).toBe("Welcome, AnaAna LeeSigned in");
+    click(chip, "Ana LeeSigned in");
+    // Project access lives in the Invite dialog; the org page no longer controls project rooms.
+    expect([...personChip()!.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Sign out", "Remove this Mac", "Delete account", "Ana LeeSigned in"]);
     click(personChip()!, "Sign out");
     await settle();
     expect(calls()).toContain("auth_sign_out");
@@ -251,10 +251,10 @@ describe("sign-in", () => {
   it("never shows the org's id when Clerk gave no name", async () => {
     await signInFrom({ ...ANA, org_name: null }, "p6");
     const chip = personChip()!;
-    expect(chip.textContent).toBe("Ana Lee");
-    click(chip, "Ana Lee");
+    expect(chip.querySelector(".person-chip")!.textContent).toBe("Ana LeeSigned in");
+    click(chip, "Ana LeeSigned in");
     expect(personChip()!.textContent).not.toContain("org_9");
-    expect([...personChip()!.querySelectorAll("button")].map((b) => b.textContent)).toContain("Manage team");
+    expect(personChip()!.textContent).not.toContain("Manage");
   });
 });
 
@@ -268,8 +268,67 @@ async function loadRoom(room: unknown, id = "p1", as = ANA) {
 async function signInFrom(as = ANA, id = "p5") {
   await loadRoom(null, id, as);
   click(roomFacts({ ...project, id }), "Invite someone to this project");
-  await signInFromStep("Sign in to create a room");
+  await signInFromStep("Sign in to share the Site project");
 }
+
+
+it("offers only the project-specific sign-in action and welcomes the automatically provisioned project owner", async () => {
+  await loadRoom(null, "first-person");
+  backend(null, { ...ANA, name: "DROdio", org: "org_first", org_name: "Yoke project" });
+  await loadPerson();
+  click(roomFacts({ ...project, id: "first-person" }), "Invite someone to this project");
+  const step = signInOverlay()!;
+  expect(step.querySelector("h2")!.textContent).toBe("Sign in to share the Site project");
+  expect(step.querySelector(".help")).toBeNull();
+  expect(step.textContent).not.toMatch(/team|owner/i);
+  click(step, "Sign in"); await settle();
+  expect(calls()).toContain("room_create");
+  const identity = personChip()!;
+  expect(identity.textContent).toContain("Welcome, DROdio");
+  expect(identity.querySelector(".person-chip")!.textContent).toContain("DROdio");
+  expect(identity.textContent).not.toMatch(/team|owner/i);
+});
+
+it("a saved org-less session continues authorization before room creation", async () => {
+  const p = { ...project, id: "old-personal-session" };
+  await loadRoom(null, p.id);
+  let completed = false;
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd === "auth_person") return { ...ANA, org: null, org_name: null };
+    if (cmd === "auth_sign_in") { completed = true; return { ...ANA, org: "org_first", org_name: "Yoke project" }; }
+    if (cmd === "room_view") return null;
+    if (cmd === "room_create") { expect(completed).toBe(true); return { online: true, hold: false, members: [], held: [] }; }
+    return true;
+  });
+  await loadPerson(); app.call.mockClear();
+  click(roomFacts(p), "Invite someone to this project");
+  expect(calls()).not.toContain("room_create");
+  expect(signInOverlay()!.textContent).not.toMatch(/team|ask.*owner/i);
+  await signInFromStep("Sign in to share the Site project");
+  expect(calls()).toContain("room_create");
+});
+it("does not create a room if completed authorization still has no organization grant", async () => {
+  const p = { ...project, id: "missing-org-grant" };
+  await loadRoom(null, p.id, { ...ANA, org: null, org_name: null });
+  click(roomFacts(p), "Invite someone to this project");
+  click(signInOverlay()!, "Sign in"); await settle();
+  expect(calls()).not.toContain("room_create");
+  expect(signInOverlay()!.textContent).toContain("didn't include project access. Sign in again");
+  expect(signInOverlay()!.textContent).not.toMatch(/team|ask.*owner|in a moment/i);
+});
+it("only a sign-in for sharing goes through the page that sets up project access", async () => {
+  const signIns = () => app.call.mock.calls.filter((c) => c[0] === "auth_sign_in").map((c) => c[1]);
+  signedIn("join this room", () => {});
+  await signInFromStep("Sign in to join this room");
+  expect(signIns()).toEqual([{ prepareOrganization: false }]);
+
+  app.call.mockReset(); resetSignIn();
+  const p = { ...project, id: "hosted-org-setup" };
+  await loadRoom(null, p.id, ANA);
+  click(roomFacts(p), "Invite someone to this project");
+  click(signInOverlay()!, "Sign in"); await settle();
+  expect(signIns()).toEqual([{ prepareOrganization: true }]);
+});
 
 describe("Remove this Mac and Delete account", () => {
   const BO = { ...ANA, user_id: "user_2", name: "Bo Chen", email: "bo@example.com" };

@@ -23,6 +23,18 @@ export interface AccountView {
   meter: { windows: Window[]; plan: string | null; as_of: number; source: "kitchen" | "status line" | "codex log" } | null;
   tap: boolean;
   pending: boolean;
+  /** Claude only: use of the monthly spend cap (`used_percent` null when the last ask failed); null or
+   * absent with no cap or before Yoke has asked. */
+  spend?: { used_percent: number | null; as_of: number } | null;
+}
+
+export const MONTHLY_SPEND = "monthly spend";
+
+/** The monthly spend cap as a window that never resets on its own clock: Claude doesn't say when
+ * the month turns over, so it has no reset time. Null when there's no cap or its use is unknown. */
+export function spendWindow(a: AccountView): Window | null {
+  const p = a.spend?.used_percent;
+  return p == null ? null : { name: MONTHLY_SPEND, used_percent: p, resets_at: Number.POSITIVE_INFINITY };
 }
 
 /** "2h 5m", "3d 4h", "12m": a duration in seconds, two units at most. */
@@ -38,6 +50,13 @@ export function span(sec: number): string {
 export function windowLine(w: Window, nowSec: number): string {
   if (w.resets_at <= nowSec) return `${w.name}: reset since the last report`;
   return `${w.name}: ${Math.round(w.used_percent)}% used, resets in ${span(w.resets_at - nowSec)}`;
+}
+
+/** The monthly spend line under an account's meters; null when there's no cap to show. */
+export function spendLine(a: AccountView): string | null {
+  if (!a.spend) return null;
+  const w = spendWindow(a);
+  return `Monthly spend: ${w ? `${Math.round(w.used_percent)}% used` : "unknown"}`;
 }
 
 /** What to show in place of a meter. */
@@ -83,12 +102,14 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
         h("p", { class: "muted" }, meterSource(a.meter, nowSec)),
       )
     : h("p", { class: "muted" }, meterHint(a));
+  const spend = spendLine(a);
   return h(
     "li",
     { class: "account" },
     h("div", { class: "account-head" }, h("b", {}, a.label), h("span", { class: "tag" }, a.provider === "claude" ? "Claude" : "Codex"), who ? h("span", { class: "muted" }, who) : null),
     a.warning ? h("p", { class: "warn" }, a.warning) : null,
     meters,
+    spend ? h("p", { class: "muted spend" }, spend) : null,
     a.provider === "claude" && a.logged_in && !a.tap
       ? h("p", { class: "muted" }, `Swarm agents report this account's usage on their own. To also count Claude sessions you start yourself, Yoke can add a status line to ${settingsPath(a)}.`)
       : null,

@@ -1,0 +1,209 @@
+// Turns a rendered reply into text a voice can read, one paragraph at a time, and keeps a map
+// from every spoken character back to the page so a voice's word reports can highlight the
+// words on screen. Pure DOM reading: nothing here plays sound or calls the backend.
+//
+// Offsets are UTF-16 code units, the unit both JavaScript strings and macOS speech
+// (NSRange) count in, so a range a voice reports can be used as is.
+
+/** A position in the reply's DOM: a text node and an offset in it. */
+export type DomPoint = { node: Text; offset: number };
+
+/** Spoken text [start, end) of a paragraph and where it came from. `exact` pieces are the page's
+ *  own characters one for one (from.offset + i - start); the others are words the speech text
+ *  puts in place of something ("code omitted", "link to github.com") and stand for all of
+ *  from..to. Characters in no piece (separators added between list items) map to nothing. */
+export type Piece = { start: number; end: number; from: DomPoint; to: DomPoint; exact: boolean };
+
+export type SpokenParagraph = { text: string; pieces: Piece[] };
+
+/** The most characters in one paragraph; longer ones are split at sentence ends. */
+export const MAX_PARAGRAPH = 800;
+
+type Stand = { from: DomPoint; to: DomPoint };
+type Source = DomPoint | Stand | null;
+type Block = { text: string; src: Source[] };
+
+const PARAGRAPH = new Set(["P", "UL", "OL", "PRE", "TABLE", "BLOCKQUOTE", "H1", "H2", "H3", "H4", "H5", "H6", "DIV"]);
+const SKIP = new Set(["IMG", "SVG", "svg", "SCRIPT", "STYLE", "TEMPLATE", "VIDEO", "AUDIO", "CANVAS", "IFRAME"]);
+const URL_RUN = /https?:\/\/[^\s<>"'`]+/g;
+const SENTENCE_END = /[.!?…:;]$/;
+
+function skipped(el: Element): boolean {
+  if (SKIP.has(el.tagName) || el.getAttribute("aria-hidden") === "true") return true;
+  // Controls (copy buttons, image buttons) aren't the reply's words; a task pill's opener holds its id.
+  return el.tagName === "BUTTON" && !el.classList.contains("pill-open");
+}
+
+function host(url: string): string | null {
+  try {
+    return new URL(url).hostname.replace(/^www\./i, "") || null;
+  } catch {
+    return null;
+  }
+}
+
+/** The first and last text positions inside `el`, or null when it has no text. */
+function textSpan(el: Element): Stand | null {
+  const walker = el.ownerDocument.createTreeWalker(el, 4 /* NodeFilter.SHOW_TEXT */);
+  let first: Text | null = null;
+  let last: Text | null = null;
+  for (let n = walker.nextNode() as Text | null; n; n = walker.nextNode() as Text | null) {
+    if (!n.data.length) continue;
+    first ??= n;
+    last = n;
+  }
+  return first && last ? { from: { node: first, offset: 0 }, to: { node: last, offset: last.data.length } } : null;
+}
+
+class Reader {
+  blocks: Block[] = [];
+  private cur: Block = { text: "", src: [] };
+
+  private push(ch: string, src: Source) {
+    if (/\s/.test(ch)) {
+      if (!this.cur.text.length || this.cur.text.endsWith(" ")) return;
+      ch = " ";
+    }
+    this.cur.text += ch;
+    this.cur.src.push(src);
+  }
+
+  private say(words: string, src: Source) {
+    for (const ch of words) for (let i = 0; i < ch.length; i++) this.push(ch[i], src);
+  }
+
+  /** Ends the current sentence before another item, adding `mark` unless it already ends one. */
+  separate(mark: "." | ",") {
+    const t = this.cur.text.trimEnd();
+    if (!t.length) return;
+    this.trim();
+    if (!SENTENCE_END.test(t) && !(mark === "," && t.endsWith(","))) this.push(mark, null);
+    this.push(" ", null);
+  }
+
+  private trim() {
+    while (this.cur.text.endsWith(" ")) {
+      this.cur.text = this.cur.text.slice(0, -1);
+      this.cur.src.pop();
+    }
+  }
+
+  close() {
+    this.trim();
+    if (this.cur.text.length) this.blocks.push(this.cur);
+    this.cur = { text: "", src: [] };
+  }
+
+  text(node: Text) {
+    const s = node.data;
+    let at = 0;
+    for (const m of s.matchAll(URL_RUN)) {
+      const url = m[0].replace(/[.,;:!?)\]}]+$/, "");
+      const start = m.index;
+      for (; at < start; at++) this.push(s[at], { node, offset: at });
+      const name = host(url);
+      this.say(name ? `link to ${name}` : "a link", { from: { node, offset: start }, to: { node, offset: start + url.length } });
+      at = start + url.length;
+    }
+    for (; at < s.length; at++) this.push(s[at], { node, offset: at });
+  }
+
+  element(el: Element) {
+    if (skipped(el)) return;
+    if (el.tagName === "PRE") {
+      this.close();
+      const span = textSpan(el);
+      if (span) this.say("Code omitted.", span);
+      this.close();
+      return;
+    }
+    const paragraph = PARAGRAPH.has(el.tagName);
+    if (paragraph) this.close();
+    else if (el.tagName === "LI" || el.tagName === "TR") this.separate(".");
+    else if (el.tagName === "TD" || el.tagName === "TH") {
+      if (el.previousElementSibling) this.separate(",");
+    } else if (el.tagName === "BR") this.push(" ", null);
+    for (const child of el.childNodes) {
+      if (child.nodeType === 3) this.text(child as Text);
+      else if (child.nodeType === 1) this.element(child as Element);
+    }
+    if (paragraph) this.close();
+  }
+}
+
+/** Where to end the next part of `text` from `from`: after the last sentence end within `max`
+ *  characters, else at the last space, else at `max` (never between an emoji's two halves). */
+function cut(text: string, from: number, max: number): number {
+  if (text.length - from <= max) return text.length;
+  const limit = from + max;
+  const window = text.slice(from, limit + 1);
+  let best = -1;
+  for (const m of window.matchAll(/[.!?…]["')\]]*(?=\s)/g)) best = m.index + m[0].length;
+  if (best > 0) return from + best;
+  const space = window.lastIndexOf(" ");
+  if (space > 0) return from + space;
+  let at = limit;
+  const code = text.charCodeAt(at - 1);
+  if (code >= 0xd800 && code <= 0xdbff) at--;
+  return at;
+}
+
+function pieces(src: Source[]): Piece[] {
+  const out: Piece[] = [];
+  src.forEach((s, i) => {
+    if (!s) return;
+    const prev = out[out.length - 1];
+    if ("node" in s) {
+      if (prev?.exact && prev.end === i && prev.to.node === s.node && prev.to.offset === s.offset) {
+        prev.end = i + 1;
+        prev.to = { node: s.node, offset: s.offset + 1 };
+        return;
+      }
+      out.push({ start: i, end: i + 1, from: s, to: { node: s.node, offset: s.offset + 1 }, exact: true });
+      return;
+    }
+    if (prev && !prev.exact && prev.end === i && prev.from === s.from) {
+      prev.end = i + 1;
+      return;
+    }
+    out.push({ start: i, end: i + 1, from: s.from, to: s.to, exact: false });
+  });
+  return out;
+}
+
+/** The reply in `root` as spoken paragraphs of at most `max` characters, in reading order.
+ *  Fenced code becomes "Code omitted.", a URL becomes "link to <host>", controls and images
+ *  are left out, and list items and table cells are read as separate sentences. */
+export function prepareSpeech(root: Element, max = MAX_PARAGRAPH): SpokenParagraph[] {
+  const reader = new Reader();
+  reader.element(root);
+  reader.close();
+  const out: SpokenParagraph[] = [];
+  for (const block of reader.blocks) {
+    for (let from = 0; from < block.text.length;) {
+      const end = cut(block.text, from, max);
+      let a = from;
+      let b = end;
+      while (a < b && block.text[a] === " ") a++;
+      while (b > a && block.text[b - 1] === " ") b--;
+      if (b > a) out.push({ text: block.text.slice(a, b), pieces: pieces(block.src.slice(a, b)) });
+      from = end;
+    }
+  }
+  return out;
+}
+
+/** The page range for spoken characters [start, end) of `p`, e.g. a word a voice is saying;
+ *  null when none of them came from the page. */
+export function spokenRange(p: SpokenParagraph, start: number, end: number): Range | null {
+  const inside = p.pieces.filter((x) => x.start < end && x.end > start);
+  if (!inside.length) return null;
+  const first = inside[0];
+  const last = inside[inside.length - 1];
+  const from = first.exact ? { node: first.from.node, offset: first.from.offset + Math.max(0, start - first.start) } : first.from;
+  const to = last.exact ? { node: last.from.node, offset: last.from.offset + (Math.min(end, last.end) - last.start) } : last.to;
+  const range = from.node.ownerDocument.createRange();
+  range.setStart(from.node, from.offset);
+  range.setEnd(to.node, to.offset);
+  return range;
+}

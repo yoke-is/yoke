@@ -96,7 +96,7 @@
 .memory .mem-history-scope { display: flex; gap: 4px; margin-left: auto; }
 .memory .mem-history-scope [aria-pressed="true"] { color: var(--white); background: var(--ink); }
 .memory .mem-history .mem-timeline { min-height: 0; flex: 1; }
-.memory .mem-history .saved, .memory .mem-history .mem-edit { margin-left: 28px; }
+.memory .mem-history .saved { margin-left: 28px; }
 .memory .mem-history .saved > .mem-pill { align-self: flex-start; margin-left: 36px; }
 .memory .mem-history-select { display: block; width: 100%; padding: 0; text-align: left; font: inherit; cursor: pointer; }
 .memory .mem-saved-notes { flex: none; }
