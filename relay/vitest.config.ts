@@ -13,10 +13,12 @@ export default defineConfig({
       wrangler: { configPath: "./wrangler.toml" },
       miniflare: {
         bindings: {
-          // A short auth deadline so the timeout test doesn't wait the real 5 s.
           SPARKLE_PARTNER_KEY: "spk_test_fake_partner",
           SPARKLE_API_URL: "https://sparkle.test/public/v1",
-          AUTH_TIMEOUT_MS: "300",
+          // A shorter auth deadline so the timeout test doesn't wait the real 5 s, but long
+          // enough that a loaded runner signs in on time: at 300 ms mailbox sockets closed
+          // before the client's auth frame.
+          AUTH_TIMEOUT_MS: "1500",
           CLERK_ISSUER: "https://clerk.yoke.test",
           CLERK_AUDIENCE: "yoke-desktop-test",
           CLERK_JWT_KEY: publicKey.export({ type: "spki", format: "pem" }).toString(),
