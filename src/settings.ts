@@ -14,6 +14,7 @@ import { state } from "./app";
 import { voiceprintSection } from "./voiceprint";
 import { instructionUpdatesSection } from "./instructionUpdates";
 import { stop } from "./stop";
+import { momentNoise } from "./momentNoise";
 import { stopNote } from "./stopLogic";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -473,6 +474,7 @@ export function settingsView(call: Call, onClose: () => void): HTMLElement {
         h("p", { class: "help" }, "Memory sends a project's chat to Sparkle (sparkle.ai), which finds the decisions, memories and actions in it. Nothing is sent unless you turn a project on here, AI Enabled is on, and credits are available. Memory costs 3 credits per minute of Sparkle's measured chat use. Sparkle keeps what it's sent in your Yoke-managed Sparkle account."),
         ...sendBoxes,
         keyControl,
+        momentNoise(call, state.projects),
       ),
       onePassword,
       h("section", {},

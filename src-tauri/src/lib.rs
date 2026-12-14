@@ -29,6 +29,7 @@ pub mod instructions;
 pub mod kitchens;
 pub mod links;
 mod memory_credits;
+pub mod moment_noise;
 pub mod onepassword;
 pub mod owners;
 pub mod preamble;
@@ -164,6 +165,8 @@ const HOST_ONLY: &[&str] = &[
     "memory_read",
     "memories_list",
     "memory_save",
+    "memory_feedback",
+    "memory_noise",
     "set_sparkle",
     "set_sparkle_key",
     "ai_status",
@@ -1661,6 +1664,46 @@ async fn memory_save(
     .await
 }
 
+/// Local per-kind counts across the projects currently opted in.
+#[tauri::command]
+async fn memory_noise(b: State<'_, Bridge>) -> R<sparkle::Noise> {
+    blocking(&b, |b| {
+        Ok(sparkle::noise(
+            b.store().dir(),
+            &b.config().sparkle_projects,
+        ))
+    })
+    .await
+}
+
+/// Hide or restore one found moment, with a durable human-attributed local log.
+#[tauri::command]
+async fn memory_feedback(
+    b: State<'_, Bridge>,
+    id: String,
+    moment: String,
+    dismissed: bool,
+    expected: Option<u64>,
+) -> R<Vec<moment_noise::Feedback>> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        if !b.config().sparkle_projects.contains(&id) {
+            return Err(BridgeError::Invalid("Memory is off for this project.".into()).into());
+        }
+        Ok(sparkle::feedback(
+            b.store().dir(),
+            &id,
+            &moment,
+            dismissed,
+            expected,
+            &b.host_author().name,
+            &|| b.config().sparkle_projects.contains(&id),
+        )
+        .map_err(BridgeError::Invalid)?)
+    })
+    .await
+}
+
 /// The Memory view's moments for project `id`: nothing is sent unless the project is opted in.
 #[tauri::command]
 async fn memory_read(
@@ -1705,7 +1748,11 @@ async fn memory_read(
                 sparkle::WAIT,
                 &|| b.config().sparkle_projects.contains(&id),
             ) {
-                Ok(sparkle::Read { moments, reading }) => {
+                Ok(sparkle::Read {
+                    moments,
+                    reading,
+                    feedback,
+                }) => {
                     // A read that found no memories may be one that can't: Sparkle has no built-in
                     // memory kind. Asked only while none are found; a check that fails, or a list
                     // it can't read whole, says nothing rather than guess.
@@ -1715,6 +1762,7 @@ async fn memory_read(
                         http.missing()
                     };
                     sparkle::MemoryState::Ready {
+                        feedback,
                         moments,
                         missing,
                         reading,
@@ -2764,6 +2812,8 @@ pub fn run() {
             memory_read,
             memories_list,
             memory_save,
+            memory_feedback,
+            memory_noise,
             remove_bot_alias,
             rename_bot_alias,
             list_plow_chats,
