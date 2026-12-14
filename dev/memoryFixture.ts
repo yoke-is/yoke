@@ -48,6 +48,8 @@ export const hooliMoments = (): Moment[] => [
   m("m13", 1, "memory", "Concierge", "At 5%, error rates stayed flat for the first hour", null, "hooli-m13"),
   m("m14", 0.5, "request.do", "Dev Okafor", "I'll draft the spelling suggestions for srch-52 this week"),
   m("m15", 0.3, "decision", "Dev Okafor", "Lunch order goes in at noon"),
+  m("m16", 4.2, "gotcha", "Marcus Webb", "Crawler retries ignore the per-site rate limit"),
+  m("m17", 1.5, "coding_rule", "Lena Ortiz", "Every ranking change ships behind a flag, off by default"),
 ];
 
 /** Hooli's chat, as the thread the moments came from: each person's message, then the

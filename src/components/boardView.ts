@@ -4,7 +4,7 @@ import { agentName, taskBead } from "../agentLogic";
 import { chat, lightFactsChange, noteBeads, tellConcierge, threadTurns } from "../chat";
 import { workersOf } from "../ownerLogic";
 import { lightCounts, type Bead } from "../boardLogic";
-import { boardView as beadsBoard } from "../board";
+import { boardView as beadsBoard, type DetailPresentation } from "../board";
 import { h } from "../dom";
 import { taskStartReason } from "../taskStartLogic";
 import type { Project } from "../logic";
@@ -33,16 +33,24 @@ function workers(p: Project) {
   return workersOf(list, (a) => agentName(p, a, agents.aliases[p.id]), (a) => taskBead(a, tickets, known, claims));
 }
 
-/** Mockup C's board (epic strip, four lanes, card drawer) under the shared toolbar. */
-export function boardView(p: Project): HTMLElement {
-  const problem = unreachableProblem(p);
-  const omitted = state.role === "guest" ? (state.joined?.omitted_beads ?? 0) : 0;
-  const note = omitted ? h("p", { class: "notice" }, `${omitted} more task${omitted === 1 ? "" : "s"} on the host's board didn't fit and aren't shown here.`) : null;
-  return h("main", { class: "board" }, problem ? unreachableBanner(p, problem) : null, noticeLine(), note, beadsBoard(p, call, state.role === "guest", (text) => tellConcierge(p, text), (beads) => onBeads(p.id, beads), {
+export function taskDetailsView(p: Project, close: () => void, showLabel: (label: string) => void): HTMLElement {
+  return content(p, {close, showLabel});
+}
+
+function content(p: Project, presentation?: DetailPresentation) {
+  return beadsBoard(p, call, state.role === "guest", (text) => tellConcierge(p, text), (beads) => onBeads(p.id, beads), {
     mentions: (id) => beadMentions(threadTurns(p.id), id),
     media: (id, sources) => taskMedia(threadTurns(p.id), id, sources),
     show: (key) => showInChat(p.id, key),
     refer: (id) => referTo(p, id),
     memory: state.role === "guest" ? undefined : (key) => { focusMemory(key); setView("memory"); },
-  }, () => workers(p), () => taskStartReason(state.status.get(p.id))));
+  }, () => workers(p), () => taskStartReason(state.status.get(p.id)), presentation);
+}
+
+/** Mockup C's board (epic strip, four lanes, card drawer) under the shared toolbar. */
+export function boardView(p: Project): HTMLElement {
+  const problem = unreachableProblem(p);
+  const omitted = state.role === "guest" ? (state.joined?.omitted_beads ?? 0) : 0;
+  const note = omitted ? h("p", { class: "notice" }, `${omitted} more task${omitted === 1 ? "" : "s"} on the host's board didn't fit and aren't shown here.`) : null;
+  return h("main", { class: "board" }, problem ? unreachableBanner(p, problem) : null, noticeLine(), note, content(p));
 }

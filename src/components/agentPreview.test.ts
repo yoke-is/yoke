@@ -124,14 +124,19 @@ describe("an agent row's live preview", () => {
 
   it("polls once per PREVIEW_MS while a row is drawn", async () => {
     await panel();
+    // The interval is on the test clock, not a real timer.
+    expect(vi.getTimerCount()).toBe(1);
     const { PREVIEW_MS } = await import("./agentPreview");
     await new Promise((r) => setTimeout(r, 0));
-    call.mockClear();
-    vi.advanceTimersByTime(PREVIEW_MS - 1);
-    expect(peeks()).toEqual([]);
-    vi.advanceTimersByTime(1);
-    await new Promise((r) => setTimeout(r, 0));
-    expect(peeks().sort()).toEqual(["app", "rev"]);
+    for (let round = 0; round < 2; round++) {
+      call.mockClear();
+      vi.advanceTimersByTime(PREVIEW_MS - 1);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(peeks()).toEqual([]);
+      vi.advanceTimersByTime(1);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(peeks().sort()).toEqual(["app", "rev"]);
+    }
   });
 
   it("skips a row scrolled out of the window", async () => {

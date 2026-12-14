@@ -11,6 +11,8 @@ import { conciergeUp, continueHelp, GREETING, HELP, isBareHelp } from "./help";
 import { openReport } from "./components/reportProblem";
 import { noteThread } from "./attention";
 import { inlineImages } from "./chatImages";
+import { hasCompactMemoryId, withMemoryKeys } from "./memoryIdLogic";
+import type { SavedMemory } from "./memoryLogic";
 import { agents } from "./agents";
 import { cooksOf } from "./agentLogic";
 import { HOST, mergePolled, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, turns, type Author, type ChatEvent, type Turn } from "./thread";
@@ -371,9 +373,22 @@ export function projectCooks(p: Project) {
 /** The agents the person can write to in `p`: a message starting with one's name goes to it. */
 export const writableAgents = (p: Project): Set<string> => new Set(projectCooks(p).map((c) => c.name));
 
+/** `text` with the compact ids of `p`'s saved memories spelled as their keys, so an agent can
+ *  look them up; unchanged when the memories can't be read. */
+async function withSavedKeys(p: Project, text: string): Promise<string> {
+  if (!hasCompactMemoryId(text)) return text;
+  try {
+    const saved = await call<SavedMemory[]>("memories_list", { id: p.id });
+    return withMemoryKeys(text, p.id, saved.map((m) => m.key));
+  } catch {
+    return text;
+  }
+}
+
 async function sendTo(p: Project, to: string, text: string, context?: string, cook?: string): Promise<boolean> {
   chat.sendError.delete(p.id);
   try {
+    text = await withSavedKeys(p, text);
     const e = await call<ChatEvent | null>("chat_send", { id: p.id, to, text, ...(context ? { context } : {}), ...(cook ? { cook } : {}) });
     // A guest's message waits in the room's outbox until the host has it.
     if (e) chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);

@@ -100,6 +100,7 @@ pub enum Action {
     Cancel,
     Disconnect,
     Cleanup,
+    RepairHistory,
 }
 
 trait Remote {
@@ -481,6 +482,91 @@ fn clear_cleanup(b: &KitchenBridge, target: &Target) -> Result<()> {
         .remove(&cleanup_memory_key(b, target));
     Ok(())
 }
+/// A history file, the words the person sees for it, and whether its loader reads it.
+type History = (&'static str, &'static str, fn(&KitchenBridge) -> bool);
+/// Set aside every setup history Yoke can't parse, keeping its bytes beside it, and start each
+/// one again without claiming anything it can't confirm: no engine counts as Yoke's, and every
+/// worker still known keeps its pending cleanup until a retry or disconnect reaches that Mac.
+/// Changes nothing if a history can't even be read (permissions, say).
+fn repair_history(b: &KitchenBridge, target: &Target) -> Result<String> {
+    let dir = b.store().dir();
+    // Each history with the loader that reads it, so a file of the wrong shape counts as broken.
+    let histories: [History; 3] = [
+        ("worker-connections.json", "worker connections", |b| {
+            load(b).is_ok()
+        }),
+        ("worker-engines.json", "swarm engines", |b| {
+            owned_engines(b).is_ok()
+        }),
+        ("worker-cleanup.json", "pending cleanups", |b| {
+            cleanup_entries(b).is_ok()
+        }),
+    ];
+    let mut broken = vec![];
+    for (name, label, reads) in histories {
+        match std::fs::File::open(dir.join(name)) {
+            Ok(_) if reads(b) => {}
+            Ok(_) => broken.push((name, label)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {
+                return Err(failed(
+                    "Yoke can't open its worker setup history. Check the permissions of the worker files in Yoke's data folder; nothing was changed.",
+                ))
+            }
+        }
+    }
+    if broken.is_empty() {
+        return Ok("Setup history reads correctly; nothing needed repair.".into());
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    for (name, _) in &broken {
+        std::fs::rename(
+            dir.join(name),
+            dir.join(format!("{name}.unreadable-{stamp}")),
+        )?;
+    }
+    let mut lost = vec![];
+    let was_broken = |name: &str| broken.iter().any(|(n, _)| *n == name);
+    if was_broken("worker-connections.json") {
+        save(b, &[])?;
+        lost.push("which worker projects Yoke created");
+    }
+    if was_broken("worker-engines.json") {
+        crate::store::write_json(&dir.join("worker-engines.json"), &Vec::<OwnedEngine>::new())?;
+        lost.push("which swarm engines Yoke started, so none is treated as Yoke's");
+    }
+    let mut pending = cleanup_entries(b)?;
+    for key in load(b)?
+        .iter()
+        .map(|c| Target {
+            host: c.host.clone(),
+            folder: c.folder.clone(),
+            ..target.clone()
+        })
+        .map(|t| t.key())
+        .chain([target.key()])
+    {
+        if !pending.contains(&key) {
+            pending.push(key);
+        }
+    }
+    crate::store::write_json(&dir.join("worker-cleanup.json"), &pending)?;
+    let mut detail = format!(
+        "Set aside setup history Yoke couldn't read ({}), keeping copies of the originals in Yoke's data folder.",
+        broken
+            .iter()
+            .map(|(_, label)| *label)
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    if !lost.is_empty() {
+        detail.push_str(&format!(" Yoke can't confirm {}.", lost.join(", or ")));
+    }
+    Ok(detail)
+}
 fn empty_check(target: &Target, detail: &str) -> Check {
     Check {
         arch: String::new(),
@@ -681,6 +767,7 @@ fn log_action(b: &KitchenBridge, target: &Target, action: Action) -> Result<()> 
         Action::Start => "start worker",
         Action::Disconnect => "disconnect worker",
         Action::Cleanup => "clean owned downloads",
+        Action::RepairHistory => "repair unreadable history",
         Action::Cancel => "cancel setup",
         _ => return Ok(()),
     };
@@ -794,6 +881,15 @@ pub fn act(
             "Cancellation requested, but Yoke couldn't confirm that a Claude sign-in on this Mac ended. Check this Mac to confirm setup stopped. Installed tools and project files were kept."
         };
         return Ok(connected(&b, &target, empty_check(&target, detail)));
+    }
+    if matches!(action, Action::RepairHistory) {
+        let _connection = CONNECTION_LOCK.lock().unwrap();
+        let repaired = repair_history(&b, &target)?;
+        let mut check = connected(&b, &target, empty_check(&target, &repaired));
+        if check.detail != repaired {
+            check.detail = format!("{repaired} {}", check.detail);
+        }
+        return Ok(check);
     }
     if stop.is_stopped() {
         return Err(failed(
@@ -1281,7 +1377,7 @@ pub fn act(
                 project: None,
             })
         }
-        Action::Cancel => unreachable!(),
+        Action::Cancel | Action::RepairHistory => unreachable!(),
     }
 }
 
@@ -2932,6 +3028,129 @@ esac
             .contains("couldn't be read"));
         assert!(clear_cleanup(&rig.bridge, &target()).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
+    fn set_aside(dir: &std::path::Path, name: &str) -> Vec<u8> {
+        let kept: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                n.starts_with(&format!("{name}.unreadable-"))
+            })
+            .collect();
+        assert_eq!(kept.len(), 1, "one set-aside copy of {name}");
+        std::fs::read(kept[0].path()).unwrap()
+    }
+    #[test]
+    fn repairing_history_keeps_the_bytes_owns_no_engine_and_keeps_every_cleanup_pending() {
+        let rig = crate::bridge::tests::Rig::new();
+        let dir = rig.bridge.store().dir();
+        std::fs::create_dir_all(dir).unwrap();
+        let other = Target {
+            host: "other-worker.local".into(),
+            folder: "/Users/test/other".into(),
+            ..target()
+        };
+        save(
+            &rig.bridge,
+            &[Connection {
+                host: other.host.clone(),
+                folder: other.folder.clone(),
+                project: "other".into(),
+                cook: "c".into(),
+                kitchen: "k".into(),
+                created_project: true,
+                created_engine: true,
+            }],
+        )
+        .unwrap();
+        std::fs::write(dir.join("worker-engines.json"), b"engines{").unwrap();
+        std::fs::write(dir.join("worker-cleanup.json"), b"cleanup{").unwrap();
+        let detail = repair_history(&rig.bridge, &target()).unwrap();
+        assert!(
+            detail.contains("swarm engines, pending cleanups"),
+            "{detail}"
+        );
+        assert!(detail.contains("none is treated as Yoke's"), "{detail}");
+        assert_eq!(set_aside(dir, "worker-engines.json"), b"engines{");
+        assert_eq!(set_aside(dir, "worker-cleanup.json"), b"cleanup{");
+        assert!(owned_engines(&rig.bridge).unwrap().is_empty());
+        assert_eq!(
+            load(&rig.bridge).unwrap().len(),
+            1,
+            "readable history is kept as it was"
+        );
+        for t in [&other, &target()] {
+            assert!(cleanup_detail(&rig.bridge, t)
+                .unwrap()
+                .contains("may still be running"));
+        }
+    }
+    #[test]
+    fn repair_sets_aside_valid_json_of_the_wrong_shape_and_names_no_file_or_folder() {
+        let rig = crate::bridge::tests::Rig::new();
+        let dir = rig.bridge.store().dir();
+        std::fs::create_dir_all(dir).unwrap();
+        for name in [
+            "worker-connections.json",
+            "worker-engines.json",
+            "worker-cleanup.json",
+        ] {
+            std::fs::write(dir.join(name), br#"{"not":"a list"}"#).unwrap();
+        }
+        let detail = repair_history(&rig.bridge, &target()).unwrap();
+        for name in [
+            "worker-connections.json",
+            "worker-engines.json",
+            "worker-cleanup.json",
+        ] {
+            assert_eq!(set_aside(dir, name), br#"{"not":"a list"}"#);
+        }
+        assert!(!detail.contains(".json"), "{detail}");
+        assert!(!detail.contains(&dir.display().to_string()), "{detail}");
+        assert!(cleanup_detail(&rig.bridge, &target()).is_some());
+    }
+    #[test]
+    fn repairing_unreadable_connections_says_what_yoke_can_no_longer_confirm() {
+        let rig = crate::bridge::tests::Rig::new();
+        let dir = rig.bridge.store().dir();
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("worker-connections.json"), b"[{oops").unwrap();
+        let detail = repair_history(&rig.bridge, &target()).unwrap();
+        assert!(
+            detail.contains("which worker projects Yoke created"),
+            "{detail}"
+        );
+        assert_eq!(set_aside(dir, "worker-connections.json"), b"[{oops");
+        assert!(load(&rig.bridge).unwrap().is_empty());
+        assert!(cleanup_detail(&rig.bridge, &target()).is_some());
+    }
+    #[test]
+    fn repair_changes_nothing_when_history_cant_be_opened_or_is_fine() {
+        use std::os::unix::fs::PermissionsExt;
+        let rig = crate::bridge::tests::Rig::new();
+        let dir = rig.bridge.store().dir();
+        std::fs::create_dir_all(dir).unwrap();
+        assert!(repair_history(&rig.bridge, &target())
+            .unwrap()
+            .contains("nothing needed repair"));
+        assert!(!dir.join("worker-cleanup.json").exists());
+        std::fs::write(dir.join("worker-engines.json"), b"engines{").unwrap();
+        let locked = dir.join("worker-cleanup.json");
+        std::fs::write(&locked, b"[]").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let refused = repair_history(&rig.bridge, &target());
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(refused.is_err());
+        assert_eq!(
+            std::fs::read(dir.join("worker-engines.json")).unwrap(),
+            b"engines{"
+        );
+        assert!(!std::fs::read_dir(dir).unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .contains(".unreadable-")));
     }
     #[test]
     fn worker_scripts_keep_custom_tool_directories_from_the_bridge_login_path() {

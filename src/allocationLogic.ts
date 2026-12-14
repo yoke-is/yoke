@@ -51,7 +51,7 @@ export function segmentNote(share: number, total: number | null): string {
   return n === null ? "" : `about ${n} agent${n === 1 ? "" : "s"}`;
 }
 
-/** A typed agent total: a whole number from 1 to 500, or null to go back to the estimate. */
+/** A typed agent total: a whole number from 1 to 500, or null when the field is left empty. */
 export function parseAgents(text: string): number | null | "invalid" {
   const t = text.trim();
   if (!t) return null;

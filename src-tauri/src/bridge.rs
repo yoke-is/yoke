@@ -661,7 +661,7 @@ impl KitchenBridge {
     ) -> Result<(Output, String)> {
         self.no_guest()?;
         let started = Instant::now();
-        let alias = self.ssh_key_alias(host);
+        let mut alias = self.ssh_key_alias(host);
         let mut out = attempt(host, alias.as_deref(), timeout)?;
         let mut address = host.to_string();
         if out.code == Some(SSH_UNREACHABLE) && ssh_name_not_found(host, &out.stderr) {
@@ -672,7 +672,8 @@ impl KitchenBridge {
                     .ok_or_else(|| {
                         BridgeError::Timeout(format!("{host}: SSH lookup used the call timeout"))
                     })?;
-                out = attempt(&fallback, Some(ssh_hostname(host)), remaining)?;
+                alias = Some(ssh_hostname(host).to_string());
+                out = attempt(&fallback, alias.as_deref(), remaining)?;
                 if out.code.is_some_and(|code| code != SSH_UNREACHABLE) {
                     let mut c = self.config.lock().unwrap();
                     c.ssh_host_key_aliases.insert(
@@ -689,10 +690,12 @@ impl KitchenBridge {
             }
         }
         if out.code == Some(SSH_UNREACHABLE) {
-            return Err(BridgeError::Unreachable(format!(
-                "{host}: {}",
-                out.stderr.trim()
-            )));
+            let why = if out.stderr.contains("Host key verification failed") {
+                host_key_unconfirmed(host, &address, alias.as_deref())
+            } else {
+                out.stderr.trim().to_string()
+            };
+            return Err(BridgeError::Unreachable(format!("{host}: {why}")));
         }
         Ok((out, address))
     }
@@ -1045,6 +1048,63 @@ impl KitchenBridge {
         if text.trim().is_empty() {
             return Err(BridgeError::Invalid("empty message".into()));
         }
+        self.send_ticket_id_with(project, agent, id, text, context, author, thread, threads)
+    }
+
+    /// A scheduled review has a durable reply id and is never recorded as a human ask.
+    pub fn send_background_review(
+        &self,
+        project: &Project,
+        id: &str,
+        text: &str,
+        threads: &crate::chat::Threads,
+    ) -> Result<()> {
+        let (_, agent) = chief_of_staff(project);
+        let author = Author {
+            role: Role::Automatic,
+            name: "Yoke automatic review".into(),
+            ..Author::default()
+        };
+        self.send_ticket_id_with(
+            project,
+            agent,
+            id,
+            text,
+            None,
+            &author,
+            &project.id,
+            threads,
+        )
+        .map(|_| ())
+    }
+
+    /// Withdraw a scheduled review without attributing the request to a person.
+    pub fn cancel_background_review(&self, project: &Project, id: &str) -> Result<()> {
+        check_id(id)?;
+        let k = self.kitchen_of(project)?;
+        let (_, agent) = chief_of_staff(project);
+        let body = format!("Yoke scheduled review msg-{id} is cancelled automatically because its policy changed or it expired. Stop working on this review and drop its queued work. This is not a message or approval from the host. Do not reply to this notice.");
+        self.kitchen_call(
+            &k.host,
+            &k.name,
+            &["ticket", "--notice", "--", agent, &body],
+        )?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn send_ticket_id_with(
+        &self,
+        project: &Project,
+        agent: &str,
+        id: &str,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+        thread: &str,
+        threads: &crate::chat::Threads,
+    ) -> Result<Sent> {
+        check_id(id)?;
         let k = self.kitchen_of(project)?;
         let target_lock = (k.host != LOCAL).then(|| {
             self.recovery_locks
@@ -1063,7 +1123,8 @@ impl KitchenBridge {
                 match crate::remote_recovery::prepare(self, threads, thread, project, agent) {
                     Ok(recovered) => recovered,
                     Err(error) => {
-                        if author.role != Role::Agent
+                        // Only a person's own message is theirs to follow up.
+                        if !matches!(author.role, Role::Agent | Role::Automatic)
                             && crate::remote_recovery::running(self).is_ok()
                         {
                             if let Err(note_error) = crate::remote_recovery::note(threads, thread, project, agent, "<!-- yoke:needs-answer -->\nRemote recovery could not finish. Message not delivered; review the remote agent in Yoke.") {
@@ -1147,6 +1208,7 @@ impl KitchenBridge {
             }
         };
         let mut scope = scope_of(project, &projects);
+        scope.share = share_of(&scope.id, &self.store.allocation());
         // The concierge's sous on this Mac can message the Plow-chat agents itself.
         let concierge = projects.first().is_some_and(|c| c.id == scope.id);
         if concierge && project.kitchen.host == LOCAL {
@@ -1513,6 +1575,25 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         peers,
         plow: None,
         improving: me.improving,
+        share: None,
+    }
+}
+
+/// Project `id`'s part of the person's split. None unless the split covers `id` and another
+/// project, and, for a share above 0, the person typed an agent total: a bare percent of
+/// agents the sous can't count isn't something it can act on.
+pub fn share_of(id: &str, a: &crate::store::Allocation) -> Option<preamble::Share> {
+    let percent = *a.shares.get(id)?;
+    if a.shares.len() < 2 {
+        return None;
+    }
+    match (percent, a.agents) {
+        (0, total) => Some(preamble::Share {
+            percent,
+            total: total.unwrap_or(0),
+        }),
+        (_, Some(total)) => Some(preamble::Share { percent, total }),
+        (_, None) => None,
     }
 }
 
@@ -1806,6 +1887,10 @@ fn ssh_args(control_dir: &Path, host: &str) -> Vec<String> {
     vec![
         "-o".into(),
         "BatchMode=yes".into(),
+        // ssh keeps an option's first value, so a personal config that accepts new or changed
+        // host keys can't apply to Yoke's background calls.
+        "-o".into(),
+        "StrictHostKeyChecking=yes".into(),
         "-o".into(),
         "ConnectTimeout=8".into(),
         "-o".into(),
@@ -1851,18 +1936,24 @@ fn ssh_name_not_found(host: &str, stderr: &str) -> bool {
         .any(|line| line.to_ascii_lowercase().starts_with(&prefix))
 }
 
+/// What to do when ssh refuses a Mac whose key this Mac hasn't saved, or saved differently:
+/// the person confirms it once, by the same address and key name Yoke checks it by.
+fn host_key_unconfirmed(host: &str, address: &str, alias: Option<&str>) -> String {
+    let command = match alias {
+        Some(alias) => format!("ssh -o HostKeyAlias={alias} {address}"),
+        None => format!("ssh {address}"),
+    };
+    format!(
+        "Yoke couldn't confirm that the Mac answering is the one this Mac knows as {}. If it \
+         is, connect once in Terminal with `{command}` and accept its key, then try again.",
+        ssh_hostname(host)
+    )
+}
+
 fn ssh_key_args(mut args: Vec<String>, alias: Option<&str>) -> Vec<String> {
     if let Some(alias) = alias {
-        // Refuse an unknown or changed key even if the person's ssh config would accept it.
-        args.splice(
-            0..0,
-            [
-                "-o".to_string(),
-                format!("HostKeyAlias={alias}"),
-                "-o".to_string(),
-                "StrictHostKeyChecking=yes".to_string(),
-            ],
-        );
+        // `ssh_args` already refuses an unknown or changed key under this alias.
+        args.splice(0..0, ["-o".to_string(), format!("HostKeyAlias={alias}")]);
     }
     args
 }
@@ -2272,6 +2363,9 @@ pub(crate) mod tests {
         assert!(j.contains("ControlMaster=auto"));
         assert!(j.contains("ControlPath=/h/.yoke/ssh/cm-%C"));
         assert_eq!(&a[a.len() - 3..], &["--", "imac", "/bin/sh -s"]);
+        // Ahead of the person's ssh config, which can't make Yoke accept a new or changed key.
+        let strict = a.iter().position(|x| x == "StrictHostKeyChecking=yes");
+        assert!(strict.is_some_and(|i| i > 0 && a[i - 1] == "-o" && i < a.len() - 3));
     }
 
     #[test]
@@ -2401,9 +2495,9 @@ HOME={root} exec /bin/sh -s
         assert!(calls[1]
             .iter()
             .any(|arg| arg == "StrictHostKeyChecking=yes"));
-        assert!(!calls[0]
+        assert!(calls[0]
             .iter()
-            .any(|arg| arg.starts_with("StrictHostKeyChecking")));
+            .any(|arg| arg == "StrictHostKeyChecking=yes"));
         assert!(rig.bridge.list_kitchens("box").is_ok());
         assert_eq!(ssh_calls(&rig).len(), 4);
         assert_eq!(ssh_calls(&rig)[2], calls[0]);
@@ -2637,12 +2731,18 @@ HOME={root} exec /bin/sh -s
         assert_eq!(ssh_calls(&rig).len(), 1);
         let rig = mdns_rig();
         fs::write(rig.dir.path().join("key-error"), "").unwrap();
-        assert!(rig
-            .bridge
-            .list_kitchens("box")
-            .unwrap_err()
-            .to_string()
-            .contains("Host key verification failed"));
+        let err = rig.bridge.list_kitchens("box").unwrap_err();
+        assert!(matches!(err, BridgeError::Unreachable(_)), "{err:?}");
+        // ssh's own wording doesn't say what to do; the message names the one command that
+        // records this Mac's key under the name Yoke checks it by.
+        let err = err.to_string();
+        assert!(!err.contains("Host key verification failed"), "{err}");
+        // src/remoteStatus.ts reads this phrase to label the project 'Mac identity unverified'.
+        assert!(
+            err.contains("couldn't confirm that the Mac answering"),
+            "{err}"
+        );
+        assert!(err.contains("ssh -o HostKeyAlias=box box.local"), "{err}");
         assert_eq!(ssh_calls(&rig).len(), 2);
     }
 
@@ -3357,6 +3457,27 @@ esac
     }
 
     #[test]
+    fn send_ticket_with_id_keeps_the_callers_message_id() {
+        // Agent messages are delivered under their durable id; a fresh id would orphan the reply.
+        for host in [LOCAL, "box"] {
+            let rig = Rig::new();
+            let p = rig.project(host, "chef", "/work/chef");
+            let id = store::new_id();
+            let sent = rig
+                .bridge
+                .send_ticket_with_id(&p, "sous", "hello", None, &Author::default(), &id)
+                .unwrap();
+            assert_eq!(sent.message_id, id, "host {host}");
+            let calls = rig.calls();
+            let argv = calls.iter().find(|call| call[0] == "ticket").unwrap();
+            assert!(
+                argv[5].contains(&format!("~/.yoke/replies/{id}.md")),
+                "host {host}"
+            );
+        }
+    }
+
+    #[test]
     fn bd_init_never_lets_bd_install_hooks_where_git_points() {
         // Plain `bd init` installs git hooks wherever core.hooksPath resolves, which can be
         // a global folder every repo on the Mac shares.
@@ -3668,6 +3789,37 @@ esac
             remote_agent: None,
             improving: false,
         }
+    }
+
+    #[test]
+    fn a_project_gets_its_share_only_when_the_sous_can_act_on_it() {
+        let mut split = crate::store::Allocation {
+            shares: [("yoke", 70), ("site", 30), ("paused", 0)]
+                .map(|(id, s)| (id.to_string(), s))
+                .into(),
+            agents: Some(10),
+        };
+        assert_eq!(
+            share_of("yoke", &split),
+            Some(preamble::Share {
+                percent: 70,
+                total: 10,
+            })
+        );
+        assert_eq!(share_of("new", &split), None, "not in the split yet");
+        split.agents = None;
+        assert_eq!(share_of("yoke", &split), None, "no total typed");
+        assert_eq!(
+            share_of("paused", &split).unwrap().percent,
+            0,
+            "0% still pauses"
+        );
+        let alone = crate::store::Allocation {
+            shares: [("yoke".to_string(), 0)].into(),
+            agents: Some(4),
+        };
+        assert_eq!(share_of("yoke", &alone), None, "one project: no split");
+        assert_eq!(share_of("yoke", &Default::default()), None);
     }
 
     #[test]

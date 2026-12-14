@@ -18,6 +18,10 @@ export const BEADS_EVERY = 4;
 /** Projects whose read is still out: a hung host skips only its own next read. */
 const reading = new Set<string>();
 
+/** Timeouts in a row before a slow Mac counts as unreachable (about 45 s of background reads). */
+const SLOW_LIMIT = 3;
+const timeouts = new Map<string, number>();
+
 export function lightOf(p: Project): Light | null {
   const facts = {
     waiting: waitingNames(p),
@@ -32,6 +36,12 @@ export function lightOf(p: Project): Light | null {
   };
   const st = state.status.get(p.id);
   if (!st || st === "loading" || ("kind" in st && !isUnreachable(st))) return statusLight(null, null, facts);
+  // A lone slow answer is a wait (amber); only repeated timeouts mean the person must act.
+  // What the person must act on that is already known stays red through the wait.
+  if ("kind" in st && st.kind === "timeout" && (timeouts.get(p.id) ?? 0) < SLOW_LIMIT) {
+    const known = statusLight(null, null, facts);
+    return known?.color === "red" ? known : { color: "amber", why: `${p.kitchen.host} is slow to answer` };
+  }
   if ("kind" in st) return statusLight(null, p.kitchen.host);
   return statusLight(st.agents, null, facts);
 }
@@ -62,9 +72,12 @@ async function readAll() {
         const publish = statusWriter(p.id);
         try {
           const st = await call<KitchenStatus>("kitchen_status", { id: p.id });
+          timeouts.delete(p.id);
           publish(st);
           void readPrompts(p, st);
         } catch (e) {
+          if ((e as UiError).kind === "timeout") timeouts.set(p.id, (timeouts.get(p.id) ?? 0) + 1);
+          else timeouts.delete(p.id);
           // Remote failures must replace stale activity, including a stopped swarm.
           const had = state.status.get(p.id);
           if (isRemote(p.kitchen.host) || !had || had === "loading" || "kind" in had || isUnreachable(e as UiError)) publish(e as UiError);

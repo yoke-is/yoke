@@ -253,6 +253,31 @@ describe("the Memory view", () => {
     expect(el.querySelector(".mem-notice")!.textContent).toContain("Sign in to Yoke and check AI Enabled and your credits");
   });
 
+  it("labels each moment kind with its own name and icon, and filters History by kind", async () => {
+    memory = {
+      state: "ready",
+      moments: [
+        moment("g", "gotcha", "Retries skip robots.txt", "person:Lena Ortiz", 3_000, "Lena Ortiz", "m1"),
+        moment("c", "coding_rule", "Ranking changes ship behind a flag", "person:Priya Raman", 2_000, "Priya Raman", "m2"),
+        moment("b", "bug_report", "Freshness boost doubles on reload", "person:Dev Okafor", 1_000, "Dev Okafor", "m3"),
+      ],
+    };
+    const el = await drawn();
+    const kinds = (root: HTMLElement) => [...root.querySelectorAll(".mem-timeline .mem-row:not(.saved) .mem-kind")].map((k) => k.textContent);
+    expect(kinds(el)).toEqual(["Gotcha", "Coding rule", "Bug report"]);
+    const icons = [...el.querySelectorAll(".mem-timeline .mem-row:not(.saved) .mem-kind svg")].map((s) => s.outerHTML);
+    expect(new Set(icons).size).toBe(3);
+    const picker = el.querySelector<HTMLSelectElement>("select.mem-kind-filter")!;
+    expect([...picker.options].map((o) => o.textContent)).toEqual(["All kinds", "Gotcha", "Coding rule", "Bug report", "Memory"]);
+    picker.value = "gotcha";
+    picker.dispatchEvent(new Event("change"));
+    const gotchas = memoryView(p);
+    expect([...gotchas.querySelectorAll(".mem-timeline .mem-row .mem-text")].map((t) => t.textContent)).toEqual(["Retries skip robots.txt"]);
+    expect(gotchas.querySelector<HTMLSelectElement>("select.mem-kind-filter")!.value).toBe("gotcha");
+    [...gotchas.querySelectorAll(".mem-filter button")].find((b) => b.textContent === "Agents")!.dispatchEvent(new Event("click"));
+    expect(memoryView(p).querySelector(".mem-note")!.textContent).toBe("No gotcha moments from agents unasked yet.");
+  });
+
   it("lists decisions, memories and actions, each credited to its human, with a filter for people or agents", async () => {
     memory = {
       state: "ready",
