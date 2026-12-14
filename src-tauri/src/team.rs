@@ -183,13 +183,14 @@ pub fn prepare_swarms(b: &KitchenBridge, running: &dyn Fn() -> bool) -> Result<S
             let Some(kitchens) = listed else {
                 // An asleep or offline Mac must not block a route nothing else could be
                 // sharing: once the Mac answers, its commands work without a relaunch.
+                let projects = b.store().load_projects()?.unwrap_or_default();
+                let chosen = shared_by_choice(b, &projects)?;
                 let shared = project.kitchen.name.is_empty()
                     || project.folder.is_empty()
-                    || b.store()
-                        .load_projects()?
-                        .unwrap_or_default()
+                    || projects
                         .iter()
                         .take_while(|p| p.id != id)
+                        .filter(|p| !chosen.contains(&p.id))
                         .any(|p| {
                             p.kitchen.host == project.kitchen.host
                                 && (p.kitchen.name == project.kitchen.name
@@ -199,7 +200,7 @@ pub fn prepare_swarms(b: &KitchenBridge, running: &dyn Fn() -> bool) -> Result<S
                                         &project.folder,
                                     ))
                         });
-                if shared && !b.swarm_verified(&project) {
+                if shared && !b.swarm_verified(&project) && !chosen.contains(&id) {
                     b.swarm_pending(&id, true);
                 }
                 failed.push(id.clone());
@@ -279,7 +280,14 @@ pub fn prepare_swarms(b: &KitchenBridge, running: &dyn Fn() -> bool) -> Result<S
                 failures.push(project.name);
                 return Ok(());
             }
-            if shares_kitchen(&project, &projects, kitchens) {
+            // A project sharing by choice neither moves nor counts against the swarm's owner.
+            let chosen = shared_by_choice(b, &projects)?;
+            let owners: Vec<Project> = projects
+                .iter()
+                .filter(|p| p.id == id || !chosen.contains(&p.id))
+                .cloned()
+                .collect();
+            if !chosen.contains(&id) && shares_kitchen(&project, &owners, kitchens) {
                 b.swarm_pending(&id, true);
                 if !b.swarm_retry_ready(&id) {
                     failed.push(id.clone());
@@ -295,8 +303,14 @@ pub fn prepare_swarms(b: &KitchenBridge, running: &dyn Fn() -> bool) -> Result<S
                 } else {
                     match give_own_swarm(b, &id) {
                         Ok(action) => {
-                            if let Err(error) = b.store().dismiss(&action.id) {
-                                eprintln!("yoke: dismissing automatic repair: {error}");
+                            // With no swarm before (a folder edit blanks it), Undo has
+                            // nothing to move the project back to.
+                            if action.before.as_ref().is_none_or(|k| k.name.is_empty()) {
+                                if let Err(error) = b.store().dismiss(&action.id) {
+                                    eprintln!(
+                                        "yoke: closing an Undo with no swarm before: {error}"
+                                    );
+                                }
                             }
                             project = b.store().get_project(&id)?;
                             hosts.remove(&project.kitchen.host);
@@ -361,6 +375,27 @@ pub fn prepare_swarms(b: &KitchenBridge, running: &dyn Fn() -> bool) -> Result<S
     })
 }
 
+/// Projects whose latest separation the person undid, so they share their previous
+/// swarm by choice. Giving one its own swarm again logs a newer action.
+fn shared_by_choice(b: &KitchenBridge, projects: &[Project]) -> Result<Vec<String>> {
+    let actions = b.store().actions()?;
+    Ok(projects
+        .iter()
+        .filter(|p| {
+            actions
+                .iter()
+                .rev()
+                .find(|a| a.project == p.id)
+                .is_some_and(|a| {
+                    a.kind == ActionKind::OwnTeam
+                        && a.undone
+                        && a.before.as_ref() == Some(&p.kitchen)
+                })
+        })
+        .map(|p| p.id.clone())
+        .collect())
+}
+
 /// Undo logged action `action`: an own team points back at the kitchen before; an
 /// add forgets the project. Neither stops a kitchen or touches the folder or beads.
 pub fn undo(b: &KitchenBridge, action: &str) -> Result<ProjectAction> {
@@ -371,11 +406,6 @@ pub fn undo(b: &KitchenBridge, action: &str) -> Result<ProjectAction> {
         .into_iter()
         .find(|a| a.id == action)
         .ok_or_else(|| BridgeError::Invalid("there's nothing to undo".into()))?;
-    if a.kind == ActionKind::OwnTeam && a.dismissed {
-        return Err(BridgeError::Invalid(
-            "Automatic swarm separation cannot be undone. Each project keeps its own swarm.".into(),
-        ));
-    }
     if a.undone {
         return Err(BridgeError::Invalid("that was already undone".into()));
     }
@@ -402,6 +432,11 @@ fn apply_undo(b: &KitchenBridge, a: &ProjectAction) -> Result<()> {
         ));
     }
     match (&a.kind, &a.before) {
+        (ActionKind::OwnTeam, Some(before)) if before.name.is_empty() => {
+            return Err(BridgeError::Invalid(
+                "it had no swarm before, so there's nothing to move it back to".into(),
+            ))
+        }
         (ActionKind::OwnTeam, Some(before)) => {
             b.store()
                 .modify_project(&a.project, |p| p.kitchen = before.clone())?;
@@ -790,6 +825,50 @@ mod automatic_tests {
         assert!(!rig.calls().iter().any(|call| call
             .first()
             .is_some_and(|c| c == "open" || c == "close" || c == "hire")));
+    }
+    #[test]
+    fn automatic_separation_can_be_undone_and_the_shared_swarm_stays_chosen() {
+        let rig = Rig::new();
+        let projects = vec![
+            project("first", "local", "/work/chef"),
+            project("anchor", "local", "/anchor"),
+        ];
+        rig.bridge.store().save_projects(&projects).unwrap();
+        ensure_swarms(&rig.bridge).unwrap();
+        let action = last_undoable(&rig.bridge, "first").unwrap().unwrap();
+        assert_eq!(action.kind, ActionKind::OwnTeam);
+        undo(&rig.bridge, &action.id).unwrap();
+        let back = rig.bridge.store().get_project("first").unwrap();
+        assert_eq!(back.kitchen, projects[0].kitchen);
+        // The next launch keeps the person's choice: not blocked, not separated again.
+        let report = prepare_swarms(&rig.bridge, &|| true).unwrap();
+        assert!(report.message.is_none(), "{:?}", report.message);
+        assert!(report.ready.contains(&back));
+        assert!(!report.blocked.contains(&back.id));
+        assert_eq!(rig.bridge.kitchen_of(&back).unwrap(), back.kitchen);
+        assert_eq!(rig.bridge.store().actions().unwrap().len(), 1);
+        // Giving it its own swarm again by hand ends the choice.
+        give_own_team(&rig.bridge, "first").unwrap();
+        assert_eq!(
+            rig.bridge
+                .store()
+                .get_project("first")
+                .unwrap()
+                .kitchen
+                .name,
+            "chef"
+        );
+    }
+    #[test]
+    fn a_separation_with_no_previous_swarm_offers_no_undo() {
+        // A folder edit blanks the swarm name, as here.
+        let rig = Rig::new();
+        let mut p = project("first", "local", "/work/chef");
+        p.kitchen.name.clear();
+        rig.bridge.store().save_projects(&[p]).unwrap();
+        let ready = ensure_swarms(&rig.bridge).unwrap();
+        assert_eq!(ready[0].kitchen.name, "chef");
+        assert!(last_undoable(&rig.bridge, "first").unwrap().is_none());
     }
     #[test]
     fn remote_shared_project_uses_its_own_remote_swarm() {
