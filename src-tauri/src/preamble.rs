@@ -35,7 +35,7 @@ pub struct Share {
     pub percent: u32,
     /// The agent total the person typed; 0 when they typed none (only for a paused project).
     pub total: u32,
-    /// Percentage points borrowed from projects that have no ready work right now.
+    /// Percentage points borrowed from projects that have nothing for their agents to do.
     pub lent: u32,
 }
 
@@ -55,7 +55,7 @@ impl Share {
         } else {
             format!(
                 "
-  Projects with no ready work lend it {} points more for now, {percent}% in all.",
+  Projects with nothing for their agents to do lend it {} points more for now, {percent}% in all.",
                 self.lent
             )
         };
