@@ -6,7 +6,7 @@ import { button, h, img } from "../dom";
 import { isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
 import { Plus, Settings } from "lucide";
-import { allocationBadge } from "./allocation";
+import { allocationBadge, syncAllocation } from "./allocation";
 import { cachedForm } from "./forms";
 import { icon, iconButton } from "./icons";
 import { SwarmIcon } from "./swarmIcon";
@@ -17,6 +17,7 @@ import { withShortcut } from "../shortcuts";
 
 export function sidebar(): HTMLElement {
   ensureLights();
+  syncAllocation();
   const list = h("ul", { class: "projects" });
   // Other Macs' agents are listed under Remote in the agents panel instead.
   for (const [i, p] of state.projects.filter((x) => !isRemoteAgent(x)).entries()) {
