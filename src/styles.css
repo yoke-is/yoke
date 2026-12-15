@@ -133,7 +133,7 @@ input, select { font: inherit; color: inherit; }
 /* The action words need about 1053px with the relay up and a two-digit needs-you count. */
 @container app-bar (max-width: 1060px) { .app-bar .bar-act:not(.stop-act) .bar-word { display: none; } }
 @container app-bar (max-width: 930px) { .app-bar .view-toggle button { padding-inline: 7px; } }
-/* Under 800px the bar's controls tighten so the tabs and Stop keep their words beside the needs-you chip. */
+/* Under 800px the bar's controls tighten so the tabs and Stop keep their words. */
 @container app-bar (max-width: 800px) { .app-bar .view-toggle button { gap: 3px; padding-inline: 4px; } .app-bar .bar-icon { padding: 6px 4px; } .app-bar .bar-act { padding-inline: 6px; } }
 @container app-bar (max-width: 730px) { .app-bar .stop-act .bar-word { display: none; } }
 @container app-bar (max-width: 720px) { .view-toggle .view-word { display: none; } }
