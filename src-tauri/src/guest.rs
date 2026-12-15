@@ -67,6 +67,24 @@ pub struct Invite {
     pub room: String,
     pub key: String,
     pub secret: String,
+    /// The project's display name as the host's app put it in the link (`n=`); empty when none.
+    pub name: String,
+}
+
+/// `s` with its `%XX` escapes decoded; None when one doesn't read or the result isn't UTF-8.
+fn percent_decode(s: &str) -> Option<String> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut i = 0;
+    while i < s.len() {
+        if s.as_bytes()[i] == b'%' {
+            out.push(u8::from_str_radix(s.get(i + 1..i + 3)?, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(s.as_bytes()[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// The invite among the URLs macOS opened Yoke with: the first `yoke://join/…` link
@@ -135,11 +153,17 @@ pub fn parse_link(link: &str, default_relay: &str) -> Result<Invite, String> {
                 .into(),
         );
     }
+    // A name that doesn't read is left out: the invite still works.
+    let name = field("n=")
+        .and_then(|n| percent_decode(&n))
+        .map(|n| crate::chat::display_name(&n))
+        .unwrap_or_default();
     Ok(Invite {
         relay,
         room: room.to_ascii_lowercase(),
         key,
         secret,
+        name,
     })
 }
 
@@ -216,6 +240,9 @@ pub struct Joined {
     key: String,
     pub member: String,
     pub name: String,
+    /// The project's name from the invite link; empty when the link named none.
+    #[serde(default)]
+    project: String,
     #[serde(default)]
     last_seq: u64,
     #[serde(default)]
@@ -371,6 +398,7 @@ impl GuestRoom {
             key: i.key,
             member,
             name,
+            project: i.name,
             last_seq: 0,
             admitted: false,
             removed: false,
@@ -1024,7 +1052,11 @@ impl GuestRoom {
         });
         Project {
             id: self.j.room.clone(),
-            name: "Shared project".into(),
+            name: if self.j.project.is_empty() {
+                "Shared project".into()
+            } else {
+                self.j.project.clone()
+            },
             folder: String::new(),
             kitchen: KitchenRef {
                 host: "the host's Mac".into(),
@@ -1653,7 +1685,8 @@ mod tests {
                 relay: "https://relay.test".into(),
                 room: ROOM.into(),
                 key: key.clone(),
-                secret: "abc_-1".into()
+                secret: "abc_-1".into(),
+                name: String::new(),
             }
         );
         let i = parse_link(
@@ -2916,6 +2949,7 @@ mod tests {
             room: ROOM.into(),
             key: String::new(),
             secret: "inv".into(),
+            name: String::new(),
         };
         let (base, t) = http_once(
             201,
