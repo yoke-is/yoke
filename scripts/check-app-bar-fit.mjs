@@ -7,7 +7,7 @@
 // APP_BAR_WIDTHS=700,720,... overrides the window widths for a sweep.
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
-const widths = process.env.APP_BAR_WIDTHS ? process.env.APP_BAR_WIDTHS.split(',').filter(Boolean).map(Number) : [760, 800, 900, 980, 1000, 1100, 1200, 1300, 1400];
+const widths = process.env.APP_BAR_WIDTHS ? process.env.APP_BAR_WIDTHS.split(',').filter(Boolean).map(Number) : [760, 800, 900, 980, 1000, 1100, 1200, 1300, 1400, 1500];
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME ? { executablePath: process.env.CHROME } : {}) });
 try {
   for (const relay of ['down', 'up']) {
@@ -28,6 +28,8 @@ try {
           actions: [...bar.querySelectorAll('.bar-act')].map((b) => b.getAttribute('aria-label')),
           invite: [...bar.querySelectorAll('.bar-act')].some((b) => b.getAttribute('aria-label') === 'Invite people'),
           stopWord: shown(bar.querySelector('.stop-act .bar-word')),
+          modeWords: [...bar.querySelectorAll('.availability-modes .mode-word')].every(shown),
+          needsWords: shown(bar.querySelector('.needs-you-review .needs-words')),
           needs: bar.querySelector('.review-needs-you')?.getAttribute('aria-label'),
           modes: [...bar.querySelectorAll('.availability-modes button')].map((b) => b.getAttribute('aria-label')),
         };
@@ -41,6 +43,9 @@ try {
       assert.ok(m.actions.every(Boolean), `${at}: an action button has no name`);
       assert.deepEqual(m.modes, ['Here', 'Away'], `${at}: a Here/Away choice has no name`);
       assert.match(m.needs ?? '', /^\d+ tasks? needs? you$/, `${at}: the needs-you button has no name`);
+      // The narrowest and widest windows pin the collapse order's ends.
+      if (width <= 760) assert.ok(!m.stopWord && !m.modeWords && !m.needsWords, `${at}: a word that should have dropped still shows`);
+      if (width >= 1500) assert.ok(m.stopWord && m.modeWords && m.needsWords, `${at}: a word dropped with room to spare`);
       if (width >= 1000) assert.ok(m.words, `${at}: the view tabs lost their words`);
       if (width >= 1000) assert.ok(m.stopWord, `${at}: the emergency Stop lost its word`);
       console.log(`${at}: app bar fits (${m.scroll}/${m.client}px), name ${Math.round(m.name)}px`);
