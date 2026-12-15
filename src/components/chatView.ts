@@ -355,6 +355,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
   if (!target) {
     if (!t.answered && inWindow(t)) f.append(h("div", { class: "working slow" }, `${t.label}'s project was removed from Yoke, so no answer will show here.`));
   } else if (wait === "cancelled") f.append(h("div", { class: "working note cancelled" }, "Cancelled"));
+  else if ((wait === "working" || wait === "slow") && t.cook && stoppedSince(chat.threads.get(p.id) ?? [], t)) f.append(interruptedWait(p, t, name));
   else if (wait === "working") f.append(working(p, t, target, mine, name));
   else if (wait === "slow") {
     f.append(
@@ -413,7 +414,16 @@ function stoppedSince(events: readonly ChatEvent[], t: Turn): boolean {
   return stopped;
 }
 
-/** A recorded interrupt: what Escape cost, and the way back. */
+/** A message whose agent was interrupted: no answer until it's told to go on, and the way to tell it.
+ *  Only the latest such message offers it, and only while the agent is idle: busy, it's on other
+ *  work, which a "go on" would be typed into. */
+function interruptedWait(p: Project, t: Turn, name: string): HTMLElement {
+  const later = (chat.threads.get(p.id) ?? []).some((e) => e.type === "sent" && e.cook === t.cook && e.to === t.to && e.at > t.at);
+  const back = state.role === "host" && !later && !busy(t) ? button("Tell it to go on", () => void goOn(p, t.to, t.cook!), "link") : null;
+  return h("div", { class: "working note interrupted-wait" }, `${name} was interrupted, so no answer will come until it's told to go on. `, back);
+}
+
+/** A recorded interrupt: what Escape cost. It's history, so it offers nothing to press. */
 function interruptedNote(t: Turn): HTMLElement {
   const who = isMine(t, chat.viewer) ? "You" : authorName(t.author);
   return h(
@@ -432,11 +442,6 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
   if (t.cook) {
     // A cook works its tickets in turn: busy may be on something else, so this says only that.
     // Escape ended the turn this waits on, so no answer comes until the agent is told to go on.
-    if (stoppedSince(chat.threads.get(p.id) ?? [], t)) {
-      // Busy again means it's on other work, which a "go on" would be typed into.
-      const back = state.role === "host" && !busy(t) ? button("Tell it to go on", () => void goOn(p, t.to, t.cook!), "link") : null;
-      return h("div", { class: "working note interrupted-wait" }, `${name} was interrupted, so no answer will come until it's told to go on. `, back);
-    }
     const cook = all?.find((a) => a.name === t.cook);
     const err = chat.pollError.get(t.id);
     const lead = !all ? `Waiting for ${name}` : !cook ? `${name} isn't in this project's swarm any more` : cook.state === "busy" ? `Waiting for ${name}, who is busy` : `Waiting for ${name} to pick it up`;
