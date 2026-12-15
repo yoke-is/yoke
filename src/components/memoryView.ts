@@ -4,6 +4,7 @@
 import "../memory.css";
 import { Ban, Bot, Bug, CircleHelp, Code, Flag, Gavel, GraduationCap, Lightbulb, Pencil, PencilLine, ShieldCheck, SlidersHorizontal, SquareCheckBig, Trash2, TriangleAlert, User } from "lucide";
 import { call, render, setMode, setView } from "../app";
+import { SOON } from "../renderSoon";
 import type { Bead } from "../boardLogic";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
@@ -594,7 +595,7 @@ export function savedMemory(project: string, key: string): SavedMemory | undefin
     .then((list) => {
       forPills.set(project, { list, read: Date.now() });
       // A pill naming a memory that isn't there asks again every PILL_MS: redraw only for news.
-      if (JSON.stringify(list) !== JSON.stringify(got?.list)) render();
+      if (JSON.stringify(list) !== JSON.stringify(got?.list)) render(SOON);
     })
     // No detail is shown when the memories can't be read; the pill still opens the view.
     .catch(() => forPills.set(project, { list: got?.list ?? [], read: Date.now() }))
