@@ -54,4 +54,8 @@ it("keeps the full label as the name and tooltip when only the count shows", () 
   document.body.replaceChildren(needsYouReview("p")!);
   const start = document.querySelector<HTMLButtonElement>(".review-needs-you")!;
   expect([start.querySelector(".needs-count")?.textContent, start.getAttribute("aria-label"), start.title]).toEqual(["3", "3 tasks need you", "3 tasks need you"]);
+  data.beadNeedsYou.set("p", new Set(["a"]));
+  document.body.replaceChildren(needsYouReview("p")!);
+  const one = document.querySelector<HTMLButtonElement>(".review-needs-you")!;
+  expect([one.querySelector(".needs-count")?.textContent, one.getAttribute("aria-label"), one.title, one.textContent]).toEqual(["1", "1 task needs you", "1 task needs you", "1 task needs you"]);
 });
