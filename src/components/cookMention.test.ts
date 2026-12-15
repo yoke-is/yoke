@@ -198,6 +198,17 @@ describe("@ a cook", () => {
 
   it("forgets a first press of Interrupt after a while: a late second press only asks again", async () => {
     const m = await load();
+    // When the ask runs out, the window redraws it as the plain button.
+    vi.useFakeTimers();
+    try {
+      m.askInterrupt("m1", true);
+      app.render.mockClear();
+      vi.advanceTimersByTime(m.INTERRUPT_ASK_MS + 50);
+      expect(app.render).toHaveBeenCalled();
+      expect(m.interruptState("m1")).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
     m.askInterrupt("m1", true);
     expect(m.interruptState("m1")).toBe("confirm");
     expect(m.interruptState("m1", Date.now() + m.INTERRUPT_ASK_MS)).toBeUndefined();

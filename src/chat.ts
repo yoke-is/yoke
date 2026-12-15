@@ -277,19 +277,17 @@ const interrupting = new Map<string, number | "pressing">();
 export function interruptState(key: string, now = Date.now()): "confirm" | "pressing" | undefined {
   const s = interrupting.get(key);
   if (s === "pressing") return s;
-  if (s === undefined) return undefined;
-  if (now - s < INTERRUPT_ASK_MS) return "confirm";
-  interrupting.delete(key);
-  return undefined;
+  return s !== undefined && now - s < INTERRUPT_ASK_MS ? "confirm" : undefined;
 }
 
 /** The first press of Interrupt only asks: Escape can't be taken back. */
 export function askInterrupt(key: string, ask: boolean) {
   if (interrupting.get(key) === "pressing") return;
+  for (const [k, s] of interrupting) if (s !== "pressing" && !interruptState(k)) interrupting.delete(k);
   if (ask) {
     interrupting.set(key, Date.now());
-    // So an ask that ran out shows as the plain button again, not a confirm that only asks.
-    setTimeout(render, INTERRUPT_ASK_MS);
+    // Just after it runs out, so the ask shows as the plain button again, not a confirm that only asks.
+    setTimeout(render, INTERRUPT_ASK_MS + 50);
   } else interrupting.delete(key);
   render();
 }
