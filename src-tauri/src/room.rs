@@ -308,6 +308,8 @@ pub const NOT_A_MESSAGE: &str = "not a message";
 pub const ASK_MISSED: &str = "The host's Yoke was away when you asked; try again";
 /// Why the host turns down an ask when the relay can't say what the asker may do.
 pub const ROLE_UNCHECKED: &str = "The host's Yoke couldn't check your role right now; try again";
+/// Why the host turns down an Admit or Remove for someone not in the project.
+pub const NOT_IN_ROOM: &str = "They aren't in this project";
 /// Why the host turns down an ask from anyone but an admitted Owner.
 pub const OWNERS_ONLY: &str = "Only an Owner the host has let in can invite or admit people";
 
@@ -724,6 +726,13 @@ impl HostRoom {
                         Answer::Link(invite_link(&self.room, &secret))
                     }),
                 ),
+                // Only someone in the room's list, as the relay gave it: the id goes into a
+                // request the host signs, so free text could reach any of the host's routes.
+                OwnerAsk::Admit { member: who } | OwnerAsk::Remove { member: who }
+                    if self.member(who).is_none() =>
+                {
+                    (Vec::new(), Err(NOT_IN_ROOM.into()))
+                }
                 OwnerAsk::Admit { member: who } => {
                     let (frames, done) = self.admit(who, sous, members);
                     let done = done.map(|()| Answer::Members(self.room.members.clone()));
@@ -731,7 +740,7 @@ impl HostRoom {
                 }
                 OwnerAsk::Remove { member: who } if who == member => (
                     Vec::new(),
-                    Err("Leave the room instead of removing yourself".into()),
+                    Err("Leave the project instead of removing yourself".into()),
                 ),
                 OwnerAsk::Remove { member: who } => (
                     Vec::new(),
@@ -1425,8 +1434,7 @@ fn fit_event(mut e: Event) -> Option<Event> {
     | Event::Posted { text, .. }
     | Event::Bot { text, .. } = &mut e
     {
-        *text =
-            crate::chat::text_with_image_notice(text, "[Image not shown: too large for this room]");
+        *text = crate::chat::text_with_image_notice(text, "[Image not shown: too large to share]");
     }
     if size(&e) <= MAX_PLAIN {
         return Some(e);
@@ -1438,7 +1446,7 @@ fn fit_event(mut e: Event) -> Option<Event> {
     } = &mut e
     {
         *context = None;
-        notes.push_str("\n\n[Its context was too long to share with the room.]");
+        notes.push_str("\n\n[Its context was too long to share.]");
     }
     let (Event::Sent { text, .. }
     | Event::Reply { text, .. }
@@ -1468,7 +1476,7 @@ fn fit_event(mut e: Event) -> Option<Event> {
     if size(&e) <= MAX_PLAIN {
         return Some(e);
     }
-    notes.insert_str(0, "\n\n[Cut here: too long to share with the room.]");
+    notes.insert_str(0, "\n\n[Cut here: too long to share.]");
     with_notes(&mut e, "", &notes);
     // What each character adds to the JSON, escaped.
     let mut room = MAX_PLAIN.checked_sub(size(&e))?;
@@ -1613,7 +1621,7 @@ pub fn invite_mail(project: &str, role: RoomRole, link: &str) -> (String, String
     (
         format!("Join {project} on Yoke"),
         format!(
-            "You're invited to {project} on Yoke as {}.\n\nOpen this on your Mac (works once, within 7 days):\n{link}\n",
+            "You're invited to {project} on Yoke as {}.\n\nOpen this on your Mac (works once, within 7 days):\n{link}\n\nWhoever opens this first can join, so don't forward it.\n",
             role.label()
         ),
     )
@@ -2301,7 +2309,7 @@ pub(crate) mod tests {
         assert_eq!(subject, "Join Site host on Yoke");
         assert_eq!(
             body,
-            "You're invited to Site host on Yoke as Viewer.\n\nOpen this on your Mac (works once, within 7 days):\nhttps://yoke.is/join/r#k=a&i=b\n"
+            "You're invited to Site host on Yoke as Viewer.\n\nOpen this on your Mac (works once, within 7 days):\nhttps://yoke.is/join/r#k=a&i=b\n\nWhoever opens this first can join, so don't forward it.\n"
         );
     }
 
@@ -2441,7 +2449,7 @@ pub(crate) mod tests {
             .open(Sender::Host, "event", "r1", out[0].body.as_deref().unwrap())
             .unwrap();
         assert!(
-            matches!(serde_json::from_slice(&plain).unwrap(), Event::Reply { text, .. } if text.ends_with("[Cut here: too long to share with the room.]"))
+            matches!(serde_json::from_slice(&plain).unwrap(), Event::Reply { text, .. } if text.ends_with("[Cut here: too long to share.]"))
         );
     }
 
@@ -2502,9 +2510,7 @@ pub(crate) mod tests {
         // Cut by its escaped size: as much kept as fits, not emptied.
         assert!(
             texts[0].0.starts_with("\"\n\u{1}")
-                && texts[0]
-                    .0
-                    .ends_with("[Cut here: too long to share with the room.]")
+                && texts[0].0.ends_with("[Cut here: too long to share.]")
         );
         assert!(texts[0].2 > MAX_PLAIN - 20, "nearly full: {}", texts[0].2);
         // A whole text keeps itself; only the context goes, and says so.
@@ -2532,7 +2538,7 @@ pub(crate) mod tests {
         let Event::Posted { text, .. } = fit_event(event).unwrap() else {
             panic!("posted event");
         };
-        assert!(text.contains("[Image not shown: too large for this room]"));
+        assert!(text.contains("[Image not shown: too large to share]"));
         assert!(!text.contains("base64,"));
     }
 

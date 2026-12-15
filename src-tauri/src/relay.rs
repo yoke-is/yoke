@@ -140,7 +140,7 @@ fn identity(e: ureq::Error) -> String {
             let body = r.into_json::<serde_json::Value>().unwrap_or_default();
             match body["error"].as_str() {
                 Some("not_member") => NOT_MEMBER.into(),
-                Some("host_only") => "Only the person who opened this room can do that.".into(),
+                Some("host_only") => "Only the person who shared this project can do that.".into(),
                 Some("org_refused") => "Yoke couldn't set up your team for sharing. Use Report a problem so we can fix it.".into(),
                 // The relay words this one, so its limit and advice stay in step with what it enforces.
                 Some("room_quota") => match body["message"].as_str().map(str::trim) {
@@ -160,7 +160,7 @@ fn identity(e: ureq::Error) -> String {
 
 /// Shown when the relay refuses a new room for the quota without saying why.
 pub const ROOM_QUOTA: &str =
-    "You've reached the most rooms you can have. Delete a room you no longer use to make a new one.";
+    "You've reached the most shared projects you can have. Stop sharing one you no longer use to share another.";
 
 /// A room the signed-in person created on the relay and hasn't deleted.
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -363,6 +363,19 @@ impl Api {
     }
 }
 
+/// A member id fit for a URL path: a Clerk user id, as the relay's member routes match it
+/// (`user_` and word characters). Anything else could point the host's signed request elsewhere.
+fn member_segment(id: &str) -> Result<&str, String> {
+    let ok = id.strip_prefix("user_").is_some_and(|rest| {
+        !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    });
+    if ok {
+        Ok(id)
+    } else {
+        Err("that isn't a member of this project".into())
+    }
+}
+
 impl Members for Api {
     fn list(&self) -> Result<Vec<Member>, String> {
         #[derive(serde::Deserialize)]
@@ -384,6 +397,7 @@ impl Members for Api {
         Ok(r.members)
     }
     fn admit(&self, member: &str) -> Result<(), String> {
+        let member = member_segment(member)?;
         agent()
             .post(&format!("{}/members/{member}/admit", self.url))
             .set("Authorization", &bearer(&self.token)?)
@@ -392,6 +406,7 @@ impl Members for Api {
             .map(drop)
     }
     fn revoke(&self, member: &str) -> Result<(), String> {
+        let member = member_segment(member)?;
         gone(
             agent()
                 .delete(&format!("{}/members/{member}", self.url))
@@ -1142,7 +1157,7 @@ mod tests {
         // Identity problems read as sign-in messages, not a bare status.
         let said = |status, body| gone(r(status, body), &["no_member"]).unwrap_err();
         assert!(said(403, r#"{"error":"not_member"}"#).contains("Ask the team's owner"));
-        assert!(said(403, r#"{"error":"host_only"}"#).contains("opened this room"));
+        assert!(said(403, r#"{"error":"host_only"}"#).contains("shared this project"));
         assert!(said(401, "{}").contains("sign in again"));
         assert!(said(503, "{}").contains("sign-in service"));
         assert_eq!(
@@ -1311,16 +1326,39 @@ mod tests {
     }
 
     #[test]
+    fn only_a_clerk_user_id_goes_into_a_member_route() {
+        assert_eq!(member_segment("user_2abcXYZ_9"), Ok("user_2abcXYZ_9"));
+        for bad in [
+            "..",
+            "../../../account",
+            "user_",
+            "user_a/../b",
+            "user_a?x",
+            "m1",
+            "user_a%2F",
+        ] {
+            assert!(member_segment(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn an_owners_ask_sent_while_the_host_was_away_is_refused_and_a_live_one_is_done() {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
         let mut h = host_room(d.path());
-        let owner = crate::room::tests::FakeMembers(vec![Member {
-            id: "m1".into(),
-            name: "Sam".into(),
-            role: crate::room::RoomRole::Owner,
-            ..Default::default()
-        }]);
+        let owner = crate::room::tests::FakeMembers(vec![
+            Member {
+                id: "m1".into(),
+                name: "Sam".into(),
+                role: crate::room::RoomRole::Owner,
+                ..Default::default()
+            },
+            Member {
+                id: "m2".into(),
+                name: "Kim".into(),
+                ..Default::default()
+            },
+        ]);
         h.refresh(&owner).unwrap();
         h.admit("m1", &sous, &owner).1.unwrap();
         let reply = crate::seal::RoomKey::random().encode();
