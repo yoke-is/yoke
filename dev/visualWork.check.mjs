@@ -9,7 +9,10 @@ for (const engine of ['chromium','webkit']) {
 const browser=await (engine==='chromium'?chromium.launch({headless:true,executablePath:process.env.CHROME_PATH,// The app's WKWebView has no Local Network Access checks; Chrome's would block the local fixture inside a route-served wrapper.
  args:['--disable-features=LocalNetworkAccessChecks']}):webkit.launch({headless:true}));
 try{
- const page=await browser.newPage({viewport:{width:1440,height:1100}});page.setDefaultTimeout(15000);const errors=[];page.on('pageerror',error=>errors.push(error.message));
+ const page=await browser.newPage({viewport:{width:1440,height:1100}});page.setDefaultTimeout(15000);const errors=[];
+ // The first visit seeds the thread and reloads; WebKit reports the mock poll that reload cancels as a page error.
+ let seeding=true;const seedPoll=/\/dev\/beads\.local\.json due to access control checks\.$/;
+ page.on('pageerror',error=>{if(!(seeding&&engine==='webkit'&&seedPoll.test(error.message)))errors.push(error.message);});
  const csp=JSON.parse(await readFile('src-tauri/tauri.conf.json','utf8')).app.security.csp;
  await page.route('**/dev/mock.html*',async route=>{const response=await route.fetch();await route.fulfill({response,headers:{...response.headers(),'content-security-policy':csp}});});
  // The fixture uses the built-in board, independently of any developer's optional local dump.
@@ -27,8 +30,7 @@ try{
  await page.locator('html[data-mock-ready]').waitFor({state:'attached'});
  const card=page.locator('.page-preview').first();
  try{await card.waitFor({timeout:30000});}catch(error){console.log('PAGE ERRORS',errors);console.log((await page.locator('body').innerText()).slice(0,7000));await page.screenshot({path:out+'/debug.png'});throw error;}
- // The first visit seeds the thread and reloads; WebKit reports the mock poll that reload cancels as a page error.
- errors.length=0;
+ seeding=false;
  assert.equal(await page.locator('.image-choices .message-image').count(),3);
  assert.equal(await card.locator('iframe').count(),0);
  await page.screenshot({path:out+'/'+engine+'-conversation.png'});
@@ -93,7 +95,7 @@ try{
  await media.getByRole('button',{name:/^msg-\w{7}\. Show Yoke message /}).first().click();await card.waitFor();
  await page.setViewportSize({width:800,height:900});await page.screenshot({path:out+'/'+engine+'-compact.png'});
  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
- console.log(engine+': PASS media, opaque frame, redraw/expand/reload, Stop/Resume, disk draft, editable attachment, task media/source and compact layout');
  assert.deepEqual(errors,[]);
+ console.log(engine+': PASS media, opaque frame, redraw/expand/reload, Stop/Resume, disk draft, editable attachment, task media/source and compact layout');
 }finally{await browser.close();}
 }
