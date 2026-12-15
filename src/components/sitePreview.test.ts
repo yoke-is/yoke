@@ -97,6 +97,31 @@ it("shows a failed read, and reads again when Refresh asks", async () => {
   answer({ local: true, site: "dist", live: null });
   await vi.waitFor(() => expect(sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.disabled).toBe(false));
 });
+it("shows the Deploy pack's price before the first deploy, and why a preview is paused", () => {
+  const pack = { state: "none" as const, paid_until: null, price_credits: 5 };
+  const fresh = previewSection({ ...idle, value: { local: true, site: "dist", live: null, pack } }, vi.fn(), vi.fn())!;
+  expect(fresh.querySelector(".deploy-pack")!.textContent).toBe("Costs 5 credits for each 30 days it's up.");
+  expect(fresh.querySelector(".deploy-pack")!.nextElementSibling).not.toBeNull();
+  const paused = previewSection({ ...idle, value: { local: true, site: "dist", live: "https://ydp-1.yoke-is.workers.dev", pack: { ...pack, state: "paused" } } }, vi.fn(), vi.fn())!;
+  expect(paused.querySelector(".deploy-pack.paused")!.textContent).toContain("Paused: there weren't enough Yoke credits");
+  expect(paused.textContent).toContain("Paused at its public preview address.");
+  expect(paused.textContent).not.toContain("Live at");
+  // Paused by the relay's word even when this Mac's log has no live preview: the lines agree.
+  const pausedHere = previewSection({ ...idle, value: { local: true, site: "dist", live: null, pack: { ...pack, state: "paused" } } }, vi.fn(), vi.fn())!;
+  expect(pausedHere.textContent).toContain("Paused at its public preview address.");
+  expect(pausedHere.textContent).not.toContain("Publishes dist/");
+  expect(paused.querySelector<HTMLButtonElement>(".deploy-site")!.disabled).toBe(false);
+  expect(previewSection({ ...idle, value: { local: true, site: null, live: null, pack } }, vi.fn(), vi.fn())!.querySelector(".deploy-pack")).toBeNull();
+});
+it("doesn't offer Roll back while the preview is paused: it would put the unpaid site back up", () => {
+  const value = { local: true, site: "dist", live: "https://ydp-1.yoke-is.workers.dev", can_roll_back: true };
+  const pack = { paid_until: null, price_credits: 5 };
+  const paused = previewSection({ ...idle, value: { ...value, pack: { ...pack, state: "paused" as const } } }, vi.fn(), vi.fn(), null, vi.fn())!;
+  expect(paused.querySelector(".deploy-roll-back")).toBeNull();
+  expect(paused.querySelector(".deploy-site")).not.toBeNull();
+  const live = previewSection({ ...idle, value: { ...value, pack: { ...pack, state: "live" as const } } }, vi.fn(), vi.fn(), null, vi.fn())!;
+  expect(live.querySelector(".deploy-roll-back")!.textContent).toBe("Roll back");
+});
 it("offers Roll back only with an earlier upload live, and Undo roll back right after one", () => {
   const live = { local: true, site: "dist", live: "https://ydp-1.yoke-is.workers.dev" };
   expect(previewSection({ ...idle, value: { ...live, can_roll_back: false } }, vi.fn(), vi.fn(), null, vi.fn())!.querySelector(".deploy-roll-back")).toBeNull();
