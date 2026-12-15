@@ -89,12 +89,24 @@ pub struct BeadDetail {
     pub comments: Vec<Comment>,
 }
 
-/// Each project's latest bead list, under the `store_key` it was read at.
-pub(crate) type ListCache = std::collections::HashMap<String, (Vec<u8>, Vec<Bead>)>;
+/// Each project's latest bead list, under the `store_key` it was read at, with its version.
+pub(crate) type ListCache = std::collections::HashMap<String, (Vec<u8>, String, Vec<Bead>)>;
 
 /// Every bead in the project, closed ones included. A local project whose bd store hasn't
 /// changed since the last read gets that read again without running `bd` (~0.9 CPU-s a run).
 pub fn list(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
+    Ok(list_since(b, project, None)?.1.unwrap_or_default())
+}
+
+/// The list's version, and the list itself unless the caller already holds that version
+/// (`known`): an unchanged list of a few thousand beads is ~2 MB the window needn't parse
+/// again. The version is a hash of bd's answer, so a store change that leaves the answer
+/// as it was is still "unchanged", and any change to it is a new version.
+pub fn list_since(
+    b: &KitchenBridge,
+    project: &Project,
+    known: Option<&str>,
+) -> Result<(String, Option<Vec<Bead>>)> {
     // Taken before bd runs: a write that lands during the run changes the key, so the next
     // read runs bd again instead of keeping a list from before that write.
     let key = project
@@ -107,22 +119,39 @@ pub fn list(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&project.id)
-            .filter(|(k, _)| k == key)
-            .map(|(_, beads)| beads.clone());
-        if let Some(beads) = cached {
-            b.note_idle(&project.id, is_idle(&beads));
-            return Ok(beads);
+            .filter(|(k, _, _)| k == key)
+            .map(|(_, version, beads)| {
+                let held = known == Some(version.as_str());
+                (
+                    version.clone(),
+                    is_idle(beads),
+                    (!held).then(|| beads.clone()),
+                )
+            });
+        if let Some((version, idle, beads)) = cached {
+            b.note_idle(&project.id, idle);
+            return Ok((version, beads));
         }
     }
     let out = bd(b, project, &["list", "--json", "--all", "--limit", "0"])?;
     let beads = parse_list(&out)?;
+    let version = version_of(&out);
     b.note_idle(&project.id, is_idle(&beads));
     let mut lists = b.bead_lists.lock().unwrap_or_else(|e| e.into_inner());
     match key {
-        Some(key) => lists.insert(project.id.clone(), (key, beads.clone())),
+        Some(key) => lists.insert(project.id.clone(), (key, version.clone(), beads.clone())),
         None => lists.remove(&project.id),
     };
-    Ok(beads)
+    let held = known == Some(version.as_str());
+    Ok((version, (!held).then_some(beads)))
+}
+
+/// A version for one answer of `bd list`. Only compared within this run of the app.
+fn version_of(out: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    out.hash(&mut h);
+    format!("{:016x}", h.finish())
 }
 
 /// What changes whenever the project's embedded Dolt store does: each database's manifest
