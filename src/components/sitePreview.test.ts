@@ -50,6 +50,7 @@ it("shows a failed read, and reads again when Refresh asks", async () => {
   sitePreview(p);
   await vi.waitFor(() => expect(sitePreview(p)?.querySelector("[role=alert]")?.textContent).toContain("Couldn't read this project's site"));
   reloadPreview(p);
+  expect(sitePreview(p)?.querySelector("[role=alert]")?.textContent, "the error stays while it rereads").toContain("Couldn't read");
   await vi.waitFor(() => expect(sitePreview(p)?.querySelector(".deploy-site")).toBeTruthy());
   expect(sitePreview(p)?.querySelector("[role=alert]")).toBeNull();
 });
