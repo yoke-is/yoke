@@ -935,7 +935,6 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("voice_start", "use voice"),
     ("voice_prepare", "use voice"),
     ("voice_enroll", "use voice"),
-    ("tts_speak", "read a reply aloud"),
     ("env_backup", "back up to 1Password"),
     ("memory_read", "update Memory"),
     ("tts_charge", "read a reply aloud"),
@@ -1126,9 +1125,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "room_delete",
     "env_undo_restore",
     "env_delete_replaced",
-    // Read-aloud: the Mac's voice list, and silencing speech.
-    "tts_voices",
-    "tts_stop",
 ];
 
 /// A piece that halts on the stop and starts again on Resume, keeping everything it holds:
