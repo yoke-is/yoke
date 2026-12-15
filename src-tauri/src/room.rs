@@ -290,7 +290,13 @@ pub enum OwnerAsk {
 pub struct GuestAsk {
     pub ask: OwnerAsk,
     pub reply: String,
+    /// When the guest asked (ms since the epoch). The guest stops waiting long before
+    /// `ASK_FRESH_MS`, so an ask the relay's backlog brings later is refused, not done.
+    pub at: u64,
 }
+
+/// How old an Owner's ask may be when the host's app reads it.
+pub const ASK_FRESH_MS: u64 = 2 * 60 * 1000;
 
 /// The host's answer to an Owner's ask, sealed with the ask's reply key.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -302,6 +308,8 @@ pub enum Answer {
 
 /// The frame kind an answer is sealed as, inside its `answered` ack.
 pub const ANSWER: &str = "answer";
+/// How a `send` body that is no message is refused; a host that predates asks says it of one.
+pub const NOT_A_MESSAGE: &str = "not a message";
 /// Why the host turns down an ask from anyone but an admitted Owner.
 pub const OWNERS_ONLY: &str = "Only an Owner the host has let in can invite or admit people";
 
@@ -588,7 +596,7 @@ impl HostRoom {
                     member,
                     &id,
                     Ack::Refused {
-                        error: format!("not a message: {e}"),
+                        error: format!("{NOT_A_MESSAGE}: {e}"),
                     },
                 )]
             }
@@ -665,15 +673,22 @@ impl HostRoom {
             let error = "the ask's reply key isn't one".to_string();
             return vec![self.finish(member, id, Ack::Refused { error })];
         };
-        if self.member(member).is_none() {
-            if let Err(e) = self.refresh(members) {
-                eprintln!("yoke: listing room members: {e}");
-            }
+        let now = crate::chat::now_ms();
+        if now.saturating_sub(a.at) > ASK_FRESH_MS {
+            let error = "That ask is too old; try again".to_string();
+            return vec![self.finish(member, id, Ack::Refused { error })];
         }
+        // The relay's word on roles as of now, not a list from before a demotion.
+        let checked = self.refresh(members);
         let owner = self
             .member(member)
             .is_some_and(|m| m.admitted && m.role == RoomRole::Owner);
-        let (mut frames, done) = if !owner {
+        let (mut frames, done) = if let Err(e) = checked {
+            (
+                Vec::new(),
+                Err(format!("The host's Yoke couldn't check your role ({e})")),
+            )
+        } else if !owner {
             (Vec::new(), Err(OWNERS_ONLY.to_string()))
         } else {
             match &a.ask {
@@ -698,11 +713,7 @@ impl HostRoom {
                     self.revoke(who, members)
                         .map(|()| Answer::Members(self.room.members.clone())),
                 ),
-                OwnerAsk::Members => (
-                    Vec::new(),
-                    self.refresh(members)
-                        .map(|()| Answer::Members(self.room.members.clone())),
-                ),
+                OwnerAsk::Members => (Vec::new(), Ok(Answer::Members(self.room.members.clone()))),
             }
         };
         self.log_ask(member, &a.ask, &done);
