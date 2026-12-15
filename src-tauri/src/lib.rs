@@ -32,6 +32,7 @@ pub mod instructions;
 pub mod kitchens;
 pub mod knightwatch;
 pub mod knightwatch_reviews;
+pub mod knightwatch_runner;
 pub mod knightwatch_setup;
 pub mod limit_move;
 pub mod links;
@@ -3482,6 +3483,22 @@ pub fn run() {
             }
         })
     };
+    // Reviews new PR heads of Automatic projects with the local Knightwatch CLI.
+    let knightwatch_runner = Arc::new(knightwatch_runner::Runner::new(bridge.store().dir()));
+    let knightwatch_loop = {
+        let (b, s, g) = (Arc::clone(&bridge), Arc::clone(&stop), Arc::clone(&guest));
+        let runner = Arc::clone(&knightwatch_runner);
+        presence::PresenceLoop::new(knightwatch_runner::EVERY, move || {
+            if g.mode() != guest::Mode::Host {
+                return;
+            }
+            let paused = || s.is_stopped() || g.mode() != guest::Mode::Host;
+            runner.tick(&knightwatch_runner::Live {
+                bridge: &b,
+                paused: &paused,
+            });
+        })
+    };
     let presence_loop = {
         let (b, t, p) = (
             Arc::clone(&bridge),
@@ -3517,6 +3534,7 @@ pub fn run() {
     onepassword::follow(&stop, &onepassword::GATE);
     let gate = Arc::clone(&stop);
     let closing = Arc::clone(&terminals);
+    let quitting = Arc::clone(&knightwatch_runner);
     let previews = Arc::new(page_preview::Previews::default());
     let stopping_previews = Arc::clone(&previews);
     stop.subscribe(move |stopped| {
@@ -3596,6 +3614,9 @@ pub fn run() {
             }
             stop.govern(Arc::clone(&limit_watch) as Arc<dyn stop::Halt>);
             limit_watch.start();
+            stop.govern(Arc::clone(&knightwatch_runner) as Arc<dyn stop::Halt>);
+            stop.govern(Arc::clone(&knightwatch_loop) as Arc<dyn stop::Halt>);
+            knightwatch_loop.start();
             #[cfg(feature = "voice")]
             stop.govern(
                 Arc::clone(app.state::<Arc<voice::VoiceState>>().inner()) as Arc<dyn stop::Halt>
@@ -3867,8 +3888,14 @@ pub fn run() {
                 closing.close_window(w.label());
             }
         })
-        .run(context)
-        .expect("error while running Yoke");
+        .build(context)
+        .expect("error while running Yoke")
+        .run(move |_, event| {
+            // A review the CLI is running would outlive Yoke; it runs again at the next launch.
+            if let tauri::RunEvent::Exit = event {
+                quitting.quit();
+            }
+        });
 }
 
 #[cfg(test)]
