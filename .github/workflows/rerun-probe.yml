@@ -1,0 +1,27 @@
+name: Re-run artifact probe
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/rerun-probe.yml'
+permissions:
+  contents: read
+jobs:
+  plain:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "${{ github.run_attempt }}" > a.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-plain
+          path: a.txt
+      - run: test "${{ github.run_attempt }}" != 1
+  overwrite:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "${{ github.run_attempt }}" > a.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe-overwrite
+          path: a.txt
+          overwrite: true
+      - run: test "${{ github.run_attempt }}" != 1
