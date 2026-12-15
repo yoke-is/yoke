@@ -291,6 +291,28 @@ pub fn create_project(base: &str, token: &Token, org: &str) -> Result<String, St
     Err(refused.into())
 }
 
+/// The relay's answer to an invite for `role`. A relay from before roles answers with no role and
+/// makes every invite Collaborator, so any other role it didn't confirm is refused.
+fn invite_answer(
+    r: &serde_json::Value,
+    role: crate::room::RoomRole,
+) -> Result<(String, String), String> {
+    let made = match r.get("role") {
+        None => Some(crate::room::RoomRole::Collaborator),
+        Some(v) => v.as_str().and_then(crate::room::RoomRole::parse),
+    };
+    if made != Some(role) {
+        return Err(format!(
+            "Sharing can't make {} invites yet. Try Collaborator.",
+            role.label()
+        ));
+    }
+    match (r["id"].as_str(), r["secret"].as_str()) {
+        (Some(id), Some(secret)) => Ok((id.into(), secret.into())),
+        _ => Err("the relay sent no invite".into()),
+    }
+}
+
 /// The host-only routes of one room, signed with the host's Clerk access token.
 pub struct Api {
     url: String,
@@ -318,10 +340,7 @@ impl Api {
             .map_err(identity)?
             .into_json()
             .map_err(|e| e.to_string())?;
-        match (r["id"].as_str(), r["secret"].as_str()) {
-            (Some(id), Some(secret)) => Ok((id.into(), secret.into())),
-            _ => Err("the relay sent no invite".into()),
-        }
+        invite_answer(&r, role)
     }
 
     /// Withdraw an invite; one already gone is fine.
@@ -688,6 +707,25 @@ mod tests {
     use crate::room::Ack;
     use std::net::TcpListener;
     use std::sync::mpsc;
+
+    #[test]
+    fn an_invite_is_used_only_when_the_relay_made_the_role_asked_for() {
+        use crate::room::RoomRole::*;
+        let made = |v: serde_json::Value, role| invite_answer(&v, role);
+        let ok = serde_json::json!({"id": "i1", "secret": "s1", "role": "viewer"});
+        assert_eq!(made(ok, Viewer), Ok(("i1".into(), "s1".into())));
+        // A relay from before roles makes Collaborator invites only.
+        let old = serde_json::json!({"id": "i1", "secret": "s1"});
+        assert!(made(old.clone(), Collaborator).is_ok());
+        assert_eq!(
+            made(old, Viewer),
+            Err("Sharing can't make Viewer invites yet. Try Collaborator.".into())
+        );
+        for other in ["owner", "admin"] {
+            let v = serde_json::json!({"id": "i1", "secret": "s1", "role": other});
+            assert!(made(v, Viewer).is_err(), "{other}");
+        }
+    }
 
     #[test]
     fn sharing_throttle_is_explained_without_raw_http_details() {

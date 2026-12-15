@@ -649,7 +649,7 @@ describe("invites", () => {
     expect(Object.fromEntries(members.map((m: Msg) => [m.id, m.role]))).toEqual({ [ada]: "collaborator", [bob]: "viewer", [cy]: "owner" });
   });
 
-  it("a member who redeems a second invite takes its role, with no second member frame", async () => {
+  it("a member who redeems a second invite takes its role, and the host is told only when it changes", async () => {
     const r = await createRoom();
     const host = await authed(r.room, r.hostToken);
     const ada = seat(r.org, "Ada");
@@ -658,6 +658,8 @@ describe("invites", () => {
       ((await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { role } })).json()) as Msg).secret;
     expect((await redeem(r.room, await mint("viewer"), tok)).status).toBe(201);
     expect(await host.next()).toMatchObject({ type: "member", member: ada, role: "viewer" });
+    expect((await redeem(r.room, await mint("owner"), tok)).status).toBe(201);
+    expect(await host.next()).toMatchObject({ type: "member", member: ada, role: "owner" });
     expect((await redeem(r.room, await mint("owner"), tok)).status).toBe(201);
     await host.quiet();
     const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;

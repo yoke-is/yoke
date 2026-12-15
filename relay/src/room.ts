@@ -321,15 +321,15 @@ export class Room extends DurableObject<RoomEnv> {
     if (!won) return error("invite_used_or_unknown", 403);
     this.remember(member, caller.person);
     const role = invite.role;
-    const added = !this.sql.exec("SELECT 1 FROM members WHERE id = ?", member).toArray().length;
+    const was = this.sql.exec<{ role: RoomRole }>("SELECT role FROM members WHERE id = ?", member).toArray()[0];
     // A member redeeming a newer invite takes the role the host gave that one.
     this.sql.exec(
       "INSERT INTO members (id, created, role) VALUES (?1, ?2, ?3) ON CONFLICT (id) DO UPDATE SET role = ?3", member, Date.now(), role,
     );
     const { name, email } = caller.person;
-    // So the host can offer Admit without polling /members. It ages out of the backlog like any frame,
-    // so a host back after longer than that reads /members once after its hello.
-    if (added) {
+    // So the host can offer Admit, and show the role, without polling /members. It ages out of the
+    // backlog like any frame, so a host back after longer than that reads /members once after its hello.
+    if (!was || was.role !== role) {
       this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name, email, role });
       await this.schedule();
     }

@@ -54,8 +54,7 @@ pub struct Frame {
     pub role: Option<RoomRole>,
 }
 
-/// What a guest may do in the room, set by the invite they redeemed: Owner everything,
-/// Collaborator add but not delete, Viewer only look. The relay enforces it.
+/// A guest's role in the room, set by the invite they redeemed: Owner, Collaborator or Viewer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RoomRole {
@@ -65,6 +64,26 @@ pub enum RoomRole {
     /// Also any role a newer relay names that this app doesn't know: the least it may do.
     #[serde(other)]
     Viewer,
+}
+
+impl RoomRole {
+    /// The role the UI asked for, strictly: an unknown name is an error, never a quiet Viewer.
+    pub fn parse(s: &str) -> Option<RoomRole> {
+        match s {
+            "owner" => Some(RoomRole::Owner),
+            "collaborator" => Some(RoomRole::Collaborator),
+            "viewer" => Some(RoomRole::Viewer),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            RoomRole::Owner => "Owner",
+            RoomRole::Collaborator => "Collaborator",
+            RoomRole::Viewer => "Viewer",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

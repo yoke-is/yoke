@@ -9,12 +9,12 @@ import type { Project, UiError } from "./logic";
 import type { ChatEvent } from "./thread";
 import { signedIn } from "./signin";
 
-/** What a guest may do in the room, set by the invite they opened. The relay enforces it. */
+/** A guest's role in the room, set by the invite they opened. */
 export type RoomRole = "owner" | "collaborator" | "viewer";
-export const ROLES: readonly { role: RoomRole; label: string; does: string }[] = [
-  { role: "owner", label: "Owner", does: "Full access" },
-  { role: "collaborator", label: "Collaborator", does: "Can add, not delete" },
-  { role: "viewer", label: "Viewer", does: "Can only view" },
+export const ROLES: readonly { role: RoomRole; label: string }[] = [
+  { role: "owner", label: "Owner" },
+  { role: "collaborator", label: "Collaborator" },
+  { role: "viewer", label: "Viewer" },
 ];
 const roleLabel = (r: RoomRole | undefined) => ROLES.find((x) => x.role === r)?.label ?? "Collaborator";
 
@@ -128,8 +128,8 @@ async function invite(p: Project, bead?: string) {
 function rolePicker(p: Project): HTMLSelectElement {
   const pick = h(
     "select",
-    { class: "room-role", "aria-label": "Invite as", title: "What the person you invite can do" },
-    ...ROLES.map((r) => h("option", { value: r.role, title: r.does }, r.label)),
+    { class: "room-role", "aria-label": "Invite as" },
+    ...ROLES.map((r) => h("option", { value: r.role }, r.label)),
   ) as HTMLSelectElement;
   pick.value = inviteRoles.get(p.id) ?? "collaborator";
   pick.addEventListener("change", () => inviteRoles.set(p.id, pick.value as RoomRole));
