@@ -36,8 +36,9 @@ export interface MessageMenuReference {
 
 export function msgMenu(text: () => string | Promise<string>, reference?: MessageMenuReference): HTMLElement {
   const item = (app: DesktopApp) => {
-    const b = button(`Draft in ${MENU_NAME[app]}`, () => (close(), void draft(app, text())), "item");
+    const b = button(MENU_NAME[app], () => (close(), void draft(app, text())), "item");
     b.setAttribute("role", "menuitem");
+    b.setAttribute("aria-label", `Draft in ${MENU_NAME[app]}`);
     b.title = "Prepares this message in the desktop app. Long messages go on your clipboard to paste there.";
     return b;
   };
@@ -57,13 +58,17 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
     return h("div", { class: "message-menu-id", role: "none" }, idPill, copyId);
   };
   const summary = h("summary", { class: "more", "aria-label": "More", title: "More" }, icon(Ellipsis, 14));
-  const items = h("div", { class: "items", role: "menu" }, item("grok"), item("codex"), h("p", { class: "draft-help", role: "none" }, "You send it in the other app. Claude desktop isn't available from this menu."));
+  const items = h("div", { class: "items", role: "menu" }, item("grok"), item("codex"));
   const menu = h("details", { class: "msg-menu" }, summary, items) as HTMLDetailsElement;
-  if (reference) {
-    menu.addEventListener("toggle", () => {
-      if (menu.open && !items.querySelector(".message-menu-id")) items.prepend(...[replyItem(reference), idRow(reference)].filter((n) => n !== null));
-    });
-  }
+  // A long thread has one menu per message; explanatory markup is needed only on opening.
+  menu.addEventListener("toggle", () => {
+    if (!menu.open) return;
+    if (!items.querySelector(".draft-more")) {
+      items.prepend(h("p", { class: "draft-label", role: "none" }, "Draft"));
+      items.append(h("details", { class: "draft-more", role: "none" }, h("summary", { role: "menuitem", "aria-label": "More about drafting" }, "More"), h("p", { class: "draft-help", role: "none" }, "You send it in the other app. Claude desktop isn't available from this menu.")));
+    }
+    if (reference && !items.querySelector(".message-menu-id")) items.prepend(...[replyItem(reference), idRow(reference)].filter((n) => n !== null));
+  });
   const close = () => (menu.open = false);
   menu.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && menu.open) {

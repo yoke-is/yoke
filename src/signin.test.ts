@@ -289,32 +289,29 @@ it("offers only the project-specific sign-in action and welcomes the automatical
   expect(identity.textContent).not.toMatch(/team|owner/i);
 });
 
-it("a saved org-less session continues authorization before room creation", async () => {
+it("a signed-in person on no team goes straight to sharing, with no second sign-in", async () => {
   const p = { ...project, id: "old-personal-session" };
   await loadRoom(null, p.id);
-  let completed = false;
   app.call.mockImplementation(async (cmd: string) => {
     if (cmd === "auth_person") return { ...ANA, org: null, org_name: null };
-    if (cmd === "auth_sign_in") { completed = true; return { ...ANA, org: "org_first", org_name: "Yoke project" }; }
     if (cmd === "room_view") return null;
-    if (cmd === "room_create") { expect(completed).toBe(true); return { online: true, hold: false, members: [], held: [] }; }
+    if (cmd === "room_create") return { online: true, hold: false, members: [], held: [] };
     return true;
   });
   await loadPerson(); app.call.mockClear();
   click(roomFacts(p), "Invite someone to this project");
-  expect(calls()).not.toContain("room_create");
-  expect(signInOverlay()!.textContent).not.toMatch(/team|ask.*owner/i);
-  await signInFromStep("Sign in to share the Site project");
+  await settle();
   expect(calls()).toContain("room_create");
+  expect(calls()).not.toContain("auth_sign_in");
+  expect(signInOverlay()).toBeNull();
 });
-it("does not create a room if completed authorization still has no organization grant", async () => {
+it("shares after a sign-in that brought no organization, and never says to sign in again", async () => {
   const p = { ...project, id: "missing-org-grant" };
   await loadRoom(null, p.id, { ...ANA, org: null, org_name: null });
   click(roomFacts(p), "Invite someone to this project");
   click(signInOverlay()!, "Sign in"); await settle();
-  expect(calls()).not.toContain("room_create");
-  expect(signInOverlay()!.textContent).toContain("didn't include project access. Sign in again");
-  expect(signInOverlay()!.textContent).not.toMatch(/team|ask.*owner|in a moment/i);
+  expect(calls()).toContain("room_create");
+  expect(signInOverlay()).toBeNull();
 });
 it("only a sign-in for sharing goes through the page that sets up project access", async () => {
   const signIns = () => app.call.mock.calls.filter((c) => c[0] === "auth_sign_in").map((c) => c[1]);

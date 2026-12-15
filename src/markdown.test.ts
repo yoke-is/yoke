@@ -196,6 +196,34 @@ describe("bare URLs", () => {
     expect(parse("**https://x.test/a**—done")).toEqual([{ kind: "strong", children: [url("https://x.test/a")] }, text("—done")]);
   });
 
+  it("link a bare domain, with or without a path, to its https address, shown as written", () => {
+    const site = (shown: string, href = `https://${shown}`): Inline => ({ kind: "link", href, children: [text(shown)] });
+    expect(parse("Open yoke.is now")).toEqual([text("Open "), site("yoke.is"), text(" now")]);
+    expect(parse("See docs.yoke.is/docs/agents#limits.")).toEqual([text("See "), site("docs.yoke.is/docs/agents#limits"), text(".")]);
+    expect(parse("(github.com/yoke-is/yoke)")).toEqual([text("("), site("github.com/yoke-is/yoke"), text(")")]);
+    expect(parse("**Yoke.is**")).toEqual([{ kind: "strong", children: [site("Yoke.is")] }]);
+  });
+
+  it("leave file names, versions, emails and paths as text", () => {
+    for (const plain of [
+      "edit main.rs and README.md",
+      "open Yoke.app",
+      "run install.sh",
+      "use package.json, e.g. this",
+      "v0.1.17 shipped",
+      "mail a@yoke.is",
+      "see src/yoke.is/x",
+      "a-yoke.io-b",
+    ])
+      expect(parse(plain).some(n => n.kind === "link"), plain).toBe(false);
+  });
+
+  it("stay fast on long runs of dotted words", () => {
+    expect(fast("a.".repeat(30000) + "com")).toBeLessThan(BUDGET_MS);
+    expect(fast("a-".repeat(30000) + "a.com")).toBeLessThan(BUDGET_MS);
+    expect(fast("x.com/" + "a".repeat(5000) + ".")).toBeLessThan(BUDGET_MS);
+  });
+
   it("stay fast on long runs", () => {
     expect(fast("https://x.test/" + ")".repeat(60000))).toBeLessThan(BUDGET_MS);
     expect(fast("https://x.test/" + "a".repeat(5000) + ".")).toBeLessThan(BUDGET_MS);
