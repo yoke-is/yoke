@@ -9,7 +9,8 @@ import { openDialog } from "./dialogs";
 import { icon, iconButton, MemoryIcon } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
-import { needsYouStepper, needsYouTasks, stepNeedsYou } from "./needsYouTasks";
+import { needsYouTasks } from "./needsYouTasks";
+import { needsYouCount, needsYouStepper } from "./needsYouStepper";
 import { stopButton } from "../stop";
 import { withShortcut } from "../shortcuts";
 import { BotPlus, MessageSquare, Monitor, SquareKanban, UserPlus, Rocket } from "lucide";
@@ -57,19 +58,12 @@ export function toolbar(): HTMLElement {
     tab.setAttribute("title", label);
     withShortcut(tab, v);
     const b = withContext(tab, controlContext(says, p));
-    // Red counts only the tasks a person must act on; otherwise amber counts tasks waiting on work.
-    const shown = needs || blocked;
-    if (v === "board" && shown) {
-      const badge = h("span", { class: needs ? "badge" : "badge waiting", "aria-hidden": "true" }, shown > 99 ? "99+" : String(shown));
-      // The red count steps through the tasks that need the person; the rest of the tab opens the board.
-      if (needs) {
-        badge.title = "Go through the tasks that need you";
-        badge.addEventListener("click", (e) => { e.stopPropagation(); stepNeedsYou(p.id); });
-      }
-      b.append(badge);
-    }
+    // Red counts only the tasks a person must act on, as its own button after the tab that steps
+    // through them; otherwise amber counts tasks waiting on work.
+    if (v === "board" && blocked && !needs) b.append(h("span", { class: "badge waiting", "aria-hidden": "true" }, blocked > 99 ? "99+" : String(blocked)));
     b.setAttribute("aria-pressed", String(state.view === v));
     toggle.append(b);
+    if (v === "board" && needs) toggle.append(needsYouCount(p.id, needs));
   }
   const stepper = needsYouStepper(p.id);
   if (stepper) toggle.append(stepper);
