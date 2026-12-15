@@ -3017,6 +3017,7 @@ mod tests {
             room: ROOM.into(),
             key: String::new(),
             secret: "inv".into(),
+            name: String::new(),
         };
         let said = |status, body| {
             let (base, t) = http_once(status, body);
