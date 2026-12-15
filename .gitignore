@@ -37,7 +37,8 @@ src-tauri/binaries/
 dist-mobile/
 src-tauri-ios/gen/
 
-# Beads / Dolt files (added by bd init)
+# Beads: the task tracker is private and lives outside this repo
+.beads/
 .dolt/
 *.db
 .beads-credential-key
