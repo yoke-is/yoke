@@ -3,16 +3,18 @@
 //
 //   node scripts/fake-clerk.mjs <dir> [port]
 //
-// It makes an RSA keypair, serves the one Backend API route the relay asks
-// (GET /v1/organizations/<org>/memberships?user_id=), and writes:
+// It makes an RSA keypair, serves the Backend API routes the relay asks
+// (GET /v1/organizations/<org>/memberships?user_id= and GET /v1/users/<id>), and writes:
 //   <dir>/relay.env  the relay's Clerk settings, for `npx wrangler dev --env-file <dir>/relay.env`
 //   <dir>/app.env    YOKE_TEST_ORG and an access token for a host and a guest in that org
+//   <dir>/host.json, <dir>/visitor.json  {token, org, exp} for the host and for a person on
+//                    another team (org_fake_other), for checks that need two teams
 // Then it keeps serving until stopped. Nothing it makes is a real secret.
 import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { SignJWT, importPKCS8 } from "jose";
+import { SignJWT, decodeJwt, importPKCS8 } from "jose";
 
 const [dir, port = "8799"] = process.argv.slice(2);
 if (!dir) {
@@ -23,17 +25,22 @@ if (!dir) {
 const ISSUER = "https://fake-clerk.test";
 const AUDIENCE = "fake_client";
 const ORG = "org_fake";
+const OTHER_ORG = "org_fake_other";
 const SECRET = "sk_test_fake";
 const PEOPLE = {
   user_host: { first_name: "Hana", last_name: "Host", identifier: "hana@example.com", role: "org:admin" },
   user_guest: { first_name: "Gus", last_name: "Guest", identifier: "gus@example.com", role: "org:member" },
+  user_visitor: { first_name: "Vera", last_name: "Visitor", identifier: "vera@example.com", role: "org:admin", org: OTHER_ORG },
 };
+// Own keys only: an id such as "constructor" is nobody.
+const person = (user) => (Object.hasOwn(PEOPLE, user) ? PEOPLE[user] : undefined);
+const orgOf = (user) => person(user)?.org ?? ORG;
 
 const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const pem = publicKey.export({ type: "spki", format: "pem" });
 const key = await importPKCS8(privateKey.export({ type: "pkcs8", format: "pem" }), "RS256");
 const token = (user) =>
-  new SignJWT({ org_id: ORG, client_id: AUDIENCE })
+  new SignJWT({ org_id: orgOf(user), client_id: AUDIENCE })
     .setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
     .setSubject(user)
     .setIssuer(ISSUER)
@@ -49,12 +56,22 @@ const server = createServer((req, res) => {
     res.end(JSON.stringify(body));
   };
   if (req.headers.authorization !== `Bearer ${SECRET}`) return send(401, { errors: [{ code: "unauthorized" }] });
+  const u = url.pathname.match(/^\/v1\/users\/([^/]+)$/);
+  if (u) {
+    const id = u[1];
+    const p = person(id);
+    console.log(`profile ${id}: ${p ? "found" : "not found"}`);
+    if (!p) return send(404, { errors: [{ code: "resource_not_found" }] });
+    const email = { id: `idn_${id}`, email_address: p.identifier };
+    return send(200, { id, first_name: p.first_name, last_name: p.last_name, primary_email_address_id: email.id, email_addresses: [email] });
+  }
   if (!m) return send(404, { errors: [{ code: "resource_not_found" }] });
-  if (m[1] !== ORG) return send(404, { errors: [{ code: "resource_not_found" }] });
+  if (m[1] !== ORG && m[1] !== OTHER_ORG) return send(404, { errors: [{ code: "resource_not_found" }] });
   const user = url.searchParams.get("user_id");
-  const p = PEOPLE[user];
-  const data = p ? [{ role: p.role, public_user_data: { user_id: user, ...p } }] : [];
-  console.log(`membership ${user}: ${p ? "member" : "not a member"}`);
+  const { org, ...p } = person(user) ?? {};
+  const member = !!person(user) && orgOf(user) === m[1];
+  const data = member ? [{ role: p.role, public_user_data: { user_id: user, ...p } }] : [];
+  console.log(`membership ${user} in ${m[1]}: ${member ? "member" : "not a member"}`);
   send(200, { data, total_count: data.length });
 });
 server.listen(Number(port), "127.0.0.1", async () => {
@@ -74,5 +91,9 @@ server.listen(Number(port), "127.0.0.1", async () => {
     `export YOKE_TEST_GUEST_TOKEN=${await token("user_guest")}`,
   ];
   writeFileSync(join(dir, "app.env"), appEnv.join("\n") + "\n", { mode: 0o600 });
-  console.log(`fake Clerk on http://127.0.0.1:${port}; wrote ${join(dir, "relay.env")} and ${join(dir, "app.env")}`);
+  for (const [file, user] of [["host.json", "user_host"], ["visitor.json", "user_visitor"]]) {
+    const signed = await token(user);
+    writeFileSync(join(dir, file), JSON.stringify({ token: signed, org: orgOf(user), exp: decodeJwt(signed).exp }) + "\n", { mode: 0o600 });
+  }
+  console.log(`fake Clerk on http://127.0.0.1:${port}; wrote relay.env, app.env, host.json and visitor.json in ${dir}`);
 });
