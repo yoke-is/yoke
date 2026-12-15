@@ -21,4 +21,10 @@
 .deploy-kw-state.approved { color: var(--ok); }
 .deploy-kw-state.changes_requested, .deploy-kw-state.failed { color: var(--danger); }
 .deploy-kw-probes { margin: 4px 0 0; padding-left: 18px; }
+.deploy-preview { margin: 20px 0 0; max-width: 720px; }
+.deploy-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.deploy-site, .deploy-take-down { border: 1px solid var(--rule); padding: 7px 12px; border-radius: 6px; }
+.deploy-site { background: var(--amber); border-color: transparent; color: #15140f; }
+.deploy-site:disabled, .deploy-take-down:disabled { opacity: 0.6; }
+.deploy-live { overflow-wrap: anywhere; }
 @media (max-width: 900px) { .deploy-view { padding: 20px; } }

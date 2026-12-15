@@ -175,6 +175,21 @@ describe('error reporting', () => {
     expect(document.querySelector('[role="alert"]')!.textContent).not.toBe('');
     warn.mockRestore();
   });
+  it('says sign-in is unavailable when Clerk blocks the page, and blames the email only for an email error', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const alertFor = async (code: string) => {
+      document.body.innerHTML = '<h1></h1><p role="alert"></p><form><input type="email" name="email" required value="person@example.test"><button type="submit">Sign up</button></form><a class="switch" href="#">or log in</a>';
+      const create = vi.fn().mockRejectedValue({ errors: [{ code }] });
+      mountEmailPage({ client: { signIn: { create }, signUp: { create: vi.fn() } } }, { issuer: 'https://clerk.example.test', client: 'desktop', home: 'https://yoke.is/' });
+      document.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+      const alert = document.querySelector('[role="alert"]')!;
+      await vi.waitFor(() => expect(alert.textContent).not.toBe(''));
+      return alert.textContent;
+    };
+    expect(await alertFor('action_blocked')).toBe('Sign-in is unavailable right now. Try again shortly.');
+    expect(await alertFor('form_param_format_invalid')).toBe('Could not send a code. Check your email address and try again.');
+    warn.mockRestore();
+  });
 });
 
 describe("Clerk's bot protection check", () => {
