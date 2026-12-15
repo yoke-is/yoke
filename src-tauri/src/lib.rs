@@ -968,8 +968,26 @@ struct CiState {
 async fn starter_ci_state(b: State<'_, Bridge>, id: String) -> R<CiState> {
     blocking(&b, move |b| {
         let p = b.store().get_project(&id)?;
-        let pending = starter_ci::pending(b.store(), &id);
-        let planned = starter_ci::read_project(b, &p).and_then(|f| f.plan());
+        let gh = starter_ci::gh_on(b, &p);
+        let mut pending = starter_ci::pending(b.store(), &id);
+        // A pull request merged or closed on GitHub isn't Yoke's to show as open any more.
+        if let Some(starter_ci::Entry {
+            repo: Some(repo),
+            pr: Some(pr),
+            ..
+        }) = &pending
+        {
+            if let Some(done) = starter_ci::settled(&gh, repo, *pr) {
+                let action = match done {
+                    starter_ci::Outcome::Merged { .. } => "merged",
+                    _ => "closed",
+                };
+                starter_ci::log(b.store(), &id, action, &done, limit_move::now_secs());
+                pending = None;
+            }
+        }
+        let planned =
+            starter_ci::read_project(b, &p).and_then(|f| starter_ci::plan_on_github(&gh, &f));
         let (plan, reason) = match planned {
             Ok(plan) => (Some(plan), None),
             Err(reason) => (None, Some(reason)),
