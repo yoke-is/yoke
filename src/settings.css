@@ -86,3 +86,6 @@
 .settings-more { margin: 6px 0 10px; }
 .settings-more > summary { cursor: pointer; color: var(--ink-2); }
 .settings-more[open] > summary { margin-bottom: 8px; }
+.settings .knightwatch .setup { display: inline-block; margin: 0 0 8px; padding: 1px 8px; border-radius: 6px; background: var(--amber); font-weight: 600; }
+.settings .knightwatch .warn { color: var(--danger); }
+.settings .knightwatch-mode { flex-direction: row; align-items: center; justify-content: space-between; max-width: 28em; }

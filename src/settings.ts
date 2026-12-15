@@ -11,6 +11,7 @@ import { autoRetire } from "./agents";
 import { saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
 import { accountsSection } from "./accounts";
+import { knightwatchSection } from "./knightwatchSettings";
 import { phoneSection } from "./phone";
 import { roomListSection } from "./roomList";
 import { onePasswordSection } from "./onePassword";
@@ -194,6 +195,7 @@ export function settingsView(call: Call): HTMLElement {
   const readAloud = readAloudSection(call);
   disposeAi = () => { ai.dispose(); readAloud.dispose(); };
   const accounts = accountsSection(call);
+  const knightwatch = knightwatchSection(call, () => state.projects);
   const capacity = capacitySection(call);
   const phone = phoneSection(call);
   const roomList = roomListSection(call);
@@ -486,6 +488,7 @@ export function settingsView(call: Call): HTMLElement {
         keyControl,
         momentNoise(call, state.projects),
       ),
+      knightwatch,
       onePassword,
       h("section", {},
         h("h2", {}, "What leaves the Mac"),
