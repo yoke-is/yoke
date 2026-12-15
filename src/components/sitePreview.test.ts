@@ -97,6 +97,54 @@ it("shows a failed read, and reads again when Refresh asks", async () => {
   answer({ local: true, site: "dist", live: null });
   await vi.waitFor(() => expect(sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.disabled).toBe(false));
 });
+it("offers Roll back only with an earlier upload live, and Undo roll back right after one", () => {
+  const live = { local: true, site: "dist", live: "https://ydp-1.yoke-is.workers.dev" };
+  expect(previewSection({ ...idle, value: { ...live, can_roll_back: false } }, vi.fn(), vi.fn(), null, vi.fn())!.querySelector(".deploy-roll-back")).toBeNull();
+  expect(previewSection({ ...idle, value: { ...live, live: null, can_roll_back: true } }, vi.fn(), vi.fn(), null, vi.fn())!.querySelector(".deploy-roll-back")).toBeNull();
+  const back = vi.fn();
+  const view = previewSection({ ...idle, value: { ...live, can_roll_back: true } }, vi.fn(), vi.fn(), null, back)!;
+  const btn = view.querySelector<HTMLButtonElement>(".deploy-roll-back")!;
+  expect(btn.textContent).toBe("Roll back");
+  btn.click();
+  expect(back).toHaveBeenCalledTimes(1);
+  const after = previewSection({ ...idle, value: { ...live, can_roll_back: true, history: [{ at: 2, project: "p", action: "roll_back", ok: true, url: live.live }] } }, vi.fn(), vi.fn(), null, vi.fn())!;
+  expect(after.querySelector(".deploy-roll-back")!.textContent).toBe("Undo roll back");
+  expect(previewSection({ ...idle, busy: "rolling_back", value: { ...live, can_roll_back: true } }, vi.fn(), vi.fn(), null, vi.fn())!.querySelector<HTMLButtonElement>(".deploy-roll-back")!.disabled).toBe(true);
+});
+it("lists the project's deploys newest first, with who, which commit, when and where", () => {
+  const at = Date.now() / 1000;
+  const view = previewSection({ ...idle, value: { local: true, site: "dist", live: "https://ydp-1.yoke-is.workers.dev", history: [
+    { at, project: "p", action: "deploy", ok: true, url: "https://ydp-1.yoke-is.workers.dev", by: "Ada", commit: "3f2a9c4" },
+    { at: at - 7200, project: "p", action: "take_down", ok: true },
+  ] } }, vi.fn(), vi.fn())!;
+  expect([...view.querySelectorAll(".deploy-history li")].map(li => li.textContent)).toEqual([
+    "Deployed 3f2a9c4 · Ada · just now · ydp-1.yoke-is.workers.dev",
+    "Taken down · 2 h ago",
+  ]);
+  expect(previewSection({ ...idle, value: { local: true, site: "dist", live: null } }, vi.fn(), vi.fn())!.querySelector(".deploy-history")).toBeNull();
+});
+it("rolls back through the relay, keeps the address, and reads the new history", async () => {
+  const p = { id: "site-back" } as Project;
+  const url = "https://ydp-5.yoke-is.workers.dev";
+  let rolled = false;
+  vi.mocked(call).mockImplementation(async (cmd: string) => {
+    if (cmd === "site_roll_back") { rolled = true; return { at: 3, project: "site-back", action: "roll_back", ok: true, url, undo: "roll back again" }; }
+    return { local: true, site: "dist", live: url, can_roll_back: true, history: rolled
+      ? [{ at: 3, project: "site-back", action: "roll_back", ok: true, url }, { at: 2, project: "site-back", action: "deploy", ok: true, url }]
+      : [{ at: 2, project: "site-back", action: "deploy", ok: true, url }] };
+  });
+  sitePreview(p);
+  await vi.waitFor(() => expect(sitePreview(p)?.querySelector(".deploy-roll-back")?.textContent).toBe("Roll back"));
+  sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-roll-back")!.click();
+  await vi.waitFor(() => expect(sitePreview(p)!.querySelector(".deploy-roll-back")?.textContent).toBe("Undo roll back"));
+  expect(call).toHaveBeenCalledWith("site_roll_back", { id: "site-back" });
+  expect(sitePreview(p)!.querySelector(".deploy-live")?.textContent).toBe("ydp-5.yoke-is.workers.dev");
+  expect(sitePreview(p)!.querySelectorAll(".deploy-history li")).toHaveLength(2);
+  vi.mocked(call).mockResolvedValue({ at: 4, project: "site-back", action: "roll_back", ok: false, reason: "There's no earlier upload to roll back to." });
+  sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-roll-back")!.click();
+  await vi.waitFor(() => expect(sitePreview(p)!.querySelector("[role=alert]")?.textContent).toBe("There's no earlier upload to roll back to."));
+  expect(sitePreview(p)!.querySelector(".deploy-live")?.textContent, "a refused rollback leaves the preview as it was").toBe("ydp-5.yoke-is.workers.dev");
+});
 const sha = "0123456789abcdef0123456789abcdef01234567";
 const checks = (c: Partial<HeadChecks>): HeadChecks => ({ sha, state: "passing", failing: [], pending: [], ...c });
 it("warns next to Deploy when the head's checks are failing, and still lets it deploy", () => {

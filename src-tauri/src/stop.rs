@@ -1015,6 +1015,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("capacity_estimate", "estimate available room"),
     ("site_deploy", "deploy a preview"),
     ("site_take_down", "take a preview down"),
+    ("site_roll_back", "roll a preview back"),
     ("starter_ci_open", "open a pull request"),
     ("starter_ci_close", "close a pull request"),
     ("chat_send", "send to an agent"),
