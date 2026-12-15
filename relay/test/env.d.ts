@@ -4,6 +4,7 @@ declare namespace Cloudflare {
     ROOMS: DurableObjectNamespace<import("../src/room").Room>;
     DIRECTORY: DurableObjectNamespace<import("../src/mail").Directory>;
     MAILBOX: DurableObjectNamespace<import("../src/mail").Mailbox>;
+    DEPLOY_METERS: DurableObjectNamespace<import("../src/deployMeter").DeployMeter>;
     CLERK_ISSUER: string;
     CLERK_AUDIENCE: string;
     TEST_JWT_PRIVATE: string;

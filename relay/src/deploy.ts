@@ -1,5 +1,6 @@
 import { verifyToken } from "./clerk";
 import type { Env } from "./index";
+import { DEPLOY_CREDITS_PER_MONTH } from "./deployMeter";
 
 /** Deploying a person's static site to a preview URL. Off unless DEPLOY_ENABLED is "1", and only
  * for the Clerk user ids in DEPLOY_ALLOWED_USERS: until user sites have an account and domain of
@@ -175,6 +176,27 @@ export async function upload(env: DeployEnv, name: string, files: File[], made: 
   return `https://${name}.${subdomain}.workers.dev`;
 }
 
+// What a preview serves once its credits run out: the same Worker name and address, with the
+// site's files gone and a page that says why. Redeploying replaces it.
+const PAUSED_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Site paused</title></head><body style="font:16px/1.5 system-ui,sans-serif;color:#15140f;max-width:32em;margin:15vh auto;padding:0 24px"><h1 style="font-size:22px">This site is paused</h1><p>Its owner's Yoke credits ran out. It comes back when they deploy it again.</p>${FOOTER}</body></html>`;
+const PAUSED_WORKER = `const PAGE = ${JSON.stringify(PAUSED_PAGE)};
+export default {
+  async fetch() {
+    return new Response(PAGE, { status: 503, headers: { "content-type": "text/html; charset=utf-8", "x-robots-tag": "noindex", "retry-after": "86400", "link": '<${REPORT_URL}>; rel="report"' } });
+  },
+};
+`;
+
+/** Replaces the Worker `name` with the paused page. Its address stays; its files are dropped. */
+export async function pause(env: DeployEnv, name: string): Promise<void> {
+  if (!SCRIPT.test(name)) throw new Error("refusing a script name outside ydp-*");
+  if (!env.CLOUDFLARE_ACCOUNT_ID || !env.CLOUDFLARE_DEPLOY_TOKEN) throw new Error("deploys are not configured");
+  const form = new FormData();
+  form.append("metadata", JSON.stringify({ main_module: "index.js", compatibility_date: COMPATIBILITY_DATE, bindings: [] }));
+  form.append("index.js", new Blob([PAUSED_WORKER], { type: "application/javascript+module" }), "index.js");
+  await cf(env, `/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/scripts/${name}`, { method: "PUT", body: form });
+}
+
 /** Deletes the Worker `name`; one already gone counts as taken down. */
 export async function takeDown(env: DeployEnv, name: string): Promise<void> {
   if (!SCRIPT.test(name)) throw new Error("refusing a script name outside ydp-*");
@@ -183,14 +205,19 @@ export async function takeDown(env: DeployEnv, name: string): Promise<void> {
   });
 }
 
-/** POST /api/deploys/<project> deploys a static bundle; DELETE takes it down. */
+/** POST /api/deploys/<project> deploys a static bundle; DELETE takes it down; GET says whether it
+ * is live or paused, until when it is paid for, and the price. */
 export async function deploys(request: Request, env: Env, path: string): Promise<Response> {
   const project = path.match(/^\/([A-Za-z0-9_-]{1,64})$/)?.[1];
   if (!project) return json({ error: "not_found" }, 404);
-  if (request.method !== "POST" && request.method !== "DELETE") return json({ error: "method_not_allowed" }, 405);
+  if (request.method !== "POST" && request.method !== "DELETE" && request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
   const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
   const person = await verifyToken(bearer, env);
   if (!person) return json({ error: "unauthorized" }, 401);
+  const meterFor = async () => env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(await scriptName(person.user, project)));
+  // Only the caller's own preview, so it answers before the allowlist: a paused site's owner can
+  // always read why, and the price shows before a first deploy.
+  if (request.method === "GET") return json(await (await meterFor()).status(), 200);
   // The allowlist comes before the switch, so a person can be added from the log line of their
   // first refused try, even while deploys are off. The id goes only to the Worker's log.
   if (!allowed(env, person.user)) {
@@ -206,6 +233,7 @@ export async function deploys(request: Request, env: Env, path: string): Promise
     if (request.method === "DELETE") {
       await takeDown(env, name);
       await account.setDeployLive(project, false);
+      await (await meterFor()).takenDown();
       return json({ ok: true }, 200);
     }
     // Refused before the body is read, so an oversized upload never fills the Worker's memory.
@@ -217,6 +245,19 @@ export async function deploys(request: Request, env: Env, path: string): Promise
     if ("error" in parsed) return json({ error: parsed.error, ...(parsed.path ? { path: parsed.path } : {}) }, parsed.status);
     const quota = await account.reserveDeploy(project, new Date().toISOString().slice(0, 10));
     if (!quota.ok) return json({ error: quota.error }, 429);
+    const meter = await meterFor();
+    let paid;
+    try {
+      paid = await meter.beforeDeploy(person.user, project, name);
+    } catch (e) {
+      if (!quota.was_live) await account.setDeployLive(project, false);
+      console.error("deploy charge failed", e instanceof Error ? e.message : e);
+      return json({ error: "credits_unavailable" }, 502);
+    }
+    if (!paid.ok) {
+      if (!quota.was_live) await account.setDeployLive(project, false);
+      return json({ error: "insufficient_credits", price_credits: DEPLOY_CREDITS_PER_MONTH }, 402);
+    }
     let url: string;
     const made = { worker: false };
     try {
@@ -236,6 +277,7 @@ export async function deploys(request: Request, env: Env, path: string): Promise
       }
       throw e;
     }
+    await meter.deployed();
     return json({ url }, 200);
   } catch (e) {
     console.error("deploy failed", e instanceof CloudflareError ? e.message : e);

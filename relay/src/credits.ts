@@ -363,6 +363,10 @@ export class CreditAccount extends DurableObject {
     return { ok: true, was_live: wasLive };
   }
 
+  async isDeployLive(project: string): Promise<boolean> {
+    return ((await this.ctx.storage.get<string[]>("deploys_live")) ?? []).includes(project);
+  }
+
   /** Records whether `project`'s preview is live: false after a takedown or a failed first upload. */
   async setDeployLive(project: string, live: boolean): Promise<void> {
     const list = ((await this.ctx.storage.get<string[]>("deploys_live")) ?? []).filter((p) => p !== project);

@@ -305,6 +305,19 @@ subdomain. Only staging serves this route; production has no `/api/deploys` rout
   is the part a site can't remove). Answers 200 `{ url }`.
 - `DELETE /api/deploys/<project>` deletes that Worker (one already gone counts as done) and
   answers 200 `{ ok: true }`.
+- `GET /api/deploys/<project>` answers the caller's own preview of that project, for anyone signed
+  in (before the allowlist, so the price shows before a first deploy and a paused site's owner can
+  read why): 200 `{ state, paid_until, price_credits }`, where `state` is `none`, `live`, `paused`
+  or `down` and `paid_until` is epoch milliseconds (null before the first deploy).
+- Deploy pack: a live preview costs 5 credits for each 30 days it is up, debited from the person's
+  `CreditAccount` as `deploy:<ydp-name>:<period>` (feature `deploy_pack`), so a retried charge
+  never debits twice. A deploy outside a paid period charges before anything reaches Cloudflare;
+  one inside it (a redeploy, or a deploy after Take down) is free. Each preview has a
+  `DeployMeter` Durable Object (binding `DEPLOY_METERS`) whose alarm renews it when the period
+  ends. At zero credits the alarm replaces the Worker with a paused page (503, `noindex`, the
+  report link; the site's files are dropped), and a paid redeploy brings the site back. A preview
+  no longer in the person's live list (any takedown) is never renewed. A renewal that can't reach
+  Cloudflare tries again in 10 minutes. Takedowns don't refund the rest of a period.
 - Refusals, all no-store, in this order: 401 without a valid token; 403 `not_allowed` for a
   user id not in `DEPLOY_ALLOWED_USERS` (comma- or space-separated Clerk user ids), whose
   verified id goes to the Worker's log (`deploy refused: not on the allowlist {"user":…}`) and
@@ -316,7 +329,9 @@ subdomain. Only staging serves this route; production has no `/api/deploys` rout
   new project while 10 of the person's previews are live (both kept in the person's
   `CreditAccount` object: the day's count and the ids of their live projects; a takedown frees a
   place; a deploy refused here isn't counted, one that fails at Cloudflare is, and a failed first
-  deploy's half-made Worker is taken down before its place is given back); 502 `cloudflare_failed` (the log has Cloudflare's error codes, never the token).
+  deploy's half-made Worker is taken down before its place is given back); 402
+  `insufficient_credits` with `price_credits` when the period can't be paid for (its place is
+  given back); 502 `credits_unavailable` when the ledger can't be reached; 502 `cloudflare_failed` (the log has Cloudflare's error codes, never the token).
 - Configure all four as Worker secrets, for example
   `CLOUDFLARE_API_TOKEN='op://Yoke/Yoke Cloudflare API Token/credential' yoke-op run -- npx wrangler secret put DEPLOY_ENABLED --env=""`.
   Setting `DEPLOY_ENABLED` to anything but `1` stops new deploys and takedowns at once.
