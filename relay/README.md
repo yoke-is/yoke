@@ -256,6 +256,33 @@ starts playing, the app asks the relay to charge for it:
 - A modified app could skip the request. That is accepted: the speech costs Yoke
   nothing, and the shipped app refuses to speak a reply it has not been charged for.
 
+### Static site deploys (staging only, allowlisted)
+
+A person deploys a project's static site to a preview URL on the account's `workers.dev`
+subdomain. Only staging serves this route; production has no `/api/deploys` route.
+
+- `POST /api/deploys/<project>` takes `{ "files": [{ "path": "/index.html", "data": "<base64>" }] }`
+  with a Clerk OAuth bearer token. `<project>` is the app's project id (1-64 of `A-Za-z0-9_-`).
+  Paths are absolute with plain segments, `/index.html` is required, `data` is canonical padded
+  base64, and a bundle holds at most 2,000 files and 10 MiB in all. A body without a
+  `Content-Length`, or one too long for that, is refused (411, 413) before it is read. A bad path
+  or data answers 400 with the file's `path`. Each file is served with the type its extension names. The site goes up as a Worker named
+  `ydp-` plus 20 hex characters of SHA-256(user id, project). The request never names the
+  Worker, so it can't reach `yoke-relay` or any other Worker on the account. Every response
+  carries `x-robots-tag: noindex`. Answers 200 `{ url }`.
+- `DELETE /api/deploys/<project>` deletes that Worker (one already gone counts as done) and
+  answers 200 `{ ok: true }`.
+- Refusals, all no-store: 401 without a valid token; 503 `deploys_off` unless `DEPLOY_ENABLED`
+  is `1` and `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_DEPLOY_TOKEN` are set; 403 `not_allowed`
+  for a user id not in `DEPLOY_ALLOWED_USERS` (comma- or space-separated Clerk user ids);
+  429 past the `deploy:<user>` limit on `ROOMS_RL`; 400 or 413 for a bad bundle, before
+  Cloudflare is called; 502 `cloudflare_failed` (the log has Cloudflare's error codes, never the token).
+- Configure all four as Worker secrets, for example
+  `CLOUDFLARE_API_TOKEN='op://Yoke/Yoke Cloudflare API Token/credential' yoke-op run -- npx wrangler secret put DEPLOY_ENABLED --env=""`.
+  Setting `DEPLOY_ENABLED` to anything but `1` stops new deploys and takedowns at once.
+- User sites share the relay's Cloudflare account until they get an account and domain of
+  their own, so the allowlist names everyone who may deploy.
+
 ### Memory provisioning (routed, not configured)
 
 Production routes `yoke.is/api/memory/*` to the relay; without a token it answers
