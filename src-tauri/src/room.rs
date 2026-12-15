@@ -428,6 +428,8 @@ pub struct HostRoom {
     store_dir: PathBuf,
     /// Guests' Library asks, until their last part is in.
     library_in: crate::library_room::Assembler,
+    /// How many more Library parts each guest may send now.
+    library_budget: std::collections::HashMap<String, crate::library_room::Budget>,
 }
 
 /// How long the window has to answer a guest's Send to agents before it is offered again.
@@ -478,6 +480,7 @@ impl HostRoom {
             offered: std::collections::HashMap::new(),
             store_dir: app_dir.to_path_buf(),
             library_in: crate::library_room::Assembler::default(),
+            library_budget: std::collections::HashMap::new(),
         })
     }
 
@@ -988,11 +991,6 @@ impl HostRoom {
         }
     }
 
-    /// A guest's cursor: kept for the window and passed on to every guest, named
-    /// as the host knows them, if the guest is admitted and the canvas is a bead of
-    /// this project. One that can't be read is dropped without a word: the next
-    /// comes within seconds. Past ten a second it is dropped unopened, unless it
-    /// may be the one that says the guest left every canvas, which is sent once.
     /// A part of a guest's Library ask. The asker is the relay's authenticated member, checked
     /// against the host's own record: any admitted guest may list and open items; only an Owner
     /// or Collaborator may add, confirmed with the relay as Owner asks are.
@@ -1003,6 +1001,16 @@ impl HostRoom {
             .is_some_and(|m| m.admitted && !self.room.revoked.iter().any(|r| r == member));
         if !let_in {
             self.library_in.forget(member);
+            return Vec::new();
+        }
+        // Before opening it: a guest sending faster than a big item's worth now and then costs
+        // the host no decryption.
+        if !self
+            .library_budget
+            .entry(member.to_string())
+            .or_default()
+            .spend(std::time::Instant::now())
+        {
             return Vec::new();
         }
         let p = match lr::open(&self.key, Sender::Guest, &self.room.room, body) {
@@ -1080,6 +1088,8 @@ impl HostRoom {
                 if !may(self) {
                     return Err(VIEWER_ONLY.into());
                 }
+                let held = lib.list().map_err(|e| e.to_string())?;
+                crate::library_room::room_for_guest_add(&held, payload.len())?;
                 let by = self
                     .member(member)
                     .map(|m| m.name.clone())
@@ -1112,6 +1122,11 @@ impl HostRoom {
         }
     }
 
+    /// A guest's cursor: kept for the window and passed on to every guest, named
+    /// as the host knows them, if the guest is admitted and the canvas is a bead of
+    /// this project. One that can't be read is dropped without a word: the next
+    /// comes within seconds. Past ten a second it is dropped unopened, unless it
+    /// may be the one that says the guest left every canvas, which is sent once.
     fn on_cursor(&mut self, member: &str, body: &str) -> Vec<Frame> {
         let Some(name) = self
             .member(member)
