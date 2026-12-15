@@ -102,7 +102,8 @@ function row(p: Project, a: AgentState): HTMLElement {
   // Nothing else to show: a quiet hint keeps the live view one click away.
   const hint = preview && !now && !previewing ? h("span", { class: "hint" }, previewFailing(p.id, a.name) ? "Can't read the screen" : "Show the live screen") : null;
   // The line and the preview open the live view; its Take control acts with the host's own sign-ins (D9).
-  const peek = !opened ? null : !preview ? now : withContext(
+  // Closed, only why the agent is held stays: a person may have to act on it.
+  const peek = !opened ? (heldLine(a) ? now : null) : !preview ? now : withContext(
     button([now, hint, preview], () => openLive(p, a.name), "peek"),
     controlContext(`Show ${shown}'s live screen`, p),
   );
@@ -178,7 +179,7 @@ function caret(project: string, cook: string, shown: string, opened: boolean): H
     render();
   }, "caret");
   b.setAttribute("aria-expanded", String(opened));
-  b.setAttribute("aria-label", shown);
+  b.setAttribute("aria-label", `Details for ${shown}`);
   return b;
 }
 
