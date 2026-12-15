@@ -73,6 +73,8 @@ function announce(s: PlayerState) {
   announcer.textContent = s.notice;
 }
 
+const VOICES_WAIT_MS = 2000;
+
 const playing = (s: PlayerState, key: string) => s.key === key && (s.status === "playing" || s.status === "charging");
 
 /** A Lucide icon as a CSS mask image: the button draws it with one pseudo-element instead of an
@@ -129,8 +131,10 @@ export function listenButton(key: string, body: () => Element | null, voice?: ()
     }
     if (pending.has(key)) return;
     pending.add(key);
-    // The agent's saved voice is read before each paragraph, so it is loaded before the first.
-    void Promise.all([readStatus(), ensureVoices()])
+    // The agent's saved voice is read before each paragraph, so it is loaded before the first;
+    // a load that hangs costs only the voice, after VOICES_WAIT_MS.
+    const voicesReady = Promise.race([ensureVoices(), new Promise((r) => setTimeout(r, VOICES_WAIT_MS))]);
+    void Promise.all([readStatus(), voicesReady])
       .then(([ok]) => {
         const root = bodies.get(button)?.();
         if (ok && root) return p.play(key, root, { voice });
