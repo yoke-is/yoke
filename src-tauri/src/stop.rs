@@ -2226,7 +2226,7 @@ mod tests {
             &[("local", "yoke")],
             &[("local", vec![info("k1", "yoke", true)])],
         ));
-        let why = "Couldn't read Yoke's swarm repair history, so a swarm a project used before a repair wasn't checked: broken";
+        let why = "Yoke couldn't read its swarm repair history, so a swarm a project used before a repair wasn't checked.";
         *fake.targets_warning.lock().unwrap() = Some(why.into());
         let d = tempfile::tempdir().unwrap();
         let s = stop_with(d.path(), &fake);
