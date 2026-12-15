@@ -1490,6 +1490,23 @@ describe("project invitations with an organization owner", () => {
     const removed = await connect(r.room); removed.send({type:"auth",token:jwt});
     expect(await removed.closed).toBe(4001);
   });
+  it("an invite to one project reaches no other project of the same owner, team member or not", async () => {
+    const a = await project();
+    const jwt = await token(a.host);
+    const made = await call("/api/rooms", { token: jwt, body: { org: a.org, guest_scope: "project" }, from: `198.18.5.${++ip % 250}` });
+    const b = (await made.json() as Msg).room as string;
+    // Someone invited to A, and someone already on the owner's team (as guests were before project rooms).
+    const guest = await token(seat(newOrg(), "Invited"));
+    expect((await redeem(a.room, await invite(a), guest)).status).toBe(201);
+    const teammate = await token(seat(a.org, "Teammate"));
+    for (const who of [guest, teammate]) {
+      const there = await connect(b); there.send({ type: "auth", token: who });
+      expect(await there.closed).toBe(4001);
+      expect((await call(`/api/rooms/${b}/invites`, { token: who })).status).toBe(403);
+    }
+    const inA = await connect(a.room); inA.send({ type: "auth", token: guest });
+    expect((await inA.next()).role).toBe("guest"); inA.ws.close();
+  });
   it("lets only one concurrent redeemer claim a project invite", async () => {
     const r = await project(), secret = await invite(r), a = await token(seat(newOrg(),"A")), b = await token(seat(newOrg(),"B")), calls = clerk.calls;
     const release = holdClerk();
