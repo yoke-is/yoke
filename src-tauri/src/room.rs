@@ -80,6 +80,15 @@ impl RoomRole {
         }
     }
 
+    /// Viewer < Collaborator < Owner.
+    fn rank(self) -> u8 {
+        match self {
+            RoomRole::Viewer => 0,
+            RoomRole::Collaborator => 1,
+            RoomRole::Owner => 2,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             RoomRole::Owner => "Owner",
@@ -856,6 +865,11 @@ impl HostRoom {
         match self.room.members.iter_mut().find(|x| x.id == id) {
             Some(x) => {
                 x.name = name;
+                // More power than the host admitted them with: a link meant for someone
+                // else, perhaps. They wait for Admit again.
+                if role.rank() > x.role.rank() {
+                    x.admitted = false;
+                }
                 x.role = role;
             }
             None => self.room.members.push(Member {
@@ -1554,6 +1568,35 @@ pub(crate) mod tests {
                 error: VIEWER_ONLY.into()
             }]
         );
+        assert!(sous.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_member_given_more_power_waits_for_admit_again_and_one_given_less_does_not() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let listed = |role| {
+            vec![Member {
+                id: "m1".into(),
+                name: "Sam".into(),
+                admitted: true,
+                role,
+            }]
+        };
+        h.merge(listed(RoomRole::Viewer));
+        assert!(h.room.members[0].admitted, "less power keeps Admit");
+        h.merge(listed(RoomRole::Owner));
+        assert_eq!(
+            (h.room.members[0].admitted, h.room.members[0].role),
+            (false, RoomRole::Owner)
+        );
+        let out = h.on_frame(
+            send(&h, 1, "m1", "c1", serde_json::json!({"text": "hi"})),
+            &sous,
+            &sam(),
+        );
+        assert_eq!(acks(&h, &out), [Ack::Waiting]);
         assert!(sous.sent.borrow().is_empty());
     }
 
