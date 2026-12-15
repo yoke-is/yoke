@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const p = { id: "w", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
 const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), initBeads: vi.fn(), selectedProject: () => p, state: { role: "host", projects: [p], selected: "w", view: "chat", joined: null, mode: { kind: "view" }, status: new Map(), beads: new Map(), rooms: new Map() } };
@@ -145,4 +145,46 @@ it("stays at the end when the thread grows between a jump there and that jump's 
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+describe("following the end", () => {
+  const resized: (() => void)[] = [];
+  const grow = () => resized.forEach((cb) => cb());
+  const setup = async () => {
+    resized.length = 0;
+    vi.stubGlobal("ResizeObserver", class { constructor(cb: () => void) { resized.push(cb); } observe() {} disconnect() {} });
+    const { chat } = await import("../chat");
+    const { chatView, dropScrollers } = await import("./chatView");
+    dropScrollers(new Set());
+    chat.threads.set("w", thread(5));
+    const view = chatView(p as never);
+    document.body.replaceChildren(view);
+    const box = view.querySelector<HTMLElement>(".thread")!;
+    const size = { height: 1000 };
+    Object.defineProperty(box, "scrollHeight", { get: () => size.height });
+    Object.defineProperty(box, "clientHeight", { get: () => 100 });
+    document.body.replaceChildren(chatView(p as never));
+    await Promise.resolve();
+    return { box, size };
+  };
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("stops following once the reader scrolls up, even a little", async () => {
+    const { box, size } = await setup();
+    expect(box.scrollTop).toBe(1000);
+    // 20px from the end: close, but the reader moved.
+    box.scrollTop = 880;
+    box.dispatchEvent(new Event("scroll"));
+    size.height = 1400;
+    grow();
+    expect(box.scrollTop).toBe(880);
+  });
+
+  it("stops following when the reader opens something in the thread", async () => {
+    const { box, size } = await setup();
+    box.querySelector<HTMLElement>(".project-facts summary")!.click();
+    size.height = 1400;
+    grow();
+    expect(box.scrollTop).toBe(1000);
+  });
 });
