@@ -20,6 +20,7 @@ async function ask(f: () => Promise<void>) {
   if (busy) return;
   busy = true;
   note = null;
+  removing = null;
   render();
   try {
     await f();
