@@ -48,7 +48,7 @@ import { agentVoice } from "../voices";
 // The thread's scroll box and its prompt rail are kept per project: a render re-attaches
 // them, and the browser resets a detached box's scroll, so its position is put back after.
 // Only the newest turns are drawn (see `listWindow`): a redraw costs about as much as the rows it draws.
-interface Scroller { el: HTMLElement; rail: Rail; top: number; mine: number; win: ListWindow; fromBottom: number | null; earlier?: HTMLButtonElement }
+interface Scroller { el: HTMLElement; rail: Rail; top: number; mine: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; earlier?: HTMLButtonElement }
 const scrollers = new Map<string, Scroller>();
 
 /** Turns drawn at first, and added by each "Show earlier" press. */
@@ -190,7 +190,7 @@ function scroller(id: string): Scroller {
   let s = scrollers.get(id);
   if (!s) {
     const el = h("div", { class: "thread" });
-    const made: Scroller = { el, rail: promptRail(el, []), top: 0, mine: 0, win: listWindow(CHAT_PAGE), fromBottom: null };
+    const made: Scroller = { el, rail: promptRail(el, []), top: 0, mine: 0, win: listWindow(CHAT_PAGE), fromBottom: null, factsOpen: false };
     el.addEventListener("scroll", () => {
       if (!el.isConnected) return;
       made.top = el.scrollTop;
@@ -407,7 +407,7 @@ function facts(p: Project): HTMLElement {
   const beads = state.beads.get(p.id);
   const label = beadsLabel(p.folder, beads);
   const canInit = beads === false && !!p.folder;
-  return withContext(
+  const content = withContext(
     h(
       "dl",
       { class: "facts" },
@@ -426,4 +426,9 @@ function facts(p: Project): HTMLElement {
     ),
     factsContext(p, label),
   );
+  const saved = scroller(p.id);
+  const details = h("details", { class: "project-facts" }, h("summary", {}, "Project details"), content);
+  details.open = saved.factsOpen || canInit;
+  details.addEventListener("toggle", () => { if (details.isConnected) saved.factsOpen = details.open; });
+  return details;
 }

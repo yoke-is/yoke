@@ -150,11 +150,12 @@ describe("a message's More menu", () => {
     try {
       const menus = [...view.querySelectorAll<HTMLDetailsElement>("details.msg-menu")];
       expect(menus.length).toBe(2);
-      expect([...menus[0].querySelectorAll("button.item")].map((b) => b.textContent)).toEqual(["Draft in Grok", "Draft in Codex"]);
+      menus[0].open = true; menus[0].dispatchEvent(new Event("toggle"));
+      expect([...menus[0].querySelectorAll("button.item")].map((b) => b.textContent)).toEqual(["Reply", "Grok", "Codex"]);
       expect(menus[0].querySelector(".draft-help")?.textContent).toBe("You send it in the other app. Claude desktop isn't available from this menu.");
-      expect(menus[0].querySelector("button.item")?.getAttribute("title")).toContain("clipboard");
+      expect(menus[0].querySelector('button[aria-label="Draft in Grok"]')?.getAttribute("title")).toContain("clipboard");
       menus[0].open = true;
-      [...menus[0].querySelectorAll<HTMLButtonElement>("button.item")].find((b) => b.textContent === "Draft in Grok")!.click();
+      [...menus[0].querySelectorAll<HTMLButtonElement>("button.item")].find((b) => b.textContent === "Grok")!.click();
       expect(menus[0].open).toBe(false);
       menus[1].querySelectorAll<HTMLButtonElement>("button.item")[1].click();
       const opened = () => (app.call.mock.calls as unknown[][]).filter((c) => c[0] === "open_in_app");
@@ -263,4 +264,33 @@ describe("reply controls", () => {
     view.querySelector<HTMLButtonElement>('[data-msg="source#0"] .message-reply')!.click();
     expect(view.querySelector('.ref-slot .reply-quote')?.textContent).toContain("Answer words");
   });
+});
+
+it("folds project facts without dropping them and keeps them open across redraw", async () => {
+  const { chatView } = await import("./chatView");
+  const { chat } = await import("../chat");
+  const project = { ...p, id: "facts-copy" };
+  app.state.projects = [project]; app.state.role = "host"; app.state.beads.set(project.id, []);
+  chat.threads.set(project.id, []);
+  const view = chatView(project as never); document.body.append(view);
+  let next: HTMLElement | undefined;
+  try {
+    const details = view.querySelector<HTMLDetailsElement>(".project-facts")!;
+    expect(details).not.toBeNull(); expect(details.open).toBe(false);
+    expect(details.textContent).toContain("Folder/y");
+    details.open = true; details.dispatchEvent(new Event("toggle"));
+    next = chatView(project as never);
+    expect(next.querySelector<HTMLDetailsElement>(".project-facts")!.open).toBe(true);
+  } finally { view.remove(); next?.remove(); }
+});
+
+it("keeps missing task-database setup visible in project facts", async () => {
+  const { chatView } = await import("./chatView");
+  const { chat } = await import("../chat");
+  const project = { ...p, id: "facts-setup" };
+  app.state.projects = [project]; app.state.role = "host"; app.state.beads.set(project.id, false);
+  chat.threads.set(project.id, []);
+  const view = chatView(project as never);
+  expect(view.querySelector<HTMLDetailsElement>(".project-facts")!.open).toBe(true);
+  expect(view.querySelector(".facts button")?.textContent).toBe("Run bd init");
 });
