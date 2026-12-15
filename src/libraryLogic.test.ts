@@ -42,6 +42,9 @@ describe("library logic", () => {
     expect(webAddress(" http://localhost:1420/x ")).toBe("http://localhost:1420/x");
     expect(webAddress("localhost:3000/app")).toBe("http://localhost:3000/app");
     expect(webAddress("127.0.0.1:8080")).toBe("http://127.0.0.1:8080");
+    expect(webAddress("mac-mini.local:3000")).toBe("http://mac-mini.local:3000");
+    expect(webAddress("172.20.0.5:8080")).toBe("http://172.20.0.5:8080");
+    expect(webAddress("172.40.0.5:8080")).toBe("https://172.40.0.5:8080");
     expect(webAddress("user:1234")).toBeNull();
     expect(webAddress("example.com:8080")).toBe("https://example.com:8080");
     expect(webAddress("javascript:alert(1)")).toBeNull();

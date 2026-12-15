@@ -41,6 +41,9 @@ interface Recording {
   dropped?: boolean;
 }
 let recording: Recording | null = null;
+/** Bumped whenever the Library is left, so a microphone granted afterwards isn't used. */
+let micTurn = 0;
+let asking = false;
 /** A finished recording waiting for Save or Discard. */
 let take: { project: string; blob: Blob; url: string; length: number; at: Date } | null = null;
 
@@ -179,12 +182,16 @@ async function addUrl(p: Project) {
 
 async function startRecording(p: Project) {
   const s = shelf(p.id);
+  if (asking || recording) return;
   discardTake();
+  const turn = micTurn;
+  asking = true;
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true }).finally(() => (asking = false));
     // The Library or its project may have been left while macOS asked for the microphone.
-    if (state.view !== "library" || state.selected !== p.id || recording) {
+    if (turn !== micTurn || state.view !== "library" || state.selected !== p.id) {
       for (const t of stream.getTracks()) t.stop();
+      render();
       return;
     }
     const recorder = new MediaRecorder(stream);
@@ -234,6 +241,7 @@ async function saveTake(p: Project) {
 
 /** Ends a recording and drops an unsaved one when the Library leaves the screen. */
 export function leaveLibrary() {
+  micTurn++;
   if (recording) {
     clearInterval(recording.timer);
     recording.dropped = true;
