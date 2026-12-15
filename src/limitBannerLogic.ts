@@ -95,6 +95,18 @@ function roomFor(accounts: AccountView[], a: AccountView, nowSec: number, full: 
   };
 }
 
+/** The most-used plan window still running, or 0 with none. */
+const planUsed = (o: AccountView, nowSec: number) =>
+  Math.max(0, ...(o.meter?.windows ?? []).filter((w) => w.resets_at > nowSec).map((w) => w.used_percent));
+
+/** The Claude account Yoke's mover (`limit_move::pick`) sends `a`'s paused agents to: no sign-in
+ * warning, a spend cap below 80%, the least-used plan window first, and an unread one last. */
+function moveTarget(accounts: AccountView[], a: AccountView, nowSec: number, full: Set<string>): AccountView | undefined {
+  const open = roomFor(accounts, a, nowSec, full).others.filter((o) => !o.warning && (o.spend?.used_percent ?? 0) < 80);
+  const roomy = open.filter((o) => o.meter && planUsed(o, nowSec) < 80).sort((x, y) => planUsed(x, nowSec) - planUsed(y, nowSec));
+  return roomy[0] ?? open.find((o) => !o.meter);
+}
+
 /** A cook kitchen reports as paused: its pause reason and the account it runs on. */
 export interface PausedCook {
   paused: string;
@@ -151,8 +163,7 @@ export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec
   if (!a) return { level: "danger", text: `${head}${others}` };
   const full = new Set(hit.map(keyOf));
   // Yoke moves only Claude agents; a Codex agent's conversation stays with its own login.
-  const room: { roomy?: AccountView; unread?: AccountView } = a.provider === "claude" ? roomFor(accounts, a, nowSec, full) : {};
-  const to = room.roomy ?? room.unread;
+  const to = a.provider === "claude" ? moveTarget(accounts, a, nowSec, full) : undefined;
   if (to) {
     const isHeld = (x: PausedCook) => held.some((h) => h.project === x.project && h.cook === x.name);
     // The watcher moves only Claude agents it isn't holding; when none is left, only the button moves them.
