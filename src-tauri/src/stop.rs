@@ -1107,6 +1107,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "app_mode",
     "choose_host",
     "setup_status",
+    // The host's own name; it reads config and starts nothing.
+    "host_name",
     "setup_open",
     "guest_view",
     "guest_leave",
