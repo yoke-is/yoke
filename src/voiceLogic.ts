@@ -1,5 +1,5 @@
 // Read-aloud voice and speed per agent: what the agent menu offers and which voice a reply gets.
-// The Rust core keeps the choices in voices.json and resolves them the same way.
+// The Rust core only stores the choices in voices.json; which voice a reply gets is decided here.
 import type { AiStatus } from "./aiSettings";
 
 /** A Mac voice, as `tts_voices` lists it. */
