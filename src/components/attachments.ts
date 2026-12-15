@@ -4,7 +4,7 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { Paperclip, SquareDashed, X } from "lucide";
 import { loadAdapter, type CanvasAdapter, type CanvasEditor } from "../canvas/adapter";
-import { openInlineSketch, dropSketches, hasDrawing, hasSketch, type SketchDraft } from "./inlineSketch";
+import { openInlineSketch, dropSketches, hasDrawing, keepSketch, type SketchDraft } from "./inlineSketch";
 import { connectionsRunning } from "../stopSignal";
 import { closeX } from "./closeX";
 import { call, render, state } from "../app";
@@ -129,10 +129,10 @@ export function useCanvasAdapter(a: () => Promise<CanvasAdapter>) {
 
 /** Draw on a canvas; Done attaches the drawing to `p`'s next message, Cancel (or Escape) drops it after asking.
  *  `start` is a scene to draw over (a picture to annotate) in place of a blank canvas; a sketch
- *  already under way is kept and shown instead. */
-export async function draw(p: Project, start?: string) {
+ *  already under way is kept and shown instead. True when the canvas opened on `start`. */
+export async function draw(p: Project, start?: string): Promise<boolean> {
   if(state.role !== "host") {
-    notes.set(p.id,{kind:"error",text:"Only the host can attach sketches."});render();return;
+    notes.set(p.id,{kind:"error",text:"Only the host can attach sketches."});render();return false;
   }
   if (document.querySelector(".composer-wrap")) {
     // `image` is kept once attached, so a retry after the editable half failed attaches only that half.
@@ -141,7 +141,7 @@ export async function draw(p: Project, start?: string) {
     let seed: SketchDraft | null = null;
     if (start !== undefined) {
       // A saved draft this window can't read is still someone's sketch: keep it.
-      const kept = hasSketch(p.id) || await load().then(hasDrawing, () => false).catch(() => true);
+      const kept = keepSketch(p.id) || await load().then(hasDrawing).catch(() => true);
       if (kept) notes.set(p.id, { kind: "error", text: "Attach or clear the sketch you started first, then annotate the image." });
       else seed = { scene: start, note: "" };
     }
@@ -166,9 +166,9 @@ export async function draw(p: Project, start?: string) {
         render();
       },
     });
-    return;
+    return !!seed;
   }
-  if (document.querySelector(".draw-scrim")) return;
+  if (document.querySelector(".draw-scrim")) return false;
   // canvas-host: drag-to-ask leaves the drawing to the canvas.
   const host = h("div", { class: "draw-host canvas-host" });
   const status = h("p", { class: "draw-status", role: "status" });
@@ -262,18 +262,20 @@ export async function draw(p: Project, start?: string) {
   status.textContent = "Opening the canvas…";
   try {
     const adapter = await canvasAdapter();
-    if (!scrim.isConnected) return;
+    if (!scrim.isConnected) return false;
     status.textContent = "";
     editor = adapter.mount(host, start ?? null, (scene) => changed(scene.empty));
     if (start !== undefined) changed(false);
+    return start !== undefined;
   } catch (e) {
     status.textContent = `Couldn't open the canvas: ${(e as Error).message ?? String(e)}`;
+    return false;
   }
 }
 
 /** The composer's Attach file, Screenshot and Canvas icons; `project` is the chat on screen. */
 export function attachIcons(project: () => Project | null): HTMLButtonElement[] {
-  const on = (f: (p: Project) => Promise<void>) => () => {
+  const on = (f: (p: Project) => Promise<unknown>) => () => {
     const p = project();
     if (p) void f(p);
   };

@@ -145,7 +145,16 @@ export function hasDrawing(draft: SketchDraft | null): boolean {
 }
 
 const sketches = new Map<string, Sketch>();
-export function hasSketch(id: string): boolean { return sketches.has(id); }
+/** Whether `p`'s sketch holds work to keep: strokes, a note, or an attach under way. An empty one is
+ *  closed and forgotten, so the next sketch can start from something else. */
+export function keepSketch(id: string): boolean {
+  const sketch = sketches.get(id);
+  if (!sketch) return false;
+  if (sketch.busy || !sketch.empty || sketch.note.value) return true;
+  sketch.destroy();
+  sketches.delete(id);
+  return false;
+}
 export function openInlineSketch(id: string, io: SketchIO) {
   let sketch = sketches.get(id);
   if (!sketch) { sketch = new Sketch(id, io); sketches.set(id, sketch); }

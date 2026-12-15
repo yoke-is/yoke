@@ -10,7 +10,7 @@ const chat = { threads: new Map<string, unknown[]>(), viewer: { name: "", role: 
 vi.mock("../chat", () => ({ chat, sendMessage }));
 const replyTo = vi.fn();
 vi.mock("./composer", () => ({ replyTo }));
-const draw = vi.fn(async () => {});
+const draw = vi.fn(async (..._: unknown[]) => true);
 vi.mock("./attachments", () => ({ draw }));
 
 const PNG = "data:image/png;base64,iVBORw0KGgo=";
@@ -82,8 +82,10 @@ describe("an image's feedback toolbar", () => {
     expect(el.querySelector(".image-reactions")).toBeNull();
   });
 
-  it("annotates: quotes the image in the reply and opens it on the canvas", async () => {
+  it("annotates: quotes the image in the reply and opens it on the canvas at the image's own shape", async () => {
     const el = await toolbar();
+    Object.defineProperty(el.querySelector("img")!, "naturalWidth", { value: 400 });
+    Object.defineProperty(el.querySelector("img")!, "naturalHeight", { value: 300 });
     el.querySelector<HTMLButtonElement>('[aria-label="Annotate"]')!.click();
     await flush();
     expect(replyTo).toHaveBeenCalledWith(p, expect.objectContaining({ id: "m1", source, image: 2 }));
@@ -91,6 +93,28 @@ describe("an image's feedback toolbar", () => {
     const [project, scene] = draw.mock.calls[0] as unknown as [unknown, string];
     expect(project).toBe(p);
     expect(Object.values(JSON.parse(scene).files)).toMatchObject([{ dataURL: PNG }]);
+    expect(JSON.parse(scene).elements[0]).toMatchObject({ width: 400, height: 300 });
+  });
+
+  it("leaves the composer's reply alone when the canvas keeps a sketch already under way", async () => {
+    draw.mockResolvedValueOnce(false);
+    const el = await toolbar();
+    Object.defineProperty(el.querySelector("img")!, "naturalWidth", { value: 400 });
+    Object.defineProperty(el.querySelector("img")!, "naturalHeight", { value: 300 });
+    el.querySelector<HTMLButtonElement>('[aria-label="Annotate"]')!.click();
+    await flush();
+    expect(draw).toHaveBeenCalledOnce();
+    expect(replyTo).not.toHaveBeenCalled();
+  });
+
+  it("says so when a reaction couldn't be sent", async () => {
+    chat.sendError.clear();
+    sendMessage.mockRejectedValueOnce(new Error("offline"));
+    const el = await toolbar();
+    el.querySelector<HTMLButtonElement>('[aria-label="Thumbs down"]')!.click();
+    await flush();
+    expect(chat.sendError.get("p")).toBe("Couldn't send your reaction. Try again.");
+    expect(el.querySelector<HTMLButtonElement>('[aria-label="Thumbs down"]')!.disabled).toBe(false);
   });
 
   it("gives a guest reactions but not Annotate, which attaches from the host's Mac", async () => {
