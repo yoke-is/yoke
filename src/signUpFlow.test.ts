@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, vi } from 'vitest';
-import { beginEmail, resumeParam, resumeUrl, verifyEmail, ensureOrganization, errorCode, mountEmailPage, passProtectCheck } from '../relay/src/sign-in-client.js';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beginEmail, resumeParam, resumeUrl, verifyEmail, ensureOrganization, errorCode, mountEmailPage, mountExistingSession, passProtectCheck } from '../relay/src/sign-in-client.js';
 
 describe('hosted email sign-in', () => {
   it('sends a code for an existing account without creating another account', async () => {
@@ -202,5 +202,64 @@ describe("Clerk's bot protection check", () => {
     const flow = await beginEmail(clerk, 'new@example.test', { container: document.createElement('div'), load });
     expect(flow.attempt).toBe(checked);
     expect(prepareEmailAddressVerification).toHaveBeenCalled();
+  });
+});
+
+describe('continuing a sign-in made on this page', () => {
+  const config = { issuer: 'https://clerk.example.test', client: 'desktop', home: 'https://yoke.is/' };
+  const page = '<h1></h1><p role="alert"></p><form><input type="email" name="email" required value="new@example.test"><button type="submit">Sign up</button></form><a class="switch" href="#">or log in</a>';
+  const signedIn = (orgs: unknown[] = [{ organization: { id: 'org_1' } }]) => {
+    const clerk: any = {
+      session: { id: 'sess_1' },
+      user: { firstName: null, fullName: null, primaryEmailAddress: { emailAddress: 'new@example.test' }, getOrganizationMemberships: vi.fn().mockResolvedValue({ data: orgs }) },
+      organization: null,
+      setActive: vi.fn(async ({ organization }: { organization?: string }) => { if (organization) clerk.organization = { id: organization }; }),
+      createOrganization: vi.fn().mockResolvedValue({ id: 'org_new' }),
+      redirectWithAuth: vi.fn(),
+    };
+    return clerk;
+  };
+  const submit = () => document.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+  beforeEach(() => { sessionStorage.clear(); document.body.innerHTML = page; });
+
+  it('goes straight on when Clerk brings the person back right after their code', async () => {
+    const clerk = signedIn();
+    clerk.client = { signIn: { create: vi.fn().mockResolvedValue({ supportedFirstFactors: [{ strategy: 'email_code', emailAddressId: 'e' }], prepareFirstFactor: vi.fn(), attemptFirstFactor: vi.fn().mockResolvedValue({ status: 'complete', createdSessionId: 'sess_1' }) }) } };
+    mountEmailPage(clerk, config);
+    submit(); await vi.waitFor(() => expect(document.querySelector('input[name="code"]')).not.toBeNull());
+    (document.querySelector('input[name="code"]') as HTMLInputElement).value = '424242';
+    submit(); await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenCalledTimes(1));
+
+    // Clerk sends the browser back to this page with the same session: no second "Continue as".
+    document.body.innerHTML = page;
+    mountExistingSession(clerk, config);
+    await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenCalledTimes(2));
+  });
+
+  it('continues once after creating the organization, instead of asking twice', async () => {
+    const clerk = signedIn([]);
+    mountExistingSession(clerk, config);
+    await Promise.resolve();
+    expect(clerk.redirectWithAuth).not.toHaveBeenCalled();
+    submit(); await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenCalledTimes(1));
+    expect(clerk.createOrganization).toHaveBeenCalledWith({ name: 'Yoke project' });
+
+    document.body.innerHTML = page;
+    mountExistingSession(clerk, config);
+    await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenCalledTimes(2));
+    // Only once per press: a further bounce shows the screen again rather than looping.
+    document.body.innerHTML = page;
+    mountExistingSession(clerk, config);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(clerk.redirectWithAuth).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks first for a session this page didn't just start, and names it by email when there is no name", async () => {
+    const clerk = signedIn();
+    sessionStorage.setItem('yoke-sign-in-continue', JSON.stringify({ session: 'sess_other', at: Date.now() }));
+    mountExistingSession(clerk, config);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(clerk.redirectWithAuth).not.toHaveBeenCalled();
+    expect(document.querySelector('h1')!.textContent).toBe('Continue as new@example.test');
   });
 });
