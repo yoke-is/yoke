@@ -30,6 +30,7 @@ pub mod instruction_scan;
 pub mod instruction_updates;
 pub mod instructions;
 pub mod kitchens;
+pub mod knightwatch;
 pub mod limit_move;
 pub mod links;
 mod memory_credits;
@@ -100,6 +101,8 @@ const HOST_ONLY: &[&str] = &[
     "nearby_macs",
     "worker_folders",
     "deploy_inspect",
+    "knightwatch_settings",
+    "set_knightwatch_mode",
     "presence_state",
     "presence_set",
     "presence_configure",
@@ -207,6 +210,7 @@ const HOST_ONLY: &[&str] = &[
     "account_remove",
     "account_meter_on",
     "account_accept",
+    "account_keep_duplicate",
     // Sending a chat to Sparkle and its key are the host's choice.
     "memory_read",
     "memories_list",
@@ -1634,6 +1638,23 @@ async fn set_risk_levels(b: State<'_, Bridge>, definitions: risk::Definitions) -
 }
 
 #[tauri::command]
+async fn knightwatch_settings(b: State<'_, Bridge>) -> R<knightwatch::Settings> {
+    blocking(&b, move |b| Ok(knightwatch::load(b.store().dir())?)).await
+}
+
+#[tauri::command]
+async fn set_knightwatch_mode(
+    b: State<'_, Bridge>,
+    project: String,
+    mode: knightwatch::Mode,
+) -> R<knightwatch::Settings> {
+    blocking(&b, move |b| {
+        Ok(knightwatch::set_mode(b.store().dir(), &project, mode)?)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn set_replacements(
     b: State<'_, Bridge>,
     rows: Vec<replacements::Replacement>,
@@ -2349,6 +2370,12 @@ async fn account_signin_cancel(b: State<'_, Bridge>) -> R<()> {
 #[tauri::command]
 async fn account_accept(b: State<'_, Bridge>, id: String) -> R<()> {
     blocking(&b, move |b| Ok(accounts::accept(b.store(), &id)?)).await
+}
+
+/// Keep an account that looks like a duplicate of another.
+#[tauri::command]
+async fn account_keep_duplicate(b: State<'_, Bridge>, id: String) -> R<()> {
+    blocking(&b, move |b| Ok(accounts::keep_duplicate(b.store(), &id)?)).await
 }
 
 #[tauri::command]
@@ -3484,6 +3511,8 @@ pub fn run() {
             voices_set,
             set_guidelines,
             set_risk_levels,
+            knightwatch_settings,
+            set_knightwatch_mode,
             set_replacements,
             set_bot_alias,
             set_sparkle,
@@ -3516,6 +3545,7 @@ pub fn run() {
             account_remove,
             account_meter_on,
             account_accept,
+            account_keep_duplicate,
             account_signin_start,
             account_signin_poll,
             account_signin_code,
