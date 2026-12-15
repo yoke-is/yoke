@@ -118,6 +118,8 @@ function watch() {
 /** Called as `project`'s chat is drawn; `onScreen` when it was already showing. A chat that has
  *  just come on screen reads nothing from this draw: its replies finished while it was away. */
 export function chatShown(project: string, onScreen: boolean) {
+  // Another project's chat: the one left behind no longer reads its queued replies.
+  if (drawn && drawn.project !== project) queue.length = 0;
   before = onScreen && drawn?.project === project ? drawn.ids : null;
   if (!before) onScreenSince = Date.now();
   drawn = { project, ids: new Set() };
