@@ -637,6 +637,10 @@ function ttsMock(cmd: string, a: Record<string, unknown>) {
     case "tts_stop":
       stopAll();
       return null;
+    case "tts_preview":
+      stopAll();
+      if (localStorage.getItem("yoke-mock-ai") === "off") throw { kind: "ai_off", message: "AI Enabled is off on this Mac." };
+      return null;
     case "tts_voices":
       return [
         { id: "com.apple.voice.compact.en-US.Samantha", name: "Samantha", language: "en-US", quality: "default", gender: "female" },
@@ -1042,6 +1046,9 @@ mockIPC(async (cmd, args) => {
     }
     case "open_url":
       ((window as unknown as { __opened?: string[] }).__opened ??= []).push(String(a.url));
+      return null;
+    case "open_spoken_content":
+      ((window as unknown as { __opened?: string[] }).__opened ??= []).push("System Settings > Spoken Content");
       return null;
     case "bead_show": {
       const b = (remoteSample(a.id) ? remoteTasks : await beads()).find((x) => (x as { id: string }).id === a.bead);

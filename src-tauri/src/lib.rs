@@ -224,9 +224,12 @@ const HOST_ONLY: &[&str] = &[
     "tts_charge",
     "tts_voices",
     "tts_speak",
+    "tts_preview",
     // Read-aloud voices are chosen in the host's agent menus.
     "voices_get",
     "voices_set",
+    // Opens the host Mac's own System Settings.
+    "open_spoken_content",
     // 1Password is the host's own account and vaults.
     "op_status",
     "op_vaults",
@@ -1348,6 +1351,18 @@ async fn open_in_app(app: desktop::App, text: Option<String>) -> R<desktop::Open
 async fn open_url(url: String) -> R<()> {
     // one-shot: opens one link
     tauri::async_runtime::spawn_blocking(move || links::open(&url))
+        .await
+        .map_err(|e| UiError {
+            kind: "failed".into(),
+            message: e.to_string(),
+        })?
+        .map_err(UiError::from)
+}
+
+#[tauri::command]
+async fn open_spoken_content() -> R<()> {
+    // one-shot: opens System Settings at a fixed pane
+    tauri::async_runtime::spawn_blocking(links::open_spoken_content)
         .await
         .map_err(|e| UiError {
             kind: "failed".into(),
@@ -3458,6 +3473,7 @@ pub fn run() {
             canvas_send,
             canvas_export,
             open_url,
+            open_spoken_content,
             open_in_app,
             get_settings,
             capacity_estimate,
@@ -3903,6 +3919,10 @@ mod tests {
                 "Everything is stopped. Resume to read a reply aloud."
             );
         }
+        assert_eq!(
+            super::stopped_refusal(true, "tts_preview").unwrap().message,
+            "Everything is stopped. Resume to preview a voice."
+        );
         assert!(super::stopped_refusal(true, "tts_stop").is_none());
         assert!(super::stopped_refusal(true, "tts_voices").is_none());
     }
@@ -3916,7 +3936,9 @@ mod tests {
         assert!(guest_may("chat_send"));
         assert!(guest_may("guest_join"));
         assert!(!guest_may("tts_speak"));
+        assert!(!guest_may("tts_preview"));
         assert!(guest_may("tts_stop"));
+        assert!(!guest_may("open_spoken_content"));
     }
 
     #[test]
