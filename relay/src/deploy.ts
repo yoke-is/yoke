@@ -81,8 +81,9 @@ export async function takeDownAll(env: Env, user: string, account: Account): Pro
   for (const project of live) {
     const name = await scriptName(user, project);
     await takeDown(env, name);
-    await account.setDeployLive(project, false);
+    // Before leaving the live list, so a failure here leaves it listed for the next run.
     await env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(name)).takenDown();
+    await account.setDeployLive(project, false);
   }
   return live.length;
 }
@@ -333,15 +334,13 @@ export async function deploys(request: Request, env: Env, path: string): Promise
       // A redeploy keeps its place, unless a block landed during the upload: the sweep may have
       // run before this upload re-created the Worker.
       try {
-        const blocked = await account.deployBlocked();
-        if (!quota.was_live || (made.worker && blocked)) {
-          if (made.worker) await takeDown(env, name);
+        const blocked = quota.was_live && await account.deployBlocked();
+        if (!quota.was_live || blocked) {
+          // A blocked redeploy's Worker is taken down whether or not this upload rewrote it.
+          if (made.worker || blocked) await takeDown(env, name);
+          if (blocked) await meter.takenDown();
           await account.setDeployLive(project, false);
-          if (quota.was_live) await meter.takenDown();
-          else await revert();
-        } else if (blocked) {
-          // The block's sweep takes the old Worker down; the meter mustn't be re-armed after it.
-          await meter.takenDown();
+          if (!quota.was_live) await revert();
         } else if (!made.worker) await revert();
       } catch (cleanup) {
         console.error("deploy cleanup failed", cleanup instanceof CloudflareError ? cleanup.message : cleanup);
@@ -351,8 +350,8 @@ export async function deploys(request: Request, env: Env, path: string): Promise
     // A block that landed while this upload ran: its sweep may have missed this Worker.
     if (await account.deployBlocked()) {
       await takeDown(env, name);
-      await account.setDeployLive(project, false);
       await meter.takenDown();
+      await account.setDeployLive(project, false);
       return json({ error: "blocked" }, 403);
     }
     return json({ url }, 200);

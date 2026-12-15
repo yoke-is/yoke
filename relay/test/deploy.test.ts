@@ -554,13 +554,27 @@ describe("the Deploy pack: 5 credits per live preview per month", () => {
     }
   });
 
-  it("doesn't re-arm a live preview's renewal when a block lands before its redeploy's Worker is written", async () => {
+  it("takes down a live preview and drops its renewal when a block lands before its redeploy's Worker is written", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     expect((await call("POST", "p", site())).status).toBe(200);
+    const name = await scriptName(subject, "p");
     during = async (path) => { if (path.endsWith("/assets-upload-session")) await ledger().setDeployBlocked(true); };
     fail = (path) => (path.endsWith("/assets-upload-session") ? 500 : null);
+    calls = [];
     expect((await call("POST", "p", site())).status).toBe(502);
+    expect(calls.some((c) => c.method === "DELETE" && c.path.includes(name))).toBe(true);
+    expect(await ledger().isDeployLive("p")).toBe(false);
     expect((await status("p")).state).toBe("down");
+    expect(await alarmAt("p")).toBeNull();
+  });
+
+  it("puts a new project's meter back when a block lands during its failed first upload", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    during = async (path) => { if (path.endsWith("/subdomain")) await ledger().setDeployBlocked(true); };
+    fail = (path, method) => (path.endsWith("/subdomain") && method === "POST" ? 500 : null);
+    expect((await call("POST", "p", site())).status).toBe(502);
+    expect(await ledger().isDeployLive("p")).toBe(false);
+    expect((await status("p")).state).toBe("none");
     expect(await alarmAt("p")).toBeNull();
   });
 
