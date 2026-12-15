@@ -989,18 +989,7 @@ impl KitchenBridge {
             }
         }
         if !unasked.is_empty() {
-            problems.insert(
-                0,
-                format!(
-                    "Couldn't ask {} which swarms {} running.",
-                    unasked.join(", "),
-                    if unasked.len() == 1 {
-                        "it's"
-                    } else {
-                        "they're"
-                    }
-                ),
-            );
+            problems.insert(0, unasked_sentence(&unasked));
         }
         // A routing repair must not erase Stop's knowledge of the previous swarm.
         let actions = self.store.actions().unwrap_or_else(|error| {
@@ -1690,6 +1679,18 @@ impl KitchenBridge {
         }
         Ok(out.stdout)
     }
+}
+
+/// Stop's sentence naming the places it couldn't ask: "this Mac", "this Mac and box",
+/// "a, b and c".
+pub(crate) fn unasked_sentence(places: &[String]) -> String {
+    let names = match places {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    let verb = if places.len() == 1 { "it's" } else { "they're" };
+    format!("Couldn't ask {names} which swarms {verb} running.")
 }
 
 impl crate::stop::Kitchens for KitchenBridge {
