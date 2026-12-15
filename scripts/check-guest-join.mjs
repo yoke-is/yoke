@@ -19,12 +19,12 @@ try {
     await page.getByRole('button', {name: 'Log in', exact: true}).click();
   };
   await join('&joinerror=not_member');
-  await page.locator('.add-form .error').filter({hasText: "You aren't on the host's team yet."}).waitFor();
+  await page.locator('.add-form .error').filter({hasText: "This link can't let your Yoke account in."}).waitFor();
   await page.screenshot({path: `${out}/1-not-member.png`});
   await join('');
   await page.waitForFunction(async () => (await import('/src/app.ts')).state.role === 'guest');
   await page.locator('main.welcome').waitFor({state: 'detached'});
-  assert.ok(await page.evaluate(async () => (await import('/src/app.ts')).state.projects.length > 0), 'the host\'s project is listed');
+  assert.equal(await page.evaluate(async () => (await import('/src/app.ts')).state.projects.length), 1, 'a joined guest lists only the room');
   await page.screenshot({path: `${out}/2-joined.png`});
   assert.deepEqual(errors, []);
   console.log('PASS guest join: redeem error text, then joined as a guest');
