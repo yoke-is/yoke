@@ -999,6 +999,9 @@ mockIPC(async (cmd, args) => {
     case "open_url":
       ((window as unknown as { __opened?: string[] }).__opened ??= []).push(String(a.url));
       return null;
+    case "open_spoken_content":
+      ((window as unknown as { __opened?: string[] }).__opened ??= []).push("System Settings > Spoken Content");
+      return null;
     case "bead_show": {
       const b = (remoteSample(a.id) ? remoteTasks : await beads()).find((x) => (x as { id: string }).id === a.bead);
       if (!b) throw { kind: "failed", message: `no bead ${a.bead}` };
