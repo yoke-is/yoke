@@ -70,6 +70,7 @@ import { taskMedia, type TaskMedia } from "./taskMediaLogic";
 import { pageSummary } from "./pageMediaLogic";
 import { connectionsRunning } from "./stopSignal";
 import { taskMediaGrid } from "./components/taskMedia";
+import { forgetList, keepList, lastList } from "./beadLists";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 /** Sends a ticket to the project's Concierge. */
@@ -226,8 +227,9 @@ class Board {
       ev.preventDefault();
       this.closeMenu();
     });
-    // bd takes a second or more to list; a board opened again shows its last list until it answers.
-    if (!room) this.beads = lastLists.get(listKey(project));
+    // bd takes a second or more to list; a board starts from the project's last list (its own
+    // last poll, or the chat's read) until it answers.
+    if (!room) this.beads = lastList(project);
     this.stale = !!this.beads;
     this.render();
   }
@@ -260,7 +262,7 @@ class Board {
       // An agent moving between cards redraws them too, not only a change in bd.
       const changed = !sameBeads(this.beads, beads) || this.stale || this.error !== null || workersKey(this.workers()) !== this.onCardsKey || (!!this.detail && this.startReason() !== this.drawnStartReason);
       this.beads = beads;
-      if (!this.room) lastLists.set(listKey(this.project), beads);
+      if (!this.room) keepList(this.project, beads);
       this.stale = false;
       for (const b of beads) if (b.status === "in_progress" || b.status === "closed" || b.assignee) this.starting.delete(b.id);
       this.error = null;
@@ -273,7 +275,7 @@ class Board {
       if (this.stopped || gen !== this.generation) return;
       const err = asUiError(e);
       // A list bd can't confirm isn't offered to the next board either.
-      lastLists.delete(listKey(this.project));
+      forgetList(this.project);
       this.stale = false;
       const same = this.error !== null && this.error.kind === err.kind && this.error.message === err.message;
       this.error = err;
@@ -1573,7 +1575,7 @@ class Board {
         if (ok) {
           this.error = null;
           this.beads = undefined;
-          lastLists.delete(listKey(this.project));
+          forgetList(this.project);
           this.generation += 1;
           // The stale poll's result is dropped; let a fresh one start now.
           this.inflight = null;
@@ -1596,9 +1598,6 @@ function when(iso: string): string {
 }
 
 let current: Board | null = null;
-/** Each local project's last polled list, by folder too: a board made again starts from it. */
-const lastLists = new Map<string, Bead[]>();
-const listKey = (p: Project) => `${p.id}\n${p.folder}`;
 /** The card the next board to list its beads opens on: from an invite link's `b=`, or ⌘← going back to it. */
 let landing: string | null = null;
 /** Whether `landing` came from an invite, whose canvas opens with the card. */
