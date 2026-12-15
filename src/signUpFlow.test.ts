@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, vi } from 'vitest';
-import { beginEmail, resumeParam, resumeUrl, verifyEmail, ensureOrganization, errorCode, mountEmailPage, passProtectCheck } from '../relay/src/sign-in-client.js';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beginEmail, resumeParam, resumeUrl, verifyEmail, ensureOrganization, errorCode, mountEmailPage, mountExistingSession, passProtectCheck } from '../relay/src/sign-in-client.js';
 
 describe('hosted email sign-in', () => {
   it('sends a code for an existing account without creating another account', async () => {
@@ -33,7 +33,7 @@ describe('hosted email sign-in', () => {
     expect(signup).toHaveBeenCalledWith({ code: '654321' });
   });
   it('resumes only the pinned native client on the configured Clerk issuer', () => {
-    const good = 'https://clerk.example.test/oauth/authorize?client_id=desktop&response_type=code';
+    const good = 'https://clerk.example.test/oauth/authorize?client_id=desktop&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A50999%2Fcallback';
     expect(resumeUrl(good, 'https://clerk.example.test', 'desktop')).toBe(good);
     expect(resumeUrl(null, 'https://clerk.example.test', 'desktop')).toBeNull();
     for (const url of [good.replace('clerk.example.test', 'evil.test'), good.replace('desktop', 'other'), good.replace('/oauth/authorize', '/other'), good.replace('response_type=code', 'response_type=token')])
@@ -48,13 +48,20 @@ describe('hosted email sign-in', () => {
     expect(resumeUrl(consent, issuer, 'desktop')).toBe(consent);
     const authorize = `${issuer}/oauth/authorize${query}`;
     expect(resumeUrl(authorize, issuer, 'desktop')).toBe(authorize);
-    const production = 'https://accounts.example.test/oauth-consent?client_id=desktop&response_type=code';
+    const production = 'https://accounts.example.test/oauth-consent?client_id=desktop&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A50999%2Fcallback';
     expect(resumeUrl(production, 'https://clerk.example.test', 'desktop')).toBe(production);
+  });
+  it("resumes the iPhone app's sign-in, which shares the client and returns to its own URL scheme", () => {
+    const issuer = 'https://accepted-rattler-8017.clerk.accounts.dev';
+    const ios = `${issuer}/oauth/authorize?client_id=desktop&response_type=code&redirect_uri=is.yoke.ios%3A%2Foauth%2Fcallback&state=s`;
+    expect(resumeUrl(ios, issuer, 'desktop')).toBe(ios);
+    for (const url of [ios.replace('is.yoke.ios', 'is.yoke.evil'), ios.replace('%2Foauth%2Fcallback', '%2Fother'), ios.replace('is.yoke.ios%3A', 'is.yoke.ios%3A%2F%2Fevil.test')])
+      expect(() => resumeUrl(url, issuer, 'desktop'), url).toThrow('invalid_resume');
   });
   it('refuses every other resume target, so the page is not an open redirect', () => {
     const issuer = 'https://accepted-rattler-8017.clerk.accounts.dev';
-    const consent = 'https://accepted-rattler-8017.accounts.dev/oauth-consent?client_id=desktop&response_type=code';
-    const immediate = `${issuer}/oauth/authorize-with-immediate-redirect?client_id=desktop&response_type=code`;
+    const consent = 'https://accepted-rattler-8017.accounts.dev/oauth-consent?client_id=desktop&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A50999%2Fcallback';
+    const immediate = `${issuer}/oauth/authorize-with-immediate-redirect?client_id=desktop&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A50999%2Fcallback`;
     for (const url of [
       consent.replace('accepted-rattler-8017.accounts.dev', 'other-app-1234.accounts.dev'),
       consent.replace('accepted-rattler-8017.accounts.dev', 'accepted-rattler-8017.accounts.dev.evil.test'),
@@ -70,11 +77,30 @@ describe('hosted email sign-in', () => {
       immediate.replace(issuer, 'https://accepted-rattler-8017.accounts.dev'),
       immediate.replace('client_id=desktop', 'client_id=other'),
       immediate.replace('/oauth/authorize-with-immediate-redirect', '/oauth/end_session'),
+      consent.replace(/&redirect_uri=[^&]*/, ''),
+      immediate.replace(/&redirect_uri=[^&]*/, ''),
+      ...[consent, immediate, `${issuer}/oauth/authorize?client_id=desktop&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A50999%2Fcallback`].flatMap((target) => [
+        target.replace('127.0.0.1', 'evil.test'),
+        target.replace('127.0.0.1', 'localhost'),
+        target.replace('http%3A%2F%2F127.0.0.1', 'https%3A%2F%2F127.0.0.1'),
+        target.replace('%2Fcallback', '%2Fother'),
+        target.replace('%2Fcallback', '%2Fcallback%3Fnext%3Dhttps%3A%2F%2Fevil.test'),
+        target.replace('%3A50999', ''),
+        target.replace('%3A50999', '%3A0'),
+        target.replace('%3A50999', '%3A050999'),
+        target.replace('%3A50999', '%3A99999'),
+        target.replace('127.0.0.1%3A50999', 'user%40127.0.0.1%3A50999'),
+        target + '&redirect_uri=http%3A%2F%2Fevil.test%2Fcallback',
+      ]),
+      consent + '&redirect_url=https%3A%2F%2Fevil.test%2F',
       '/oauth/authorize?client_id=desktop&response_type=code',
       'javascript:alert(1)//?client_id=desktop&response_type=code',
     ]) expect(() => resumeUrl(url, issuer, 'desktop'), url).toThrow('invalid_resume');
+    // With no configured client, even a URL whose client_id matches that empty value is refused.
+    const unset = consent.replace('client_id=desktop', 'client_id=');
+    expect(() => resumeUrl(unset, issuer, '')).toThrow('invalid_resume');
     // An issuer that is neither a Clerk development host nor clerk.<domain> has no account portal to trust.
-    expect(() => resumeUrl('https://accounts.example.test/oauth-consent?client_id=desktop&response_type=code', 'https://auth.example.test', 'desktop')).toThrow('invalid_resume');
+    expect(() => resumeUrl('https://accounts.example.test/oauth-consent?client_id=desktop&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A50999%2Fcallback', 'https://auth.example.test', 'desktop')).toThrow('invalid_resume');
   });
   it('reads the authorization to resume from resume, which a development Clerk instance leaves alone', () => {
     const a = encodeURIComponent('https://clerk.example.test/oauth/authorize?client_id=desktop&response_type=code');
@@ -202,5 +228,64 @@ describe("Clerk's bot protection check", () => {
     const flow = await beginEmail(clerk, 'new@example.test', { container: document.createElement('div'), load });
     expect(flow.attempt).toBe(checked);
     expect(prepareEmailAddressVerification).toHaveBeenCalled();
+  });
+});
+
+describe('continuing a sign-in made on this page', () => {
+  const config = { issuer: 'https://clerk.example.test', client: 'desktop', home: 'https://yoke.is/' };
+  const page = '<h1></h1><p role="alert"></p><form><input type="email" name="email" required value="new@example.test"><button type="submit">Sign up</button></form><a class="switch" href="#">or log in</a>';
+  const signedIn = (orgs: unknown[] = [{ organization: { id: 'org_1' } }]) => {
+    const clerk: any = {
+      session: { id: 'sess_1' },
+      user: { firstName: null, fullName: null, primaryEmailAddress: { emailAddress: 'new@example.test' }, getOrganizationMemberships: vi.fn().mockResolvedValue({ data: orgs }) },
+      organization: null,
+      setActive: vi.fn(async ({ organization }: { organization?: string }) => { if (organization) clerk.organization = { id: organization }; }),
+      createOrganization: vi.fn().mockResolvedValue({ id: 'org_new' }),
+      redirectWithAuth: vi.fn(),
+    };
+    return clerk;
+  };
+  const submit = () => document.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+  beforeEach(() => { sessionStorage.clear(); document.body.innerHTML = page; });
+
+  it('goes straight on when Clerk brings the person back right after their code', async () => {
+    const clerk = signedIn();
+    clerk.client = { signIn: { create: vi.fn().mockResolvedValue({ supportedFirstFactors: [{ strategy: 'email_code', emailAddressId: 'e' }], prepareFirstFactor: vi.fn(), attemptFirstFactor: vi.fn().mockResolvedValue({ status: 'complete', createdSessionId: 'sess_1' }) }) } };
+    mountEmailPage(clerk, config);
+    submit(); await vi.waitFor(() => expect(document.querySelector('input[name="code"]')).not.toBeNull());
+    (document.querySelector('input[name="code"]') as HTMLInputElement).value = '424242';
+    submit(); await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenCalledTimes(1));
+
+    // Clerk sends the browser back to this page with the same session: no second "Continue as".
+    document.body.innerHTML = page;
+    mountExistingSession(clerk, config);
+    await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenCalledTimes(2));
+  });
+
+  it('continues once after creating the organization, instead of asking twice', async () => {
+    const clerk = signedIn([]);
+    mountExistingSession(clerk, config);
+    await Promise.resolve();
+    expect(clerk.redirectWithAuth).not.toHaveBeenCalled();
+    submit(); await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenCalledTimes(1));
+    expect(clerk.createOrganization).toHaveBeenCalledWith({ name: 'Yoke project' });
+
+    document.body.innerHTML = page;
+    mountExistingSession(clerk, config);
+    await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenCalledTimes(2));
+    // Only once per press: a further bounce shows the screen again rather than looping.
+    document.body.innerHTML = page;
+    mountExistingSession(clerk, config);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(clerk.redirectWithAuth).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks first for a session this page didn't just start, and names it by email when there is no name", async () => {
+    const clerk = signedIn();
+    sessionStorage.setItem('yoke-sign-in-continue', JSON.stringify({ session: 'sess_other', at: Date.now() }));
+    mountExistingSession(clerk, config);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(clerk.redirectWithAuth).not.toHaveBeenCalled();
+    expect(document.querySelector('h1')!.textContent).toBe('Continue as new@example.test');
   });
 });
