@@ -30,11 +30,13 @@ export function imageTools(p: Project, key: string): ImageTools {
       if (sending || counts.mine === reaction) return;
       sending = true;
       buttons.forEach((b) => (b.disabled = true));
+      let sent = false;
       try {
-        await sendMessage(p, REACTION_TEXT[reaction], encodeReply(ref));
+        sent = await sendMessage(p, REACTION_TEXT[reaction], encodeReply(ref));
       } catch (e) {
         console.error("reaction failed", e);
       } finally {
+        if (!sent && !chat.sendError.has(p.id)) chat.sendError.set(p.id, "Couldn't send your reaction. Try again.");
         sending = false;
         buttons.forEach((b) => (b.disabled = false));
         render();
@@ -64,16 +66,24 @@ export function imageTools(p: Project, key: string): ImageTools {
 
 /** Quote the image in the next reply and open it on the canvas to draw over. */
 async function annotateImage(p: Project, ref: Parameters<typeof replyTo>[1], src: string, img: HTMLImageElement) {
-  const size = imageRef(src)?.size;
   try {
     const data = imageRef(src) ? await imageData(src) : src;
-    const width = img.naturalWidth || size?.width || 800;
-    const height = img.naturalHeight || size?.height || 600;
-    replyTo(p, ref);
-    await draw(p, annotationScene(data, width, height));
+    const size = img.naturalWidth ? { width: img.naturalWidth, height: img.naturalHeight } : imageRef(src)?.size ?? await naturalSize(data);
+    // Quoted only once the canvas opens on it: a sketch already under way keeps the composer as it was.
+    if (await draw(p, annotationScene(data, size.width, size.height))) replyTo(p, ref);
   } catch (e) {
     chat.sendError.set(p.id, "Couldn't open that image to annotate. Try again once it has loaded.");
     console.error("annotate failed", e);
     render();
   }
+}
+
+/** The picture's own size, read by decoding it, so the canvas keeps its shape. */
+function naturalSize(data: string): Promise<{ width: number; height: number }> {
+  return new Promise((resolve, reject) => {
+    const probe = new Image();
+    probe.onload = () => (probe.naturalWidth ? resolve({ width: probe.naturalWidth, height: probe.naturalHeight }) : reject(new Error("empty image")));
+    probe.onerror = () => reject(new Error("unreadable image"));
+    probe.src = data;
+  });
 }

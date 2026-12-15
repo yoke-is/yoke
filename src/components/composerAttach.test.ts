@@ -173,3 +173,30 @@ it("keeps a sketch already in progress instead of replacing it with a picture to
   expect(at.attachmentNote(p as never)?.textContent).toContain("Attach or clear the sketch you started first");
  }finally{at.resetAttachments();}
 });
+
+it("keeps a saved sketch it couldn't read rather than annotating over it",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const initial:(string|null)[]=[];
+ at.useCanvasAdapter(async()=>({mount:(_host,first)=>{initial.push(first);return{destroy:vi.fn(),toScene:()=>"{}",toPng:async()=>new Blob(["picture"])};},preview:async()=>new Blob(["picture"])}));
+ call.mockImplementation(async(cmd:string)=>{if(cmd==="sketch_draft")throw{kind:"io",message:"disk"};return null;});
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ try{
+  expect(await at.draw(p as never,JSON.stringify({type:"excalidraw",elements:[{id:"picture"}],files:{}}))).toBe(false);await flush();
+  expect(initial).toEqual([]);
+  expect(at.attachmentNote(p as never)?.textContent).toContain("Attach or clear the sketch you started first");
+ }finally{at.resetAttachments();}
+});
+
+it("replaces an empty sketch left open with the picture to annotate",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const seed=JSON.stringify({type:"excalidraw",elements:[{id:"picture",type:"image"}],files:{}});const initial:(string|null)[]=[];
+ at.useCanvasAdapter(async()=>({mount:(_host,first)=>{initial.push(first);return{destroy:vi.fn(),toScene:()=>first??"{}",toPng:async()=>new Blob(["picture"])};},preview:async()=>new Blob(["picture"])}));
+ call.mockImplementation(async()=>null);
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ try{
+  await at.draw(p as never);await flush();
+  expect(await at.draw(p as never,seed)).toBe(true);await flush();
+  expect(initial).toEqual([null,seed]);
+  expect(at.attachmentNote(p as never)).toBeNull();
+ }finally{at.resetAttachments();}
+});
