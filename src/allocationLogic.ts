@@ -97,14 +97,18 @@ export function placeLabels(labels: readonly { center: number; width: number }[]
 export type CapacityAnswer = { capacity?: number; hosts?: { capacity?: number | null }[] } | null | undefined;
 
 /** The total and Mac count to keep after an estimate arrives, or null to keep what's saved:
- * when no Mac answered, the answer is malformed, or some Mac had no capacity and a total is
- * already saved (a Mac that missed one probe shouldn't change every Concierge's budget, nor
- * the Mac count). Partial is judged from the hosts' capacities, the numbers that are summed. */
+ * when no Mac answered, the answer is malformed, or some Mac had no capacity and the rest add
+ * up to no more than what's saved (a Mac that missed one probe shouldn't shrink every
+ * Concierge's budget). A partial answer that's higher is taken, so one Mac that stays off
+ * can't freeze the total; it keeps the larger Mac count. Partial is judged from the hosts'
+ * capacities, the numbers that are summed. */
 export function nextCapacity(last: { agents: number | null; macs?: number }, r: CapacityAnswer): { agents: number; macs: number } | null {
   const whole = (n: unknown): n is number => Number.isInteger(n) && (n as number) >= 1;
   const hosts = r?.hosts ?? [];
   const macs = hosts.filter((h) => whole(h?.capacity)).length;
   if (!macs || !whole(r?.capacity)) return null;
-  if (macs < hosts.length && last.agents !== null) return null;
-  return last.agents === r.capacity && last.macs === macs ? null : { agents: r.capacity, macs };
+  const partial = macs < hosts.length && last.agents !== null;
+  if (partial && r.capacity <= last.agents!) return null;
+  const count = partial ? Math.max(macs, last.macs ?? 1) : macs;
+  return last.agents === r.capacity && last.macs === count ? null : { agents: r.capacity, macs: count };
 }
