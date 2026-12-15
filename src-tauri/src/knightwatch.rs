@@ -23,9 +23,11 @@ pub struct Review {
     pub state: State,
     pub reviewed_sha: String,
     pub at: String,
-    /// The PR's head now, when it is open; a different value makes the verdict stale.
+    /// The PR's head now; a different value makes the verdict stale.
     pub current_head: Option<String>,
     pub stale: bool,
+    /// The open PRs couldn't be read, so nobody knows whether this verdict is still current.
+    pub unchecked: bool,
     pub reasons: Vec<String>,
     pub probes: Vec<String>,
 }
@@ -46,8 +48,6 @@ struct Reason {
     #[serde(default)]
     message: String,
 }
-
-const MAX_SHOWN: usize = 20;
 
 /// Prints `V<TAB>path<TAB>verdict json` and `P<TAB>path<TAB>probe heading` lines for `repo`.
 pub fn script(repo: &str) -> String {
@@ -85,8 +85,9 @@ fn key(path: &str) -> Option<(u64, &str, &str)> {
     Some((pr, sha, id))
 }
 
-/// The newest saved review of each PR, newest PR first. `open_heads` maps open PRs to their head.
-pub fn parse(listing: &str, open_heads: &HashMap<u64, String>) -> Vec<Review> {
+/// The newest saved review of each open PR, newest PR first. `open_heads` maps every open PR to
+/// its head; without it, every PR's review is returned, marked unchecked.
+pub fn parse(listing: &str, open_heads: Option<&HashMap<u64, String>>) -> Vec<Review> {
     let mut probes: HashMap<&str, Vec<String>> = HashMap::new();
     let mut newest: HashMap<u64, (&str, &str, &str, Saved)> = HashMap::new();
     for line in listing.lines() {
@@ -116,6 +117,7 @@ pub fn parse(listing: &str, open_heads: &HashMap<u64, String>) -> Vec<Review> {
     }
     let mut out: Vec<Review> = newest
         .into_iter()
+        .filter(|(pr, _)| open_heads.is_none_or(|h| h.contains_key(pr)))
         .map(|(pr, (path, _, _, saved))| {
             let incomplete = saved
                 .reasons
@@ -128,11 +130,12 @@ pub fn parse(listing: &str, open_heads: &HashMap<u64, String>) -> Vec<Review> {
             } else {
                 State::ChangesRequested
             };
-            let current_head = open_heads.get(&pr).cloned();
+            let current_head = open_heads.and_then(|h| h.get(&pr)).cloned();
             Review {
                 pr,
                 stale: current_head.as_deref().is_some_and(|h| h != saved.head_sha),
                 current_head,
+                unchecked: open_heads.is_none(),
                 state,
                 reviewed_sha: saved.head_sha,
                 at: saved.at,
@@ -142,7 +145,6 @@ pub fn parse(listing: &str, open_heads: &HashMap<u64, String>) -> Vec<Review> {
         })
         .collect();
     out.sort_by_key(|a| std::cmp::Reverse(a.pr));
-    out.truncate(MAX_SHOWN);
     out
 }
 
@@ -183,7 +185,7 @@ mod tests {
             ),
         ) + &format!("P\t{path}\t1. [blocking] [from: security] [bug] The session token reaches the query log. Files: src/log.rs:42. Edit: redact it.\n");
         let heads = HashMap::from([(7, B.to_string())]);
-        let got = parse(&listing, &heads);
+        let got = parse(&listing, Some(&heads));
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].state, State::ChangesRequested);
         assert_eq!(got[0].reviewed_sha, B);
@@ -207,16 +209,27 @@ mod tests {
                 r#"{{"head_sha":"{A}","verdict":"APPROVED","reasons":[{{"code":"review_incomplete","message":"Missing accepted output for aggregator."}}],"at":"t"}}"#
             ),
         );
-        let got = parse(&listing, &HashMap::from([(3, B.to_string())]));
+        let heads = HashMap::from([(3, B.to_string()), (4, A.to_string())]);
+        let got = parse(&listing, Some(&heads));
         let pr3 = got.iter().find(|r| r.pr == 3).unwrap();
         assert!(pr3.stale);
         assert_eq!(pr3.current_head.as_deref(), Some(B));
         let pr4 = got.iter().find(|r| r.pr == 4).unwrap();
         assert_eq!(pr4.state, State::Failed);
-        assert!(
-            !pr4.stale,
-            "a closed PR has no known head, so it is not called stale"
+        assert!(!pr4.stale);
+        // Closed or merged: its old verdict isn't anything to act on.
+        let open3 = HashMap::from([(3, A.to_string())]);
+        assert_eq!(
+            parse(&listing, Some(&open3))
+                .iter()
+                .map(|r| r.pr)
+                .collect::<Vec<_>>(),
+            [3]
         );
+        // Open PRs unknown: every verdict is shown, none as current.
+        let unknown = parse(&listing, None);
+        assert_eq!(unknown.len(), 2);
+        assert!(unknown.iter().all(|r| r.unchecked && !r.stale));
     }
 
     #[test]
@@ -228,7 +241,7 @@ mod tests {
             &format!(r#"{{"head_sha":"{B}","verdict":"APPROVED","at":"t"}}"#),
         ) + &line(6, A, "1", "{not json")
             + "garbage line\n";
-        assert!(parse(&listing, &HashMap::new()).is_empty());
+        assert!(parse(&listing, None).is_empty());
     }
 
     #[test]
