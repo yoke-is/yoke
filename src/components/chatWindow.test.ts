@@ -106,10 +106,11 @@ it("keeps the reader's place after Show earlier once pictures above finish decod
   const turns = thread(250);
   turns[300] = { ...turns[300], text: "![pic](yoke-image:01T.0.0.100.1320.744)" } as (typeof turns)[number];
   chat.threads.set("w", turns);
-  let decoded!: () => void;
-  const decoding = new Promise<void>((resolve) => { decoded = resolve; });
-  vi.spyOn(HTMLImageElement.prototype, "decode").mockImplementation(() => decoding);
+  const decode = vi.spyOn(HTMLImageElement.prototype, "decode");
   const check = async (scrolledMeanwhile: boolean) => {
+    let decoded!: () => void;
+    const decoding = new Promise<void>((resolve) => { decoded = resolve; });
+    decode.mockImplementation(() => decoding);
     dropScrollers(new Set());
     const first = chatView(p as never);
     document.body.replaceChildren(first);
@@ -133,6 +134,10 @@ it("keeps the reader's place after Show earlier once pictures above finish decod
     await new Promise((resolve) => setTimeout(resolve, 0));
     return el.scrollTop;
   };
-  expect(await check(false)).toBe(1900);
-  expect(await check(true)).toBe(400);
+  try {
+    expect(await check(false)).toBe(1900);
+    expect(await check(true)).toBe(400);
+  } finally {
+    decode.mockRestore();
+  }
 });
