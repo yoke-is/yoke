@@ -259,14 +259,15 @@ export async function renameProject(id: string, name: string, subtitle: string, 
 
 export async function removeProject(p: Project) {
   // Forget only: the folder and its files are never touched.
+  let note: string | null;
   try {
-    await call("remove_project", { id: p.id });
+    note = await call<string | null>("remove_project", { id: p.id });
   } catch (e) {
     showNotice((e as UiError).message);
     return;
   }
   state.mode = { kind: "view" };
-  state.notice = `Removed “${p.name}” from Yoke. Its folder is untouched.`;
+  state.notice = `Removed “${p.name}” from Yoke. Its folder is untouched.${note ? ` ${note}` : ""}`;
   state.status.delete(p.id);
   loadProjects();
 }
