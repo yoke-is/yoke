@@ -48,22 +48,24 @@ const MEDIA: [&str; 12] = [
 ];
 /// What a page loads: an `env` file with one of these (`env.js`) is a site file.
 const WEB: [&str; 6] = ["js", "mjs", "cjs", "html", "htm", "css"];
-/// Source a separate source map (`app.js.map`, `types.d.ts.map`) can carry.
-const MAPPED: [&str; 11] = [
-    "js", "mjs", "cjs", "jsx", "ts", "tsx", "css", "scss", "sass", "less", "wasm",
-];
+/// Data formats a credentials file is written in (`client_secret.json`, `credentials-prod.yml`).
+const DATA: [&str; 6] = ["json", "yaml", "yml", "toml", "ini", "env"];
 
-/// Left out of every site, by name: private keys, certificates, keystores, password databases,
-/// SSH keys, anything named `secrets`, `secret` or `credentials` but media (with or without an
-/// extension), `env` files other than page assets, and separate source maps. Anything else in the
-/// site folder is sent.
+/// Left out of every site, by file name: private keys, certificates, keystores, password
+/// databases, SSH keys, anything named exactly `secrets`, `secret` or `credentials` but media
+/// (with or without an extension), data files whose names hold "secret" or "credential", `env`
+/// files other than page assets, and separate source maps (`app.js.map`, `types.d.ts.map`: any
+/// map with an inner extension). Folders are judged only by the files in them.
 fn secret(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
+    // "types.d.ts.map": stem "types", ext "map", inner "ts". "credentials": no ext, no inner.
     let parts: Vec<&str> = lower.split('.').collect();
-    let (stem, ext) = (
-        parts[0],
-        parts.get(1..).and_then(|p| p.last()).copied().unwrap_or(""),
-    );
+    let stem = parts[0];
+    let ext = if parts.len() > 1 {
+        parts[parts.len() - 1]
+    } else {
+        ""
+    };
     let inner = if parts.len() > 2 {
         parts[parts.len() - 2]
     } else {
@@ -74,8 +76,9 @@ fn secret(name: &str) -> bool {
             .iter()
             .any(|k| lower.starts_with(k))
         || (["secrets", "secret", "credentials"].contains(&stem) && !MEDIA.contains(&ext))
+        || ((lower.contains("secret") || lower.contains("credential")) && DATA.contains(&ext))
         || (stem == "env" && !WEB.contains(&ext) && !MEDIA.contains(&ext))
-        || (ext == "map" && MAPPED.contains(&inner))
+        || (ext == "map" && !inner.is_empty())
 }
 
 /// A path the relay accepts: absolute, plain segments, no `.` or `..`.
@@ -106,10 +109,7 @@ pub fn bundle(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
         entries.sort_by_key(|e| e.file_name());
         for e in entries {
             let name = e.file_name().to_string_lossy().to_string();
-            if (name.starts_with('.') && name != ".well-known")
-                || name == "node_modules"
-                || secret(&name)
-            {
+            if (name.starts_with('.') && name != ".well-known") || name == "node_modules" {
                 continue;
             }
             let path = e.path();
@@ -123,7 +123,7 @@ pub fn bundle(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
                 continue;
             }
             // Pipes, sockets and devices aren't site files, and reading a pipe would wait forever.
-            if !kind.is_file() {
+            if !kind.is_file() || secret(&name) {
                 continue;
             }
             let rel = path.strip_prefix(dir).unwrap_or(&path);
@@ -471,6 +471,12 @@ mod tests {
             "types.d.ts.map",
             "styles.scss.map",
             "mod.wasm.map",
+            "page.vue.map",
+            "secrets.",
+            "client_secret.json",
+            "client_secret_123.json",
+            "credentials-prod.json",
+            "secrets_prod.yml",
         ] {
             assert!(secret(name), "{name} should be left out");
         }
@@ -529,6 +535,8 @@ mod tests {
             ("env.production", "X=1"),
             ("environment.html", "kept"),
             ("env.js", "kept"),
+            ("credentials/index.html", "a page about credentials"),
+            ("env/app.js", "kept"),
             ("env.development", "X=1"),
             ("secrets.env", "X=1"),
             ("credentials.csv", "a,b"),
@@ -552,7 +560,9 @@ mod tests {
             [
                 "/.well-known/security.txt",
                 "/assets/app.js",
+                "/credentials/index.html",
                 "/env.js",
+                "/env/app.js",
                 "/environment.html",
                 "/index.html",
                 "/world.map"
