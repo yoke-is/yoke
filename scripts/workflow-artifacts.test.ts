@@ -17,12 +17,16 @@ function artifactName(step: string): string {
 
 it("names each upload that runs on failure per run attempt, so a re-run doesn't clash with the first upload", () => {
   const clashing: string[] = [];
+  let checked = 0;
   for (const file of readdirSync(dir).filter((f) => /\.ya?ml$/.test(f))) {
     for (const step of steps(readFileSync(dir + file, "utf8"))) {
-      if (!step.includes("actions/upload-artifact") || !/^\s*if:.*\bfailure\(\)/m.test(step)) continue;
+      if (!step.includes("actions/upload-artifact") || !/^\s*(- )?if:.*\bfailure\(\)/m.test(step)) continue;
+      checked++;
       const name = artifactName(step);
       if (!name.includes("github.run_attempt")) clashing.push(`${file}: ${name}`);
     }
   }
+  // A parser that stops matching must not pass by checking nothing.
+  expect(checked).toBeGreaterThan(0);
   expect(clashing).toEqual([]);
 });
