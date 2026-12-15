@@ -36,17 +36,25 @@ function set(next: boolean) {
   if (next) since = Date.now();
 }
 
-/** Shows `text` under the switch until the next press or a click elsewhere, and announces it. */
-function say(text: string | null) {
+/** Shows `text` under the switch until the next press, or until focus, a click or Escape goes
+ *  elsewhere; announces it unless the player already has (`spoken`). */
+function say(text: string | null, spoken = false) {
   notice = text;
   if (!text) return;
-  announce(text);
+  if (!spoken) announce(text);
   if (dismissing) return;
   dismissing = true;
-  document.addEventListener("pointerdown", (e) => {
-    if (!notice || (e.target instanceof Element && e.target.closest(".read-aloud"))) return;
+  const dismiss = () => {
     notice = null;
     render();
+  };
+  const outside = (e: Event) => {
+    if (notice && !(e.target instanceof Element && e.target.closest(".read-aloud"))) dismiss();
+  };
+  document.addEventListener("pointerdown", outside, true);
+  document.addEventListener("focusin", outside, true);
+  document.addEventListener("keydown", (e) => {
+    if (notice && e.key === "Escape") dismiss();
   }, true);
 }
 
@@ -77,7 +85,7 @@ function watch() {
     if (s.status === "refused" && s.key === mine && on) {
       // The charge refused (no credits, AI Enabled off): stop reading new replies until asked.
       set(false);
-      say(s.notice);
+      say(s.notice, true);
       render();
       return;
     }
@@ -95,6 +103,10 @@ function watch() {
       set(false);
       say(refusal(s));
       render();
+    } else if (notice && !refusal(s)) {
+      // Its cause has gone (AI Enabled on, credits added): the reason is no longer true.
+      say(null);
+      render();
     }
   });
 }
@@ -111,6 +123,7 @@ export function readNewReply(id: string, at: number, key: string, body: () => El
 }
 
 async function press() {
+  watch();
   say(null);
   if (on) {
     set(false);
@@ -121,10 +134,7 @@ async function press() {
   await readStatus(true);
   const why = refusal(aiStatusNow());
   if (why) say(why);
-  else {
-    set(true);
-    watch();
-  }
+  else set(true);
   render();
 }
 
@@ -143,6 +153,6 @@ export function readAloudSwitch(): HTMLElement | null {
   // Kept across redraws so keyboard focus stays on it.
   toggle ??= iconButton(Volume2, "Read aloud", () => void press(), "bar-icon read-aloud-toggle");
   paint();
-  const settings = notice === AI_OFF_NOTICE || notice === NO_CREDITS_NOTICE ? button("Open Settings", () => setMode({ kind: "settings" }), "primary") : null;
+  const settings = notice === AI_OFF_NOTICE || notice === NO_CREDITS_NOTICE ? button("Open Settings", () => (say(null), setMode({ kind: "settings" })), "primary") : null;
   return h("span", { class: "read-aloud" }, toggle, notice ? h("span", { class: "read-aloud-notice" }, notice, settings) : null);
 }

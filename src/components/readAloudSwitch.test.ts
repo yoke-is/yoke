@@ -140,7 +140,7 @@ describe("readAloudSwitch", () => {
     ["unreadable credits", new Error("offline"), "Can't read your credits. Try again shortly.", false],
   ])("with %s, a press doesn't turn it on and says why", async (_, s, words, settings) => {
     status = s;
-    const { toggle, readNewReply } = await load();
+    const { toggle, readNewReply, draw } = await load();
     toggle().click();
     await flush();
     expect(toggle().getAttribute("aria-pressed")).toBe("false");
@@ -150,6 +150,7 @@ describe("readAloudSwitch", () => {
     expect(Boolean(open)).toBe(settings);
     open?.click();
     if (settings) expect(app.setMode).toHaveBeenCalledWith({ kind: "settings" });
+    if (settings) expect((draw(), document.querySelector(".read-aloud-notice"))).toBeNull();
     readNewReply("p:a@1", Date.now() + 1, "p:a#0", () => body("First."));
     await flush();
     expect(cmds()).not.toContain("tts_charge");
@@ -189,6 +190,8 @@ describe("readAloudSwitch", () => {
     expect(spoken()).toEqual([]);
     expect(toggle().getAttribute("aria-pressed")).toBe("false");
     expect(document.querySelector(".read-aloud-notice")?.textContent).toContain("no credits left");
+    // The player already announced the refusal; saying it again would read it twice.
+    expect(document.querySelector(".visually-hidden")?.textContent).not.toMatch(/\u00a0$/);
     expect(cmds().filter((c) => c === "tts_charge")).toHaveLength(1);
   });
 
@@ -214,6 +217,16 @@ describe("readAloudSwitch", () => {
       elsewhere.dispatchEvent(new Event("pointerdown", { bubbles: true }));
       draw();
       expect(notice()).toBeNull();
+      for (const leave of [() => elsewhere.dispatchEvent(new Event("focusin", { bubbles: true })), () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })), () => ((status = ON), window.dispatchEvent(new Event("yoke:ai-status")))]) {
+        status = { ...ON, active: false, balance_units: 0 };
+        toggle().click();
+        await flush();
+        expect(notice()).not.toBeNull();
+        leave();
+        await flush();
+        draw();
+        expect(notice()).toBeNull();
+      }
     } finally {
       vi.useRealTimers();
     }
