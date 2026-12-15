@@ -1591,7 +1591,7 @@ mockIPC(async (cmd, args) => {
         : { agents: 12, complete: true, hosts: [{ host: "local", agents: 8 }, { host: "imac", agents: 4 }] };
     // `?site=none`: no built site; `?site=live`: a preview is up.
     case "site_deploy_state":
-      return { local: true, site: params.get("site") === "none" ? null : "dist", live: params.get("site") === "live" ? "https://ydp-3f2a9c41d07be5a1c8e2.yoke-is.workers.dev" : null };
+      return { local: true, site: params.get("site") === "none" ? null : "dist", live: params.get("site") === "live" ? "https://ydp-3f2a9c41d07be5a1c8e2.yoke-is.workers.dev" : null, skipped: params.get("site") === "live" ? ["/credentials.js"] : [] };
     case "site_deploy":
       return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "deploy", ok: true, url: "https://ydp-3f2a9c41d07be5a1c8e2.yoke-is.workers.dev", undo: "take the preview down", skipped: ["/credentials.js"] };
     case "site_take_down":

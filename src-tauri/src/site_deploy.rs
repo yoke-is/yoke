@@ -135,8 +135,7 @@ pub fn bundle(dir: &Path) -> Result<Bundle, String> {
             }
             let private_dir =
                 kind.is_dir() && PRIVATE_DIRS.contains(&name.to_ascii_lowercase().as_str());
-            if !private
-                && !private_dir
+            if !private_dir
                 && ((name.starts_with('.') && name != ".well-known") || name == "node_modules")
             {
                 continue;
@@ -388,13 +387,18 @@ pub fn log(store: &Store, project: &str, action: &str, outcome: &Outcome, at: i6
 
 /// The project's live preview: its newest successful deploy, unless a takedown came after it.
 pub fn live(store: &Store, project: &str) -> Option<String> {
+    live_deploy(store, project).and_then(|e| e.url)
+}
+
+/// The log line of `project`'s live preview, if it has one: its address and what it left out.
+pub fn live_deploy(store: &Store, project: &str) -> Option<Entry> {
     let text = std::fs::read_to_string(store.dir().join(LOG)).unwrap_or_default();
     let last = text
         .lines()
         .rev()
         .filter_map(|l| serde_json::from_str::<Entry>(l).ok())
         .find(|e| e.project == project && e.ok)?;
-    (last.action == "deploy").then_some(last.url).flatten()
+    (last.action == "deploy").then_some(last)
 }
 
 #[cfg(test)]
@@ -629,6 +633,8 @@ mod tests {
             ("credentials.js", "PRIVATE"),
             ("secrets/token.txt", "PRIVATE"),
             ("secrets/nested/index.html", "PRIVATE"),
+            ("secrets/my token.txt", "a name the relay couldn't take"),
+            ("secrets/.git/HEAD", "hidden, not listed"),
             ("Credentials/api-key", "PRIVATE"),
             (".ssh/config", "PRIVATE"),
             (".aws/credentials", "PRIVATE"),
@@ -648,6 +654,7 @@ mod tests {
                 "/Credentials/api-key",
                 "/credentials.js",
                 "/docs/secrets.md",
+                "/secrets/my token.txt",
                 "/secrets/nested/index.html",
                 "/secrets/token.txt",
             ]
@@ -778,6 +785,11 @@ mod tests {
             live(&store, "p1").as_deref(),
             Some("https://a.workers.dev"),
             "a failed deploy leaves the last one live"
+        );
+        assert_eq!(
+            live_deploy(&store, "p1").map(|e| e.skipped),
+            Some(vec!["/credentials.js".to_string()]),
+            "a fresh read still knows what the live preview left out"
         );
         log(&store, "p1", "take_down", &Outcome::TakenDown, 4);
         assert_eq!(live(&store, "p1"), None);

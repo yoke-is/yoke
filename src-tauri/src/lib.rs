@@ -878,12 +878,14 @@ async fn deploy_inspect(b: State<'_, Bridge>, id: String) -> R<deploy::Discovery
     .await
 }
 
-/// What the Deploy tab shows for a project's preview: whether it has a site, and its live URL.
+/// What the Deploy tab shows for a project's preview: whether it has a site, its live URL, and
+/// the files that preview left out because they look private.
 #[derive(serde::Serialize)]
 struct SiteState {
     local: bool,
     site: Option<String>,
     live: Option<String>,
+    skipped: Vec<String>,
 }
 
 #[tauri::command]
@@ -900,10 +902,12 @@ async fn site_deploy_state(b: State<'_, Bridge>, id: String) -> R<SiteState> {
                     .display()
                     .to_string()
             });
+        let live = site_deploy::live_deploy(b.store(), &id);
         Ok(SiteState {
             local,
             site,
-            live: site_deploy::live(b.store(), &id),
+            live: live.as_ref().and_then(|e| e.url.clone()),
+            skipped: live.map(|e| e.skipped).unwrap_or_default(),
         })
     })
     .await
