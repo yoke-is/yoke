@@ -120,8 +120,10 @@ export function chatView(p: Project): HTMLElement {
       target.scrollIntoView({ block: "center" });
       s.top = s.el.scrollTop;
       s.win.atBottom = false;
-    } else if (s.fromBottom !== null) s.el.scrollTop = s.el.scrollHeight - s.fromBottom;
-    else s.el.scrollTop = s.win.atBottom ? s.el.scrollHeight : s.top;
+    } else if (s.fromBottom !== null) {
+      s.el.scrollTop = s.el.scrollHeight - s.fromBottom;
+      keepFromBottom(s.el, s.fromBottom);
+    } else s.el.scrollTop = s.win.atBottom ? s.el.scrollHeight : s.top;
     s.fromBottom = null;
     // The button that had focus is gone: put the keyboard on the oldest message instead.
     const first = refocus ? s.el.querySelector<HTMLElement>(".msg[data-msg]") : null;
@@ -182,6 +184,18 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
   row.ontoggle = () => { if (row!.open) draw(); else body.replaceChildren(); };
   if (row.open) draw(); else body.replaceChildren();
   return withContext(row, context);
+}
+
+/** A picture's stand-in takes its height only once decoded, and WebKit decodes even a data-URL
+ *  SVG after the render, so the older turns above can still grow. Once they have, put the reader
+ *  back the same distance from the bottom, unless they have scrolled since. */
+function keepFromBottom(el: HTMLElement, fromBottom: number) {
+  const stands = [...el.querySelectorAll<HTMLImageElement>(".message-image.sized img")].filter((img) => typeof img.decode === "function");
+  if (!stands.length) return;
+  const placed = el.scrollTop;
+  void Promise.allSettled(stands.map((img) => img.decode())).then(() => {
+    if (el.isConnected && el.scrollTop === placed) el.scrollTop = el.scrollHeight - fromBottom;
+  });
 }
 
 /** Draw a page of older turns above, keeping the reader's place. */
