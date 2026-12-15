@@ -34,6 +34,7 @@ pub mod knightwatch;
 pub mod knightwatch_reviews;
 pub mod knightwatch_runner;
 pub mod knightwatch_setup;
+pub mod library;
 pub mod limit_move;
 pub mod links;
 mod memory_credits;
@@ -114,6 +115,7 @@ const HOST_ONLY: &[&str] = &[
     "site_take_down",
     "site_roll_back",
     "products",
+    "product_thumbnail",
     "starter_ci_state",
     "starter_ci_open",
     "starter_ci_close",
@@ -239,6 +241,12 @@ const HOST_ONLY: &[&str] = &[
     "account_accept",
     "account_keep_duplicate",
     "account_trust",
+    // A project's Library lives on the host's Mac; guests don't see it yet.
+    "library_list",
+    "library_add",
+    "library_content",
+    "library_remove",
+    "library_restore",
     // Sending a chat to Sparkle and its key are the host's choice.
     "memory_read",
     "memories_list",
@@ -1134,6 +1142,15 @@ async fn products(
             project.as_deref(),
             &relay,
         ))
+    })
+    .await
+}
+
+/// A project's live product screenshot for the Shipped page, as a `data:` URL.
+#[tauri::command]
+async fn product_thumbnail(b: State<'_, Bridge>, project: String) -> R<Option<String>> {
+    blocking(&b, move |b| {
+        Ok(products::thumbnail_data(b.store(), &project))
     })
     .await
 }
@@ -2588,6 +2605,52 @@ async fn set_sparkle_key(key: String) -> R<()> {
     from_room(r)
 }
 
+/// The project's Library, newest first.
+#[tauri::command]
+async fn library_list(b: State<'_, Bridge>, id: String) -> R<Vec<library::Item>> {
+    blocking(&b, move |b| Ok(project_library(b, &id)?.list()?)).await
+}
+
+/// Keep a file, pasted text, link or recording in the project's Library, under the host's name.
+#[tauri::command]
+async fn library_add(b: State<'_, Bridge>, id: String, item: library::NewItem) -> R<library::Item> {
+    blocking(&b, move |b| {
+        let by = b.host_author().name;
+        Ok(project_library(b, &id)?.add(item, &by, chat::now_ms())?)
+    })
+    .await
+}
+
+/// An item's saved content, for its preview.
+#[tauri::command]
+async fn library_content(b: State<'_, Bridge>, id: String, item: String) -> R<library::Content> {
+    blocking(&b, move |b| Ok(project_library(b, &id)?.content(&item)?)).await
+}
+
+/// Take an item out of the Library; its file is kept for a day so Undo can bring it back.
+#[tauri::command]
+async fn library_remove(b: State<'_, Bridge>, id: String, item: String) -> R<library::Item> {
+    blocking(&b, move |b| {
+        Ok(project_library(b, &id)?.remove(&item, chat::now_ms())?)
+    })
+    .await
+}
+
+/// Undo a removal.
+#[tauri::command]
+async fn library_restore(b: State<'_, Bridge>, id: String, item: String) -> R<library::Item> {
+    blocking(&b, move |b| {
+        Ok(project_library(b, &id)?.restore(&item, chat::now_ms())?)
+    })
+    .await
+}
+
+/// The Library of a project this Mac hosts.
+fn project_library(b: &KitchenBridge, id: &str) -> R<library::Library> {
+    let p = b.store().get_project(id)?;
+    Ok(library::Library::of(b.store().dir(), &p.id)?)
+}
+
 /// The project's saved memories (`bd memories`).
 #[tauri::command]
 async fn memories_list(b: State<'_, Bridge>, id: String) -> R<Vec<beads::SavedMemory>> {
@@ -3968,13 +4031,13 @@ pub fn run() {
     let context = tauri::generate_context!();
     // Before anything opens a window or touches the app's data.
     if tauri::is_dev() {
-        if let Some(why) = context
-            .config()
-            .build
-            .dev_url
-            .as_ref()
-            .and_then(|u| devserver::missing(u, std::time::Duration::from_secs(2)))
-        {
+        if let Some(why) = context.config().build.dev_url.as_ref().and_then(|u| {
+            devserver::missing(
+                u,
+                std::time::Duration::from_secs(2),
+                devserver::CHECKOUT.as_ref(),
+            )
+        }) {
             eprintln!("{why}");
             std::process::exit(1);
         }
@@ -4208,6 +4271,7 @@ pub fn run() {
             site_take_down,
             site_roll_back,
             products,
+            product_thumbnail,
             starter_ci_state,
             starter_ci_open,
             starter_ci_close,
@@ -4308,6 +4372,11 @@ pub fn run() {
             env_restore,
             env_undo_restore,
             env_delete_replaced,
+            library_list,
+            library_add,
+            library_content,
+            library_remove,
+            library_restore,
             memory_read,
             memories_list,
             memory_save,

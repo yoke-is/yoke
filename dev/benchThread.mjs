@@ -1,7 +1,7 @@
 // Idle-cost benchmark: replays a real project thread in the dev mock and measures what the
 // window spends while nobody touches it, so a performance fix is measured the same way each time.
 //
-//   node dev/benchThread.mjs <thread.jsonl> [--log] [--idle 30] [--profile out.cpuprofile] [--url URL]
+//   node dev/benchThread.mjs <thread.jsonl> [--log] [--idle 30] [--profile out.cpuprofile] [--url URL] [--no-keep]
 //
 // <thread.jsonl> is a project's thread file from ~/Library/Application Support/is.yoke.app/threads/.
 // It is read locally and served only to the headless page; keep copies of it out of the repo.
@@ -12,6 +12,14 @@
 //   redrawMs   one forced whole-window render, including the layout it causes
 //   rows/nodes children and elements in the measured list; total: elements in the document
 //   taskS/layoutS/styleS/scriptS  main-thread seconds spent over the idle window (CDP Performance)
+//   draws5s    how many times the thread column was rebuilt in the first 5 s after navigation
+//   longTasks  main-thread tasks over 50 ms from navigation to then, as "start+duration" ms
+//   redrawP50Ms / buildP50Ms  median of 11 forced whole-window renders (with layout), and of
+//              11 builds of the chat view alone; the rest of a redraw is style and layout
+//   switchP50Ms  median of 5 switches into the thread's project from another, to the next frame
+//   keptTurns  "kept/drawn": chat turns that are the same element before and after the measured
+//              redraw. Read it before an A/B of keeping turns: a cache that misses gains nothing
+// --no-keep rebuilds every chat turn on each draw (keepTurns off), for a before/after in one build.
 import { chromium } from "playwright-core";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "vite";
@@ -40,6 +48,13 @@ try {
   page.on("pageerror", (e) => errors.push(String(e)));
   await page.route("**/__bench_thread", (r) => r.fulfill({ body: events, contentType: "application/json" }));
   await page.addInitScript(() => {
+    window.__draws = 0;
+    window.__longTasks = [];
+    new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__longTasks.push(`${Math.round(e.startTime)}+${Math.round(e.duration)}`); }).observe({ type: "longtask", buffered: true });
+    new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) if (n.classList?.contains("col") && m.target.classList?.contains("thread")) window.__draws++; })
+      .observe(document, { childList: true, subtree: true });
+  });
+  await page.addInitScript(() => {
     const KEY = "yoke-mock-thread-01SEEDLOCAL";
     const x = new XMLHttpRequest();
     x.open("GET", "/__bench_thread", false);
@@ -63,19 +78,44 @@ try {
   }
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r))));
   const openMs = Date.now() - t0;
-  await page.waitForTimeout(2000);
+  await page.waitForTimeout(Math.max(2000, 5000 - openMs));
+  const launch = await page.evaluate(() => ({ draws5s: window.__draws, longTasks: window.__longTasks.slice() }));
+  if (flag("--no-keep")) await page.evaluate(async () => { (await import("/src/components/chatView.ts")).keepTurns.on = false; });
   const shape = await page.evaluate((sel) => {
     const el = document.querySelector(sel);
     const rows = sel === ".thread" ? el.querySelectorAll(".msg").length : el.children.length;
     return { rows, nodes: el.getElementsByTagName("*").length, total: document.getElementsByTagName("*").length };
   }, list);
   // The app module the page already loaded, so this render is the app's own.
-  const redrawMs = await page.evaluate(async () => {
+  const redraw = await page.evaluate(async () => {
     const { render } = await import("/src/app.ts");
+    const before = new Set(document.querySelectorAll(".thread .msg"));
     const start = performance.now();
     render();
     void document.body.offsetHeight;
-    return performance.now() - start;
+    const ms = performance.now() - start;
+    const after = [...document.querySelectorAll(".thread .msg")];
+    return { ms, keptTurns: `${after.filter((m) => before.has(m)).length}/${after.length}` };
+  });
+  const split = log ? {} : await page.evaluate(async () => {
+    const app = await import("/src/app.ts");
+    const { chatView } = await import("/src/components/chatView.ts");
+    const med = (f, n = 11) => { const a = []; for (let i = 0; i < n; i++) { const s = performance.now(); f(); a.push(performance.now() - s); } return +a.sort((x, y) => x - y)[n >> 1].toFixed(1); };
+    const redrawP50Ms = med(() => { app.render(); void document.body.offsetHeight; });
+    const p = app.selectedProject();
+    const buildP50Ms = med(() => chatView(p));
+    app.render();
+    const other = app.state.projects.find((x) => x.id !== p.id);
+    const switches = [];
+    for (let i = 0; other && i < 5; i++) {
+      app.select(other.id);
+      await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
+      const s = performance.now();
+      app.select(p.id);
+      await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
+      switches.push(performance.now() - s);
+    }
+    return { redrawP50Ms, buildP50Ms, switchP50Ms: switches.length ? +switches.sort((x, y) => x - y)[2].toFixed(1) : null };
   });
   if (profile) {
     await cdp.send("Profiler.enable");
@@ -86,7 +126,7 @@ try {
   const b = await metrics();
   if (profile) writeFileSync(profile, JSON.stringify((await cdp.send("Profiler.stop")).profile));
   const d = (k) => +(b[k] - a[k]).toFixed(2);
-  console.log(JSON.stringify({ log, openMs, redrawMs: +redrawMs.toFixed(1), ...shape, idleS: idle, taskS: d("TaskDuration"), layoutS: d("LayoutDuration"), styleS: d("RecalcStyleDuration"), scriptS: d("ScriptDuration"), layouts: d("LayoutCount"), errors: errors.slice(0, 3) }));
+  console.log(JSON.stringify({ log, openMs, keep: !flag("--no-keep"), redrawMs: +redraw.ms.toFixed(1), keptTurns: redraw.keptTurns, ...split, ...launch, ...shape, idleS: idle, taskS: d("TaskDuration"), layoutS: d("LayoutDuration"), styleS: d("RecalcStyleDuration"), scriptS: d("ScriptDuration"), layouts: d("LayoutCount"), errors: errors.slice(0, 3) }));
 } finally {
   await browser.close();
   await server?.close();

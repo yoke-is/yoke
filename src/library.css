@@ -1,0 +1,87 @@
+/* Library view: ink and neutral surfaces; colour stays for status. */
+.window > main.library {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 16px 22px 24px;
+  background: #fafaf8;
+}
+
+.library .lib-head { display: flex; align-items: center; gap: 12px; }
+.library .lib-head h1 { margin: 0; font: 600 20px/1.2 var(--display); }
+.library .lib-count, .library .lib-muted, .library .lib-meta { color: var(--muted); font-size: 12px; }
+.library .lib-search-wrap { margin-left: auto; display: flex; align-items: center; gap: 6px; width: min(320px, 45%); padding: 5px 8px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); color: var(--muted); }
+.library .lib-search { flex: 1; min-width: 0; border: 0; outline: 0; background: none; }
+
+.library .lib-adders { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); }
+.library .lib-add { display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); }
+.library .lib-add:hover { background: var(--side-hover); }
+.library .lib-add[aria-expanded="true"] { background: var(--side-sel); }
+.library .lib-add.primary { background: var(--ink); border-color: var(--ink); color: var(--white); }
+
+.library .lib-panel { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); }
+.library .lib-panel-row { flex-direction: row; align-items: center; flex-wrap: wrap; }
+.library .lib-panel textarea, .library .lib-panel input { font: inherit; padding: 6px 8px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); }
+.library .lib-panel textarea { resize: vertical; min-height: 96px; }
+.library .lib-url { flex: 1; min-width: 200px; }
+.library .lib-row { display: flex; gap: 8px; }
+.library .lib-btn { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); }
+.library .lib-btn.primary { background: var(--ink); border-color: var(--ink); color: var(--white); }
+.library .lib-rec-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--ink); }
+.library .lib-rec-time { font-variant-numeric: tabular-nums; }
+.library .lib-take { height: 32px; }
+
+.library .lib-status { display: flex; align-items: center; gap: 10px; margin: 0; color: var(--muted); }
+.library .lib-status.error { color: var(--danger); }
+.library .lib-note { margin: 24px 0; color: var(--muted); display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+.library .lib-note p { margin: 0; }
+
+.library .lib-tools { display: flex; align-items: center; gap: 8px; }
+.library .lib-density { display: flex; border: 1px solid var(--rule); border-radius: var(--radius-control); overflow: hidden; background: var(--white); }
+.library .lib-density button { padding: 4px 12px; color: var(--muted); }
+.library .lib-density button:not(:last-child) { border-right: 1px solid var(--rule); }
+.library .lib-density button[aria-pressed="true"] { background: var(--ink); color: var(--white); }
+
+.library .lib-items { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.library .lib-items.normal { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+.library .lib-items.expanded { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
+.library .lib-items.compact { gap: 0; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); }
+.library .lib-item { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 10px 12px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); }
+.library .lib-items.compact .lib-item { flex-direction: row; align-items: center; gap: 12px; padding: 6px 10px; border: 0; border-radius: 0; }
+.library .lib-items.compact .lib-item + .lib-item { border-top: 1px solid var(--rule); }
+.library .lib-items.compact .lib-item-head { flex: 1; }
+.library .lib-item-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.library .lib-item-head > svg { flex: none; color: var(--muted); }
+.library .lib-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; text-align: left; }
+.library .lib-name.link { cursor: pointer; }
+.library .lib-name.link:hover { text-decoration: underline; }
+.library .lib-actions { display: flex; gap: 2px; flex: none; }
+.library .lib-icon { display: inline-flex; padding: 3px; border-radius: var(--radius-chip); color: var(--muted); }
+.library .lib-icon:hover { background: var(--side-hover); color: var(--ink); }
+.library .lib-item-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.library .lib-excerpt { margin: 0; color: var(--ink); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.library .lib-items.expanded .lib-excerpt { display: none; }
+
+.library .lib-preview { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 96px; max-height: 240px; overflow: hidden; border: 1px solid var(--rule); border-radius: var(--radius-chip); background: var(--side); color: var(--muted); }
+.library .lib-preview.image img, .library .lib-preview.image video { display: block; max-width: 100%; max-height: 240px; object-fit: contain; }
+.library .lib-preview.audio { min-height: 56px; padding: 8px; }
+.library .lib-preview.audio audio { width: 100%; }
+.library .lib-preview.text { align-items: flex-start; justify-content: flex-start; background: var(--white); }
+.library .lib-preview.text pre { margin: 0; padding: 8px 10px; font: 12px/1.45 var(--text); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); }
+.library .lib-preview.link { padding: 10px; }
+.library .lib-url-text { font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; color: var(--ink); }
+
+/* A Library item named in a message or a memory, and the item a pill opened. */
+.chip.lib-pill { display: inline-flex; align-items: center; gap: 4px; max-width: 260px; padding: 0 7px; border: 0; border-radius: 6px; background: var(--side); box-shadow: inset 0 0 0 1px var(--rule); color: var(--ink); font: 500 12px/1.6 var(--text); vertical-align: baseline; cursor: pointer; }
+.chip.lib-pill:hover { background: var(--side-sel); }
+.chip.lib-pill:focus-visible { outline: 2px solid var(--amber); outline-offset: 1px; }
+.chip.lib-pill .icon { flex: none; color: var(--muted); }
+.lib-pill-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip.lib-pill.gone { color: var(--muted); cursor: default; }
+.chip.lib-pill.gone:hover { background: var(--side); }
+.mem-libs { display: flex; flex-wrap: wrap; gap: 4px; margin-left: 36px; }
+.lib-item.lib-focus { box-shadow: 0 0 0 2px var(--amber); }
+.lib-ref { font-weight: 600; }

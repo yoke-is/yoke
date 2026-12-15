@@ -21,6 +21,8 @@ import { HOST, mergePolled, saysSomething, takePolled, type Held, type Polled, r
 import { forgetList, keepList } from "./beadLists";
 
 export const chat = {
+  /** Each project's thread. A change always sets a new array, never edits one in place:
+   *  the chat keeps drawn turns while the array is the same (chatView.ts). */
   threads: new Map<string, ChatEvent[]>(),
   agentRequests: new Map<string, AgentRequestState[]>(),
   /** Why a message's replies couldn't be checked on the last poll, by message id. */
@@ -99,6 +101,11 @@ const beadsAgain = new Set<string>();
 
 /** Each project's last list from bd and its version, so an unchanged one isn't sent again. */
 const heldBeads = new Map<string, { version: string | null; beads: Bead[] }>();
+
+/** A bead's title from the project's last task list; undefined until it's read. */
+export function beadTitle(projectId: string, id: string): string | undefined {
+  return heldBeads.get(projectId)?.beads.find((b) => b.id === id)?.title;
+}
 
 export async function loadBeadIds(projectId: string, needsVerdict = false) {
   if (needsVerdict) chat.beadReadPending.add(projectId);
