@@ -10,7 +10,6 @@ const previews = new Map<string, Preview>();
 
 async function load(p: Project, s: Preview) {
   s.loading = true;
-  s.error = undefined;
   try { s.value = await call<SiteState>("site_deploy_state", { id: p.id }); s.error = undefined; }
   catch { s.error = "Couldn't read this project's site. Try again."; }
   finally { s.loading = false; render(); }
@@ -56,9 +55,9 @@ export function previewSection(s: Preview, deploy: () => void, takeDown: () => v
   if (!v.local) return null;
   const live = v.live;
   const deployBtn = button(s.busy === "deploying" ? "Deploying…" : live ? "Deploy again" : "Deploy preview", deploy, "deploy-site");
-  deployBtn.disabled = !!s.busy || !v.site;
+  deployBtn.disabled = !!s.busy || s.loading || !v.site;
   const downBtn = live ? button(s.busy === "taking_down" ? "Taking down…" : "Take down", takeDown, "deploy-take-down") : null;
-  if (downBtn) downBtn.disabled = !!s.busy;
+  if (downBtn) downBtn.disabled = !!s.busy || s.loading;
   const link = live ? h("a", { href: live, class: "deploy-live" }, live.replace(/^https:\/\//, "")) : null;
   link?.addEventListener("click", e => { e.preventDefault(); void call("open_url", { url: live }).catch(() => {}); });
   return h("section", { class: "deploy-note deploy-preview", "aria-label": "Preview" },

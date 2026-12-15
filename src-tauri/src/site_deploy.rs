@@ -42,12 +42,27 @@ pub fn site_dir(folder: &Path) -> Option<PathBuf> {
         })
 }
 
-/// Left out of every site: private keys and certificates, by extension.
+/// Left out of every site, by name: private keys, certificates, keystores, password databases,
+/// SSH keys and files named as secrets or credentials. Anything else in the site folder is sent.
 fn secret(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    [".pem", ".key", ".p12", ".pfx", ".keystore"]
-        .iter()
-        .any(|e| lower.ends_with(e))
+    let stem = lower.split('.').next().unwrap_or("");
+    [
+        ".pem",
+        ".key",
+        ".p12",
+        ".pfx",
+        ".p8",
+        ".jks",
+        ".keystore",
+        ".kdbx",
+    ]
+    .iter()
+    .any(|e| lower.ends_with(e))
+        || ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"]
+            .iter()
+            .any(|k| lower.starts_with(k))
+        || (["secrets", "secret", "credentials", "env"].contains(&stem) && lower.contains('.'))
 }
 
 /// A path the relay accepts: absolute, plain segments, no `.` or `..`.
@@ -106,10 +121,24 @@ pub fn bundle(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
                     "The site has more than {MAX_FILES} files, the most a preview can hold."
                 ));
             }
-            let bytes = std::fs::read(&path).map_err(|e| format!("Couldn't read {site}: {e}"))?;
+            let too_big = || "The site is over 10 MB, the most a preview can hold.".to_string();
+            // The listed size refuses a large file before it is read; the bounded read covers one
+            // that grows meanwhile.
+            if total + e.metadata().map(|m| m.len()).unwrap_or(0) > MAX_BYTES {
+                return Err(too_big());
+            }
+            let mut bytes = Vec::new();
+            std::fs::File::open(&path)
+                .and_then(|f| {
+                    std::io::Read::read_to_end(
+                        &mut std::io::Read::take(f, MAX_BYTES - total + 1),
+                        &mut bytes,
+                    )
+                })
+                .map_err(|e| format!("Couldn't read {site}: {e}"))?;
             total += bytes.len() as u64;
             if total > MAX_BYTES {
-                return Err("The site is over 10 MB, the most a preview can hold.".into());
+                return Err(too_big());
             }
             out.push((site, bytes));
         }
@@ -136,6 +165,7 @@ fn refused(reason: impl Into<String>) -> Outcome {
 fn takedown_reason(status: u16) -> String {
     match status {
         401 => "Sign in to Yoke to take the preview down.".into(),
+        403 => "This account can't take previews down.".into(),
         429 => "Too many requests at once. Wait a minute and try again.".into(),
         503 => "Deploys are switched off right now, so the preview can't be taken down yet. Try again later.".into(),
         _ => "The preview wasn't taken down. Try again in a minute.".into(),
@@ -186,9 +216,11 @@ pub fn deploy_at(
     stopped: &dyn Fn() -> bool,
 ) -> Outcome {
     let Some(dir) = site_dir(folder) else {
-        return refused(
-            "No site to deploy: add an index.html, or build into dist, build, out or public.",
-        );
+        return refused(if CODE_MARKERS.iter().any(|m| folder.join(m).exists()) {
+            "This is a code project: build it into dist, build, out or public, then deploy."
+        } else {
+            "No site to deploy: add an index.html, or build into dist, build, out or public."
+        });
     };
     let files = match bundle(&dir) {
         Ok(f) => f,
@@ -427,6 +459,11 @@ mod tests {
             (".well-known/security.txt", "Contact: x"),
             ("server.key", "PRIVATE"),
             ("certs/site.pem", "PRIVATE"),
+            ("KEY.PEM", "PRIVATE"),
+            ("id_ed25519", "PRIVATE"),
+            ("secrets.json", "{}"),
+            ("env.production", "X=1"),
+            ("environment.html", "kept"),
             ("node_modules/x/index.js", "x"),
         ]);
         #[cfg(unix)]
@@ -435,7 +472,12 @@ mod tests {
         let paths: Vec<_> = files.iter().map(|f| f.0.as_str()).collect();
         assert_eq!(
             paths,
-            ["/.well-known/security.txt", "/assets/app.js", "/index.html"]
+            [
+                "/.well-known/security.txt",
+                "/assets/app.js",
+                "/environment.html",
+                "/index.html"
+            ]
         );
     }
 
