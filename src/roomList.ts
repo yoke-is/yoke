@@ -1,6 +1,6 @@
-import { settingsHelp } from "./settingsDetails";
 // Settings > Your rooms: the project rooms you opened on Yoke's relay, against the limit on how
 // many you may have, each with a Delete that ends it for everyone.
+import { settingsHelp } from "./settingsDetails";
 import { button, h } from "./dom";
 import type { Call } from "./settings";
 
@@ -118,6 +118,7 @@ export function roomListSection(call: Call): HTMLElement {
   function draw() {
     const kids: (HTMLElement | null)[] = [
       h("h2", {}, "Your rooms"),
+      h("p", { class: "help" }, "Deleting disconnects everyone."),
       settingsHelp("Each project you invite people to has a room on Yoke's relay. Delete a room you no longer use: everyone in it is disconnected, and you can open a new one for its project."),
       status ? h("p", { class: "notice" }, status) : null,
       listError ? h("p", { class: "notice" }, listError) : null,

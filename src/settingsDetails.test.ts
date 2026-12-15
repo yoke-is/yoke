@@ -24,3 +24,14 @@ it("keeps an editor's value and handler when its disclosure is opened", () => {
   expect(saved).toBe("Edited instructions");
   expect(details.querySelector("textarea")).toBe(input);
 });
+
+it("preserves an open disclosure across redraw without hiding its editor", () => {
+  const old = settingsHelp("Only selected projects are sent.");
+  document.body.append(old);
+  try {
+    old.open = true;
+    const next = settingsHelp("Only selected projects are sent.");
+    expect(next.open).toBe(true);
+    expect(next.querySelector("summary")?.getAttribute("aria-label")).toContain("Only selected projects");
+  } finally { old.remove(); }
+});
