@@ -129,10 +129,9 @@ export function listenButton(key: string, body: () => Element | null, voice?: ()
     }
     if (pending.has(key)) return;
     pending.add(key);
-    // The agent's saved voice is read per paragraph, after the charge; start loading it now.
-    ensureVoices();
-    void readStatus()
-      .then((ok) => {
+    // The agent's saved voice is read before each paragraph, so it is loaded before the first.
+    void Promise.all([readStatus(), ensureVoices()])
+      .then(([ok]) => {
         const root = bodies.get(button)?.();
         if (ok && root) return p.play(key, root, { voice });
       })

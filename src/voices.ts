@@ -37,9 +37,12 @@ function macVoices(): Promise<MacVoice[]> {
   );
 }
 
+// The latest load of the choices and voices; it always settles, failed or not.
+let load: Promise<void> = Promise.resolve();
+
 /** Load the choices and voices once (again a minute after a failure), and AI Enabled every
- *  half minute while menus draw. */
-export function ensureVoices(now = Date.now()) {
+ *  half minute while menus draw. Settles when the load under way, if any, has. */
+export function ensureVoices(now = Date.now()): Promise<void> {
   if (now - voices.aiAt >= AI_MS) {
     voices.aiAt = now;
     call<AiStatus>("ai_status").then(
@@ -51,9 +54,9 @@ export function ensureVoices(now = Date.now()) {
       () => {},
     );
   }
-  if (voices.loading || (voices.choices && voices.list) || now - voices.failedAt < RETRY_MS) return;
+  if (voices.loading || (voices.choices && voices.list) || now - voices.failedAt < RETRY_MS) return load;
   voices.loading = true;
-  Promise.all([call<VoiceChoices>("voices_get"), macVoices()]).then(
+  load = Promise.all([call<VoiceChoices>("voices_get"), macVoices()]).then(
     ([choices, list]) => {
       voices.choices = choices ?? { voices: {}, speed: { agents: {} } };
       voices.list = list;
@@ -66,6 +69,7 @@ export function ensureVoices(now = Date.now()) {
       console.warn("yoke: read-aloud voices", e);
     },
   );
+  return load;
 }
 
 /** Read the Mac's voices again, so a voice added or removed since shows as it is. */

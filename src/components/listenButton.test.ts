@@ -55,6 +55,25 @@ const spoken = () => app.call.mock.calls.filter(([cmd]) => cmd === "tts_speak");
 describe("listenButton", () => {
   beforeEach(() => document.body.replaceChildren());
 
+  it("reads the reply in its agent's saved voice and speed, loaded before the first paragraph", async () => {
+    const { listenButton } = await load(ON);
+    const { agentVoice } = await import("../voices");
+    const { SOURCE } = await import("../voiceLogic");
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "ai_status") return ON;
+      if (cmd === "tts_charge") return { status: "ok", balance_units: 1 };
+      // Slower than the charge, so the first paragraph would beat it without the wait.
+      if (cmd === "voices_get") return new Promise((r) => setTimeout(r, 30)).then(() => ({ voices: { [SOURCE]: { agents: { "p/app": "dan" } } }, speed: { agents: { "p/app": 1.5 } } }));
+      if (cmd === "tts_voices") return [{ id: "dan", name: "Daniel", language: "en-GB", quality: "default", gender: "male" }];
+      return null;
+    });
+    const button = listenButton("p:t#0", () => body("Hi."), () => agentVoice("p", "app"))!;
+    document.body.append(button);
+    button.click();
+    await vi.waitFor(() => expect(spoken()).toHaveLength(1));
+    expect(spoken()[0][1]).toMatchObject({ voice: "dan", rate: 1.5 });
+  });
+
   it("shows Listen once AI Enabled is on with active credits", async () => {
     const { listenButton } = await load(ON);
     const button = listenButton("p:t#0", () => body("Hi."))!;
