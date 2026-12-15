@@ -404,6 +404,9 @@ impl Members for Api {
     fn drop_invite(&self, invite: &str) -> Result<(), String> {
         Api::drop_invite(self, invite)
     }
+    fn invite(&self, role: crate::room::RoomRole) -> Result<(String, String), String> {
+        Api::invite(self, role)
+    }
 }
 
 pub fn socket_url(room: &Room) -> String {

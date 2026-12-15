@@ -1038,6 +1038,8 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("room_invite", "invite someone"),
     ("room_invite_email", "invite someone"),
     ("guest_join", "join a room"),
+    ("guest_invite", "invite someone"),
+    ("guest_members", "manage a room"),
     ("voice_start", "use voice"),
     ("voice_prepare", "use voice"),
     ("voice_enroll", "use voice"),

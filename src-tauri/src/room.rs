@@ -171,6 +171,10 @@ pub enum Ack {
     Failed {
         error: String,
     },
+    /// An Owner's ask was done: `reply` is the `Answer`, sealed with the ask's reply key.
+    Answered {
+        reply: String,
+    },
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -235,6 +239,8 @@ pub trait Members {
     fn admit(&self, member: &str) -> Result<(), String>;
     fn revoke(&self, member: &str) -> Result<(), String>;
     fn drop_invite(&self, invite: &str) -> Result<(), String>;
+    /// A new single-use invite for `role`: its id and secret.
+    fn invite(&self, role: RoomRole) -> Result<(String, String), String>;
 }
 
 /// What a guest may put in a `send` body. `to`, `role` and `author` are read
@@ -257,6 +263,47 @@ struct GuestSend {
     #[serde(default, rename = "author")]
     _author: Option<IgnoredAny>,
 }
+
+/// What an Owner guest asks the host's app to do for them. The host's app does it with its own
+/// sign-in, so the relay's invite and member routes stay the host's alone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
+pub enum OwnerAsk {
+    /// A single-use invite link for someone who joins as `role`.
+    Invite {
+        role: RoomRole,
+    },
+    Admit {
+        member: String,
+    },
+    Remove {
+        member: String,
+    },
+    /// The room's members as the host knows them.
+    Members,
+}
+
+/// An Owner's ask, as a `send` body. Every guest holds the room key, so the answer (an invite
+/// link, say) is sealed again with `reply`, a key only the asking guest and the host know.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GuestAsk {
+    pub ask: OwnerAsk,
+    pub reply: String,
+}
+
+/// The host's answer to an Owner's ask, sealed with the ask's reply key.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Answer {
+    Link(String),
+    Members(Vec<Member>),
+}
+
+/// The frame kind an answer is sealed as, inside its `answered` ack.
+pub const ANSWER: &str = "answer";
+/// Why the host turns down an ask from anyone but an admitted Owner.
+pub const OWNERS_ONLY: &str = "Only an Owner the host has let in can invite or admit people";
 
 pub struct HostRoom {
     pub room: Room,
@@ -522,6 +569,9 @@ impl HostRoom {
         {
             return Vec::new();
         }
+        if let Ok(a) = serde_json::from_slice::<GuestAsk>(&plain) {
+            return self.on_ask(member, &id, a, sous, members);
+        }
         let msg = match serde_json::from_slice::<GuestSend>(&plain) {
             Ok(m) if !m.text.trim().is_empty() => m,
             Ok(_) => {
@@ -597,6 +647,105 @@ impl HostRoom {
         match self.deliver(&m, &held, sous) {
             Ok(f) => f.into_iter().collect(),
             Err(error) => vec![self.finish(&m.id, &id, Ack::Failed { error })],
+        }
+    }
+
+    /// An Owner's ask: done here with the host's own sign-in, for an admitted Owner only, and
+    /// answered sealed with the ask's reply key. Hold doesn't apply: it holds messages to the
+    /// agents, and this is none.
+    fn on_ask(
+        &mut self,
+        member: &str,
+        id: &str,
+        a: GuestAsk,
+        sous: &dyn Sous,
+        members: &dyn Members,
+    ) -> Vec<Frame> {
+        let Some(reply) = RoomKey::decode(&a.reply) else {
+            let error = "the ask's reply key isn't one".to_string();
+            return vec![self.finish(member, id, Ack::Refused { error })];
+        };
+        if self.member(member).is_none() {
+            if let Err(e) = self.refresh(members) {
+                eprintln!("yoke: listing room members: {e}");
+            }
+        }
+        let owner = self
+            .member(member)
+            .is_some_and(|m| m.admitted && m.role == RoomRole::Owner);
+        let (mut frames, done) = if !owner {
+            (Vec::new(), Err(OWNERS_ONLY.to_string()))
+        } else {
+            match &a.ask {
+                OwnerAsk::Invite { role } => (
+                    Vec::new(),
+                    members.invite(*role).map(|(invite, secret)| {
+                        self.add_invite(&invite);
+                        Answer::Link(invite_link(&self.room, &secret))
+                    }),
+                ),
+                OwnerAsk::Admit { member: who } => {
+                    let (frames, done) = self.admit(who, sous, members);
+                    let done = done.map(|()| Answer::Members(self.room.members.clone()));
+                    (frames, done)
+                }
+                OwnerAsk::Remove { member: who } if who == member => (
+                    Vec::new(),
+                    Err("Leave the room instead of removing yourself".into()),
+                ),
+                OwnerAsk::Remove { member: who } => (
+                    Vec::new(),
+                    self.revoke(who, members)
+                        .map(|()| Answer::Members(self.room.members.clone())),
+                ),
+                OwnerAsk::Members => (
+                    Vec::new(),
+                    self.refresh(members)
+                        .map(|()| Answer::Members(self.room.members.clone())),
+                ),
+            }
+        };
+        self.log_ask(member, &a.ask, &done);
+        let ack = match done {
+            Ok(answer) => Ack::Answered {
+                reply: reply.seal(
+                    Sender::Host,
+                    ANSWER,
+                    &self.room.room,
+                    id,
+                    &serde_json::to_vec(&answer).expect("serializable"),
+                ),
+            },
+            Err(error) => Ack::Refused { error },
+        };
+        frames.push(self.finish(member, id, ack));
+        frames
+    }
+
+    /// One line per Owner's ask in `room-owner-actions.jsonl`, beside `rooms/`: who asked, what,
+    /// and how it went. Never the link. Remove undoes an admit; Close room withdraws invites.
+    fn log_ask(&self, member: &str, ask: &OwnerAsk, done: &Result<Answer, String>) {
+        let Some(dir) = self.path.parent().and_then(Path::parent) else {
+            return;
+        };
+        let name = self.member(member).map(|m| m.name.clone());
+        let line = serde_json::json!({
+            "at": crate::chat::now_ms(),
+            "project": self.room.project,
+            "by": member,
+            "name": name,
+            "ask": ask,
+            "error": done.as_ref().err(),
+        });
+        let write = || -> io::Result<()> {
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("room-owner-actions.jsonl"))?;
+            io::Write::write_all(&mut f, format!("{line}\n").as_bytes())
+        };
+        if let Err(e) = write() {
+            eprintln!("yoke: logging an Owner's ask: {e}");
         }
     }
 
@@ -1502,6 +1651,12 @@ pub(crate) mod tests {
         fn drop_invite(&self, _: &str) -> Result<(), String> {
             Ok(())
         }
+        fn invite(&self, role: RoomRole) -> Result<(String, String), String> {
+            Ok((
+                "00000000000000aa".into(),
+                format!("secret-{}", role.label()),
+            ))
+        }
     }
 
     /// A relay where the named members and invites can't be removed (yet).
@@ -1532,6 +1687,9 @@ pub(crate) mod tests {
         }
         fn drop_invite(&self, id: &str) -> Result<(), String> {
             self.revoke(id)
+        }
+        fn invite(&self, _: RoomRole) -> Result<(String, String), String> {
+            Err("relay error".into())
         }
     }
 
@@ -1848,6 +2006,9 @@ pub(crate) mod tests {
             }
             fn drop_invite(&self, _: &str) -> Result<(), String> {
                 Ok(())
+            }
+            fn invite(&self, _: RoomRole) -> Result<(String, String), String> {
+                Err(ROOM_GONE.into())
             }
         }
         let d = tempfile::tempdir().unwrap();
