@@ -40,6 +40,53 @@ describe("macSpeaker", () => {
     expect(on.done).toHaveBeenCalledTimes(1);
   });
 
+  it("previews a voice through tts_preview, only after a stop it sent has been answered", async () => {
+    let answerStop = () => {};
+    const r = rig((cmd) => (cmd === "tts_stop" ? new Promise<void>((ok) => (answerStop = ok)) : null));
+    const s = macSpeaker(r.call, r.listen);
+    const on = handlers();
+    s.speak({ text: "One.", voice: null, rate: 1, reply: "a", last: false }, on);
+    await flush();
+    const id = r.calls[0][1].id;
+    s.stop();
+    const previewed = s.preview("dan", 1.5);
+    await flush();
+    // A preview sent first could be silenced by the stop before it.
+    expect(r.calls.map(([cmd]) => cmd)).toEqual(["tts_speak", "tts_stop"]);
+    answerStop();
+    await previewed;
+    expect(r.calls.at(-1)).toEqual(["tts_preview", { voice: "dan", rate: 1.5 }]);
+    r.fire("tts_done", { id });
+    expect(on.done).not.toHaveBeenCalled();
+  });
+
+  it("previews at once when nothing was stopped", async () => {
+    const r = rig();
+    await macSpeaker(r.call, r.listen).preview(null, 1);
+    expect(r.calls).toEqual([["tts_preview", { voice: null, rate: 1 }]]);
+  });
+
+  it("drops a preview when a reading starts while its stop is being answered", async () => {
+    let answerStop = () => {};
+    const r = rig((cmd) => (cmd === "tts_stop" ? new Promise<void>((ok) => (answerStop = ok)) : null));
+    const s = macSpeaker(r.call, r.listen);
+    s.stop();
+    const previewed = s.preview("dan", 1);
+    s.speak({ text: "Read me.", voice: null, rate: 1, reply: "b", last: true }, handlers());
+    await flush();
+    answerStop();
+    await previewed;
+    expect(r.calls.map(([cmd]) => cmd)).toEqual(["tts_stop", "tts_speak"]);
+  });
+
+  it("rejects a refused preview with the core's message", async () => {
+    const r = rig((cmd) => {
+      if (cmd === "tts_preview") throw { kind: "too_many_previews", message: "That's a lot of previews. Try again in a minute." };
+      return null;
+    });
+    await expect(macSpeaker(r.call, r.listen).preview(null, 1)).rejects.toThrow("That's a lot of previews. Try again in a minute.");
+  });
+
   it("drops events for an utterance it stopped or replaced", async () => {
     const r = rig();
     const s = macSpeaker(r.call, r.listen);

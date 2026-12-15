@@ -127,9 +127,11 @@ input, select { font: inherit; color: inherit; }
 .app-bar h1 { font: 600 15px/1 var(--display); margin: 0; white-space: nowrap; flex-shrink: 0; max-width: 28%; overflow: hidden; text-overflow: ellipsis; }
 .app-bar .meta { color: var(--faint); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .app-bar .spacer { flex: 1; }
-/* A narrow bar keeps the view tabs as icons; each tab's name stays in its label and tooltip. */
+/* A narrower bar drops the action buttons' words first, then the view tabs' words; each keeps its
+   name in its label and tooltip. */
 .app-bar { container: app-bar / inline-size; }
-@container app-bar (max-width: 880px) { .view-toggle .view-word { display: none; } }
+@container app-bar (max-width: 880px) { .app-bar .bar-act .bar-word { display: none; } }
+@container app-bar (max-width: 700px) { .view-toggle .view-word { display: none; } }
 .modes { display: inline-flex; padding: 2px; border-radius: var(--radius-control); background: rgba(21, 20, 15, 0.06); }
 .modes button { white-space: nowrap; padding: 4px 14px; border-radius: var(--radius-chip); font-weight: 500; color: var(--muted); }
 .view-toggle button { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; }
@@ -149,6 +151,13 @@ input, select { font: inherit; color: inherit; }
 .bar-icon { display: inline-flex; align-items: center; padding: 6px; border-radius: var(--radius-control); color: var(--muted); }
 .bar-icon:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
 .bar-icon[aria-pressed="true"] { background: rgba(21, 20, 15, 0.08); color: var(--ink); }
+/* Read aloud: a dot pulses on the switch while it is reading a reply; its notice hangs below. */
+.read-aloud { position: relative; display: inline-flex; }
+.read-aloud-toggle { position: relative; }
+.read-aloud-toggle.speaking::after { content: ""; position: absolute; top: 3px; right: 3px; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); animation: read-aloud-pulse 1.2s ease-in-out infinite; }
+@keyframes read-aloud-pulse { 50% { opacity: 0.3; } }
+@media (prefers-reduced-motion: reduce) { .read-aloud-toggle.speaking::after { animation: none; } }
+.read-aloud-notice { position: absolute; top: calc(100% + 6px); right: 0; z-index: 20; display: flex; align-items: center; gap: 8px; width: max-content; max-width: 320px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--paper); color: var(--ink); font-size: 12px; box-shadow: 0 4px 12px rgba(21, 20, 15, 0.12); }
 .dialog .room > div { margin: 0 0 6px; }
 .dialog .bots .row { display: flex; gap: 6px; margin: 8px 0 0; }
 .dialog .bots input { flex: 1; min-width: 0; font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; }
@@ -298,6 +307,11 @@ input, select { font: inherit; color: inherit; }
 .msg .listen-button.on::before { -webkit-mask-image: var(--listen-stop-icon); mask-image: var(--listen-stop-icon); }
 .msg .listen-button:hover { color: var(--ink); background: var(--side); }
 .msg:hover > .who .listen-button, .msg .listen-button:focus-visible, .msg .listen-button.on { opacity: 1; }
+/* Follow-along while a reply is read aloud: the word being said, and a faint tint on what was said. */
+::highlight(speaking) { background-color: rgba(255, 196, 0, 0.45); color: var(--ink); }
+::highlight(spoken) { background-color: rgba(21, 20, 15, 0.05); }
+/* Where the Highlight API is missing, the paragraph being read is outlined instead. */
+.speaking-block { outline: 2px solid rgba(255, 196, 0, 0.6); outline-offset: 2px; border-radius: var(--radius-chip); }
 .msg .listen-button.on { color: var(--ink); }
 .msg .listen-button:hover::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 2px 6px; border-radius: 4px; background: var(--ink); color: #fff; font: 11px/1.4 var(--text); white-space: nowrap; pointer-events: none; }
 .msg .listen-notice { color: var(--muted); font-size: 11.5px; }
