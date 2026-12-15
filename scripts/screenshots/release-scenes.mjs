@@ -5,7 +5,11 @@
 // the control it's about (`at`: a Playwright selector; the first match inside the picture counts).
 const view = (page, name) => page.evaluate(async (v) => (await import('/src/app.ts')).setView(v), name);
 
-/** Marks the element a locator finds as the one to frame, and returns the selector for it. */
+/**
+ * Marks the element a locator finds as the one to frame, and returns the selector for it. Only for
+ * something that stays put: a panel or dialog that redraws once its data loads replaces the marked
+ * element, so return a stable class selector for those, after waiting for what loads.
+ */
 const frame = async (locator) => {
   await locator.evaluate((el) => el.setAttribute('data-release-frame', ''));
   return '[data-release-frame]';
