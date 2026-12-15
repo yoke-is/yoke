@@ -2744,7 +2744,12 @@ esac
                 &dir.path().join("kitchen"),
                 &bin.join("node"),
             ]);
-            assert!(!engine.exists() && !registered.exists() && !cook.exists());
+            assert!(
+                !engine.exists() && !registered.exists() && !cook.exists(),
+                "the warm-up left an engine, registration or cook marker"
+            );
+            // The fake kitchen logged its no-argument warm-up run.
+            std::fs::remove_file(&log).unwrap();
             let b = Arc::new(bridge);
             let stop = Arc::new(crate::stop::Stop::load(dir.path()));
             let stopper = if mode == "stopped" {
