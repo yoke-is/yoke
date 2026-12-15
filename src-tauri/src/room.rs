@@ -242,8 +242,7 @@ pub struct SecretLink {
 }
 
 /// A secret link as the host's window shows it. `url` carries the room key: show it, never log it.
-// No Debug: its url holds the room key.
-#[derive(Clone, PartialEq, Serialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct LinkView {
     pub id: String,
     pub role: RoomRole,
@@ -251,6 +250,18 @@ pub struct LinkView {
     pub created: u64,
     /// How many people are in the room through it, when the relay could say.
     pub joined: Option<u32>,
+}
+
+// By hand, so the url and the room key in it never reach a log.
+impl std::fmt::Debug for LinkView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LinkView")
+            .field("id", &self.id)
+            .field("role", &self.role)
+            .field("created", &self.created)
+            .field("joined", &self.joined)
+            .finish_non_exhaustive()
+    }
 }
 
 impl LinkView {
@@ -295,6 +306,10 @@ pub trait Members {
     fn drop_invite(&self, invite: &str) -> Result<(), String>;
     /// A new single-use invite for `role`: its id and secret.
     fn invite(&self, role: RoomRole) -> Result<(String, String), String>;
+    /// The same relay's secret-link routes, where it has them.
+    fn links(&self) -> Option<&dyn Links> {
+        None
+    }
 }
 
 /// What a guest may put in a `send` body. `to`, `role` and `author` are read
@@ -335,6 +350,16 @@ pub enum OwnerAsk {
     },
     /// The room's members as the host knows them.
     Members,
+    /// The host's reusable secret link for `role`, made if there is none yet.
+    Link {
+        role: RoomRole,
+    },
+    /// The host's reusable secret links.
+    Links,
+    /// Revoke one of the host's secret links, by its id in the host's list.
+    RevokeLink {
+        link: String,
+    },
 }
 
 /// An Owner's ask, as a `send` body. Every guest holds the room key, so the answer (an invite
@@ -352,6 +377,8 @@ pub struct GuestAsk {
 pub enum Answer {
     Link(String),
     Members(Vec<Member>),
+    /// The host's secret links: each url carries the room key.
+    Links(Vec<LinkView>),
 }
 
 /// The frame kind an answer is sealed as, inside its `answered` ack.
@@ -364,6 +391,10 @@ pub const ASK_MISSED: &str = "The host's Yoke was away when you asked; try again
 pub const ROLE_UNCHECKED: &str = "The host's Yoke couldn't check your role right now; try again";
 /// Why the host turns down an Admit or Remove for someone not in the project.
 pub const NOT_IN_ROOM: &str = "They aren't in this project";
+/// Why the host turns down a link revoke for an id that isn't one of its links.
+pub const NOT_A_LINK: &str = "That isn't one of this project's secret links";
+/// Why the host turns down a link ask when its relay can't make links.
+pub const NO_LINKS: &str = "The host's Yoke can't make secret links right now";
 /// Why the host turns down an ask from anyone but an admitted Owner.
 pub const OWNERS_ONLY: &str = "Only an Owner the host has let in can invite or admit people";
 
@@ -808,6 +839,37 @@ impl HostRoom {
                         .map(|()| Answer::Members(self.room.members.clone())),
                 ),
                 OwnerAsk::Members => (Vec::new(), Ok(Answer::Members(self.room.members.clone()))),
+                OwnerAsk::Link { .. } | OwnerAsk::Links if members.links().is_none() => {
+                    (Vec::new(), Err(NO_LINKS.into()))
+                }
+                OwnerAsk::Link { role } => {
+                    let links = members.links().expect("checked above");
+                    let done = self.link(*role, links).map(|(view, made)| {
+                        if made {
+                            self.log_link(member, "create", &view.id, *role, "revoke the link");
+                        }
+                        Answer::Links(self.link_views())
+                    });
+                    (Vec::new(), done)
+                }
+                OwnerAsk::Links => {
+                    let links = members.links().expect("checked above");
+                    (Vec::new(), self.links(links).map(Answer::Links))
+                }
+                // Only an id from the host's own list: it goes into a request the host signs.
+                OwnerAsk::RevokeLink { link } if !self.room.links.iter().any(|l| &l.id == link) => {
+                    (Vec::new(), Err(NOT_A_LINK.into()))
+                }
+                OwnerAsk::RevokeLink { link } => {
+                    let done = self.revoke_link(link, members).map(|gone| {
+                        if let Some(l) = gone {
+                            let undo = "create a new link for this role";
+                            self.log_link(member, "revoke", &l.id, l.role, undo);
+                        }
+                        Answer::Links(self.link_views())
+                    });
+                    (Vec::new(), done)
+                }
             }
         };
         self.log_ask(member, &a.ask, &done);
@@ -825,6 +887,31 @@ impl HostRoom {
         };
         frames.push(self.finish(member, id, ack));
         frames
+    }
+
+    /// The host's secret links as it holds them, without asking the relay how many joined.
+    fn link_views(&self) -> Vec<LinkView> {
+        self.room
+            .links
+            .iter()
+            .map(|l| self.link_view(l, None))
+            .collect()
+    }
+
+    /// A secret link an Owner made or revoked, in `room-links.jsonl` with the host's own, naming
+    /// who asked. Never the link itself.
+    fn log_link(&self, member: &str, action: &str, id: &str, role: RoomRole, undo: &str) {
+        if let Some(dir) = self.path.parent().and_then(Path::parent) {
+            crate::rooms::log_link(
+                dir,
+                &self.room.project,
+                action,
+                id,
+                role,
+                undo,
+                Some(member),
+            );
+        }
     }
 
     /// One line per Owner's ask in `room-owner-actions.jsonl`, beside `rooms/`: who asked, what,
@@ -3097,7 +3184,7 @@ pub(crate) mod tests {
 
     /// A relay that makes secret links `l0`, `l1`, ... and holds the ones in `held`.
     #[derive(Default)]
-    struct FakeLinks {
+    pub(crate) struct FakeLinks {
         made: RefCell<u32>,
         held: RefCell<Vec<RelayInvite>>,
         dropped: RefCell<Vec<String>>,
@@ -3135,6 +3222,9 @@ pub(crate) mod tests {
         }
         fn invite(&self, _: RoomRole) -> Result<(String, String), String> {
             Err("not asked".into())
+        }
+        fn links(&self) -> Option<&dyn Links> {
+            Some(self)
         }
     }
 
