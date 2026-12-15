@@ -9,9 +9,9 @@ use crate::accounts;
 use crate::asks::{self, Ask};
 use crate::bridge::{BridgeError, KitchenBridge, Result};
 use crate::quote::{sh_join, sh_quote};
-use crate::store::{read_json, write_json, Project, Store, LOCAL};
+use crate::store::{read_json, write_json, KitchenRef, Project, Store, LOCAL};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 const FILE: &str = "agents.json";
@@ -127,7 +127,76 @@ pub fn peek(b: &KitchenBridge, project: &Project, cook: &str, full: bool) -> Res
 
 pub fn brief(b: &KitchenBridge, project: &Project) -> Result<Brief> {
     let k = b.kitchen_of(project)?;
-    parse_brief(&b.kitchen_call(&k.host, &k.name, &["status", "--full"])?)
+    parse_brief(&current_status(b, &k)?)
+}
+
+/// `kitchen status --full` with only the tickets agents hold now and each agent's last report in
+/// its history. The whole history is every ticket and report the kitchen ever had (over 11 MB on
+/// a busy one); it's read only when the short way can't answer, as on an older kitchen.
+pub(crate) fn current_status(b: &KitchenBridge, k: &KitchenRef) -> Result<String> {
+    let call = |args: &[&str]| b.kitchen_call(&k.host, &k.name, args);
+    let ids = match call(&["status", "--metadata"]) {
+        Ok(out) => current_tickets(&out),
+        Err(BridgeError::Failed(_)) => None,
+        Err(e) => return Err(e),
+    };
+    if let Some(ids) = ids {
+        match call(&["status", "--full", "--tickets", &ids]) {
+            Err(BridgeError::Failed(_)) => {}
+            got => return got,
+        }
+    }
+    call(&["status", "--full"])
+}
+
+/// The ids `--tickets` needs for [`current_status`], from `kitchen status --metadata`. None when
+/// there are none, or when an agent's last report answers no ticket and so can't be asked for.
+fn current_tickets(metadata: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Agent {
+        name: String,
+    }
+    #[derive(Deserialize)]
+    struct Ticket {
+        id: String,
+        to: String,
+        state: String,
+    }
+    #[derive(Deserialize)]
+    struct Report {
+        from: String,
+        ticket: Option<String>,
+        first_seen: u64,
+    }
+    #[derive(Deserialize)]
+    struct Metadata {
+        agents: Vec<Agent>,
+        tickets: Vec<Ticket>,
+        reports: Vec<Report>,
+    }
+    let m: Metadata = serde_json::from_str(metadata).ok()?;
+    let here: BTreeSet<&str> = m.agents.iter().map(|a| a.name.as_str()).collect();
+    // Not held: over, or not started. Any other state (delivered, paused) may be an agent's now.
+    let mut ids: BTreeSet<&str> = m
+        .tickets
+        .iter()
+        .filter(|t| here.contains(t.to.as_str()))
+        .filter(|t| !["completed", "interrupted", "failed", "queued"].contains(&t.state.as_str()))
+        .map(|t| t.id.as_str())
+        .collect();
+    let mut last: BTreeMap<&str, &Report> = BTreeMap::new();
+    for r in m.reports.iter().filter(|r| here.contains(r.from.as_str())) {
+        if last
+            .get(r.from.as_str())
+            .is_none_or(|l| r.first_seen >= l.first_seen)
+        {
+            last.insert(&r.from, r);
+        }
+    }
+    for r in last.values() {
+        ids.insert(r.ticket.as_deref()?);
+    }
+    (!ids.is_empty()).then(|| ids.into_iter().collect::<Vec<_>>().join(","))
 }
 
 /// Type `text` into `cook` and press Enter. Kitchen types only while an
@@ -1050,6 +1119,75 @@ mod tests {
         assert_eq!(b.tickets["t2"], "Make the board faster");
         assert_eq!(b.last_reports["b"], "Second report");
         assert_eq!(b.last_reports["a"], "Done with X");
+    }
+
+    const METADATA: &str = r#"{
+      "agents": [{"name": "a"}, {"name": "b"}],
+      "tickets": [
+        {"id": "old", "to": "a", "state": "completed"},
+        {"id": "held", "to": "a", "state": "delivered"},
+        {"id": "next", "to": "a", "state": "queued"},
+        {"id": "stuck", "to": "b", "state": "paused"},
+        {"id": "gone", "to": "retired", "state": "delivered"}
+      ],
+      "reports": [
+        {"from": "b", "ticket": "b2", "first_seen": 20},
+        {"from": "b", "ticket": "b1", "first_seen": 10},
+        {"from": "retired", "ticket": "r1", "first_seen": 30}
+      ]
+    }"#;
+
+    #[test]
+    fn current_tickets_are_the_held_ones_and_each_agents_last_report() {
+        assert_eq!(current_tickets(METADATA).as_deref(), Some("b2,held,stuck"));
+        let unticketed = METADATA.replace(r#""ticket": "b2""#, r#""ticket": null"#);
+        assert_eq!(current_tickets(&unticketed), None);
+        assert_eq!(
+            current_tickets(r#"{"agents":[],"tickets":[],"reports":[]}"#),
+            None
+        );
+        assert_eq!(current_tickets("not json"), None);
+    }
+
+    /// The `status` calls a brief made, without the kitchen's name, against a kitchen whose
+    /// `status` runs `hook` first.
+    fn brief_calls(hook: &str) -> (Brief, Vec<String>) {
+        let rig = Rig::with_status(
+            r#"{"agents":[{"agent":{"name":"a","active":"held"}}],"tickets":[{"id":"held","text":"From the whole history"}]}"#,
+        );
+        std::fs::write(rig.dir.path().join("metadata.json"), METADATA).unwrap();
+        std::fs::write(rig.dir.path().join("status-hook"), hook).unwrap();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let b = brief(&rig.bridge, &p).unwrap();
+        let calls = rig.calls().iter().map(|c| c[3..].join(" ")).collect();
+        (b, calls)
+    }
+
+    #[test]
+    fn a_brief_asks_only_for_the_tickets_it_shows() {
+        let (b, calls) = brief_calls(
+            r#"case "$*" in
+  *--metadata*) cat "$(dirname "$0")/metadata.json" ;;
+  *--tickets*) echo '{"agents":[{"agent":{"name":"a","active":"held"}}],"tickets":[{"id":"held","text":"Only this one"}]}' ;;
+  *) exit 9 ;;
+esac"#,
+        );
+        assert_eq!(b.tickets["held"], "Only this one");
+        assert_eq!(calls, ["--metadata", "--full --tickets b2,held,stuck"]);
+    }
+
+    #[test]
+    fn a_brief_reads_the_whole_history_where_kitchen_cannot_narrow_it() {
+        let whole = "From the whole history";
+        let (b, calls) = brief_calls("case \"$*\" in *--metadata*) exit 2 ;; *) exit 9 ;; esac");
+        assert_eq!(b.tickets["held"], whole);
+        assert_eq!(calls, ["--metadata", "--full"]);
+        let (b, calls) = brief_calls(
+            r#"case "$*" in *--metadata*) cat "$(dirname "$0")/metadata.json" ;; *--tickets*) exit 2 ;; *) exit 9 ;; esac"#,
+        );
+        assert_eq!(b.tickets["held"], whole);
+        assert_eq!(calls.last().map(String::as_str), Some("--full"));
+        assert_eq!(calls.len(), 3);
     }
 
     #[test]

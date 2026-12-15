@@ -3041,6 +3041,11 @@ if [ "$1" = ticket ]; then
   [ -e {dir}/ticket-hook ] && sh {dir}/ticket-hook "$@"
   [ -e {dir}/ticket-fails ] && {{ cat {dir}/ticket-fails >&2; exit 1; }}
 fi
+# A `status-hook` script answers `status` with the same arguments; exit 9 leaves it to the rig.
+if [ "$1" = status ] && [ -e {dir}/status-hook ]; then
+  sh {dir}/status-hook "$@"; hooked=$?
+  [ $hooked = 9 ] || exit $hooked
+fi
 case "$1" in
   instructions) cat {dir}/instructions.json 2>/dev/null || echo '{{"instructions":null}}' ;;
   ls) echo '{{"kitchens":[{{"id":"i0","name":"old","cwd":"/old","running":false}},{{"id":"i1","name":"chef","cwd":"/work/chef","running":true}}]}}' ;;
