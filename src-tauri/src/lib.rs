@@ -224,7 +224,6 @@ const HOST_ONLY: &[&str] = &[
     "tts_charge",
     "tts_voices",
     "tts_speak",
-    "tts_stop",
     // Read-aloud voices are chosen in the host's agent menus.
     "voices_get",
     "voices_set",
@@ -244,9 +243,6 @@ const HOST_ONLY: &[&str] = &[
     "account_signin_code",
     "account_signin_name",
     "account_signin_cancel",
-    // Read-aloud speaks on the host's Mac and spends the host's credits.
-    "tts_voices",
-    "tts_speak",
 ];
 
 /// What a guest's window, or a first launch that hasn't chosen, may run. Anything not
