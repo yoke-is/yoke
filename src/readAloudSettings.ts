@@ -27,8 +27,12 @@ export function readAloudSection(call: Call): { element: HTMLElement; dispose: (
   };
   document.addEventListener(AI_STATUS_EVENT, onAi);
   // The read-aloud player may provide the preview after this section first draws.
+  // Redraw only when the preview comes or goes, so a select in use isn't rebuilt under the person.
+  let previewing = !!voicePreview();
   const onPreview = () => {
-    if (!disposed) draw();
+    if (disposed || previewing === !!voicePreview()) return;
+    previewing = !previewing;
+    draw();
   };
   document.addEventListener(VOICE_PREVIEW_CHANGED, onPreview);
 
