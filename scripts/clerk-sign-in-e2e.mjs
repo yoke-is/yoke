@@ -24,8 +24,10 @@
 // only by you, for relay/scripts/smoke.mjs (YOKE_ORG, YOKE_HOST_TOKEN, YOKE_GUEST_TOKEN). The token is
 // never printed; the path is checked before the browser starts, the file must not exist yet, and
 // you delete it when done. Access tokens are short-lived: run the smoke before "exp".
+// app and join answer the callback as auth.rs does, with a 303 to the relay's /signed-in, and check
+// that the browser lands there on its own.
 // Exit: 0 pass, 1 error, 2 no callback, 3 token refused, 4 signed in without an organization,
-// 5 probe did not reach the Yoke page.
+// 5 probe did not reach the Yoke page, 6 the browser did not land on the relay's /signed-in page.
 import http from "node:http";
 import { accessSync, constants, lstatSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -47,6 +49,28 @@ export function signInStart(mode, relay, authorize) {
   return mode === "join" ? authorize : `${relay.replace(/\/$/, "")}/sign-in?resume=${encodeURIComponent(authorize)}`;
 }
 
+/** Where auth.rs signed_in_page sends the browser once the callback has its code. */
+export function signedInPage(relay) {
+  return `${relay.replace(/\/$/, "")}/signed-in`;
+}
+
+/** What relay/src/sign-in.ts shows there (the test checks). */
+export const SIGNED_IN_TEXT = "Signed in. Back to Yoke.";
+
+/** The loopback's answer to a callback with a code, as auth.rs writes it: 303 to the signed-in page. */
+export function callbackAnswer(relay) {
+  return { status: 303, headers: { location: signedInPage(relay), "content-length": "0", connection: "close" } };
+}
+
+/** Whether the browser itself ended on the relay's signed-in page, showing its text. A page fetched by
+ *  something else and shown under another address doesn't count. */
+export function landingVerdict({ url, relay, text }) {
+  const want = signedInPage(relay);
+  if (url !== want) return { pass: false, why: `ended on ${url}, not ${want}` };
+  if (!(text ?? "").includes(SIGNED_IN_TEXT)) return { pass: false, why: `the page doesn't say "${SIGNED_IN_TEXT}"` };
+  return { pass: true, why: `landed on ${want}` };
+}
+
 /** Only a staging or local relay, a Clerk development instance and, unless it only probes, a test-mode address. */
 export function checkTarget({ relay, issuer, email }, mode) {
   const r = new URL(relay);
@@ -56,6 +80,12 @@ export function checkTarget({ relay, issuer, email }, mode) {
     throw new Error("YOKE_CLERK_ISSUER must be a Clerk development instance (https://<name>.clerk.accounts.dev)");
   if (mode !== "probe" && !/^[^@\s]+\+clerk_test[^@\s]*@[^@\s]+$/.test(email ?? ""))
     throw new Error("use a Clerk test-mode address (name+clerk_test@domain)");
+}
+
+/** How to send a Frontend API request with a Testing Token: as is, redirects included, so the browser
+ *  follows Clerk's redirect to the loopback and on to the relay itself. */
+export function testingFetch(url, token) {
+  return { url: withTestingToken(url, token), maxRedirects: 0 };
 }
 
 /** A Frontend API request URL carrying a Clerk Testing Token. */
@@ -191,7 +221,7 @@ async function main([mode, ...rest]) {
           log("TESTING TOKEN not added:", redact(e));
           return void (await route.continue().catch(() => {}));
         }
-        try { res = await route.fetch({ url: withTestingToken(route.request().url(), tok) }); } catch (e) {
+        try { res = await route.fetch(testingFetch(route.request().url(), tok)); } catch (e) {
           // It may have reached Clerk: fail it rather than send it twice.
           log("TESTING TOKEN request failed:", redact(e));
           return void (await route.abort().catch(() => {}));
@@ -278,7 +308,11 @@ async function main([mode, ...rest]) {
         callback = code ? { code } : { error: `${u.searchParams.get("error") ?? "missing code"} ${u.searchParams.get("error_description") ?? ""}`.trim() };
         log("CALLBACK", code ? "code received" : `error=${callback.error}`);
       }
-      res.writeHead(200, { "content-type": "text/html" }).end("<h1>Signed in. Return to Yoke.</h1>");
+      if (u.searchParams.get("code")) {
+        const a = callbackAnswer(relay);
+        return void res.writeHead(a.status, a.headers).end();
+      }
+      res.writeHead(400, { "content-type": "text/html" }).end("<h1>Sign-in didn't finish.</h1>");
     });
     await new Promise((r) => server.listen(0, "127.0.0.1", r));
     const redirect = `http://127.0.0.1:${server.address().port}/callback`;
@@ -329,12 +363,17 @@ async function main([mode, ...rest]) {
         done.add("consent"); log("ACT consent:", await allow.first().innerText()); await allow.first().click();
       }
     }
+    // After the callback the browser goes on to the relay's signed-in page, as it does for the app.
+    if (callback?.code) await page.waitForURL(signedInPage(relay), { timeout: 30000 }).catch(() => {});
     await shot("final");
     log("ORIGINS", JSON.stringify([...origins]));
     if (!callback?.code) {
       log("RESULT FAIL", callback ? `callback error: ${callback.error}` : `no callback; final page ${short(page.url())}`);
       return 2;
     }
+    const landed = landingVerdict({ url: page.url(), relay, text: await page.locator("body").innerText().catch(() => "") });
+    log(landed.pass ? "LANDED" : "RESULT FAIL", landed.why);
+    if (!landed.pass) return 6;
 
     const tok = await getJson(`${issuer}/oauth/token`, {
       method: "POST",
