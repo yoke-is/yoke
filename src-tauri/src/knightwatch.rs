@@ -2,8 +2,9 @@
 //!
 //! The CLI saves each review at
 //! `~/.knightwatch/repos/<owner>/<repo>/pr-<N>/<head sha>/<review id>/verdict.json`, with the
-//! final editor's notes (one `### Probe` heading per blocking probe) in `accepted/aggregator.md`
-//! beside it. Nothing here runs a review; an incomplete run is reported as failed, never approved.
+//! final editor's review in `accepted/aggregator.md` beside it, where each answered probe is a
+//! numbered line: `1. [blocking] [from: security] [bug] <outcome>. Files: <path:line>. Edit: …`.
+//! Open probes don't print a severity, so the `[blocking]` lines are the ones shown. Nothing here runs a review; an incomplete run is reported as failed, never approved.
 use crate::quote::sh_quote;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -52,10 +53,28 @@ const MAX_SHOWN: usize = 20;
 pub fn script(repo: &str) -> String {
     let dir = format!("/.knightwatch/repos/{}", repo.to_lowercase());
     format!(
-        r#"d="$HOME"{}; [ -d "$d" ] || exit 0; for f in "$d"/pr-*/*/*/verdict.json; do [ -f "$f" ] && [ ! -L "$f" ] || continue; printf 'V\t%s\t' "$f"; head -c 65536 "$f" | tr '\n\t' '  '; printf '\n'; a="${{f%/verdict.json}}/accepted/aggregator.md"; [ -f "$a" ] && grep -E '^### Probe' "$a" | head -n 20 | while IFS= read -r l; do printf 'P\t%s\t%s\n' "$f" "$l"; done; done; exit 0"#,
+        r#"d="$HOME"{}; [ -d "$d" ] || exit 0; for f in "$d"/pr-*/*/*/verdict.json; do [ -f "$f" ] && [ ! -L "$f" ] || continue; printf 'V\t%s\t' "$f"; head -c 65536 "$f" | tr '\n\t' '  '; printf '\n'; a="${{f%/verdict.json}}/accepted/aggregator.md"; [ -f "$a" ] && grep -E '^[0-9]+\. \[blocking\]' "$a" | head -n 20 | while IFS= read -r l; do printf 'P\t%s\t%s\n' "$f" "$l"; done; done; exit 0"#,
         sh_quote(&dir)
     )
 }
+
+/// A blocking probe's outcome, without its number, tags, files and edit.
+fn probe_text(line: &str) -> String {
+    let mut rest = line.trim().trim_start_matches(|c: char| c.is_ascii_digit());
+    rest = rest.strip_prefix('.').unwrap_or(rest).trim_start();
+    while let Some(tag) = rest.strip_prefix('[') {
+        let Some(end) = tag.find(']') else { break };
+        rest = tag[end + 1..].trim_start();
+    }
+    let outcome = rest.split(" Files: ").next().unwrap_or(rest).trim();
+    let mut out: String = outcome.chars().take(MAX_PROBE_CHARS).collect();
+    if outcome.chars().count() > MAX_PROBE_CHARS {
+        out.push('…');
+    }
+    out
+}
+
+const MAX_PROBE_CHARS: usize = 240;
 
 /// `pr-N/<sha>/<id>` from a verdict path, as (N, sha, id).
 fn key(path: &str) -> Option<(u64, &str, &str)> {
@@ -76,8 +95,7 @@ pub fn parse(listing: &str, open_heads: &HashMap<u64, String>) -> Vec<Review> {
             continue;
         };
         if kind == "P" {
-            let heading = rest.trim_start_matches('#').trim();
-            probes.entry(path).or_default().push(heading.into());
+            probes.entry(path).or_default().push(probe_text(rest));
             continue;
         }
         let (Some((pr, sha, id)), Ok(saved)) = (key(path), serde_json::from_str::<Saved>(rest))
@@ -163,14 +181,14 @@ mod tests {
             &format!(
                 r#"{{"head_sha":"{B}","verdict":"NOT APPROVED","reasons":[{{"code":"needs_changes","message":"The final editor requested changes."}}],"at":"t2"}}"#
             ),
-        ) + &format!("P\t{path}\t### Probe 1 Token leaks into logs\n");
+        ) + &format!("P\t{path}\t1. [blocking] [from: security] [bug] The session token reaches the query log. Files: src/log.rs:42. Edit: redact it.\n");
         let heads = HashMap::from([(7, B.to_string())]);
         let got = parse(&listing, &heads);
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].state, State::ChangesRequested);
         assert_eq!(got[0].reviewed_sha, B);
         assert!(!got[0].stale);
-        assert_eq!(got[0].probes, ["Probe 1 Token leaks into logs"]);
+        assert_eq!(got[0].probes, ["The session token reaches the query log."]);
         assert_eq!(got[0].reasons, ["The final editor requested changes."]);
     }
 
