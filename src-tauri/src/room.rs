@@ -227,7 +227,8 @@ pub struct Room {
 }
 
 /// A reusable secret link: anyone who opens it joins as `role`, at once, until the host revokes it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+// No Debug: it holds the link's secret.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct SecretLink {
     pub id: String,
     pub role: RoomRole,
@@ -237,7 +238,8 @@ pub struct SecretLink {
 }
 
 /// A secret link as the host's window shows it. `url` carries the room key: show it, never log it.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+// No Debug: its url holds the room key.
+#[derive(Clone, PartialEq, Serialize)]
 pub struct LinkView {
     pub id: String,
     pub role: RoomRole,
@@ -898,23 +900,18 @@ impl HostRoom {
         Ok(())
     }
 
-    /// Take in a member list read from the relay. A member the relay let in through one of
-    /// the host's live secret links is admitted here too; nobody else is, whatever the relay says.
+    /// Take in a member list read from the relay.
     pub fn merge(&mut self, list: Vec<Member>) {
         for m in list {
             self.joined(&m.id, &m.name, m.role);
-            if m.admitted && self.link_admits(m.role) {
-                if let Some(x) = self.room.members.iter_mut().find(|x| x.id == m.id) {
-                    x.admitted = true;
-                }
-            }
         }
         self.persist();
     }
 
     /// Whether the relay's word that a member came in admitted is the host's own: the host
-    /// holds a live reusable link for exactly their role. (Members the host removed never
-    /// get this far: `joined` leaves them out.)
+    /// holds a live reusable link for exactly their role. The relay doesn't say which link they
+    /// used, so any live link of that role counts. Only the relay's `member` frame is taken this
+    /// way; one the host missed leaves the member waiting for Admit.
     fn link_admits(&self, role: RoomRole) -> bool {
         self.room.links.iter().any(|l| l.role == role)
     }
@@ -2947,7 +2944,7 @@ pub(crate) mod tests {
         );
         assert_eq!(*relay.dropped.borrow(), ["l0"]);
         assert!(h.room.links.is_empty() && h.room.invites.is_empty());
-        assert_eq!(h.revoke_link(&l.id, &relay).unwrap(), None);
+        assert!(h.revoke_link(&l.id, &relay).unwrap().is_none());
         let (fresh, made) = h.link(RoomRole::Owner, &relay).unwrap();
         assert!(made);
         assert_ne!(fresh.url, l.url);
@@ -2997,7 +2994,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_relay_list_admits_only_link_roles_and_never_someone_the_host_removed() {
+    fn a_relay_list_never_admits_anyone_even_through_a_link_role() {
         let d = tempfile::tempdir().unwrap();
         let relay = FakeLinks::default();
         let mut h = host_room(d.path());
@@ -3005,7 +3002,6 @@ pub(crate) mod tests {
         h.room.revoked.push("m3".into());
         let listed: Vec<Member> = serde_json::from_value(serde_json::json!([
             {"id": "m1", "name": "Ada", "role": "viewer", "admitted": true},
-            {"id": "m2", "name": "Bo", "role": "collaborator", "admitted": true},
             {"id": "m3", "name": "Cy", "role": "viewer", "admitted": true},
         ]))
         .unwrap();
@@ -3016,6 +3012,6 @@ pub(crate) mod tests {
             .iter()
             .map(|m| (m.id.as_str(), m.admitted))
             .collect();
-        assert_eq!(admitted, [("m1", true), ("m2", false)]);
+        assert_eq!(admitted, [("m1", false)]);
     }
 }
