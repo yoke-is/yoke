@@ -263,6 +263,37 @@ describe("POST /api/deploys/<project>", () => {
     expect(await (await call("POST", "next", site())).json()).toEqual({ error: "live_quota" });
   });
 
+  it("lets only an admin block a person, which takes down every live preview", async () => {
+    expect((await call("POST", "p1", site())).status).toBe(200);
+    expect((await call("POST", "p2", site())).status).toBe(200);
+    expect((await call("POST", `block/${subject}`)).status, "not an admin").toBe(403);
+    settings = { ...settings, DEPLOY_ADMIN_USERS: `user_admin ${subject}` } as Env;
+    calls = [];
+    const blocked = await call("POST", `block/${subject}`);
+    expect(blocked.status).toBe(200);
+    expect(await blocked.json()).toEqual({ blocked: true, taken_down: 2 });
+    const deleted = calls.filter((c) => c.method === "DELETE").map((c) => c.path.split("?")[0]);
+    expect(deleted.sort()).toEqual([`/accounts/${ACCOUNT}/workers/scripts/${await scriptName(subject, "p1")}`, `/accounts/${ACCOUNT}/workers/scripts/${await scriptName(subject, "p2")}`].sort());
+    const refused = await call("POST", "p3", site());
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({ error: "blocked" });
+    expect((await call("DELETE", "p3")).status, "a blocked person can still take down").toBe(200);
+    expect((await call("DELETE", `block/${subject}`)).status).toBe(200);
+    expect((await call("POST", "p3", site())).status, "unblocked").toBe(200);
+  });
+
+  it("keeps the rest listed when a takedown fails, so blocking again finishes", async () => {
+    expect((await call("POST", "p1", site())).status).toBe(200);
+    expect((await call("POST", "p2", site())).status).toBe(200);
+    settings = { ...settings, DEPLOY_ADMIN_USERS: subject } as Env;
+    fail = (_path, method) => (method === "DELETE" ? 500 : null);
+    const failed = await call("POST", `block/${subject}`);
+    expect(failed.status).toBe(502);
+    expect(await failed.json()).toEqual({ error: "cloudflare_failed", blocked: true });
+    fail = null;
+    expect(await (await call("POST", `block/${subject}`)).json()).toEqual({ blocked: true, taken_down: 2 });
+  });
+
   it("answers 502 without Cloudflare's details when an upload fails", async () => {
     for (const step of ["/assets-upload-session", "/workers/assets/upload", "/scripts/ydp-", "/subdomain"]) {
       calls = [];
