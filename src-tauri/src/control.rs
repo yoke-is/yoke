@@ -700,6 +700,9 @@ impl Control {
                 };
                 match a.kind {
                     Kind::Prompt => {
+                        if a.multi_select {
+                            return refuse("This question takes several answers. Answer it on the Mac, in the agent's own terminal.");
+                        }
                         if a.options.is_empty() {
                             return refuse("The start of this prompt is off the agent's screen. Answer it on the Mac, in the agent's own terminal.");
                         }
@@ -3043,6 +3046,30 @@ mod tests {
         assert_eq!(acks(&c, &out)[0]["status"], "refused");
         assert!(h.calls().is_empty());
         assert_eq!(c.asks().len(), 1);
+    }
+
+    #[test]
+    fn a_multi_select_question_reaches_the_phone_without_options() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        h.blocked(&format!(
+            "{}\n  Which colours do you like?\n  ❯ 1. [ ] Red\n    2. [ ] Blue",
+            "─".repeat(60)
+        ));
+        let out = c.tick(&h);
+        let ask = out
+            .iter()
+            .find(|f| f.kind == "ask")
+            .map(|f| open(&c, f)["ask"].clone())
+            .unwrap();
+        assert!(ask.get("options").is_none(), "{ask}");
+        assert_eq!(ask["multi_select"], true);
+        let op = serde_json::json!({"op": "answer", "ask": ask["id"], "option": 1});
+        let out = c.on_frame(cmd(&c, 1, "m1", op), &h);
+        let ack = &acks(&c, &out)[0];
+        assert_eq!(ack["status"], "refused");
+        assert!(ack.to_string().contains("several answers"), "{ack}");
+        assert!(h.calls().is_empty());
     }
 
     #[test]
