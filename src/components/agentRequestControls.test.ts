@@ -39,6 +39,15 @@ it("requires a separate acknowledged resend, preserving confirmation and focus a
   expect(control('confirm').disabled).toBe(false);expect(actionCalls()).toHaveLength(0);
 });
 
+it("forgets an open confirmation once its row leaves the log, as the row forgets it was open",async()=>{
+  const {chat,draw,row}=await setup();control('resend').click();control('acknowledge').click();
+  draw();expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+  chat.threads.set('p',[]);draw();chat.threads.set('p',[event]);draw();
+  const again=document.querySelector<HTMLDetailsElement>('details.agent-chat')!;expect(again).not.toBe(row);expect(again.open).toBe(false);
+  again.open=true;again.dispatchEvent(new Event('toggle'));
+  expect(document.querySelector('[role="alertdialog"]')).toBeNull();expect(control('resend').disabled).toBe(false);expect(actionCalls()).toHaveLength(0);
+});
+
 it("sends once on repeated clicks and records the new request relationship",async()=>{
   const {chat}=await setup();let resolve!:(value:unknown)=>void;
   app.call.mockImplementation((cmd)=>cmd==='chat_agent_action'?new Promise(r=>{resolve=r}):Promise.resolve(null));

@@ -1,25 +1,25 @@
 import { availabilityControl } from "./availability";
-import { selectedProject, setMode, setView, state } from "../app";
-import { controlContext, withContext, type View } from "../context";
+import { lastBuildView, selectedProject, setMode, setView, state } from "../app";
+import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { chat } from "../chat";
 import { conciergeName, kindOf } from "../agentLogic";
 import { kitchenLabel, type Project } from "../logic";
 import { openDialog } from "./dialogs";
-import { icon, iconButton, MemoryIcon } from "./icons";
+import { icon, iconButton, type Icon } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
 import { needsYouTasks } from "./needsYouTasks";
 import { needsYouCount, needsYouStepper } from "./needsYouStepper";
 import { stopButton } from "../stop";
 import { withShortcut } from "../shortcuts";
-import { BotPlus, MessageSquare, Monitor, SquareKanban, UserPlus, Rocket } from "lucide";
+import { BotPlus, Hammer, MessageSquare, Monitor, PackageCheck, SquareKanban, UserPlus, Rocket } from "lucide";
 import { readAloudSwitch } from "./readAloudSwitch";
 import { AGENT_CHAT_LOG_TITLE, agentChatLogOpen, toggleAgentChatLog } from "./agentChatLogPanel";
 import { memberAvatars } from "../room";
 
-/** Shared by every view: the Concierge's mark + project, the Chat | Board | Memory icons, and the
- *  host's Invite people and Add agent. The Yoke logo stays in the sidebar. */
+/** Shared by every view: the Concierge's mark + project, the Build | Deploy | Shipped tabs (Build
+ *  holding Chat and Board), and the host's Invite people and Add agent. The Yoke logo stays in the sidebar. */
 export function toolbar(): HTMLElement {
   const p = selectedProject();
   if (state.mode.kind === "kitchens") {
@@ -41,29 +41,37 @@ export function toolbar(): HTMLElement {
   const blocked = chat.blocked.get(p.id) ?? 0;
   const needs = needsYouTasks(p.id).length;
   const summary = [needs ? `${needs} task${needs === 1 ? " needs" : "s need"} you` : "", blocked ? `${blocked} blocked` : ""].filter(Boolean).join(", ");
-  const boardLabel = summary ? `Board, ${summary}` : "Board";
-  // Memory sends the chat to Sparkle, which only the host can turn on.
-  const views: View[] = state.role === "guest" ? ["chat", "board"] : ["chat", "board", "memory", "deploy"];
-  for (const v of views) {
-    const [glyph, word, label, says] =
-      v === "chat"
-        ? [MessageSquare, "Chat", "Chat", `Show the chat with ${conciergeName(p)}`]
-        : v === "board"
-          ? [SquareKanban, "Board", boardLabel, `Show this project's task board${summary ? ` (${summary})` : ""}`]
-          : v === "memory" ? [MemoryIcon, "Memory", "Memory", "Show what this project's chat decided, remembered and assigned"]
-          : [Rocket, "Deploy", "Deploy", "Show how this project ships"];
-    // Each tab names itself: an icon alone left Memory easy to miss.
-    const tab = button([icon(glyph), h("span", { class: "view-word" }, word)], () => setView(v), "");
-    tab.setAttribute("aria-label", label);
-    tab.setAttribute("title", label);
-    withShortcut(tab, v);
-    const b = withContext(tab, controlContext(says, p));
-    // Red counts only the tasks a person must act on, as its own button after the tab that steps
-    // through them; otherwise amber counts tasks waiting on work.
-    if (v === "board" && blocked && !needs) b.append(h("span", { class: "badge waiting", "aria-hidden": "true" }, blocked > 99 ? "99+" : String(blocked)));
-    b.setAttribute("aria-pressed", String(state.view === v));
-    toggle.append(b);
-    if (v === "board" && needs) toggle.append(needsYouCount(p.id, needs));
+  // A guest is always on Build: main.ts shows them Chat for any view of the host's.
+  const view = state.role === "guest" && state.view !== "board" ? "chat" : state.view;
+  const building = view === "chat" || view === "board";
+  const tab = (glyph: Icon, word: string, label: string, says: string, pressed: boolean, go: () => void, key?: string) => {
+    // Each tab names itself: an icon alone is easy to miss.
+    const b = button([icon(glyph), h("span", { class: "view-word" }, word)], go, "");
+    b.setAttribute("aria-label", label);
+    b.setAttribute("title", label);
+    b.setAttribute("aria-pressed", String(pressed));
+    if (key) withShortcut(b, key);
+    return withContext(b, controlContext(says, p));
+  };
+  // Red counts only the tasks a person must act on, as its own button after the tab that steps
+  // through them; otherwise amber counts tasks waiting on work. Both sit on Board, or on Build while
+  // Board's tab is out of sight.
+  const counted = (b: HTMLElement) => {
+    if (blocked && !needs) b.append(h("span", { class: "badge waiting", "aria-hidden": "true" }, blocked > 99 ? "99+" : String(blocked)));
+    return needs ? [b, needsYouCount(p.id, needs)] : [b];
+  };
+  const build = tab(Hammer, "Build", building || !summary ? "Build" : `Build, ${summary}`, "Show Chat or Board", building, () => setView(lastBuildView()));
+  if (building) {
+    // Open, Build's segment holds its own Chat | Board toggle under its name.
+    const sub = h("span", { class: "build-views", role: "group", "aria-label": "Build views" });
+    sub.append(tab(MessageSquare, "Chat", "Chat", `Show the chat with ${conciergeName(p)}`, view === "chat", () => setView("chat"), "chat"));
+    sub.append(...counted(tab(SquareKanban, "Board", summary ? `Board, ${summary}` : "Board", `Show this project's task board${summary ? ` (${summary})` : ""}`, view === "board", () => setView("board"), "board")));
+    toggle.append(h("span", { class: "build-seg" }, build, sub));
+  } else toggle.append(...counted(build));
+  // Deploy and the products it shipped are the host's (D9).
+  if (state.role !== "guest") {
+    toggle.append(tab(Rocket, "Deploy", "Deploy", "Show how this project ships", state.view === "deploy", () => setView("deploy"), "deploy"));
+    toggle.append(tab(PackageCheck, "Shipped", "Shipped", "Show what this project has shipped", state.view === "shipped", () => setView("shipped")));
   }
   const stepper = needsYouStepper(p.id);
   if (stepper) {
@@ -76,8 +84,8 @@ export function toolbar(): HTMLElement {
     { class: "app-bar" },
     conciergeMark(p),
     h("h1", {}, p.name),
-    state.role === "guest" ? null : memberAvatars(p),
     toggle,
+    state.role === "guest" ? null : memberAvatars(p),
     h("span", { class: "meta", ...(state.role === "guest" ? {} : { title: `${conciergeName(p)} · ${kitchenLabel(p)}` }) }, state.role === "guest" ? `The host's ${conciergeName(p)}${state.joined ? ` · you're ${state.joined.name}, a guest` : ""}` : conciergeName(p)),
     h("span", { class: "spacer" }),
     availabilityControl(),

@@ -14,7 +14,7 @@ import { quotedContext } from "./components/chatReply";
 import { showInChat } from "./components/chatView";
 import { SETUP_PENDING, startSetup } from "./setup";
 import { AUTO_KEY } from "./voice/controller";
-import { shownName, signedIn, signedInPerson } from "./signin";
+import { shownName, signedIn, signInAgain, signedInPerson } from "./signin";
 import { toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
 
@@ -47,6 +47,8 @@ let joinError: string | null = null;
 let hostError: string | null = null;
 let hosting = false;
 let busy = false;
+/** Yoke was opened with an invite: its Join form shows without waiting for the relay check. */
+let invited = false;
 // Built once, so a render (the version label, an update check) keeps what was typed.
 let fields: { link: HTMLTextAreaElement } | null = null;
 
@@ -64,6 +66,7 @@ export async function takeJoinLink() {
   if (state.role === "host") return toast("This Yoke hosts projects; join a project from another Mac or user.");
   if (state.role === "guest") return toast("Leave this project before joining another.");
   linkField().value = link;
+  invited = true;
   joinError = null;
   render();
 }
@@ -86,11 +89,13 @@ export function welcome(start: () => void): HTMLElement {
     h("h2", {}, "Join with a link"),
     h("p", { class: "note" }, "Someone invited you to their project. Your messages go to their agents, which run on their Mac; nothing runs on yours."),
     h("label", {}, "Invite link", link),
+    state.relayUp ? null : h("p", { class: "note", role: "status" }, "Yoke hasn't reached its relay yet. It keeps checking, and you can try Join now."),
     joinError ? h("p", { class: "error" }, joinError) : null,
     h("div", { class: "actions" }, join),
   );
   // The host sees the name from the guest's Clerk account; the guest doesn't type one.
-  const joinRoom = async (invite: string) => {
+  // `retried`: this is the attempt after signing in again, so a second refusal shows its error.
+  const joinRoom = async (invite: string, retried = false) => {
     if (busy) return;
     busy = true;
     joinError = null;
@@ -104,7 +109,7 @@ export function welcome(start: () => void): HTMLElement {
       }
       start();
     } catch (e) {
-      joinError = (e as UiError).message;
+      if (retried || !signInAgain(e, "join this project", () => void joinRoom(invite, true))) joinError = (e as UiError).message;
     } finally {
       busy = false;
       render();
@@ -149,7 +154,7 @@ export function welcome(start: () => void): HTMLElement {
       hostError ? h("p", { class: "error" }, hostError) : null,
       h("div", { class: "actions" }, Object.assign(button(hosting ? "Setting up…" : "Host on this Mac", () => void host(), "btn"), { disabled: hosting })),
     ),
-    state.relayUp ? form : null,
+    state.relayUp || invited ? form : null,
   );
 }
 

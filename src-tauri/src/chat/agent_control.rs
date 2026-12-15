@@ -135,10 +135,20 @@ impl Threads {
             index.add(event, thread);
         }
         index.read = read;
+        // After the lines are read: a cancellation is recorded while its request is held, so one
+        // that is read and not held here has its receipt written.
+        let prefix = format!("{thread}/");
+        let busy: HashSet<String> = self
+            .cancelling
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter_map(|key| key.strip_prefix(&prefix).map(str::to_string))
+            .collect();
         let requests = std::mem::take(&mut index.requests);
         let states = requests
             .iter()
-            .map(|(id, at)| self.request_state(thread, index, id, *at))
+            .map(|(id, at)| self.request_state(index, id, *at, busy.contains(id)))
             .collect();
         index.requests = requests;
         Ok(states)
@@ -146,16 +156,11 @@ impl Threads {
 
     fn request_state(
         &self,
-        thread: &str,
         index: &mut RequestIndex,
         id: &str,
         at: u64,
+        busy: bool,
     ) -> AgentRequestState {
-        let busy = self
-            .cancelling
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(&format!("{thread}/{id}"));
         let resend_id = index.resends.get(id).cloned();
         let state = if index.finished.contains(id) {
             "finished"
@@ -447,6 +452,17 @@ mod tests {
         assert_eq!(state(&t, &p, &id).state, "sending");
         drop(held);
         assert_eq!(state(&t, &p, &id).state, "uncertain");
+    }
+
+    #[test]
+    fn a_request_held_in_one_thread_is_not_held_in_another() {
+        let (_rig, p, t, id) = setup();
+        fs::remove_file(t.dispatch_path(&id)).unwrap();
+        let other = t.agent_enter("another", &id).unwrap();
+        assert_eq!(state(&t, &p, &id).state, "uncertain");
+        let held = t.agent_enter(&p.id, &id).unwrap();
+        assert_eq!(state(&t, &p, &id).state, "sending");
+        drop((other, held));
     }
 
     #[test]

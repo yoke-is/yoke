@@ -173,6 +173,10 @@ pub trait Redeem {
     fn redeem(&self, i: &Invite, name: &str, token: &str) -> Result<(String, String), String>;
 }
 
+/// The relay refused the access token on redeem; the window asks the person to sign in again.
+pub const REDEEM_SIGN_IN_REFUSED: &str =
+    "Yoke's relay didn't accept your sign-in. Sign out and sign in again.";
+
 pub struct RelayRedeem;
 
 impl Redeem for RelayRedeem {
@@ -196,7 +200,7 @@ impl Redeem for RelayRedeem {
                     .unwrap_or_default();
                 return Err(match (code, err.as_str()) {
                     (400, "bad_name") => "That name can't be used. Use 1–40 characters, on one line, without brackets.".into(),
-                    (401, _) => "Yoke's relay didn't accept your sign-in. Sign out and sign in again.".into(),
+                    (401, _) => REDEEM_SIGN_IN_REFUSED.into(),
                     (403, "not_member") => "You aren't on the host's team yet. Ask the host to add the email you signed in with to their team, then open the link again.".into(),
                     (409, _) => "This is your own project: open it from your projects instead.".into(),
                     (503, _) => "Yoke's sign-in service can't be reached right now. Try again in a minute.".into(),
@@ -2940,6 +2944,20 @@ mod tests {
             head + &String::from_utf8(b).unwrap()
         });
         (base, t)
+    }
+
+    #[test]
+    fn a_refused_sign_in_on_redeem_reads_as_the_sign_in_again_message() {
+        let (base, t) = http_once(401, r#"{"error":"unauthorized"}"#);
+        let invite = Invite {
+            relay: base,
+            room: ROOM.into(),
+            key: String::new(),
+            secret: "inv".into(),
+        };
+        let got = RelayRedeem.redeem(&invite, "typed", "tok-1");
+        t.join().unwrap();
+        assert_eq!(got, Err(REDEEM_SIGN_IN_REFUSED.to_string()));
     }
 
     #[test]

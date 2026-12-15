@@ -201,6 +201,10 @@ if (params.has("epics")) {
 const NEEDS_BEADS = Array.from({ length: Number(params.get("needs") ?? 0) }, (_, n) => (
   { id: `yoke-n${n + 1}`, title: `Decide option ${n + 1}`, status: "open", issue_type: "task", labels: ["needs-you"] }
 ));
+// `?merge=N`: one more needs-you task, whose agent asks to merge PR #N; left out, PR #49, which
+// the mock shows open (it draws N % 3 == 1 as open).
+const MERGE_PR = params.has("merge") ? params.get("merge") || "49" : null;
+if (MERGE_PR) NEEDS_BEADS.push({ id: "yoke-m1", title: "Land the voice composer", status: "open", issue_type: "task", labels: ["needs-you", "risk:medium"] });
 if (!hooli) SAMPLE_BEADS.push(...NEEDS_BEADS);
 /** Priorities changed from a card's pill, over whatever the beads say. */
 const priorities = new Map<string, number>();
@@ -241,6 +245,7 @@ const comments = new Map<string, { author: string; text: string; created_at: str
   ["yoke-7k2.7", [{ author: "mock", text: "Unblock: approve using the sample beads from the docs as the board's mock data.", created_at: "2026-12-12T09:20:00Z" }]],
   ["yoke-7k2.5", [{ author: "ops", text: "Unblock: approve asking for microphone access the first time someone presses Talk; I'll ship it right after.", created_at: "2026-12-12T09:10:00Z" }]],
 ]);
+if (MERGE_PR) comments.set("yoke-m1", [{ author: "app", text: `Unblock: approve merging PR #${MERGE_PR}. It ships the voice composer behind a flag, so nothing changes until someone turns the flag on; checks and review passed.`, created_at: "2026-12-12T09:30:00Z" }]);
 /** Canvas scenes by bead, kept in localStorage so a reload keeps the drawing. */
 const CANVAS_KEY = "yoke-mock-canvas:";
 const bead = (b: Record<string, unknown>) => ({
@@ -639,8 +644,15 @@ function mockAbout(block: string): string {
 const tickets: { to: string; body: string }[] = [];
 (window as unknown as { __yokeTickets: typeof tickets }).__yokeTickets = tickets;
 
-const load = (): Project[] => JSON.parse(localStorage.getItem(KEY) ?? "null") ?? seed;
-const save = (p: Project[]) => localStorage.setItem(KEY, JSON.stringify(p));
+// `?mode=fresh`: a first run, with no projects until Host setup opens one. Its projects stay in
+// this page, so a first run and the default mock's saved projects never mix.
+let firstRun: Project[] | null = params.get("mode") === "fresh" ? [] : null;
+const load = (): Project[] => firstRun ?? JSON.parse(localStorage.getItem(KEY) ?? "null") ?? seed;
+/** Projects added in the mock start as a new swarm would: its Concierge and no tasks. */
+const added = (id: unknown) => typeof id === "string" && id.startsWith("01MOCK");
+/** Host setup steps installed so far; on a first run, none. */
+const setupDone = new Set(params.get("mode") === "fresh" ? [] : ["kitchen", "bd", "claude", "tmux", "sign_in"]);
+const save = (p: Project[]) => (firstRun ? (firstRun = p) : localStorage.setItem(KEY, JSON.stringify(p)));
 const find = (id: unknown) => load().find((p) => p.id === id);
 const swarmOf = (p: Project | undefined) => p ? JSON.stringify([p.kitchen.host, p.kitchen.name]) : "";
 
@@ -824,7 +836,7 @@ mockIPC(async (cmd, args) => {
       });
     case "stop_retry_reopen":
       return (mockStop = { ...mockStop, not_reopened: [], not_reopened_at: undefined });
-    // ?mode=guest: a guest in a room on the first project, as Sam.
+    // ?mode=guest: a guest in a room on the first project, as Sam (?project=NAME names it).
     case "app_mode":
       if (params.get("mode") === "guest") return { mode: "guest", room: guestView() };
       return { mode: params.get("mode") === "fresh" ? "fresh" : "host", room: null };
@@ -845,6 +857,10 @@ mockIPC(async (cmd, args) => {
     case "list_projects": {
       const p = load();
       save(p);
+      // A guest's window lists only the room, shaped as guest.rs GuestRoom::project draws it.
+      // ?project=NAME names it. Other commands still find the first seeded project by this id.
+      if (params.get("mode") === "guest")
+        return [{ id: p[0].id, name: params.get("project") ?? "Shared project", folder: "", kitchen: { host: "the host's Mac", name: "kitchen" }, chief: p[0].chief ?? "", subtitle: "", improving: false }];
       return p;
     }
     case "add_project": {
@@ -967,7 +983,8 @@ mockIPC(async (cmd, args) => {
       const resting = (x: KitchenStatus["agents"][number]) => (suspended ? { ...x, state: "stopped" } : x);
       // `?limitpause`: kitchen's pause on a spend limit, as the 2026-12 one read, for the red banner.
       const limitPaused = (x: KitchenStatus["agents"][number]) => (params.has("limitpause") && !limitMoved && x.role !== "sous" ? { ...x, state: "paused", paused: "rate_limit: You've hit your monthly spend limit · your weekly limit resets 3pm" } : x);
-      const listed = remoteSample(a.id) ? remoteStatus.agents : [...status.agents, ...joined];
+      const own = added(a.id) ? status.agents.filter((x) => x.role === "sous") : status.agents;
+      const listed = remoteSample(a.id) ? remoteStatus.agents : [...own, ...joined];
       return { ...(remoteSample(a.id) ? remoteStatus : status), agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(atPrompt).map(resting).map(limitPaused) };
     }
     case "has_beads":
@@ -1046,6 +1063,7 @@ mockIPC(async (cmd, args) => {
       if (remoteSample(a.id)) return remoteTasks;
       if (find(a.id)?.kitchen.host !== "local") throw { kind: "failed", message: "command failed: bd list: Error: no beads database found" };
       if (a.id === SHARED) return sharedBeads().map((b) => bead(b as Record<string, unknown>));
+      if (added(a.id)) return typeof a.known !== "string" ? [] : a.known === "empty" ? { version: "empty" } : { version: "empty", beads: [] };
       {
         const version = typeof a.known === "string" ? await beadsVersion() : null;
         if (version !== null && version === a.known) return { version };
@@ -1313,6 +1331,9 @@ mockIPC(async (cmd, args) => {
     case "set_auto_update":
       localStorage.setItem(AUTO_KEY, a.on ? "on" : "off");
       return a.on;
+    case "set_switch_at":
+      localStorage.setItem("yoke-mock-switch-at", String(a.percent));
+      return a.percent;
     case "account_rename": {
       const acc = savedAccounts.find((x) => x.id === a.id);
       if (acc) acc.label = a.label;
@@ -1526,7 +1547,7 @@ mockIPC(async (cmd, args) => {
         medium: "Changes to what users see or how the product behaves, new endpoints with no auth or billing, dependency bumps, public privacy wording; reverts cleanly.",
         high: "Auth, API keys, billing and metering, storing or deleting user data, database migrations, public API contracts.",
         very_high: "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as DROdio with third parties.",
-      }, sparkle: sparkle(), auto_update: autoUpdate(), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
+      }, sparkle: sparkle(), auto_update: autoUpdate(), switch_at: Number(localStorage.getItem("yoke-mock-switch-at") ?? 90), bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
     case "set_replacements": {
       const rows = (a.rows as unknown as { heard: string; write: string }[]).map((r) => ({ heard: r.heard.trim(), write: r.write.trim() })).filter((r) => r.heard);
       localStorage.setItem(REPLACEMENTS_KEY, JSON.stringify(rows));
@@ -1608,7 +1629,22 @@ mockIPC(async (cmd, args) => {
       throw { kind: "failed", message: "bd init: mock has no remote folder" };
     case "setup_install":
       await new Promise((r) => setTimeout(r, 800));
+      setupDone.add(a.step);
       return null;
+    case "choose_host":
+      return null;
+    case "setup_status":
+      return ["kitchen", "bd", "claude", "tmux", "sign_in"].map((id) => {
+        const done = setupDone.has(id);
+        const detail = id === "sign_in" ? (done ? "signed in" : "sign in to Claude, then come back") : done ? `/Users/me/.local/bin/${id}` : "not installed";
+        return { id, done, detail };
+      });
+    case "setup_open": {
+      const name = folderName(a.folder);
+      const p: Project = { id: `01MOCK${Date.now()}`, name, folder: a.folder, kitchen: { host: "local", name } };
+      save([...load(), p]);
+      return p;
+    }
     case "agent_hire": {
       await new Promise((r) => setTimeout(r, 800));
       if (hireMode === "error") throw { kind: "failed", message: "command failed: kitchen hire on local: no running kitchen" };
