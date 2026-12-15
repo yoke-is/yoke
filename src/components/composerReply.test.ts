@@ -92,3 +92,30 @@ describe("reply drafts in the composer", () => {
     expect(text.value).toBe("@help");
   });
 });
+
+describe("a Viewer's composer", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    document.body.replaceChildren();
+  });
+  it("is greyed with nothing to type or send, and comes back when the role allows typing", async () => {
+    const { composer } = await import("./composer");
+    const s = app.state as Record<string, unknown>;
+    try {
+      s.role = "guest";
+      s.joined = { access: "viewer" };
+      document.body.replaceChildren(composer(p as never));
+      const box = document.querySelector<HTMLTextAreaElement>("textarea")!;
+      expect(box.disabled).toBe(true);
+      expect(box.placeholder).toBe("You can view only");
+      expect(document.querySelectorAll("textarea").length).toBe(1);
+      expect([...document.querySelectorAll("button")].some((b) => /send/i.test(b.getAttribute("aria-label") ?? b.textContent ?? ""))).toBe(false);
+      s.joined = { access: "collaborator" };
+      document.body.replaceChildren(composer(p as never));
+      expect(document.querySelector<HTMLTextAreaElement>("textarea")!.disabled).toBe(false);
+    } finally {
+      s.role = "host";
+      delete s.joined;
+    }
+  });
+});
