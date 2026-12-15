@@ -38,6 +38,8 @@ const remoteLastSeen = Date.now() - 30 * 60_000;
 // Chat: a progress note after 2 s and the answer after 5 s; `?silent=1` never answers.
 const silent = params.has("silent");
 let shots = 0;
+// The starter-CI pull request the mock "opened", so Open pull request shows it.
+let mockCiOpen = false;
 /** The last drawing the Canvas saved, as base64 PNG. */
 let drawn: string | null = null;
 // `?grok=1`: a configured @grok alias. Bot replies are canned, like a stub plow.
@@ -1658,6 +1660,18 @@ mockIPC(async (cmd, args) => {
       return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "roll_back", ok: true, url: "https://ydp-3f2a9c41d07be5a1c8e2.yoke-is.workers.dev", undo: "roll back again", by: "Wren Ito" };
     case "site_take_down":
       return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "take_down", ok: true };
+    // `?ci=none`: no GitHub origin; `?ci=pr`: Yoke's starter-CI pull request is open.
+    case "starter_ci_state": {
+      const content = "# Starter CI from Yoke: runs this project's tests and build on every push and pull request,\n# on GitHub's runners and your account's Actions minutes. Edit it freely.\nname: CI\non:\n  push:\n  pull_request:\npermissions:\n  contents: read\njobs:\n  test-and-build:\n    runs-on: macos-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n      - run: npm run test\n      - run: cargo test --manifest-path src-tauri/Cargo.toml\n";
+      if (params.get("ci") === "none") return { plan: null, reason: "Starter CI needs the project's origin on GitHub.com.", pending: null };
+      return { plan: { repo: "hooli/search", path: ".github/workflows/yoke-ci.yml", kind: "tauri", runner: "macos-latest", content, digest: "mock" }, reason: null, pending: params.get("ci") === "pr" || mockCiOpen ? { at: Date.now() / 1000, project: String(a.id ?? ""), action: "open", ok: true, repo: "hooli/search", pr: 142, url: "https://github.com/hooli/search/pull/142" } : null };
+    }
+    case "starter_ci_open":
+      mockCiOpen = true;
+      return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "open", ok: true, repo: "hooli/search", pr: 142, url: "https://github.com/hooli/search/pull/142", undo: "close the pull request" };
+    case "starter_ci_close":
+      mockCiOpen = false;
+      return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "close", ok: true, repo: "hooli/search", pr: 142 };
     case "deploy_inspect":
       if (params.get("shipping") === "error") throw { kind: "failed", message: "mock offline" };
       return {
