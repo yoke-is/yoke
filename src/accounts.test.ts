@@ -70,6 +70,36 @@ describe("accountsSection", () => {
     await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Added a status line to /a/w/settings.json."));
   });
 
+  it("draws an empty meter, not a sentence, for an account with no reading yet", async () => {
+    const list: AccountView[] = [{ ...base, id: "codex-default", provider: "codex", label: "This Mac's Codex login", meter: null }];
+    const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
+    const el = accountsSection(call, () => 1_000_000);
+    await vi.waitFor(() => expect(el.querySelector(".account")).not.toBeNull());
+    const bar = el.querySelector(".account [role=meter]");
+    expect(bar?.classList.contains("empty")).toBe(true);
+    expect(bar?.getAttribute("aria-valuenow")).toBe("0");
+    expect(bar?.getAttribute("aria-valuetext")).toBe("No data yet");
+    expect(el.querySelector(".account .meter")?.textContent).toBe("No data yet");
+  });
+
+  it("accepts a folder's new login from its warning", async () => {
+    const list: AccountView[] = [{ ...base, email: "x@y.z", warning: "This folder now logs in as x@y.z, not me@example.com." }];
+    const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
+    const el = accountsSection(call, () => 1_000_000);
+    await vi.waitFor(() => expect(el.querySelector(".warn")).not.toBeNull());
+    [...el.querySelectorAll("button")].find((b) => b.textContent === "Use x@y.z")!.click();
+    await vi.waitFor(() => expect((call as unknown as { mock: { calls: unknown[][] } }).mock.calls).toContainEqual(["account_accept", { id: "claude-default" }]));
+  });
+
+  it("tells you to close the Terminal sign-in when removing an account still signing in", async () => {
+    const list: AccountView[] = [{ ...base, id: "p", label: "Work", dir: "/a/p", logged_in: false, email: null, pending: true }];
+    const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
+    const el = accountsSection(call, () => 1_000_000);
+    await vi.waitFor(() => expect(el.querySelector(".account")).not.toBeNull());
+    [...el.querySelectorAll("button")].find((b) => b.textContent === "Remove")!.click();
+    await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Removed Work. Its login stays in /a/p. Close its Terminal sign-in window first."));
+  });
+
   it("renames any account in place: Enter or leaving saves, Escape and a blank or unchanged name don't", async () => {
     const list: AccountView[] = [base, { ...base, id: "w", label: "Work", dir: "/a/w", tap: false }];
     let fail = false;
@@ -134,35 +164,5 @@ describe("accountsSection", () => {
     await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Name the account"));
     expect(name()).toBe("Max");
     el.remove();
-  });
-
-  it("draws an empty meter, not a sentence, for an account with no reading yet", async () => {
-    const list: AccountView[] = [{ ...base, id: "codex-default", provider: "codex", label: "This Mac's Codex login", meter: null }];
-    const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
-    const el = accountsSection(call, () => 1_000_000);
-    await vi.waitFor(() => expect(el.querySelector(".account")).not.toBeNull());
-    const bar = el.querySelector(".account [role=meter]");
-    expect(bar?.classList.contains("empty")).toBe(true);
-    expect(bar?.getAttribute("aria-valuenow")).toBe("0");
-    expect(bar?.getAttribute("aria-valuetext")).toBe("No data yet");
-    expect(el.querySelector(".account .meter")?.textContent).toBe("No data yet");
-  });
-
-  it("accepts a folder's new login from its warning", async () => {
-    const list: AccountView[] = [{ ...base, email: "x@y.z", warning: "This folder now logs in as x@y.z, not me@example.com." }];
-    const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
-    const el = accountsSection(call, () => 1_000_000);
-    await vi.waitFor(() => expect(el.querySelector(".warn")).not.toBeNull());
-    [...el.querySelectorAll("button")].find((b) => b.textContent === "Use x@y.z")!.click();
-    await vi.waitFor(() => expect((call as unknown as { mock: { calls: unknown[][] } }).mock.calls).toContainEqual(["account_accept", { id: "claude-default" }]));
-  });
-
-  it("tells you to close the Terminal sign-in when removing an account still signing in", async () => {
-    const list: AccountView[] = [{ ...base, id: "p", label: "Work", dir: "/a/p", logged_in: false, email: null, pending: true }];
-    const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
-    const el = accountsSection(call, () => 1_000_000);
-    await vi.waitFor(() => expect(el.querySelector(".account")).not.toBeNull());
-    [...el.querySelectorAll("button")].find((b) => b.textContent === "Remove")!.click();
-    await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Removed Work. Its login stays in /a/p. Close its Terminal sign-in window first."));
   });
 });
