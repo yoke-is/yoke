@@ -110,7 +110,7 @@ export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[
   const blocked = columnOf(b, byId) === "blocked";
   if (!blocked) return null;
   const blockers = openBlockers(b, byId);
-  const why = needsYou(b) ? `${heldWhy(b, byId)}; it needs you` : heldWhy(b, byId);
+  const why = heldWhy(b, byId);
   const texts = comments.map((c) => c.text.replace(/\r\n?/g, "\n"));
   let at = texts.length - 1;
   while (at >= 0 && !UNBLOCK.test(texts[at])) at--;
@@ -124,10 +124,10 @@ export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[
     return { blocked, why, how, blockers, approve: /^approve(\s|$)/i.test(how) && !approved, ...(needsExplanation ? { needsExplanation: true } : {}) };
   }
   const how = blockers.length
-    ? `Finish ${blockers.join(", ")} first, or remove the dependency if it no longer applies.`
+    ? `Finish ${blockers.join(", ")}, or remove an obsolete dependency.`
     : commentsShown
-      ? `No one has said ${blocked ? "how to unblock it" : "what it needs from you"} yet. Ask below: comments go to the Concierge too.`
-      : `Comments stay on the host's Mac; ask the host ${blocked ? "how to unblock it" : "what it needs"}.`;
+      ? "No unblock instructions yet. Ask the Concierge in Comments."
+      : "Comments stay on the host's Mac. Ask the host.";
   return { blocked, why, how, blockers, approve: false };
 }
 

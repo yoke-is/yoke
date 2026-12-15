@@ -1,6 +1,7 @@
 // Settings > Accounts: the Claude and Codex subscriptions on this Mac, each with its plan usage as
 // the CLI last reported it: through kitchen for agents, or an opt-in status line for Claude
 // sessions outside kitchen. Yoke keeps folder paths only; the CLIs own every login.
+import { settingsHelp } from "./settingsDetails";
 import type { Call } from "./settings";
 
 export interface Window {
@@ -59,10 +60,10 @@ export function spendLine(a: AccountView): string | null {
   return `Monthly spend: ${w ? `${Math.round(w.used_percent)}% used` : "unknown"}`;
 }
 
-/** What to show in place of a meter. */
+/** The caption under an empty meter, for an account with no reading yet. */
 export function meterHint(a: AccountView): string {
-  if (!a.logged_in) return a.pending ? "Waiting for the sign-in in Terminal…" : "Not signed in.";
-  return a.provider === "claude" ? "Usage shows once a swarm agent on this account has replied." : "Usage shows after a Codex session on this account.";
+  if (!a.logged_in) return a.pending ? "Waiting for the sign-in in Terminal…" : "Not signed in";
+  return "No data yet";
 }
 
 /** Where a meter's reading came from, and how old it is. */
@@ -131,7 +132,11 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
         }),
         h("p", { class: "muted" }, meterSource(a.meter, nowSec)),
       )
-    : h("p", { class: "muted" }, meterHint(a));
+    : h(
+        "div",
+        { class: "meters" },
+        h("div", { class: "meter" }, h("div", { class: "bar empty", role: "meter", "aria-valuenow": "0", "aria-valuetext": meterHint(a), "aria-label": `${a.label} usage` }, h("span")), meterHint(a)),
+      );
   const spend = spendLine(a);
   return h(
     "li",
@@ -211,7 +216,8 @@ export function accountsSection(call: Call, now = () => Date.now()): HTMLElement
     const nowSec = Math.floor(now() / 1000);
     const kids: (HTMLElement | null)[] = [
       h("h2", {}, "Accounts"),
-      h("p", { class: "help" }, "Your Claude and Codex subscriptions and how much of each is used. Each account signs in with its own CLI in its own folder; Yoke never reads a login. One sign-in at a time."),
+      h("p", { class: "help" }, "Sign in with each account’s CLI."),
+      settingsHelp("Your Claude and Codex subscriptions and how much of each is used. Each account signs in with its own CLI in its own folder; Yoke never reads a login. One sign-in at a time."),
       status ? h("p", { class: "notice" }, status) : null,
       h("ul", { class: "account-list" }, ...list.map((a) => card(a, act, nowSec, rename))),
       add,
