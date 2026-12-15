@@ -3,7 +3,7 @@
 import { AI_STATUS_EVENT, type AiStatus } from "./aiSettings";
 import type { Call } from "./settings";
 import { groupVoices, pickableVoices, resolveSpeed, SOURCE, SPEEDS, speedLabel, type MacVoice, type VoiceChoices } from "./voiceLogic";
-import { voicePreview, voices } from "./voices";
+import { VOICE_PREVIEW_CHANGED, voicePreview, voices } from "./voices";
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string>, ...children: (Node | string)[]): HTMLElementTagNameMap[K] {
   const el = document.createElement(tag);
@@ -26,6 +26,11 @@ export function readAloudSection(call: Call): { element: HTMLElement; dispose: (
     draw();
   };
   document.addEventListener(AI_STATUS_EVENT, onAi);
+  // The read-aloud player may provide the preview after this section first draws.
+  const onPreview = () => {
+    if (!disposed) draw();
+  };
+  document.addEventListener(VOICE_PREVIEW_CHANGED, onPreview);
 
   // Saves run one after another, so the last change made is the one kept.
   let saving: Promise<unknown> = Promise.resolve();
@@ -71,7 +76,7 @@ export function readAloudSection(call: Call): { element: HTMLElement; dispose: (
       h("h2", {}, "Read aloud"),
       h("label", { class: "field" }, "Default voice", h("div", { class: "row" }, voice, preview)),
       h("label", { class: "field" }, "Default reading speed", speed),
-      h("p", { class: "help" }, "Yoke reads replies with your Mac's built-in voices. Nothing leaves your Mac. For more natural voices, download Enhanced or Premium voices in System Settings > Accessibility > Spoken Content > System Voice."),
+      h("p", { class: "help" }, "Yoke reads replies with your Mac's built-in voices; the reply text stays on your Mac. Each reply read aloud uses credits. For more natural voices, download Enhanced or Premium voices in System Settings > Accessibility > Spoken Content > System Voice."),
       open,
       h("p", { class: "help" }, "To give one agent its own voice or speed, use the ⋯ menu on its row."),
       ...(message ? [h("p", { role: "status" }, message)] : []),
@@ -85,5 +90,5 @@ export function readAloudSection(call: Call): { element: HTMLElement; dispose: (
     if (l.status === "fulfilled") list = pickableVoices(l.value ?? []);
     draw();
   });
-  return { element, dispose: () => { disposed = true; document.removeEventListener(AI_STATUS_EVENT, onAi); } };
+  return { element, dispose: () => { disposed = true; document.removeEventListener(AI_STATUS_EVENT, onAi); document.removeEventListener(VOICE_PREVIEW_CHANGED, onPreview); } };
 }

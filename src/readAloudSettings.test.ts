@@ -107,7 +107,19 @@ describe("Settings > Read aloud", () => {
     buttons.find((b) => b.textContent === "Open Spoken Content settings")!.click();
     expect(call).toHaveBeenCalledWith("open_spoken_content");
     expect(s.element.textContent).toContain("System Settings > Accessibility > Spoken Content > System Voice");
-    expect(s.element.textContent).toContain("Nothing leaves your Mac.");
+    // Each playback sends the relay a character count and spends credits, so the copy says so.
+    expect(s.element.textContent).toContain("Yoke reads replies with your Mac's built-in voices; the reply text stays on your Mac. Each reply read aloud uses credits.");
+    expect(s.element.textContent).not.toContain("Nothing leaves your Mac");
+    s.dispose();
+  });
+
+  it("appears once the read-aloud player provides a voice preview", async () => {
+    setVoicePreview(null);
+    const s = readAloudSection(fakeCall(true));
+    await settle();
+    expect(s.element.hidden).toBe(true);
+    setVoicePreview(vi.fn());
+    expect(s.element.hidden).toBe(false);
     s.dispose();
   });
 });
