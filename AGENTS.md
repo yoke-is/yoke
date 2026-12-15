@@ -166,7 +166,7 @@ Concerns: what a reviewer should look at first
 
 ## Beads Issue Tracker
 
-Maintainers track work in Beads (`bd`), in a private tracker that is not in this repository. Its database lives in the maintainers' agent folder, which holds their clones and worktrees, so `bd` run inside a checkout finds it by looking in the folders above; it syncs to its own private remote, never to this repo. If `bd` says "no beads database found", you're outside that folder: run it from there. Never run `bd init` or `bd setup` in a checkout of this repo: it makes an empty tracker that answers "no issues", and its sync could publish tasks to this public repo. `.beads/` is ignored here for that reason. Outside contributors use GitHub issues (see CONTRIBUTING.md).
+Maintainers track work in Beads (`bd`), in a private tracker that is not in this repository. Run `bd` from the maintainers' agent folder, `/Users/drodio/Plow/agents/yoke`; the tracker syncs to its own private remote, never to this repo. If `bd` says "no beads database found", `cd` to that folder and run it again. Never run `bd init` or `bd setup` in a checkout of this repo: it makes an empty tracker that answers "no issues", and its sync could publish tasks to this public repo. `.beads/` is ignored here for that reason. Outside contributors use GitHub issues (see CONTRIBUTING.md).
 
 ### Quick Reference
 
