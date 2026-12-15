@@ -295,6 +295,9 @@ pub fn log_move(store: &Store, m: &Move, how: &str, at: i64) -> Result<()> {
         "at": at, "how": how, "project": m.project, "cook": m.cook,
         "from": m.from, "from_label": m.from_label, "to": m.to, "to_label": m.to_label,
     });
+    if let Some(p) = m.at_percent {
+        line["at_percent"] = p.into();
+    }
     if how == "failed" {
         line["outcome"] = format!("{} {} {}", m.cook, stays(m), m.from_label).into();
     } else {
@@ -1209,6 +1212,12 @@ mod tests {
         log_move(&store, &m, "failed", NOW).unwrap();
         let log = std::fs::read_to_string(dir.path().join(LOG)).unwrap();
         assert!(log.contains("\"outcome\":\"eng stays on Main\""), "{log}");
+        // The banner reads the latest move back from the log, so the percent must survive it.
+        log_move(&store, &m, "auto", NOW + 1).unwrap();
+        assert_eq!(
+            last_move(&store).unwrap().unwrap().moved.at_percent,
+            Some(91)
+        );
     }
 
     #[test]
