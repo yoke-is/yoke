@@ -25,7 +25,7 @@ try {
   await pdf.locator('.attach-open').click();
   const viewer = page.locator('.image-dialog.pdf');
   await viewer.waitFor();
-  await page.waitForFunction(() => document.querySelectorAll('.viewer-pages img').length >= 5);
+  await page.waitForFunction(() => document.querySelectorAll('.viewer-pages img').length === 4);
   assert.match(await viewer.locator('.viewer-detail').textContent(), /PDF · 7 pages/);
   await page.screenshot({ path: `${out}/2-pdf-viewer.png` });
   await viewer.locator('.viewer-pages').evaluate((el) => el.scrollTo({ top: el.scrollHeight, behavior: 'instant' }));
@@ -56,7 +56,7 @@ try {
   await sent.scrollIntoViewIfNeeded();
   await sent.screenshot({ path: `${out}/4-sent-thumbnails.png` });
   await sent.locator('.attach-tile.pdf .attach-open').click();
-  await page.waitForFunction(() => document.querySelectorAll('.viewer-pages img').length >= 5);
+  await page.waitForFunction(() => document.querySelectorAll('.viewer-pages img').length === 4);
   await page.screenshot({ path: `${out}/5-sent-pdf-viewer.png` });
   await page.keyboard.press('Escape');
   await page.locator('.image-scrim').waitFor({ state: 'detached' });

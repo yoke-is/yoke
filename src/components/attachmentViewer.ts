@@ -54,6 +54,8 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
     (typeof opener === "function" ? opener() : opener)?.focus();
   };
   const key = (e: KeyboardEvent) => {
+    // Removed some other way (the window redrawn under it): Escape is no longer the viewer's.
+    if (!scrim.isConnected) return document.removeEventListener("keydown", key, true);
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -79,50 +81,59 @@ export function openViewer(v: Viewed, opener?: HTMLElement | null | (() => HTMLE
   return scrim;
 }
 
-/** Fill `pages` with the PDF's pages after the first, a batch at a time as the end comes near. */
+/** Fill `pages` with the PDF's pages, a batch at a time as the end comes near. The first page
+ *  shows the picture kept of it until its sharper copy arrives. */
 async function showPages(v: Viewed, pages: HTMLElement, detail: HTMLElement, note: HTMLElement, open: () => boolean, watch: (w: IntersectionObserver) => void) {
-  const firstOnly = (why: string) => {
-    note.textContent = `Showing the first page only. ${why}`;
-    note.hidden = false;
-  };
-  const path = v.pdf?.path;
-  if (!path) return firstOnly("The PDF isn't on this Mac.");
-  const { call, host } = await backend();
-  if (!open()) return;
-  if (!host) return firstOnly("The PDF is on the host's Mac.");
   let shown = 1;
   let total = 1;
+  /** Says how much of the PDF is showing, and why not the rest. */
+  const partial = (why: string) => {
+    note.textContent = `${shown === 1 ? "Showing the first page only." : `Showing pages 1–${shown} of ${total}.`} ${why}`;
+    note.hidden = false;
+  };
+  const failed = (e: unknown) => partial((e as { message?: string }).message ?? String(e));
+  const path = v.pdf?.path;
+  if (!path) return partial("The PDF isn't on this Mac.");
+  const { call, host } = await backend();
+  if (!open()) return;
+  if (!host) return partial("The PDF is on the host's Mac.");
   let loading = false;
   const more = h("div", { class: "viewer-more", "aria-hidden": "true" });
+  const add = (got: Pages) => {
+    total = got.total;
+    for (const src of got.pages) pages.insertBefore(h("img", { src, alt: `${v.name}, page ${++shown}` }), more);
+    if (shown >= total) more.remove();
+    else if (!got.pages.length) {
+      more.remove();
+      partial("The rest couldn't be drawn.");
+    }
+  };
   const load = async () => {
-    if (loading || shown >= total) return;
+    if (loading || !more.isConnected) return;
     loading = true;
     try {
       const got = await call<Pages>("pdf_pages", { path, from: shown, count: BATCH });
-      if (!open()) return;
-      total = got.total;
-      for (const src of got.pages) pages.insertBefore(h("img", { src, alt: `${v.name}, page ${++shown}` }), more);
-      if (!got.pages.length) total = shown;
-      if (shown >= total) more.remove();
+      if (open()) add(got);
     } catch (e) {
       more.remove();
-      if (open()) firstOnly((e as { message?: string }).message ?? String(e));
+      if (open()) failed(e);
     } finally {
       loading = false;
     }
   };
-  try {
-    // The first page is already showing: ask only how many there are and for the next few.
-    const got = await call<Pages>("pdf_pages", { path, from: 1, count: BATCH });
-    if (!open()) return;
-    total = got.total;
-    detail.textContent = total === 1 ? "PDF · 1 page" : `PDF · ${total} pages`;
-    pages.append(...got.pages.map((src) => h("img", { src, alt: `${v.name}, page ${++shown}` })));
-  } catch (e) {
-    return firstOnly((e as { message?: string }).message ?? String(e));
-  }
-  if (shown >= total) return;
   pages.append(more);
+  try {
+    const got = await call<Pages>("pdf_pages", { path, from: 0, count: BATCH });
+    if (!open()) return;
+    detail.textContent = got.total === 1 ? "PDF · 1 page" : `PDF · ${got.total} pages`;
+    const [first, ...rest] = got.pages;
+    if (first) pages.querySelector("img")?.setAttribute("src", first);
+    add({ total: got.total, pages: first ? rest : [] });
+  } catch (e) {
+    more.remove();
+    return failed(e);
+  }
+  if (!more.isConnected) return;
   if (typeof IntersectionObserver === "undefined") return void load();
   const w = new IntersectionObserver((entries) => {
     if (entries.some((e) => e.isIntersecting)) void load().then(() => {
