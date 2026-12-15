@@ -1,0 +1,56 @@
+// @vitest-environment happy-dom
+import { afterEach, expect, it, vi } from "vitest";
+vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn() }));
+import { previewSection, reloadPreview, sitePreview } from "./sitePreview";
+import { call } from "../app";
+import type { Project } from "../logic";
+afterEach(() => vi.clearAllMocks());
+const idle = { loading: false, busy: null } as const;
+
+it("shows nothing for a project on another Mac", () => {
+  expect(previewSection({ ...idle, value: { local: false, site: "dist", live: null } }, vi.fn(), vi.fn())).toBeNull();
+});
+it("can't deploy without a site, and says where to put one", () => {
+  const view = previewSection({ ...idle, value: { local: true, site: null, live: null } }, vi.fn(), vi.fn())!;
+  expect(view.querySelector<HTMLButtonElement>(".deploy-site")!.disabled).toBe(true);
+  expect(view.textContent).toContain("index.html");
+  expect(view.querySelector(".deploy-take-down")).toBeNull();
+});
+it("offers Take down only while a preview is live", () => {
+  const deploy = vi.fn(), down = vi.fn();
+  const view = previewSection({ ...idle, value: { local: true, site: "dist", live: "https://ydp-1.yoke-is.workers.dev" } }, deploy, down)!;
+  expect(view.querySelector(".deploy-live")!.textContent).toBe("ydp-1.yoke-is.workers.dev");
+  view.querySelector<HTMLButtonElement>(".deploy-take-down")!.click();
+  expect(down).toHaveBeenCalledTimes(1);
+  expect(view.querySelector(".deploy-site")!.textContent).toBe("Deploy again");
+});
+it("deploys once, shows the new address, and shows the relay's reason when refused", async () => {
+  const p = { id: "site-one" } as Project;
+  vi.mocked(call).mockImplementation(async (cmd: string) => cmd === "site_deploy_state"
+    ? { local: true, site: "dist", live: null }
+    : { at: 1, project: "site-one", action: "deploy", ok: true, url: "https://ydp-2.yoke-is.workers.dev" });
+  sitePreview(p);
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("site_deploy_state", { id: "site-one" }));
+  await vi.waitFor(() => expect(sitePreview(p)).not.toBeNull());
+  const btn = sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!;
+  btn.click(); btn.click();
+  await vi.waitFor(() => expect(sitePreview(p)!.querySelector(".deploy-live")?.textContent).toBe("ydp-2.yoke-is.workers.dev"));
+  expect(vi.mocked(call).mock.calls.filter(c => c[0] === "site_deploy")).toHaveLength(1);
+  vi.mocked(call).mockResolvedValue({ at: 2, project: "site-one", action: "deploy", ok: false, reason: "Deploys are open to invited people only for now." });
+  sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.click();
+  await vi.waitFor(() => expect(sitePreview(p)!.querySelector("[role=alert]")?.textContent).toBe("Deploys are open to invited people only for now."));
+  expect(sitePreview(p)!.querySelector(".deploy-live")?.textContent).toBe("ydp-2.yoke-is.workers.dev");  vi.mocked(call).mockRejectedValue({ kind: "stopped", message: "Everything is stopped. Resume to deploy a preview." });
+  sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.click();
+  await vi.waitFor(() => expect(sitePreview(p)!.querySelector("[role=alert]")?.textContent).toBe("Everything is stopped. Resume to deploy a preview."));
+});
+it("reads the site again after a failed first read, once Refresh asks", async () => {
+  const p = { id: "site-retry" } as Project;
+  vi.mocked(call).mockRejectedValueOnce({ kind: "preparing" }).mockResolvedValue({ local: true, site: "dist", live: null });
+  sitePreview(p);
+  await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(1));
+  await Promise.resolve();
+  expect(sitePreview(p)).toBeNull();
+  reloadPreview(p.id);
+  sitePreview(p);
+  await vi.waitFor(() => expect(sitePreview(p)?.querySelector(".deploy-site")).toBeTruthy());
+});

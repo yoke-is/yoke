@@ -8,4 +8,12 @@ When no concrete method is found, the host can ask the project's Concierge to in
 
 A useful note names the production target, source files that define deployment, release/deployment steps, the way to verify the live version, and any human action required. If the process is unknown, say so. Keep credentials out of the note. The project note is guidance, not proof of a successful deployment.
 
+## Preview deploys
+
+The Deploy tab's Preview section publishes a static site from a project on this Mac to a public preview address (`https://ydp-….workers.dev`), with the signed-in person's Yoke account. The site is the first of `dist/`, `build/`, `out/` and `public/` that holds an `index.html`, else the project folder itself when it has one. Hidden files and folders (`.env`, `.git`), `node_modules` and symbolic links are never sent. A site holds at most 2,000 files and 10 MB, and file names may use only letters, numbers and `. _ ~ @ + -`. Pages are served with a `noindex` header, so search engines leave them out.
+
+Each project has one preview address; Deploy again replaces what it serves. Take down deletes it, and the address stops answering. Every deploy and takedown, and every refusal, is a line in `deploys.jsonl` in Yoke's data folder, with its time, project, address and how to undo it. Deploys are open to invited accounts only while the hosting is shared, and the relay can switch them off.
+
+Yoke sends the files to its relay, which uploads them to Cloudflare (`relay/src/deploy.ts`); the Mac never holds a Cloudflare credential (`src-tauri/src/site_deploy.rs`).
+
 GitHub API references: [deployments](https://docs.github.com/en/rest/deployments/deployments), [releases](https://docs.github.com/en/rest/releases/releases), [workflows](https://docs.github.com/en/rest/actions/workflows), [check runs](https://docs.github.com/en/rest/checks/runs).

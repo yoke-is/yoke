@@ -59,6 +59,7 @@ pub mod seal;
 mod secrets;
 pub mod setup;
 pub mod shortcuts;
+pub mod site_deploy;
 pub mod sketch;
 pub mod sparkle;
 pub mod sparkle_live;
@@ -102,6 +103,9 @@ const HOST_ONLY: &[&str] = &[
     "nearby_macs",
     "worker_folders",
     "deploy_inspect",
+    "site_deploy_state",
+    "site_deploy",
+    "site_take_down",
     "knightwatch_settings",
     "set_knightwatch_mode",
     "presence_state",
@@ -863,6 +867,82 @@ async fn deploy_inspect(b: State<'_, Bridge>, id: String) -> R<deploy::Discovery
     blocking(&b, move |b| {
         let p = b.store().get_project(&id)?;
         Ok(deploy::inspect(b, &p))
+    })
+    .await
+}
+
+/// What the Deploy tab shows for a project's preview: whether it has a site, and its live URL.
+#[derive(serde::Serialize)]
+struct SiteState {
+    local: bool,
+    site: Option<String>,
+    live: Option<String>,
+}
+
+#[tauri::command]
+async fn site_deploy_state(b: State<'_, Bridge>, id: String) -> R<SiteState> {
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        let local = p.kitchen.host == "local";
+        let site = local
+            .then(|| site_deploy::site_dir(std::path::Path::new(&p.folder)))
+            .flatten()
+            .map(|d| {
+                d.strip_prefix(&p.folder)
+                    .unwrap_or(&d)
+                    .display()
+                    .to_string()
+            });
+        Ok(SiteState {
+            local,
+            site,
+            live: site_deploy::live(b.store(), &id),
+        })
+    })
+    .await
+}
+
+/// Deploy a local project's static site to its preview URL, logged in `deploys.jsonl`.
+#[tauri::command]
+async fn site_deploy(b: State<'_, Bridge>, id: String) -> R<site_deploy::Entry> {
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        let outcome = if p.kitchen.host != "local" {
+            site_deploy::Outcome::Refused {
+                reason: "Deploy works for projects on this Mac for now.".into(),
+            }
+        } else {
+            site_deploy::deploy_at(
+                &relay::base(),
+                &relay::clerk_token(),
+                &id,
+                std::path::Path::new(&p.folder),
+            )
+        };
+        Ok(site_deploy::log(
+            b.store(),
+            &id,
+            "deploy",
+            &outcome,
+            limit_move::now_secs(),
+        ))
+    })
+    .await
+}
+
+/// Take a project's preview down: the undo for a deploy.
+#[tauri::command]
+async fn site_take_down(b: State<'_, Bridge>, id: String) -> R<site_deploy::Entry> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        let outcome = site_deploy::take_down_at(&relay::base(), &relay::clerk_token(), &id);
+        Ok(site_deploy::log(
+            b.store(),
+            &id,
+            "take_down",
+            &outcome,
+            limit_move::now_secs(),
+        ))
     })
     .await
 }
@@ -3437,6 +3517,9 @@ pub fn run() {
     let core_handler: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![
             deploy_inspect,
+            site_deploy_state,
+            site_deploy,
+            site_take_down,
             stop_state,
             stop_all,
             resume_all,
