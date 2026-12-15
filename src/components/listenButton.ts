@@ -74,11 +74,13 @@ function say(text: string) {
     announcer.setAttribute("role", "status");
     document.body.append(announcer);
   }
-  announcer.textContent = text;
+  // A live region doesn't announce text it already holds, so a repeat gets a trailing space.
+  announcer.textContent = announcer.textContent === text ? `${text}\u00a0` : text;
 }
 
 // ▶ and Test voice in the voice menus: a reading in progress stops, then the core says its fixed
-// preview line. A refusal (stopped, AI Enabled off, too many previews) is announced.
+// preview line. A refusal (stopped, AI Enabled off, too many previews) is announced; the reading
+// has stopped all the same, as a press of Stop would.
 setVoicePreview((voice, rate) => {
   shared().stop();
   speaker.preview(voice, rate).catch((err: Error) => say(err.message));

@@ -305,5 +305,10 @@ describe("listenButton", () => {
     await flush();
     await flush();
     expect(document.querySelector('[role="status"]')?.textContent).toBe("Everything is stopped. Resume to preview a voice.");
+    // Pressed again, the same refusal is announced again.
+    voicePreview()!(null, 1);
+    await flush();
+    await flush();
+    expect(document.querySelector('[role="status"]')?.textContent).toBe("Everything is stopped. Resume to preview a voice.\u00a0");
   });
 });

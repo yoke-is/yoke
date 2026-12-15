@@ -70,6 +70,8 @@ export function macSpeaker(call: Call, listen: Listen): MacSpeaker {
     async preview(voice, rate) {
       current = null;
       await stopping;
+      // A reading started while the stop was answered wins: previewing now would cut it off.
+      if (current) return;
       try {
         await call("tts_preview", { voice, rate });
       } catch (err) {

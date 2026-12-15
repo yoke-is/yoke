@@ -60,6 +60,25 @@ describe("macSpeaker", () => {
     expect(on.done).not.toHaveBeenCalled();
   });
 
+  it("previews at once when nothing was stopped", async () => {
+    const r = rig();
+    await macSpeaker(r.call, r.listen).preview(null, 1);
+    expect(r.calls).toEqual([["tts_preview", { voice: null, rate: 1 }]]);
+  });
+
+  it("drops a preview when a reading starts while its stop is being answered", async () => {
+    let answerStop = () => {};
+    const r = rig((cmd) => (cmd === "tts_stop" ? new Promise<void>((ok) => (answerStop = ok)) : null));
+    const s = macSpeaker(r.call, r.listen);
+    s.stop();
+    const previewed = s.preview("dan", 1);
+    s.speak({ text: "Read me.", voice: null, rate: 1, reply: "b", last: true }, handlers());
+    await flush();
+    answerStop();
+    await previewed;
+    expect(r.calls.map(([cmd]) => cmd)).toEqual(["tts_stop", "tts_speak"]);
+  });
+
   it("rejects a refused preview with the core's message", async () => {
     const r = rig((cmd) => {
       if (cmd === "tts_preview") throw { kind: "too_many_previews", message: "That's a lot of previews. Try again in a minute." };
