@@ -117,3 +117,23 @@ it("words each state and never offers Go to for a page that's down", () => {
   expect(canGo(product({ state: "down" }))).toBe(false);
   expect(canGo(product({ state: "unknown" }))).toBe(true);
 });
+
+it("moves focus into a product's panel when it opens, and back to its tile when Escape or the X closes it", async () => {
+  const { closeSidePanel } = await import("./sidePanel");
+  await shown(project(), [product(), product({ project: "p2", name: "Log viewer", url: "https://ydp-p2.yoke-is.workers.dev" })]);
+  const tile = (name: string) => document.querySelector<HTMLButtonElement>(`.shipped-open[aria-label="${name} details"]`)!;
+  tile("Log viewer").focus();
+  tile("Log viewer").click();
+  expect(document.activeElement).toBe(document.querySelector(".side-panel .side-panel-close"));
+  expect(closeSidePanel()).toBe(true);
+  expect(document.querySelector(".side-panel")).toBeNull();
+  expect(document.activeElement).toBe(tile("Log viewer"));
+  tile("Log viewer").click();
+  document.querySelector<HTMLButtonElement>(".side-panel .side-panel-close")!.click();
+  expect(document.activeElement).toBe(tile("Log viewer"));
+  // Pressing the open tile again closes the panel and leaves focus on that tile.
+  tile("Metrics dashboard").click();
+  tile("Metrics dashboard").click();
+  expect(document.querySelector(".side-panel")).toBeNull();
+  expect(document.activeElement).toBe(tile("Metrics dashboard"));
+});
