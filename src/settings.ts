@@ -41,6 +41,8 @@ interface SettingsData {
   bots: BotSettings;
   tools: ToolPaths;
   auto_update: boolean;
+  /** The percent of an account's limit at which running agents move to another; 0 is off. */
+  switch_at: number;
   guidelines: string;
   risk_levels_error?: string | null;
   risk_levels?: RiskSettings;
@@ -393,6 +395,14 @@ export function settingsView(call: Call): HTMLElement {
       save(() => call("set_auto_update", { on }), on ? "Yoke will check for updates automatically." : "Automatic update checks are off.");
     });
 
+    const switchAt = h("select", { name: "switch_at", "aria-label": "Move running agents at" },
+      ...switchChoices(d?.switch_at ?? 90).map((p) => h("option", { value: String(p) }, p ? `${p}%` : "Off")));
+    switchAt.value = String(d?.switch_at ?? 90);
+    switchAt.addEventListener("change", () => {
+      const percent = Number(switchAt.value);
+      save(() => call("set_switch_at", { percent }), percent ? `Yoke will move running agents at ${percent}% of an account's limit.` : "Yoke will move only agents already paused on a limit.");
+    });
+
     const retireBox = h("input", { type: "checkbox", name: "auto_retire" });
     retireBox.checked = autoRetire.on;
     const delay = h("select", { name: "auto_retire_delay", "aria-label": "Retire after" }, ...[1, 2, 4, 8].map((n) => h("option", { value: String(n * 3600_000) }, shortTime(n * 3600_000))));
@@ -544,6 +554,13 @@ export function settingsView(call: Call): HTMLElement {
       h(
         "section",
         {},
+        h("h2", {}, "Usage limits"),
+        h("label", {}, "Move a running agent to another of your accounts when its account reaches ", switchAt),
+        settingsHelp("Yoke moves one agent at a time, only to an account of yours that's below this, and lists each move with Move back. Agents already paused on a limit move either way."),
+      ),
+      h(
+        "section",
+        {},
         h("h2", {}, "Tool paths on this Mac"),
         settingsHelp("Found at startup. Clear one to look it up again."),
         settingsDetails("Paths", ...TOOLS.map((t) =>
@@ -584,4 +601,10 @@ export function closeSettings() {
   removeScrollListener = null;
   view = null;
   bindSettingsDetails(null);
+}
+
+/** The thresholds Settings offers, plus a saved one that isn't among them, so it stays picked. */
+export function switchChoices(saved: number): number[] {
+  const offered = [0, 70, 80, 85, 90, 95];
+  return offered.includes(saved) ? offered : [...offered, saved].sort((a, b) => a - b);
 }

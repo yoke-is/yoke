@@ -125,9 +125,22 @@ pub struct Config {
     /// The 1Password account and vault `.env` backups go to; none until the person picks one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub onepassword: Option<crate::onepassword::Choice>,
+    /// The percent of an account's limit at which the watcher moves its running agents to
+    /// another of the person's accounts; 0 is off, and unset is the default (90).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch_at: Option<u8>,
 }
 
 impl Config {
+    /// The switch threshold in percent, or `None` when the host turned it off.
+    pub fn switch_at(&self) -> Option<u8> {
+        match self.switch_at {
+            None => Some(crate::limit_move::SWITCH_AT_DEFAULT),
+            Some(0) => None,
+            Some(p) => Some(p),
+        }
+    }
+
     /// Tick or untick a project's Memory: ticking sends its chat and its agents' conversations.
     pub fn set_sparkle(&mut self, project: &str, on: bool) {
         self.sparkle_projects.retain(|p| p != project);
