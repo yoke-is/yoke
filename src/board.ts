@@ -13,7 +13,6 @@ import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
 import { keepingScroll } from "./scroll";
 import { taskTextRuns } from "./taskTextLogic";
 import { chiclet } from "./components/chiclet";
-import { markIcon } from "./components/beadMark";
 import { epicBoard } from "./components/epicBoard";
 import { closesOnEscape } from "./components/sidePanel";
 import { ChevronDown, ChevronRight, GitPullRequest, MessageSquare, Send, Undo2, X } from "lucide";
@@ -799,7 +798,6 @@ class Board {
   }
 
   private epicCard(s: EpicSummary, index: number, byId: Map<string, Bead>): HTMLElement {
-    const mark = beadMark(s.epic, this.beads ?? [], byId);
     const on = this.filter === s.epic.id;
     // A closed epic shows only while it is the filter: it has no place in the order.
     const ranked = s.epic.status !== "closed";
@@ -817,11 +815,8 @@ class Board {
         [CONTEXT_ATTR]: JSON.stringify(epicContext(s.epic, s.done, s.total, s.blocked)),
       },
       ranked ? this.rankBadge(s.epic, index + 1) : null,
-      // The epic's layered icon in its status colour, as its pills in chat draw it.
-      h("p", { class: "kind", title: mark.words }, markIcon(mark), "Epic", s.p0 ? h("span", { class: "p0-inside", title: "It holds an open P0 task, so it shows first. Its rank is unchanged." }, "P0 inside") : null),
+      h("div", { class: "head" }, this.identityPill(s.epic, byId, { passive: true }), this.riskPill(s.epic)),
       h("p", { class: "t" }, s.epic.title),
-      this.identityPill(s.epic, byId, { passive: true }),
-      this.riskPill(s.epic),
       epicBoard(s.strip, (id) => void this.open(id)),
       h("p", { class: "s" }, s.line, h("span", { class: "n" }, ` · ${s.done}/${s.total}`)),
     );
@@ -1042,8 +1037,6 @@ class Board {
         ...(this.room ? {} : { "data-drag": "" }),
         [CONTEXT_ATTR]: JSON.stringify(beadContext(b, COLUMNS.find((c) => c.key === column)?.title ?? column, epic?.title ?? null)),
       },
-      h("button", { type: "button", class: "t" }, b.title || b.id),
-      blocked ? h("p", { class: needsYou(b) ? "why needs-you" : "why" }, ...this.references(blockedWhy(b, byId))) : null,
       h(
         "div",
         { class: "s" },
@@ -1051,6 +1044,8 @@ class Board {
         this.riskPill(b),
         ...this.assignee(b),
       ),
+      blocked ? h("p", { class: needsYou(b) ? "why needs-you" : "why" }, ...this.references(blockedWhy(b, byId))) : null,
+      h("button", { type: "button", class: "t" }, b.title || b.id),
     );
     el.addEventListener("click", () => this.open(b.id));
     el.addEventListener("pointerdown", (e) => this.press(e, b, el));
