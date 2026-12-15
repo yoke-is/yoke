@@ -3005,6 +3005,12 @@ for a; do
   case "$prev" in --instructions|--set) cp "$a" {dir}/instructions.seen ;; esac
   prev=$a
 done
+# For `ticket`, a `ticket-hook` script runs first with the same arguments, and a `ticket-fails`
+# file's text is then the error it fails with. Tests use these rather than editing this script.
+if [ "$1" = ticket ]; then
+  [ -e {dir}/ticket-hook ] && sh {dir}/ticket-hook "$@"
+  [ -e {dir}/ticket-fails ] && {{ cat {dir}/ticket-fails >&2; exit 1; }}
+fi
 case "$1" in
   instructions) cat {dir}/instructions.json 2>/dev/null || echo '{{"instructions":null}}' ;;
   ls) echo '{{"kitchens":[{{"id":"i0","name":"old","cwd":"/old","running":false}},{{"id":"i1","name":"chef","cwd":"/work/chef","running":true}}]}}' ;;
