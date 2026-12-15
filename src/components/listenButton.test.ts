@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn() }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { role: "host" as string } }));
 vi.mock("../app", () => app);
 const events = vi.hoisted(() => ({ handlers: new Map<string, (e: { payload: unknown }) => void>() }));
 vi.mock("@tauri-apps/api/event", () => ({
@@ -22,6 +22,7 @@ async function load(status: unknown) {
   vi.resetModules();
   app.call.mockReset();
   app.render.mockReset();
+  app.state.role = "host";
   events.handlers.clear();
   app.call.mockImplementation(async (cmd: string) => {
     if (cmd === "ai_status") {
@@ -54,6 +55,14 @@ const spoken = () => app.call.mock.calls.filter(([cmd]) => cmd === "tts_speak");
 
 describe("listenButton", () => {
   beforeEach(() => document.body.replaceChildren());
+
+  it("offers no Listen to a guest, whose credits and charges the host refuses", async () => {
+    const { listenButton } = await load(new Error("host_only"));
+    app.state.role = "guest";
+    app.call.mockClear();
+    expect(listenButton("p:t#1", () => body("Hi."))).toBeNull();
+    expect(app.call).not.toHaveBeenCalled();
+  });
 
   it("reads the reply in its agent's saved voice and speed, loaded before the first paragraph", async () => {
     const { listenButton } = await load(ON);
@@ -274,5 +283,41 @@ describe("listenButton", () => {
     await flush();
     expect(spoken()).toHaveLength(1);
     expect(document.querySelector(".listen-notice")).toBeNull();
+  });
+
+  it("gives the voice menus a preview, which stops a reading and then speaks the fixed line", async () => {
+    const { listenButton } = await load(ON);
+    const { voicePreview } = await import("../voices");
+    const button = listenButton("p:t#0", () => body("Hello there."))!;
+    document.body.append(button);
+    button.click();
+    await flush();
+    await flush();
+    expect(button.getAttribute("aria-label")).toBe("Stop");
+    voicePreview()!("dan", 1.25);
+    await flush();
+    const cmds = app.call.mock.calls.map(([cmd]) => cmd);
+    expect(cmds.indexOf("tts_stop")).toBeGreaterThan(-1);
+    expect(cmds.indexOf("tts_preview")).toBeGreaterThan(cmds.indexOf("tts_stop"));
+    expect(app.call.mock.calls.at(-1)).toEqual(["tts_preview", { voice: "dan", rate: 1.25 }]);
+    expect(button.getAttribute("aria-label")).toBe("Listen");
+  });
+
+  it("announces why a preview was refused", async () => {
+    await load(ON);
+    const { voicePreview } = await import("../voices");
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "tts_preview") throw { kind: "stopped", message: "Everything is stopped. Resume to preview a voice." };
+      return cmd === "ai_status" ? ON : null;
+    });
+    voicePreview()!(null, 1);
+    await flush();
+    await flush();
+    expect(document.querySelector('[role="status"]')?.textContent).toBe("Everything is stopped. Resume to preview a voice.");
+    // Pressed again, the same refusal is announced again.
+    voicePreview()!(null, 1);
+    await flush();
+    await flush();
+    expect(document.querySelector('[role="status"]')?.textContent).toBe("Everything is stopped. Resume to preview a voice.\u00a0");
   });
 });
