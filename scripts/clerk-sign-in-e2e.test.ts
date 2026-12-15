@@ -1,7 +1,9 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 // @ts-expect-error: plain .mjs script without type declarations
-import { authorizeUrl, checkSecret, checkTarget, claims, CLERK_JS_MAJOR, probeVerdict, SCOPES, signInStart, verdict, waiveCaptcha, withTestingToken } from "./clerk-sign-in-e2e.mjs";
+import { authorizeUrl, checkSecret, checkTarget, claims, CLERK_JS_MAJOR, probeVerdict, saveToken, SCOPES, signInStart, verdict, waiveCaptcha, withTestingToken } from "./clerk-sign-in-e2e.mjs";
 
 const jwt = (body: string) => ["h", Buffer.from(body).toString("base64url"), "s"].join(".");
 
@@ -107,5 +109,23 @@ describe("clerk sign-in e2e harness", () => {
     expect(JSON.parse(waiveCaptcha('{"client":{"captcha_bypass":false}}'))).toEqual({ client: { captcha_bypass: true } });
     const unchanged = ['{"response":{"captcha_bypass":true}}', '{"response":{"id":"x"}}', "not json", "null"];
     for (const body of unchanged) expect(waiveCaptcha(body)).toBe(body);
+  });
+
+  it("saves a passing sign-in's org and access token to a new file only its owner can read", () => {
+    const dir = mkdtempSync(join(tmpdir(), "clerk-e2e-"));
+    const out = join(dir, "host.json");
+    saveToken(out, { org: "org_1", token: "tok" });
+    expect(JSON.parse(readFileSync(out, "utf8"))).toEqual({ org: "org_1", token: "tok" });
+    expect(statSync(out).mode & 0o777).toBe(0o600);
+  });
+
+  it("never writes through an existing file or link", () => {
+    const dir = mkdtempSync(join(tmpdir(), "clerk-e2e-"));
+    const target = join(dir, "elsewhere");
+    writeFileSync(target, "keep");
+    symlinkSync(target, join(dir, "link.json"));
+    expect(() => saveToken(join(dir, "link.json"), { org: "o", token: "t" })).toThrow(/already exists/);
+    expect(() => saveToken(target, { org: "o", token: "t" })).toThrow(/already exists/);
+    expect(readFileSync(target, "utf8")).toBe("keep");
   });
 });
