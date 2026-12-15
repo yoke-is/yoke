@@ -383,6 +383,7 @@ describe("Remove this Mac and Delete account", () => {
   it("deletes the account only after an explicit confirmation, for the person shown", async () => {
     click(await menu(), "Delete account");
     expect(dialog().textContent).toContain("can't be undone");
+    expect(dialog().textContent).toContain("takes down any preview sites you published");
     expect(dialog().textContent).toContain("Your projects and chats stay on this Mac");
     expect(confirmButton("Delete account permanently").disabled).toBe(true);
     click(dialog(), "Delete account permanently");
