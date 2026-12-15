@@ -3,9 +3,10 @@ import { button, h } from "../dom";
 import type { Project } from "../logic";
 
 export interface SiteState { local: boolean; site: string | null; live: string | null }
-export interface DeployEntry { at: number; project: string; action: "deploy" | "take_down"; url?: string; ok: boolean; reason?: string; undo?: string }
+export interface DeployEntry { at: number; project: string; action: "deploy" | "take_down"; url?: string; ok: boolean; reason?: string; undo?: string; skipped?: string[] }
 type Busy = "deploying" | "taking_down" | null;
-export type Preview = { value?: SiteState; loading: boolean; busy: Busy; error?: string };
+/** `skipped`: the files the latest deploy left out because they look private. */
+export type Preview = { value?: SiteState; loading: boolean; busy: Busy; error?: string; skipped?: string[] };
 const previews = new Map<string, Preview>();
 
 async function load(p: Project, s: Preview) {
@@ -24,7 +25,10 @@ async function act(p: Project, s: Preview, busy: "deploying" | "taking_down") {
   try {
     const entry = await call<DeployEntry>(busy === "deploying" ? "site_deploy" : "site_take_down", { id: p.id });
     if (!entry.ok) s.error = entry.reason ?? "That didn't go through. Try again.";
-    else if (s.value) s.value = { ...s.value, live: entry.action === "deploy" ? entry.url ?? null : null };
+    else {
+      if (s.value) s.value = { ...s.value, live: entry.action === "deploy" ? entry.url ?? null : null };
+      s.skipped = entry.action === "deploy" ? entry.skipped ?? [] : undefined;
+    }
   } catch (e) {
     const err = e as { kind?: string; message?: string } | null;
     s.error = err?.kind === "stopped" && err.message ? err.message : "That didn't go through. Try again.";
@@ -67,6 +71,7 @@ export function previewSection(s: Preview, deploy: () => void, takeDown: () => v
       ? h("p", {}, "No site found. Add an index.html, or build into dist, build, out or public.")
       : h("p", {}, live ? "Live at a public preview address, hidden from search engines." : `Publishes ${v.site ? `${v.site}/` : "the project folder"} to a public preview address.`),
     link ? h("p", {}, link) : null,
+    live && s.skipped?.length ? h("p", { class: "deploy-skipped" }, `${s.skipped.length} ${s.skipped.length === 1 ? "file" : "files"} skipped because ${s.skipped.length === 1 ? "it looks" : "they look"} private: ${s.skipped.join(", ")}`) : null,
     h("div", { class: "deploy-actions" }, deployBtn, downBtn),
     s.error ? h("p", { role: "alert" }, s.error) : null,
   );
