@@ -198,7 +198,7 @@ export type LinkSegment = [number, number, number, number];
  *  only at the source; a run there keeps to the third of the gutter nearest its own column, so
  *  that column's neighbour can run in the other third. */
 export function routeUpperLink(a: LinkBox, b: LinkBox, boxes: LinkBox[], base: { x: number; y: number }) {
-  const corner = 12, tagClearance = 22, alignedClearance = 32, alignmentTolerance = 2;
+  const corner = 12, tagClearance = 22, alignedClearance = 32, minClearance = 6, alignmentTolerance = 2;
   const ax = (a.left + a.right) / 2, ay = (a.top + a.bottom) / 2;
   const bx = (b.left + b.right) / 2, by = (b.top + b.bottom) / 2;
   if (ay - by <= corner * 2) return null;
@@ -209,13 +209,15 @@ export function routeUpperLink(a: LinkBox, b: LinkBox, boxes: LinkBox[], base: {
   const columnEdge = laneBeforeColumn ? Math.min(...column.map((box) => box.left)) : Math.max(...column.map((box) => box.right));
   const sourceEdge = bx > ax + alignmentTolerance ? a.right : a.left;
   if (!aligned && (laneBeforeColumn ? sourceEdge >= columnEdge : sourceEdge <= columnEdge)) return null;
-  // Titles beside the run, between its top and bottom, on the gutter's far side.
-  const beside = boxes.filter((box) => box !== a && !column.includes(box) && box.bottom > by && box.top < ay
+  // Titles beside the column, from its top down to the source, on the gutter's far side: the
+  // same for every link into the column, so they share one run.
+  const top = Math.min(...column.map((box) => box.top));
+  const beside = boxes.filter((box) => box !== a && !column.includes(box) && box.bottom > top && box.top < ay
     && (laneBeforeColumn ? box.right <= columnEdge && box.left < columnEdge : box.left >= columnEdge && box.right > columnEdge));
   const wall = beside.length ? (laneBeforeColumn ? Math.max(...beside.map((box) => box.right)) : Math.min(...beside.map((box) => box.left))) : null;
   const gutter = wall === null ? null : Math.abs(columnEdge - wall);
   const clearance = gutter !== null && (aligned || gutter < Math.abs(sourceEdge - columnEdge))
-    ? Math.min(alignedClearance, gutter / 3)
+    ? Math.min(alignedClearance, Math.max(minClearance, gutter / 3))
     : aligned ? alignedClearance : Math.min(alignedClearance, Math.abs(sourceEdge - columnEdge) / 2);
   const lane = (laneBeforeColumn ? columnEdge - clearance : columnEdge + clearance) - base.x;
   const endX = (laneBeforeColumn ? b.left : b.right) - base.x;
@@ -230,11 +232,12 @@ export function routeUpperLink(a: LinkBox, b: LinkBox, boxes: LinkBox[], base: {
 }
 
 /** Where a link's label of `size` goes: the point on `segments` nearest `preferred` whose box
- *  (centred on it, with `gap` around it) overlaps nothing in `taken`; `preferred` when no point is free. */
+ *  (centred on it, with `gap` around it) overlaps nothing in `taken`; when no point is free, the
+ *  one it overlaps least. */
 export function placeTag(preferred: { x: number; y: number }, segments: LinkSegment[], size: { width: number; height: number }, taken: LinkBox[], step = 4, gap = 3): { x: number; y: number } {
-  const free = (x: number, y: number) => {
+  const overlap = (x: number, y: number) => {
     const box = { left: x - size.width / 2 - gap, right: x + size.width / 2 + gap, top: y - size.height / 2 - gap, bottom: y + size.height / 2 + gap };
-    return !taken.some((t) => t.left < box.right && box.left < t.right && t.top < box.bottom && box.top < t.bottom);
+    return taken.reduce((sum, t) => sum + Math.max(0, Math.min(t.right, box.right) - Math.max(t.left, box.left)) * Math.max(0, Math.min(t.bottom, box.bottom) - Math.max(t.top, box.top)), 0);
   };
   const points = [preferred];
   for (const [x1, y1, x2, y2] of segments) {
@@ -242,5 +245,6 @@ export function placeTag(preferred: { x: number; y: number }, segments: LinkSegm
     for (let i = 0; i <= n; i++) points.push({ x: x1 + ((x2 - x1) * i) / n, y: y1 + ((y2 - y1) * i) / n });
   }
   const near = (p: { x: number; y: number }) => Math.hypot(p.x - preferred.x, p.y - preferred.y);
-  return points.filter((p) => free(p.x, p.y)).sort((p, q) => near(p) - near(q))[0] ?? preferred;
+  const scored = points.map((p) => ({ p, over: overlap(p.x, p.y) }));
+  return scored.sort((a, b) => a.over - b.over || near(a.p) - near(b.p))[0].p;
 }

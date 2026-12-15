@@ -138,9 +138,21 @@ it("keeps an upper link's run out of the next column and apart from its neighbou
   expect(toRules).toBeGreaterThan(196);
   expect(toMemories).toBeLessThan(268);
   expect(toMemories - toRules).toBeGreaterThanOrEqual(20);
+  // Every link into a column takes the same run, wherever its title is in the column.
+  expect(runX(routeUpperLink(project, rules[2], all, { x: 0, y: 0 }))).toBe(toRules);
+  expect(runX(routeUpperLink(project, memories[2], all, { x: 0, y: 0 }))).toBe(toMemories);
+  expect(runX(routeUpperLink(project, decisions[1], all, { x: 0, y: 0 }))).toBe(toDecisions);
   // The Decisions run passes beside the Memories titles, not through them.
   expect(toDecisions).toBeGreaterThan(484);
   expect(toDecisions).toBeLessThan(516);
+});
+
+it("keeps a run off a title that abuts its column", () => {
+  const right = { left: 500, right: 580, top: 100, bottom: 124 };
+  const child = { left: 480, right: 600, top: 140, bottom: 164 };
+  const abutting = { left: 400, right: 480, top: 140, bottom: 164 };
+  const source = { left: 300, right: 380, top: 300, bottom: 324 };
+  expect(runX(routeUpperLink(source, right, [right, child, abutting], { x: 0, y: 0 }))).toBe(474);
 });
 
 it("moves a link's label along its link to the nearest place clear of titles and labels", () => {
@@ -150,14 +162,19 @@ it("moves a link's label along its link to the nearest place clear of titles and
     !taken.some((t) => t.left < p.x + 35 && p.x - 35 < t.right && t.top < p.y + 9 && p.y - 9 < t.bottom);
   const spot = placeTag({ x: link.tagX, y: link.tagY }, link.segments, size, all);
   expect(free(spot, all)).toBe(true);
-  // On the link itself.
-  expect(link.segments.some(([x1, y1, x2, y2]) => Math.abs((x2 - x1) * (spot.y - y1) - (y2 - y1) * (spot.x - x1)) < 1e-6 * Math.hypot(x2 - x1, y2 - y1) + 1)).toBe(true);
+  // On the link itself, between a segment's ends.
+  const on = (p: { x: number; y: number }) => link.segments.some(([x1, y1, x2, y2]) => {
+    const t = ((p.x - x1) * (x2 - x1) + (p.y - y1) * (y2 - y1)) / ((x2 - x1) ** 2 + (y2 - y1) ** 2);
+    return t >= 0 && t <= 1 && Math.hypot(x1 + t * (x2 - x1) - p.x, y1 + t * (y2 - y1) - p.y) < 0.01;
+  });
+  expect(on(spot)).toBe(true);
   // A second label on the same spot goes elsewhere on its own link.
   const placed = { left: spot.x - 35, right: spot.x + 35, top: spot.y - 9, bottom: spot.y + 9 };
   const other = placeTag(spot, link.segments, size, [...all, placed]);
   expect(free(other, [...all, placed])).toBe(true);
-  // Where nothing is free, the label stays where it was asked to be.
-  const wall = { left: -1000, right: 1000, top: -1000, bottom: 1000 };
-  expect(placeTag({ x: 5, y: 6 }, link.segments, size, [wall])).toEqual({ x: 5, y: 6 });
+  // Where nothing is free, the spot on the link it overlaps least; with nowhere to go, where it was asked to be.
+  const tight = placeTag({ x: 0, y: 0 }, [[0, 0, 200, 0]], { width: 40, height: 10 }, [{ left: -30, right: 150, top: -5, bottom: 5 }, { left: 150, right: 230, top: -2, bottom: 2 }]);
+  expect(tight.y).toBe(0);
+  expect(tight.x).toBeGreaterThan(150);
   expect(placeTag({ x: 5, y: 6 }, [], size, [])).toEqual({ x: 5, y: 6 });
 });
