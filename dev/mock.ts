@@ -639,8 +639,15 @@ function mockAbout(block: string): string {
 const tickets: { to: string; body: string }[] = [];
 (window as unknown as { __yokeTickets: typeof tickets }).__yokeTickets = tickets;
 
-const load = (): Project[] => JSON.parse(localStorage.getItem(KEY) ?? "null") ?? seed;
-const save = (p: Project[]) => localStorage.setItem(KEY, JSON.stringify(p));
+// `?mode=fresh`: a first run, with no projects until Host setup opens one. Its projects stay in
+// this page, so a first run and the default mock's saved projects never mix.
+let firstRun: Project[] | null = params.get("mode") === "fresh" ? [] : null;
+const load = (): Project[] => firstRun ?? JSON.parse(localStorage.getItem(KEY) ?? "null") ?? seed;
+/** Projects added in the mock start as a new swarm would: its Concierge and no tasks. */
+const added = (id: unknown) => typeof id === "string" && id.startsWith("01MOCK");
+/** Host setup steps installed so far; on a first run, none. */
+const setupDone = new Set(params.get("mode") === "fresh" ? [] : ["kitchen", "bd", "claude", "tmux", "sign_in"]);
+const save = (p: Project[]) => (firstRun ? (firstRun = p) : localStorage.setItem(KEY, JSON.stringify(p)));
 const find = (id: unknown) => load().find((p) => p.id === id);
 const swarmOf = (p: Project | undefined) => p ? JSON.stringify([p.kitchen.host, p.kitchen.name]) : "";
 
@@ -967,7 +974,8 @@ mockIPC(async (cmd, args) => {
       const resting = (x: KitchenStatus["agents"][number]) => (suspended ? { ...x, state: "stopped" } : x);
       // `?limitpause`: kitchen's pause on a spend limit, as the 2026-12 one read, for the red banner.
       const limitPaused = (x: KitchenStatus["agents"][number]) => (params.has("limitpause") && !limitMoved && x.role !== "sous" ? { ...x, state: "paused", paused: "rate_limit: You've hit your monthly spend limit · your weekly limit resets 3pm" } : x);
-      const listed = remoteSample(a.id) ? remoteStatus.agents : [...status.agents, ...joined];
+      const own = added(a.id) ? status.agents.filter((x) => x.role === "sous") : status.agents;
+      const listed = remoteSample(a.id) ? remoteStatus.agents : [...own, ...joined];
       return { ...(remoteSample(a.id) ? remoteStatus : status), agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(atPrompt).map(resting).map(limitPaused) };
     }
     case "has_beads":
@@ -1046,6 +1054,7 @@ mockIPC(async (cmd, args) => {
       if (remoteSample(a.id)) return remoteTasks;
       if (find(a.id)?.kitchen.host !== "local") throw { kind: "failed", message: "command failed: bd list: Error: no beads database found" };
       if (a.id === SHARED) return sharedBeads().map((b) => bead(b as Record<string, unknown>));
+      if (added(a.id)) return typeof a.known !== "string" ? [] : a.known === "empty" ? { version: "empty" } : { version: "empty", beads: [] };
       {
         const version = typeof a.known === "string" ? await beadsVersion() : null;
         if (version !== null && version === a.known) return { version };
@@ -1611,7 +1620,22 @@ mockIPC(async (cmd, args) => {
       throw { kind: "failed", message: "bd init: mock has no remote folder" };
     case "setup_install":
       await new Promise((r) => setTimeout(r, 800));
+      setupDone.add(a.step);
       return null;
+    case "choose_host":
+      return null;
+    case "setup_status":
+      return ["kitchen", "bd", "claude", "tmux", "sign_in"].map((id) => {
+        const done = setupDone.has(id);
+        const detail = id === "sign_in" ? (done ? "signed in" : "sign in to Claude, then come back") : done ? `/Users/me/.local/bin/${id}` : "not installed";
+        return { id, done, detail };
+      });
+    case "setup_open": {
+      const name = folderName(a.folder);
+      const p: Project = { id: `01MOCK${Date.now()}`, name, folder: a.folder, kitchen: { host: "local", name } };
+      save([...load(), p]);
+      return p;
+    }
     case "agent_hire": {
       await new Promise((r) => setTimeout(r, 800));
       if (hireMode === "error") throw { kind: "failed", message: "command failed: kitchen hire on local: no running kitchen" };
