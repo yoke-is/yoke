@@ -8,6 +8,7 @@ import { button, h } from "./dom";
 import type { Project, UiError } from "./logic";
 import type { ChatEvent } from "./thread";
 import { signedIn } from "./signin";
+import { avatarRow, initials } from "./memberAvatarsLogic";
 
 export interface Member {
   id: string;
@@ -244,5 +245,45 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
       ),
     ),
     note ? h("div", noteAttrs, note, " ", retryControl) : null,
+  );
+}
+
+/** When each project's header last tried to read its room and failed. */
+const peekFailed = new Map<string, number>();
+/** How long the header waits before reading a room again after a failed read. */
+export const PEEK_RETRY_MS = 30_000;
+
+/** The header's read of a room: a failure (a swarm still being prepared) is only tried again
+ *  later, never kept as the room's error, which is Invite people's to show. */
+async function peek(id: string) {
+  if (loading.has(id) || failedReads.has(id) || Date.now() - (peekFailed.get(id) ?? -Infinity) < PEEK_RETRY_MS) return;
+  loading.add(id);
+  try {
+    const view = await call<RoomView | null>("room_view", { id });
+    if (!rooms.has(id)) rooms.set(id, view);
+    peekFailed.delete(id);
+  } catch {
+    peekFailed.set(id, Date.now());
+    return;
+  } finally {
+    loading.delete(id);
+  }
+  render();
+}
+
+/** The project's members as small round avatars for its header, names on hover; nothing
+ *  when it has no room or no one has been admitted yet. */
+export function memberAvatars(p: Project): HTMLElement | null {
+  const r = rooms.get(p.id);
+  // Rooms need the relay: until it answers there is no one to show, and nothing to read yet.
+  if (r === undefined && state.relayUp) void peek(p.id);
+  const { shown, more } = avatarRow(r?.members ?? []);
+  if (!shown.length) return null;
+  const circle = (text: string, name: string) => h("span", { class: "member-avatar", title: name, role: "img", "aria-label": name }, text);
+  return h(
+    "span",
+    { class: "member-avatars", role: "group", "aria-label": "People in this project" },
+    ...shown.map((m) => circle(initials(m.name), m.name)),
+    more.length ? circle(`+${more.length}`, more.join(", ")) : null,
   );
 }
