@@ -90,12 +90,13 @@ function btn(label: string, onClick: () => void, cls = ""): HTMLButtonElement {
   return b;
 }
 
-/** The account being renamed, if any, and what to do with its name field. */
+/** The account being renamed, if any, and what to do with its name field. Ending a rename swaps the
+ * field back to the name in place: a redraw would replace the button whose click ended it. */
 interface Rename {
   id: string | null;
   start: (a: AccountView) => void;
+  /** The new name, already trimmed and different from the old one. */
   save: (a: AccountView, label: string) => void;
-  cancel: () => void;
 }
 
 function nameField(a: AccountView, r: Rename): HTMLElement {
@@ -106,8 +107,11 @@ function nameField(a: AccountView, r: Rename): HTMLElement {
   const finish = (save: boolean) => {
     if (done) return;
     done = true;
-    if (save) r.save(a, input.value);
-    else r.cancel();
+    r.id = null;
+    const name = input.value.trim();
+    const changed = save && name !== "" && name !== a.label;
+    input.replaceWith(h("b", {}, changed ? name : a.label));
+    if (changed) r.save(a, name);
   };
   input.addEventListener("keydown", (e) => {
     if (e.key !== "Enter" && e.key !== "Escape") return;
@@ -153,7 +157,7 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
       { class: "row" },
       a.provider === "claude" && a.logged_in && !a.tap ? btn("Meter sessions outside swarms", () => act("account_meter_on", { id: a.id }, `Added a status line to ${settingsPath(a)}.`)) : null,
       a.warning && a.email ? btn(`Use ${a.email}`, () => act("account_accept", { id: a.id }, `${a.label} now expects ${a.email}.`)) : null,
-      r.id === a.id ? null : btn("Rename", () => r.start(a)),
+      btn("Rename", () => r.start(a)),
       a.dir ? btn("Remove", () => act("account_remove", { id: a.id }, a.keychain ? `Removed ${a.label} and deleted its token from the Keychain. Agents already on it stop at their next restart.` : `Removed ${a.label}. Its login stays in ${a.dir}.${a.pending ? " Close its Terminal sign-in window first." : ""}`), "danger") : null,
     ),
   );
@@ -175,15 +179,14 @@ export function accountsSection(call: Call, now = () => Date.now()): HTMLElement
       input?.focus();
       input?.select();
     },
-    save: (a, label) => {
-      rename.id = null;
-      const name = label.trim();
-      if (!name || name === a.label) return draw();
-      void act("account_rename", { id: a.id, label: name }, `Renamed ${a.label} to ${name}.`);
-    },
-    cancel: () => {
-      rename.id = null;
-      draw();
+    save: async (a, label) => {
+      try {
+        await call("account_rename", { id: a.id, label });
+        a.label = label;
+      } catch (e) {
+        status = (e as { message?: string })?.message ?? String(e);
+        draw();
+      }
     },
   };
 
@@ -193,7 +196,8 @@ export function accountsSection(call: Call, now = () => Date.now()): HTMLElement
     } catch (e) {
       status = `Can't read accounts: ${(e as { message?: string })?.message ?? e}`;
     }
-    draw();
+    // A redraw would drop a name being typed; the next one picks this up.
+    if (!rename.id) draw();
   };
   const act = async (cmd: string, args: Record<string, unknown>, done: string) => {
     try {
@@ -227,7 +231,6 @@ export function accountsSection(call: Call, now = () => Date.now()): HTMLElement
 
   draw();
   load();
-  // A refresh would redraw a name being typed, so it waits for the rename to finish.
-  const timer = setInterval(() => (!el.isConnected ? clearInterval(timer) : rename.id ? undefined : load()), 30_000);
+  const timer = setInterval(() => (el.isConnected ? load() : clearInterval(timer)), 30_000);
   return el;
 }

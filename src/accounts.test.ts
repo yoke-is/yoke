@@ -70,15 +70,21 @@ describe("accountsSection", () => {
     await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Added a status line to /a/w/settings.json."));
   });
 
-  it("renames any account in place: Enter saves, Escape and an unchanged name don't", async () => {
-    const list: AccountView[] = [base];
-    const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
+  it("renames any account in place: Enter or leaving saves, Escape and a blank or unchanged name don't", async () => {
+    const list: AccountView[] = [base, { ...base, id: "w", label: "Work", dir: "/a/w", tap: false }];
+    let fail = false;
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "account_rename" && fail) throw { message: "Name the account" };
+      return cmd === "accounts_list" ? list.map((x) => ({ ...x })) : undefined;
+    }) as never;
     const calls = () => (call as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter(([c]) => c === "account_rename");
     const el = accountsSection(call, () => 1_000_000);
     document.body.append(el);
-    await vi.waitFor(() => expect(el.querySelector(".account")).not.toBeNull());
-    const rename = () => [...el.querySelectorAll("button")].find((b) => b.textContent === "Rename")!.click();
-    const field = () => el.querySelector<HTMLInputElement>(".account-head input.rename")!;
+    await vi.waitFor(() => expect(el.querySelectorAll(".account").length).toBe(2));
+    const mine = () => el.querySelectorAll(".account")[0];
+    const rename = () => [...mine().querySelectorAll("button")].find((b) => b.textContent === "Rename")!.click();
+    const field = () => mine().querySelector<HTMLInputElement>(".account-head input.rename")!;
+    const name = () => mine().querySelector(".account-head b")?.textContent;
     const key = (k: string) => field().dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
 
     rename();
@@ -89,17 +95,44 @@ describe("accountsSection", () => {
     el.addEventListener("keydown", outside);
     key("Escape");
     expect(outside).not.toHaveBeenCalled();
-    expect(el.querySelector(".account-head b")?.textContent).toBe("This Mac's Claude login");
+    expect(name()).toBe("This Mac's Claude login");
 
-    rename();
-    key("Enter");
+    for (const typed of ["This Mac's Claude login", "   "]) {
+      rename();
+      field().value = typed;
+      key("Enter");
+    }
     expect(calls()).toEqual([]);
+    expect(name()).toBe("This Mac's Claude login");
 
+    // A refresh while typing (here, another account's action) keeps the field and what's in it.
     rename();
+    field().value = "Personal";
+    [...el.querySelectorAll(".account")[1].querySelectorAll("button")].find((b) => b.textContent === "Meter sessions outside swarms")!.click();
+    await vi.waitFor(() => expect((call as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter(([c]) => c === "accounts_list").length).toBe(2));
+    expect(field().value).toBe("Personal");
+
+    // Enter shows the new name at once, without a redraw that would replace the card's buttons.
+    const remove = mine().querySelector("button");
     field().value = "  Personal Max ";
     key("Enter");
+    expect(name()).toBe("Personal Max");
+    expect(remove?.isConnected).toBe(true);
     await vi.waitFor(() => expect(calls()).toEqual([["account_rename", { id: "claude-default", label: "Personal Max" }]]));
-    await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Renamed This Mac's Claude login to Personal Max."));
+
+    // Leaving the field saves too.
+    rename();
+    field().value = "Max";
+    field().dispatchEvent(new FocusEvent("blur"));
+    await vi.waitFor(() => expect(calls()).toContainEqual(["account_rename", { id: "claude-default", label: "Max" }]));
+
+    // A refused name goes back to the saved one, with the reason.
+    fail = true;
+    rename();
+    field().value = "Nope";
+    key("Enter");
+    await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Name the account"));
+    expect(name()).toBe("Max");
     el.remove();
   });
 
