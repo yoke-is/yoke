@@ -2539,7 +2539,12 @@ pub(crate) mod tests {
         let calls = rig.calls();
         let argv = calls.iter().find(|c| c[0] == "ticket").unwrap();
         assert_eq!(&argv[..5], &["ticket", "--kitchen", "chef", "--", "app"]);
-        assert!(argv[5].contains("from the guest \"Sam\""), "{}", argv[5]);
+        assert!(
+            argv[5].contains("from the guest \"Sam\"")
+                && argv[5].contains("They are a guest in this room"),
+            "{}",
+            argv[5]
+        );
         let thread = threads.load(&p.id).unwrap();
         assert!(matches!(
             &thread[..],
