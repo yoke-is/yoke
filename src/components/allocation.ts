@@ -1,9 +1,10 @@
 // The share of agents each project gets: a % badge beside each project's name in the sidebar
-// (only with two or more projects), and a dialog with one bar split by draggable dividers.
+// (only with two or more projects), and a dialog with one bar split by draggable dividers. The
+// agent total is the Macs' estimated capacity, so the dialog asks nothing but the split.
 import { call, render, state } from "../app";
 import { button, h } from "../dom";
 import { isRemoteAgent } from "../logic";
-import { type Allocation, type Shares, badgeText, moveDivider, parseAgents, segmentNote, sharesFor } from "../allocationLogic";
+import { type Allocation, type Shares, badgeText, moveDivider, parseShare, placeLabels, setShare, shareText, sharesFor } from "../allocationLogic";
 import { closeX } from "./closeX";
 
 const KEY = "yoke.allocation";
@@ -11,11 +12,12 @@ const KEY = "yoke.allocation";
 const FILLS = ["#FFB200", "#9FC5E8", "#B6D7A8", "#F4B6C2", "#C9B6E4", "#F9CB9C", "#A2D9D3", "#D9D2C5"];
 
 let open = false;
-/**
- * Room for MORE agents (free memory and idle CPU), so it is a hint, never the total. Null when no
- * Mac answered, undefined before the estimate arrives; `complete` is false when some Macs didn't answer.
- */
-let estimate: { agents: number; complete: boolean } | null | undefined;
+/** The dialog while it's open, kept between renders so a share being typed survives them. */
+let shown: { scrim: HTMLElement; body: HTMLElement } | null = null;
+/** The project whose share is being typed. */
+let editing: string | null = null;
+/** How many Macs answered the last estimate, for "Your Mac" or "Your Macs". */
+let macs = 1;
 
 function projects() {
   return state.projects.filter((p) => !isRemoteAgent(p));
@@ -64,14 +66,16 @@ export function allocationBadge(id: string): HTMLElement | null {
 
 export function openAllocation() {
   open = true;
-  // Load changes, so ask again on every open; the last answer shows until this one arrives.
-  call<{ agents: number | null; complete?: boolean }>("capacity_estimate")
+  // Ask again on every open: Macs come and go. The last estimate shows until this one arrives,
+  // and stays when no Mac answers.
+  call<{ capacity?: number; hosts?: { capacity?: number | null }[] }>("capacity_estimate")
     .then((r) => {
-      const complete = r?.complete !== false;
-      const agents = typeof r?.agents === "number" ? r.agents : null;
-      estimate = agents === null || (agents === 0 && !complete) ? null : { agents, complete };
+      const answered = (r?.hosts ?? []).filter((h) => typeof h.capacity === "number").length;
+      if (!answered || typeof r?.capacity !== "number" || r.capacity < 1) return;
+      macs = answered;
+      if (load().agents !== r.capacity) save({ ...load(), agents: r.capacity });
     })
-    .catch(() => (estimate = null))
+    .catch(() => {})
     .finally(render);
   render();
 }
@@ -79,13 +83,15 @@ export function openAllocation() {
 export function closeAllocation() {
   if (!open) return;
   open = false;
+  editing = null;
   render();
 }
 
 document.addEventListener(
   "keydown",
   (e) => {
-    if (e.key === "Escape" && open) {
+    // Escape in a share being typed cancels the typing, not the dialog.
+    if (e.key === "Escape" && open && !editing) {
       e.preventDefault();
       closeAllocation();
     }
@@ -94,20 +100,34 @@ document.addEventListener(
 );
 
 export function allocationOverlay(): HTMLElement | null {
-  if (!open || projects().length < 2) return (open = false), null;
-  const body = h("div", { class: "alloc-body" });
-  const dialog = h(
-    "div",
-    { class: "whats-new dialog alloc", role: "dialog", "aria-modal": "true", "aria-label": "Split agents across projects" },
-    closeX(closeAllocation),
-    h("h2", {}, "Split agents across projects"),
-    body,
-  );
-  const scrim = h("div", { class: "whats-new-scrim" }, dialog);
-  scrim.addEventListener("click", (e) => e.target === scrim && closeAllocation());
-  draw(body);
-  return scrim;
+  if (!open || projects().length < 2) {
+    shown = null;
+    editing = null;
+    return (open = false), null;
+  }
+  if (!shown) {
+    const body = h("div", { class: "alloc-body" });
+    const dialog = h(
+      "div",
+      { class: "whats-new dialog alloc", role: "dialog", "aria-modal": "true", "aria-label": "Split agents across projects" },
+      closeX(closeAllocation),
+      h("h2", {}, "Split agents across projects"),
+      body,
+    );
+    const scrim = h("div", { class: "whats-new-scrim" }, dialog);
+    scrim.addEventListener("click", (e) => e.target === scrim && closeAllocation());
+    shown = { scrim, body };
+  }
+  if (!editing) draw(shown.body);
+  return shown.scrim;
 }
+
+// Text widths for fitting and placing labels before layout, measured in headless Chrome: 12px
+// semibold runs about 6.4px a character and the 11px second line about 5.6px.
+const CHAR_PX = 6.6;
+const SMALL_PX = 5.8;
+const PAD_PX = 8;
+const barPx = () => Math.min(640, window.innerWidth - 48) - 44;
 
 function draw(body: HTMLElement) {
   const list = projects();
@@ -119,68 +139,86 @@ function draw(body: HTMLElement) {
     save({ ...load(), shares: next });
     draw(body);
   };
+  const px = barPx();
+  const fits = (share: number, text: string, perChar = CHAR_PX) => (share / 100) * px >= text.length * perChar + (perChar === CHAR_PX ? PAD_PX : PAD_PX / 2);
 
   const bar = h("div", { class: "alloc-bar" });
+  const labels: { center: number; width: number; el: HTMLElement }[] = [];
+  let at = 0;
   list.forEach((p, i) => {
     const share = shares[p.id];
-    const seg = h("div", { class: "alloc-seg", style: `flex-basis: ${share}%; background: ${FILLS[i % FILLS.length]}` }, share >= 8 ? `${share}%` : "");
-    seg.setAttribute("title", `${p.name}: ${share}%`);
+    const { percent, agents } = shareText(share, total);
+    // As much as fits goes in the segment, on one line or two, and the rest after the name below it.
+    const count = agents.slice(2, -1);
+    const inside = fits(share, percent + agents)
+      ? "all"
+      : fits(share, percent) && (!count || fits(share, count, SMALL_PX))
+        ? "stacked"
+        : fits(share, percent)
+          ? "percent"
+          : "none";
+    const seg = h("div", { class: "alloc-seg", style: `flex-basis: ${share}%; background: ${FILLS[i % FILLS.length]}` });
+    seg.setAttribute("title", `${p.name}: ${percent}${agents}`);
+    if (inside !== "none") seg.append(pct(body, p.id, p.name, share, ids, shares));
+    if (inside === "all") seg.append(agents);
+    if (inside === "stacked" && count) seg.append(h("small", {}, count));
     bar.append(seg);
     if (i < list.length - 1) bar.append(divider(ids, shares, i, list[i].name, list[i + 1].name, set));
+    const tail = inside === "all" || inside === "stacked" ? "" : inside === "percent" ? agents : null;
+    const el = h("span", { class: "alloc-name" }, p.name, tail === null ? " " : "", tail === null ? pct(body, p.id, p.name, share, ids, shares) : "", tail ?? agents);
+    const chars = p.name.length + (tail === null ? 1 + percent.length + agents.length : tail.length);
+    labels.push({ center: at + share / 2, width: Math.min(100, ((chars * CHAR_PX) / px) * 100), el });
+    at += share;
   });
 
-  const legend = h(
-    "ul",
-    { class: "alloc-legend" },
-    ...list.map((p, i) =>
-      h(
-        "li",
-        {},
-        h("span", { class: "alloc-swatch", style: `background: ${FILLS[i % FILLS.length]}` }),
-        h("span", { class: "alloc-name" }, p.name),
-        h("b", {}, `${shares[p.id]}%`),
-        h("span", { class: "alloc-note" }, segmentNote(shares[p.id], total)),
-      ),
-    ),
-  );
-
-  const input = h("input", {
-    class: "alloc-total",
-    inputmode: "numeric",
-    "aria-label": "Agents your Macs can run at once",
-    value: saved.agents === null ? "" : String(saved.agents),
-  }) as HTMLInputElement;
-  const said = h("span", { class: "muted" }, totalHint(saved.agents, estimate));
-  input.addEventListener("change", () => {
-    const n = parseAgents(input.value);
-    if (n === "invalid") {
-      said.textContent = "A whole number from 1 to 500.";
-      return;
-    }
-    save({ ...load(), agents: n });
-    draw(body);
+  const places = placeLabels(labels);
+  const rows = Math.max(1, ...places.map((p) => p.row + 1));
+  const names = h("div", { class: "alloc-names", style: `height: ${rows * 18}px` });
+  labels.forEach(({ center, el }, i) => {
+    const { left, row } = places[i];
+    el.style.cssText = `left: ${left}%; top: ${row * 18}px`;
+    // A name that dropped a row points back up at its segment.
+    if (row > 0) names.append(h("i", { class: "alloc-tick", style: `left: ${center}%; height: ${row * 18 + 20}px` }));
+    names.append(el);
   });
 
   body.replaceChildren(
-    h("p", { class: "muted" }, "Drag a divider to give a project more or less of the agents. The bar is always 100%."),
-    bar,
-    legend,
-    h("label", { class: "alloc-total-row" }, "Agents your Macs can run at once ", input, " ", said),
-    h(
-      "p",
-      { class: "alloc-pending" },
-      "Once you type how many agents your Macs can run, Yoke tells each project's Concierge to keep within about its share of them. A project with nothing for its agents to do lends its share to the others until it has work again. 0% pauses a project.",
-    ),
+    h("p", { class: "alloc-capacity" }, total === null ? "" : `Your Mac${macs > 1 ? "s" : ""} can run ~${total} agents at once`),
+    h("div", { class: "alloc-track" }, bar, names),
   );
 }
 
-function totalHint(typed: number | null, est: typeof estimate): string {
-  if (est === undefined) return "Estimating…";
-  if (est === null) return typed !== null ? "Your number." : "Yoke couldn't estimate this; type a number.";
-  const room = `Yoke estimates room for about ${est.agents} more agent${est.agents === 1 ? "" : "s"}${est.complete ? "" : " on the Macs that answered"}.`;
-  return typed !== null ? `Your number. ${room}` : `${room} Type how many your Macs can run at once.`;
+/** A share's percent: click it to type a number instead of dragging. */
+function pct(body: HTMLElement, id: string, name: string, share: number, ids: string[], shares: Shares): HTMLElement {
+  if (editing !== id) {
+    const b = button(`${share}%`, () => {
+      editing = id;
+      draw(body);
+      const input = body.querySelector<HTMLInputElement>(".alloc-edit");
+      input?.focus();
+      input?.select();
+    }, "alloc-pct");
+    b.setAttribute("aria-label", `${name}: ${share}%. Type a share`);
+    return b;
+  }
+  const input = h("input", { class: "alloc-edit", inputmode: "numeric", value: String(share), "aria-label": `${name}'s share, 0 to 100` }) as HTMLInputElement;
+  const done = (keep: boolean) => {
+    if (editing !== id) return;
+    editing = null;
+    const n = keep ? parseShare(input.value) : null;
+    if (n !== null) save({ ...load(), shares: setShare(ids, shares, id, n) });
+    draw(body);
+  };
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === "Escape") {
+      e.preventDefault();
+      done(e.key === "Enter");
+    }
+  });
+  // A render can take the field out of the page for a moment; only a real blur commits.
+  input.addEventListener("blur", () => input.isConnected && done(true));
+  return input;
 }
-
 function divider(ids: string[], shares: Shares, i: number, left: string, right: string, set: (s: Shares) => void): HTMLElement {
   const at = ids.slice(0, i + 1).reduce((n, id) => n + shares[id], 0);
   const d = h("div", {
@@ -192,7 +230,7 @@ function divider(ids: string[], shares: Shares, i: number, left: string, right: 
     "aria-valuemax": "100",
     "aria-valuenow": String(at),
     "aria-label": `Between ${left} and ${right}`,
-  });
+  }, h("i", { class: "alloc-tab" }));
   d.dataset.i = String(i);
   // Redraws replace the bar and this divider, so the drag listens on the window and measures
   // whichever bar is showing; every move starts from the split as it was when the drag began.
