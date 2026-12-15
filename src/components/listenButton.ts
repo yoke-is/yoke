@@ -68,7 +68,6 @@ export function readStatus(fresh = false): Promise<boolean> {
       for (const fn of [...statusListeners]) fn(s);
       if (!now) player?.stop();
       if (was !== now) render();
-      for (const fn of [...statusListeners]) fn(s);
       return now;
     });
   return (reading = read);
