@@ -235,6 +235,20 @@ describe("readAloudSwitch", () => {
     expect(toggle().getAttribute("aria-pressed")).toBe("true");
   });
 
+  it("keeps the queued replies when the same project's chat is drawn again", async () => {
+    const { toggle, readNewReply, chatShown } = await load();
+    toggle().click();
+    await flush();
+    readNewReply("p:a@1", Date.now() + 1, "p:a#0", () => body("First."));
+    readNewReply("p:b@1", Date.now() + 2, "p:b#0", () => body("Second."));
+    await flush();
+    expect(spoken()).toHaveLength(1);
+    chatShown("p", true);
+    finish(spoken()[0].id);
+    await flush();
+    expect(spoken().map((x) => x.text)).toEqual(["First.", "Second."]);
+  });
+
   it("reads nothing while off", async () => {
     const { readNewReply } = await load();
     readNewReply("p:a@1", Date.now() + 1, "p:a#0", () => body("First."));
