@@ -869,26 +869,22 @@ describe("sockets", () => {
   });
 
   it("yjs updates and other frames each keep their own backlog budget", async () => {
-    const r = await createRoom();
-    const { room, hostToken } = r;
-    const host = await authed(room, hostToken);
-    // A few of each, then a burst of each: neither burst may evict the other class.
-    for (let i = 0; i < 3; i++) host.send({ type: "event", body: `e${i}` });
-    for (let i = 0; i < 2; i++) host.send({ type: "yjs", body: `y${i}` });
-    for (let i = 0; i < YJS_BACKLOG_MAX + 5; i++) host.send({ type: "yjs", body: String(i) });
-    for (let i = 0; i < BACKLOG_MAX + 7; i++) host.send({ type: "event", body: String(i) });
-    const total = 3 + 2 + YJS_BACKLOG_MAX + 5 + BACKLOG_MAX + 7;
-    const stub = env.ROOMS.get(env.ROOMS.idFromName(room));
-    let hi = 0;
-    // The frames are stored as the socket delivers them; under load that takes well over a second.
-    for (const until = Date.now() + 15_000; Date.now() < until && hi !== total; ) {
-      await new Promise((r) => setTimeout(r, 20));
-      hi = await runInDurableObject(stub, (_: Room, state) => state.storage.sql.exec("SELECT max(seq) hi FROM frames").one().hi as number);
-    }
-    expect(hi, "every frame was stored").toBe(total);
-    const kinds = await runInDurableObject(stub, (_: Room, state) => [
-      ...state.storage.sql.exec("SELECT json_extract(frame, '$.type') type, count(*) n, max(seq) hi FROM frames GROUP BY 1 ORDER BY 1"),
-    ]);
+    const { room } = await createRoom();
+    // A few of each, then a burst of each: neither burst may evict the other class. The frames go
+    // through the room's own forward-and-store path inside the object: over a socket, a thousand
+    // frames take longer than a test's time on a loaded runner, and the budget is about storage.
+    const frames = [
+      ...Array.from({ length: 3 }, (_, i) => ({ type: "event", body: `e${i}` })),
+      ...Array.from({ length: 2 }, (_, i) => ({ type: "yjs", body: `y${i}` })),
+      ...Array.from({ length: YJS_BACKLOG_MAX + 5 }, (_, i) => ({ type: "yjs", body: String(i) })),
+      ...Array.from({ length: BACKLOG_MAX + 7 }, (_, i) => ({ type: "event", body: String(i) })),
+    ];
+    const total = frames.length;
+    const kinds = await runInDurableObject(stub(room), (relay: Room, state) => {
+      const forward = (relay as unknown as { forward(frame: Msg): void }).forward.bind(relay);
+      for (const frame of frames) forward({ v: 1, ...frame });
+      return [...state.storage.sql.exec("SELECT json_extract(frame, '$.type') type, count(*) n, max(seq) hi FROM frames GROUP BY 1 ORDER BY 1")];
+    });
     expect(kinds).toEqual([
       { type: "event", n: BACKLOG_MAX, hi: total },
       { type: "yjs", n: YJS_BACKLOG_MAX, hi: 3 + 2 + YJS_BACKLOG_MAX + 5 },
