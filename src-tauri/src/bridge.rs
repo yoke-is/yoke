@@ -205,8 +205,11 @@ pub struct KitchenBridge {
     config: Mutex<Config>,
     control_dir: PathBuf,
     seed_lock: Mutex<()>,
+    /// One share announcement at a time, so two can't tell a sous the same change twice.
+    split_lock: Mutex<()>,
     swarm_lock: Mutex<()>,
-    swarm_pass: Mutex<()>,
+    /// One swarm check per Mac at a time; checks of different Macs run side by side.
+    swarm_passes: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     verified_swarms: Mutex<std::collections::BTreeMap<String, (String, KitchenRef)>>,
     pending_swarms: Mutex<std::collections::BTreeSet<String>>,
     swarm_failures: Mutex<std::collections::BTreeMap<String, Instant>>,
@@ -261,8 +264,9 @@ impl KitchenBridge {
             config: Mutex::new(config),
             control_dir,
             seed_lock: Mutex::new(()),
+            split_lock: Mutex::new(()),
             swarm_lock: Mutex::new(()),
-            swarm_pass: Mutex::new(()),
+            swarm_passes: Mutex::new(HashMap::new()),
             verified_swarms: Mutex::new(Default::default()),
             pending_swarms: Mutex::new(Default::default()),
             swarm_failures: Mutex::new(Default::default()),
@@ -321,8 +325,15 @@ impl KitchenBridge {
         }
     }
 
-    pub(crate) fn swarm_pass(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.swarm_pass.lock().unwrap_or_else(|e| e.into_inner())
+    /// The lock a swarm check of `host` holds for its whole pass.
+    pub(crate) fn swarm_pass(&self, host: &str) -> Arc<Mutex<()>> {
+        Arc::clone(
+            self.swarm_passes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(host.to_string())
+                .or_default(),
+        )
     }
     pub(crate) fn pending_swarm_ids(&self) -> Vec<String> {
         self.pending_swarms
@@ -1119,12 +1130,16 @@ impl KitchenBridge {
             let _guard = target_lock
                 .as_ref()
                 .map(|lock| lock.lock().unwrap_or_else(|e| e.into_inner()));
-            if author.role != Role::Guest {
+            // A guest or a scheduled review has no standing to decline a pending prompt;
+            // the message queues behind it instead.
+            if !matches!(author.role, Role::Guest | Role::Automatic) {
                 match crate::remote_recovery::prepare(self, threads, thread, project, agent) {
                     Ok(recovered) => recovered,
                     Err(error) => {
                         // Only a person's own message is theirs to follow up.
-                        if !matches!(author.role, Role::Agent | Role::Automatic)
+                        // Recovery's own refusals are Invalid; an offline Mac never reached a prompt.
+                        if author.role != Role::Agent
+                            && matches!(error, BridgeError::Invalid(_))
                             && crate::remote_recovery::running(self).is_ok()
                         {
                             if let Err(note_error) = crate::remote_recovery::note(threads, thread, project, agent, "<!-- yoke:needs-answer -->\nRemote recovery could not finish. Message not delivered; review the remote agent in Yoke.") {
@@ -1196,6 +1211,43 @@ impl KitchenBridge {
             &["ticket", "--notice", "--", agent, &body],
         )?;
         Ok(())
+    }
+
+    /// Tell each project's sous its new share of agents when the person's split changed it,
+    /// so a project set to 0% pauses without waiting for someone to message it. A notice asks
+    /// for no reply. A sous that misses one still gets its share with the next message.
+    pub fn announce_split(&self) {
+        let _one_at_a_time = self.split_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let before = self.store.announced_allocation();
+        let after = self.store.allocation();
+        if before == after {
+            return;
+        }
+        let projects = match self.store.load_projects() {
+            Ok(p) => p.unwrap_or_default(),
+            Err(e) => {
+                return crate::report::record(&format!("share notice: projects unreadable: {e}"))
+            }
+        };
+        for p in &projects {
+            let Some(body) = share_notice(share_of(&p.id, &before), share_of(&p.id, &after)) else {
+                continue;
+            };
+            let (_, agent) = chief_of_staff(p);
+            let sent = self.kitchen_of(p).and_then(|k| {
+                self.kitchen_call(
+                    &k.host,
+                    &k.name,
+                    &["ticket", "--notice", "--", agent, &body],
+                )
+            });
+            if let Err(e) = sent {
+                crate::report::record(&format!("share notice for {} not sent: {e}", p.id));
+            }
+        }
+        if let Err(e) = self.store.set_announced_allocation(&after) {
+            crate::report::record(&format!("share notice: saving what was told failed: {e}"));
+        }
     }
 
     /// What the preamble tells the sous about the project it answers for.
@@ -1577,6 +1629,21 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         improving: me.improving,
         share: None,
     }
+}
+
+/// The notice a project's sous gets when its share goes from `before` to `after`; None when
+/// what it was told still holds.
+fn share_notice(before: Option<preamble::Share>, after: Option<preamble::Share>) -> Option<String> {
+    if before == after {
+        return None;
+    }
+    let now = match &after {
+        Some(share) => share.preamble(),
+        None => "- No share of agents applies to this project any more: it is not paused or capped by a split.\n".into(),
+    };
+    Some(format!(
+        "The person changed how agents are split across projects. This replaces any earlier share for this project:\n{now}This is a notice from Yoke, not a message from the person. Do not reply to it."
+    ))
 }
 
 /// Project `id`'s part of the person's split. None unless the split covers `id` and another
@@ -3820,6 +3887,50 @@ esac
         };
         assert_eq!(share_of("yoke", &alone), None, "one project: no split");
         assert_eq!(share_of("yoke", &Default::default()), None);
+    }
+
+    #[test]
+    fn a_split_change_tells_each_sous_whose_share_changed_once() {
+        let rig = Rig::new();
+        let a = rig.project(LOCAL, "chef", "/work/chef");
+        let b = rig.project(LOCAL, "site", "/work/site");
+        let split = |x: u32, y: u32| crate::store::Allocation {
+            shares: [(a.id.clone(), x), (b.id.clone(), y)].into(),
+            agents: Some(10),
+        };
+        let notices = |rig: &Rig| -> Vec<(String, String)> {
+            rig.calls()
+                .into_iter()
+                .filter(|c| c[0] == "ticket" && c.contains(&"--notice".to_string()))
+                .map(|c| (c[2].clone(), c.last().unwrap().clone()))
+                .collect()
+        };
+        rig.bridge.store().set_allocation(&split(50, 50)).unwrap();
+        rig.bridge.announce_split();
+        assert_eq!(notices(&rig).len(), 2, "both learn their first share");
+
+        rig.bridge.store().set_allocation(&split(100, 0)).unwrap();
+        rig.bridge.announce_split();
+        rig.bridge.announce_split();
+        let n = notices(&rig);
+        assert_eq!(
+            n.len(),
+            4,
+            "one notice each per change, none when nothing changed: {n:?}"
+        );
+        assert_eq!(n[2].0, "chef");
+        assert!(n[2].1.contains("100% of the 10 agents"), "{}", n[2].1);
+        assert_eq!(n[3].0, "site");
+        assert!(n[3].1.contains("0%, which pauses it"), "{}", n[3].1);
+
+        rig.bridge
+            .store()
+            .set_allocation(&Default::default())
+            .unwrap();
+        rig.bridge.announce_split();
+        let n = notices(&rig);
+        assert_eq!(n.len(), 6);
+        assert!(n[5].1.contains("not paused or capped"), "{}", n[5].1);
     }
 
     #[test]

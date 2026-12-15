@@ -130,6 +130,16 @@ describe("a mailbox socket", () => {
   });
 });
 
+describe("a slow client", () => {
+  it("gets in when it signs a moment after the challenge, as a loaded Mac or test runner does", async () => {
+    const m = await enroll();
+    const c = await connect(m.id);
+    await new Promise((r) => setTimeout(r, 500));
+    c.send({ type: "auth", token: m.tok, sig: await sign(m.key, authMessage(m.id, c.nonce)) });
+    expect(await c.next()).toEqual({ v: 1, type: "hello", mac: m.id });
+  });
+});
+
 describe("mail between one owner's Macs", () => {
   it("waits for an offline Mac, arrives in order, and is gone once acked", async () => {
     const a = await enroll();

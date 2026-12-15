@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { beginEmail, resumeUrl, verifyEmail, ensureOrganization } from '../relay/src/sign-in-client.js';
+import { beginEmail, resumeParam, resumeUrl, verifyEmail, ensureOrganization } from '../relay/src/sign-in-client.js';
 
 describe('hosted email sign-in', () => {
   it('sends a code for an existing account without creating another account', async () => {
@@ -37,6 +37,13 @@ describe('hosted email sign-in', () => {
     expect(resumeUrl(null, 'https://clerk.example.test', 'desktop')).toBeNull();
     for (const url of [good.replace('clerk.example.test', 'evil.test'), good.replace('desktop', 'other'), good.replace('/oauth/authorize', '/other'), good.replace('response_type=code', 'response_type=token')])
       expect(() => resumeUrl(url, 'https://clerk.example.test', 'desktop')).toThrow('invalid_resume');
+  });
+  it('reads the authorization to resume from resume, which a development Clerk instance leaves alone', () => {
+    const a = encodeURIComponent('https://clerk.example.test/oauth/authorize?client_id=desktop&response_type=code');
+    expect(resumeParam(`?resume=${a}`)).toBe(decodeURIComponent(a));
+    expect(resumeParam(`?resume=${a}&redirect_url=x`)).toBe(decodeURIComponent(a));
+    expect(resumeParam(`?redirect_url=${a}`)).toBe(decodeURIComponent(a));
+    expect(resumeParam('')).toBeNull();
   });
 });
 

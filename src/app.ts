@@ -133,23 +133,35 @@ export async function loadProjects() {
       state.preparingSwarms = true;
       for (const p of projects) if (!swarmReady(p.id)) { state.status.delete(p.id); state.beads.delete(p.id); }
       render();
-      try {
-        const result = await call<Project[] | SwarmReport>("ensure_project_swarms");
+      // One check per Mac, side by side: a Mac slow to answer over SSH holds up only its own projects.
+      const messages = new Map<string, string>();
+      const check = async (host: string) => {
+        const result = await call<Project[] | SwarmReport>("ensure_project_swarms", { host });
         if (generation !== projectLoad) return;
+        const here = (list: Project[]) => list.filter((p) => p.kitchen.host === host);
         if (Array.isArray(result)) {
-          projects = result; state.swarmFailures.clear();
-          for (const p of result) readySwarms.set(p.id, swarmKey(p));
+          projects = result;
+          for (const p of here(result)) { state.swarmFailures.delete(p.id); readySwarms.set(p.id, swarmKey(p)); }
         } else if (result) {
           projects = result.projects;
-          for (const p of result.ready) readySwarms.set(p.id, swarmKey(p));
-          state.swarmFailures = new Set(result.blocked);
-          for (const id of result.blocked) { readySwarms.delete(id); state.status.set(id, {kind:"swarm_unresolved",message:"This project's swarm could not be verified. Check its Mac and folder, then edit and save the project to retry."}); }
-          if (result.message) { swarmNotice = result.message; state.notice = result.message; }
+          for (const p of here(result.projects)) state.swarmFailures.delete(p.id);
+          for (const p of here(result.ready)) readySwarms.set(p.id, swarmKey(p));
+          for (const id of result.blocked) { state.swarmFailures.add(id); readySwarms.delete(id); state.status.set(id, {kind:"swarm_unresolved",message:"This project's swarm could not be verified. Check its Mac and folder, then edit and save the project to retry."}); }
+          if (result.message) messages.set(host, result.message); else messages.delete(host);
+          const message = [...messages.values()].join(" ") || null;
+          if (message) { swarmNotice = message; state.notice = message; }
           else { if (state.notice === swarmNotice) state.notice = null; swarmNotice = null; }
         }
-      } catch (e) {
+        state.projects = projects;
+        render();
+        if (state.selected && here(projects).some((p) => p.id === state.selected) && swarmReady(state.selected)) refreshProject(state.selected);
+      };
+      const hosts = [...new Set(projects.map((p) => p.kitchen.host))];
+      const checks = await Promise.allSettled(hosts.map(check));
+      const failure = checks.find((c): c is PromiseRejectedResult => c.status === "rejected");
+      if (failure) {
         projects = await call<Project[]>("list_projects");
-        if (generation === projectLoad && (e as UiError).kind !== "stopped") state.notice = (e as UiError).message;
+        if (generation === projectLoad && (failure.reason as UiError).kind !== "stopped") state.notice = (failure.reason as UiError).message;
       }
     }
     if (generation !== projectLoad) return;

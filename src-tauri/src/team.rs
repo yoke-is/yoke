@@ -154,10 +154,28 @@ pub fn ensure_swarms(b: &KitchenBridge) -> Result<Vec<Project>> {
 
 /// `running` is false once the global Stop is pressed; no further swarm is opened after that.
 pub fn prepare_swarms(b: &KitchenBridge, running: &dyn Fn() -> bool) -> Result<SwarmReport> {
-    let _pass = b.swarm_pass();
+    prepare_host_swarms(b, running, None)
+}
+
+/// Check only the projects on `host` (every Mac when None), so one Mac that is slow to answer
+/// over SSH doesn't hold up the projects on the others.
+pub fn prepare_host_swarms(
+    b: &KitchenBridge,
+    running: &dyn Fn() -> bool,
+    host: Option<&str>,
+) -> Result<SwarmReport> {
+    let mut initial = b.ensure_seeded()?;
+    initial.retain(|p| host.is_none_or(|h| p.kitchen.host == h));
+    // Taken in sorted order, so passes over overlapping sets of Macs can't deadlock.
+    let hosts: std::collections::BTreeSet<_> =
+        initial.iter().map(|p| p.kitchen.host.clone()).collect();
+    let passes: Vec<_> = hosts.iter().map(|h| b.swarm_pass(h)).collect();
+    let _held: Vec<_> = passes
+        .iter()
+        .map(|p| p.lock().unwrap_or_else(|e| e.into_inner()))
+        .collect();
     let mut ready = Vec::new();
     let mut failed = Vec::new();
-    let initial = b.ensure_seeded()?;
     let mut failures = Vec::new();
     let mut unreachable = Vec::new();
     let mut hosts = std::collections::BTreeMap::new();
@@ -366,11 +384,21 @@ pub fn prepare_swarms(b: &KitchenBridge, running: &dyn Fn() -> bool) -> Result<S
         notes.push(format!("Could not prepare independent swarms for {}. Edit the project folder or check its setup, then retry.", failures.join("; ")));
     }
     let message = (!notes.is_empty()).then(|| notes.join(" "));
+    let projects = b.store().load_projects()?.unwrap_or_default();
+    let mut blocked = b.pending_swarm_ids();
+    // Another Mac's check may be running beside this one: its projects aren't this pass's to report.
+    if let Some(host) = host {
+        blocked.retain(|id| {
+            projects
+                .iter()
+                .any(|p| &p.id == id && p.kitchen.host == host)
+        });
+    }
     Ok(SwarmReport {
-        projects: b.store().load_projects()?.unwrap_or_default(),
+        projects,
         ready,
         failed,
-        blocked: b.pending_swarm_ids(),
+        blocked,
         message,
     })
 }
@@ -386,14 +414,31 @@ fn shared_by_choice(b: &KitchenBridge, projects: &[Project]) -> Result<Vec<Strin
                 .iter()
                 .rev()
                 .find(|a| a.project == p.id)
-                .is_some_and(|a| {
-                    a.kind == ActionKind::OwnTeam
-                        && a.undone
-                        && a.before.as_ref() == Some(&p.kitchen)
-                })
+                .is_some_and(|a| chose_to_share(a, p))
         })
         .map(|p| p.id.clone())
         .collect())
+}
+
+/// Whether `a`, the latest action on `p`, is a separation the person undid and `p` still
+/// points at the swarm it went back to.
+fn chose_to_share(a: &ProjectAction, p: &Project) -> bool {
+    a.kind == ActionKind::OwnTeam && a.undone && a.before.as_ref() == Some(&p.kitchen)
+}
+
+/// The undone separation that left project `id` sharing its previous swarm by choice,
+/// or None when it doesn't (so the UI offers its own swarm again only then).
+pub fn shared_choice(b: &KitchenBridge, id: &str) -> Result<Option<ProjectAction>> {
+    let projects = b.store().load_projects()?.unwrap_or_default();
+    let Some(p) = projects.iter().find(|p| p.id == id) else {
+        return Ok(None);
+    };
+    Ok(b.store()
+        .actions()?
+        .into_iter()
+        .rev()
+        .find(|a| a.project == id)
+        .filter(|a| chose_to_share(a, p)))
 }
 
 /// Undo logged action `action`: an own team points back at the kitchen before; an
@@ -591,14 +636,27 @@ mod tests {
             Some(a.clone())
         );
 
+        assert_eq!(shared_choice(&rig.bridge, "drodio").unwrap(), None);
+
         let undone = undo(&rig.bridge, &a.id).unwrap();
         assert!(undone.undone);
         assert_eq!(store.get_project("drodio").unwrap().kitchen.name, "yoke");
         assert_eq!(last_undoable(&rig.bridge, "drodio").unwrap(), None);
+        // Undo leaves it sharing by choice, which the UI offers to reverse.
+        assert_eq!(
+            shared_choice(&rig.bridge, "drodio").unwrap(),
+            Some(undone.clone())
+        );
+        assert_eq!(shared_choice(&rig.bridge, "yoke").unwrap(), None);
+        assert_eq!(shared_choice(&rig.bridge, "nope").unwrap(), None);
         let again = undo(&rig.bridge, &a.id).unwrap_err().to_string();
         assert!(again.contains("already undone"), "{again}");
         let unknown = undo(&rig.bridge, "nope").unwrap_err().to_string();
         assert!(unknown.contains("there's nothing to undo"), "{unknown}");
+
+        // Choosing its own swarm again logs a newer action, so it no longer shares by choice.
+        give_own_team(&rig.bridge, "drodio").unwrap();
+        assert_eq!(shared_choice(&rig.bridge, "drodio").unwrap(), None);
     }
 
     #[test]
@@ -1177,6 +1235,28 @@ mod report_tests {
         assert!(!report.blocked.contains(&good.id));
         assert!(report.blocked.contains(&bad.id));
         assert!(rig.bridge.kitchen_of(&good).is_ok());
+    }
+    #[test]
+    fn a_mac_still_being_checked_does_not_hold_up_another_macs_projects() {
+        let rig = Rig::new();
+        let good = rig.project("local", "chef", "/work/chef");
+        let slow = rig.project("down", "known", "/project");
+        // As if the other Mac's check were waiting on its SSH timeout.
+        let pass = rig.bridge.swarm_pass("down");
+        let checking = pass.lock().unwrap();
+        let (done, got) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| done.send(prepare_host_swarms(&rig.bridge, &|| true, Some("local"))));
+            let answered = got.recv_timeout(std::time::Duration::from_secs(10));
+            // Let a check that did wait finish, so a failure here fails instead of hanging.
+            drop(checking);
+            let report = answered
+                .expect("local check waited for the other Mac")
+                .unwrap();
+            assert!(report.ready.iter().any(|p| p.id == good.id));
+            assert!(!report.blocked.contains(&slow.id));
+            assert!(rig.bridge.kitchen_of(&good).is_ok());
+        });
     }
     #[test]
     fn overlapping_passes_do_not_reblock_a_repaired_project() {

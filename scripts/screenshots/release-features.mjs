@@ -1,0 +1,91 @@
+// Real app captures for one release's What's new: each feature bullet's <!-- demo:ID --> gets a
+// picture of that feature, taken in dev/mock.html with synthetic data (never the desktop app).
+// YOKE_MOCK_URL=… node scripts/screenshots/release-features.mjs --version X.Y.Z [--notes FILE] [--out DIR]
+import { chromium } from 'playwright-core';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { join, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import { SCENES } from './release-scenes.mjs';
+
+const root = fileURLToPath(new URL('../../', import.meta.url));
+const bundled = join(root, 'src/assets/whats-new/release');
+
+/** The demo id of every feature bullet in the notes' What's new; Fixes need none. */
+export function featureDemos(notes) {
+  const ids = [], missing = [];
+  let section = null;
+  for (const line of (notes.split(/^## What's new\s*$/m)[1] ?? '').split('\n')) {
+    if (/^## /.test(line)) break;
+    const heading = line.match(/^### (.+)/);
+    if (heading) section = heading[1].trim();
+    else if (/^\s*- /.test(line) && section && !/^fixes$/i.test(section)) {
+      const id = [...line.matchAll(/<!--\s*demo:\s*([a-z0-9][a-z0-9-]*)\s*-->/g)].pop()?.[1];
+      if (id) ids.push(id); else missing.push(line.trim());
+    }
+  }
+  return { ids, missing };
+}
+
+async function main() {
+  const { values } = parseArgs({ options: { version: { type: 'string' }, notes: { type: 'string' }, out: { type: 'string' } } });
+  const version = values.version?.replace(/^v/, '');
+  if (!version) throw Error('Pass --version X.Y.Z: the release these captures are for');
+  const notesFile = resolve(values.notes ?? join(root, `docs/releases/v${version}.md`));
+  const { ids, missing } = featureDemos(await readFile(notesFile, 'utf8'));
+  if (missing.length) throw Error(`Give each feature bullet a <!-- demo:ID --> first:\n${missing.join('\n')}`);
+  const unscripted = ids.filter((id) => !Object.hasOwn(SCENES, id));
+  if (unscripted.length) throw Error(`Add a scene to scripts/screenshots/release-scenes.mjs for: ${unscripted.join(', ')}`);
+  const out = resolve(values.out ?? bundled);
+  const git = (...a) => execFileSync('git', a, { cwd: root, encoding: 'utf8' }).trim();
+  if (out === bundled && git('status', '--porcelain')) throw Error('Commit source changes before taking bundled release captures');
+  const url = new URL(process.env.YOKE_MOCK_URL ?? '');
+  if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) throw Error('Set YOKE_MOCK_URL to the local dev/mock.html');
+  const csp = JSON.parse(await readFile(join(root, 'src-tauri/tauri.conf.json'), 'utf8')).app.security.csp;
+
+  // Only this release's images stay bundled.
+  await mkdir(out, { recursive: true });
+  for (const f of await readdir(out)) if (f.endsWith('.png')) await rm(join(out, f));
+  const browser = await chromium.launch({ headless: true, ...(process.env.CHROME ? { executablePath: process.env.CHROME } : {}) });
+  const images = [];
+  try {
+    const page = await browser.newPage({ viewport: { width: 1200, height: 900 }, deviceScaleFactor: 2, reducedMotion: 'reduce', timezoneId: 'UTC' });
+    page.setDefaultTimeout(15000);
+    await page.route('**/dev/mock.html*', async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': csp } });
+    });
+    const fresh = async (query = '') => {
+      await page.goto(`${url.href}?hooli=1&signedin=1&silent=1&update=none&${query}`);
+      await page.locator('.window').waitFor();
+    };
+    for (const id of ids) {
+      const scene = SCENES[id];
+      await fresh(scene.query);
+      const { selector, pad = 16 } = await scene.run({ page });
+      const target = page.locator(selector).first();
+      await target.waitFor();
+      await page.evaluate(async () => { await document.fonts.ready; await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); });
+      const box = await target.boundingBox();
+      if (!box || box.width < 2 || box.height < 2) throw Error(`Nothing to capture for ${id}`);
+      // A 16:9 frame around the feature, inside the window.
+      const view = page.viewportSize();
+      const width = Math.min(view.width, Math.max(box.width + 2 * pad, (box.height + 2 * pad) * 16 / 9));
+      const height = Math.round(width * 9 / 16);
+      // Centred when the feature fits; otherwise from its top-left, where a feature starts.
+      const start = (at, size, frame, limit) => Math.max(0, Math.min(limit - frame, size + 2 * pad > frame ? at - pad : at + size / 2 - frame / 2));
+      const x = start(box.x, box.width, width, view.width);
+      const y = start(box.y, box.height, height, view.height);
+      const file = `${id}.png`;
+      await page.screenshot({ path: join(out, file), clip: { x, y, width, height } });
+      images.push({ id, file, alt: scene.alt });
+    }
+  } finally {
+    await browser.close();
+  }
+  await writeFile(join(out, 'captures.json'), JSON.stringify({ version, source: git('rev-parse', 'HEAD'), images }, null, 2) + '\n');
+  console.log(`Captured ${images.length} features for v${version} in ${out}`);
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();
