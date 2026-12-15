@@ -3865,7 +3865,7 @@ pub fn run() {
         .run(move |_, event| {
             // A review the CLI is running would outlive Yoke; it runs again at the next launch.
             if let tauri::RunEvent::Exit = event {
-                stop::Halt::halt(&*quitting);
+                quitting.quit();
             }
         });
 }
