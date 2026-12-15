@@ -66,7 +66,7 @@ export const state = {
   preparingSwarms: false,
   swarmFailures: new Set<string>(),
   selected: null as string | null,
-  view: (["board", "memory", "deploy"].includes(localStorage.getItem("yoke.view") ?? "") ? localStorage.getItem("yoke.view") : "chat") as View,
+  view: (["board", "memory", "deploy", "shipped"].includes(localStorage.getItem("yoke.view") ?? "") ? localStorage.getItem("yoke.view") : "chat") as View,
   mode: { kind: "view" } as Mode,
   loadError: null as UiError | null,
   notice: null as string | null,
@@ -124,9 +124,17 @@ export function setMode(mode: Mode) {
 }
 
 export function setView(view: View) {
+  // Leaving Chat or Board saves it too: a launch restored onto one never went through here.
+  const build = [view, state.view].find((v) => v === "chat" || v === "board");
+  if (build) localStorage.setItem("yoke.build", build);
   state.view = view;
   localStorage.setItem("yoke.view", view);
   render();
+}
+
+/** Where Build returns to: the last of Chat and Board shown, kept across launches. */
+export function lastBuildView(): "chat" | "board" {
+  return globalThis.localStorage?.getItem("yoke.build") === "board" ? "board" : "chat";
 }
 
 export function showNotice(msg: string) {
