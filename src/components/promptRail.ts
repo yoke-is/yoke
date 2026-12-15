@@ -2,7 +2,10 @@
 // scrollbar, with a short tick per prompt placed by where it sits in the thread
 // and sized by how much it says.
 
+import { ago } from "../agoLogic";
 import { h } from "../dom";
+
+export { ago };
 
 export interface RailPrompt {
   el: HTMLElement;
@@ -69,15 +72,6 @@ export function stepTarget(tops: number[], scrollTop: number, view: number, tota
   }
   if (scrollTop + view >= total - 1) return -1;
   return tops.findIndex((t) => t > at + 1);
-}
-
-/** "just now", "5 min ago", "3 h ago", "2 d ago". */
-export function ago(ms: number): string {
-  const m = Math.floor(ms / 60_000);
-  if (m < 1) return "just now";
-  if (m < 60) return `${m} min ago`;
-  if (m < 48 * 60) return `${Math.floor(m / 60)} h ago`;
-  return `${Math.floor(m / 1440)} d ago`;
 }
 
 /** The rail of the thread on screen, for the keyboard. */

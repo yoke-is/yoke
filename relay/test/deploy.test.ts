@@ -16,6 +16,7 @@ let buckets: ((hashes: string[]) => string[][]) | null;
 let limited: string[];
 let allow: boolean;
 let during: ((path: string) => Promise<void>) | null = null;
+let deployments: { id: string; created_on: string; versions: { version_id: string; percentage: number }[] }[];
 let scanAnswer: unknown;
 
 const b64 = (s: string) => btoa(s);
@@ -23,6 +24,7 @@ const site = (extra: { path: string; data: string }[] = []) => ({ files: [{ path
 
 beforeEach(async () => {
   calls = [];
+  deployments = [];
   scanAnswer = { uuid: "scan-1", visibility: "unlisted", message: "Submission successful" };
   fail = null;
   buckets = null;
@@ -72,6 +74,7 @@ beforeEach(async () => {
       return ok(last ? { jwt: "completion-jwt" } : null);
     }
     if (path === `/accounts/${ACCOUNT}/workers/subdomain`) return ok({ subdomain: "yoke-acct" });
+    if (path.endsWith("/deployments") && method === "GET") return ok({ deployments });
     if (path.endsWith("/urlscanner/v2/scan")) return Response.json(scanAnswer);
     return ok(null);
   });
@@ -420,5 +423,66 @@ describe("DELETE /api/deploys/<project>", () => {
     expect((await call("DELETE", "p")).status).toBe(200);
     fail = () => 500;
     expect((await call("DELETE", "p")).status).toBe(502);
+  });
+});
+
+describe("POST /api/deploys/<project>/rollback", () => {
+  const at = (v: string, created_on: string) => ({ id: `d-${v}-${created_on}`, created_on, versions: [{ version_id: v, percentage: 100 }] });
+  const live = async (project = "p") => {
+    expect((await call("POST", project, site())).status).toBe(200);
+    calls = [];
+  };
+
+  it("re-points the preview to the upload before the live one, whatever order Cloudflare lists them in", async () => {
+    await live();
+    deployments = [at("v1", "2026-12-15T01:00:00Z"), at("v3", "2026-12-15T03:00:00Z"), at("v2", "2026-12-15T02:00:00Z")];
+    const res = await call("POST", "p/rollback");
+    const name = await scriptName(subject, "p");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ url: `https://${name}.yoke-acct.workers.dev` });
+    const made = calls.find((c) => c.method === "POST" && c.path.endsWith("/deployments"));
+    expect(made?.path).toBe(`/accounts/${ACCOUNT}/workers/scripts/${name}/deployments`);
+    expect(made?.body).toMatchObject({ strategy: "percentage", versions: [{ version_id: "v2", percentage: 100 }] });
+  });
+
+  it("goes back to the newer upload when rolled back again, so a second Roll back undoes the first", async () => {
+    await live();
+    // After rolling v2 back to v1, Cloudflare lists v1 as the newest deployment.
+    deployments = [at("v1", "2026-12-15T01:00:00Z"), at("v2", "2026-12-15T02:00:00Z"), at("v1", "2026-12-15T03:00:00Z")];
+    expect((await call("POST", "p/rollback")).status).toBe(200);
+    expect(calls.find((c) => c.method === "POST")?.body).toMatchObject({ versions: [{ version_id: "v2" }] });
+  });
+
+  it("answers 409 when there is no earlier upload, without deploying anything", async () => {
+    await live();
+    deployments = [at("v1", "2026-12-15T01:00:00Z")];
+    const res = await call("POST", "p/rollback");
+    expect([res.status, await res.json()]).toEqual([409, { error: "no_previous" }]);
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+  });
+
+  it("refuses a preview that isn't live, and a blocked person, before calling Cloudflare", async () => {
+    const res = await call("POST", "p/rollback");
+    expect([res.status, await res.json()]).toEqual([404, { error: "nothing_live" }]);
+    await live();
+    await env.CREDITS.get(env.CREDITS.idFromName(subject)).setDeployBlocked(true);
+    const blocked = await call("POST", "p/rollback");
+    expect([blocked.status, await blocked.json()]).toEqual([403, { error: "blocked" }]);
+    expect(calls).toEqual([]);
+  });
+
+  it("checks sign-in, the allowlist and the method like a deploy", async () => {
+    expect((await call("POST", "p/rollback", undefined, null)).status).toBe(401);
+    expect((await call("DELETE", "p/rollback")).status).toBe(405);
+    settings = { ...settings, DEPLOY_ALLOWED_USERS: "user_other" } as Env;
+    expect((await call("POST", "p/rollback")).status).toBe(403);
+  });
+
+  it("answers 502 without Cloudflare's details when the rollback fails", async () => {
+    await live();
+    deployments = [at("v1", "2026-12-15T01:00:00Z"), at("v2", "2026-12-15T02:00:00Z")];
+    fail = (path, method) => (path.endsWith("/deployments") && method === "POST" ? 500 : null);
+    const res = await call("POST", "p/rollback");
+    expect([res.status, await res.json()]).toEqual([502, { error: "cloudflare_failed" }]);
   });
 });

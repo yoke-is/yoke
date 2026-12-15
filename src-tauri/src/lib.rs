@@ -111,6 +111,7 @@ const HOST_ONLY: &[&str] = &[
     "site_deploy_state",
     "site_deploy",
     "site_take_down",
+    "site_roll_back",
     "starter_ci_state",
     "starter_ci_open",
     "starter_ci_close",
@@ -932,14 +933,17 @@ async fn deploy_inspect(b: State<'_, Bridge>, id: String) -> R<deploy::Discovery
     .await
 }
 
-/// What the Deploy tab shows for a project's preview: whether it has a site, its live URL, and
-/// the files that preview left out because they look private.
+/// What the Deploy tab shows for a project's preview: whether it has a site, its live URL, the
+/// files that preview left out because they look private, its history, and whether Roll back
+/// has an earlier upload to go to.
 #[derive(serde::Serialize)]
 struct SiteState {
     local: bool,
     site: Option<String>,
     live: Option<String>,
     skipped: Vec<String>,
+    history: Vec<site_deploy::Entry>,
+    can_roll_back: bool,
 }
 
 #[tauri::command]
@@ -962,6 +966,8 @@ async fn site_deploy_state(b: State<'_, Bridge>, id: String) -> R<SiteState> {
             site,
             live: live.as_ref().and_then(|e| e.url.clone()),
             skipped: live.map(|e| e.skipped).unwrap_or_default(),
+            history: site_deploy::history(b.store(), &id),
+            can_roll_back: site_deploy::can_roll_back(b.store(), &id),
         })
     })
     .await
@@ -990,12 +996,50 @@ async fn site_deploy(
                 &|| stop.is_stopped(),
             )
         };
-        Ok(site_deploy::log(
+        let who = site_deploy::Who {
+            by: deployer(),
+            commit: site_deploy::commit_of(std::path::Path::new(&p.folder)),
+        };
+        Ok(site_deploy::log_by(
             b.store(),
             &id,
             "deploy",
             &outcome,
             limit_move::now_secs(),
+            &who,
+        ))
+    })
+    .await
+}
+
+/// The signed-in person's name (or email) for the deploy history; `None` when it can't be read.
+fn deployer() -> Option<String> {
+    let p = auth::person().ok().flatten()?;
+    Some(if p.name.trim().is_empty() {
+        p.email
+    } else {
+        p.name
+    })
+    .filter(|n| !n.is_empty())
+}
+
+/// Re-point a project's preview to the upload before the live one. Rolling back again undoes it.
+#[tauri::command]
+async fn site_roll_back(b: State<'_, Bridge>, id: String) -> R<site_deploy::Entry> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        let outcome = site_deploy::roll_back_at(&relay::base(), &relay::clerk_token(), &id);
+        let who = site_deploy::Who {
+            by: deployer(),
+            commit: None,
+        };
+        Ok(site_deploy::log_by(
+            b.store(),
+            &id,
+            "roll_back",
+            &outcome,
+            limit_move::now_secs(),
+            &who,
         ))
     })
     .await
@@ -3979,6 +4023,7 @@ pub fn run() {
             site_deploy_state,
             site_deploy,
             site_take_down,
+            site_roll_back,
             starter_ci_state,
             starter_ci_open,
             starter_ci_close,
