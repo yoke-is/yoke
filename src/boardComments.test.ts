@@ -4,7 +4,7 @@ import { boardView, openBead, stopBoard } from "./board";
 import { newestComments } from "./boardLogic";
 import { room, beads } from "./boardTestFixtures";
 afterEach(() => stopBoard());
-it("puts the composer directly below Comments and shows the latest comment first without mutating the response", async () => {
+it("keeps the composer with Comments and shows the latest comment first without mutating the response", async () => {
   const comments = [
     { author: "First", text: "Older comment", created_at: "2026-12-12T09:00:00Z" },
     { author: "Last", text: "Newest comment", created_at: "2026-12-13T09:00:00Z" },
@@ -13,7 +13,7 @@ it("puts the composer directly below Comments and shows the latest comment first
   const el = boardView({ ...room, folder: "/work" }, call as never, false);
   await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
   await openBead(beads[0].id);
-  expect(el.querySelector(".drawer h3")?.nextElementSibling?.className).toBe("comment-box");
+  expect(el.querySelector(".drawer .comment-box")?.previousElementSibling?.textContent).toBe("Comments (2)");
   expect([...el.querySelectorAll(".comment .text")].map((n) => n.textContent)).toEqual(["Newest comment", "Older comment"]);
   expect(comments[0].text).toBe("Older comment");
 });
