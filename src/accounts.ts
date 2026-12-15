@@ -36,9 +36,10 @@ export interface AccountView {
 
 /** Whether to ask about project trust for this account: only a Claude login in its own folder keeps
  * its own folder trust; this Mac's login and Keychain accounts share Claude's usual config. Asked
- * once it is signed in, since trust written before Claude's own sign-in would start its config. */
+ * once it is signed in, since trust written before Claude's own sign-in would start its config;
+ * a yes can be taken back signed in or not. */
 export function asksTrust(a: AccountView): boolean {
-  return a.provider === "claude" && a.dir !== "" && !a.keychain && a.logged_in;
+  return a.provider === "claude" && a.dir !== "" && !a.keychain && (a.logged_in || a.trust_projects === true);
 }
 
 /** The project-trust part of an account's card: the question until it's answered, then the answer
@@ -51,7 +52,7 @@ function trustRow(a: AccountView, act: (cmd: string, args: Record<string, unknow
     return h(
       "div",
       { class: "trust-ask" },
-      h("p", {}, "Let agents on this account work in your projects? Otherwise Claude stops each new project's first agent on this account at “Do you trust this folder?” in its terminal."),
+      h("p", {}, "Let agents on this account work in your projects? Allow answers Claude's “Do you trust this folder?” with yes for your projects, so each project's own Claude settings, hooks and MCP servers can run. Otherwise Claude stops each new project's first agent on this account at that question in its terminal."),
       h("div", { class: "row" }, allow("Allow"), deny("Not now")),
     );
   }

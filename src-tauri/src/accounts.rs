@@ -729,8 +729,8 @@ pub fn set_trust(store: &Store, id: &str, allow: bool, folders: &[String]) -> io
         ));
     }
     // Before sign-in the config holds no login yet, and writing trust there would start one
-    // Claude hasn't made.
-    if claude_email(acc).is_none() {
+    // Claude hasn't made. Taking trust back works signed in or not.
+    if allow && claude_email(acc).is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("sign in to {} first", acc.label),
@@ -1121,10 +1121,7 @@ mod tests {
         let mut a = load(&s).unwrap();
         a.accounts[0].trusted = vec!["/gone".into()];
         write_json(&s.dir().join(FILE), &a).unwrap();
-        assert!(
-            set_trust(&s, "work", false, &[]).is_err(),
-            "no login in a non-object config"
-        );
+        set_trust(&s, "work", false, &[]).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "[]");
     }
 
@@ -1140,6 +1137,9 @@ mod tests {
             "no config is started before Claude's own sign-in"
         );
         assert_eq!(find(&s, "work").unwrap().trust_projects, None);
+        // A no needs no sign-in: it only takes back what Yoke marked.
+        set_trust(&s, "work", false, &[]).unwrap();
+        assert_eq!(find(&s, "work").unwrap().trust_projects, Some(false));
     }
 
     #[test]

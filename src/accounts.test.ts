@@ -101,6 +101,8 @@ describe("accountsSection", () => {
     expect(asksTrust({ ...base, dir: "/a/c", provider: "codex" })).toBe(false);
     // Not signed in yet: asked once Claude's own sign-in is there.
     expect(asksTrust({ ...base, dir: "/a/w", logged_in: false })).toBe(false);
+    // Signed out after a yes: the yes can still be taken back.
+    expect(asksTrust({ ...base, dir: "/a/w", logged_in: false, trust_projects: true })).toBe(true);
   });
 
   it("warns about a likely duplicate and keeps it on request", async () => {
