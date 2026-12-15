@@ -65,7 +65,7 @@ export function msgMenu(text: () => string | Promise<string>, reference?: Messag
     if (!menu.open) return;
     if (!items.querySelector(".draft-more")) {
       items.prepend(h("p", { class: "draft-label", role: "none" }, "Draft"));
-      items.append(h("details", { class: "draft-more", role: "none" }, h("summary", { role: "menuitem", "aria-label": "More about drafting" }, "More"), h("p", { class: "draft-help", role: "none" }, "You send it in the other app. Claude desktop isn't available from this menu.")));
+      items.append(h("details", { class: "draft-more", role: "none" }, h("summary", { role: "menuitem", "aria-label": "About drafting" }, "About drafting"), h("p", { class: "draft-help", role: "none" }, "You send it in the other app. Claude desktop isn't available from this menu.")));
     }
     if (reference && !items.querySelector(".message-menu-id")) items.prepend(...[replyItem(reference), idRow(reference)].filter((n) => n !== null));
   });

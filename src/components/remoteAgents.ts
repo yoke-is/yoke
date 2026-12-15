@@ -2,7 +2,7 @@
 // Opening one shows its chat, as selecting a project does.
 
 import { call, loadProjects, removeProject, select, setMode, showNotice, state } from "../app";
-import { agentName, agentTone, conciergeName, heldLine, kindOf, stateWord, taskBead } from "../agentLogic";
+import { agentName, agentTone, conciergeName, heldDetails, heldLine, kindOf, stateWord, taskBead } from "../agentLogic";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { isRemote, isRemoteAgent, isUnreachable, orderAgents, type AgentState, type Project, type UiError } from "../logic";
@@ -56,7 +56,7 @@ function remoteCook(r: Project, a: AgentState): HTMLElement {
   const line = heldLine(a) || [stateWord(a), (a.queued ?? 0) > 0 ? `${a.queued} queued` : ""].filter(Boolean).join(" · ");
   return withContext(h("li", { class: `agent remote-cook ${agentTone(a)} mark-${color}`, "data-cook": a.name }, mark,
     h("span", { class: "who" }, h("span", { class: "name", title: name === a.name ? name : `${name} · ${a.name}` }, name)),
-    h("span", { class: "acts" }, pill), h("span", { class: "now" }, line)), agentContext(r, a));
+    h("span", { class: "acts" }, pill), h("span", { class: "now", ...(heldDetails(a) ? { title: heldDetails(a) } : {}) }, line)), agentContext(r, a));
 }
 
 function remoteRow(r: Project): HTMLElement {

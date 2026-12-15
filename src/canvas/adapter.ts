@@ -23,6 +23,8 @@ export interface CanvasLink {
   onRemote(f: (elements: unknown[], files: Record<string, unknown>) => void): () => void;
   /** Who else is on the canvas: this window's pointer goes out, others' come in. */
   presence?: CanvasPresence;
+  /** A Viewer's canvas: it shows others' edits and takes none. */
+  viewOnly?: boolean;
 }
 
 /** Someone else on a shared canvas, in the canvas's own coordinates. */

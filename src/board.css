@@ -311,3 +311,7 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .board-view .task-more > summary { cursor: pointer; color: var(--b-muted); font-size: 12.5px; }
 .board-view .task-more[open] > summary { margin-bottom: 8px; }
 .board-view .task-assignee { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
+/* The task drawer's assignee picker, styled like the memory editor's. */
+.drawer .assignee-pick { border: 1px solid var(--rule); border-radius: var(--radius-control); padding: 3px 6px; background: var(--white); max-width: 100%; }
+.drawer .assignee-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.drawer .assignee-label { display: inline-flex; align-items: center; gap: 6px; }
