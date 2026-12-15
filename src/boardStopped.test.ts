@@ -15,9 +15,8 @@ function later<T>() {
   return { promise, settle };
 }
 
-async function settled() {
-  for (let i = 0; i < 10; i++) await Promise.resolve();
-}
+// A macrotask: every pending microtask, the mocked import included, has run by then.
+const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 // A board torn down while a card's reads are in flight must not draw when they answer: after a
 // test's environment is gone, that draw throws 'HTMLElement is not defined'.
