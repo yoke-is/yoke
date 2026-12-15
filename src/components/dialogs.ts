@@ -1,4 +1,4 @@
-// The toolbar's dialogs: "Invite people" (the project's room) and "Add agent" (a new Claude or
+// The toolbar's dialogs: Invite people's "Share this Project" (the project's room) and "Add agent" (a new Claude or
 // Codex cook in the project's kitchen, or a bot in one of this Mac's Plow chats). Escape, a click
 // outside or the close button closes them.
 import { open as openFolder } from "@tauri-apps/plugin-dialog";
@@ -85,7 +85,7 @@ export function dialogOverlay(): HTMLElement | null {
   if (open.kind === "invite") {
     if (invite?.open !== open) {
       const body = h("div", {});
-      invite = { open, body, el: modal("Invite people", body) };
+      invite = { open, body, el: modal("Share this Project", body) };
     }
     invite.body.replaceChildren(roomFacts(p, open.bead));
     return invite.el;

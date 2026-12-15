@@ -167,7 +167,9 @@ describe("a card's 'Mentioned in chat' list", () => {
     expect(entry.querySelector(".mention-full")?.textContent).toContain("is task-1 P1 done?");
     expect(entry.querySelector(".mention-full .pill-id")?.textContent).toBe("task-1");
     const jump = entry.querySelector<HTMLButtonElement>(".mention-jump")!;
-    expect(jump.textContent).toBe("msg");
+    expect(jump.textContent).toBe("msg-m1");
+    expect(jump.classList.contains("msg-pill")).toBe(true);
+    expect(entry.previousElementSibling?.querySelector(".mention-jump")?.textContent).toBe("msg-m2");
     jump.click();
     expect(show).toHaveBeenCalledWith("m1");
     // Another card starts collapsed, and says when nothing names it.

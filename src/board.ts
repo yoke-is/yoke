@@ -9,14 +9,16 @@ import { markdownTable } from "./components/markdownTable";
 import { taskIdPill, type TaskPillOptions } from "./components/taskIdPill";
 import { watchEpicPillOverflow } from "./epicPillOverflow";
 import { riskOf } from "./riskLogic";
+import { prPill, prText } from "./components/prPill";
 import { assigneeChoices } from "./assigneeLogic";
 import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
 import { keepingScroll } from "./scroll";
 import { taskTextRuns } from "./taskTextLogic";
+import { prReferences } from "./prReferenceLogic";
 import { chiclet } from "./components/chiclet";
 import { epicBoard } from "./components/epicBoard";
 import { closesOnEscape } from "./components/sidePanel";
-import { ChevronDown, ChevronRight, GitPullRequest, MessageSquare, Send, Undo2, X } from "lucide";
+import { ChevronDown, ChevronRight, MessageSquare, Send, Undo2, X } from "lucide";
 import {
   beadLabel,
   COLUMNS,
@@ -66,7 +68,7 @@ import { parseMarkdown, type Inline } from "./markdown";
 import { messageImage } from "./components/messageImage";
 import { messageReferences } from "./components/messageReference";
 import { memoryReferences } from "./components/memoryReference";
-import { decorateMessageReferences } from "./components/messageReference";
+import { decorateMessageReferences, messagePill } from "./components/messageReference";
 import { taskMedia, type TaskMedia } from "./taskMediaLogic";
 import { pageSummary } from "./pageMediaLogic";
 import { connectionsRunning } from "./stopSignal";
@@ -311,6 +313,7 @@ class Board {
     this.hostCanvases.delete(id);
     this.detail = { id, data: null };
     this.focusDrawer = true;
+    taskMoved();
     // A guest's card is drawn from the snapshot as it is at each render.
     if (this.room) return this.render();
     void this.loadPeople();
@@ -321,7 +324,7 @@ class Board {
     } catch (e) {
       if (this.detail?.id === id) this.detail.data = asUiError(e);
     }
-    if (!this.stopped) this.render();
+    this.render();
   }
 
   /** Read again at each card: someone may have joined the room since. */
@@ -333,7 +336,7 @@ class Board {
     ]);
     const members = Array.isArray(room?.members) ? room.members.filter((m) => typeof m?.name === "string") : [];
     this.people = { host: typeof host === "string" ? host : "", members, canInvite: relayUp };
-    if (this.detail && !this.stopped) this.render();
+    if (this.detail) this.render();
   }
 
   /** Tasks whose assignee is being saved: their picker waits, so the one before is always what bd holds. */
@@ -478,6 +481,14 @@ class Board {
     return bead ? { bead, comments: [] } : { kind: "failed", message: "This task isn't in what the host has shared." };
   }
 
+  get openTask(): string | null {
+    return this.detail?.id ?? null;
+  }
+
+  closeTask(): Promise<boolean> {
+    return this.detail ? this.close() : Promise.resolve(true);
+  }
+
   /** False when the canvas couldn't save, so the panel stays open. */
   private async close(): Promise<boolean> {
     if (!(await this.closeCanvas())) return false;
@@ -485,6 +496,7 @@ class Board {
     this.draft = "";
     this.render();
     this.presentation?.close();
+    taskMoved();
     return true;
   }
 
@@ -558,7 +570,7 @@ class Board {
     if (id === null || !beads.length) return;
     landing = null;
     if (!beads.some((b) => b.id === id)) return;
-    if (this.room) this.landingCanvas = id;
+    if (this.room && landingInvite) this.landingCanvas = id;
     void this.open(id);
   }
 
@@ -603,7 +615,7 @@ class Board {
     if (this.canvas === c) this.canvas = null;
     // Its picture is redrawn from what was saved.
     this.forgetPreview(`${c.bead}/${c.canvas}`);
-    if (!this.stopped) this.render();
+    this.render();
     return true;
   }
 
@@ -740,6 +752,8 @@ class Board {
   }
 
   render() {
+    // A stopped board is gone: a read or canvas close that answers late must not draw it.
+    if (this.stopped) return;
     keepingScroll(this.el, () => this.renderContent());
   }
 
@@ -1083,22 +1097,17 @@ class Board {
   private references(text: string): (HTMLElement | string)[] {
     const beads = this.beads ?? [];
     const byId = new Map(beads.map((b) => [b.id, b]));
-    return codeRuns(text, (plain) => memoryReferences(plain, this.links.memory, (part) => taskTextRuns(part, new Set(byId.keys())).map((run) => {
+    return codeRuns(text, (plain) => prText(plain, this.project.id, (plain) => memoryReferences(plain, this.links.memory, (part) => taskTextRuns(part, new Set(byId.keys())).map((run) => {
       if (run.kind === "text") return run.text;
       if (run.kind === "code") return codeChip(run.text);
-      if (run.kind === "bead") {
-        const pill = this.identityPill(byId.get(run.text)!, byId);
-        pill.classList.add("task-reference");
-        return pill;
+      if (run.kind === "pr") {
+        const ref = prReferences(run.url).find(r => r.kind === "pr");
+        return ref?.kind === "pr" ? prPill({ ...ref, text: run.text }, this.project.id, this.call) : run.text;
       }
-      const pill = h("button", { type: "button", class: "chip task-reference pr-pill", title: `Open ${run.text} on GitHub` }, icon(GitPullRequest, 12), run.text);
-      pill.addEventListener("pointerdown", (e) => e.stopPropagation());
-      pill.addEventListener("click", (e) => {
-        e.stopPropagation();
-        if (run.kind === "pr") void this.call("open_url", { url: run.url }).catch((err) => this.toast(`Couldn't open the link: ${asUiError(err).message}`));
-      });
+      const pill = this.identityPill(byId.get(run.text)!, byId);
+      pill.classList.add("task-reference");
       return pill;
-    }), this.project.id));
+    }), this.project.id), this.call));
   }
 
   private card(b: Bead, byId: Map<string, Bead>): HTMLElement {
@@ -1483,8 +1492,9 @@ class Board {
           { class: "mentions-list" },
           ...found.map((m) => {
             const expanded = this.expandedMentions.has(m.key);
-            const jump = h("button", { type: "button", class: "mention-jump", "data-msg": m.key, title: "Show in chat", "aria-label": `Show ${m.who}'s message in chat` }, "msg");
-            jump.addEventListener("click", () => this.links.show(m.key));
+            const jump = messagePill(m.key, (key) => this.links.show(key));
+            jump.classList.add("mention-jump");
+            jump.dataset.msg = m.key;
             const snippet = h("span", { class: "snippet" }, ...pills(m.parts));
             const bodyId = `mention-${encodeURIComponent(id)}-${encodeURIComponent(m.key)}`;
             const item = h("button", { type: "button", class: "mention-expand", "data-msg": m.key, "aria-expanded": String(expanded), "aria-label": `Message from ${m.who}: ${snippet.textContent}`, "aria-controls": bodyId }, snippet);
@@ -1664,11 +1674,30 @@ function when(iso: string): string {
 }
 
 let current: Board | null = null;
-/** The card the next board to list its beads opens on: from an invite link's `b=`. */
+/** The card the next board to list its beads opens on: from an invite link's `b=`, or ⌘← going back to it. */
 let landing: string | null = null;
+/** Whether `landing` came from an invite, whose canvas opens with the card. */
+let landingInvite = false;
 
-export function landOn(bead: string) {
+export function landOn(bead: string, invite = true) {
   landing = bead;
+  landingInvite = invite;
+}
+
+let taskMoved: () => void = () => {};
+/** Tell `fn` when the shown board opens or closes a card (⌘← records it as a place). */
+export function onBoardTask(fn: () => void) {
+  taskMoved = fn;
+}
+
+/** The card open on the shown board, for `project`. */
+export function boardTask(project: string): string | null {
+  return current?.project.id === project ? current.openTask : null;
+}
+
+/** Close the shown board's card, as its X does. */
+export function closeBoardTask() {
+  void current?.closeTask();
 }
 
 function sameMentions(found: BeadMention[], drawn: BeadMention[]): boolean {
