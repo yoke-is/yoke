@@ -18,8 +18,8 @@ const throttle = { kind: "sharing_throttled", message };
 const openRoom = { online: true, hold: false, members: [], held: [] };
 const project = (id: string): Project => ({ id, name: "Site", folder: "/work", kitchen: { host: "local", name: "site" } });
 const find = (label: string) => [...document.querySelectorAll("button")].find((b) => b.textContent === label);
-function mount(p: Project, bead?: string) {
-  const draw = () => document.body.replaceChildren(roomFacts(p, bead));
+function mount(p: Project, bead?: string, canvas?: string) {
+  const draw = () => document.body.replaceChildren(roomFacts(p, bead, canvas));
   app.render.mockImplementation(draw);
   draw();
 }
@@ -274,6 +274,21 @@ it("emails an invite with the picked role through the host's mail app, and asks 
   find("Email invite")!.click();
   await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent?.trim()).toBe("Invite for ada@example.com is open in your mail app. They join as Owner. Whoever opens it first can join, so send it only to them."));
   expect(app.call).toHaveBeenCalledWith("room_invite_email", { id: p.id, name: "Site", email: "ada@example.com", role: "owner", bead: "card-2" });
+});
+
+it("opened from a canvas, copies and emails a link that opens on that canvas", async () => {
+  const copy = vi.fn(async () => {});
+  vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
+  app.call.mockImplementation(async (cmd: string, a: { role: string }) => (cmd === "room_view" ? openRoom : cmd === "room_links" ? [] : cmd === "room_link" ? link(a.role) : null));
+  const p = project("sharing-canvas");
+  mount(p, "card-2", "c2");
+  await vi.waitFor(() => expect(inCard("Collaborator", "Create secret link")).toBeDefined());
+  inCard("Collaborator", "Create secret link")!.click();
+  await vi.waitFor(() => expect(copy).toHaveBeenCalledWith("https://example.test/join/r#k=K&i=collaborator&b=card-2&c=c2"));
+  await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("Collaborator link copied. It opens on this canvas of card-2."));
+  document.querySelector<HTMLInputElement>("input.room-email")!.value = "ada@example.com";
+  find("Email invite")!.click();
+  await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("room_invite_email", { id: p.id, name: "Site", email: "ada@example.com", role: "collaborator", bead: "card-2", canvas: "c2" }));
 });
 
 it("keeps a half-typed address and its focus through a redraw, and clears it once the invite is open", async () => {

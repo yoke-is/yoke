@@ -544,8 +544,8 @@ class Board {
           onSent: this.room ? undefined : (dir, picture) => this.sentCanvas(id, dir, picture),
           // A guest's Send goes through the host, like a message: Admit and Hold apply.
           askHost: this.room ? () => this.call("guest_canvas_ask", { id: this.project.id, bead: id, canvas: name }) : undefined,
-          // Invite people, from this card: its link opens on this card.
-          onShare: this.room ? undefined : () => void import("./components/dialogs").then((m) => m.openDialog("invite", this.project.id, id)),
+          // Invite people, from this canvas: its link opens on this canvas of this card.
+          onShare: this.room ? undefined : () => void import("./components/dialogs").then((m) => m.openDialog("invite", this.project.id, id, name)),
           live,
         });
         this.canvas = panel;
@@ -602,7 +602,9 @@ class Board {
           this.render();
           if (this.landingCanvas === bead) {
             this.landingCanvas = null;
-            if (got?.length) void this.openCanvas(bead, got[0]);
+            // The link's canvas only if the host lists it: the link is anyone's to edit.
+            if (got?.length) void this.openCanvas(bead, got.find((c) => c === landingCanvasId) ?? got[0]);
+            landingCanvasId = null;
           }
         });
     }
@@ -1693,10 +1695,13 @@ let current: Board | null = null;
 let landing: string | null = null;
 /** Whether `landing` came from an invite, whose canvas opens with the card. */
 let landingInvite = false;
+/** The canvas an invite link named (`c=`): opened if the host lists it, else the card's first. */
+let landingCanvasId: string | null = null;
 
-export function landOn(bead: string, invite = true) {
+export function landOn(bead: string, invite = true, canvas: string | null = null) {
   landing = bead;
   landingInvite = invite;
+  landingCanvasId = canvas;
 }
 
 let taskMoved: () => void = () => {};
