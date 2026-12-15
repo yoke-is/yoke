@@ -1,4 +1,7 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { beginEmail, resumeParam, resumeUrl, verifyEmail, ensureOrganization, errorCode, mountEmailPage, mountExistingSession, passProtectCheck, fitTurnstile } from '../relay/src/sign-in-client.js';
 
@@ -57,6 +60,18 @@ describe('hosted email sign-in', () => {
     expect(resumeUrl(ios, issuer, 'desktop')).toBe(ios);
     for (const url of [ios.replace('is.yoke.ios', 'is.yoke.evil'), ios.replace('%2Foauth%2Fcallback', '%2Fother'), ios.replace('is.yoke.ios%3A', 'is.yoke.ios%3A%2F%2Fevil.test')])
       expect(() => resumeUrl(url, issuer, 'desktop'), url).toThrow('invalid_resume');
+  });
+  it('resumes the redirect each app that shares the client id actually sends', () => {
+    // Read from the apps' own source, so a changed redirect fails here instead of at sign-in.
+    const source = (path: string) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', path), 'utf8');
+    const ios = /pub const REDIRECT: &str = "([^"]+)";/.exec(source('src-tauri-ios/src/auth.rs'))?.[1];
+    const desktop = /let redirect = format!\("([^"]+)"\);/.exec(source('src-tauri/src/auth.rs'))?.[1]?.replace('{port}', '50999');
+    expect([ios, desktop]).toEqual(['is.yoke.ios:/oauth/callback', 'http://127.0.0.1:50999/callback']);
+    const issuer = 'https://accepted-rattler-8017.clerk.accounts.dev';
+    for (const redirect of [ios!, desktop!]) {
+      const url = `${issuer}/oauth/authorize?client_id=desktop&response_type=code&redirect_uri=${encodeURIComponent(redirect)}`;
+      expect(resumeUrl(url, issuer, 'desktop'), redirect).toBe(url);
+    }
   });
   it('refuses every other resume target, so the page is not an open redirect', () => {
     const issuer = 'https://accepted-rattler-8017.clerk.accounts.dev';
