@@ -5,7 +5,7 @@ export const TOAST_MS = 4000;
 
 let current: HTMLElement | null = null;
 
-export function toast(text: string) {
+export function toast(text: string): HTMLElement {
   current?.remove();
   const el = h("div", { class: "toast", role: "status" }, text);
   current = el;
@@ -14,4 +14,5 @@ export function toast(text: string) {
     el.remove();
     if (current === el) current = null;
   }, TOAST_MS);
+  return el;
 }

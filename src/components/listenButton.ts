@@ -100,12 +100,15 @@ export function say(text: string) {
 // ▶ and Test voice in the voice menus: a reading in progress stops, then the core says its fixed
 // preview line. A refusal (stopped, AI Enabled off, too many previews) is announced and shown in
 // a toast, which Settings and the chat's menus both show; the reading has stopped all the same, as
-// a press of Stop would.
+// a press of Stop would. The live region announces a repeat, which a new toast may not, so the
+// toast stays silent rather than say it twice.
 setVoicePreview((voice, rate) => {
   shared().stop();
   speaker.preview(voice, rate).catch((err: Error) => {
     say(err.message);
-    toast(err.message);
+    const shown = toast(err.message);
+    shown.removeAttribute("role");
+    shown.setAttribute("aria-hidden", "true");
   });
 });
 
