@@ -75,8 +75,30 @@ expect allow "cargo run --bin=yoke-chat 2>&1"
 expect block "if false; then :; elif cargo run; then :; fi"
 expect block "! cargo run"
 expect block "bash -l -c \"cargo run\""
-# Known false positive, not a requirement: flip to allow once splitting honours quotes.
-expect block "git commit -m \"Refuse; cargo run now\""
+# Separators inside quotes don't start a new command: prose, regexes and quoted arguments.
+expect allow "git commit -m \"Refuse; cargo run now\""
+expect allow "bd comments add yoke-x \"To check it, run (target/debug/yoke) by hand\""
+expect allow "gh pr comment 1 --body 'steps: cd src-tauri && target/debug/yoke'"
+expect allow "pgrep -fl 'yoke-chat|target/debug/yoke'"
+expect allow "check 'x; cargo run' block && check \"a | target/debug/yoke\" block"
+expect allow "echo \"it's fine; cargo run\""
+# A shell's -c string is still split into its commands, and a $( inside quotes still runs.
+expect block "bash -c \"cd src-tauri && target/debug/yoke\""
+expect block "sh -c 'echo hi; cargo run'"
+expect block "eval \"echo hi; cargo run\""
+expect block "bash -c \"echo 'a; b'; target/debug/yoke\""
+expect block "echo \"\$(target/debug/yoke)\""
+expect block "echo \"done\" && target/debug/yoke"
+expect block "out=\"\$(cd src-tauri && cargo run 2>&1)\""
+expect block "echo \"\`cd src-tauri; cargo run\`\""
+expect block "bash -o pipefail -c \"cd src-tauri; cargo run\""
+expect block "bash -euo pipefail -c 'cd src-tauri; cargo run'"
+expect block $'git commit -m "subject\n\nbody" && cargo run'
+expect block $'echo hi # it\'s\ncd src-tauri; cargo run'
+expect block "echo \\\" ; target/debug/yoke"
+# A newline always ends a command and later lines ignore quotes, so heredoc bodies stay checked:
+# a line of multi-line quoted text that starts with a launch is refused too (a known false positive).
+expect block $'bd create --description "first line\ntarget/debug/yoke on its own line"'
 expect allow "cargo tauri dev" YOKE_AGENT_MAY_OPEN_APP=1
 # The hook may exit before reading its input; a long command makes that certain, and the
 # verdict is still the hook's own, not the feeding jq's broken pipe.
