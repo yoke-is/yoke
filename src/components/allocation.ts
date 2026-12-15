@@ -4,7 +4,7 @@
 import { call, render, state } from "../app";
 import { button, h } from "../dom";
 import { isRemoteAgent } from "../logic";
-import { type Allocation, type Shares, badgeText, moveDivider, parseShare, placeLabels, setShare, shareText, sharesFor } from "../allocationLogic";
+import { type Allocation, type CapacityAnswer, type Shares, badgeText, moveDivider, nextCapacity, parseShare, placeLabels, setShare, shareText, sharesFor } from "../allocationLogic";
 import { closeX } from "./closeX";
 
 const KEY = "yoke.allocation";
@@ -16,6 +16,8 @@ let open = false;
 let shown: { scrim: HTMLElement; body: HTMLElement } | null = null;
 /** The project whose share is being typed. */
 let editing: string | null = null;
+/** Capacity requests made so far; an answer to an older one is dropped. */
+let asks = 0;
 
 function projects() {
   return state.projects.filter((p) => !isRemoteAgent(p));
@@ -68,16 +70,13 @@ export function allocationBadge(id: string): HTMLElement | null {
 
 export function openAllocation() {
   open = true;
-  // Ask again on every open: Macs come and go. The last estimate shows until this one arrives,
-  // and stays when no Mac answers, or when some didn't and the rest add up to less: a Mac that
-  // missed one probe shouldn't shrink every Concierge's budget.
-  call<{ capacity?: number; complete?: boolean; hosts?: { capacity?: number | null }[] }>("capacity_estimate")
+  // Ask again on every open: Macs come and go. The last estimate shows until this one arrives;
+  // only the newest request's answer counts.
+  const asked = ++asks;
+  call<CapacityAnswer>("capacity_estimate")
     .then((r) => {
-      const answered = (r?.hosts ?? []).filter((h) => typeof h.capacity === "number").length;
-      if (!answered || typeof r?.capacity !== "number" || r.capacity < 1) return;
-      const last = load();
-      if (r.complete === false && last.agents !== null && r.capacity < last.agents) return;
-      if (last.agents !== r.capacity || last.macs !== answered) save({ ...last, agents: r.capacity, macs: answered });
+      const next = asked === asks ? nextCapacity(load(), r) : null;
+      if (next) save({ ...load(), ...next });
     })
     .catch(() => {})
     .finally(render);
