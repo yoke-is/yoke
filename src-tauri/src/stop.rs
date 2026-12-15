@@ -1038,6 +1038,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "guest_canvas_send",
     "guest_canvas_cursor",
     "open_url",
+    "open_spoken_content",
     "open_in_app",
     "get_settings",
     "ai_status",
