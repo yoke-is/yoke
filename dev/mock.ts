@@ -1576,6 +1576,11 @@ mockIPC(async (cmd, args) => {
           { name: "GitHub Actions", evidence: "Workflow candidate: Deploy search", candidate: true },
         ],
         instructions: null, warnings: [], needs_instructions: params.get("shipping") === "unknown",
+        knightwatch: params.get("shipping") === "unknown" ? [] : [
+          { pr: 131, state: "changes_requested", reviewed_sha: "c92d8104e1", at: "2026-12-14T09:12:00Z", current_head: "c92d8104e1", stale: false, unchecked: false, reasons: ["The final editor requested changes."], probes: ["The session token reaches the query log."] },
+          { pr: 129, state: "approved", reviewed_sha: "a18e490b77", at: "2026-12-13T17:40:00Z", current_head: "f03b2c19d4", stale: true, unchecked: false, reasons: [], probes: [] },
+          { pr: 127, state: "failed", reviewed_sha: "77d01e2a9c", at: "2026-12-13T11:05:00Z", current_head: null, stale: false, unchecked: false, reasons: ["Missing accepted output for aggregator."], probes: [] },
+        ],
       };
     default:
       throw { kind: "failed", message: `mock: no handler for ${cmd}` };
