@@ -159,6 +159,13 @@ it("keeps a run between its column and a title close beside it", () => {
   // Wide enough for thirds: the third nearest the column, at least 6px from it.
   expect(runX(routeUpperLink(source, right, [right, child, { ...abutting, right: 468 }], { x: 0, y: 0 }))).toBe(474);
   expect(runX(routeUpperLink(source, right, [right, child, { ...abutting, right: 450 }], { x: 0, y: 0 }))).toBe(470);
+  // The same on a run after its column, to the source's left.
+  const left = { left: 100, right: 180, top: 100, bottom: 124 };
+  const leftChild = { left: 80, right: 200, top: 140, bottom: 164 };
+  const near = { left: 200, right: 280, top: 140, bottom: 164 };
+  expect(runX(routeUpperLink(source, left, [left, leftChild, near], { x: 0, y: 0 }))).toBe(200);
+  expect(runX(routeUpperLink(source, left, [left, leftChild, { ...near, left: 208 }], { x: 0, y: 0 }))).toBe(204);
+  expect(runX(routeUpperLink(source, left, [left, leftChild, { ...near, left: 230 }], { x: 0, y: 0 }))).toBe(210);
 });
 
 it("moves a link's label along its link to the nearest place clear of titles and labels", () => {
