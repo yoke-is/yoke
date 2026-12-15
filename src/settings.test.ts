@@ -235,6 +235,10 @@ describe("Settings: Memory", () => {
       const label = (id: string) => el.querySelector<HTMLInputElement>(`input[name="sparkle_${id}"]`)!.closest("label")!.textContent;
       expect(label("p1")).toMatch(/chat \(approve agents in Memory\)$/);
       expect(label("p2")).toMatch(/chat \+ agents$/);
+      for (const id of ["p1", "p2"]) {
+        const box = el.querySelector<HTMLInputElement>(`input[name="sparkle_${id}"]`)!;
+        expect(box.getAttribute("aria-label")?.startsWith(label(id)!.trim())).toBe(true);
+      }
     } finally {
       el.remove();
     }
