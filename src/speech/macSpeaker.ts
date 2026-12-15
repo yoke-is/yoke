@@ -64,15 +64,22 @@ export function macSpeaker(call: Call, listen: Listen): Speaker {
   };
 }
 
-type Charge = { status: "ok"; balance_units: number } | { status: "ai_off" | "no_credits" | "unavailable" | "superseded" };
+type Charge = { status: "ok"; balance_units: number } | { status: "ai_off" | "no_credits" | "unavailable" | "too_long" };
 
 /** Debits the credit ledger for one start of a reply's playback. */
 export function chargeMeter(call: Call): SpeechMeter {
   return {
     async authorize(req): Promise<MeterReply> {
-      const charge = await call<Charge>("tts_charge", { replyKey: req.reply, chars: req.chars });
+      let charge: Charge;
+      try {
+        charge = await call<Charge>("tts_charge", { replyKey: req.reply, chars: req.chars });
+      } catch (err) {
+        const e = err as { kind?: unknown; message?: unknown } | null;
+        if (e?.kind === "stopped" && typeof e.message === "string") return { ok: false, reason: "stopped", notice: e.message };
+        throw err;
+      }
       if (charge?.status === "ok") return { ok: true };
-      if (charge?.status === "ai_off" || charge?.status === "no_credits" || charge?.status === "superseded") return { ok: false, reason: charge.status };
+      if (charge?.status === "ai_off" || charge?.status === "no_credits" || charge?.status === "too_long") return { ok: false, reason: charge.status };
       return { ok: false, reason: "unavailable" };
     },
   };
