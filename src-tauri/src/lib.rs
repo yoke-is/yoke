@@ -47,6 +47,7 @@ pub mod pinned;
 pub mod preamble;
 pub mod presence;
 mod presence_media;
+pub mod products;
 pub mod pull_requests;
 pub mod quote;
 pub mod relay;
@@ -112,6 +113,7 @@ const HOST_ONLY: &[&str] = &[
     "site_deploy",
     "site_take_down",
     "site_roll_back",
+    "products",
     "starter_ci_state",
     "starter_ci_open",
     "starter_ci_close",
@@ -1074,13 +1076,63 @@ async fn site_deploy(
             by: deployer(),
             commit: site_deploy::commit_of(std::path::Path::new(&p.folder)),
         };
-        Ok(site_deploy::log_by(
+        let entry = site_deploy::log_by(
             b.store(),
             &id,
             "deploy",
             &outcome,
             limit_move::now_secs(),
             &who,
+        );
+        screenshot(b.store(), &entry, &stop);
+        Ok(entry)
+    })
+    .await
+}
+
+/// Screenshot the page a deploy or rollback put live, on its own thread so the deploy's answer
+/// doesn't wait for it; a screenshot that fails leaves the product without a thumbnail.
+fn screenshot(store: &Store, entry: &site_deploy::Entry, stop: &Arc<stop::Stop>) {
+    if !entry.ok || entry.url.is_none() || stop.is_stopped() {
+        return;
+    }
+    let (store, entry, stop) = (
+        Store::new(store.dir().to_path_buf()),
+        entry.clone(),
+        Arc::clone(stop),
+    );
+    // one-shot: one screenshot of a fresh preview, ended by the global stop
+    std::thread::spawn(move || {
+        let stopped = || stop.is_stopped();
+        products::refresh(&store, &entry, &stopped, &|url, out| {
+            products::shoot_with_browser(url, out, &stopped)
+        });
+    });
+}
+
+/// The products deployed from Yoke, or one project's, each with the relay's word on its state
+/// and its screenshot.
+#[tauri::command]
+async fn products(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    project: Option<String>,
+) -> R<Vec<products::Product>> {
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        let projects = b.store().load_projects()?.unwrap_or_default();
+        // The Deploy tab's own read of each preview's state; none while everything is stopped.
+        let relay = |id: &str| {
+            (!stop.is_stopped())
+                .then(|| site_deploy::pack_at(&relay::base(), &relay::clerk_token(), id))
+                .flatten()
+                .map(|p| p.state)
+        };
+        Ok(products::list(
+            b.store(),
+            &projects,
+            project.as_deref(),
+            &relay,
         ))
     })
     .await
@@ -1099,7 +1151,12 @@ fn deployer() -> Option<String> {
 
 /// Re-point a project's preview to the upload before the live one. Rolling back again undoes it.
 #[tauri::command]
-async fn site_roll_back(b: State<'_, Bridge>, id: String) -> R<site_deploy::Entry> {
+async fn site_roll_back(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+) -> R<site_deploy::Entry> {
+    let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
         b.store().get_project(&id)?;
         let outcome = site_deploy::roll_back_at(&relay::base(), &relay::clerk_token(), &id);
@@ -1107,14 +1164,16 @@ async fn site_roll_back(b: State<'_, Bridge>, id: String) -> R<site_deploy::Entr
             by: deployer(),
             commit: None,
         };
-        Ok(site_deploy::log_by(
+        let entry = site_deploy::log_by(
             b.store(),
             &id,
             "roll_back",
             &outcome,
             limit_move::now_secs(),
             &who,
-        ))
+        );
+        screenshot(b.store(), &entry, &stop);
+        Ok(entry)
     })
     .await
 }
@@ -1217,13 +1276,17 @@ async fn site_take_down(b: State<'_, Bridge>, id: String) -> R<site_deploy::Entr
     blocking(&b, move |b| {
         b.store().get_project(&id)?;
         let outcome = site_deploy::take_down_at(&relay::base(), &relay::clerk_token(), &id);
-        Ok(site_deploy::log(
+        let entry = site_deploy::log(
             b.store(),
             &id,
             "take_down",
             &outcome,
             limit_move::now_secs(),
-        ))
+        );
+        if outcome == site_deploy::Outcome::TakenDown {
+            products::forget(b.store(), &id);
+        }
+        Ok(entry)
     })
     .await
 }
@@ -4107,6 +4170,7 @@ pub fn run() {
             site_deploy,
             site_take_down,
             site_roll_back,
+            products,
             starter_ci_state,
             starter_ci_open,
             starter_ci_close,
