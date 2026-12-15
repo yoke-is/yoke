@@ -76,6 +76,10 @@ describe("@-mentions in the composer", () => {
     type("@reviewer18 hi", 3);
     backspace();
     expect(text.value).toBe(" hi");
+    // With a modifier (Cmd deletes the line), Backspace is the box's own.
+    type("ask @improver", "ask @improver".length);
+    expect(text.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", metaKey: true, bubbles: true, cancelable: true }))).toBe(true);
+    expect(text.value).toBe("ask @improver");
     // Elsewhere Backspace is the box's own, one character at a time.
     type("@improver hi", "@improver hi".length);
     expect(backspace()).toBe(true);
