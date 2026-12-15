@@ -34,6 +34,13 @@ After a staging deploy, check the sign-in page the way the app reaches it, throu
 URL, not the bare `/sign-in` (it can render while the real flow lands elsewhere). From the repo root:
 `YOKE_CLERK_ISSUER=… YOKE_CLERK_CLIENT_ID=… node scripts/clerk-sign-in-e2e.mjs probe <profileDir> <shotPrefix>`.
 
+Then re-check multiplayer with two Clerk test-mode accounts on different teams. Sign each in with
+`YOKE_TOKEN_OUT=<new file> node scripts/clerk-sign-in-e2e.mjs app <name+clerk_test@…> <profileDir> <shotPrefix>`.
+Then, before the tokens expire, run `node relay/scripts/project-smoke.mjs <host file> <guest file>`
+and delete both files. It shares a project room, joins it as a Viewer whose sends are refused,
+moves the guest up to Collaborator on its open socket, and passes frames both ways. It targets
+staging only and prints no tokens. `relay/scripts/smoke.mjs` covers the older same-team flow.
+
 The Clerk and APNs settings live in the Cloudflare dashboard. `keep_vars = true` in `wrangler.toml` keeps
 them through a deploy; without it a deploy would replace them with the file's (none) and switch room
 sign-in off.
