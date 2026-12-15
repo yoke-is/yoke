@@ -1,104 +1,20 @@
 [
-  {
-    "name": "an image on its own line is drawn",
-    "text": "Here:\n![A](data:image/png;base64,aGVsbG8=)\n",
-    "drawn": [
-      "A"
-    ]
-  },
-  {
-    "name": "an image inside a three-backtick fence is code",
-    "text": "```\n![A](data:image/png;base64,aGVsbG8=)\n```\n![B](data:image/png;base64,aGVsbG8=)",
-    "drawn": [
-      "B"
-    ]
-  },
-  {
-    "name": "a four-backtick fence holds a three-backtick line",
-    "text": "````pasted\n```sh\n![A](data:image/png;base64,aGVsbG8=)\n````\n![B](data:image/png;base64,aGVsbG8=)",
-    "drawn": [
-      "B"
-    ]
-  },
-  {
-    "name": "a longer closer closes a shorter fence",
-    "text": "```\n![A](data:image/png;base64,aGVsbG8=)\n`````\n![B](data:image/png;base64,aGVsbG8=)",
-    "drawn": [
-      "B"
-    ]
-  },
-  {
-    "name": "a tilde fence closes only on tildes",
-    "text": "~~~\n```\n![A](data:image/png;base64,aGVsbG8=)\n~~~\n![B](data:image/png;base64,aGVsbG8=)",
-    "drawn": [
-      "B"
-    ]
-  },
-  {
-    "name": "an unclosed fence runs to the end",
-    "text": "```\n![A](data:image/png;base64,aGVsbG8=)",
-    "drawn": []
-  },
-  {
-    "name": "an indented image line is drawn",
-    "text": "  ![A](data:image/jpeg;base64,aGVsbG8=)",
-    "drawn": [
-      "A"
-    ]
-  },
-  {
-    "name": "an image in a format chat doesn't show stays text",
-    "text": "![A](data:image/svg+xml;base64,aGVsbG8=)",
-    "drawn": []
-  },
-  {
-    "name": "CRLF line endings",
-    "text": "```\r\n![A](data:image/png;base64,aGVsbG8=)\r\n```\r\n![B](data:image/png;base64,aGVsbG8=)\r\n",
-    "drawn": [
-      "B"
-    ]
-  },
-  {
-    "name": "a closer with text after its marks still closes",
-    "text": "```\n![A](data:image/png;base64,aGVsbG8=)\n```text\n![B](data:image/png;base64,aGVsbG8=)",
-    "drawn": [
-      "B"
-    ]
-  },
-  {
-    "name": "a shorter line inside a four-backtick fence doesn't close it",
-    "text": "````\n```\n![A](data:image/png;base64,aGVsbG8=)\n```\n![B](data:image/png;base64,aGVsbG8=)\n````\n![C](data:image/png;base64,aGVsbG8=)",
-    "drawn": [
-      "C"
-    ]
-  },
-  {
-    "name": "a tilde line inside a backtick fence doesn't close it",
-    "text": "```\n~~~\n![A](data:image/png;base64,aGVsbG8=)\n```\n![B](data:image/png;base64,aGVsbG8=)",
-    "drawn": [
-      "B"
-    ]
-  },
-  {
-    "name": "an empty alt is drawn",
-    "text": "![](data:image/png;base64,aGVsbG8=)",
-    "drawn": [
-      ""
-    ]
-  },
-  {
-    "name": "a ] in the alt stays text",
-    "text": "![a]b](data:image/png;base64,aGVsbG8=)",
-    "drawn": []
-  },
-  {
-    "name": "three = of padding stays text",
-    "text": "![A](data:image/png;base64,aGVsbG8===)",
-    "drawn": []
-  },
-  {
-    "name": "padding alone stays text",
-    "text": "![A](data:image/png;base64,=)",
-    "drawn": []
-  }
+  {"name": "an image on its own line is drawn", "text": "Here:\n![A](data:image/png;base64,aGVsbG8=)\n", "drawn": ["A"]},
+  {"name": "an image inside a three-backtick fence is code", "text": "```\n![A](data:image/png;base64,aGVsbG8=)\n```\n![B](data:image/png;base64,aGVsbG8=)", "drawn": ["B"]},
+  {"name": "a four-backtick fence holds a three-backtick line", "text": "````pasted\n```sh\n![A](data:image/png;base64,aGVsbG8=)\n````\n![B](data:image/png;base64,aGVsbG8=)", "drawn": ["B"]},
+  {"name": "a longer closer closes a shorter fence", "text": "```\n![A](data:image/png;base64,aGVsbG8=)\n`````\n![B](data:image/png;base64,aGVsbG8=)", "drawn": ["B"]},
+  {"name": "a tilde fence closes only on tildes", "text": "~~~\n```\n![A](data:image/png;base64,aGVsbG8=)\n~~~\n![B](data:image/png;base64,aGVsbG8=)", "drawn": ["B"]},
+  {"name": "an unclosed fence runs to the end", "text": "```\n![A](data:image/png;base64,aGVsbG8=)", "drawn": []},
+  {"name": "an indented image line is drawn", "text": "  ![A](data:image/jpeg;base64,aGVsbG8=)", "drawn": ["A"]},
+  {"name": "an image in a format chat doesn't show stays text", "text": "![A](data:image/svg+xml;base64,aGVsbG8=)", "drawn": []},
+  {"name": "CRLF line endings", "text": "```\r\n![A](data:image/png;base64,aGVsbG8=)\r\n```\r\n![B](data:image/png;base64,aGVsbG8=)\r\n", "drawn": ["B"]},
+  {"name": "a closer with text after its marks still closes (chat is lenient here, unlike CommonMark)", "text": "```\n![A](data:image/png;base64,aGVsbG8=)\n```text\n![B](data:image/png;base64,aGVsbG8=)", "drawn": ["B"]},
+  {"name": "a shorter line inside a four-backtick fence doesn't close it", "text": "````\n```\n![A](data:image/png;base64,aGVsbG8=)\n```\n![B](data:image/png;base64,aGVsbG8=)\n````\n![C](data:image/png;base64,aGVsbG8=)", "drawn": ["C"]},
+  {"name": "a tilde line inside a backtick fence doesn't close it", "text": "```\n~~~\n![A](data:image/png;base64,aGVsbG8=)\n```\n![B](data:image/png;base64,aGVsbG8=)", "drawn": ["B"]},
+  {"name": "an empty alt is drawn", "text": "![](data:image/png;base64,aGVsbG8=)", "drawn": [""]},
+  {"name": "a ] in the alt stays text", "text": "![a]b](data:image/png;base64,aGVsbG8=)", "drawn": []},
+  {"name": "three = of padding stays text", "text": "![A](data:image/png;base64,aGVsbG8===)", "drawn": []},
+  {"name": "padding alone stays text", "text": "![A](data:image/png;base64,=)", "drawn": []},
+  {"name": "an empty base64 body stays text", "text": "![A](data:image/png;base64,)", "drawn": []},
+  {"name": "= in the middle of the body stays text", "text": "![A](data:image/png;base64,aGVs=bG8=)", "drawn": []}
 ]
