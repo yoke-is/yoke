@@ -303,7 +303,7 @@ fn digest(v: &serde_json::Value) -> u64 {
 
 /// Every byte but the URL's unreserved ones as `%XX`, so a name can't end
 /// or split the fragment.
-fn percent_encode(s: &str) -> String {
+pub(crate) fn percent_encode(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {

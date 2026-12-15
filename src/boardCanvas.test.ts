@@ -662,7 +662,7 @@ describe("a card's canvases in a room", () => {
     await vi.waitFor(() => expect(el.querySelector(".drawer .canvases h3")?.textContent).toBe("Canvases (2)"));
     el.querySelector<HTMLElement>('.canvas-thumb[data-canvas="c2"]')!.click();
     await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
-    expect(el.querySelector(".canvas-status")?.textContent).toBe("Shared live with the room. The host's Mac keeps the file.");
+    expect(el.querySelector(".canvas-status")?.textContent).toBe("Shared live with the project. The host's Mac keeps the file.");
     expect(addButton(el).hidden).toBe(true);
     const drawn: unknown[] = [];
     editor.mounts[0].link!.onRemote((els) => drawn.push(...els));

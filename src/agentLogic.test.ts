@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cooksOf, enterFailed, typedOutcome, agentName, retireQuestion, agentTone, blockReason, heldLine, inYokeWords, notTakingTickets, stateWord, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, toneColor, agentColor, colorWhy, unknownTickets, workingLine, leadingBead, taskBead, claimsOf } from "./agentLogic";
+import { cooksOf, enterFailed, typedOutcome, agentName, retireQuestion, agentTone, blockReason, heldDetails, heldLine, inYokeWords, notTakingTickets, stateWord, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, toneColor, agentColor, colorWhy, unknownTickets, workingLine, leadingBead, taskBead, claimsOf } from "./agentLogic";
 import { readFileSync } from "node:fs";
 import type { AgentState } from "./logic";
 
@@ -218,10 +218,31 @@ describe("an agent kitchen stopped handing tickets to", () => {
   it("leaves a real block blocked, with kitchen's reason when it gives one", () => {
     const prompt = { ...GUEST_STALL, state: "busy", blocked: { reason: "Claude blocked, needs approval: Bash(rm -rf build)" } };
     expect([notTakingTickets(prompt), agentTone(prompt), stateWord(prompt)]).toEqual([false, "blocked", "blocked"]);
-    expect(heldLine(prompt)).toBe("Blocked: Claude blocked, needs approval: Bash(rm -rf build)");
+    expect(heldLine(prompt)).toBe("Needs your OK: Bash(rm -rf build)");
+    expect(heldLine({ blocked: { reason: "permission prompt" } })).toBe("Blocked: permission prompt");
     expect(heldLine({ blocked: true })).toBe("");
     expect(heldLine({ blocked: null })).toBe("");
     expect(blockReason({ blocked: " waiting on a login " })).toBe("waiting on a login");
+  });
+});
+
+describe("a held agent's row, in plain words", () => {
+  const MOD = "Claude Code 2.1.347 did not load kitchen's delivery mod within 30 seconds, so it can't receive tickets. Mods need Claude Code 2.1.287 or later, and --safe-mode, --bare, disableAllHooks and an organization's allowManagedModsOnly turn them off. Claude may also be waiting at a popup: check with kitchen peek. A session started by an older kitchen loads the mod when /reload-plugins is run in it.";
+  const DELIVERY = "Kitchen could not confirm delivery of ticket 4dd3738d. Run kitchen peek eng1 to look at its screen.";
+
+  it("says what is wrong and the one thing to do, not kitchen's text", () => {
+    expect(heldLine({ blocked: { id: "startup", reason: MOD } })).toBe("Didn't finish starting: it may be waiting at a one-time prompt on its live screen");
+    expect(heldLine({ blocked: { reason: "No startup check-in within 30 seconds; the agent may be waiting at a popup." } })).toBe("Didn't finish starting: it may be waiting at a one-time prompt on its live screen");
+    expect(heldLine({ blocked: { reason: DELIVERY } })).toBe("A ticket may not have reached it: check its live screen");
+    expect(heldLine({ blocked: { reason: "Codex blocked, needs approval: " } })).toBe("Needs your OK on its live screen");
+    for (const line of [heldLine({ blocked: { reason: MOD } }), heldLine({ blocked: { reason: DELIVERY } })]) expect(line).not.toMatch(/kitchen|peek|mod\b/i);
+  });
+
+  it("keeps kitchen's own words as details, only when the line doesn't already show them", () => {
+    expect(heldDetails({ blocked: { reason: MOD } })).toBe(MOD);
+    expect(heldDetails({ blocked: { reason: DELIVERY } })).toBe(DELIVERY);
+    expect(heldDetails({ blocked: { reason: "permission prompt" } })).toBe("");
+    expect(heldDetails({ blocked: null })).toBe("");
   });
 });
 

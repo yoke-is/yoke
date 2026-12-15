@@ -89,12 +89,102 @@ pub struct BeadDetail {
     pub comments: Vec<Comment>,
 }
 
-/// Every bead in the project, closed ones included.
+/// Each project's latest bead list, under the `store_key` it was read at.
+pub(crate) type ListCache = std::collections::HashMap<String, (Vec<u8>, Vec<Bead>)>;
+
+/// Every bead in the project, closed ones included. A local project whose bd store hasn't
+/// changed since the last read gets that read again without running `bd` (~0.9 CPU-s a run).
 pub fn list(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
+    // Taken before bd runs: a write that lands during the run changes the key, so the next
+    // read runs bd again instead of keeping a list from before that write.
+    let key = project
+        .is_local()
+        .then(|| store_key(std::path::Path::new(&project.folder)))
+        .flatten();
+    if let Some(key) = &key {
+        let cached = b
+            .bead_lists
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&project.id)
+            .filter(|(k, _)| k == key)
+            .map(|(_, beads)| beads.clone());
+        if let Some(beads) = cached {
+            b.note_idle(&project.id, is_idle(&beads));
+            return Ok(beads);
+        }
+    }
     let out = bd(b, project, &["list", "--json", "--all", "--limit", "0"])?;
     let beads = parse_list(&out)?;
     b.note_idle(&project.id, is_idle(&beads));
+    let mut lists = b.bead_lists.lock().unwrap_or_else(|e| e.into_inner());
+    match key {
+        Some(key) => lists.insert(project.id.clone(), (key, beads.clone())),
+        None => lists.remove(&project.id),
+    };
     Ok(beads)
+}
+
+/// What changes whenever the project's embedded Dolt store does: each database's manifest
+/// bytes plus the name and length of every file beside it (a write appends to the journal),
+/// and bd's own config. Not mtimes: Dolt rewrites the manifest's mtime on plain reads. Nor
+/// `journal.idx`, an index of the journal that Dolt rewrites (shrinking it) without a write,
+/// or the empty `LOCK` file, which holds no data.
+/// None unless `<folder>/.beads/metadata.json` says the store is embedded and nothing points
+/// bd elsewhere (a redirect, `BEADS_DIR`, `BEADS_DOLT_*`), so bd always runs.
+fn store_key(folder: &std::path::Path) -> Option<Vec<u8>> {
+    use std::fs;
+    let beads = folder.join(".beads");
+    if beads.join("redirect").exists()
+        || std::env::vars_os().any(|(k, _)| {
+            let k = k.to_string_lossy();
+            k == "BEADS_DIR" || k.starts_with("BEADS_DOLT")
+        })
+    {
+        return None;
+    }
+    // A store moved to server mode can leave its old embedded folder behind.
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&fs::read(beads.join("metadata.json")).ok()?).ok()?;
+    if metadata.get("dolt_mode")?.as_str()? != "embedded" {
+        return None;
+    }
+    let mut key = folder.as_os_str().as_encoded_bytes().to_vec();
+    for name in ["config.yaml", "metadata.json"] {
+        key.push(0);
+        key.extend(fs::read(beads.join(name)).unwrap_or_default());
+    }
+    let mut dbs: Vec<_> = fs::read_dir(beads.join("embeddeddolt"))
+        .ok()?
+        .filter_map(|e| Some(e.ok()?.path().join(".dolt/noms")))
+        .filter(|noms| noms.join("manifest").is_file())
+        .collect();
+    if dbs.is_empty() {
+        return None;
+    }
+    dbs.sort();
+    for noms in dbs {
+        key.push(0);
+        key.extend(noms.as_os_str().as_encoded_bytes());
+        key.push(0);
+        key.extend(fs::read(noms.join("manifest")).ok()?);
+        let mut files: Vec<(std::ffi::OsString, u64)> = fs::read_dir(&noms)
+            .ok()?
+            .filter_map(|e| {
+                let e = e.ok()?;
+                let meta = e.metadata().ok()?;
+                let derived = e.file_name() == "journal.idx" || e.file_name() == "LOCK";
+                (meta.is_file() && !derived).then(|| (e.file_name(), meta.len()))
+            })
+            .collect();
+        files.sort();
+        for (name, len) in files {
+            key.push(0);
+            key.extend(name.as_encoded_bytes());
+            key.extend(len.to_le_bytes());
+        }
+    }
+    Some(key)
 }
 
 /// Whether the project has nothing for its agents: no ready work and no task in progress.
@@ -356,6 +446,10 @@ pub enum Write {
     Rank {
         rank: Option<u32>,
     },
+    /// Who the task is assigned to; empty takes the assignee off.
+    Assignee {
+        assignee: String,
+    },
 }
 
 /// Apply `w` to bead `id` as `actor`.
@@ -433,6 +527,15 @@ fn write_args(id: &str, w: &Write, actor: &str) -> Result<Vec<String>> {
             ]
         }
         Write::Rank { rank: None } => s(&["update", id, "--unset-metadata", "rank"]),
+        Write::Assignee { assignee } if assignee.contains(['\n', '\r']) => {
+            return Err(BridgeError::Invalid("an assignee is one line".into()))
+        }
+        // `=` keeps a name that starts with `-` the flag's value.
+        Write::Assignee { assignee } => vec![
+            "update".into(),
+            id.into(),
+            format!("--assignee={}", assignee.trim()),
+        ],
         _ => return Err(BridgeError::Invalid("nothing to write".into())),
     };
     // Flags go before `--`, which ends them for a comment's text.
@@ -800,6 +903,33 @@ mod tests {
             (m[1].text.as_str(), m[1].said.clone()),
             ("No trailer", None)
         );
+    }
+
+    #[test]
+    fn an_assignee_is_set_as_one_argument_and_empty_takes_it_off() {
+        let assign = |who: &str| {
+            write_args(
+                "b-1",
+                &Write::Assignee {
+                    assignee: who.into(),
+                },
+                "Pat",
+            )
+        };
+        assert_eq!(
+            assign("  Sam Lee ").unwrap(),
+            ["update", "b-1", "--assignee=Sam Lee", "--actor", "Pat"]
+        );
+        // A name that looks like a flag stays the flag's value.
+        assert_eq!(
+            assign("--status").unwrap(),
+            ["update", "b-1", "--assignee=--status", "--actor", "Pat"]
+        );
+        assert_eq!(
+            assign(" ").unwrap(),
+            ["update", "b-1", "--assignee=", "--actor", "Pat"]
+        );
+        assert!(assign("Sam\nLee").is_err());
     }
 
     #[test]
