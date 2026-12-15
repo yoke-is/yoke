@@ -130,7 +130,8 @@ input, select { font: inherit; color: inherit; }
 /* A narrower bar drops the action buttons' words first, then the emergency Stop's word (kept as long
    as the bar has room for it), then the view tabs' words; each keeps its name in its label and tooltip. */
 .app-bar { container: app-bar / inline-size; }
-@container app-bar (max-width: 1000px) { .app-bar .bar-act:not(.stop-act) .bar-word { display: none; } }
+/* The action words need about 1053px with the relay up and a two-digit needs-you count. */
+@container app-bar (max-width: 1060px) { .app-bar .bar-act:not(.stop-act) .bar-word { display: none; } }
 @container app-bar (max-width: 930px) { .app-bar .view-toggle button { padding-inline: 7px; } }
 /* Under 800px the bar's controls tighten so the tabs and Stop keep their words beside the needs-you chip. */
 @container app-bar (max-width: 800px) { .app-bar .view-toggle button { gap: 3px; padding-inline: 4px; } .app-bar .bar-icon { padding: 6px 4px; } .app-bar .bar-act, .needs-you-review .review-needs-you { padding-inline: 6px; } }

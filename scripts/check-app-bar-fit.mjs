@@ -9,7 +9,7 @@
 // APP_BAR_WIDTHS=700,720,... overrides the window widths for a sweep.
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
-const widths = process.env.APP_BAR_WIDTHS ? process.env.APP_BAR_WIDTHS.split(',').filter(Boolean).map(Number) : [760, 800, 900, 980, 1000, 1100, 1200, 1250, 1260, 1270, 1300, 1400, 1500];
+const widths = process.env.APP_BAR_WIDTHS ? process.env.APP_BAR_WIDTHS.split(',').filter(Boolean).map(Number) : [760, 800, 900, 980, 1000, 1100, 1200, 1250, 1260, 1270, 1280, 1300, 1400, 1500];
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME ? { executablePath: process.env.CHROME } : {}) });
 try {
   for (const [relay, variant] of [['down', ''], ['up', ''], ['up', 'ten'], ['up', 'stepping']]) {
