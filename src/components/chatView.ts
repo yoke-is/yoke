@@ -38,6 +38,7 @@ import { copyButton, copyableReply } from "./copyButton";
 import { withImages } from "../chatImages";
 import { iconButton } from "./icons";
 import { msgMenu } from "./msgMenu";
+import { openDialog } from "./dialogs";
 import { Trash2 } from "lucide";
 import { memoryPill } from "./memoryReference";
 import { unwrapPills } from "./pillParens";
@@ -105,7 +106,7 @@ export function chatView(p: Project): HTMLElement {
   const guest = state.role === "guest";
   const prompts: RailPrompt[] = [];
   chatShown(p.id, s.el.isConnected);
-  s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier] : []), ...chatMessages(p, turns.slice(start), known, prompts), ...pendingTurns(p), ...promptCards(p), sendProblem(p)));
+  s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts(p) : facts(p)), ...(start ? [s.earlier] : []), ...chatMessages(p, turns.slice(start), known, prompts), startHere(p), ...pendingTurns(p), ...promptCards(p), sendProblem(p)));
   s.grown?.disconnect();
   s.grown?.observe(s.el.firstElementChild!);
   const rail = s.rail;
@@ -442,6 +443,24 @@ export function memoryChip(key: string, project: string): HTMLElement {
     setView("memory");
   }, { project, text: m?.text, trail: m ? `From ${savedTrail(m) ?? "someone not on record"}.` : null });
   return withContext(pill, controlContext(`Open memory ${pill.textContent} in the Memory view`));
+}
+
+/** A new project's empty chat: what to ask, and the host's ways to bring in agents and people. */
+function startHere(p: Project): HTMLElement | null {
+  if (state.role === "guest" || chat.threads.get(p.id)?.length !== 0) return null;
+  return h(
+    "div",
+    { class: "chat-start" },
+    h("h2", {}, `Ask ${p.chief?.trim() || "the Concierge"} for something`),
+    h("p", { class: "muted" }, "Type below, or bring in agents and people."),
+    h(
+      "div",
+      { class: "actions" },
+      withContext(button("Add agent", () => openDialog("bots", p.id), "btn primary"), controlContext(`Add an agent to ${p.name}`, p)),
+      // Until the room relay answers, an invite could only fail.
+      state.relayUp ? withContext(button("Invite people", () => openDialog("invite", p.id), "btn"), controlContext(`Invite someone to ${p.name}'s chat`, p)) : null,
+    ),
+  );
 }
 
 function sendProblem(p: Project): HTMLElement | null {
