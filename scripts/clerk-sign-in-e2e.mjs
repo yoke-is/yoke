@@ -12,6 +12,9 @@
 //
 // Use Clerk test-mode addresses only (name+clerk_test@domain; code 424242).
 // YOKE_RELAY defaults to staging; production is refused. CHROME overrides the browser binary.
+// CLERK_SECRET_KEY (the development instance's sk_test_ key; pass it through `op run`, never on
+// the command line) turns on Clerk Testing Tokens, which let automated Chrome past Clerk's bot
+// check. Without it, a sign-up from headless Chrome may be refused as suspicious.
 // Exit: 0 pass, 1 error, 2 no callback, 3 token refused, 4 signed in without an organization.
 import http from "node:http";
 import crypto from "node:crypto";
@@ -36,6 +39,28 @@ export function checkTarget({ relay, issuer, email }) {
     throw new Error("YOKE_CLERK_ISSUER must be a Clerk development instance (https://<name>.clerk.accounts.dev)");
   if (!/^[^@\s]+\+clerk_test[^@\s]*@[^@\s]+$/.test(email ?? ""))
     throw new Error("use a Clerk test-mode address (name+clerk_test@domain)");
+}
+
+/** A Frontend API request URL carrying a Clerk Testing Token. */
+export function withTestingToken(url, token) {
+  const u = new URL(url);
+  u.searchParams.set("__clerk_testing_token", token);
+  return u.href;
+}
+
+/** A Frontend API answer with Clerk's bot check waived, as @clerk/testing does; other text as is. */
+export function waiveCaptcha(body) {
+  let json;
+  try { json = JSON.parse(body); } catch { return body; }
+  let changed = false;
+  for (const k of ["response", "client"])
+    if (json?.[k]?.captcha_bypass === false) { json[k].captcha_bypass = true; changed = true; }
+  return changed ? JSON.stringify(json) : body;
+}
+
+/** Only a development instance's secret key may mint testing tokens here. */
+export function checkSecret(key) {
+  if (!/^sk_test_/.test(key ?? "")) throw new Error("CLERK_SECRET_KEY must be a development instance key (sk_test_...)");
 }
 
 /** The JWT's claims, or null for an opaque or unreadable token. */
@@ -82,6 +107,49 @@ async function main([mode, email, profile, prefix]) {
   });
   let server = null;
   try {
+    const secret = process.env.CLERK_SECRET_KEY;
+    if (secret) {
+      checkSecret(secret);
+      // Testing tokens are short-lived: mint one, and a fresh one when it is within 20 s of expiring.
+      let t = null, minting = null;
+      const mint = async () => {
+        const next = await getJson("https://api.clerk.com/v1/testing_tokens", { method: "POST", headers: { authorization: `Bearer ${secret}` } });
+        if (!next.token) throw new Error(`testing token refused: ${next.errors?.[0]?.code ?? next.error ?? "no token"}`);
+        const now = Date.now() / 1000;
+        // A missing expiry counts as a minute; single-flight minting keeps skew from minting per request.
+        t = { token: next.token, expires_at: Number.isFinite(next.expires_at) ? next.expires_at : now + 60 };
+        log("TESTING TOKEN minted");
+        return t.token;
+      };
+      const token = async () => {
+        if (t && Date.now() / 1000 < t.expires_at - 20) return t.token;
+        return (minting ??= mint().finally(() => (minting = null)));
+      };
+      const redact = (e) => String(e?.message ?? e).split("\n")[0].replace(/__clerk_testing_token=[^&\s]*/g, "__clerk_testing_token=…").slice(0, 120);
+      await token();
+      // Every Frontend API call carries the token, and the bot check is waived in the answers.
+      await ctx.route(`${issuer}/v1/**`, async (route) => {
+        let tok, res;
+        try { tok = await token(); } catch (e) {
+          // Nothing was sent: let the request go as the page made it.
+          log("TESTING TOKEN not added:", redact(e));
+          return void (await route.continue().catch(() => {}));
+        }
+        try { res = await route.fetch({ url: withTestingToken(route.request().url(), tok) }); } catch (e) {
+          // It may have reached Clerk: fail it rather than send it twice.
+          log("TESTING TOKEN request failed:", redact(e));
+          return void (await route.abort().catch(() => {}));
+        }
+        // Sent once already: never resend; answer with Clerk's response, rewritten if possible.
+        try {
+          const json = /json/.test(res.headers()["content-type"] ?? "");
+          await route.fulfill(json ? { response: res, body: waiveCaptcha(await res.text()) } : { response: res });
+        } catch (e) {
+          log("TESTING TOKEN rewrite failed:", redact(e));
+          await route.fulfill({ response: res }).catch((e2) => log("TESTING TOKEN answer lost:", redact(e2)));
+        }
+      });
+    }
     const page = ctx.pages()[0] ?? (await ctx.newPage());
     const origins = new Set();
     page.on("framenavigated", (f) => {
