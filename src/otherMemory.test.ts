@@ -40,5 +40,18 @@ it("says what went wrong when the move fails", async () => {
   button(el, "Move to Trash…").click();
   button(el, "Move to Trash").click();
   await tick();
+  await tick();
   expect(el.textContent).toContain("couldn't move Memory for user_a");
+  expect(button(el, "Move to Trash…"), "offered again to retry").toBeDefined();
+});
+
+it("says so when nothing was left to move", async () => {
+  const call = vi.fn(async (cmd: string) => (cmd === "memory_others" ? ["user_a"] : 0));
+  const el = otherMemory(call as never);
+  await tick();
+  button(el, "Move to Trash…").click();
+  button(el, "Move to Trash").click();
+  await tick();
+  expect(el.textContent).toContain("Nothing to move");
+  expect(el.textContent).not.toContain("Moved Memory from 0");
 });
