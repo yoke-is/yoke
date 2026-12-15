@@ -97,14 +97,29 @@ fn path_ok(p: &str) -> bool {
         })
 }
 
-/// Every file under `dir` as (site path, bytes). Hidden files and folders (`.git`, `.env`) other
-/// than `.well-known`, `node_modules`, links and key files are left out; a file the relay
-/// couldn't take is named in the error.
-pub fn bundle(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
+/// Folders left out whole, with everything under them.
+const PRIVATE_DIRS: [&str; 4] = ["secrets", "credentials", ".ssh", ".aws"];
+
+/// A site's files, and the ones left out because they look private.
+#[derive(Debug, Default)]
+pub struct Bundle {
+    /// (site path, bytes), sorted by path.
+    pub files: Vec<(String, Vec<u8>)>,
+    /// Site paths of files left out by name or by folder (`/credentials.js`,
+    /// `/secrets/token.txt`), sorted. Hidden files, `node_modules` and links aren't listed.
+    pub skipped: Vec<String>,
+}
+
+/// Every file under `dir`. Hidden files and folders (`.git`, `.env`) other than `.well-known`,
+/// `node_modules`, links, files named as keys or secrets and folders named in `PRIVATE_DIRS` are
+/// left out; a file the relay couldn't take is named in the error.
+pub fn bundle(dir: &Path) -> Result<Bundle, String> {
     let mut out = Vec::new();
+    let mut skipped = Vec::new();
     let mut total = 0u64;
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
+    // Each folder with whether it sits in a private one: those files are only listed.
+    let mut stack = vec![(dir.to_path_buf(), false)];
+    while let Some((d, private)) = stack.pop() {
         let mut entries: Vec<_> = std::fs::read_dir(&d)
             .map_err(|e| format!("Couldn't read {}: {e}", d.display()))?
             .flatten()
@@ -112,25 +127,33 @@ pub fn bundle(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
         entries.sort_by_key(|e| e.file_name());
         for e in entries {
             let name = e.file_name().to_string_lossy().to_string();
-            if (name.starts_with('.') && name != ".well-known") || name == "node_modules" {
-                continue;
-            }
             let path = e.path();
             // Links are skipped: one could point outside the site, at anything on the Mac.
             let Ok(kind) = e.file_type() else { continue };
             if kind.is_symlink() {
                 continue;
             }
+            let private_dir =
+                kind.is_dir() && PRIVATE_DIRS.contains(&name.to_ascii_lowercase().as_str());
+            if !private_dir
+                && ((name.starts_with('.') && name != ".well-known") || name == "node_modules")
+            {
+                continue;
+            }
             if kind.is_dir() {
-                stack.push(path);
+                stack.push((path, private || private_dir));
                 continue;
             }
             // Pipes, sockets and devices aren't site files, and reading a pipe would wait forever.
-            if !kind.is_file() || secret(&name) {
+            if !kind.is_file() {
                 continue;
             }
             let rel = path.strip_prefix(dir).unwrap_or(&path);
             let site = format!("/{}", rel.to_string_lossy().replace('\\', "/"));
+            if private || secret(&name) {
+                skipped.push(site);
+                continue;
+            }
             if !path_ok(&site) {
                 return Err(format!(
                     "{site} can't be published: rename it using only letters, numbers and . _ ~ @ + -"
@@ -164,15 +187,26 @@ pub fn bundle(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
         }
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(out)
+    skipped.sort();
+    Ok(Bundle {
+        files: out,
+        skipped,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Outcome {
-    Deployed { url: String },
+    Deployed {
+        url: String,
+        /// Files left out because they look private, as `Bundle::skipped`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        skipped: Vec<String>,
+    },
     TakenDown,
-    Refused { reason: String },
+    Refused {
+        reason: String,
+    },
 }
 
 fn refused(reason: impl Into<String>) -> Outcome {
@@ -249,8 +283,8 @@ pub fn deploy_at(
             "No site to deploy: add an index.html, or build into dist, build, out or public."
         });
     };
-    let files = match bundle(&dir) {
-        Ok(f) => f,
+    let Bundle { files, skipped } = match bundle(&dir) {
+        Ok(b) => b,
         Err(e) => return refused(e),
     };
     let Ok(url) = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}")) else {
@@ -272,7 +306,7 @@ pub fn deploy_at(
         .send_json(body)
     {
         Ok(r) => match read(r).url {
-            Some(url) if url.starts_with("https://") => Outcome::Deployed { url },
+            Some(url) if url.starts_with("https://") => Outcome::Deployed { url, skipped },
             _ => refused(reason(0, "", None)),
         },
         Err(ureq::Error::Status(code, r)) => {
@@ -321,6 +355,9 @@ pub struct Entry {
     /// How to undo it, for a deploy that went through.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undo: Option<String>,
+    /// Files a deploy left out because they look private.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<String>,
 }
 
 /// Log what was done for `project` and return the line written.
@@ -330,7 +367,7 @@ pub fn log(store: &Store, project: &str, action: &str, outcome: &Outcome, at: i6
         project: project.into(),
         action: action.into(),
         url: match outcome {
-            Outcome::Deployed { url } => Some(url.clone()),
+            Outcome::Deployed { url, .. } => Some(url.clone()),
             _ => None,
         },
         ok: !matches!(outcome, Outcome::Refused { .. }),
@@ -339,6 +376,10 @@ pub fn log(store: &Store, project: &str, action: &str, outcome: &Outcome, at: i6
             _ => None,
         },
         undo: matches!(outcome, Outcome::Deployed { .. }).then(|| "take the preview down".into()),
+        skipped: match outcome {
+            Outcome::Deployed { skipped, .. } => skipped.clone(),
+            _ => Vec::new(),
+        },
     };
     let _g = store.lock();
     if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -353,13 +394,18 @@ pub fn log(store: &Store, project: &str, action: &str, outcome: &Outcome, at: i6
 
 /// The project's live preview: its newest successful deploy, unless a takedown came after it.
 pub fn live(store: &Store, project: &str) -> Option<String> {
+    live_deploy(store, project).and_then(|e| e.url)
+}
+
+/// The log line of `project`'s live preview, if it has one: its address and what it left out.
+pub fn live_deploy(store: &Store, project: &str) -> Option<Entry> {
     let text = std::fs::read_to_string(store.dir().join(LOG)).unwrap_or_default();
     let last = text
         .lines()
         .rev()
         .filter_map(|l| serde_json::from_str::<Entry>(l).ok())
         .find(|e| e.project == project && e.ok)?;
-    (last.action == "deploy").then_some(last.url).flatten()
+    (last.action == "deploy").then_some(last)
 }
 
 #[cfg(test)]
@@ -553,7 +599,7 @@ mod tests {
             ("env.production", "X=1"),
             ("environment.html", "kept"),
             ("env.js", "kept"),
-            ("credentials/index.html", "a page about credentials"),
+            ("credentials/index.html", "in a private folder"),
             ("env/app.js", "kept"),
             ("env.development", "X=1"),
             ("secrets.env", "X=1"),
@@ -571,19 +617,53 @@ mod tests {
             .status()
             .unwrap()
             .success());
-        let files = bundle(d.path()).unwrap();
-        let paths: Vec<_> = files.iter().map(|f| f.0.as_str()).collect();
+        let b = bundle(d.path()).unwrap();
+        let paths: Vec<_> = b.files.iter().map(|f| f.0.as_str()).collect();
         assert_eq!(
             paths,
             [
                 "/.well-known/security.txt",
                 "/assets/app.js",
-                "/credentials/index.html",
                 "/env.js",
                 "/env/app.js",
                 "/environment.html",
                 "/index.html",
                 "/world.map"
+            ]
+        );
+    }
+
+    #[test]
+    fn leaves_out_private_folders_whole_and_lists_what_it_skipped() {
+        let d = site(&[
+            ("index.html", "x"),
+            ("credentials.js", "PRIVATE"),
+            ("secrets/token.txt", "PRIVATE"),
+            ("secrets/nested/index.html", "PRIVATE"),
+            ("secrets/my token.txt", "a name the relay couldn't take"),
+            ("secrets/.git/HEAD", "hidden, not listed"),
+            ("Credentials/api-key", "PRIVATE"),
+            (".ssh/config", "PRIVATE"),
+            (".aws/credentials", "PRIVATE"),
+            ("docs/secrets.md", "PRIVATE"),
+            ("docs/secrets-guide/index.html", "kept"),
+            (".git/HEAD", "hidden, not listed"),
+            ("node_modules/x.js", "not listed"),
+        ]);
+        let b = bundle(d.path()).unwrap();
+        let paths: Vec<_> = b.files.iter().map(|f| f.0.as_str()).collect();
+        assert_eq!(paths, ["/docs/secrets-guide/index.html", "/index.html"]);
+        assert_eq!(
+            b.skipped,
+            [
+                "/.aws/credentials",
+                "/.ssh/config",
+                "/Credentials/api-key",
+                "/credentials.js",
+                "/docs/secrets.md",
+                "/secrets/my token.txt",
+                "/secrets/nested/index.html",
+                "/secrets/token.txt",
             ]
         );
     }
@@ -601,7 +681,11 @@ mod tests {
 
     #[test]
     fn deploys_the_site_files_in_base64_and_returns_the_url() {
-        let d = site(&[("dist/index.html", "<h1>hi</h1>"), ("dist/a.css", "h1{}")]);
+        let d = site(&[
+            ("dist/index.html", "<h1>hi</h1>"),
+            ("dist/a.css", "h1{}"),
+            ("dist/credentials.js", "PRIVATE"),
+        ]);
         let (base, seen) = relay(vec![(
             "200 OK",
             r#"{"url":"https://ydp-0123.yoke-is.workers.dev"}"#,
@@ -609,7 +693,8 @@ mod tests {
         assert_eq!(
             deploy_at(&base, &token(), "01PROJECT", d.path(), &|| false),
             Outcome::Deployed {
-                url: "https://ydp-0123.yoke-is.workers.dev".into()
+                url: "https://ydp-0123.yoke-is.workers.dev".into(),
+                skipped: vec!["/credentials.js".into()]
             }
         );
         let seen = seen.lock().unwrap();
@@ -698,16 +783,19 @@ mod tests {
             "deploy",
             &Outcome::Deployed {
                 url: "https://a.workers.dev".into(),
+                skipped: vec!["/credentials.js".into()],
             },
             1,
         );
         assert_eq!(up.undo.as_deref(), Some("take the preview down"));
+        assert_eq!(up.skipped, ["/credentials.js"]);
         log(
             &store,
             "p2",
             "deploy",
             &Outcome::Deployed {
                 url: "https://b.workers.dev".into(),
+                skipped: vec![],
             },
             2,
         );
@@ -717,10 +805,22 @@ mod tests {
             Some("https://a.workers.dev"),
             "a failed deploy leaves the last one live"
         );
+        assert_eq!(
+            live_deploy(&store, "p1").map(|e| e.skipped),
+            Some(vec!["/credentials.js".to_string()]),
+            "a fresh read still knows what the live preview left out"
+        );
         log(&store, "p1", "take_down", &Outcome::TakenDown, 4);
         assert_eq!(live(&store, "p1"), None);
         assert_eq!(live(&store, "p2").as_deref(), Some("https://b.workers.dev"));
         let text = std::fs::read_to_string(dir.path().join(LOG)).unwrap();
         assert_eq!(text.lines().count(), 4);
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(
+            lines[0].contains(r#""skipped":["/credentials.js"]"#),
+            "{}",
+            lines[0]
+        );
+        assert!(!lines[1].contains("skipped"), "{}", lines[1]);
     }
 }
