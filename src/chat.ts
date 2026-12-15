@@ -277,23 +277,29 @@ const interrupting = new Map<string, number | "pressing">();
 export function interruptState(key: string, now = Date.now()): "confirm" | "pressing" | undefined {
   const s = interrupting.get(key);
   if (s === "pressing") return s;
-  return s !== undefined && now - s < INTERRUPT_ASK_MS ? "confirm" : undefined;
+  if (s === undefined) return undefined;
+  if (now - s < INTERRUPT_ASK_MS) return "confirm";
+  interrupting.delete(key);
+  return undefined;
 }
 
 /** The first press of Interrupt only asks: Escape can't be taken back. */
 export function askInterrupt(key: string, ask: boolean) {
   if (interrupting.get(key) === "pressing") return;
-  if (ask) interrupting.set(key, Date.now());
-  else interrupting.delete(key);
+  if (ask) {
+    interrupting.set(key, Date.now());
+    // So an ask that ran out shows as the plain button again, not a confirm that only asks.
+    setTimeout(render, INTERRUPT_ASK_MS);
+  } else interrupting.delete(key);
   render();
 }
 
 /** Press Escape on `cook` in project `to`'s swarm, ending its current turn; recorded in `p`'s thread. Host only.
  *  A second press that comes after the ask went stale asks again instead. */
 export async function interruptCook(p: Project, to: string, cook: string, key: string): Promise<void> {
-  const now = interruptState(key);
-  if (now === "pressing") return;
-  if (now !== "confirm") return askInterrupt(key, true);
+  const asked = interruptState(key);
+  if (asked === "pressing") return;
+  if (asked !== "confirm") return askInterrupt(key, true);
   interrupting.set(key, "pressing");
   chat.sendError.delete(p.id);
   render();

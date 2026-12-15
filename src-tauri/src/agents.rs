@@ -699,7 +699,7 @@ pub fn mid_turn(lines: &[String]) -> bool {
         .iter()
         .rev()
         .filter(|l| !l.trim().is_empty())
-        .take(8)
+        .take(12)
         .any(|l| l.contains(INTERRUPT_HINT))
 }
 
@@ -1118,6 +1118,34 @@ mod tests {
         assert!(load_aliases(&again).unwrap().projects.is_empty());
         assert!(set_alias(&again, "p1", "bad name", "x").is_err());
         assert!(set_alias(&again, "p1", "eng1", &"x".repeat(41)).is_err());
+    }
+
+    #[test]
+    fn mid_turn_reads_each_backends_working_line_above_its_input_and_footer() {
+        let screen = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // Claude Code: working line, a two-line input box with a queued message, footer.
+        assert!(mid_turn(&screen(&[
+            "● Editing src/api.rs",
+            "✻ Working… (12s · ↓ 1.2k tokens · esc to interrupt)",
+            "",
+            "  ⎿ queued: also run the tests",
+            "╭──────────────────────────────╮",
+            "│ > and the docs               │",
+            "│   too                        │",
+            "╰──────────────────────────────╯",
+            "  ⏵⏵ auto mode on (shift+tab to cycle)",
+            "  ? for shortcuts",
+            "  k/eng1 | eng | t1",
+        ])));
+        // Codex.
+        assert!(mid_turn(&screen(&[
+            "• Running cargo test",
+            "Working (3s • esc to interrupt)",
+            "",
+            "› Ask Codex to do anything",
+            "  ⏎ send   ⌃J newline   ⌃T transcript",
+        ])));
+        assert!(!mid_turn(&screen(&["✻ Done.", "> ", "? for shortcuts"])));
     }
 
     #[test]
