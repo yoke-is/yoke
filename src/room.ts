@@ -138,11 +138,7 @@ function emailInvite(p: Project, bead?: string): HTMLElement {
   // The box this one replaces is still on screen while a redraw builds it: take its focus.
   const old = document.activeElement;
   if (old instanceof HTMLInputElement && old.dataset.draft === key) {
-    queueMicrotask(() => {
-      if (!to.isConnected) return;
-      to.focus();
-      to.setSelectionRange?.(to.value.length, to.value.length);
-    });
+    queueMicrotask(() => to.isConnected && to.focus());
   }
   const form = h("form", { class: "room-email-form" }, to, " ", h("button", { type: "submit", class: "link" }, "Email invite"));
   form.addEventListener("submit", (e) => {
