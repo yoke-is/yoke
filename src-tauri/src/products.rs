@@ -19,6 +19,9 @@ pub struct Product {
     pub url: String,
     /// `public`: every preview today is a public address.
     pub visibility: &'static str,
+    /// The relay's word on the preview: `live`, `paused` or `down`; `unknown` when it can't say
+    /// (signed out, offline, everything stopped), so nothing reads as live unless the relay says so.
+    pub state: String,
     pub description: Option<String>,
     /// Who pressed Deploy for the upload that is live.
     pub built_by: Option<String>,
@@ -56,14 +59,20 @@ static SHOOTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// older thumbnails. A screenshot that fails leaves none, and one of a page that stopped being
 /// live while it was taken (a newer deploy, a rollback, a takedown) is dropped. The deploy is
 /// untouched either way.
-pub fn refresh(store: &Store, entry: &Entry, shoot: Shoot) -> Option<PathBuf> {
-    let url = entry.url.as_deref().filter(|_| entry.ok)?;
+pub fn refresh(
+    store: &Store,
+    entry: &Entry,
+    stopped: &dyn Fn() -> bool,
+    shoot: Shoot,
+) -> Option<PathBuf> {
+    let url = entry.url.as_deref().filter(|_| entry.ok && !stopped())?;
     let path = thumbnail_path(store, entry)?;
     let dir = path.parent()?;
     let live = || site_deploy::live_deploy(store, &entry.project).as_ref() == Some(entry);
     let _one = SHOOTING.lock().unwrap_or_else(|e| e.into_inner());
     let part = path.with_extension("png.part");
     let kept = live()
+        && !stopped()
         && std::fs::create_dir_all(dir).is_ok()
         && shoot(url, &part)
         && is_png(&part)
@@ -108,11 +117,21 @@ pub fn forget(store: &Store, project: &str) {
     }
 }
 
-/// Every live preview, newest first. A project no longer in Yoke still lists its preview, by id,
-/// because the page is still out.
-pub fn list(store: &Store, projects: &[Project]) -> Vec<Product> {
+/// Asks the relay for a project's preview state (`site_deploy::pack_at`); None when it can't say.
+pub type Relay<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+/// Every preview not taken down from Yoke, newest first, or only `project`'s: in v1 a project
+/// ships one product, its preview. A project no longer in Yoke still lists its preview, by id,
+/// because the page may still be out.
+pub fn list(
+    store: &Store,
+    projects: &[Project],
+    project: Option<&str>,
+    relay: Relay,
+) -> Vec<Product> {
     let mut out: Vec<Product> = site_deploy::logged_projects(store)
         .into_iter()
+        .filter(|id| project.is_none_or(|p| p == id))
         .filter_map(|id| {
             let live = site_deploy::live_deploy(store, &id)?;
             let url = live.url.clone()?;
@@ -125,9 +144,14 @@ pub fn list(store: &Store, projects: &[Project]) -> Vec<Product> {
                     .iter()
                     .find(|p| p.id == id)
                     .map_or_else(|| id.clone(), |p| p.name.clone()),
+                visibility: "public",
+                state: match relay(&id).as_deref() {
+                    Some(s @ ("live" | "paused")) => s.to_string(),
+                    Some(_) => "down".to_string(),
+                    None => "unknown".to_string(),
+                },
                 project: id,
                 url,
-                visibility: "public",
                 description: None,
                 built_by,
                 deployed_at: live.at,
@@ -187,6 +211,7 @@ fn browser_args(url: &str, out: &Path, profile: &Path) -> Vec<String> {
         "--disable-component-update",
         "--disable-default-apps",
         "--mute-audio",
+        "--use-mock-keychain",
         "--window-size=1280,800",
     ]
     .map(String::from)
@@ -199,10 +224,15 @@ fn browser_args(url: &str, out: &Path, profile: &Path) -> Vec<String> {
     .collect()
 }
 
+/// Only a public https page: never a file, nor one on this Mac or its network.
+fn may_shoot(url: &str) -> bool {
+    url.starts_with("https://") && crate::page_preview::public_page(url)
+}
+
 /// Screenshot an https page with the Mac's own Chromium-family browser, headless; false without
 /// one, on a timeout, or once `stopped` says so.
 pub fn shoot_with_browser(url: &str, out: &Path, stopped: &dyn Fn() -> bool) -> bool {
-    let Some(program) = browser().filter(|_| url.starts_with("https://")) else {
+    let Some(program) = browser().filter(|_| may_shoot(url)) else {
         return false;
     };
     let profile = out.with_extension("profile");
@@ -239,6 +269,10 @@ mod tests {
         }
     }
 
+    fn listed(store: &Store) -> Vec<Product> {
+        list(store, &[], None, &|_| Some("live".into()))
+    }
+
     fn writes(bytes: &'static [u8]) -> impl Fn(&str, &Path) -> bool {
         move |_, out| std::fs::write(out, bytes).is_ok()
     }
@@ -261,7 +295,7 @@ mod tests {
         };
         let url = "https://p1.workers.dev";
         let up = log_by(&store, "P1", "deploy", &deployed(url), 100, &who);
-        let shot = refresh(&store, &up, &writes(PNG)).expect("a screenshot");
+        let shot = refresh(&store, &up, &|| false, &writes(PNG)).expect("a screenshot");
         assert_eq!(shot, dir.path().join("thumbnails/P1/100.png"));
         log(
             &store,
@@ -272,7 +306,9 @@ mod tests {
             },
             101,
         );
-        let list = list(&store, &[project("P1", "Metrics")]);
+        let list = list(&store, &[project("P1", "Metrics")], None, &|_| {
+            Some("live".into())
+        });
         assert_eq!(
             list,
             [Product {
@@ -280,6 +316,7 @@ mod tests {
                 name: "Metrics".into(),
                 url: url.into(),
                 visibility: "public",
+                state: "live".into(),
                 description: None,
                 built_by: Some("Ada Lovelace".into()),
                 deployed_at: 100,
@@ -299,13 +336,16 @@ mod tests {
         std::fs::write(older.join("50.png.profile/Cookies"), "x").unwrap();
         std::fs::write(older.join("50.png"), PNG).unwrap();
         let up = log(&store, "P1", "deploy", &deployed(url), 100);
-        assert_eq!(refresh(&store, &up, &|_, _| false), None);
+        assert_eq!(refresh(&store, &up, &|| false, &|_, _| false), None);
         assert!(
             !older.exists(),
             "an older shot and a left-behind profile go too"
         );
-        assert_eq!(refresh(&store, &up, &writes(b"<html>error</html>")), None);
-        let products = list(&store, &[]);
+        assert_eq!(
+            refresh(&store, &up, &|| false, &writes(b"<html>error</html>")),
+            None
+        );
+        let products = listed(&store);
         assert_eq!(products.len(), 1);
         assert_eq!(products[0].url, url);
         assert_eq!(
@@ -326,16 +366,16 @@ mod tests {
         let store = Store::new(dir.path().to_path_buf());
         let url = "https://p1.workers.dev";
         let first = log(&store, "P1", "deploy", &deployed(url), 100);
-        refresh(&store, &first, &writes(PNG)).unwrap();
+        refresh(&store, &first, &|| false, &writes(PNG)).unwrap();
         let second = log(&store, "P1", "deploy", &deployed(url), 200);
         assert_eq!(
-            list(&store, &[])[0].thumbnail,
+            listed(&store)[0].thumbnail,
             None,
             "the older page's screenshot never stands for the new deploy"
         );
-        let shot = refresh(&store, &second, &writes(PNG)).unwrap();
+        let shot = refresh(&store, &second, &|| false, &writes(PNG)).unwrap();
         assert_eq!(
-            list(&store, &[])[0].thumbnail,
+            listed(&store)[0].thumbnail,
             Some(shot.display().to_string())
         );
         assert!(
@@ -349,15 +389,15 @@ mod tests {
             &Outcome::RolledBack { url: url.into() },
             300,
         );
-        let rolled = refresh(&store, &back, &writes(PNG)).unwrap();
-        let p = &list(&store, &[])[0];
+        let rolled = refresh(&store, &back, &|| false, &writes(PNG)).unwrap();
+        let p = &listed(&store)[0];
         assert_eq!(
             (p.deployed_at, p.thumbnail.clone()),
             (300, Some(rolled.display().to_string()))
         );
         log(&store, "P1", "take_down", &Outcome::TakenDown, 400);
         forget(&store, "P1");
-        assert!(list(&store, &[]).is_empty());
+        assert!(listed(&store).is_empty());
         assert!(!dir.path().join("thumbnails/P1").exists());
     }
 
@@ -373,14 +413,14 @@ mod tests {
             std::fs::write(out, PNG).is_ok()
         };
         assert_eq!(
-            refresh(&store, &first, &newer),
+            refresh(&store, &first, &|| false, &newer),
             None,
             "a newer deploy came first"
         );
         let second = site_deploy::live_deploy(&store, "P1").unwrap();
-        refresh(&store, &second, &writes(PNG)).unwrap();
+        refresh(&store, &second, &|| false, &writes(PNG)).unwrap();
         assert_eq!(
-            list(&store, &[])[0].thumbnail,
+            listed(&store)[0].thumbnail,
             Some(thumbs.join("200.png").display().to_string())
         );
         assert_eq!(
@@ -401,10 +441,10 @@ mod tests {
             forget(&store, "P1");
             std::fs::write(out, PNG).is_ok()
         };
-        assert_eq!(refresh(&store, &back, &taken_down), None);
+        assert_eq!(refresh(&store, &back, &|| false, &taken_down), None);
         assert!(!thumbs.exists(), "nothing of a taken-down page stays");
         assert_eq!(
-            refresh(&store, &back, &writes(PNG)),
+            refresh(&store, &back, &|| false, &writes(PNG)),
             None,
             "no shot once it's down"
         );
@@ -420,7 +460,7 @@ mod tests {
             by: Some(n.into()),
             commit: None,
         };
-        let built = |s: &Store| list(s, &[])[0].built_by.clone();
+        let built = |s: &Store| listed(s)[0].built_by.clone();
         log_by(&store, "P1", "deploy", &deployed(url), 1, &by("Ada"));
         log_by(&store, "P1", "deploy", &deployed(url), 2, &by("Grace"));
         log_by(
@@ -454,12 +494,62 @@ mod tests {
     }
 
     #[test]
+    fn state_is_the_relays_word_and_never_live_when_it_cant_say() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        for (id, at) in [("L", 1), ("P", 2), ("D", 3), ("U", 4)] {
+            log(&store, id, "deploy", &deployed("https://x.workers.dev"), at);
+        }
+        let relay = |id: &str| match id {
+            "L" => Some("live".to_string()),
+            "P" => Some("paused".to_string()),
+            "D" => Some("none".to_string()),
+            _ => None,
+        };
+        let states: Vec<_> = list(&store, &[], None, &relay)
+            .into_iter()
+            .map(|p| (p.project, p.state))
+            .collect();
+        let want = [
+            ("U", "unknown"),
+            ("D", "down"),
+            ("P", "paused"),
+            ("L", "live"),
+        ];
+        assert_eq!(states, want.map(|(a, b)| (a.to_string(), b.to_string())));
+        let one = list(&store, &[], Some("P"), &relay);
+        assert_eq!(one.len(), 1, "one project's products");
+        assert_eq!(one[0].state, "paused");
+    }
+
+    #[test]
+    fn no_screenshot_is_taken_while_everything_is_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let up = log(
+            &store,
+            "P1",
+            "deploy",
+            &deployed("https://p1.workers.dev"),
+            1,
+        );
+        let called = std::cell::Cell::new(false);
+        let shoot = |_: &str, _: &Path| {
+            called.set(true);
+            true
+        };
+        assert_eq!(refresh(&store, &up, &|| true, &shoot), None);
+        assert!(!called.get(), "the browser never starts");
+        assert_eq!(listed(&store)[0].thumbnail, None);
+    }
+
+    #[test]
     fn lists_newest_first_and_never_puts_an_odd_id_in_a_path() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path().to_path_buf());
         log(&store, "A", "deploy", &deployed("https://a.workers.dev"), 1);
         log(&store, "B", "deploy", &deployed("https://b.workers.dev"), 2);
-        let ids: Vec<_> = list(&store, &[]).into_iter().map(|p| p.project).collect();
+        let ids: Vec<_> = listed(&store).into_iter().map(|p| p.project).collect();
         assert_eq!(ids, ["B", "A"]);
         let odd = log(
             &store,
@@ -468,7 +558,7 @@ mod tests {
             &deployed("https://c.workers.dev"),
             3,
         );
-        assert_eq!(refresh(&store, &odd, &writes(PNG)), None);
+        assert_eq!(refresh(&store, &odd, &|| false, &writes(PNG)), None);
         assert!(!dir.path().join("x").exists());
     }
 
@@ -486,6 +576,14 @@ mod tests {
             args.last().map(String::as_str),
             Some("https://a.workers.dev")
         );
+        assert!(may_shoot("https://a.workers.dev/"));
+        for url in [
+            "https://192.168.1.4/",
+            "https://nas.local/",
+            "http://a.workers.dev/",
+        ] {
+            assert!(!may_shoot(url), "{url}");
+        }
         assert!(!shoot_with_browser(
             "file:///etc/passwd",
             Path::new("/nonexistent/x.png"),
