@@ -9,14 +9,16 @@ import { markdownTable } from "./components/markdownTable";
 import { taskIdPill, type TaskPillOptions } from "./components/taskIdPill";
 import { watchEpicPillOverflow } from "./epicPillOverflow";
 import { riskOf } from "./riskLogic";
+import { prPill, prText } from "./components/prPill";
 import { assigneeChoices } from "./assigneeLogic";
 import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
 import { keepingScroll } from "./scroll";
 import { taskTextRuns } from "./taskTextLogic";
+import { prReferences } from "./prReferenceLogic";
 import { chiclet } from "./components/chiclet";
 import { epicBoard } from "./components/epicBoard";
 import { closesOnEscape } from "./components/sidePanel";
-import { ChevronDown, ChevronRight, GitPullRequest, MessageSquare, Send, Undo2, X } from "lucide";
+import { ChevronDown, ChevronRight, MessageSquare, Send, Undo2, X } from "lucide";
 import {
   beadLabel,
   COLUMNS,
@@ -603,7 +605,7 @@ class Board {
     if (this.canvas === c) this.canvas = null;
     // Its picture is redrawn from what was saved.
     this.forgetPreview(`${c.bead}/${c.canvas}`);
-    if (!this.stopped) this.render();
+    this.render();
     return true;
   }
 
@@ -740,6 +742,8 @@ class Board {
   }
 
   render() {
+    // A stopped board is gone: a read or canvas close that answers late must not draw it.
+    if (this.stopped) return;
     keepingScroll(this.el, () => this.renderContent());
   }
 
@@ -1083,22 +1087,17 @@ class Board {
   private references(text: string): (HTMLElement | string)[] {
     const beads = this.beads ?? [];
     const byId = new Map(beads.map((b) => [b.id, b]));
-    return codeRuns(text, (plain) => memoryReferences(plain, this.links.memory, (part) => taskTextRuns(part, new Set(byId.keys())).map((run) => {
+    return codeRuns(text, (plain) => prText(plain, this.project.id, (plain) => memoryReferences(plain, this.links.memory, (part) => taskTextRuns(part, new Set(byId.keys())).map((run) => {
       if (run.kind === "text") return run.text;
       if (run.kind === "code") return codeChip(run.text);
-      if (run.kind === "bead") {
-        const pill = this.identityPill(byId.get(run.text)!, byId);
-        pill.classList.add("task-reference");
-        return pill;
+      if (run.kind === "pr") {
+        const ref = prReferences(run.url).find(r => r.kind === "pr");
+        return ref?.kind === "pr" ? prPill({ ...ref, text: run.text }, this.project.id, this.call) : run.text;
       }
-      const pill = h("button", { type: "button", class: "chip task-reference pr-pill", title: `Open ${run.text} on GitHub` }, icon(GitPullRequest, 12), run.text);
-      pill.addEventListener("pointerdown", (e) => e.stopPropagation());
-      pill.addEventListener("click", (e) => {
-        e.stopPropagation();
-        if (run.kind === "pr") void this.call("open_url", { url: run.url }).catch((err) => this.toast(`Couldn't open the link: ${asUiError(err).message}`));
-      });
+      const pill = this.identityPill(byId.get(run.text)!, byId);
+      pill.classList.add("task-reference");
       return pill;
-    }), this.project.id));
+    }), this.project.id), this.call));
   }
 
   private card(b: Bead, byId: Map<string, Bead>): HTMLElement {
