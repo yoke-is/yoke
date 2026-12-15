@@ -253,7 +253,8 @@ exit 0
 /// Start a new cook in `project`'s kitchen with the default instructions
 /// ([`crate::instructions::hire`]), after checking what would make it fail in a way
 /// the human can fix. `account` is a saved account's id (see [`crate::accounts`]); none,
-/// or this Mac's own login, hires on that login.
+/// or this Mac's own login, hires on that login. `profile` carries the model and effort
+/// Add agent chose ([`crate::agent_models::profile`]).
 pub fn hire(
     b: &KitchenBridge,
     project: &Project,
@@ -261,19 +262,21 @@ pub fn hire(
     folder: &str,
     backend: &str,
     account: Option<&str>,
+    profile: &Profile,
 ) -> Result<Hire> {
     hire_in(
         b,
         project,
         (name, folder, backend, account),
-        &Profile::default(),
+        profile,
         &account_launch::kitchen_root(),
         account_launch::has_token,
     )
 }
 
-/// How a Claude cook starts besides its name, folder and account, when it takes over from
-/// another: the other's kitchen role, model and effort, or its own instructions.
+/// How a cook starts besides its name, folder and account: the model and effort Add agent
+/// chose or, for a Claude cook taking over from another, the other's kitchen role, model and
+/// effort, or its own instructions.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Profile {
     /// A role in kitchen's roles folder, which brings its own instructions.

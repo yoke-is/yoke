@@ -11,6 +11,7 @@ import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
 import { rowOwnerLine, ownerTitle } from "../ownerLogic";
+import { modelText } from "../addAgent";
 import { signedInPerson } from "../signin";
 import { Pencil } from "lucide";
 import { icon } from "./icons";
@@ -70,6 +71,7 @@ export function agentsPanel(p: Project): HTMLElement {
 function row(p: Project, a: AgentState): HTMLElement {
   const r = agentRow(a);
   const kind = kindOf(a.backend);
+  const model = modelText(a.model, a.effort);
   const shown = agentName(p, a, agents.aliases[p.id]);
   const sous = a.role === "sous";
   const tickets = agents.briefs.get(p.id)?.tickets;
@@ -147,7 +149,7 @@ function row(p: Project, a: AgentState): HTMLElement {
     left !== null
       ? h("span", { class: "mark" }, mark, h("span", { class: "count", "aria-hidden": "true" }, countdownRing(left / autoRetire.delayMs), h("span", { class: "n", "data-retires-at": at, "data-show": "ring" }, retireText(left, true))))
       : mark,
-    h("span", { class: "who" }, nameCell(p, a.name, shown, sous), r.role ? h("span", { class: "role" }, r.role) : null),
+    h("span", { class: "who" }, nameCell(p, a.name, shown, sous), r.role || model ? h("span", { class: "role" }, [r.role, model].filter(Boolean).join(" · ")) : null),
     h("span", { class: "acts" }, more?.button),
     pill,
     more?.menu,
