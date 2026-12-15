@@ -22,7 +22,7 @@ pub struct Discovery {
 }
 
 /// GitHub.com origins only; credentials, alternate hosts and shell syntax never become API paths.
-fn github_repo(remote: &str) -> Option<String> {
+pub(crate) fn github_repo(remote: &str) -> Option<String> {
     let remote = remote.trim();
     let slug = remote
         .strip_prefix("https://github.com/")
