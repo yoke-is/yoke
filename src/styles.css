@@ -149,7 +149,8 @@ input, select { font: inherit; color: inherit; }
 .app-bar .view-toggle button.badge.needs-step { align-self: center; margin: 0 4px 0 2px; padding: 0 4px; border-radius: 4px; background: var(--bad, #a61b1b); color: #fff; font: 600 10px/16px var(--text); pointer-events: auto; cursor: pointer; }
 .app-bar .view-toggle button.badge.needs-step:hover { background: #8a1616; color: #fff; }
 .view-toggle { position: relative; }
-/* Chat and Board, Build's own smaller toggle beside it: words only, until the words give way to icons. */
+/* Open, Build's segment stacks its name over its own Chat | Board toggle: words only (no icons, to stay
+   short), until the words give way to icons. */
 .view-toggle .build-seg svg { display: none; }
 .view-toggle .build-seg { display: inline-flex; flex-direction: column; gap: 1px; padding: 2px 3px 3px; border-radius: var(--radius-chip); background: var(--white); box-shadow: 0 0.5px 2px rgba(21, 20, 15, 0.22); }
 .app-bar .view-toggle .build-seg > button { justify-content: center; padding: 0 6px; font-size: 11px; line-height: 13px; background: transparent; box-shadow: none; color: var(--ink); font-weight: 600; }
