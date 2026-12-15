@@ -249,8 +249,8 @@ describe("bare URLs", () => {
   it("pass a slow runner's linear parse and fail a quadratic one", () => {
     const make = (n: number) => "x".repeat(n);
     // Over the budget at full size on this pretend runner, so the quarter size is timed too.
-    const linear = (src: string) => src.length / 2;
-    const quadratic = (src: string) => src.length ** 2 / 4000;
+    const linear = (src: string) => (src.length / 4000) * 2 * BUDGET_MS;
+    const quadratic = (src: string) => (src.length / 4000) ** 2 * 2 * BUDGET_MS;
     expect(growth(make, 4000, linear)).toBeCloseTo(4);
     expect(growth(make, 4000, linear)).toBeLessThan(MAX_GROWTH);
     expect(growth(make, 4000, quadratic)).toBeCloseTo(16);
