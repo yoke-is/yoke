@@ -1,5 +1,6 @@
 // Read-aloud choices per agent (voices.json) and the Mac's voices, loaded once for the agent menus.
 import { call, render, showNotice } from "./app";
+import { SOON } from "./renderSoon";
 import type { AiStatus } from "./aiSettings";
 import { agentKey, pickableVoices, resolveSpeed, resolveVoice, SOURCE, type MacVoice, type VoiceChoices } from "./voiceLogic";
 
@@ -54,7 +55,7 @@ export function ensureVoices(now = Date.now()): Promise<void> {
       (s) => {
         const changed = voices.ai?.enabled !== s?.enabled;
         voices.ai = s;
-        if (changed) render();
+        if (changed) render(SOON);
       },
       () => {},
     );
@@ -75,7 +76,7 @@ export function ensureVoices(now = Date.now()): Promise<void> {
       voices.failedAt = now;
       console.warn("yoke: read-aloud voices", ...failed.map((r) => (r as PromiseRejectedResult).reason));
     }
-    render();
+    render(SOON);
   });
   return voicesLoad;
 }
