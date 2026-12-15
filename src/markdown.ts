@@ -119,8 +119,10 @@ const TRAILING = /[.,;:!?'*_~]/;
 const URL_STOP = /[\s<>"`“”‘’«»…–—]/;
 // Common site endings. Ones that are also file extensions agents name (.app, .sh, .md, .rs, .py,
 // .so, .zip) are left out, so "Yoke.app" or "install.sh" stays text.
-const DOMAIN_ENDINGS = "com|org|net|io|is|ai|dev|co|me|bot|xyz|tech|cloud|info|biz|us|uk|ca|de|fr|eu|gg|tv|fm|ly|to|page|site|blog|news|edu|gov";
-const DOMAIN = new RegExp(`(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:${DOMAIN_ENDINGS})(?!\\.?[\\p{L}\\p{N}_-])`, "iuy");
+// .info and .to are left out too: "cfg.info" and "go.to" are more often code than sites.
+const DOMAIN_ENDINGS = "com|org|net|io|is|ai|dev|co|me|bot|xyz|tech|cloud|biz|us|uk|ca|de|fr|eu|gg|tv|fm|ly|page|site|blog|news|edu|gov";
+// An optional port; then no "(" (a call such as Object.is(a, b)) and no further name characters.
+const DOMAIN = new RegExp(`(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:${DOMAIN_ENDINGS})(?::\\d{1,5})?(?!\\.?[\\p{L}\\p{N}_-]|\\()`, "iuy");
 const DOMAIN_AFTER = /[\p{L}\p{N}.@/_\\-]/u;
 
 const FENCE = /^\s*(```|~~~)\s*([^\s`]*)/;
