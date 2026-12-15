@@ -270,6 +270,15 @@ impl Library {
     }
 
     pub fn content(&self, item: &str) -> io::Result<Content> {
+        let (mime, bytes) = self.bytes(item)?;
+        Ok(Content {
+            mime,
+            data: base64::engine::general_purpose::STANDARD.encode(bytes),
+        })
+    }
+
+    /// An item's media type and saved bytes.
+    pub fn bytes(&self, item: &str) -> io::Result<(String, Vec<u8>)> {
         let found = {
             let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
             self.read()?.items.into_iter().find(|i| i.id == item)
@@ -278,11 +287,7 @@ impl Library {
         let file = found
             .file
             .ok_or_else(|| invalid("A link has no saved content."))?;
-        let bytes = fs::read(self.files().join(file))?;
-        Ok(Content {
-            mime: found.mime,
-            data: base64::engine::general_purpose::STANDARD.encode(bytes),
-        })
+        Ok((found.mime, fs::read(self.files().join(file))?))
     }
 
     /// Takes the item out of the list, keeping its file so [`Library::restore`] can undo it.
