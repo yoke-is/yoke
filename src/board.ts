@@ -42,10 +42,12 @@ import {
   undoRankWrites,
   priorityLabel,
   sameBeads,
+  readBeadsAnswer,
   plainLabels,
   sizeOf,
   toggleFilter,
   type Bead,
+  type BeadsAnswer,
   type BeadDetail,
   type Column,
   type EpicSummary,
@@ -188,6 +190,8 @@ class Board {
   private posting = false;
   /** Priorities set here and not yet settled by bd: a poll that ran before can't undo them. */
   private pending = new Map<string, number>();
+  /** bd's last list as it came, and its version: a poll that finds it unchanged reads it again. */
+  private listed: { version: string | null; beads: Bead[] } | null = null;
   /** The open rank menu: whose, and where in the board it sits. */
   private rankMenu: { id: string; top: number; left: number } | null = null;
   /** Epic ranks being written: shown over polls until the writes finish. */
@@ -262,10 +266,19 @@ class Board {
     this.inflight = token;
     const gen = this.generation;
     try {
-      const beads = (await this.call<Bead[]>("beads_list", { id: this.project.id })).map((b) => this.withPending(b));
+      const known = this.listed?.version ?? null;
+      const answer = readBeadsAnswer(await this.call<BeadsAnswer>("beads_list", { id: this.project.id, known: known ?? "" }), known);
       if (this.stopped || gen !== this.generation) return;
+      // Unchanged: the list already held, taken as if it had come again.
+      const listed = answer.beads ?? this.listed?.beads;
+      if (!listed) throw new Error("The task list came back without its tasks.");
+      this.listed = { version: answer.version, beads: listed };
+      let beads = listed.map((b) => this.withPending(b));
+      const same = sameBeads(this.beads, beads);
+      // The array already shown, kept: whoever reads it next (the chat) sees nothing changed.
+      if (same && this.beads) beads = this.beads;
       // An agent moving between cards redraws them too, not only a change in bd.
-      const changed = !sameBeads(this.beads, beads) || this.stale || this.error !== null || workersKey(this.workers()) !== this.onCardsKey || (!!this.detail && this.startReason() !== this.drawnStartReason);
+      const changed = !same || this.stale || this.error !== null || workersKey(this.workers()) !== this.onCardsKey || (!!this.detail && this.startReason() !== this.drawnStartReason);
       this.beads = beads;
       if (!this.room) keepList(this.project, beads);
       this.stale = false;
@@ -281,6 +294,7 @@ class Board {
       const err = asUiError(e);
       // A list bd can't confirm isn't offered to the next board either.
       forgetList(this.project);
+      this.listed = null;
       this.stale = false;
       const same = this.error !== null && this.error.kind === err.kind && this.error.message === err.message;
       this.error = err;
@@ -1640,6 +1654,7 @@ class Board {
         if (ok) {
           this.error = null;
           this.beads = undefined;
+          this.listed = null;
           forgetList(this.project);
           this.generation += 1;
           // The stale poll's result is dropped; let a fresh one start now.
