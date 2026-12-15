@@ -227,12 +227,14 @@ export function guestFacts(p?: Project): HTMLElement {
         controlContext("Leave this project"),
       );
   const owner = v.access === "owner" && v.admitted && !v.removed;
+  // Keyed by the room joined, so one project's people and links never show in another's.
+  const at = { room: v.room, name: p?.name ?? "" };
   return h(
     "dl",
     { class: "facts" },
     h("dt", {}, "You"),
     h("dd", {}, `${v.name}, a guest${v.access ? ` · ${v.access[0].toUpperCase()}${v.access.slice(1)}` : ""}`),
-    ...(owner ? [h("dt", {}, "People"), h("dd", {}, ownerPeople(p?.name ?? "", v.member)), h("dt", {}, "Secret links"), h("dd", {}, ownerLinks(p?.name ?? ""))] : []),
+    ...(owner ? [h("dt", {}, "People"), h("dd", {}, ownerPeople(at, v.member)), h("dt", {}, "Secret links"), h("dd", {}, ownerLinks(at))] : []),
     h("dt", {}, "Project"),
     h("dd", {}, leave),
   );
