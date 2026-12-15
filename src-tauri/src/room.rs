@@ -2136,14 +2136,8 @@ pub(crate) mod tests {
             .iter()
             .map(|(c, t, a)| (c.clone(), t.clone(), a.name.clone(), a.role))
             .collect();
-        let sam = ("app".to_string(), "Sam".to_string(), Role::Guest);
-        assert_eq!(
-            to_cook,
-            [
-                (sam.0.clone(), "@app hi".to_string(), sam.1.clone(), sam.2),
-                (sam.0, "@app again".to_string(), sam.1, sam.2)
-            ]
-        );
+        let from_sam = |text: &str| ("app".to_string(), text.to_string(), "Sam".to_string(), Role::Guest);
+        assert_eq!(to_cook, [from_sam("@app hi"), from_sam("@app again")]);
         assert!(sous.sent.borrow().is_empty(), "the Concierge got none");
         // An agent the project doesn't have: the guest is told, and nobody gets it.
         h.room.hold = false;
