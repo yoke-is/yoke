@@ -376,7 +376,7 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
               { class: "share-person" },
               h("span", { class: "share-person-name" }, m.name),
               h("span", { class: "share-person-role" }, roleLabel(m.role)),
-              m.admitted ? null : tag(button(`Admit ${m.name}`, () => act(p, "admit", { member: m.id }), "link"), `Let ${m.name} send messages to the Concierge`),
+              m.admitted ? null : tag(button(`Admit ${m.name}`, () => act(p, "admit", { member: m.id }), "link"), `Let ${m.name} send messages to this project's agents`),
               button("Remove", () => act(p, "revoke", { member: m.id }), "link"),
             ),
           ),
