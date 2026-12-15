@@ -73,5 +73,8 @@ describe("allocation", () => {
     // Kept inside the bar at both ends.
     expect(places[3].left).toBe(80);
     expect(placeLabels([{ center: 1, width: 10 }])[0].left).toBe(0);
+    // Fractional widths at the right edge still find a row.
+    const odd = placeLabels(Array.from({ length: 5 }, () => ({ center: 99.9, width: 100 / 3 + 1e-12 })));
+    expect(odd.map((p) => p.row)).toEqual([0, 1, 2, 3, 4]);
   });
 });

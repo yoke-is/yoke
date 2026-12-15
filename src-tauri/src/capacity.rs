@@ -68,8 +68,16 @@ fn estimate(text: &str) -> Option<u32> {
 /// process held about 260 MiB, and everything it starts (language servers, test runners, dev
 /// servers) brought the whole Mac to 77 GiB resident, about 3.5 GiB per agent all in. Most of
 /// an agent's time is waiting on the model, so half a core each; builds queue on their own slots.
+/// (The headroom estimate above budgets a quarter core against idle CPU measured right now;
+/// this counts every core, busy or not, so it budgets more per agent.)
+///
+/// Only the first two numbers are read, so a missing load sample doesn't hide the capacity.
 fn capacity(text: &str) -> Option<u32> {
-    let [cores, bytes, ..] = sample(text)?;
+    let mut values = text.split_whitespace().map(str::parse::<f64>);
+    let (cores, bytes) = (values.next()?.ok()?, values.next()?.ok()?);
+    if !(1.0..=4096.0).contains(&cores) || !bytes.is_finite() || bytes < 1.0 {
+        return None;
+    }
     let gib = bytes / 1_073_741_824.0;
     let by_memory = ((gib - 8.0) / 3.0).floor().max(0.0);
     Some((by_memory.min(cores * 2.0) as u32).max(1))
@@ -141,7 +149,11 @@ mod tests {
         assert_eq!(mac(8, 16, 50, 50), Some(2));
         // Never below one agent.
         assert_eq!(mac(8, 8, 50, 50), Some(1));
-        assert_eq!(capacity("8 12 50"), None);
+        // The load sample doesn't matter, even when it's missing.
+        assert_eq!(capacity("18 137438953472"), Some(36));
+        assert_eq!(capacity("18 137438953472 75 NaN"), Some(36));
+        assert_eq!(capacity("0 137438953472"), None);
+        assert_eq!(capacity("18"), None);
     }
 
     #[test]

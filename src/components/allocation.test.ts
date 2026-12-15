@@ -87,6 +87,40 @@ describe("agent allocation", () => {
     expect(show().querySelector(".alloc-seg")!.textContent).toBe("50%");
   });
 
+  it("remembers how many Macs the total covers, and a partial answer doesn't lower it", async () => {
+    localStorage.setItem("yoke.allocation", JSON.stringify({ shares: {}, agents: 48, macs: 2 }));
+    capacity = new Error("offline");
+    openAllocation();
+    await flush();
+    expect(show().querySelector(".alloc-capacity")!.textContent).toBe("Your Macs can run ~48 agents at once");
+    capacity = macs(36, null);
+    openAllocation();
+    await flush();
+    expect(show().querySelector(".alloc-capacity")!.textContent).toBe("Your Macs can run ~48 agents at once");
+    capacity = macs(36);
+    openAllocation();
+    await flush();
+    expect(show().querySelector(".alloc-capacity")!.textContent).toBe("Your Mac can run ~36 agents at once");
+  });
+
+  it("commits a typed share on blur against the projects as they are then, and returns focus after Enter", async () => {
+    openAllocation();
+    await flush();
+    (show().querySelector(".alloc-pct") as HTMLElement).click();
+    const input = document.querySelector(".alloc-edit") as HTMLInputElement;
+    app.state.projects = [project("a", "Yoke"), project("b", "Site"), project("c", "Docs")];
+    show();
+    input.value = "60";
+    input.dispatchEvent(new Event("blur"));
+    expect(JSON.parse(localStorage.getItem("yoke.allocation")!).shares).toEqual({ a: 60, b: 20, c: 20 });
+    (show().querySelector(".alloc-pct") as HTMLElement).click();
+    const again = document.querySelector(".alloc-edit") as HTMLInputElement;
+    again.value = "40";
+    again.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect((document.activeElement as HTMLElement).dataset.id).toBe("a");
+    expect(allocationBadge("a")!.textContent).toBe("40%");
+  });
+
   it("puts a thin slice's share under the bar with its name", async () => {
     app.state.projects = [project("a", "Yoke"), project("b", "DROdio"), project("c", "Arcanist"), project("d", "Sparkle")];
     localStorage.setItem("yoke.allocation", JSON.stringify({ shares: { a: 79, b: 10, c: 9, d: 2 }, agents: 36 }));
