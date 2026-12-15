@@ -10,6 +10,7 @@ const previews = new Map<string, Preview>();
 
 async function load(p: Project, s: Preview) {
   s.loading = true;
+  render();
   try { s.value = await call<SiteState>("site_deploy_state", { id: p.id }); s.error = undefined; }
   catch { s.error = "Couldn't read this project's site. Try again."; }
   finally { s.loading = false; render(); }
@@ -33,7 +34,7 @@ async function act(p: Project, s: Preview, busy: "deploying" | "taking_down") {
 /** Read the project's site again, keeping what's shown until the answer comes (the Deploy tab's Refresh). */
 export function reloadPreview(p: Project) {
   const s = previews.get(p.id);
-  if (s && !s.busy && !s.loading) { void load(p, s); render(); }
+  if (s && !s.busy && !s.loading) void load(p, s);
 }
 
 export function sitePreview(p: Project): HTMLElement | null {

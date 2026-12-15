@@ -54,9 +54,17 @@ it("shows a failed read, and reads again when Refresh asks", async () => {
   vi.mocked(call).mockRejectedValueOnce({ kind: "preparing" }).mockResolvedValue({ local: true, site: "dist", live: null });
   sitePreview(p);
   await vi.waitFor(() => expect(sitePreview(p)?.querySelector("[role=alert]")?.textContent).toContain("Couldn't read this project's site"));
+  vi.mocked(render).mockClear();
   reloadPreview(p);
-  expect(render).toHaveBeenCalled();
+  expect(render, "the reread shows at once").toHaveBeenCalledTimes(1);
   expect(sitePreview(p)?.querySelector("[role=alert]")?.textContent, "the error stays while it rereads").toContain("Couldn't read");
   await vi.waitFor(() => expect(sitePreview(p)?.querySelector(".deploy-site")).toBeTruthy());
   expect(sitePreview(p)?.querySelector("[role=alert]")).toBeNull();
+  // While a reread is under way, Deploy waits for it.
+  let answer!: (v: unknown) => void;
+  vi.mocked(call).mockReturnValueOnce(new Promise(r => { answer = r; }));
+  reloadPreview(p);
+  expect(sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.disabled).toBe(true);
+  answer({ local: true, site: "dist", live: null });
+  await vi.waitFor(() => expect(sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.disabled).toBe(false));
 });
