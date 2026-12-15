@@ -93,7 +93,7 @@ describe("agent allocation", () => {
     openAllocation();
     await flush();
     expect(show().querySelector(".alloc-capacity")!.textContent).toBe("Your Macs can run ~48 agents at once");
-    capacity = macs(60, null);
+    capacity = macs(36, null);
     openAllocation();
     await flush();
     expect(show().querySelector(".alloc-capacity")!.textContent).toBe("Your Macs can run ~48 agents at once");
