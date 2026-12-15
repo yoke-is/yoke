@@ -24,6 +24,8 @@ const queue: Item[] = [];
 let mine: string | null = null;
 let notice: string | null = null;
 let dismissing = false;
+/** The notice came from the AI status, so a status without a refusal makes it untrue. */
+let fromStatus = false;
 let subscribed = false;
 let toggle: HTMLButtonElement | null = null;
 
@@ -40,6 +42,7 @@ function set(next: boolean) {
  *  elsewhere; announces it unless the player already has (`spoken`). */
 function say(text: string | null, spoken = false) {
   notice = text;
+  fromStatus = !spoken;
   if (!text) return;
   if (!spoken) announce(text);
   if (dismissing) return;
@@ -103,7 +106,7 @@ function watch() {
       set(false);
       say(refusal(s));
       render();
-    } else if (notice && !refusal(s)) {
+    } else if (notice && fromStatus && !refusal(s)) {
       // Its cause has gone (AI Enabled on, credits added): the reason is no longer true.
       say(null);
       render();
@@ -153,6 +156,6 @@ export function readAloudSwitch(): HTMLElement | null {
   // Kept across redraws so keyboard focus stays on it.
   toggle ??= iconButton(Volume2, "Read aloud", () => void press(), "bar-icon read-aloud-toggle");
   paint();
-  const settings = notice === AI_OFF_NOTICE || notice === NO_CREDITS_NOTICE ? button("Open Settings", () => (say(null), setMode({ kind: "settings" })), "primary") : null;
+  const settings = notice === AI_OFF_NOTICE || notice === NO_CREDITS_NOTICE ? button("Open Settings", () => (say(null), render(), setMode({ kind: "settings" })), "primary") : null;
   return h("span", { class: "read-aloud" }, toggle, notice ? h("span", { class: "read-aloud-notice" }, notice, settings) : null);
 }
