@@ -468,6 +468,11 @@ impl KitchenBridge {
 
     /// Absolute tool paths on `host`, resolving and caching remote ones on first use.
     pub fn tools(&self, host: &str) -> Result<ToolPaths> {
+        self.tools_within(host, RESOLVE_TIMEOUT)
+    }
+
+    /// `tools`, looking them up within `timeout` when this host's aren't known yet.
+    fn tools_within(&self, host: &str, timeout: Duration) -> Result<ToolPaths> {
         self.no_guest()?;
         if host == LOCAL {
             return Ok(self.config.lock().unwrap().tools.clone());
@@ -477,7 +482,7 @@ impl KitchenBridge {
                 return Ok(t.clone());
             }
         }
-        let out = self.ssh(host, RESOLVE_SCRIPT, RESOLVE_TIMEOUT)?;
+        let out = self.ssh(host, RESOLVE_SCRIPT, timeout)?;
         if !out.success() {
             return Err(BridgeError::Failed(format!(
                 "resolving tools on {host}: {}",
@@ -961,7 +966,7 @@ impl KitchenBridge {
         let listed: Vec<Result<Vec<KitchenInfo>>> = std::thread::scope(|scope| {
             let asks: Vec<_> = to_ask
                 .iter()
-                .map(|host| scope.spawn(move || self.list_kitchens_within(host, list_timeout)))
+                .map(|host| scope.spawn(move || self.list_kitchens_by(host, list_timeout)))
                 .collect();
             asks.into_iter()
                 .map(|ask| {
@@ -1055,6 +1060,21 @@ impl KitchenBridge {
 
     fn list_kitchens_within(&self, host: &str, timeout: Duration) -> Result<Vec<KitchenInfo>> {
         parse_kitchens(&self.kitchen_call_within(host, "", &["ls"], timeout)?)
+    }
+
+    /// `list_kitchens` with one deadline for all of it: finding the host's tools, if they
+    /// aren't known yet, and then the listing, in whatever time is left.
+    fn list_kitchens_by(&self, host: &str, budget: Duration) -> Result<Vec<KitchenInfo>> {
+        let deadline = Instant::now() + budget;
+        let left = || deadline.saturating_duration_since(Instant::now());
+        self.tools_within(host, left().min(RESOLVE_TIMEOUT))?;
+        let left = left();
+        if left.is_zero() {
+            return Err(BridgeError::Timeout(format!(
+                "{host}: finding its tools used the time to list its swarms"
+            )));
+        }
+        self.list_kitchens_within(host, left)
     }
 
     /// Plan usage that the cooks of this Mac's running kitchens report, as `(account, rate_limits)`:
@@ -5020,18 +5040,19 @@ esac
     fn stop_names_hosts_too_slow_to_list_their_swarms_without_waiting_for_the_call_timeout() {
         let rig = Rig::new();
         let near = rig.project("local", "chef", "/work/chef");
-        // Tools already found, as on any host a project has used, so only the listing waits.
+        // `slow`'s tools are known, so only its listing waits; `slow2`'s aren't, so finding
+        // them waits too, within the same deadline.
         let tools = rig.bridge.config.lock().unwrap().remote_tools["box"].clone();
-        for host in ["slow", "slow2"] {
-            rig.bridge
-                .config
-                .lock()
-                .unwrap()
-                .remote_tools
-                .insert(host.into(), tools.clone());
-        }
+        rig.bridge
+            .config
+            .lock()
+            .unwrap()
+            .remote_tools
+            .insert("slow".into(), tools);
         let a = rig.project("slow", "", "/work/a");
         let b = rig.project("slow2", "", "/work/b");
+        // A host that answers still has its swarm found by folder alongside the slow ones.
+        let fast = rig.project("box", "", "/work/chef");
         let started = std::time::Instant::now();
         let (targets, warning) = rig
             .bridge
@@ -5043,6 +5064,15 @@ esac
         for k in [&near.kitchen, &a.kitchen, &b.kitchen] {
             assert!(targets.contains(k), "{k:?} in {targets:?}");
         }
+        let found = KitchenRef {
+            host: "box".into(),
+            name: "chef".into(),
+        };
+        assert!(targets.contains(&found), "{targets:?}");
+        assert!(
+            !targets.contains(&fast.kitchen),
+            "found, so not kept unresolved"
+        );
         assert_eq!(
             warning.as_deref(),
             Some("Couldn't ask slow and slow2 which swarms they're running.")
