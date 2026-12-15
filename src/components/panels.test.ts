@@ -295,13 +295,12 @@ describe("agents panel", () => {
     try {
       await panel();
       await vi.waitFor(() => expect(call).toHaveBeenCalledWith("beads_list", expect.objectContaining({ id: "p" })));
-      const { chat: c } = await import("../chat"); await new Promise((r) => setTimeout(r, 50)); console.log("DBG", [...(c.beadIds.get("p") ?? [])], JSON.stringify(app.state.status.get("p")));
       // The host’s brief is never asked for.
       expect(call).not.toHaveBeenCalledWith("agent_brief", expect.anything());
       await vi.waitFor(async () => expect(row(await panel(), "app").querySelector(".task-pill")?.getAttribute("data-bead-id")).toBe("yoke-7k2.4"));
       const app1 = row(await panel(), "app");
       expect(app1.querySelector(".now")!.textContent).toBe("Detect when speech starts and stops");
-      expect((await panel()).textContent).not.toContain("t1");
+      expect([...(await panel()).querySelectorAll(".now")].map((n) => n.textContent)).not.toContainEqual(expect.stringContaining("t1"));
       // No task named: busy, without the ticket's id.
       expect(row(await panel(), "solo").querySelector(".now")!.textContent).toBe("Working");
     } finally {

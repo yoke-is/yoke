@@ -1782,13 +1782,15 @@ impl Sous for AppSous<'_> {
             .filter_map(|a| a.active.as_deref())
             .collect();
         let mut words = self.tickets.lock().unwrap_or_else(|e| e.into_inner());
-        if !beads.is_empty() {
-            words.refresh(&active, || {
-                crate::agents::brief(self.bridge, &p)
-                    .map(|b| b.tickets)
-                    .map_err(|e| eprintln!("yoke: room agents' tickets: {e}"))
-            });
-        }
+        words.refresh(&active, || {
+            // With no Board to name a task from, there's nothing to read the tickets for.
+            if beads.is_empty() {
+                return Err(());
+            }
+            crate::agents::brief(self.bridge, &p)
+                .map(|b| b.tickets)
+                .map_err(|e| eprintln!("yoke: room agents' tickets: {e}"))
+        });
         let tasks = task_beads(&st.agents, &words, beads);
         drop(words);
         Ok(shared_agents(st, &p.chief, &tasks))
@@ -1796,8 +1798,9 @@ impl Sous for AppSous<'_> {
 }
 
 /// Each active ticket's first word, read from kitchen's brief once per ticket: a busy
-/// room asks again only when an agent takes a ticket it hasn't seen, and a failed read
-/// keeps the words already known.
+/// room asks again only while an active ticket's word isn't known (a new ticket, or one
+/// the brief didn't list yet), and a failed or partial read keeps the words already known.
+/// A ticket keeps its word while it stays active.
 #[derive(Default)]
 pub struct TicketWords(BTreeMap<String, String>);
 
@@ -1813,12 +1816,9 @@ impl TicketWords {
         }
         let Ok(tickets) = read() else { return };
         for t in active {
-            // A ticket the brief doesn't name is kept as no word, so it isn't asked about again.
-            let word = tickets
-                .get(*t)
-                .map(|line| first_word(line))
-                .unwrap_or_default();
-            self.0.insert((*t).to_string(), word);
+            if let (false, Some(line)) = (self.0.contains_key(*t), tickets.get(*t)) {
+                self.0.insert((*t).to_string(), first_word(line));
+            }
         }
     }
 }
@@ -2344,17 +2344,18 @@ pub(crate) mod tests {
             "kept through a failed read"
         );
         assert!(!w.0.contains_key("T2"), "asked again next time");
-        w.refresh(&["T2"], || brief(Ok(vec![])));
-        assert_eq!(
-            w.0.get("T2").map(String::as_str),
-            Some(""),
-            "a ticket the brief doesn't name"
-        );
+        // The brief doesn't list T2 yet and leaves T1 out: T1 keeps its word, T2 is asked again.
+        w.refresh(&["T1", "T2"], || brief(Ok(vec![("T1", "changed")])));
+        assert_eq!(w.0.get("T1").map(String::as_str), Some("yoke-1"));
+        assert!(!w.0.contains_key("T2"));
+        w.refresh(&["T2"], || {
+            brief(Ok(vec![("T2", "yoke-2 next"), ("T1", "changed")]))
+        });
+        assert_eq!(reads.get(), 4);
+        assert_eq!(w.0.get("T2").map(String::as_str), Some("yoke-2"));
         assert!(!w.0.contains_key("T1"), "a finished ticket is forgotten");
-        w.refresh(&["T2"], || brief(Ok(vec![])));
-        assert_eq!(reads.get(), 3);
         w.refresh(&[], || brief(Ok(vec![])));
-        assert_eq!(reads.get(), 3, "nothing active, nothing to read");
+        assert_eq!(reads.get(), 4, "nothing active, nothing to read");
     }
 
     #[test]
