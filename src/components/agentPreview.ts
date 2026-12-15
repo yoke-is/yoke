@@ -4,6 +4,7 @@
 // it in place; with no working line on screen the row shows its ticket instead.
 
 import { call, render } from "../app";
+import { SOON } from "../renderSoon";
 import { h } from "../dom";
 import { statusLine } from "../previewLogic";
 
@@ -117,7 +118,7 @@ async function read(project: string, cook: string) {
   if (!same) shown.set(k, lines);
   // The row's ticket line gives way to a preview and comes back without one, and its hint
   // says whether the screen can be read.
-  if (!before.length !== !lines.length || previewFailing(project, cook) !== wasFailing) return render();
+  if (!before.length !== !lines.length || previewFailing(project, cook) !== wasFailing) return render(SOON);
   if (same) return;
   for (const el of els) paint(el, lines);
 }

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const p = { id: "w", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
 const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), initBeads: vi.fn(), selectedProject: () => p, state: { role: "host", projects: [p], selected: "w", view: "chat", joined: null, mode: { kind: "view" }, status: new Map(), beads: new Map(), rooms: new Map() } };
@@ -97,4 +97,153 @@ it("keeps an old Concierge question that still needs the person on screen", asyn
   expect(view.querySelector('[data-msg="t0"]')).toBeNull();
   expect(view.querySelector('[data-msg^="old-question"]')).not.toBeNull();
   expect(view.querySelector(".chat-earlier")?.textContent).toBe("Show 10 earlier (10 more)");
+});
+
+it("stays at the end when the thread grows between a jump there and that jump's scroll event", async () => {
+  const resized: (() => void)[] = [];
+  vi.stubGlobal("ResizeObserver", class { constructor(cb: () => void) { resized.push(cb); } observe() {} disconnect() {} });
+  const grow = () => resized.forEach((cb) => cb());
+  try {
+    const { chat } = await import("../chat");
+    const { chatView, dropScrollers } = await import("./chatView");
+    dropScrollers(new Set());
+    chat.threads.set("w", thread(5));
+    const view = chatView(p as never);
+    document.body.replaceChildren(view);
+    const box = view.querySelector<HTMLElement>(".thread")!;
+    let height = 1000;
+    Object.defineProperty(box, "scrollHeight", { get: () => height });
+    Object.defineProperty(box, "clientHeight", { get: () => 100 });
+    const end = async () => {
+      document.body.replaceChildren(chatView(p as never));
+      await Promise.resolve();
+      return box.scrollTop;
+    };
+    expect(await end()).toBe(1000);
+    // An image's size arrives, and only then does the jump's own scroll event.
+    height = 1400;
+    box.dispatchEvent(new Event("scroll"));
+    expect(await end()).toBe(1400);
+    // Growing while the reader is at the end: the view follows before the next redraw.
+    height = 1800;
+    grow();
+    expect(box.scrollTop).toBe(1800);
+    // It shrinks while the reader is at the end: the browser pulls the view up, which still follows.
+    height = 1600;
+    box.scrollTop = 1500;
+    box.dispatchEvent(new Event("scroll"));
+    height = 1900;
+    grow();
+    expect(box.scrollTop).toBe(1900);
+    // The reader scrolls up: growth and redraws leave them there.
+    box.scrollTop = 500;
+    box.dispatchEvent(new Event("scroll"));
+    height = 2000;
+    grow();
+    expect(box.scrollTop).toBe(500);
+    expect(await end()).toBe(500);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+describe("following the end", () => {
+  const resized: (() => void)[] = [];
+  const grow = () => resized.forEach((cb) => cb());
+  const setup = async () => {
+    resized.length = 0;
+    vi.stubGlobal("ResizeObserver", class { constructor(cb: () => void) { resized.push(cb); } observe() {} disconnect() {} });
+    const { chat } = await import("../chat");
+    const { chatView, dropScrollers } = await import("./chatView");
+    dropScrollers(new Set());
+    chat.threads.set("w", thread(5));
+    const view = chatView(p as never);
+    document.body.replaceChildren(view);
+    const box = view.querySelector<HTMLElement>(".thread")!;
+    const size = { height: 1000 };
+    Object.defineProperty(box, "scrollHeight", { get: () => size.height });
+    Object.defineProperty(box, "clientHeight", { get: () => 100 });
+    // Redraw with those sizes in place (the project keeps the same box), so the view jumps to the end.
+    const redraw = async () => {
+      document.body.replaceChildren(chatView(p as never));
+      await Promise.resolve();
+    };
+    await redraw();
+    return { box, size, redraw };
+  };
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("stops following once the reader scrolls up, even a little", async () => {
+    const { box, size } = await setup();
+    expect(box.scrollTop).toBe(1000);
+    // 20px from the end: close, but the reader moved.
+    box.scrollTop = 880;
+    box.dispatchEvent(new Event("scroll"));
+    size.height = 1400;
+    grow();
+    expect(box.scrollTop).toBe(880);
+  });
+
+  it("stops following when the reader opens something in the thread", async () => {
+    const { box, size, redraw } = await setup();
+    box.querySelector<HTMLElement>(".project-facts summary")!.click();
+    size.height = 1400;
+    grow();
+    expect(box.scrollTop).toBe(1000);
+    // Nor does the next redraw take it away.
+    await redraw();
+    expect(box.scrollTop).toBe(1000);
+    // Back at the end, the view follows again.
+    box.scrollTop = 1300;
+    box.dispatchEvent(new Event("scroll"));
+    size.height = 1800;
+    grow();
+    expect(box.scrollTop).toBe(1800);
+    size.height = 2200;
+    await redraw();
+    expect(box.scrollTop).toBe(2200);
+  });
+});
+
+it("keeps the reader's place after Show earlier once pictures above finish decoding (WebKit decodes them late)", async () => {
+  const { chat } = await import("../chat");
+  const { chatView, dropScrollers } = await import("./chatView");
+  dropScrollers(new Set());
+  const turns = thread(250);
+  turns[300] = { ...turns[300], text: "![pic](yoke-image:01T.0.0.100.1320.744)" } as (typeof turns)[number];
+  chat.threads.set("w", turns);
+  const decode = vi.spyOn(HTMLImageElement.prototype, "decode");
+  const check = async (scrolledMeanwhile: boolean) => {
+    let decoded!: () => void;
+    const decoding = new Promise<void>((resolve) => { decoded = resolve; });
+    decode.mockImplementation(() => decoding);
+    dropScrollers(new Set());
+    const first = chatView(p as never);
+    document.body.replaceChildren(first);
+    const el = first.querySelector<HTMLElement>(".thread")!;
+    let height = 1000;
+    let top = 0;
+    Object.defineProperty(el, "scrollHeight", { configurable: true, get: () => height });
+    Object.defineProperty(el, "scrollTop", { configurable: true, get: () => top, set: (v: number) => (top = v) });
+    await Promise.resolve();
+    el.scrollTop = 0;
+    el.querySelector<HTMLButtonElement>(".chat-earlier")!.click();
+    height = 2000;
+    document.body.replaceChildren(chatView(p as never));
+    expect(el.querySelector(".message-image.sized img")).not.toBeNull();
+    await Promise.resolve();
+    expect(el.scrollTop).toBe(1000);
+    // The stand-ins above take their height only now.
+    height = 2900;
+    if (scrolledMeanwhile) el.scrollTop = 400;
+    decoded();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    return el.scrollTop;
+  };
+  try {
+    expect(await check(false)).toBe(1900);
+    expect(await check(true)).toBe(400);
+  } finally {
+    decode.mockRestore();
+  }
 });

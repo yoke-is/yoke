@@ -55,7 +55,8 @@ it("opening existing room controls neither signs in nor creates another room", a
   app.call.mockReset(); auth.signedIn.mockClear();
   app.call.mockResolvedValue({ online: true, hold: false, members: [], held: [] });
   await prepareInvite({ id: "existing", name: "Yoke" } as any);
-  expect(app.call.mock.calls.map(([cmd]) => cmd)).toEqual(["room_view"]);
+  // It reads who has joined since, and nothing more.
+  expect(app.call.mock.calls).toEqual([["room_view", { id: "existing" }], ["room_links", { id: "existing", name: "Yoke" }], ["room_act", { id: "existing", act: "refresh" }]]);
   expect(auth.signedIn).not.toHaveBeenCalled();
 });
 it("failed sharing-state reads show a retryable error without creating a room", async () => {
@@ -120,12 +121,26 @@ describe("member avatars in the project header", () => {
   });
 });
 
-it("a header read that fails while the swarm is prepared leaves Invite people's read alone and tries again later", async () => {
+it("a header read refused while the swarm is being prepared is tried again at the next redraw", async () => {
   vi.useFakeTimers();
   app.state.relayUp = true;
   app.call.mockReset();
   const p = { id: "preparing", name: "Site" } as Parameters<typeof memberAvatars>[0];
   app.call.mockRejectedValueOnce({ kind: "preparing", message: "This project's swarm is being prepared. Try again shortly." });
+  app.call.mockResolvedValue({ online: true, hold: false, held: [], members: [{ id: "a", name: "Sam Ortiz", admitted: true }] });
+  expect(memberAvatars(p)).toBeNull();
+  await vi.advanceTimersByTimeAsync(0);
+  memberAvatars(p);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(memberAvatars(p)?.textContent).toBe("SO");
+});
+
+it("a header read that fails leaves Invite people's read alone and tries again later", async () => {
+  vi.useFakeTimers();
+  app.state.relayUp = true;
+  app.call.mockReset();
+  const p = { id: "failing", name: "Site" } as Parameters<typeof memberAvatars>[0];
+  app.call.mockRejectedValueOnce({ kind: "failed", message: "The relay did not answer." });
   app.call.mockResolvedValue({ online: true, hold: false, held: [], members: [{ id: "a", name: "Sam Ortiz", admitted: true }] });
   expect(memberAvatars(p)).toBeNull();
   await vi.advanceTimersByTimeAsync(0);
