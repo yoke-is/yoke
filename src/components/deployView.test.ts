@@ -101,6 +101,8 @@ it("shows a saved Knightwatch verdict with its blocking probes, and a moved head
  expect(row(131).querySelector(".deploy-kw-state")?.textContent).toBe("Changes requested");
  expect(row(131).textContent).toContain("Reviewed c92d810");
  expect(row(131).querySelector(".deploy-kw-probes")?.textContent).toBe("The session token reaches the query log.");
+ expect(row(131).querySelector(".deploy-kw-probes-label")?.textContent).toBe("Blocking probes");
+ expect(row(129).querySelector(".deploy-kw-probes-label")).toBeNull();
  expect(row(129).querySelector(".deploy-kw-state")?.textContent).toBe("Stale");
  expect(row(129).textContent).toContain("now at f03b2c1");
  expect(row(127).querySelector(".deploy-kw-state")?.textContent).toBe("Review failed");

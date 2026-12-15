@@ -16,7 +16,7 @@
 .deploy-kw { margin-top: 20px; }
 .deploy-kw > ul { list-style: none; padding: 0; margin: 0; }
 .deploy-kw > ul > li { border-top: 1px solid var(--rule); padding: 14px 0; }
-.deploy-kw li > div { display: flex; gap: 10px; align-items: center; }
+.deploy-kw-head { display: flex; gap: 10px; align-items: center; }
 .deploy-kw-state { font-size: 11px; padding: 2px 6px; border: 1px solid var(--rule); border-radius: 5px; }
 .deploy-kw-state.approved { color: var(--ok); }
 .deploy-kw-state.changes_requested, .deploy-kw-state.failed { color: var(--danger); }
