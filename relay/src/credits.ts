@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { SparkleBudget, MEMORY_UNITS_PER_SECOND, MEMORY_LEASE_MS, type Lease } from "./sparkleBudget";
 import type { SparkleEnv } from "./sparkle";
 import { verifyToken, type ClerkEnv } from "./clerk";
+import { DEPLOYS_PER_DAY, LIVE_PREVIEWS } from "./deploy";
 
 /** Millionths of a credit keep per-second prices exact without floating point money. */
 export const UNITS_PER_CREDIT = 1_000_000;
@@ -345,6 +346,27 @@ export class CreditAccount extends DurableObject {
       return { balance_units: balance, units_per_credit: UNITS_PER_CREDIT, entries,
         next_before: entries.length === 100 ? entries[entries.length - 1].sequence : null };
     });
+  }
+
+  /** Counts a deploy of `project` against this person's quotas before it is uploaded: at most
+   * DEPLOYS_PER_DAY in the UTC `day`, and no project past LIVE_PREVIEWS live ones. The project
+   * counts as live from here, so two deploys at once can't both take the last place; `was_live`
+   * lets a failed upload put it back. A refused deploy isn't counted. */
+  async reserveDeploy(project: string, day: string): Promise<{ ok: true; was_live: boolean } | { ok: false; error: "daily_quota" | "live_quota" }> {
+    const used = await this.ctx.storage.get<{ day: string; count: number }>("deploys_today");
+    const count = used?.day === day ? used.count : 0;
+    if (count >= DEPLOYS_PER_DAY) return { ok: false, error: "daily_quota" };
+    const live = (await this.ctx.storage.get<string[]>("deploys_live")) ?? [];
+    const wasLive = live.includes(project);
+    if (!wasLive && live.length >= LIVE_PREVIEWS) return { ok: false, error: "live_quota" };
+    await this.ctx.storage.put({ deploys_today: { day, count: count + 1 }, deploys_live: wasLive ? live : [...live, project] });
+    return { ok: true, was_live: wasLive };
+  }
+
+  /** Records whether `project`'s preview is live: false after a takedown or a failed first upload. */
+  async setDeployLive(project: string, live: boolean): Promise<void> {
+    const list = ((await this.ctx.storage.get<string[]>("deploys_live")) ?? []).filter((p) => p !== project);
+    await this.ctx.storage.put("deploys_live", live ? [...list, project] : list);
   }
 
   /** Atomically debit an immutable, server-assigned usage ID. Retry with the same facts returns
