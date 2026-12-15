@@ -331,7 +331,8 @@ impl Stop {
     /// again after each of `reopen_waits`, until it answers or everything is stopped. Only
     /// "couldn't reach" is retried, and not an unconfirmed host key, which waits on a person.
     /// That is ssh's own failure (exit 255): usually it never connected, but a connection that
-    /// dropped mid-command ends the same way, so a retry may ask a kitchen to open again.
+    /// dropped mid-command ends the same way, after kitchen may have opened the kitchen. So each
+    /// retry first lists the Mac's kitchens, and one already running counts as reopened.
     fn reopen_one(&self, k: &dyn Kitchens, e: &KitchenStop, patient: bool) -> Result<(), String> {
         let waits = if patient {
             self.reopen_waits.lock().unwrap().clone()
@@ -339,11 +340,25 @@ impl Stop {
             Vec::new()
         };
         let mut waits = waits.into_iter();
+        let retryable = |err: &BridgeError| {
+            matches!(err, BridgeError::Unreachable(_))
+                && !crate::bridge::host_key_unconfirmed_error(err)
+        };
+        let mut retrying = false;
         loop {
-            match k.reopen(&e.kitchen(), e.id.as_deref()) {
-                Err(err @ BridgeError::Unreachable(_))
-                    if !crate::bridge::host_key_unconfirmed_error(&err) =>
+            let answer = match retrying.then(|| k.list(&e.host)) {
+                Some(Ok(list))
+                    if list.iter().any(|i| {
+                        i.running && (e.id.as_deref() == Some(i.id.as_str()) || i.name == e.name)
+                    }) =>
                 {
+                    return Ok(());
+                }
+                Some(Err(err)) if retryable(&err) => Err(err),
+                _ => k.reopen(&e.kitchen(), e.id.as_deref()),
+            };
+            match answer {
+                Err(err) if retryable(&err) => {
                     let Some(wait) = waits.next() else {
                         return Err(err.to_string());
                     };
@@ -356,6 +371,7 @@ impl Stop {
                     if !self.wait_unless_stopped(wait) {
                         return Err("everything was stopped again".into());
                     }
+                    retrying = true;
                 }
                 r => return r.map_err(|e| e.to_string()),
             }
@@ -1628,6 +1644,8 @@ mod tests {
         unresolved_reopens: Mutex<usize>,
         /// When set, reopens fail on a host key nobody has confirmed.
         unconfirmed_key: Mutex<bool>,
+        /// How many reopens open the kitchen, then lose the connection before answering.
+        dropped_reopens: Mutex<usize>,
         /// When set, suspend panics.
         panic: Mutex<bool>,
         /// When set, finding the project kitchens panics.
@@ -1751,6 +1769,14 @@ mod tests {
                 if Some(i.id.as_str()) == id || i.name == k.name {
                     i.running = true;
                 }
+            }
+            let mut dropped = self.dropped_reopens.lock().unwrap();
+            if *dropped > 0 {
+                *dropped -= 1;
+                return Err(BridgeError::Unreachable(format!(
+                    "{}: Connection to {} closed by remote host.",
+                    k.host, k.host
+                )));
             }
             Ok(())
         }
@@ -2410,6 +2436,28 @@ mod tests {
         });
         assert_eq!(fake.calls().len(), 1);
         assert!(s.state().not_reopened[0].contains("accept its key"));
+    }
+
+    #[test]
+    fn a_kitchen_that_opened_before_the_connection_dropped_is_not_opened_again() {
+        let fake = Arc::new(Fake::with(
+            &[("imac", "yoke")],
+            &[("imac", vec![info("k1", "yoke", true)])],
+        ));
+        *fake.dropped_reopens.lock().unwrap() = 1;
+        let d = tempfile::tempdir().unwrap();
+        let s = stop_with(d.path(), &fake);
+        s.set_reopen_waits(&[Duration::from_millis(1)]);
+        s.stop("key");
+        until("every kitchen answered", || s.state().settled);
+        fake.calls.lock().unwrap().clear();
+        s.resume(&[]).unwrap();
+        until("the reopen ran", || {
+            s.kitchen_turn_free() && !fake.calls().is_empty()
+        });
+        assert_eq!(fake.calls(), ["reopen imac k1"], "opened once");
+        assert!(s.state().not_reopened.is_empty());
+        assert!(!d.path().join(REOPEN_FILE).exists());
     }
 
     #[test]
