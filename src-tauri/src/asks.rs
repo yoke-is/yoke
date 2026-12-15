@@ -231,7 +231,8 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
         .to_string();
     Some(Prompt {
         anchor,
-        // A frame that scrolls hides part of what it asks about, wherever the top seems to be.
+        // A frame that scrolls hides part of what it asks about. Any arrow on screen counts: with
+        // the frame scrolled, the rule that passes for the top can sit below the arrow.
         topped: top.is_some() && !screen.iter().any(|l| scrolled(l)),
         subject,
         question,
@@ -569,31 +570,56 @@ Proceed with the deploy?
             format!("  {}", "─".repeat(106)),
         );
         let steps: String = (1..=8).map(|i| format!("   {i}. step {i}\n")).collect();
-        let screen = |head: &str| {
+        let screen = |head: &str, tail: &str| {
             lines(&format!(
                 "{top}
    Ready to code?
    Here is Claude's plan:
 
-{head}{steps}   9. Check that the file exists.{pad}↓
+{head}{steps}   9. Check that the file exists.{tail}
 {rule}
    Would you like to proceed?
 
    ❯ 1. Yes, and use auto mode
      2. Yes, manually approve edits
      3. Tell Claude what to change
-        shift+tab to approve with this feedback",
-                pad = " ".repeat(76),
+        shift+tab to approve with this feedback"
             ))
         };
         let claude = || Some("claude".to_string());
-        // As captured: the plan's start is in its frame and its end below it. Then scrolled
-        // into the middle of a longer plan, with neither of its dashed lines on screen.
+        let down = format!("{}↓", " ".repeat(76));
         let start = format!("{dashes}\n   Plan: add hello.txt\n\n   Steps\n\n");
-        for head in [start.as_str(), "   ↑ 4 more lines\n"] {
-            let p = prompt(&screen(head)).unwrap().answerable(claude);
-            assert!(p.options.is_empty(), "{head}");
+        let end = format!("\n{dashes}\n");
+        // As captured: the plan's start in its frame and its end below it. Then scrolled into
+        // the middle of a longer plan, and to its end, with only the count above.
+        for (head, tail) in [
+            (start.as_str(), down.as_str()),
+            ("   ↑ 4 more lines\n", down.as_str()),
+            ("   ↑ 4 more lines\n", end.as_str()),
+        ] {
+            let p = prompt(&screen(head, tail)).unwrap().answerable(claude);
+            assert!(p.options.is_empty(), "{head}{tail}");
             assert_eq!(p.question, "Would you like to proceed?");
+        }
+    }
+
+    #[test]
+    fn scroll_arrows_are_the_frames_own() {
+        for line in [
+            "   9. Check it.          ↓",
+            "   ↑ 3 more lines",
+            " ↓ 1 more line",
+            "↑",
+        ] {
+            assert!(super::scrolled(line), "{line}");
+        }
+        for line in [
+            "   Latency ↓ by half",
+            "   ↑ 1.2k tokens",
+            "↑/↓ to navigate",
+            "   step 2",
+        ] {
+            assert!(!super::scrolled(line), "{line}");
         }
     }
 
