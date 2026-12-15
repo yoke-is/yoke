@@ -12,7 +12,8 @@ import { button, h } from "../dom";
 import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
 import { rowOwnerLine, ownerTitle } from "../ownerLogic";
 import { signedInPerson } from "../signin";
-import { Pencil } from "lucide";
+import { ChevronRight, Pencil } from "lucide";
+import { isOpen, setOpen } from "../agentOpen";
 import { icon } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { makeRemoteAgent, remoteGroup } from "./remoteAgents";
@@ -85,10 +86,12 @@ function row(p: Project, a: AgentState): HTMLElement {
   const first = a.active ? tickets?.[a.active] : undefined;
   // The ticket names the pill's bead: its line is the tooltip, and the row keeps its words after the id.
   const named = !!first && !!bead && leadingBead(first, new Set([bead])) === bead;
-  const pill = bead ? taskPill(bead, p.id, named ? first : undefined) : null;
+  // Closed, a row is its mark and name; open, it shows today's detail. A closed row's screen isn't read.
+  const opened = isOpen(p.id, a.name);
+  const pill = opened && bead ? taskPill(bead, p.id, named ? first : undefined) : null;
   // The host sees the agent's screen live; the ticket's words show until it's read, and a
   // held agent's reason stays above it.
-  const preview = state.role === "guest" ? null : agentPreview(p.id, a.name);
+  const preview = state.role === "guest" || !opened ? null : agentPreview(p.id, a.name);
   const previewing = !!preview && previewOf(p.id, a.name).length > 0;
   const doing = state.role === "guest" ? guestWorkingLine(a, bead ? beadTitle(p.id, bead) : undefined) : named ? ticketWords(first!, bead!) : workingLine(a, tickets);
   const line = heldLine(a) || (previewing ? "" : doing);
@@ -99,7 +102,7 @@ function row(p: Project, a: AgentState): HTMLElement {
   // Nothing else to show: a quiet hint keeps the live view one click away.
   const hint = preview && !now && !previewing ? h("span", { class: "hint" }, previewFailing(p.id, a.name) ? "Can't read the screen" : "Show the live screen") : null;
   // The line and the preview open the live view; its Take control acts with the host's own sign-ins (D9).
-  const peek = !preview ? now : withContext(
+  const peek = !opened ? null : !preview ? now : withContext(
     button([now, hint, preview], () => openLive(p, a.name), "peek"),
     controlContext(`Show ${shown}'s live screen`, p),
   );
@@ -109,7 +112,7 @@ function row(p: Project, a: AgentState): HTMLElement {
     if (watching) peek!.setAttribute("aria-pressed", "true");
   }
   const owned = rowOwnerLine(a.owner, p.kitchen.host, signedInPerson()?.user_id ?? null, state.role === "guest");
-  const owner = owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, state.role === "guest") }, owned) : null;
+  const owner = opened && owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, state.role === "guest") }, owned) : null;
   const tone = agentTone(a);
   // The mark takes the project square's colours, its task bead's state included.
   const { color, why } = markColor(p, a);
@@ -149,14 +152,14 @@ function row(p: Project, a: AgentState): HTMLElement {
         p,
       )
     : null;
-  const voiced = reading.length && voices.choices ? rowVoiceLine(voices.choices, agentKey(p.id, a.name), voices.list ?? []) : null;
+  const voiced = opened && reading.length && voices.choices ? rowVoiceLine(voices.choices, agentKey(p.id, a.name), voices.list ?? []) : null;
   return h(
     "li",
     { class: `agent ${r.busy ? "busy" : "idle"} ${tone} mark-${color}` },
     left !== null
       ? h("span", { class: "mark" }, mark, h("span", { class: "count", "aria-hidden": "true" }, countdownRing(left / autoRetire.delayMs), h("span", { class: "n", "data-retires-at": at, "data-show": "ring" }, retireText(left, true))))
       : mark,
-    h("span", { class: "who" }, nameCell(p, a.name, shown, sous), r.role ? h("span", { class: "role" }, r.role) : null),
+    h("span", { class: "who" }, caret(p.id, a.name, shown, opened), nameCell(p, a.name, shown, sous), opened && r.role ? h("span", { class: "role" }, r.role) : null),
     h("span", { class: "acts" }, more?.button),
     pill,
     more?.menu,
@@ -166,6 +169,17 @@ function row(p: Project, a: AgentState): HTMLElement {
     // Retire's question takes a line of its own.
     asking ? retire : null,
   );
+}
+
+/** Opens or closes an agent's row; the choice is kept. */
+function caret(project: string, cook: string, shown: string, opened: boolean): HTMLElement {
+  const b = button(icon(ChevronRight, 14), () => {
+    setOpen(project, cook, !opened);
+    render();
+  }, "caret");
+  b.setAttribute("aria-expanded", String(opened));
+  b.setAttribute("aria-label", shown);
+  return b;
 }
 
 /** The agent's task as a board pill: its status dot, and a click opens its card on the Board. */
