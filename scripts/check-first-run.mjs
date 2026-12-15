@@ -11,6 +11,14 @@ try {
   page.setDefaultTimeout(15000);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
+  // One browser context throughout: the default mock's saved projects and a first run's stay apart.
+  const names = async (query) => {
+    await page.goto(process.env.YOKE_MOCK_URL + query);
+    await page.locator('html[data-mock-ready]').waitFor({state: 'attached'});
+    return page.evaluate(async () => (await window.__TAURI_INTERNALS__.invoke('list_projects')).map((p) => p.name));
+  };
+  const seeded = await names('?update=none');
+  assert.ok(seeded.length > 0, 'the default mock has its sample projects');
   await page.goto(process.env.YOKE_MOCK_URL + '?mode=fresh&update=none');
   await page.locator('html[data-mock-ready]').waitFor({state: 'attached'});
   await page.getByRole('button', {name: 'Host on this Mac', exact: true}).click();
@@ -36,6 +44,7 @@ try {
   assert.deepEqual(opened, {name: 'new-thing', projects: 1, agents: ['sous'], beads: []}, 'a new project starts empty');
   await page.getByRole('button', {name: 'Board', exact: true}).click();
   await page.screenshot({path: `${out}/3-new-project-board.png`});
+  assert.deepEqual(await names('?update=none'), seeded, 'a first run leaves the default mock as it was');
   assert.deepEqual(errors, []);
   console.log('PASS first run: host, setup, open a folder, empty project');
 } finally {
