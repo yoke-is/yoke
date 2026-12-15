@@ -1200,6 +1200,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "account_signin_poll",
     "account_signin_cancel",
     "set_auto_update",
+    "set_switch_at",
     "app_version",
     "report_preview",
     "report_send",
