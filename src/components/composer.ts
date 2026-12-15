@@ -10,7 +10,7 @@ import { controlContext, withContext } from "../context";
 import { h } from "../dom";
 import { conciergeName } from "../agentLogic";
 import { isRemoteAgent, type Project } from "../logic";
-import { completions, cookMentionables, mentionables, mentionAt } from "../thread";
+import { completions, cookMentionables, mentionables, mentionAt, splitMentions } from "../thread";
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
 import { handover } from "../drag/handover";
@@ -25,7 +25,7 @@ import { chooseReply, clearReply, dropReplies, hasReplies, replyFor } from "../r
 import { encodeReply, type ReplyReference } from "../replyLogic";
 import { sourceAnchor } from "../replySources";
 import { replyQuote } from "./replyQuote";
-import { showInChat } from "./chatView";
+import { knownMentions, showInChat } from "./chatView";
 
 /** An autocomplete row; `insert` null means "open Settings" (an unset-up bot). */
 interface Choice {
@@ -305,6 +305,8 @@ function build(): Built {
     canSendEmpty: () => !!current && (messageFor(current.id, "").sent.length > 0 || !!taskMentions.get(current.id)?.length),
     // Off the page (the Board, Settings), the chat it writes to can't be seen: no mic, no ⌘.
     onlyOnScreen: true,
+    // A name the sent message will show as a mention shows as one while it's written.
+    marks: (draft) => (shown ? splitMentions(draft, knownMentions(shown)).map((r) => ({ text: r.text, mark: r.mention })) : []),
     // Throwing hands the words back to the composer, which shows why.
     send: async (text) => {
       const p = current;

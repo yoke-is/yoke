@@ -27,6 +27,14 @@ const clerk = {
   orgs: new Map<string, Map<string, Seat>>(),
   /** Org id -> the org's name in Clerk. */
   names: new Map<string, string>(),
+  /** Org id -> who it was made for (public_metadata.yoke_owner) and its creation order. */
+  made: new Map<string, { owner?: string; at: number }>(),
+  deleted: [] as string[],
+  /** When set, making an org answers this status. */
+  refuseCreate: 0,
+  /** When set, every other list of a person's orgs comes back in reverse. */
+  flip: false,
+  flips: 0,
 };
 // A mocked APNs: every request it got, and what it answers per device token (default 200).
 const apns = {
@@ -38,6 +46,9 @@ beforeEach(() => {
   clerk.down = clerk.garbled = false;
   clerk.gate = clerk.gateFor = clerk.onLookup = null;
   clerk.enrollments = 0;
+  clerk.refuseCreate = 0;
+  clerk.flip = false;
+  clerk.deleted = [];
   apns.sent = [];
   apns.answer.clear();
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -56,7 +67,29 @@ beforeEach(() => {
     if (clerk.garbled) return new Response("<html>bad gateway</html>", { status: 200 });
     const auth = new Headers(init?.headers).get("authorization");
     if (auth !== "Bearer sk_test_not_a_real_key") return new Response("{}", { status: 401 });
+    if (init?.method === "POST" && url.pathname === "/v1/organizations") {
+      if (clerk.refuseCreate) return Response.json({}, { status: clerk.refuseCreate });
+      const { name, created_by, public_metadata } = JSON.parse(String(init.body));
+      const made = newOrg();
+      clerk.names.set(made, name);
+      clerk.made.set(made, { owner: public_metadata?.yoke_owner, at: n });
+      const owner = [...clerk.orgs.values()].map(rows => rows.get(created_by)).find(Boolean);
+      clerk.orgs.get(made)!.set(created_by, { ...(owner ?? { first: "New", last: "Person", email: "new@example.com" }), role: "org:admin" });
+      return Response.json({ id: made, name });
+    }
+    const gone = url.pathname.match(/^\/v1\/organizations\/(org_\w+)$/);
+    if (init?.method === "DELETE" && gone) { clerk.deleted.push(gone[1]); clerk.orgs.delete(gone[1]); return Response.json({ deleted: true }); }
     if (init?.method === "POST") { clerk.enrollments++; return Response.json({}, { status: 500 }); }
+    const ownPath = url.pathname.match(/^\/v1\/users\/(user_\w+)\/organization_memberships$/);
+    if (ownPath) {
+      const data = [...clerk.orgs.entries()].filter(([, rows]) => rows.has(ownPath[1]))
+        .map(([id, rows]) => ({ role: rows.get(ownPath[1])!.role, organization: {
+          id, name: clerk.names.get(id) ?? "", created_at: clerk.made.get(id)?.at ?? 0,
+          public_metadata: clerk.made.get(id)?.owner ? { yoke_owner: clerk.made.get(id)!.owner } : {},
+        } }));
+      if (clerk.flip && clerk.flips++ % 2) data.reverse();
+      return Response.json({ data, total_count: data.length });
+    }
     const userPath = url.pathname.match(/^\/v1\/users\/(user_\w+)$/);
     if (userPath) {
       const person = [...clerk.orgs.values()].map(rows => rows.get(userPath[1])).find(Boolean);
@@ -422,6 +455,90 @@ describe("Clerk tokens", () => {
     ]) {
       expect((await call("/api/rooms", { token: tok, body: { org }, from: `203.0.113.${++ip % 250}` })).status).toBe(201);
     }
+  });
+});
+
+describe("own org", () => {
+  const own = async (tok?: string, method = "POST") => call("/api/orgs/own", { method, token: tok, from: `198.18.1.${++ip % 250}` });
+
+  it("makes a person on no team the admin of a new one, then hands back that same one", async () => {
+    const user = "user_noteam" + ++n;
+    const first = await own(await token(user));
+    expect(first.status).toBe(200);
+    const { org, name } = await first.json<{ org: string; name: string }>();
+    expect(org).toMatch(/^org_\w+$/);
+    expect(name).toBe("Yoke project");
+    expect(clerk.orgs.get(org)!.get(user)!.role).toBe("org:admin");
+    expect(await (await own(await token(user))).json()).toEqual({ org, name });
+    // Its new org lets it open a project room straight away.
+    expect((await call("/api/rooms", { token: await token(user), body: { org, guest_scope: "project" }, from: `198.18.1.${++ip % 250}` })).status).toBe(201);
+  });
+
+  it("never picks a team the person runs for others, only the one made for them", async () => {
+    const company = newOrg();
+    clerk.names.set(company, "Hooli");
+    const user = seat(company, "Admin", "org:admin");
+    const made = await (await own(await token(user))).json<{ org: string; name: string }>();
+    expect(made.org).not.toBe(company);
+    expect(made.name).toBe("Yoke project");
+    // The sign-in page's unmarked first team counts as theirs.
+    const first = newOrg();
+    clerk.names.set(first, "Yoke project");
+    const other = seat(first, "First", "org:admin");
+    expect(await (await own(await token(other))).json()).toEqual({ org: first, name: "Yoke project" });
+    // A member, not admin, of someone else's team gets their own.
+    const guestOn = newOrg();
+    clerk.names.set(guestOn, "Yoke project");
+    const guest = seat(guestOn, "Guest");
+    expect((await (await own(await token(guest))).json<{ org: string }>()).org).not.toBe(guestOn);
+  });
+
+  it("two requests at once end on one team and take back the extra", async () => {
+    const user = "user_twice" + ++n;
+    const release = holdClerk();
+    const both = [own(await token(user)), own(await token(user))];
+    await new Promise((r) => setTimeout(r, 50));
+    release();
+    const orgs = await Promise.all(both.map(async (r) => (await (await r).json<{ org: string }>()).org));
+    expect(orgs[0]).toBe(orgs[1]);
+    const left = [...clerk.orgs.entries()].filter(([, rows]) => rows.has(user)).map(([id]) => id);
+    expect(left).toEqual([orgs[0]]);
+  });
+
+  it("says when Clerk won't make a team, apart from an outage", async () => {
+    clerk.refuseCreate = 403;
+    const res = await own(await token("user_refused" + ++n));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "org_refused" });
+    // Clerk's rate limit, or the relay's own key refused, is an outage to try again after.
+    for (const status of [429, 401]) {
+      clerk.refuseCreate = status;
+      expect((await own(await token("user_busy" + ++n))).status).toBe(503);
+    }
+  });
+
+  it("two requests at once agree on one team even when Clerk gives both the same creation time", async () => {
+    const user = "user_tied" + ++n;
+    const set = clerk.made.set.bind(clerk.made);
+    vi.spyOn(clerk.made, "set").mockImplementation((id, v) => set(id, { ...v, at: 7 }));
+    clerk.flip = true;
+    const release = holdClerk();
+    const both = [own(await token(user)), own(await token(user))];
+    await new Promise((r) => setTimeout(r, 50));
+    release();
+    const orgs = await Promise.all(both.map(async (r) => (await (await r).json<{ org: string }>()).org));
+    expect(orgs[0]).toBe(orgs[1]);
+    expect(clerk.orgs.has(orgs[0])).toBe(true);
+    expect(clerk.deleted).not.toContain(orgs[0]);
+  });
+
+  it("refuses without a sign-in, other methods, and says so when Clerk is down", async () => {
+    expect((await own()).status).toBe(401);
+    expect((await own(await token("user_x"), "GET")).status).toBe(405);
+    clerk.down = true;
+    const down = await own(await token("user_x"));
+    expect(down.status).toBe(503);
+    expect(await down.json()).toEqual({ error: "identity_unavailable" });
   });
 });
 
@@ -1489,6 +1606,23 @@ describe("project invitations with an organization owner", () => {
     expect((await call(`/api/rooms/${r.room}/members/${outsider}`, { method:"DELETE",token:r.hostToken })).status).toBe(204);
     const removed = await connect(r.room); removed.send({type:"auth",token:jwt});
     expect(await removed.closed).toBe(4001);
+  });
+  it("an invite to one project reaches no other project of the same owner, team member or not", async () => {
+    const a = await project();
+    const jwt = await token(a.host);
+    const made = await call("/api/rooms", { token: jwt, body: { org: a.org, guest_scope: "project" }, from: `198.18.5.${++ip % 250}` });
+    const b = (await made.json() as Msg).room as string;
+    // Someone invited to A, and someone already on the owner's team (as guests were before project rooms).
+    const guest = await token(seat(newOrg(), "Invited"));
+    expect((await redeem(a.room, await invite(a), guest)).status).toBe(201);
+    const teammate = await token(seat(a.org, "Teammate"));
+    for (const who of [guest, teammate]) {
+      const there = await connect(b); there.send({ type: "auth", token: who });
+      expect(await there.closed).toBe(4001);
+      expect((await call(`/api/rooms/${b}/invites`, { token: who })).status).toBe(403);
+    }
+    const inA = await connect(a.room); inA.send({ type: "auth", token: guest });
+    expect((await inA.next()).role).toBe("guest"); inA.ws.close();
   });
   it("lets only one concurrent redeemer claim a project invite", async () => {
     const r = await project(), secret = await invite(r), a = await token(seat(newOrg(),"A")), b = await token(seat(newOrg(),"B")), calls = clerk.calls;

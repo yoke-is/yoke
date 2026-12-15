@@ -31,6 +31,7 @@ pub mod instruction_updates;
 pub mod instructions;
 pub mod kitchens;
 pub mod knightwatch;
+pub mod knightwatch_reviews;
 pub mod limit_move;
 pub mod links;
 mod memory_credits;
@@ -211,6 +212,7 @@ const HOST_ONLY: &[&str] = &[
     "account_rename",
     "account_meter_on",
     "account_accept",
+    "account_keep_duplicate",
     // Sending a chat to Sparkle and its key are the host's choice.
     "memory_read",
     "memories_list",
@@ -2378,6 +2380,12 @@ async fn account_accept(b: State<'_, Bridge>, id: String) -> R<()> {
     blocking(&b, move |b| Ok(accounts::accept(b.store(), &id)?)).await
 }
 
+/// Keep an account that looks like a duplicate of another.
+#[tauri::command]
+async fn account_keep_duplicate(b: State<'_, Bridge>, id: String) -> R<()> {
+    blocking(&b, move |b| Ok(accounts::keep_duplicate(b.store(), &id)?)).await
+}
+
 #[tauri::command]
 async fn set_tool_path(
     b: State<'_, Bridge>,
@@ -3546,6 +3554,7 @@ pub fn run() {
             account_meter_on,
             account_accept,
             account_rename,
+            account_keep_duplicate,
             account_signin_start,
             account_signin_poll,
             account_signin_code,
