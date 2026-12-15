@@ -689,6 +689,13 @@ mod tests {
     }
 
     #[test]
+    fn an_image_is_labelled_once_by_its_alt_text() {
+        let t = render("01JTEST", "P", &host("Pat"), "Show the options");
+        assert!(t.contains("Yoke shows the alt text as the image's caption"));
+        assert!(t.contains("write the label as a heading or line above the image"));
+    }
+
+    #[test]
     fn names_the_reply_file_and_version() {
         let t = render("01JTEST", "01JPROJ", &host("Pat"), "hello");
         assert!(t.starts_with("[Yoke preamble v2 · message 01JTEST]"));
