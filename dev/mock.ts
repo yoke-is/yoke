@@ -21,6 +21,14 @@ import type { AgentRequestState } from "../src/agentRequestLogic";
 
 const KEY = "yoke-mock-projects";
 const params = new URLSearchParams(location.search);
+// Declared before anything can draw: the project header reads its room at first paint.
+const rooms = new Map<string, unknown>();
+// `?members=N`: the first project's room is open with N admitted people and one still waiting.
+if (params.has("members")) {
+  const names = ["Sam Ortiz", "Priya Nair", "Bo Chen", "Ada Lovelace", "Kenji Sato", "Lena Fischer", "Omar Haddad"];
+  const n = Math.min(Number(params.get("members")) || 3, names.length);
+  rooms.set("01SEEDLOCAL", { online: true, hold: false, held: [], members: [...names.slice(0, n).map((name, i) => ({ id: `m${i}`, name, admitted: true })), { id: "mw", name: "Wren Ito", admitted: false }] });
+}
 const unreachable = params.has("unreachable");
 // `?slow=1`: kitchen_status takes 1.5s, to exercise late refreshes.
 const slow = params.has("slow");
@@ -82,6 +90,8 @@ const savedAccounts: Record<string, unknown>[] = params.has("accounts")
       mockAccount("codex-default", "codex", "This Mac's Codex login"),
       // `&dup`: a second sign-in to this Mac's login, flagged as a likely duplicate.
       ...(params.has("dup") ? [mockAccount("01jdup", "claude", "Personal Max", { email: "me@example.com", duplicate_of: "This Mac's Claude login" })] : []),
+      // `&folder`: a Claude login in its own folder, not yet asked whether its agents may work in your projects.
+      ...(params.has("folder") ? [mockAccount("01jteam", "claude", "Team", { email: "team@example.com", keychain: false })] : []),
     ]
   : [];
 // Updates: `?update=ready` (default), `?update=none` or `?update=error`; `?noauto=1` starts
@@ -327,7 +337,6 @@ if (params.has("remotecooks")) (window as unknown as { __remoteCookState: (name:
 };
 
 /** Each project's room, once Invite people opens one. */
-const rooms = new Map<string, unknown>();
 let phones = [{ id: "0123456789abcdef", name: "iPhone 16 Pro", env: "production", created: 1 }];
 let phonePaired = true;
 /** Set by `agent_move_paused`: `?limitpause` agents have moved to another account. */
@@ -1138,7 +1147,7 @@ mockIPC(async (cmd, args) => {
       return rooms.get(a.id) ?? null;
     case "room_create": {
       if (params.get("quota") === "full")
-        throw { kind: "failed", message: "You've reached 50 rooms. Delete a room you no longer use to make a new one." };
+        throw { kind: "failed", message: "You've reached 50 shared projects. Stop sharing one you no longer use to share another." };
       const r = { online: !cutOff, cut_off: cutOff, hold: false, members: [{ id: "m1", name: "Sam", admitted: false, role: "collaborator" }, { id: "m2", name: "Ada", admitted: true, role: "viewer" }], held: [] };
       rooms.set(a.id, r);
       return r;
@@ -1233,6 +1242,11 @@ mockIPC(async (cmd, args) => {
     case "account_rename": {
       const acc = savedAccounts.find((x) => x.id === a.id);
       if (acc) acc.label = a.label;
+      return null;
+    }
+    case "account_trust": {
+      const acc = savedAccounts.find((x) => x.id === a.id);
+      if (acc) acc.trust_projects = a.allow;
       return null;
     }
     case "account_keep_duplicate": {

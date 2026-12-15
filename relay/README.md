@@ -173,11 +173,14 @@ room key, so this frame is plain, and the details sit beside an empty body:
 
 `name` and `email` are Clerk's, from the membership lookup; `role` is the invite's.
 It is sent again when a member redeems another invite with a different role, and
-that member's open sockets get a new `hello` with the new `access` at once. A member
-added through a reusable link is admitted already, so their frame also carries
-`"admitted":true` and the host has no Admit to offer; a guest still waiting for
-Admit who opens a reusable link is admitted then, gets the second `hello` and the
-backlog, and the host gets the frame again. A client can't send a `member` frame (`bad_type`), and `"relay"`
+that member's open sockets get a new `hello` with the new `access` at once. A role
+that goes up through a single-use invite (Viewer to Collaborator, or to Owner) also
+undoes the member's admit: the `hello` says `admitted: false`, `/members` lists them
+as waiting, and they wait for the host's Admit again. A role that goes down keeps the
+admit. A member added through a reusable link is admitted already, whatever their role
+was, so their frame also carries `"admitted":true` and the host has no Admit to offer;
+a guest still waiting for Admit who opens a reusable link is admitted then, gets the
+second `hello` and the backlog, and the host gets the frame again. A client can't send a `member` frame (`bad_type`), and `"relay"`
 is never a member id.
 
 A guest who has redeemed but not been admitted can send `send` frames (the host
@@ -284,7 +287,10 @@ subdomain. Only staging serves this route; production has no `/api/deploys` rout
   or data answers 400 with the file's `path`. Each file is served with the type its extension names. The site goes up as a Worker named
   `ydp-` plus 20 hex characters of SHA-256(user id, project). The request never names the
   Worker, so it can't reach `yoke-relay` or any other Worker on the account. Every response
-  carries `x-robots-tag: noindex`. Answers 200 `{ url }`.
+  carries `x-robots-tag: noindex` and `Link: <https://yoke.is/support/>; rel="report"`, and every
+  HTML page ends with a small "Hosted with Yoke · Report abuse" line linking to Yoke's support
+  form (each style `!important`, so the site's CSS doesn't restyle or hide it by accident; the header
+  is the part a site can't remove). Answers 200 `{ url }`.
 - `DELETE /api/deploys/<project>` deletes that Worker (one already gone counts as done) and
   answers 200 `{ ok: true }`.
 - Refusals, all no-store, in this order: 401 without a valid token; 403 `not_allowed` for a

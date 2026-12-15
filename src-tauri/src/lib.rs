@@ -223,6 +223,7 @@ const HOST_ONLY: &[&str] = &[
     "account_meter_on",
     "account_accept",
     "account_keep_duplicate",
+    "account_trust",
     // Sending a chat to Sparkle and its key are the host's choice.
     "memory_read",
     "memories_list",
@@ -2497,6 +2498,24 @@ async fn account_accept(b: State<'_, Bridge>, id: String) -> R<()> {
     blocking(&b, move |b| Ok(accounts::accept(b.store(), &id)?)).await
 }
 
+/// Answer "Let agents on this account work in your projects?" for its Claude login: yes trusts
+/// every project folder on this Mac in that login's config, no takes Yoke's trust back.
+#[tauri::command]
+async fn account_trust(b: State<'_, Bridge>, id: String, allow: bool) -> R<()> {
+    blocking(&b, move |b| {
+        let folders: Vec<String> = b
+            .store()
+            .load_projects()?
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| p.is_local())
+            .map(|p| p.folder)
+            .collect();
+        Ok(accounts::set_trust(b.store(), &id, allow, &folders)?)
+    })
+    .await
+}
+
 /// Keep an account that looks like a duplicate of another.
 #[tauri::command]
 async fn account_keep_duplicate(b: State<'_, Bridge>, id: String) -> R<()> {
@@ -2780,11 +2799,15 @@ async fn room_delete(r: RoomsState<'_>, room: String) -> R<()> {
 async fn room_invite(
     r: RoomsState<'_>,
     id: String,
+    name: Option<String>,
     bead: Option<String>,
     role: Option<String>,
 ) -> R<String> {
     let role = invite_role(role.as_deref())?;
-    on_rooms(r, move |r| r.invite(&id, bead.as_deref(), role)).await
+    on_rooms(r, move |r| {
+        r.invite(&id, bead.as_deref(), role, name.as_deref())
+    })
+    .await
 }
 
 /// The role the window asked an invite for, Collaborator when it named none.
@@ -2813,7 +2836,11 @@ async fn room_invite_email(
         return Err(BridgeError::Invalid("That isn't an email address.".into()).into());
     }
     let role = invite_role(role.as_deref())?;
-    let link = on_rooms(r, move |r| r.invite(&id, bead.as_deref(), role)).await?;
+    let shown = name.clone();
+    let link = on_rooms(r, move |r| {
+        r.invite(&id, bead.as_deref(), role, Some(&shown))
+    })
+    .await?;
     let (subject, body) = room::invite_mail(&name, role, &link);
     // one-shot: hands one message to the mail app
     tauri::async_runtime::spawn_blocking(move || links::open_mail(&email, &subject, &body))
@@ -3726,6 +3753,7 @@ pub fn run() {
             account_add,
             account_remove,
             account_meter_on,
+            account_trust,
             account_accept,
             account_rename,
             account_keep_duplicate,
