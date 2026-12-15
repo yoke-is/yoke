@@ -363,9 +363,19 @@ fn guest_may(cmd: &str) -> bool {
     GUEST_SAFE.contains(&cmd)
 }
 
+/// Errors that mean the saved session no longer works: the window shows the Sign in step for them.
+const SIGN_IN_AGAIN: [&str; 4] = [
+    auth::SIGNED_OUT,
+    relay::SIGN_IN_REFUSED,
+    guest::REDEEM_SIGN_IN_REFUSED,
+    rooms::SIGN_IN_FIRST,
+];
+
 fn sharing_error_kind(message: &str) -> &'static str {
     if message == relay::SHARING_THROTTLED {
         "sharing_throttled"
+    } else if SIGN_IN_AGAIN.contains(&message) {
+        "auth"
     } else {
         "failed"
     }
@@ -4536,6 +4546,24 @@ mod tests {
         );
         let other = UiError::from(crate::auth::AuthError::Refused("no".into()));
         assert_eq!(other.kind, "auth");
+    }
+
+    #[test]
+    fn a_session_that_stopped_working_reaches_the_window_as_auth() {
+        for message in [
+            crate::auth::AuthError::SignedOut.to_string(),
+            crate::relay::SIGN_IN_REFUSED.to_string(),
+            crate::guest::REDEEM_SIGN_IN_REFUSED.to_string(),
+            crate::rooms::SIGN_IN_FIRST.to_string(),
+        ] {
+            let e = super::from_room::<()>(Err(message.clone())).unwrap_err();
+            assert_eq!(
+                (e.kind.as_str(), e.message.as_str()),
+                ("auth", message.as_str())
+            );
+        }
+        let other = super::from_room::<()>(Err("the relay answered 500 ".into())).unwrap_err();
+        assert_eq!(other.kind, "failed");
     }
 
     #[test]
