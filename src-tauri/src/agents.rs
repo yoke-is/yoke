@@ -456,6 +456,8 @@ fn hire_in(
     let mut before = None;
     if let Some(acc) = &account {
         let launch = account_launch::launcher_for(b.store(), acc).map_err(fail)?;
+        // A project added after the person said yes is trusted here, before its first agent.
+        accounts::trust_folder(b.store(), folder);
         let help = b.kitchen_call(&k.host, &k.name, &["hire", "--help"])?;
         if account_launch::hire_help_has_account(&help) {
             account_launch::set_kitchen_account(root, &acc.id, &launch).map_err(fail)?;

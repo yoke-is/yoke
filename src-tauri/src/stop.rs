@@ -1154,6 +1154,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "account_meter_on",
     "account_accept",
     "account_keep_duplicate",
+    "account_trust",
     "account_signin_poll",
     "account_signin_cancel",
     "set_auto_update",

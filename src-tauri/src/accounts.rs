@@ -38,6 +38,14 @@ pub struct Account {
     /// The person said this is not a duplicate of an account with the same login.
     #[serde(default)]
     pub keep_duplicate: bool,
+    /// The person's answer to "Let agents on this account work in your projects?": unset until
+    /// asked. Only a Claude login in its own folder keeps its own folder trust ([`trust_asked`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust_projects: Option<bool>,
+    /// The folders Yoke marked trusted in this account's Claude config, so taking the answer
+    /// back unmarks exactly those and leaves ones the person trusted in Claude itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trusted: Vec<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -181,6 +189,8 @@ fn load(store: &Store) -> io::Result<Accounts> {
                 expected_email: None,
                 keychain: false,
                 keep_duplicate: false,
+                trust_projects: None,
+                trusted: Vec::new(),
             });
         }
     }
@@ -570,6 +580,8 @@ fn register(store: &Store, provider: &str, label: &str) -> io::Result<(Account, 
         expected_email: None,
         keychain: false,
         keep_duplicate: false,
+        trust_projects: None,
+        trusted: Vec::new(),
     };
     let q = format!("'{}'", acc.dir.replace('\'', r"'\''"));
     let cmd = if provider == "claude" {
@@ -612,6 +624,8 @@ pub fn add_signed_in(
         expected_email: email,
         keychain,
         keep_duplicate: false,
+        trust_projects: None,
+        trusted: Vec::new(),
     };
     a.accounts.retain(|x| x.id != id);
     a.accounts.push(acc.clone());
@@ -686,6 +700,109 @@ pub fn rename(store: &Store, id: &str, label: &str) -> io::Result<()> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no account {id}")))?
         .label = label.into();
     write_json(&store.dir().join(FILE), &a)
+}
+
+/// Whether Claude Code keeps a separate folder trust for `acc`: a Claude login in its own folder.
+/// This Mac's login and a Keychain account (whose agents run on this Mac's config) share
+/// `~/.claude.json`, which Yoke trusts for a project's folder when it starts the project's swarm.
+pub fn trust_asked(acc: &Account) -> bool {
+    acc.provider == "claude" && !acc.dir.is_empty() && !acc.keychain
+}
+
+/// Answer "Let agents on this account work in your projects?" for account `id`. Yes marks each of
+/// `folders` trusted in the account's Claude config, so its agents don't stop at Claude's
+/// "Do you trust this folder?" prompt; no unmarks every folder Yoke marked there before.
+pub fn set_trust(store: &Store, id: &str, allow: bool, folders: &[String]) -> io::Result<()> {
+    let _g = store.lock();
+    let mut a = load(store)?;
+    let acc = a
+        .accounts
+        .iter_mut()
+        .find(|x| x.id == id)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no account {id}")))?;
+    if !trust_asked(acc) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} uses this Mac's own folder trust", acc.label),
+        ));
+    }
+    if allow {
+        trust_in(acc, folders)?;
+    } else {
+        untrust(acc)?;
+    }
+    acc.trust_projects = Some(allow);
+    write_json(&store.dir().join(FILE), &a)
+}
+
+/// Mark `folder` trusted for every account whose person said yes; for a project's swarm about
+/// to start there. A config that can't be written is skipped: its agents still get Claude's prompt.
+pub fn trust_folder(store: &Store, folder: &str) {
+    let _g = store.lock();
+    let Ok(mut a) = load(store) else { return };
+    let mut changed = false;
+    for acc in a.accounts.iter_mut() {
+        if acc.trust_projects != Some(true) || !trust_asked(acc) {
+            continue;
+        }
+        let before = acc.trusted.len();
+        if let Err(e) = trust_in(acc, &[folder.to_string()]) {
+            eprintln!("accounts: trusting {folder} for {}: {e}", acc.id);
+        }
+        changed |= acc.trusted.len() != before;
+    }
+    if changed {
+        if let Err(e) = write_json(&store.dir().join(FILE), &a) {
+            eprintln!("accounts: saving trusted folders: {e}");
+        }
+    }
+}
+
+/// The account's Claude config, `{}` when it has none yet.
+fn claude_config(acc: &Account) -> io::Result<(PathBuf, Value)> {
+    let path = claude_json(acc);
+    let path = std::fs::canonicalize(&path).unwrap_or(path);
+    let config = read_json(&path)?.unwrap_or_else(|| serde_json::json!({}));
+    Ok((path, config))
+}
+
+/// Mark `folders` (with their repos' roots) trusted in `acc`'s config, recording the ones Yoke
+/// newly marked.
+fn trust_in(acc: &mut Account, folders: &[String]) -> io::Result<()> {
+    let (path, mut config) = claude_config(acc)?;
+    let mut changed = false;
+    for folder in folders {
+        for key in crate::setup::trust_keys(Path::new(folder)) {
+            let key = key.display().to_string();
+            let had = config["projects"][&key]["hasTrustDialogAccepted"] == true;
+            changed |= crate::setup::trust(&mut config, &key);
+            if !had && !acc.trusted.contains(&key) {
+                acc.trusted.push(key);
+            }
+        }
+    }
+    if changed {
+        crate::setup::write_private(&path, &config)?;
+    }
+    Ok(())
+}
+
+/// Take back the trust [`trust_in`] recorded.
+fn untrust(acc: &mut Account) -> io::Result<()> {
+    if acc.trusted.is_empty() {
+        return Ok(());
+    }
+    let (path, mut config) = claude_config(acc)?;
+    if let Some(projects) = config["projects"].as_object_mut() {
+        for key in &acc.trusted {
+            if let Some(p) = projects.get_mut(key).and_then(Value::as_object_mut) {
+                p.remove("hasTrustDialogAccepted");
+            }
+        }
+    }
+    crate::setup::write_private(&path, &config)?;
+    acc.trusted.clear();
+    Ok(())
 }
 
 /// Forget an added account. Its folder (and the CLI's login for it) is left alone; a token Yoke
@@ -776,6 +893,8 @@ mod tests {
             expected_email: None,
             keychain: false,
             keep_duplicate: false,
+            trust_projects: None,
+            trusted: Vec::new(),
         }
     }
 
@@ -800,6 +919,88 @@ mod tests {
             ..Default::default()
         };
         write_json(&s.dir().join(FILE), &a).unwrap();
+    }
+
+    /// Whether account folder `acc`'s Claude config trusts `folder`.
+    fn trusts(acc: &Path, folder: &Path) -> bool {
+        let v: Value = read_json(&acc.join(".claude.json")).unwrap().unwrap();
+        v["projects"][std::fs::canonicalize(folder).unwrap().to_str().unwrap()]
+            ["hasTrustDialogAccepted"]
+            == true
+    }
+
+    #[test]
+    fn yes_trusts_the_projects_in_the_accounts_own_config_and_no_takes_only_that_back() {
+        let (d, s) = store();
+        logins(&s, &[("work", "w@x.com", None)]);
+        let acc = s.dir().join("work");
+        let (app, mine) = (d.path().join("app"), d.path().join("mine"));
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::create_dir_all(&mine).unwrap();
+        let mut c: Value = read_json(&acc.join(".claude.json")).unwrap().unwrap();
+        crate::setup::trust(
+            &mut c,
+            std::fs::canonicalize(&mine).unwrap().to_str().unwrap(),
+        );
+        write_json(&acc.join(".claude.json"), &c).unwrap();
+        assert!(!trusts(&acc, &app));
+
+        let both = [app.display().to_string(), mine.display().to_string()];
+        set_trust(&s, "work", true, &both).unwrap();
+        assert!(trusts(&acc, &app) && trusts(&acc, &mine));
+        assert_eq!(find(&s, "work").unwrap().trust_projects, Some(true));
+        assert_eq!(
+            claude_email(&find(&s, "work").unwrap()).as_deref(),
+            Some("w@x.com")
+        );
+
+        set_trust(&s, "work", false, &both).unwrap();
+        assert!(!trusts(&acc, &app), "Yoke's trust is taken back");
+        assert!(trusts(&acc, &mine), "the person's own trust stays");
+        let saved = find(&s, "work").unwrap();
+        assert_eq!(
+            (saved.trust_projects, saved.trusted.len()),
+            (Some(false), 0)
+        );
+    }
+
+    #[test]
+    fn a_new_projects_folder_is_trusted_only_for_accounts_that_said_yes() {
+        let (d, s) = store();
+        logins(
+            &s,
+            &[
+                ("yes", "y@x.com", None),
+                ("no", "n@x.com", None),
+                ("unasked", "u@x.com", None),
+            ],
+        );
+        set_trust(&s, "yes", true, &[]).unwrap();
+        set_trust(&s, "no", false, &[]).unwrap();
+        let app = d.path().join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        trust_folder(&s, app.to_str().unwrap());
+        assert!(trusts(&s.dir().join("yes"), &app));
+        assert!(!trusts(&s.dir().join("no"), &app));
+        assert!(!trusts(&s.dir().join("unasked"), &app));
+        assert_eq!(find(&s, "yes").unwrap().trusted.len(), 1);
+    }
+
+    #[test]
+    fn logins_on_this_macs_config_are_not_asked() {
+        let (_d, s) = store();
+        logins(&s, &[("kc", "k@x.com", None)]);
+        let mut a = load(&s).unwrap();
+        a.accounts
+            .iter_mut()
+            .find(|x| x.id == "kc")
+            .unwrap()
+            .keychain = true;
+        write_json(&s.dir().join(FILE), &a).unwrap();
+        for id in ["kc", "claude-default", "codex-default"] {
+            assert!(!trust_asked(&find(&s, id).unwrap()), "{id}");
+            assert!(set_trust(&s, id, true, &[]).is_err(), "{id}");
+        }
     }
 
     fn duplicates(s: &Store) -> Vec<(String, Option<String>)> {
