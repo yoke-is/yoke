@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn() }));
-import { previewSection, reloadPreview, sitePreview } from "./sitePreview";
+import { checksNotice, previewSection, reloadPreview, sitePreview, type HeadChecks } from "./sitePreview";
 import { call, render } from "../app";
 import type { Project } from "../logic";
 afterEach(() => vi.clearAllMocks());
@@ -96,4 +96,29 @@ it("shows a failed read, and reads again when Refresh asks", async () => {
   expect(sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.disabled).toBe(true);
   answer({ local: true, site: "dist", live: null });
   await vi.waitFor(() => expect(sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.disabled).toBe(false));
+});
+const sha = "0123456789abcdef0123456789abcdef01234567";
+const checks = (c: Partial<HeadChecks>): HeadChecks => ({ sha, state: "passing", failing: [], pending: [], ...c });
+it("warns next to Deploy when the head's checks are failing, and still lets it deploy", () => {
+  const deploy = vi.fn();
+  const view = previewSection({ ...idle, value: { local: true, site: "dist", live: null } }, deploy, vi.fn(), checks({ state: "failing", failing: ["test", "build"], pending: ["lint"] }))!;
+  const note = view.querySelector(".deploy-checks")!;
+  expect(note.textContent).toBe("Checks on 0123456 are failing: test, build. Still running: lint.");
+  expect(note.nextElementSibling!.querySelector(".deploy-site")).not.toBeNull();
+  const btn = view.querySelector<HTMLButtonElement>(".deploy-site")!;
+  expect(btn.disabled).toBe(false);
+  btn.click();
+  expect(deploy).toHaveBeenCalledTimes(1);
+});
+it("says pending checks are running, not failing, and says when no checks ran", () => {
+  expect(checksNotice(checks({ state: "pending", pending: ["build"] }))).toBe("Checks on 0123456 are still running: build.");
+  expect(checksNotice(checks({ state: "none" }))).toBe("No checks ran on this commit (0123456).");
+  expect(checksNotice(checks({ state: "unknown" }))).toBe("Couldn't read GitHub checks for 0123456.");
+  expect(checksNotice(checks({ state: "passing" }))).toBeNull();
+});
+it("shows no checks line when they pass, before they load, or when there's no site to deploy", () => {
+  const site = { local: true, site: "dist", live: null };
+  expect(previewSection({ ...idle, value: site }, vi.fn(), vi.fn(), checks({}))!.querySelector(".deploy-checks")).toBeNull();
+  expect(previewSection({ ...idle, value: site }, vi.fn(), vi.fn())!.querySelector(".deploy-checks")).toBeNull();
+  expect(previewSection({ ...idle, value: { ...site, site: null } }, vi.fn(), vi.fn(), checks({ state: "failing", failing: ["t"] }))!.querySelector(".deploy-checks")).toBeNull();
 });

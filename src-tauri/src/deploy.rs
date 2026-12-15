@@ -19,6 +19,56 @@ pub struct Discovery {
     pub warnings: Vec<String>,
     pub needs_instructions: bool,
     pub knightwatch: Vec<crate::knightwatch_reviews::Review>,
+    /// GitHub check runs on the commit the project folder has checked out.
+    pub head_checks: Option<HeadChecks>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChecksState {
+    Passing,
+    Failing,
+    Pending,
+    None,
+    Unknown,
+}
+#[derive(Debug, PartialEq, Serialize)]
+pub struct HeadChecks {
+    pub sha: String,
+    pub state: ChecksState,
+    pub failing: Vec<String>,
+    pub pending: Vec<String>,
+}
+
+/// Pending is not failing: a run counts as failing only once it completed without success.
+fn head_checks(sha: String, runs: Option<&Value>) -> HeadChecks {
+    let mut out = HeadChecks {
+        sha,
+        state: ChecksState::Unknown,
+        failing: vec![],
+        pending: vec![],
+    };
+    let Some(rows) = runs.and_then(|v| v["check_runs"].as_array()) else {
+        return out;
+    };
+    for r in rows {
+        let name = text(r, "name").to_string();
+        if r["status"] != "completed" {
+            out.pending.push(name);
+        } else if !["success", "neutral", "skipped"].contains(&text(r, "conclusion")) {
+            out.failing.push(name);
+        }
+    }
+    out.state = if !out.failing.is_empty() {
+        ChecksState::Failing
+    } else if !out.pending.is_empty() {
+        ChecksState::Pending
+    } else if rows.is_empty() {
+        ChecksState::None
+    } else {
+        ChecksState::Passing
+    };
+    out
 }
 
 /// GitHub.com origins only; credentials, alternate hosts and shell syntax never become API paths.
@@ -194,6 +244,17 @@ fn discover(
                 )),
             }
         }
+        let sha = read(&["git", "rev-parse", "HEAD"])
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| s.len() == 40 && s.chars().all(|c| c.is_ascii_hexdigit()));
+        out.head_checks = sha.map(|sha| {
+            let endpoint = format!("repos/{repo}/commits/{sha}/check-runs?per_page=100");
+            let runs = read(&["gh", "api", "--hostname", "github.com", &endpoint])
+                .ok()
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+            head_checks(sha, runs.as_ref())
+        });
         let saved =
             read(&["sh", "-c", &crate::knightwatch_reviews::script(&repo)]).unwrap_or_else(|_| {
                 out.warnings
@@ -389,6 +450,73 @@ mod tests {
             out.warnings,
             ["Could not read saved Knightwatch reviews on this project's Mac."]
         );
+    }
+    #[test]
+    fn head_checks_tell_failing_pending_none_and_unreadable_apart() {
+        let sha = || "a".repeat(40);
+        let run = |name: &str, status: &str, conclusion: Value| json!({"name": name, "status": status, "conclusion": conclusion});
+        let failing = head_checks(
+            sha(),
+            Some(&json!({"check_runs": [
+                run("test", "completed", json!("failure")),
+                run("build", "in_progress", Value::Null),
+                run("lint", "completed", json!("success")),
+                run("docs", "completed", json!("skipped")),
+                run("deploy", "completed", json!("timed_out")),
+            ]})),
+        );
+        assert_eq!(failing.state, ChecksState::Failing);
+        assert_eq!(failing.failing, ["test", "deploy"]);
+        assert_eq!(failing.pending, ["build"]);
+        let pending = head_checks(
+            sha(),
+            Some(
+                &json!({"check_runs": [run("build", "queued", Value::Null), run("lint", "completed", json!("neutral"))]}),
+            ),
+        );
+        assert_eq!(pending.state, ChecksState::Pending);
+        assert!(pending.failing.is_empty());
+        let passing = head_checks(
+            sha(),
+            Some(&json!({"check_runs": [run("lint", "completed", json!("success"))]})),
+        );
+        assert_eq!(passing.state, ChecksState::Passing);
+        assert_eq!(
+            head_checks(sha(), Some(&json!({"total_count": 0, "check_runs": []}))).state,
+            ChecksState::None
+        );
+        assert_eq!(
+            head_checks(sha(), Some(&json!({"message": "No commit found for SHA"}))).state,
+            ChecksState::Unknown
+        );
+        assert_eq!(head_checks(sha(), None).state, ChecksState::Unknown);
+    }
+    #[test]
+    fn checks_are_read_for_the_commit_the_folder_has_checked_out() {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let read = |a: &[&str]| -> Result<String, String> {
+            match (a[0], a[1], a.last().copied().unwrap_or_default()) {
+                ("git", "remote", _) => Ok("git@github.com:team/repo.git".into()),
+                ("git", "rev-parse", _) => Ok(format!("{sha}\n")),
+                (_, _, last) if last == format!("repos/team/repo/commits/{sha}/check-runs?per_page=100") => {
+                    Ok(r#"{"check_runs":[{"name":"test","status":"completed","conclusion":"failure"}]}"#.into())
+                }
+                (_, _, last) if last.contains("check-runs") => Ok(r#"{"check_runs":[]}"#.into()),
+                _ => Ok("[]".into()),
+            }
+        };
+        let checks = discover(&read, Ok(String::new())).head_checks.unwrap();
+        assert_eq!(checks.sha, sha);
+        assert_eq!(checks.state, ChecksState::Failing);
+        assert_eq!(checks.failing, ["test"]);
+        let detached = |a: &[&str]| -> Result<String, String> {
+            if a[1] == "rev-parse" {
+                Err("no commits yet".into())
+            } else {
+                read(a)
+            }
+        };
+        assert!(discover(&detached, Ok(String::new())).head_checks.is_none());
     }
     #[test]
     fn plain_folders_use_the_note_without_api_calls() {
