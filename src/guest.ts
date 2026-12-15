@@ -90,7 +90,8 @@ export function welcome(start: () => void): HTMLElement {
     h("div", { class: "actions" }, join),
   );
   // The host sees the name from the guest's Clerk account; the guest doesn't type one.
-  const joinRoom = async (invite: string) => {
+  // `retried`: this is the attempt after signing in again, so a second refusal shows its error.
+  const joinRoom = async (invite: string, retried = false) => {
     if (busy) return;
     busy = true;
     joinError = null;
@@ -104,7 +105,7 @@ export function welcome(start: () => void): HTMLElement {
       }
       start();
     } catch (e) {
-      if (!signInAgain(e, "join this project", () => void joinRoom(invite))) joinError = (e as UiError).message;
+      if (retried || !signInAgain(e, "join this project", () => void joinRoom(invite, true))) joinError = (e as UiError).message;
     } finally {
       busy = false;
       render();

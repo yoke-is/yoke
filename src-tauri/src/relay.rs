@@ -1236,7 +1236,7 @@ mod tests {
         let said = |status, body| gone(r(status, body), &["no_member"]).unwrap_err();
         assert!(said(403, r#"{"error":"not_member"}"#).contains("Ask the team's owner"));
         assert!(said(403, r#"{"error":"host_only"}"#).contains("shared this project"));
-        assert!(said(401, "{}").contains("sign in again"));
+        assert_eq!(said(401, "{}"), SIGN_IN_REFUSED);
         assert!(said(503, "{}").contains("sign-in service"));
         assert_eq!(
             gone(

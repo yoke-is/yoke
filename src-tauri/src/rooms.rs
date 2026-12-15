@@ -630,7 +630,7 @@ mod tests {
         for org in [None, Some("")] {
             assert_eq!(org_of(Some(person(org))).unwrap(), None);
         }
-        assert!(org_of(None).unwrap_err().contains("Sign in first"));
+        assert_eq!(org_of(None).unwrap_err(), SIGN_IN_FIRST);
     }
 
     fn project(id: &str) -> Project {

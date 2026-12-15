@@ -68,8 +68,9 @@ function readFailed(id: string, error: unknown) {
 /** The Sign in step's title for sharing `p`. */
 const sharing = (p: Project) => `share the ${p.name} project`;
 
-/** `signIn`: the action needs the person signed in, so an expired session asks again and retries. */
-async function run(p: Project, f: RoomAction, signIn = false) {
+/** `retry`: when the saved session turns out not to work, the Sign in step comes up and runs it
+ *  once sign-in succeeds. A retried action passes none, so a second refusal shows its note. */
+async function run(p: Project, f: RoomAction, retry?: () => void) {
   notes.delete(p.id);
   retries.delete(p.id);
   unreadable.delete(p.id);
@@ -77,7 +78,7 @@ async function run(p: Project, f: RoomAction, signIn = false) {
     const v = await f();
     if (v !== undefined) rooms.set(p.id, v);
   } catch (e) {
-    if (signIn && signInAgain(e, sharing(p), () => void run(p, f, true), true)) {
+    if (retry && signInAgain(e, sharing(p), retry, true)) {
       render();
       return;
     }
@@ -91,6 +92,9 @@ async function run(p: Project, f: RoomAction, signIn = false) {
   failedReads.delete(p.id);
   render();
 }
+
+/** A sharing action that needs the person signed in: asks again once if the session stopped working. */
+const runSignedIn = (p: Project, f: RoomAction) => run(p, f, () => void run(p, f));
 
 async function load(id: string) {
   if (loading.has(id)) return;
@@ -162,13 +166,13 @@ async function loadLinks(p: Project) {
 /** Make (or show again) the role's secret link, and copy it. */
 function createLink(p: Project, role: RoomRole, bead?: string) {
   signedIn(sharing(p), () =>
-    void run(p, async () => {
+    void runSignedIn(p, async () => {
       const l = await call<LinkView>("room_link", { id: p.id, role, name: p.name });
       edited(p.id);
       links.set(p.id, [...(links.get(p.id) ?? []).filter((x) => x.role !== role), l]);
       await navigator.clipboard.writeText(linkOn(l.url, bead));
       notes.set(p.id, copiedNote(role, bead));
-    }, true),
+    }),
   );
 }
 
@@ -183,12 +187,12 @@ function copyLink(p: Project, l: LinkView, bead?: string) {
 
 function revokeLink(p: Project, l: LinkView) {
   signedIn(sharing(p), () =>
-    void run(p, async () => {
+    void runSignedIn(p, async () => {
       await call("room_link_revoke", { id: p.id, link: l.id });
       edited(p.id);
       links.set(p.id, (links.get(p.id) ?? []).filter((x) => x.id !== l.id));
       notes.set(p.id, `${roleLabel(l.role)} link revoked. No one else can join with it.`);
-    }, true),
+    }),
   );
 }
 
@@ -244,11 +248,11 @@ function emailInvite(p: Project, bead?: string): HTMLElement {
     if (!email) return to.focus();
     const role = inviteRoles.get(p.id) ?? "collaborator";
     signedIn(sharing(p), () =>
-      void run(p, async () => {
+      void runSignedIn(p, async () => {
         await call("room_invite_email", { id: p.id, name: p.name, email, role, ...(bead ? { bead } : {}) });
         emailDrafts.delete(key);
         notes.set(p.id, `Invite for ${email} is open in your mail app. They join as ${roleLabel(role)}. Whoever opens it first can join, so send it only to them.`);
-      }, true),
+      }),
     );
   });
   return form;
@@ -304,11 +308,14 @@ export async function prepareInvite(p: Project) {
     return;
   }
   if (unreadable.has(p.id) || creating.has(p.id)) return;
-  signedIn(sharing(p), () => {
+  // A retry after signing in again goes through the same checks, so it never makes a second room.
+  const create = (again: boolean) => {
     if (rooms.get(p.id) || unreadable.has(p.id) || creating.has(p.id)) return;
     creating.add(p.id);
-    void run(p, () => call<RoomView>("room_create", { id: p.id }), true).finally(() => creating.delete(p.id));
-  }, true);
+    void run(p, () => call<RoomView>("room_create", { id: p.id }), again ? () => create(false) : undefined)
+      .finally(() => creating.delete(p.id));
+  };
+  signedIn(sharing(p), () => create(true), true);
 }
 
 /** A project's room: invite, members, Hold and held messages. Opened from `bead`'s canvas,
@@ -322,7 +329,7 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
   const retryButton: HTMLButtonElement | null = retry ? button("Retry", () => signedIn("share this project", () => {
     if (!retry || retries.get(p.id) !== retry) return;
     retryButton!.disabled = true;
-    void run(p, retry, true);
+    void runSignedIn(p, retry);
   }, true), "link") : null;
   const retryControl = retryButton ? tag(retryButton, "Retry sharing this project") : null;
   const noteAttrs: Record<string, string> = retry ? { class: "room-note", role: "alert" } : { class: "room-note" };
