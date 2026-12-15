@@ -90,6 +90,8 @@ const savedAccounts: Record<string, unknown>[] = params.has("accounts")
       mockAccount("codex-default", "codex", "This Mac's Codex login"),
       // `&dup`: a second sign-in to this Mac's login, flagged as a likely duplicate.
       ...(params.has("dup") ? [mockAccount("01jdup", "claude", "Personal Max", { email: "me@example.com", duplicate_of: "This Mac's Claude login" })] : []),
+      // `&folder`: a Claude login in its own folder, not yet asked whether its agents may work in your projects.
+      ...(params.has("folder") ? [mockAccount("01jteam", "claude", "Team", { email: "team@example.com", keychain: false })] : []),
     ]
   : [];
 // Updates: `?update=ready` (default), `?update=none` or `?update=error`; `?noauto=1` starts
@@ -1145,7 +1147,7 @@ mockIPC(async (cmd, args) => {
       return rooms.get(a.id) ?? null;
     case "room_create": {
       if (params.get("quota") === "full")
-        throw { kind: "failed", message: "You've reached 50 rooms. Delete a room you no longer use to make a new one." };
+        throw { kind: "failed", message: "You've reached 50 shared projects. Stop sharing one you no longer use to share another." };
       const r = { online: !cutOff, cut_off: cutOff, hold: false, members: [{ id: "m1", name: "Sam", admitted: false, role: "collaborator" }, { id: "m2", name: "Ada", admitted: true, role: "viewer" }], held: [] };
       rooms.set(a.id, r);
       return r;
@@ -1240,6 +1242,11 @@ mockIPC(async (cmd, args) => {
     case "account_rename": {
       const acc = savedAccounts.find((x) => x.id === a.id);
       if (acc) acc.label = a.label;
+      return null;
+    }
+    case "account_trust": {
+      const acc = savedAccounts.find((x) => x.id === a.id);
+      if (acc) acc.trust_projects = a.allow;
       return null;
     }
     case "account_keep_duplicate": {

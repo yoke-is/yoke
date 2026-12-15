@@ -903,14 +903,42 @@ describe("sockets", () => {
     const host = await authed(r.room, r.hostToken, 2);
     const vc = await authed(r.room, v.token);
     expect((await redeem(r.room, await invite(r, "collaborator"), v.token)).status).toBe(201);
-    expect(await vc.next()).toMatchObject({ type: "hello", access: "collaborator", admitted: true });
+    expect(await vc.next()).toMatchObject({ type: "hello", access: "collaborator", admitted: false });
     expect(await host.next()).toMatchObject({ type: "member", member: v.member, role: "collaborator" });
+    expect((await call(`/api/rooms/${r.room}/members/${v.member}/admit`, { token: r.hostToken })).status).toBe(204);
+    expect(await vc.next()).toMatchObject({ type: "hello", access: "collaborator", admitted: true });
     vc.send({ type: "send", body: "now I can" });
     expect(await host.next()).toMatchObject({ type: "send", body: "now I can" });
     expect((await redeem(r.room, await invite(r, "viewer"), v.token)).status).toBe(201);
     expect(await vc.next()).toMatchObject({ type: "hello", access: "viewer" });
     vc.send({ type: "send", body: "not any more" });
     expect(await vc.next()).toEqual({ v: 1, type: "error", error: "viewer" });
+  });
+
+  it("a member whose role goes up waits for Admit again, and sees nothing of the room until then", async () => {
+    const r = await createRoom();
+    const c = await guest(r, { name: "Cy" });
+    const host = await authed(r.room, r.hostToken, 2);
+    const cc = await authed(r.room, c.token);
+    host.send({ type: "event", body: "seen before the raise" });
+    expect(await cc.next()).toMatchObject({ type: "event", body: "seen before the raise" });
+    expect((await redeem(r.room, await invite(r, "owner"), c.token)).status).toBe(201);
+    expect(await cc.next()).toMatchObject({ type: "hello", access: "owner", admitted: false });
+    expect(await host.next()).toMatchObject({ type: "member", member: c.member, role: "owner" });
+    const listed = async () =>
+      ((await (await call(`/api/rooms/${r.room}/members`, { token: r.hostToken, method: "GET" })).json()) as { members: Msg[] }).members.find((m) => m.id === c.member);
+    expect(await listed()).toMatchObject({ role: "owner", admitted: false });
+    host.send({ type: "event", body: "not for a raised member yet" });
+    await cc.quiet();
+    expect((await call(`/api/rooms/${r.room}/members/${c.member}/admit`, { token: r.hostToken })).status).toBe(204);
+    expect(await cc.next()).toMatchObject({ type: "hello", access: "owner", admitted: true });
+    // What the host sent while they waited comes now, as for anyone admitted.
+    expect(await cc.next()).toMatchObject({ type: "event", body: "not for a raised member yet" });
+    expect(await listed()).toMatchObject({ admitted: true });
+    // Going down keeps the Admit: it gives nothing the host hadn't already allowed.
+    expect((await redeem(r.room, await invite(r, "viewer"), c.token)).status).toBe(201);
+    expect(await cc.next()).toMatchObject({ type: "hello", access: "viewer", admitted: true });
+    expect(await listed()).toMatchObject({ role: "viewer", admitted: true });
   });
 
   it("a guest can't send host frame types, and `send` reaches only the host", async () => {
@@ -1797,7 +1825,7 @@ describe("room quota", () => {
     const refused = await make(tok, org);
     expect(refused.status).toBe(403);
     expect(await refused.json()).toEqual({ error: "room_quota", message: ROOM_QUOTA_MESSAGE });
-    expect(ROOM_QUOTA_MESSAGE).toBe("You've reached 50 rooms. Delete a room you no longer use to make a new one.");
+    expect(ROOM_QUOTA_MESSAGE).toBe("You've reached 50 shared projects. Stop sharing one you no longer use to share another.");
   });
 
   it("counts rooms per account across orgs, and never counts control rooms", async () => {
