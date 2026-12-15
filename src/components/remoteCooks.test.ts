@@ -82,7 +82,7 @@ it("loads remote ticket and task facts through existing commands, while guests i
   await view(false);
   await vi.waitFor(() => {
     expect(app.call).toHaveBeenCalledWith('agent_brief', { id: remote.id });
-    expect(app.call).toHaveBeenCalledWith('beads_list', { id: remote.id });
+    expect(app.call).toHaveBeenCalledWith('beads_list', { id: remote.id, known: '' });
   });
   expect((await view(false)).querySelectorAll('.task-pill')).toHaveLength(4);
   vi.resetModules(); app.call.mockClear(); app.state.role = 'guest';

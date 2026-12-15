@@ -65,3 +65,9 @@ it("says the marked element was redrawn, and to frame by a stable selector, when
   await expect(ready(page, "[data-release-frame]", [])).rejects.toThrow(/redrew.*stable/);
   await expect(ready(fakePage([".drawer"]).page, ".drawer", [{ text: "Pick someone", at: ".pick" }])).rejects.toThrow(/"Pick someone" \(\.pick\) never showed/);
 });
+
+it("gives every scene two or more steps, so any of them can be demoed in a release", async () => {
+  const { SCENES } = await import("./screenshots/release-scenes.mjs");
+  const short = Object.entries(SCENES).filter(([, s]) => (s.steps?.length ?? 0) < 2).map(([id]) => id);
+  expect(short).toEqual([]);
+});

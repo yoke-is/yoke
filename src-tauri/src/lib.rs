@@ -1525,15 +1525,30 @@ async fn chat_outbox(
 }
 
 #[tauri::command]
-async fn beads_list(b: State<'_, Bridge>, g: GuestState<'_>, id: String) -> R<serde_json::Value> {
+async fn beads_list(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    known: Option<String>,
+) -> R<serde_json::Value> {
+    // A guest's list comes from the host's snapshot: always the whole list.
     if g.mode() != guest::Mode::Host {
         return from_room(g.with(&id, |r| r.beads()));
     }
     blocking(&b, move |b| {
-        Ok(
-            serde_json::to_value(beads::list(b, &b.store().get_project(&id)?)?)
-                .map_err(std::io::Error::other)?,
-        )
+        let project = b.store().get_project(&id)?;
+        // Without `known` the answer is the list itself, as it always was.
+        let Some(known) = known else {
+            return Ok(
+                serde_json::to_value(beads::list(b, &project)?).map_err(std::io::Error::other)?
+            );
+        };
+        let (version, beads) = beads::list_since(b, &project, Some(&known))?;
+        let mut answer = serde_json::json!({ "version": version });
+        if let Some(beads) = beads {
+            answer["beads"] = serde_json::to_value(beads).map_err(std::io::Error::other)?;
+        }
+        Ok(answer)
     })
     .await
 }
