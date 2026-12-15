@@ -27,6 +27,7 @@ import { sourceAnchor } from "../replySources";
 import { replyQuote } from "./replyQuote";
 import { knownMentions, showInChat } from "./chatView";
 import { isLongPaste, withPastes } from "../pasteLogic";
+import { withLibraryRef } from "../libraryRefLogic";
 import { pastedPill } from "./pastedPill";
 
 /** An autocomplete row; `insert` null means "open Settings" (an unset-up bot). */
@@ -295,6 +296,13 @@ export function referTo(p: Project, id: string) {
   const text = (task ? before.slice(earlier[0].length) : before).trimStart();
   refs.set(p.id, id);
   applyDraft(p, text);
+}
+
+/** Puts a reference to a Library item at the end of `p`'s draft and shows the chat, caret after it. */
+export function addLibraryRef(p: Project, ref: string) {
+  const live = built && current?.id === p.id ? built : null;
+  const text = withLibraryRef(live ? live.text.value : (drafts.get(p.id) ?? ""), ref);
+  applyDraft(p, text, text.length);
 }
 
 /** Stage an editable correction; the person still chooses when to send it. */
