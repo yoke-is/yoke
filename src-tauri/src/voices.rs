@@ -71,12 +71,14 @@ pub fn set(store: &Store, change: Change) -> Result<Voices> {
             voice,
         } => {
             if source.trim().is_empty() || blank(agent) || blank(voice) {
-                return invalid("a voice choice needs a source, an agent and a voice");
+                return invalid(
+                    "a voice choice needs a source, and an agent and voice that aren't blank",
+                );
             }
         }
         Change::Speed { agent, speed } => {
             if blank(agent) {
-                return invalid("a speed choice needs an agent");
+                return invalid("a speed choice's agent can't be blank");
             }
             if speed.is_some_and(|x| !(MIN_SPEED..=MAX_SPEED).contains(&x)) {
                 return invalid("speed must be between 0.75x and 2x");
@@ -95,8 +97,12 @@ pub fn set(store: &Store, change: Change) -> Result<Voices> {
             match agent {
                 None => src.default = voice,
                 Some(a) => match voice {
-                    Some(v) => drop(src.agents.insert(a, v)),
-                    None => drop(src.agents.remove(&a)),
+                    Some(v) => {
+                        src.agents.insert(a, v);
+                    }
+                    None => {
+                        src.agents.remove(&a);
+                    }
                 },
             }
             if src.default.is_none() && src.agents.is_empty() {
@@ -106,8 +112,12 @@ pub fn set(store: &Store, change: Change) -> Result<Voices> {
         Change::Speed { agent, speed } => match agent {
             None => all.speed.default = speed,
             Some(a) => match speed {
-                Some(x) => drop(all.speed.agents.insert(a, x)),
-                None => drop(all.speed.agents.remove(&a)),
+                Some(x) => {
+                    all.speed.agents.insert(a, x);
+                }
+                None => {
+                    all.speed.agents.remove(&a);
+                }
             },
         },
     }
@@ -127,14 +137,21 @@ impl Voices {
             .cloned()
     }
 
-    /// The speed for `agent`: its own, else the default, else 1x.
+    /// The speed for `agent`: its own, else the default, else 1x; held to the range, since the
+    /// file can be edited by hand.
     pub fn speed_for(&self, agent: &str) -> f64 {
-        self.speed
+        let s = self
+            .speed
             .agents
             .get(agent)
             .copied()
             .or(self.speed.default)
-            .unwrap_or(1.0)
+            .unwrap_or(1.0);
+        if s.is_finite() {
+            s.clamp(MIN_SPEED, MAX_SPEED)
+        } else {
+            1.0
+        }
     }
 }
 
@@ -250,6 +267,19 @@ mod tests {
         }
         assert!(set(&s, speed(Some("p/ada"), Some(0.75))).is_ok());
         assert!(set(&s, speed(Some("p/ada"), Some(2.0))).is_ok());
+    }
+
+    #[test]
+    fn a_hand_edited_speed_out_of_range_is_held_to_the_range() {
+        let (_d, s) = store();
+        std::fs::write(
+            s.dir().join(FILE),
+            r#"{"speed":{"default":0.1,"agents":{"p/ada":99}}}"#,
+        )
+        .unwrap();
+        let v = load(&s).unwrap();
+        assert_eq!(v.speed_for("p/ada"), MAX_SPEED);
+        assert_eq!(v.speed_for("p/bob"), MIN_SPEED);
     }
 
     #[test]

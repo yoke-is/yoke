@@ -45,8 +45,9 @@ function answer() {
   });
 }
 
-async function panel() {
+async function panel(player = true) {
   const m = await import("./agentsPanel");
+  if (player) (await import("../voices")).setVoicePreview(() => {});
   m.agentsPanel(p as never); // starts the loads
   await tick();
   await tick();
@@ -122,6 +123,53 @@ describe("read aloud in the agent ⋯ menu", () => {
     expect(items).not.toContain("Edit instructions");
   });
 
+  it("closes the Voice submenu once a voice is picked", async () => {
+    const { again } = await panel();
+    await open("app", again);
+    document.querySelector<HTMLButtonElement>(".voice-toggle")!.click();
+    again();
+    [...document.querySelectorAll<HTMLButtonElement>(".voice-sub [role=menuitemradio]")].find((b) => b.textContent === "Daniel")!.click();
+    await tick();
+    again();
+    await open("app", again);
+    expect(document.querySelector(".voice-sub")).toBeNull();
+  });
+
+  it("re-reads the Mac's voices when the Voice submenu opens", async () => {
+    const { again } = await panel();
+    await open("app", again);
+    const before = call.mock.calls.filter((c) => c[0] === "tts_voices").length;
+    document.querySelector<HTMLButtonElement>(".voice-toggle")!.click();
+    await tick();
+    expect(call.mock.calls.filter((c) => c[0] === "tts_voices").length).toBe(before + 1);
+  });
+
+  it("doesn't retry a failed load on every redraw", async () => {
+    call.mockImplementation(async (...a: unknown[]) => {
+      if (a[0] === "voices_get") throw { kind: "failed", message: "disk" };
+      return a[0] === "tts_voices" ? mac : null;
+    });
+    const { again } = await panel();
+    again();
+    again();
+    await tick();
+    expect(call.mock.calls.filter((c) => c[0] === "voices_get").length).toBe(1);
+  });
+
+  it("keeps the last change when saves finish out of order", async () => {
+    const { again } = await panel();
+    let first!: (v: unknown) => void;
+    call.mockImplementationOnce(() => new Promise((r) => (first = r)));
+    const m = await import("../voices");
+    const a = m.setAgentSpeed("p", "app", 1.5, "app");
+    const b = m.setAgentSpeed("p", "app", 2, "app");
+    await tick();
+    first({ voices: {}, speed: { agents: { "p/app": 1.5 } } });
+    await Promise.all([a, b]);
+    expect(m.voices.choices?.speed.agents["p/app"]).toBe(2);
+    again();
+  });
+
   it("is not offered with AI Enabled off, nor to a guest", async () => {
     aiOn = false;
     const { again } = await panel();
@@ -133,13 +181,19 @@ describe("read aloud in the agent ⋯ menu", () => {
     expect(document.querySelector(".more-btn")).toBeNull();
   });
 
-  it("previews only once the player has a preview to offer", async () => {
+  it("isn't offered, and the row says nothing, until there is a player to read with", async () => {
+    saved.voices.system!.agents["p/app"] = "dan";
+    const { again } = await panel(false);
+    await open("app", again);
+    expect(document.querySelector(".voice-toggle")).toBeNull();
+    expect(rowOf("app").querySelector(".voice-line")).toBeNull();
+  });
+
+  it("previews a voice and tests the agent's own", async () => {
     const { again } = await panel();
     await open("app", again);
     document.querySelector<HTMLButtonElement>(".voice-toggle")!.click();
     again();
-    expect(document.querySelector(".voice-preview")).toBeNull();
-    expect(texts(".agent-menu [role=menuitem]")).not.toContain("Test voice");
     const play = vi.fn();
     (await import("../voices")).setVoicePreview(play);
     again();
