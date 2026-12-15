@@ -22,7 +22,7 @@ describe("shortcut table", () => {
   it("covers the agreed map", () => {
     const shown = Object.fromEntries(SHORTCUTS.map((s) => [s.id, glyphs(s.accel)]));
     expect(shown).toMatchObject({
-      settings: "⌘,", swarms: "⌘⇧S", "project-1": "⌘1", "project-9": "⌘9", "previous-project": "⌘[", "next-project": "⌘]",
+      settings: "⌘,", swarms: "⌘⇧S", "project-1": "⌘1", "project-9": "⌘9", back: "⌘←", "previous-project": "⌘[", "next-project": "⌘]",
       "new-project": "⌘N", chat: "⌘⇧C", board: "⌘⇧B", memory: "⌘⇧M", deploy: "⌘⇧D", "message-box": "⌘L",
       "add-agent": "⌘⇧A", invite: "⌘⇧I", "emergency-stop": "⌘⇧.", "close-panel": "Esc", shortcuts: "⌘/",
     });
@@ -36,6 +36,7 @@ describe("shortcutFor", () => {
     expect(shortcutFor(key("Digit3", { metaKey: true }))?.id).toBe("project-3");
     expect(shortcutFor(key("BracketRight", { metaKey: true }))?.id).toBe("next-project");
     expect(shortcutFor(key("Escape"))?.id).toBe("close-panel");
+    expect(shortcutFor(key("ArrowLeft", { metaKey: true }))?.id).toBe("back");
   });
 
   it("matches letters by the character typed, as the native menu does, on any layout", () => {
@@ -54,6 +55,9 @@ describe("shortcutFor", () => {
     ["⌘⌥1", key("Digit1", { metaKey: true, altKey: true })],
     ["⌘. (the immediate stop)", key("Period", { metaKey: true })],
     ["⇧Escape", key("Escape", { shiftKey: true })],
+    ["plain ←", key("ArrowLeft")],
+    ["⌘⇧← (select to line start)", key("ArrowLeft", { metaKey: true, shiftKey: true })],
+    ["⌥← (word left)", key("ArrowLeft", { altKey: true })],
   ])("leaves %s alone", (_, e) => {
     expect(shortcutFor(e)).toBeUndefined();
   });
@@ -64,6 +68,8 @@ describe("display", () => {
     expect(glyphs("Cmd+Shift+.")).toBe("⌘⇧.");
     expect(ariaKeys("Cmd+Shift+C")).toBe("Meta+Shift+C");
     expect(ariaKeys("Cmd+,")).toBe("Meta+,");
+    expect(glyphs("Cmd+Left")).toBe("⌘←");
+    expect(ariaKeys("Cmd+Left")).toBe("Meta+ArrowLeft");
   });
 
   it("collapses the nine project keys into one sheet row", () => {

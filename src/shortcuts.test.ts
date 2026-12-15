@@ -22,6 +22,8 @@ vi.mock("./stop", () => stopMod);
 vi.mock("./components/emergencyStop", () => confirm);
 vi.mock("./logic", () => ({ isRemoteAgent: () => false }));
 vi.mock("./commandPalette", () => palette);
+const nav = vi.hoisted(() => ({ goBack: vi.fn(() => true) }));
+vi.mock("./nav", () => nav);
 // Each overlay closes itself (and leaves the page) when asked, as the real ones do.
 const shut = (name: "report" | "whatsNew") => {
   if (!overlays[name]) return false;
@@ -355,4 +357,25 @@ it("removes its listeners when disposed", async () => {
   expect(app.setMode).not.toHaveBeenCalled();
   events.listen.mockReset();
   events.listen.mockImplementation(async () => vi.fn());
+});
+
+it("goes back with ⌘←, but leaves it to fields and the terminal, where it moves to the line start", () => {
+  dispose = installShortcuts();
+  expect(press("ArrowLeft", { metaKey: true }).defaultPrevented).toBe(true);
+  expect(nav.goBack).toHaveBeenCalledTimes(1);
+  for (const field of [document.createElement("textarea"), document.createElement("input")]) {
+    document.body.append(field);
+    expect(press("ArrowLeft", { metaKey: true }, field).defaultPrevented).toBe(false);
+  }
+  const term = document.body.appendChild(document.createElement("div"));
+  term.className = "xterm";
+  const inner = term.appendChild(document.createElement("div"));
+  expect(press("ArrowLeft", { metaKey: true }, inner).defaultPrevented).toBe(false);
+  expect(nav.goBack).toHaveBeenCalledTimes(1);
+});
+
+it("lets ⌘← through when there's nowhere to go back to", () => {
+  dispose = installShortcuts();
+  nav.goBack.mockReturnValueOnce(false);
+  expect(press("ArrowLeft", { metaKey: true }).defaultPrevented).toBe(false);
 });
