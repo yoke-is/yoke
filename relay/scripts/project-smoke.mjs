@@ -10,8 +10,8 @@
 // 3. Delete both token files.
 //
 // YOKE_RELAY defaults to staging; anything but staging or a local relay is refused. Prints no
-// tokens. JOIN_LINK_OUT=<new file> also saves a Collaborator join link there, for joining by hand.
-import { readFileSync, writeFileSync } from "node:fs";
+// tokens. A failed check still closes the sockets and the room.
+import { readFileSync } from "node:fs";
 const base = (process.env.YOKE_RELAY ?? "https://relay-staging.yoke.is").replace(/\/$/, "");
 const relay = new URL(base);
 if (!(relay.origin === "https://relay-staging.yoke.is" || (relay.protocol === "http:" && relay.hostname === "127.0.0.1")))
@@ -20,8 +20,9 @@ const [hostFile, guestFile] = process.argv.slice(2);
 if (!hostFile || !guestFile) throw new Error("usage: node relay/scripts/project-smoke.mjs <host token file> <guest token file>");
 const host = JSON.parse(readFileSync(hostFile, "utf8"));
 const guest = JSON.parse(readFileSync(guestFile, "utf8"));
+// The run takes well under a minute; a token that expires partway would fail it with a 401.
 for (const [who, t] of [["host", host], ["guest", guest]])
-  if (t.exp && t.exp * 1000 < Date.now()) throw new Error(`the ${who} token has expired: sign in again`);
+  if (!(t.exp * 1000 > Date.now() + 120_000)) throw new Error(`the ${who} token expires within 2 minutes (or has no exp): sign in again`);
 const ok = (c, what) => { if (!c) throw new Error(`FAIL: ${what}`); console.log(`ok   ${what}`); };
 async function call(path, { method = "POST", token, body } = {}) {
   const res = await fetch(base + path, { method, headers: { "content-type": "application/json", ...(token && { authorization: `Bearer ${token}` }) }, body: body && JSON.stringify(body) });
@@ -29,23 +30,31 @@ async function call(path, { method = "POST", token, body } = {}) {
 }
 function socket(room, token) {
   const ws = new WebSocket(`${base.replace(/^http/, "ws")}/api/rooms/${room}/ws`);
+  // Frames no waiter wants are kept for a later next(), in order.
   const inbox = [], waiters = [];
-  ws.onmessage = (e) => (waiters.length ? waiters.shift()(JSON.parse(e.data)) : inbox.push(JSON.parse(e.data)));
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    const w = waiters.findIndex((x) => x.pred(m));
+    if (w >= 0) waiters.splice(w, 1)[0].resolve(m);
+    else inbox.push(m);
+  };
   const next = (pred = () => true) => new Promise((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error("timed out waiting for a frame")), 8000);
-    const take = (m) => (pred(m) ? (clearTimeout(t), resolve(m)) : waiters.unshift(take));
     const i = inbox.findIndex(pred);
-    if (i >= 0) { clearTimeout(t); return resolve(inbox.splice(i, 1)[0]); }
-    waiters.push(take);
+    if (i >= 0) return resolve(inbox.splice(i, 1)[0]);
+    const waiter = { pred, resolve: (m) => (clearTimeout(t), resolve(m)) };
+    const t = setTimeout(() => (waiters.splice(waiters.indexOf(waiter), 1), reject(new Error("timed out waiting for a frame"))), 8000);
+    waiters.push(waiter);
   });
   const open = new Promise((r) => ws.addEventListener("open", r));
   return { ws, next, send: (m) => ws.send(JSON.stringify(m)), auth: async () => { await open; ws.send(JSON.stringify({ type: "auth", token })); return next((m) => m.type === "hello"); } };
 }
 
 ok(host.org !== guest.org, "host and guest are on different teams");
+let room, h, g;
+try {
 const created = await call("/api/rooms", { token: host.token, body: { org: host.org, kind: "project", guest_scope: "project" } });
 ok(created.status === 201 && created.data.guest_scope === "project", "host shares a project room (guest_scope=project)");
-const { room } = created.data;
+room = created.data.room;
 ok((await call("/api/rooms", { token: guest.token, body: { org: host.org } })).status === 403, "guest can't create rooms in the host's team");
 
 const viewerInv = await call(`/api/rooms/${room}/invites`, { token: host.token, body: { role: "viewer" } });
@@ -56,13 +65,14 @@ ok((await call(`/api/rooms/${room}/redeem`, { token: guest.token, body: { invite
 ok((await call(`/api/rooms/${room}/invites`, { token: guest.token, body: {} })).status === 403, "a Viewer guest can't invite");
 ok((await call(`/api/rooms/${room}/members/${red.data.member}/admit`, { token: host.token })).status === 204, "host admits the guest");
 
-const h = socket(room, host.token), g = socket(room, guest.token);
+h = socket(room, host.token);
+g = socket(room, guest.token);
 ok((await h.auth()).role === "host", "host socket authenticates as host");
 const hello = await g.auth();
 ok(hello.role === "guest" && hello.admitted === true && hello.access === "viewer", "guest socket: admitted, access viewer");
 g.send({ type: "send", body: "dmlld2VyIHRyaWVz" });
-const refused = await g.next((m) => m.type === "error" || m.error);
-ok(JSON.stringify(refused).includes("viewer"), `Viewer's send is refused (${JSON.stringify(refused)})`);
+const refused = await g.next((m) => m.type === "error");
+ok(refused.error === "viewer", `Viewer's send is refused (error: ${refused.error})`);
 
 const collabInv = await call(`/api/rooms/${room}/invites`, { token: host.token, body: { role: "collaborator" } });
 const red2 = await call(`/api/rooms/${room}/redeem`, { token: guest.token, body: { invite: collabInv.data.secret } });
@@ -78,13 +88,13 @@ ok((await g.next((m) => m.type === "event")).body === "aG9zdCByZXBsaWVz", "host'
 const members = await call(`/api/rooms/${room}/members`, { method: "GET", token: host.token });
 ok(members.status === 200 && members.data.members?.length === 1 && members.data.members[0].role === "collaborator" && members.data.members[0].online, `host's member list: one Collaborator, online (${members.data.members?.[0]?.name})`);
 
-if (process.env.JOIN_LINK_OUT) {
-  const inv = await call(`/api/rooms/${room}/invites`, { token: host.token, body: { role: "collaborator" } });
-  // The same link the app makes: key and secret in the fragment, then the project's name.
-  const key = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
-  writeFileSync(process.env.JOIN_LINK_OUT, `${base}/join/${room}#k=${key}&i=${inv.data.secret}&n=${encodeURIComponent("Yoke")}`, { mode: 0o600, flag: "wx" });
-}
 ok((await call(`/api/rooms/${room}/members/${red.data.member}`, { method: "DELETE", token: host.token })).status === 204, "host removes the guest");
 ok((await call(`/api/rooms/${room}`, { method: "DELETE", token: host.token })).status < 300, "host closes the room");
-h.ws.close(); g.ws.close();
+room = null;
 console.log("project smoke passed");
+} finally {
+  h?.ws.close();
+  g?.ws.close();
+  // A failed check leaves nothing behind on the shared staging relay.
+  if (room) await call(`/api/rooms/${room}`, { method: "DELETE", token: host.token }).catch(() => {});
+}
