@@ -61,13 +61,13 @@ export function toolbar(): HTMLElement {
     return needs ? [b, needsYouCount(p.id, needs)] : [b];
   };
   const build = tab(Hammer, "Build", building || !summary ? "Build" : `Build, ${summary}`, "Show Chat or Board", building, () => setView(lastBuildView()));
-  toggle.append(...(building ? [build] : counted(build)));
   if (building) {
+    // Open, Build's segment holds its own Chat | Board toggle under its name.
     const sub = h("span", { class: "build-views", role: "group", "aria-label": "Build views" });
     sub.append(tab(MessageSquare, "Chat", "Chat", `Show the chat with ${conciergeName(p)}`, view === "chat", () => setView("chat"), "chat"));
     sub.append(...counted(tab(SquareKanban, "Board", summary ? `Board, ${summary}` : "Board", `Show this project's task board${summary ? ` (${summary})` : ""}`, view === "board", () => setView("board"), "board")));
-    toggle.append(sub);
-  }
+    toggle.append(h("span", { class: "build-seg" }, build, sub));
+  } else toggle.append(...counted(build));
   // Deploy and the products it shipped are the host's (D9).
   if (state.role !== "guest") {
     toggle.append(tab(Rocket, "Deploy", "Deploy", "Show how this project ships", state.view === "deploy", () => setView("deploy"), "deploy"));
