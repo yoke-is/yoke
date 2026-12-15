@@ -13,6 +13,7 @@ import releasedNotes from "./whatsNewReleaseFixture.json";
 import { slugAlias } from "../src/addAgent";
 import { mockAgentAliases, registerMockAgent, agentMock, conciergeAtPrompt, defaultInstructions, instructionUpdates, setDefaultInstructions } from "./mockAgents";
 import { terminalMock } from "./mockTerminal";
+import { SOON_BATCH } from "../src/renderSoon";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
 import type { SavedMemory } from "../src/memoryLogic";
 import type { KitchenStatus, Project } from "../src/logic";
@@ -21,6 +22,8 @@ import type { AgentRequestState } from "../src/agentRequestLogic";
 
 const KEY = "yoke-mock-projects";
 const params = new URLSearchParams(location.search);
+// `?nobatch`: background reads redraw at the next frame, without the batch window (benchmarks).
+if (params.has("nobatch")) SOON_BATCH.ms = 0;
 // Declared before anything can draw: the project header reads its room at first paint.
 const rooms = new Map<string, unknown>();
 /** Each project's secret links, as `room_links` lists them. */

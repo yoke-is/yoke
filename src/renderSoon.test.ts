@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 import { onRender, render } from "./app";
-import { SOON } from "./renderSoon";
+import { SOON, SOON_BATCH } from "./renderSoon";
 
 const frames = vi.hoisted(() => {
   const frames = new Map<number, FrameRequestCallback>();
@@ -33,16 +33,23 @@ it("draws a burst of background reads once, at the next frame", () => {
 });
 
 it("draws at once without SOON, and that draw stands in for a pending one", () => {
-  const draws = vi.fn();
-  onRender(draws);
-  render(SOON);
-  render();
-  expect(draws).toHaveBeenCalledTimes(1);
-  frame();
-  expect(draws).toHaveBeenCalledTimes(1);
-  render(SOON);
-  frame();
-  expect(draws).toHaveBeenCalledTimes(2);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    const draws = vi.fn();
+    onRender(draws);
+    vi.advanceTimersByTime(SOON_BATCH.ms);
+    render(SOON);
+    render();
+    expect(draws).toHaveBeenCalledTimes(1);
+    frame();
+    expect(draws).toHaveBeenCalledTimes(1);
+    render(SOON);
+    vi.advanceTimersByTime(SOON_BATCH.ms);
+    frame();
+    expect(draws).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("takes only SOON itself as a request to wait: a value passed by .then(render) draws at once", () => {
@@ -50,4 +57,49 @@ it("takes only SOON itself as a request to wait: a value passed by .then(render)
   onRender(draws);
   render({ soon: true });
   expect(draws).toHaveBeenCalledTimes(1);
+});
+
+it("draws background reads that land soon after a draw once, when the batch window ends", () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    const draws = vi.fn();
+    onRender(draws);
+    render(); // the thread arrives
+    expect(draws).toHaveBeenCalledTimes(1);
+    // Reads land 150 and 250 ms later, in different frames.
+    vi.advanceTimersByTime(150);
+    render(SOON);
+    frame();
+    vi.advanceTimersByTime(100);
+    render(SOON);
+    frame();
+    expect(draws).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(SOON_BATCH.ms);
+    frame();
+    expect(draws).toHaveBeenCalledTimes(2);
+    // A read long after the last draw waits only for the next frame.
+    vi.advanceTimersByTime(SOON_BATCH.ms + 1);
+    render(SOON);
+    frame();
+    expect(draws).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("draws a pending background read at once when anything else draws first", () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    const draws = vi.fn();
+    onRender(draws);
+    render();
+    render(SOON);
+    render();
+    expect(draws).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(SOON_BATCH.ms * 2);
+    frame();
+    expect(draws).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
 });

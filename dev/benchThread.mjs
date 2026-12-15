@@ -1,7 +1,7 @@
 // Idle-cost benchmark: replays a real project thread in the dev mock and measures what the
 // window spends while nobody touches it, so a performance fix is measured the same way each time.
 //
-//   node dev/benchThread.mjs <thread.jsonl> [--log] [--idle 30] [--profile out.cpuprofile] [--url URL] [--no-keep]
+//   node dev/benchThread.mjs <thread.jsonl> [--log] [--idle 30] [--profile out.cpuprofile] [--url URL] [--no-keep] [--no-batch]
 //
 // <thread.jsonl> is a project's thread file from ~/Library/Application Support/is.yoke.app/threads/.
 // It is read locally and served only to the headless page; keep copies of it out of the repo.
@@ -18,6 +18,8 @@
 //              11 builds of the chat view alone; the rest of a redraw is style and layout
 //   switchP50Ms  median of 5 switches into the thread's project from another, to the next frame
 // --no-keep rebuilds every chat turn on each draw (keepTurns off), for a before/after in one build.
+// --no-batch redraws for each background read at the next frame (SOON_BATCH 0, the mock's ?nobatch).
+//   drawsWithMessages  of draws5s, those with messages in them (each a full build without kept turns)
 import { chromium } from "playwright-core";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "vite";
@@ -47,9 +49,10 @@ try {
   await page.route("**/__bench_thread", (r) => r.fulfill({ body: events, contentType: "application/json" }));
   await page.addInitScript(() => {
     window.__draws = 0;
+    window.__drawsWithMessages = 0;
     window.__longTasks = [];
     new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__longTasks.push(`${Math.round(e.startTime)}+${Math.round(e.duration)}`); }).observe({ type: "longtask", buffered: true });
-    new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) if (n.classList?.contains("col") && m.target.classList?.contains("thread")) window.__draws++; })
+    new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) if (n.classList?.contains("col") && m.target.classList?.contains("thread")) { window.__draws++; if (n.querySelector("[data-msg]")) window.__drawsWithMessages++; } })
       .observe(document, { childList: true, subtree: true });
   });
   await page.addInitScript(() => {
@@ -66,7 +69,7 @@ try {
   await cdp.send("Performance.enable");
   const metrics = async () => Object.fromEntries((await cdp.send("Performance.getMetrics")).metrics.map((m) => [m.name, m.value]));
   const t0 = Date.now();
-  await page.goto(`${base}/dev/mock.html?signedin=1&silent=1&update=none`);
+  await page.goto(`${base}/dev/mock.html?signedin=1&silent=1&update=none${flag("--no-batch") ? "&nobatch" : ""}`);
   await page.locator(".thread .msg").first().waitFor({ state: "attached" });
   let list = ".thread";
   if (log) {
@@ -77,7 +80,7 @@ try {
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => setTimeout(r))));
   const openMs = Date.now() - t0;
   await page.waitForTimeout(Math.max(2000, 5000 - openMs));
-  const launch = await page.evaluate(() => ({ draws5s: window.__draws, longTasks: window.__longTasks.slice() }));
+  const launch = await page.evaluate(() => ({ draws5s: window.__draws, drawsWithMessages: window.__drawsWithMessages, longTasks: window.__longTasks.slice() }));
   if (flag("--no-keep")) await page.evaluate(async () => { (await import("/src/components/chatView.ts")).keepTurns.on = false; });
   const shape = await page.evaluate((sel) => {
     const el = document.querySelector(sel);
@@ -121,7 +124,7 @@ try {
   const b = await metrics();
   if (profile) writeFileSync(profile, JSON.stringify((await cdp.send("Profiler.stop")).profile));
   const d = (k) => +(b[k] - a[k]).toFixed(2);
-  console.log(JSON.stringify({ log, openMs, keep: !flag("--no-keep"), redrawMs: +redrawMs.toFixed(1), ...split, ...launch, ...shape, idleS: idle, taskS: d("TaskDuration"), layoutS: d("LayoutDuration"), styleS: d("RecalcStyleDuration"), scriptS: d("ScriptDuration"), layouts: d("LayoutCount"), errors: errors.slice(0, 3) }));
+  console.log(JSON.stringify({ log, openMs, keep: !flag("--no-keep"), batch: !flag("--no-batch"), redrawMs: +redrawMs.toFixed(1), ...split, ...launch, ...shape, idleS: idle, taskS: d("TaskDuration"), layoutS: d("LayoutDuration"), styleS: d("RecalcStyleDuration"), scriptS: d("ScriptDuration"), layouts: d("LayoutCount"), errors: errors.slice(0, 3) }));
 } finally {
   await browser.close();
   await server?.close();
