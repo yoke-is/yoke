@@ -2292,7 +2292,10 @@ mod tests {
         fn beads(&self) -> Result<serde_json::Value, String> {
             Ok(serde_json::json!([{"id": "b-1", "title": "Blue button", "status": "open"}]))
         }
-        fn agents(&self) -> Result<serde_json::Value, String> {
+        fn agents(
+            &self,
+            _: &std::collections::BTreeSet<String>,
+        ) -> Result<serde_json::Value, String> {
             Ok(
                 serde_json::json!({"kitchen_id": "k", "agents": [{"name": "sous", "role": "sous", "state": "idle", "active": null}]}),
             )

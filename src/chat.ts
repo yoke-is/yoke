@@ -99,6 +99,11 @@ const beadsAgain = new Set<string>();
 /** Each project's last list from bd and its version, so an unchanged one isn't sent again. */
 const heldBeads = new Map<string, { version: string | null; beads: Bead[] }>();
 
+/** A bead's title from the project's last task list; undefined until it's read. */
+export function beadTitle(projectId: string, id: string): string | undefined {
+  return heldBeads.get(projectId)?.beads.find((b) => b.id === id)?.title;
+}
+
 export async function loadBeadIds(projectId: string, needsVerdict = false) {
   if (needsVerdict) chat.beadReadPending.add(projectId);
   if (loadingBeads.has(projectId)) {
