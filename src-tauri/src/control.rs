@@ -3028,7 +3028,7 @@ mod tests {
     fn a_prompt_whose_top_is_off_screen_reaches_the_phone_without_options() {
         let d = tempfile::tempdir().unwrap();
         let (mut c, h) = (control(d.path()), Fake::new());
-        // No `backend` in this status: an agent of unknown kind counts as Claude Code.
+        // No `backend` in this status: only a known Codex agent keeps its options.
         h.blocked(" && git push origin main\n Do you want to proceed?\n ❯ 1. Yes\n   2. No");
         let out = c.tick(&h);
         let ask = out
