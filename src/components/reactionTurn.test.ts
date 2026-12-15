@@ -35,11 +35,21 @@ describe("a reaction to an image is feedback, not a question", () => {
     expect(await view({ type: "sent", id: "r1", at: Date.now() - 11 * 60 * 1000, text: "👎", to: "p", label: "Concierge", context: image })).not.toContain("No answer");
   });
 
-  it("isn't marked Not filed yet once answered", async () => {
+  it("isn't marked Not filed yet once answered (notFiled skips one-word messages)", async () => {
     expect(await view(
       { type: "sent", id: "r1", at: 3, text: "👍", to: "p", label: "Concierge", context: image },
       { type: "reply", id: "r1", at: 4, file: "r1.md", seq: null, is_final: true, text: "Noted, going with A." },
     )).not.toContain("Not filed yet");
+  });
+
+  it("shows an answer the agent sends to it, and says when it was cancelled", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    chat.threads.set("p", [...asked,
+      { type: "sent", id: "r1", at: 3, text: "👍", to: "p", label: "Concierge", context: image },
+      { type: "reply", id: "r1", at: 4, file: "r1.md", seq: null, is_final: true, text: "Noted, going with A." }] as never);
+    expect(chatView(p as never).querySelector('[data-msg="r1#0"]')?.textContent).toContain("Noted, going with A.");
+    expect(await view({ type: "sent", id: "r1", at: Date.now(), text: "👍", to: "p", label: "Concierge", context: image }, { type: "cancelled", id: "r1", at: Date.now() })).toBe("Cancelled");
   });
 
   it("still waits for an answer to a reply that only quotes a message", async () => {

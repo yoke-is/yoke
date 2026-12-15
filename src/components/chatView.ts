@@ -281,8 +281,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
     return f;
   }
   // A reaction is feedback: an answer may come, but nobody waits on one.
-  if (isReaction(t)) return f;
-  const wait = waitState(t, Date.now());
+  const wait = isReaction(t) && !t.cancelled ? "answered" : waitState(t, Date.now());
   if (!target) {
     if (!t.answered && inWindow(t)) f.append(h("div", { class: "working slow" }, `${t.label}'s project was removed from Yoke, so no answer will show here.`));
   } else if (wait === "cancelled") f.append(h("div", { class: "working note cancelled" }, "Cancelled"));

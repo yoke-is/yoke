@@ -14,13 +14,16 @@ export function updateSafety(): UpdateSafety {
   const focusedWords = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement
     ? !["checkbox", "radio", "button", "submit"].includes(active.type) && !!active.value.trim()
     : active instanceof HTMLElement && active.isContentEditable && !!active.textContent?.trim();
+  // A reaction is feedback: no answer to it, nor a failed check for one, is a reply under way.
+  const all = [...chat.threads.values()].flatMap(events => turns(events));
+  const reactions = new Set(all.filter(isReaction).map(t => t.id));
   return {
     draft: hasComposerDrafts() || memoryBlocksRestart() || state.projects.some(p => messageFor(p.id, "").sent.length > 0) ||
       [...document.querySelectorAll<HTMLTextAreaElement | HTMLInputElement>('textarea[name="comment"], .live-input, [data-update-draft]')].some(field => !!field.value.trim()),
     recording: voiceBlocksRestart(),
     dialog: !!document.querySelector('[role="dialog"]:not(.update-prompt), dialog[open]'),
-    replying: chat.live.size > 0 || chat.pollError.size > 0 || state.projects.some(p => !chat.threads.has(p.id)) ||
-      [...chat.threads.values()].some(events => turns(events).some(turn => !turn.answered && !turn.cancelled && !isReaction(turn))),
+    replying: chat.live.size > 0 || [...chat.pollError.keys()].some(id => !reactions.has(id)) || state.projects.some(p => !chat.threads.has(p.id)) ||
+      all.some(turn => !turn.answered && !turn.cancelled && !isReaction(turn)),
     editing: !state.loaded || state.setup || state.role === "fresh" || state.mode.kind !== "view" || focusedWords ||
       !!document.querySelector('.canvas-host, .is-stopped'),
     focused: document.hasFocus() && !document.hidden,
