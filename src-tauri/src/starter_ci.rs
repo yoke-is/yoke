@@ -94,6 +94,9 @@ pub struct Entry {
     /// How to undo it, for a pull request that was opened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undo: Option<String>,
+    /// A Terminal command the refusal asks the person to run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
 }
 
 fn script(pkg: &Value, name: &str) -> bool {
@@ -266,11 +269,16 @@ fn json(s: &str) -> Value {
 }
 
 /// Why GitHub refused, in words a person can act on (never gh's raw output).
+/// Said when GitHub CLI's sign-in can't write workflow files; the log carries `SCOPE_COMMAND`
+/// with it, which the Deploy tab shows with a copy button.
+pub const NO_WORKFLOW_SCOPE: &str = "GitHub refused to add a workflow file: GitHub CLI's sign-in lacks the workflow permission. Run this in Terminal, then try again.";
+pub const SCOPE_COMMAND: &str = "gh auth refresh -h github.com -s workflow";
+
 fn why(step: &str, err: &str) -> String {
     if err.contains("workflow` scope") || err.contains("workflow scope") {
-        "GitHub refused to add a workflow file: GitHub CLI's sign-in lacks the workflow permission. Run gh auth refresh -s workflow in Terminal, then try again.".into()
+        NO_WORKFLOW_SCOPE.into()
     } else if err.contains("Reference already exists") {
-        format!("The branch {BRANCH} already exists in the repo. Delete it or merge its pull request, then try again.")
+        "An earlier starter-CI branch is still in the repo. Delete it under Branches on GitHub, then try again.".into()
     } else if err.contains("HTTP 403") || err.contains("HTTP 404") {
         format!("GitHub refused to {step}. Check that your GitHub sign-in can push to this repo.")
     } else {
@@ -406,10 +414,11 @@ pub fn open(gh: Gh, plan: &Plan, seen: &str) -> Outcome {
                 pr,
                 url: url.into(),
             },
-            _ => refused(
-                "GitHub didn't say which pull request it opened. Look in the repo's pull requests."
-                    .into(),
-            ),
+            _ => {
+                // Without its number the pull request can't be undone from here, so take it back.
+                delete_branch();
+                refused("GitHub didn't confirm the pull request, so Yoke took its branch back. Try again.".into())
+            }
         },
         Err(e) => {
             delete_branch();
@@ -476,6 +485,8 @@ pub fn log(store: &Store, project: &str, action: &str, outcome: &Outcome, at: i6
             _ => None,
         },
         undo: matches!(outcome, Outcome::Opened { .. }).then(|| "close the pull request".into()),
+        command: matches!(outcome, Outcome::Refused { reason } if reason == NO_WORKFLOW_SCOPE)
+            .then(|| SCOPE_COMMAND.into()),
     };
     let _g = store.lock();
     if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -839,7 +850,17 @@ mod tests {
         let Outcome::Refused { reason } = open(&|a| fake.gh(a), &p, &p.digest) else {
             panic!("opened")
         };
-        assert!(reason.contains("gh auth refresh -s workflow"), "{reason}");
+        assert_eq!(reason, NO_WORKFLOW_SCOPE);
+        let dir = tempfile::tempdir().unwrap();
+        let e = log(
+            &Store::new(dir.path().to_path_buf()),
+            "p",
+            "open",
+            &Outcome::Refused { reason },
+            1,
+        );
+        assert_eq!(e.command.as_deref(), Some(SCOPE_COMMAND));
+        let reason = e.reason.unwrap();
         assert!(!reason.contains("OAuth App"), "no raw gh output: {reason}");
         assert_eq!(
             fake.wrote("DELETE"),
@@ -860,7 +881,10 @@ mod tests {
         let Outcome::Refused { reason } = open(&|a| fake.gh(a), &p, &p.digest) else {
             panic!("opened")
         };
-        assert!(reason.contains(BRANCH), "{reason}");
+        assert!(
+            reason.contains("starter-CI branch") && !reason.contains(BRANCH),
+            "{reason}"
+        );
         assert!(
             fake.wrote("DELETE").is_empty(),
             "someone else's branch is never deleted"
@@ -929,6 +953,26 @@ mod tests {
         let fake = Fake::new(|a| {
             if a.contains(&"repos/o/r/pulls") {
                 Err("gh: Validation Failed (HTTP 422)".into())
+            } else {
+                github(a)
+            }
+        });
+        assert!(matches!(
+            open(&|a| fake.gh(a), &p, &p.digest),
+            Outcome::Refused { .. }
+        ));
+        assert_eq!(
+            fake.wrote("DELETE"),
+            vec![format!("repos/o/r/git/refs/heads/{BRANCH}")]
+        );
+    }
+
+    #[test]
+    fn an_unconfirmed_pull_request_takes_its_branch_back() {
+        let p = sample();
+        let fake = Fake::new(|a| {
+            if a.contains(&"repos/o/r/pulls") {
+                Ok("not json".into())
             } else {
                 github(a)
             }

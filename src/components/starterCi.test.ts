@@ -48,6 +48,12 @@ it("shows an open pull request with its undo instead of Add CI", () => {
   expect(a.close).toHaveBeenCalledTimes(1);
 });
 
+it("shows a command the refusal asks for with a copy button", () => {
+  const view = ciSection({ ...idle, showing: true, error: "GitHub refused to add a workflow file.", command: "gh auth refresh -h github.com -s workflow", value: { plan, reason: null, pending: null } }, actions())!;
+  expect(view.querySelector(".deploy-ci-command code")!.textContent).toBe("gh auth refresh -h github.com -s workflow");
+  expect(view.querySelector(".deploy-ci-command button")!.getAttribute("aria-label")).toBe("Copy command");
+});
+
 it("asDiff marks every line as added", () => {
   expect(asDiff("a\n\nb\n")).toBe("+a\n+\n+b");
 });
