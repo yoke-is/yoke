@@ -917,6 +917,8 @@ impl Stop {
 /// `SAFE_WHILE_STOPPED`, so a new one can't slip past the stop unclassified.
 pub const REFUSED: &[(&str, &str)] = &[
     ("capacity_estimate", "estimate available room"),
+    ("site_deploy", "deploy a preview"),
+    ("site_take_down", "take a preview down"),
     ("chat_send", "send to an agent"),
     ("agent_type", "send to an agent"),
     ("agent_press", "send to an agent"),
@@ -977,6 +979,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // A few seconds of Bonjour browsing on the local network; it connects to no Mac and starts nothing.
     "nearby_macs",
     "deploy_inspect",
+    "site_deploy_state",
     // Reads the latest move from the log; moving back is refused.
     "agent_last_move",
     // Preferences and local observation stay available; the send boundary checks Stop live.
