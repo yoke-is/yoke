@@ -2122,11 +2122,19 @@ pub(crate) mod tests {
         let sous = FakeSous::default();
         let mut h = admitted(d.path(), &sous);
         let ask = |text: &str, cook: &str| serde_json::json!({"text": text, "cook": cook});
-        let out = h.on_frame(send(&h, 1, "m1", "c1", ask("@app hi", "app")), &sous, &sam());
+        let out = h.on_frame(
+            send(&h, 1, "m1", "c1", ask("@app hi", "app")),
+            &sous,
+            &sam(),
+        );
         assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]));
         // Held for the host's approval, it still goes to the agent asked.
         h.room.hold = true;
-        let out = h.on_frame(send(&h, 2, "m1", "c2", ask("@app again", "app")), &sous, &sam());
+        let out = h.on_frame(
+            send(&h, 2, "m1", "c2", ask("@app again", "app")),
+            &sous,
+            &sam(),
+        );
         assert_eq!(acks(&h, &out), [Ack::Held]);
         let (out, _) = h.approve("m1", "c2", &sous);
         assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]));
@@ -2136,12 +2144,23 @@ pub(crate) mod tests {
             .iter()
             .map(|(c, t, a)| (c.clone(), t.clone(), a.name.clone(), a.role))
             .collect();
-        let from_sam = |text: &str| ("app".to_string(), text.to_string(), "Sam".to_string(), Role::Guest);
+        let from_sam = |text: &str| {
+            (
+                "app".to_string(),
+                text.to_string(),
+                "Sam".to_string(),
+                Role::Guest,
+            )
+        };
         assert_eq!(to_cook, [from_sam("@app hi"), from_sam("@app again")]);
         assert!(sous.sent.borrow().is_empty(), "the Concierge got none");
         // An agent the project doesn't have: the guest is told, and nobody gets it.
         h.room.hold = false;
-        let out = h.on_frame(send(&h, 3, "m1", "c3", ask("@ghost hi", "ghost")), &sous, &sam());
+        let out = h.on_frame(
+            send(&h, 3, "m1", "c3", ask("@ghost hi", "ghost")),
+            &sous,
+            &sam(),
+        );
         assert_eq!(
             acks(&h, &out),
             [Ack::Failed {

@@ -2086,7 +2086,11 @@ mod tests {
         g.queue_for("@app make it blue", None, None, Some("app"))
             .unwrap();
         let mut seq = 0;
-        let out = relayed(g.unacked().into_iter().map(|(_, f)| f).collect(), "m1", &mut seq);
+        let out = relayed(
+            g.unacked().into_iter().map(|(_, f)| f).collect(),
+            "m1",
+            &mut seq,
+        );
         let acks = h.on_frame(out[0].clone(), &sous, &sam());
         assert_eq!(sous.to_cook.borrow()[0].0, "app");
         assert!(sous.sent.borrow().is_empty(), "the Concierge got none");
