@@ -1001,16 +1001,7 @@ impl HostRoom {
             .is_some_and(|m| m.admitted && !self.room.revoked.iter().any(|r| r == member));
         if !let_in {
             self.library_in.forget(member);
-            return Vec::new();
-        }
-        // Before opening it: a guest sending faster than a big item's worth now and then costs
-        // the host no decryption.
-        if !self
-            .library_budget
-            .entry(member.to_string())
-            .or_default()
-            .spend(std::time::Instant::now())
-        {
+            self.library_budget.remove(member);
             return Vec::new();
         }
         let p = match lr::open(&self.key, Sender::Guest, &self.room.room, body) {
@@ -1055,6 +1046,25 @@ impl HostRoom {
         use crate::library::{Kind, Library, NewItem};
         use crate::library_room::{Ask, Reply};
         let lib = Library::of(&self.store_dir, &self.room.project).map_err(|e| e.to_string())?;
+        // Charged before the work: what answering costs the host, not what the ask weighs.
+        let cost = match &ask {
+            Ask::List {} => crate::library_room::LIST_COST,
+            Ask::Get { item } => lib
+                .list()
+                .map_err(|e| e.to_string())?
+                .iter()
+                .find(|i| &i.id == item)
+                .map_or(0, |i| i.size),
+            Ask::Add { .. } => payload.len() as u64,
+        };
+        if !self
+            .library_budget
+            .entry(member.to_string())
+            .or_default()
+            .spend(std::time::Instant::now(), cost)
+        {
+            return Err(crate::library_room::TOO_MUCH.into());
+        }
         match ask {
             Ask::List {} => Ok((
                 Reply::Items {
