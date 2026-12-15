@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
-import { accountsSection, meterHint, meterSource, span, windowLine, type AccountView } from "./accounts";
+import { accountsSection, meterHint, meterSource, span, spendLine, windowLine, type AccountView } from "./accounts";
 
 const base: AccountView = {
   id: "claude-default",
@@ -17,6 +17,14 @@ const base: AccountView = {
 };
 
 describe("meter captions", () => {
+  it("shows the monthly spend cap's use, unknown after a failed ask, and nothing with no cap", () => {
+    const a = { spend: { used_percent: 84.6, as_of: 0 } } as AccountView;
+    expect(spendLine(a)).toBe("Monthly spend: 85% used");
+    expect(spendLine({ spend: { used_percent: null, as_of: 0 } } as AccountView)).toBe("Monthly spend: unknown");
+    expect(spendLine({ spend: null } as AccountView)).toBeNull();
+    expect(spendLine({} as AccountView)).toBeNull();
+  });
+
   it("shows used percent and time to reset, and drops a reading once its window resets", () => {
     expect(span(125 * 60)).toBe("2h 5m");
     expect(span(3 * 86400 + 4 * 3600)).toBe("3d 4h");

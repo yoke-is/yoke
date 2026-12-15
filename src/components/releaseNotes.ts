@@ -2,16 +2,18 @@
 // and beside each bullet that names one, its demo: a small looping thumbnail that a click
 // enlarges, over the dialog, with the bullet's words under it.
 
+import { BUNDLED_CAPTURES, type Captures, captureScene } from "./releaseCaptures";
 import { DEMO_MARK, notesParts, sectionKey } from "../whatsNewLogic";
 import { h } from "../dom";
 import { closeX } from "./closeX";
 import { markdown } from "./markdownView";
 import { demo, sectionBanner } from "./whatsNewDemos";
 
-export function releaseNotes(notes: string): HTMLElement[] {
+/** `version` is the release the notes are for: a bullet shows a real capture only in its own release. */
+export function releaseNotes(notes: string, version?: string, captures: Captures = BUNDLED_CAPTURES): HTMLElement[] {
   return notesParts(notes).flatMap((part) => {
     const body = markdown(part.body);
-    for (const block of body) for (const [li, id] of takeMarks(block)) withDemo(li, id);
+    for (const block of body) for (const [li, id] of takeMarks(block)) withDemo(li, captureScene(captures, version, id) ?? demo(id));
     if (part.section === null) return body;
     const key = sectionKey(part.section);
     return [h("section", { class: "notes-section", "data-section": key }, h("div", { class: "section-banner" }, sectionBanner(key)), h("h3", {}, part.section), ...body)];
@@ -35,8 +37,7 @@ function takeMarks(root: HTMLElement): Map<HTMLLIElement, string> {
   return found;
 }
 
-function withDemo(li: HTMLLIElement, id: string) {
-  const scene = demo(id);
+function withDemo(li: HTMLLIElement, scene: HTMLElement | null) {
   if (!scene) return;
   const words = h("div", { class: "demo-words" }, ...li.childNodes);
   li.replaceChildren(thumb(scene, words), words);

@@ -166,7 +166,9 @@ Timestamp     A/R    Flags  if Domain               Service Type         Instanc
 16:00:00.106  Rmv        0  14 local.               _ssh._tcp.           Gone Mac
 ";
 
-    /// A stand-in for dns-sd that prints like the real one and then keeps running.
+    /// A stand-in for dns-sd that prints like the real one. A lookup then keeps running, as the
+    /// real one does, so it has to be stopped; a browse exits, so its end of output (not a timer
+    /// racing a slow start on a busy Mac) is what ends the browse.
     fn fake_dns_sd(dir: &Path) -> std::path::PathBuf {
         let path = dir.join("dns-sd");
         let script = format!(
@@ -174,6 +176,7 @@ Timestamp     A/R    Flags  if Domain               Service Type         Instanc
 if [ "$1" = -B ]; then
 cat <<'OUT'
 {BROWSE_OUT}OUT
+exit 0
 else
   printf 'Lookup %s._ssh._tcp.local.\n16:00:00.000  ...STARTING...\n' "$2"
   case "$2" in
@@ -197,12 +200,10 @@ exec sleep 30
         let dir = tempfile::tempdir().unwrap();
         let dns_sd = fake_dns_sd(dir.path());
         let started = Instant::now();
-        let found = find_with(
-            &dns_sd,
-            "this-macbook",
-            Duration::from_millis(600),
-            Duration::from_secs(5),
-        );
+        // Windows far longer than any slow start: the browse ends with the fake's output and
+        // each lookup at its first answer, never by a window running out.
+        let window = Duration::from_secs(60);
+        let found = find_with(&dns_sd, "this-macbook", window, window);
         assert_eq!(
             found,
             vec![
@@ -216,9 +217,29 @@ exec sleep 30
                 },
             ]
         );
-        // Resolving stops at the first answer, not at the resolve limit or dns-sd's own lifetime.
+        // Resolving stops at the first answer, not at the resolve limit or the lookup's own
+        // 30 s lifetime.
         assert!(
-            started.elapsed() < Duration::from_secs(4),
+            started.elapsed() < Duration::from_secs(20),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_dns_sd_that_never_ends_is_stopped_when_its_window_runs_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let dns_sd = fake_dns_sd(dir.path());
+        let started = Instant::now();
+        // A lookup of an unknown name prints no answer and runs for 30 s unless stopped.
+        listen(
+            &dns_sd,
+            &["-L", "Nobody", SERVICE, "local."],
+            Duration::from_millis(200),
+            |_| false,
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
             "{:?}",
             started.elapsed()
         );

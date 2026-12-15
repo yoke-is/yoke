@@ -223,27 +223,27 @@ pub fn create(base: &str, token: &Token, org: &str) -> Result<String, String> {
     Ok(made.room)
 }
 
-/// A project room keeps its owner's organization and admits guests only to that room.
+/// A project room keeps its owner's organization and admits guests only to that room. A room
+/// the relay made without that access is deleted again, so it doesn't hold a quota slot.
 pub fn create_project(base: &str, token: &Token, org: &str) -> Result<String, String> {
-    #[derive(serde::Deserialize)]
-    struct Made {
-        room: String,
-        org: String,
-        guest_scope: String,
-    }
-    let made: Made = agent()
+    const OUTDATED: &str = "The sharing service needs updating before this project can be shared.";
+    let made: serde_json::Value = agent()
         .post(&format!("{base}/api/rooms"))
         .set("Authorization", &bearer(token)?)
         .send_json(serde_json::json!({ "org": org, "guest_scope": "project" }))
         .map_err(identity)?
         .into_json()
-        .map_err(|_| {
-            "The sharing service needs updating before this project can be shared.".to_string()
-        })?;
-    if made.org != org || made.guest_scope != "project" {
-        return Err("The sharing service returned different project access.".into());
+        .map_err(|_| OUTDATED.to_string())?;
+    let room = made["room"].as_str().ok_or(OUTDATED)?;
+    let refused = match (made["org"].as_str(), made["guest_scope"].as_str()) {
+        (Some(o), Some("project")) if o == org => return Ok(room.to_string()),
+        (_, None) => OUTDATED,
+        _ => "The sharing service returned different project access.",
+    };
+    if let Err(e) = delete_room(base, token, room) {
+        eprintln!("yoke: a room made without project access could not be deleted: {e}");
     }
-    Ok(made.room)
+    Err(refused.into())
 }
 
 /// The host-only routes of one room, signed with the host's Clerk access token.
@@ -682,6 +682,79 @@ mod tests {
         }
     }
 
+    /// Read one whole HTTP request (headers and a `content-length` body), so the reply never
+    /// races a body still on its way; its request line.
+    fn read_request(tcp: &mut std::net::TcpStream) -> String {
+        let mut got = Vec::new();
+        let mut buf = [0; 1024];
+        loop {
+            let n = std::io::Read::read(tcp, &mut buf).unwrap_or(0);
+            got.extend_from_slice(&buf[..n]);
+            let text = String::from_utf8_lossy(&got).to_string();
+            if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                let len = head
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())?
+                    })
+                    .unwrap_or(0);
+                if body.len() >= len {
+                    return head.lines().next().unwrap_or_default().to_string();
+                }
+            }
+            if n == 0 {
+                return text.lines().next().unwrap_or_default().to_string();
+            }
+        }
+    }
+
+    /// An HTTP stand-in that answers one request per entry of `replies`, in order; yields each
+    /// request line it got.
+    fn reply_each(replies: Vec<String>) -> (String, mpsc::Receiver<String>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for reply in replies {
+                let (mut tcp, _) = l.accept().unwrap();
+                let _ = tx.send(read_request(&mut tcp));
+                let _ = std::io::Write::write_all(&mut tcp, reply.as_bytes());
+            }
+        });
+        (base, rx)
+    }
+
+    #[test]
+    fn a_room_made_without_project_access_is_deleted_again() {
+        let room = "0123456789abcdef0123456789abcdef";
+        for (body, error) in [
+            (
+                format!(r#"{{"room":"{room}","org":"org_owner"}}"#),
+                "needs updating",
+            ),
+            (
+                format!(r#"{{"room":"{room}","org":"org_other","guest_scope":"project"}}"#),
+                "different project access",
+            ),
+        ] {
+            let (base, rx) = reply_each(vec![
+                json_reply("201 Created", &body),
+                json_reply("200 OK", "{}"),
+            ]);
+            let token: Token = std::sync::Arc::new(|| Ok("fake-clerk-token".into()));
+            let got = create_project(&base, &token, "org_owner").unwrap_err();
+            assert!(got.contains(error), "{got}");
+            assert_eq!(rx.recv().unwrap(), "POST /api/rooms HTTP/1.1");
+            assert_eq!(
+                rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(),
+                format!("DELETE /api/rooms/{room} HTTP/1.1"),
+                "the room it can't use doesn't keep a quota slot"
+            );
+        }
+    }
+
     /// A one-request HTTP stand-in that answers with `reply`; yields the request line it got.
     fn reply_once(reply: String) -> (String, mpsc::Receiver<String>) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -689,10 +762,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let (mut tcp, _) = l.accept().unwrap();
-            let mut buf = [0; 1024];
-            let n = std::io::Read::read(&mut tcp, &mut buf).unwrap();
-            let req = String::from_utf8_lossy(&buf[..n]);
-            let _ = tx.send(req.lines().next().unwrap_or_default().to_string());
+            let _ = tx.send(read_request(&mut tcp));
             let _ = std::io::Write::write_all(&mut tcp, reply.as_bytes());
         });
         (base, rx)

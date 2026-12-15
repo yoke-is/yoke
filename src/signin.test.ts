@@ -11,7 +11,7 @@ vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {}, removeIt
 const board = vi.hoisted(() => ({ landOn: vi.fn() }));
 vi.mock("./board", () => board);
 
-const { loadPerson, personChip, resetSignIn, signInOverlay } = await import("./signin");
+const { loadPerson, personChip, resetSignIn, signedIn, signInOverlay } = await import("./signin");
 const { roomFacts } = await import("./room");
 const { welcome } = await import("./guest");
 
@@ -313,8 +313,21 @@ it("does not create a room if completed authorization still has no organization 
   click(roomFacts(p), "Invite someone to this project");
   click(signInOverlay()!, "Sign in"); await settle();
   expect(calls()).not.toContain("room_create");
-  expect(signInOverlay()!.textContent).toContain("Project access is not ready yet");
-  expect(signInOverlay()!.textContent).not.toMatch(/team|ask.*owner/i);
+  expect(signInOverlay()!.textContent).toContain("didn't include project access. Sign in again");
+  expect(signInOverlay()!.textContent).not.toMatch(/team|ask.*owner|in a moment/i);
+});
+it("only a sign-in for sharing goes through the page that sets up project access", async () => {
+  const signIns = () => app.call.mock.calls.filter((c) => c[0] === "auth_sign_in").map((c) => c[1]);
+  signedIn("join this room", () => {});
+  await signInFromStep("Sign in to join this room");
+  expect(signIns()).toEqual([{ prepareOrganization: false }]);
+
+  app.call.mockReset(); resetSignIn();
+  const p = { ...project, id: "hosted-org-setup" };
+  await loadRoom(null, p.id, ANA);
+  click(roomFacts(p), "Invite someone to this project");
+  click(signInOverlay()!, "Sign in"); await settle();
+  expect(signIns()).toEqual([{ prepareOrganization: true }]);
 });
 
 describe("Remove this Mac and Delete account", () => {
