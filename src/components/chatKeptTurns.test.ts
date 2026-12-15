@@ -3,6 +3,10 @@ import { afterEach, expect, it, vi } from "vitest";
 const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: { name: "Sam", outbox: [] }, projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
 vi.mock("./liveView", () => ({ openLive: vi.fn(), liveCook: () => null, liveView: () => null }));
+const railUpdates: { text: string }[][] = [];
+vi.mock("./promptRail", () => ({ promptRail: () => ({ el: document.createElement("div"), update: (prompts: { text: string }[]) => railUpdates.push(prompts.slice()), layout: () => {} }) }));
+const readNewReply = vi.fn();
+vi.mock("./readAloudSwitch", async (original) => ({ ...(await original<object>()), readNewReply }));
 afterEach(async () => {
   app.state.status.clear(); app.state.projects = []; app.state.role = "host";
   const { chat } = await import("../chat");
@@ -47,13 +51,12 @@ it("repaints a kept turn's agent pill when the agent's state changes", async () 
 it("rebuilds every turn when something it is drawn from changes: task ids, the roster, the viewer's role, the thread", async () => {
   const { chat, msg, chatView } = await setup([asked("a", 1, "Ask cx-g"), answer("a", 2, "Filed yoke-1")]);
   const first = msg("a#0")!;
-  expect(first.querySelector(".bead-chip, .task-pill, [data-bead]")).toBeNull();
+  expect(first.querySelector(".task-id-pill")).toBeNull();
   // Task ids load: the id becomes a chip.
   chat.beadIds.set("p", new Set(["yoke-1"]));
   const withIds = msg("a#0")!;
   expect(withIds).not.toBe(first);
-  expect(withIds.textContent).toContain("yoke-1");
-  expect(withIds.innerHTML).not.toBe(first.innerHTML);
+  expect(withIds.querySelector(".task-id-pill")?.textContent).toContain("1");
   // The roster loses the agent: its name is plain text again.
   const named = msg("a")!;
   expect(named.querySelector(".agent-pill")).not.toBeNull();
@@ -73,4 +76,15 @@ it("never keeps a turn still waiting for its answer: its clock and wait line are
   const { msg } = await setup([asked("w", Date.now() - 1000, "Anyone?")]);
   const first = msg("w")!;
   expect(msg("w")).not.toBe(first);
+});
+
+it("still gives the prompt rail and read-aloud every kept turn on each draw", async () => {
+  const { msg } = await setup([asked("a", 1, "First ask"), answer("a", 2, "Done"), asked("b", 3, "Second ask"), answer("b", 4, "Also done")]);
+  railUpdates.length = 0;
+  readNewReply.mockClear();
+  const first = msg("b#0");
+  const second = msg("b#0");
+  expect(second).toBe(first);
+  expect(railUpdates.map((u) => u.map((x) => x.text))).toEqual([["First ask", "Second ask"], ["First ask", "Second ask"]]);
+  expect(readNewReply.mock.calls.map((c) => c[2])).toEqual(["p:a#0", "p:b#0", "p:a#0", "p:b#0"]);
 });
