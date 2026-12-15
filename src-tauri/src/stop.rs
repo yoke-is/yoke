@@ -1015,6 +1015,8 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("capacity_estimate", "estimate available room"),
     ("site_deploy", "deploy a preview"),
     ("site_take_down", "take a preview down"),
+    ("starter_ci_open", "open a pull request"),
+    ("starter_ci_close", "close a pull request"),
     ("chat_send", "send to an agent"),
     ("agent_type", "send to an agent"),
     ("agent_press", "send to an agent"),
@@ -1039,7 +1041,6 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("room_invite", "invite someone"),
     ("room_invite_email", "invite someone"),
     ("room_link", "invite someone"),
-    ("room_link_revoke", "manage sharing"),
     ("guest_join", "join a project"),
     ("voice_start", "use voice"),
     ("voice_prepare", "use voice"),
@@ -1081,6 +1082,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "nearby_macs",
     "deploy_inspect",
     "site_deploy_state",
+    "starter_ci_state",
     // Reads the latest move from the log; moving back is refused.
     "agent_last_move",
     // Preferences and local observation stay available; the send boundary checks Stop live.
@@ -1242,9 +1244,11 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "voice_forget",
     "phone_devices",
     "phone_unpair",
-    // Listing rooms reads only; deleting one, like unpairing, only cuts people off.
+    // Listing rooms reads only; deleting one or revoking a link, like unpairing, only cuts
+    // people off.
     "room_owned",
     "room_delete",
+    "room_link_revoke",
     "env_undo_restore",
     "env_delete_replaced",
 ];

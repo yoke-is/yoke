@@ -1,6 +1,7 @@
 // The plan-limit banner across the top of every screen, from the same readings as
 // Settings → Accounts. It polls once a minute on a host, and not while everything is stopped.
 import { call, refreshProject, render, state } from "../app";
+import { SOON } from "../renderSoon";
 import type { AccountView } from "../accounts";
 import { button, h } from "../dom";
 import { announcement, type HeldCook, type LastMove, limitBanner, type LimitBanner, movedLine, moveProblem, pauseBanner, type PausedCook } from "../limitBannerLogic";
@@ -24,7 +25,7 @@ export async function refreshLimits(): Promise<void> {
   // A failed press's reason goes once nothing it was about is left: no agent paused on a limit, no move to undo.
   const nowSec = Math.floor(Date.now() / 1000);
   if (!pauseBanner(accounts, pausedCooks(), nowSec, held) && !movedLine(lastMove, nowSec)) problem = null;
-  render();
+  render(SOON);
 }
 
 export function watchLimits(): void {

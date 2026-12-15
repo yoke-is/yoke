@@ -72,6 +72,7 @@ pub mod speech;
 #[cfg(feature = "voice")]
 mod speech_meter;
 pub mod spend;
+pub mod starter_ci;
 pub mod stop;
 pub mod store;
 pub mod team;
@@ -110,6 +111,9 @@ const HOST_ONLY: &[&str] = &[
     "site_deploy_state",
     "site_deploy",
     "site_take_down",
+    "starter_ci_state",
+    "starter_ci_open",
+    "starter_ci_close",
     "knightwatch_settings",
     "set_knightwatch_mode",
     "knightwatch_setup",
@@ -949,6 +953,98 @@ async fn site_deploy(
             b.store(),
             &id,
             "deploy",
+            &outcome,
+            limit_move::now_secs(),
+        ))
+    })
+    .await
+}
+
+/// What Add CI would write into the project's repo (the whole file, shown before anything is
+/// sent), or why it can't, plus the starter-CI pull request Yoke opened and hasn't closed.
+#[derive(serde::Serialize)]
+struct CiState {
+    plan: Option<starter_ci::Plan>,
+    reason: Option<String>,
+    pending: Option<starter_ci::Entry>,
+}
+
+#[tauri::command]
+async fn starter_ci_state(b: State<'_, Bridge>, id: String) -> R<CiState> {
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        let gh = starter_ci::gh_on(b, &p);
+        let mut pending = starter_ci::pending(b.store(), &id);
+        // A pull request merged or closed on GitHub isn't Yoke's to show as open any more.
+        if let Some(starter_ci::Entry {
+            repo: Some(repo),
+            pr: Some(pr),
+            ..
+        }) = &pending
+        {
+            if let Some(done) = starter_ci::settled(&gh, repo, *pr) {
+                let action = match done {
+                    starter_ci::Outcome::Merged { .. } => "merged",
+                    _ => "closed",
+                };
+                starter_ci::log(b.store(), &id, action, &done, limit_move::now_secs());
+                pending = None;
+            }
+        }
+        let planned =
+            starter_ci::read_project(b, &p).and_then(|f| starter_ci::plan_on_github(&gh, &f));
+        let (plan, reason) = match planned {
+            Ok(plan) => (Some(plan), None),
+            Err(reason) => (None, Some(reason)),
+        };
+        Ok(CiState {
+            plan,
+            reason,
+            pending,
+        })
+    })
+    .await
+}
+
+/// Open the starter-CI pull request, only with the file whose digest the person was shown.
+#[tauri::command]
+async fn starter_ci_open(b: State<'_, Bridge>, id: String, digest: String) -> R<starter_ci::Entry> {
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        let outcome = match starter_ci::read_project(b, &p).and_then(|f| f.plan()) {
+            Ok(plan) => starter_ci::open(&starter_ci::gh_on(b, &p), &plan, &digest),
+            Err(reason) => starter_ci::Outcome::Refused { reason },
+        };
+        Ok(starter_ci::log(
+            b.store(),
+            &id,
+            "open",
+            &outcome,
+            limit_move::now_secs(),
+        ))
+    })
+    .await
+}
+
+/// Close the starter-CI pull request Yoke opened, and delete its branch: the undo for Add CI.
+#[tauri::command]
+async fn starter_ci_close(b: State<'_, Bridge>, id: String) -> R<starter_ci::Entry> {
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        let outcome = match starter_ci::pending(b.store(), &id) {
+            Some(starter_ci::Entry {
+                repo: Some(repo),
+                pr: Some(pr),
+                ..
+            }) => starter_ci::close(&starter_ci::gh_on(b, &p), &repo, pr),
+            _ => starter_ci::Outcome::Refused {
+                reason: "Yoke has no open starter-CI pull request for this project.".into(),
+            },
+        };
+        Ok(starter_ci::log(
+            b.store(),
+            &id,
+            "close",
             &outcome,
             limit_move::now_secs(),
         ))
@@ -2892,17 +2988,29 @@ async fn room_invite(
 
 /// The project room's reusable secret link for `role`: anyone who opens it joins with that
 /// role at once, until it is revoked. Made on first ask, the same link after (it carries the
-/// room key: show it, never log it).
+/// room key: show it, never log it). Its link names the project `name` for the join page.
 #[tauri::command]
-async fn room_link(r: RoomsState<'_>, id: String, role: String) -> R<room::LinkView> {
+async fn room_link(
+    r: RoomsState<'_>,
+    id: String,
+    role: String,
+    name: Option<String>,
+) -> R<room::LinkView> {
     let role = invite_role(Some(&role))?;
-    on_rooms(r, move |r| r.link(&id, role)).await
+    let name = name.unwrap_or_default();
+    on_rooms(r, move |r| r.link(&id, role).map(|v| v.named(&name))).await
 }
 
-/// The project room's reusable secret links, with how many people joined through each.
+/// The project room's reusable secret links, with how many people joined through each, each
+/// naming the project `name` for the join page.
 #[tauri::command]
-async fn room_links(r: RoomsState<'_>, id: String) -> R<Vec<room::LinkView>> {
-    on_rooms(r, move |r| r.links(&id)).await
+async fn room_links(r: RoomsState<'_>, id: String, name: Option<String>) -> R<Vec<room::LinkView>> {
+    let name = name.unwrap_or_default();
+    on_rooms(r, move |r| {
+        r.links(&id)
+            .map(|vs| vs.into_iter().map(|v| v.named(&name)).collect())
+    })
+    .await
 }
 
 /// Revoke one of the project room's secret links: nobody else joins through it.
@@ -3763,6 +3871,9 @@ pub fn run() {
             site_deploy_state,
             site_deploy,
             site_take_down,
+            starter_ci_state,
+            starter_ci_open,
+            starter_ci_close,
             stop_state,
             stop_all,
             resume_all,
@@ -4400,6 +4511,20 @@ mod tests {
         );
         assert!(super::stopped_refusal(true, "tts_stop").is_none());
         assert!(super::stopped_refusal(true, "tts_voices").is_none());
+    }
+
+    #[test]
+    fn while_stopped_the_host_can_still_cut_people_off_but_not_invite_them() {
+        for cmd in ["room_link_revoke", "room_delete", "room_links"] {
+            assert!(super::stopped_refusal(true, cmd).is_none(), "{cmd}");
+        }
+        for cmd in ["room_link", "room_invite", "room_invite_email"] {
+            assert_eq!(
+                super::stopped_refusal(true, cmd).unwrap().message,
+                "Everything is stopped. Resume to invite someone.",
+                "{cmd}"
+            );
+        }
     }
 
     #[test]
