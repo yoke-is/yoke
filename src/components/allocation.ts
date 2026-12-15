@@ -2,6 +2,7 @@
 // (only with two or more projects), and a dialog with one bar split by draggable dividers. The
 // agent total is the Macs' estimated capacity, so the dialog asks nothing but the split.
 import { call, render, state } from "../app";
+import { SOON } from "../renderSoon";
 import { button, h } from "../dom";
 import { isRemoteAgent } from "../logic";
 import { type Allocation, type CapacityAnswer, type Shares, badgeText, moveDivider, nextCapacity, parseShare, placeLabels, setShare, shareText, sharesFor } from "../allocationLogic";
@@ -18,6 +19,8 @@ let shown: { scrim: HTMLElement; body: HTMLElement } | null = null;
 let editing: string | null = null;
 /** Capacity requests made so far; an answer to an older one is dropped. */
 let asks = 0;
+/** Saves the share being typed, if any; set while a field is open. */
+let commitOpen: (() => void) | null = null;
 
 function projects() {
   return state.projects.filter((p) => !isRemoteAgent(p));
@@ -29,7 +32,7 @@ function load(): Allocation {
     return {
       shares: saved?.shares ?? {},
       agents: typeof saved?.agents === "number" ? saved.agents : null,
-      ...(typeof saved?.macs === "number" ? { macs: saved.macs } : {}),
+      ...(Number.isInteger(saved?.macs) && saved!.macs! >= 1 ? { macs: saved!.macs } : {}),
     };
   } catch {
     return { shares: {}, agents: null };
@@ -71,7 +74,8 @@ export function allocationBadge(id: string): HTMLElement | null {
 export function openAllocation() {
   open = true;
   // Ask again on every open: Macs come and go. The last estimate shows until this one arrives;
-  // only the newest request's answer counts.
+  // only the newest request's answer counts, so if that one fails the saved total stays even
+  // when an older request succeeds.
   const asked = ++asks;
   call<CapacityAnswer>("capacity_estimate")
     .then((r) => {
@@ -87,11 +91,12 @@ export function closeAllocation() {
   if (!open) return;
   open = false;
   editing = null;
+  commitOpen = null;
   render();
 }
 
 // Which labels fit depends on the dialog's width, which follows the window's.
-window.addEventListener("resize", () => open && render());
+window.addEventListener("resize", () => open && render(SOON));
 
 document.addEventListener(
   "keydown",
@@ -200,13 +205,21 @@ function draw(body: HTMLElement) {
 /** A share's percent: click it to type a number instead of dragging. */
 function pct(body: HTMLElement, id: string, name: string, share: number): HTMLElement {
   if (editing !== id) {
-    const b = button(`${share}%`, () => {
+    const start = () => {
+      commitOpen?.();
       editing = id;
       draw(body);
       const input = body.querySelector<HTMLInputElement>(".alloc-edit");
       input?.focus();
       input?.select();
-    }, "alloc-pct");
+    };
+    const b = button(`${share}%`, start, "alloc-pct");
+    // Starting on press, not click: pressing here blurs any field being typed, and that commit
+    // redraws the bar, so the release would land on a button that's gone. Keyboard uses click.
+    b.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      start();
+    });
     b.setAttribute("aria-label", `${name}: ${share}%. Type a share`);
     b.dataset.id = id;
     return b;
@@ -216,6 +229,7 @@ function pct(body: HTMLElement, id: string, name: string, share: number): HTMLEl
   const done = (keep: boolean) => {
     if (editing !== id) return;
     editing = null;
+    commitOpen = null;
     const n = keep ? parseShare(input.value) : null;
     const now = projects().map((p) => p.id);
     if (n !== null && now.includes(id)) save({ ...load(), shares: setShare(now, sharesFor(now, load().shares), id, n) });
@@ -230,6 +244,7 @@ function pct(body: HTMLElement, id: string, name: string, share: number): HTMLEl
   });
   // A render can take the field out of the page for a moment; only a real blur commits.
   input.addEventListener("blur", () => input.isConnected && done(true));
+  commitOpen = () => done(true);
   return input;
 }
 function divider(ids: string[], shares: Shares, i: number, left: string, right: string, set: (s: Shares) => void): HTMLElement {
