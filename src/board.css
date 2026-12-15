@@ -305,3 +305,7 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 }
 .board-view .drawer .comment-box { margin: 0 0 10px; }
 .board-view .bead-tabs button { display: inline-flex; align-items: center; gap: 5px; }
+
+/* The task drawer's assignee picker, styled like the memory editor's. */
+.drawer .assignee-pick { border: 1px solid var(--rule); border-radius: var(--radius-control); padding: 3px 6px; background: var(--white); max-width: 100%; }
+.drawer .assignee-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
