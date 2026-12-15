@@ -269,7 +269,9 @@ subdomain. Only staging serves this route; production has no `/api/deploys` rout
   or data answers 400 with the file's `path`. Each file is served with the type its extension names. The site goes up as a Worker named
   `ydp-` plus 20 hex characters of SHA-256(user id, project). The request never names the
   Worker, so it can't reach `yoke-relay` or any other Worker on the account. Every response
-  carries `x-robots-tag: noindex`. Answers 200 `{ url }`.
+  carries `x-robots-tag: noindex` and `Link: <https://yoke.is/support/>; rel="report"`, and every
+  HTML page ends with a small "Hosted with Yoke · Report abuse" line linking to Yoke's support
+  form (styled `all: initial`, so the site's CSS can't hide or restyle it). Answers 200 `{ url }`.
 - `DELETE /api/deploys/<project>` deletes that Worker (one already gone counts as done) and
   answers 200 `{ ok: true }`.
 - Refusals, all no-store: 401 without a valid token; 503 `deploys_off` unless `DEPLOY_ENABLED`
