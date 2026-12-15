@@ -242,9 +242,6 @@ const HOST_ONLY: &[&str] = &[
     "account_accept",
     "account_keep_duplicate",
     "account_trust",
-    // Taking items out of a project's Library, and Undo, are the host's.
-    "library_remove",
-    "library_restore",
     // Sending a chat to Sparkle and its key are the host's choice.
     "memory_read",
     "memories_list",
@@ -327,6 +324,9 @@ const GUEST_SAFE: &[&str] = &[
     "library_list",
     "library_add",
     "library_content",
+    "library_edit",
+    "library_remove",
+    "library_restore",
     // These answer a guest from the joined room, not from the host's tools.
     "list_projects",
     "kitchen_status",
@@ -2652,9 +2652,61 @@ async fn library_content(
     blocking(&b, move |b| Ok(project_library(b, &id)?.content(&item)?)).await
 }
 
+/// A guest's change to the host's Library: the host's app makes it if their role may.
+async fn library_change_in_room(
+    b: &State<'_, Bridge>,
+    g: &GuestState<'_>,
+    id: String,
+    ask: library_room::Ask,
+    payload: Vec<u8>,
+) -> R<library::Item> {
+    let g = Arc::clone(g.inner());
+    blocking(b, move |_| {
+        from_room(g.library(&id, &ask, &payload).and_then(|r| match r {
+            (library_room::Reply::Changed { item }, _) => Ok(item),
+            _ => Err(library_room::OTHER_REPLY.into()),
+        }))
+    })
+    .await
+}
+
+/// Rename an item, and for a text item replace its words. A guest's goes to the host's app.
+#[tauri::command]
+async fn library_edit(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    item: String,
+    change: library::Edit,
+) -> R<library::Item> {
+    if g.mode() != guest::Mode::Host {
+        let words = change.text.is_some();
+        let payload = change.text.unwrap_or_default().into_bytes();
+        let ask = library_room::Ask::Edit {
+            item,
+            title: change.title,
+            words,
+        };
+        return library_change_in_room(&b, &g, id, ask, payload).await;
+    }
+    blocking(&b, move |b| {
+        Ok(project_library(b, &id)?.edit(&item, change, chat::now_ms())?)
+    })
+    .await
+}
+
 /// Take an item out of the Library; its file is kept for a day so Undo can bring it back.
 #[tauri::command]
-async fn library_remove(b: State<'_, Bridge>, id: String, item: String) -> R<library::Item> {
+async fn library_remove(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    item: String,
+) -> R<library::Item> {
+    if g.mode() != guest::Mode::Host {
+        return library_change_in_room(&b, &g, id, library_room::Ask::Remove { item }, Vec::new())
+            .await;
+    }
     blocking(&b, move |b| {
         Ok(project_library(b, &id)?.remove(&item, chat::now_ms())?)
     })
@@ -2663,7 +2715,16 @@ async fn library_remove(b: State<'_, Bridge>, id: String, item: String) -> R<lib
 
 /// Undo a removal.
 #[tauri::command]
-async fn library_restore(b: State<'_, Bridge>, id: String, item: String) -> R<library::Item> {
+async fn library_restore(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    item: String,
+) -> R<library::Item> {
+    if g.mode() != guest::Mode::Host {
+        return library_change_in_room(&b, &g, id, library_room::Ask::Restore { item }, Vec::new())
+            .await;
+    }
     blocking(&b, move |b| {
         Ok(project_library(b, &id)?.restore(&item, chat::now_ms())?)
     })
@@ -4400,6 +4461,7 @@ pub fn run() {
             library_list,
             library_add,
             library_content,
+            library_edit,
             library_remove,
             library_restore,
             memory_read,

@@ -2,7 +2,7 @@
 // The core stores them on the host's Mac; this draws them as rows (Compact), cards (Normal)
 // or cards with each item's content (Expanded).
 import "../library.css";
-import { AudioLines, ClipboardPaste, ExternalLink, File, FileImage, FileText, Globe, Mic, Search, Square, Trash2, Upload } from "lucide";
+import { AudioLines, ClipboardPaste, ExternalLink, File, FileImage, FileText, Globe, Mic, Pencil, Search, Square, Trash2, Upload } from "lucide";
 import { call, render, state } from "../app";
 import { blobToBase64, fromBase64 } from "../base64";
 import { button, h } from "../dom";
@@ -21,6 +21,20 @@ interface Shelf {
   error?: string;
   /** The item removed last, for Undo. */
   removed?: LibraryItem;
+  /** The item being edited, with its fields, kept across redraws. */
+  editing?: Editing;
+  /** The item edited last, as it was, for Undo. */
+  edited?: { before: LibraryItem; words?: string };
+}
+
+interface Editing {
+  id: string;
+  title: HTMLInputElement;
+  /** A text item's words; absent for other kinds. */
+  words?: HTMLTextAreaElement;
+  /** The words as saved, once read; what Undo puts back. */
+  saved?: string;
+  saving: boolean;
 }
 const shelves = new Map<string, Shelf>();
 const fields = new Map<string, { search: HTMLInputElement; paste: HTMLTextAreaElement; pasteTitle: HTMLInputElement; url: HTMLInputElement; file: HTMLInputElement }>();
@@ -111,6 +125,102 @@ async function remove(p: Project, item: LibraryItem) {
     s.error = `Couldn't remove ${item.title}: ${(e as UiError).message}`;
   }
   render();
+}
+
+function startEdit(p: Project, i: LibraryItem) {
+  const s = shelf(p.id);
+  const title = h("input", { class: "lib-title", "aria-label": "Title", maxlength: "200" }) as HTMLInputElement;
+  title.value = i.title;
+  const e: Editing = { id: i.id, title, saving: false };
+  if (i.kind === "text") {
+    e.words = h("textarea", { class: "lib-paste", rows: "8", "aria-label": "Words", disabled: "" }) as HTMLTextAreaElement;
+    void call<{ mime: string; data: string }>("library_content", { id: p.id, item: i.id }).then(
+      (c) => {
+        e.saved = new TextDecoder().decode(fromBase64(c.data));
+        e.words!.value = e.saved;
+        e.words!.disabled = false;
+        render();
+      },
+      (err) => {
+        if (s.editing === e) s.editing = undefined;
+        s.error = `Couldn't read ${i.title} to edit it: ${(err as UiError).message}`;
+        render();
+      },
+    );
+  }
+  s.editing = e;
+  s.error = undefined;
+  render();
+  title.focus();
+}
+
+async function saveEdit(p: Project, i: LibraryItem) {
+  const s = shelf(p.id);
+  const e = s.editing;
+  if (!e || e.id !== i.id || e.saving) return;
+  const change: { title?: string; text?: string } = {};
+  if (e.title.value.trim() !== i.title) change.title = e.title.value;
+  if (e.words && e.saved !== undefined && e.words.value !== e.saved) change.text = e.words.value;
+  if (!("title" in change) && !("text" in change)) {
+    s.editing = undefined;
+    render();
+    return;
+  }
+  e.saving = true;
+  render();
+  try {
+    const after = await call<LibraryItem>("library_edit", { id: p.id, item: i.id, change });
+    if (Array.isArray(s.items)) s.items = s.items.map((x) => (x.id === i.id ? after : x));
+    if ("text" in change) {
+      contents.delete(i.id);
+      previews.delete(i.id);
+    }
+    s.edited = { before: i, ...("text" in change ? { words: e.saved } : {}) };
+    s.removed = undefined;
+    s.editing = undefined;
+    s.error = undefined;
+  } catch (err) {
+    e.saving = false;
+    s.error = `Couldn't save ${i.title}: ${(err as UiError).message}`;
+  }
+  render();
+}
+
+async function undoEdit(p: Project) {
+  const s = shelf(p.id);
+  const was = s.edited;
+  if (!was) return;
+  try {
+    const change = { title: was.before.title, ...(was.words !== undefined ? { text: was.words } : {}) };
+    const back = await call<LibraryItem>("library_edit", { id: p.id, item: was.before.id, change });
+    if (Array.isArray(s.items)) s.items = s.items.map((x) => (x.id === back.id ? back : x));
+    contents.delete(back.id);
+    previews.delete(back.id);
+    s.edited = undefined;
+  } catch (err) {
+    s.error = `Couldn't undo the change to ${was.before.title}: ${(err as UiError).message}`;
+  }
+  render();
+}
+
+function editor(p: Project, i: LibraryItem, e: Editing): HTMLElement {
+  const save = button(e.saving ? "Saving…" : "Save", () => void saveEdit(p, i), "lib-btn primary");
+  save.disabled = e.saving || (!!e.words && e.saved === undefined);
+  const cancel = button("Cancel", () => {
+    shelf(p.id).editing = undefined;
+    render();
+  }, "lib-btn");
+  const form = h("div", { class: "lib-panel lib-editor", role: "group", "aria-label": `Edit ${i.title}` }, e.title, e.words ?? null, h("div", { class: "lib-panel-row" }, save, cancel));
+  form.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+      ev.stopPropagation();
+      cancel.click();
+    } else if (ev.key === "Enter" && (ev.target === e.title || ev.metaKey)) {
+      ev.preventDefault();
+      void saveEdit(p, i);
+    }
+  });
+  return form;
 }
 
 async function undoRemove(p: Project) {
@@ -342,6 +452,7 @@ function actions(p: Project, i: LibraryItem): HTMLElement {
     "span",
     { class: "lib-actions" },
     i.url ? iconButton(ExternalLink, `Open ${i.url}`, () => openLink(i.url!), "lib-icon") : null,
+    rights().edit ? iconButton(Pencil, `Edit ${i.title}`, () => startEdit(p, i), "lib-icon") : null,
     rights().remove ? iconButton(Trash2, `Remove ${i.title}`, () => void remove(p, i), "lib-icon") : null,
   );
 }
@@ -389,6 +500,8 @@ function preview(p: Project, i: LibraryItem): HTMLElement {
 function card(p: Project, i: LibraryItem): HTMLElement {
   const title = i.url ? button(i.title, () => openLink(i.url!), "lib-name link") : h("span", { class: "lib-name" }, i.title);
   title.setAttribute("title", i.title);
+  const e = shelf(p.id).editing;
+  if (e?.id === i.id) return h("li", { class: "lib-item editing", "data-kind": i.kind }, editor(p, i, e));
   return h(
     "li",
     { class: "lib-item", "data-kind": i.kind },
@@ -427,6 +540,7 @@ export function libraryView(p: Project): HTMLElement {
     s.saving.length ? h("p", { class: "lib-status", role: "status" }, `Adding ${s.saving[0]}…`) : null,
     s.error ? h("p", { class: "lib-status error", role: "alert" }, s.error) : null,
     s.removed ? h("p", { class: "lib-status", role: "status" }, `Removed ${s.removed.title}.`, button("Undo", () => void undoRemove(p), "lib-btn")) : null,
+    s.edited ? h("p", { class: "lib-status", role: "status" }, `Changed ${s.edited.before.title}.`, button("Undo", () => void undoEdit(p), "lib-btn")) : null,
   ];
   const main = h(
     "main",
@@ -440,7 +554,7 @@ export function libraryView(p: Project): HTMLElement {
     ),
     may.add ? adderBar(p, s) : null,
     may.add ? adderPanel(p, s) : null,
-    state.role === "guest" ? h("p", { class: "lib-muted lib-guest" }, may.add ? "Kept on the host's Mac. What you add is saved there under your name." : "Kept on the host's Mac. As a Viewer you can look at and open items.") : null,
+    state.role === "guest" ? h("p", { class: "lib-muted lib-guest" }, may.edit ? "Kept on the host's Mac. What you add is saved there under your name; as an Owner you can also edit and remove items." : may.add ? "Kept on the host's Mac. What you add is saved there under your name." : "Kept on the host's Mac. As a Viewer you can look at and open items.") : null,
     ...status,
     h("div", { class: "lib-tools" }, h("span", { class: "lib-muted" }, "View"), views),
     body,

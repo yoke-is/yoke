@@ -42,7 +42,7 @@ export function libraryMock(cmd: string, a: Record<string, unknown>, opts: { dem
   if (!shelves.has(id)) shelves.set(id, opts.demo ? demo(opts.picture()) : []);
   const shelf = shelves.get(id)!;
   const g = opts.guest;
-  if (g && (cmd === "library_remove" || cmd === "library_restore")) throw { kind: "invalid", message: "Only the host can take items out of the Library." };
+  if (g && g.access !== "owner" && (cmd === "library_remove" || cmd === "library_restore" || cmd === "library_edit")) throw { kind: "invalid", message: "Only Owners can change or remove Library items." };
   if (g?.access === "viewer" && cmd === "library_add") throw { kind: "invalid", message: "Viewers can only look." };
   switch (cmd) {
     case "library_list":
@@ -70,6 +70,22 @@ export function libraryMock(cmd: string, a: Record<string, unknown>, opts: { dem
       const s = shelf.find((x) => x.item.id === a.item);
       if (!s?.data) throw { kind: "invalid", message: "Nothing saved for that item." };
       return { mime: s.item.mime, data: s.data };
+    }
+    case "library_edit": {
+      const s = shelf.find((x) => x.item.id === a.item);
+      if (!s) throw { kind: "invalid", message: "no Library item" };
+      const change = a.change as { title?: string; text?: string };
+      if (change.title !== undefined) {
+        if (!change.title.trim()) throw { kind: "invalid", message: "Give it a title." };
+        s.item = { ...s.item, title: change.title.trim().slice(0, 200) };
+      }
+      if (change.text !== undefined) {
+        if (s.item.kind !== "text") throw { kind: "invalid", message: "Only a text item's words can be changed." };
+        if (!change.text.trim()) throw { kind: "invalid", message: "A text item needs some words; remove it instead." };
+        s.item = { ...s.item, size: change.text.length, excerpt: change.text.trim().slice(0, 280) };
+        s.data = b64(change.text);
+      }
+      return s.item;
     }
     case "library_remove": {
       const at = shelf.findIndex((x) => x.item.id === a.item);

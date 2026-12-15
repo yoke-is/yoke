@@ -68,13 +68,15 @@ describe("library logic", () => {
 });
 
 describe("libraryRights", () => {
-  it("lets the host do everything, Owners and Collaborators add, and Viewers only look", () => {
-    expect(libraryRights("host", null)).toEqual({ add: true, remove: true });
-    expect(libraryRights("guest", "owner")).toEqual({ add: true, remove: false });
-    expect(libraryRights("guest", "collaborator")).toEqual({ add: true, remove: false });
-    expect(libraryRights("guest", "viewer")).toEqual({ add: false, remove: false });
+  it("lets the host and Owners do everything, Collaborators add, and Viewers only look", () => {
+    const all = { add: true, edit: true, remove: true };
+    const none = { add: false, edit: false, remove: false };
+    expect(libraryRights("host", null)).toEqual(all);
+    expect(libraryRights("guest", "owner")).toEqual(all);
+    expect(libraryRights("guest", "collaborator")).toEqual({ ...none, add: true });
+    expect(libraryRights("guest", "viewer")).toEqual(none);
     // A role this app doesn't know is the least: look only.
-    expect(libraryRights("guest", "admin")).toEqual({ add: false, remove: false });
-    expect(libraryRights("guest", undefined)).toEqual({ add: false, remove: false });
+    expect(libraryRights("guest", "admin")).toEqual(none);
+    expect(libraryRights("guest", undefined)).toEqual(none);
   });
 });

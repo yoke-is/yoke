@@ -113,7 +113,7 @@ export function recordingTitle(at: Date): string {
 /** What someone may do in a project's Library: the host everything; a guest as their role
  *  allows (Owners and Collaborators add, Viewers only look). Taking items out stays the host's.
  *  The host's app checks the role again on every guest add. */
-export function libraryRights(role: string, access: string | null | undefined): { add: boolean; remove: boolean } {
-  if (role === "host") return { add: true, remove: true };
-  return { add: access === "owner" || access === "collaborator", remove: false };
+export function libraryRights(role: string, access: string | null | undefined): { add: boolean; edit: boolean; remove: boolean } {
+  if (role === "host" || access === "owner") return { add: true, edit: true, remove: true };
+  return { add: access === "collaborator", edit: false, remove: false };
 }
