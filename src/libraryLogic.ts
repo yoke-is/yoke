@@ -50,7 +50,7 @@ export function previewOf(i: LibraryItem): Preview {
   if (i.kind === "url") return "link";
   if (i.kind === "text") return "text";
   if (i.kind === "audio" || i.mime.startsWith("audio/")) return "audio";
-  if (/^image\/(png|jpeg|gif|webp|svg\+xml|avif|bmp)$/.test(i.mime)) return "image";
+  if (/^image\/(png|jpeg|gif|webp|avif|bmp)$/.test(i.mime)) return "image";
   if (i.mime.startsWith("video/")) return "video";
   if (i.mime === "application/pdf") return "pdf";
   if (i.mime.startsWith("text/") || i.mime === "application/json") return "text";
@@ -60,7 +60,7 @@ export function previewOf(i: LibraryItem): Preview {
 /** Whether Expanded reads the item's saved content to show it. */
 export function loadsContent(i: LibraryItem): boolean {
   const p = previewOf(i);
-  return p !== "link" && p !== "none" && (p !== "text" || i.kind !== "text" || i.excerpt.length < i.size);
+  return p !== "link" && p !== "none" && p !== "pdf" && (p !== "text" || i.kind !== "text" || i.excerpt.length < i.size);
 }
 
 export function sizeLabel(bytes: number): string {
@@ -83,7 +83,9 @@ export function kindWord(i: LibraryItem): string {
 export function webAddress(typed: string): string | null {
   const t = typed.trim();
   if (!t || /\s/.test(t)) return null;
-  const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(t) ? t : /^[^/]+\.[a-z]{2,}(?:[/:?#]|$)/i.test(t) ? `https://${t}` : null;
+  // `localhost:3000` is a host and port, not a scheme.
+  const hostPort = /^[a-z0-9.-]+:\d+(?:[/?#]|$)/i.test(t);
+  const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(t) && !hostPort ? t : hostPort || /^[^/]+\.[a-z]{2,}(?:[/:?#]|$)/i.test(t) ? `https://${t}` : null;
   if (!withScheme) return null;
   try {
     const u = new URL(withScheme);

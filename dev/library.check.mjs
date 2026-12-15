@@ -62,6 +62,32 @@ try {
   await page.getByRole('button', { name: 'Undo' }).click();
   await page.locator('.lib-item', { hasText: 'Meeting notes' }).waitFor();
 
+  // A recording stops when another project is picked, and an unsaved one isn't kept for later.
+  const recordPanel = async () => {
+    if ((await page.getByRole('button', { name: 'Record audio' }).getAttribute('aria-expanded')) !== 'true') await page.getByRole('button', { name: 'Record audio' }).click();
+  };
+  await recordPanel();
+  await page.getByRole('button', { name: 'Start recording' }).click();
+  await page.getByRole('timer').waitFor();
+  await page.waitForTimeout(1200);
+  await side.locator('button.proj', { hasText: 'Site' }).click();
+  await page.waitForTimeout(500);
+  await side.locator('button.proj', { hasText: 'Yoke' }).click();
+  await recordPanel();
+  await page.waitForTimeout(500);
+  assert.equal(await page.getByRole('timer').count(), 0, 'switching projects stops the recording');
+  assert.equal(await page.getByRole('button', { name: 'Save to Library' }).count(), 0, 'and drops it');
+  await page.getByRole('button', { name: 'Start recording' }).click();
+  await page.getByRole('timer').waitFor();
+  await page.waitForTimeout(1200);
+  await side.getByRole('button', { name: 'Memory', exact: true }).click();
+  await page.waitForTimeout(500);
+  await side.getByRole('button', { name: 'Library', exact: true }).click();
+  await recordPanel();
+  await page.waitForTimeout(500);
+  assert.equal(await page.getByRole('button', { name: 'Save to Library' }).count(), 0, 'leaving the Library drops an unsaved recording');
+  assert.ok(await page.getByRole('button', { name: 'Start recording' }).count());
+
   await page.getByLabel('Search the Library').fill('checklist');
   await page.waitForFunction(() => document.querySelectorAll('.lib-item').length === 1);
   await page.screenshot({ path: `${out}/7-search.png` });
