@@ -2169,7 +2169,9 @@ mod tests {
         }
         // What the room's loop hands to workers.
         for w in h.take_library_work() {
+            let member = w.member.clone();
             back.extend(w.run());
+            h.library_sent(&member);
         }
         for f in relayed(back, HOST, &mut 0) {
             g.on_frame(f, Instant::now());
