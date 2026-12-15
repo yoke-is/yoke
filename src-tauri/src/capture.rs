@@ -18,6 +18,25 @@ pub const MAX_REMOTE: u64 = 20 << 20;
 /// How long the person has to drag out a region before the capture gives up.
 const PICK_TIMEOUT: Duration = Duration::from_secs(600);
 
+/// The key that captures a region from any app into the message box on screen. macOS keeps
+/// ⌘⇧3, ⌘⇧4, ⌘⇧5 and ⌘⇧6 for its own screenshots; ⌘⇧2 is free there and in Yoke.
+pub const ANYWHERE_KEY: &str = "Command+Shift+2";
+/// What the window is told when that key is pressed: take a screenshot for the project on screen.
+pub const ANYWHERE_EVENT: &str = "capture-anywhere";
+
+/// Whether the key brings Yoke forward before the window hears it: a capture that can't run
+/// (stopped, or no Screen Recording) has to be explained where the person can see it. One that
+/// can runs with Yoke left where it is, and Yoke comes forward once it's done.
+pub fn forward_first(stopped: bool, access: &str) -> bool {
+    stopped || access == "not_granted"
+}
+
+/// Whether Yoke comes forward after a capture: always when it stepped aside for it, and
+/// otherwise unless the person cancelled.
+pub fn forward_after(stepped_aside: bool, shot: &Result<Shot>) -> bool {
+    stepped_aside || !matches!(shot, Ok(Shot::Cancelled))
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Attachment {
     /// Where the project's agents can read it.
@@ -449,6 +468,76 @@ pub fn open_screen_settings() -> Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn the_anywhere_key_is_command_shift_2_and_clashes_with_no_other_key() {
+        use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
+        let key: Shortcut = ANYWHERE_KEY.parse().unwrap();
+        assert_eq!(
+            key,
+            Shortcut::new(Some(Modifiers::SUPER | Modifiers::SHIFT), Code::Digit2)
+        );
+        let stop: Shortcut = crate::stop::GLOBAL_KEY.parse().unwrap();
+        assert_ne!(key, stop);
+        // macOS's own screenshot keys.
+        for own in [Code::Digit3, Code::Digit4, Code::Digit5, Code::Digit6] {
+            assert_ne!(
+                key,
+                Shortcut::new(Some(Modifiers::SUPER | Modifiers::SHIFT), own)
+            );
+        }
+        let window: Vec<_> = crate::shortcuts::table()
+            .into_iter()
+            .filter(|s| s.id != "screenshot")
+            .filter_map(|s| s.accel.parse::<Shortcut>().ok().map(|k| (s.id, k)))
+            .collect();
+        assert!(
+            window.len() > 20,
+            "the window's keys parse: {}",
+            window.len()
+        );
+        for (id, k) in window {
+            assert_ne!(key, k, "{id} already uses it");
+        }
+    }
+
+    #[test]
+    fn the_window_lists_the_anywhere_key_as_the_same_key() {
+        let s = crate::shortcuts::table()
+            .into_iter()
+            .find(|s| s.id == "screenshot")
+            .expect("listed on the shortcut sheet");
+        let listed: tauri_plugin_global_shortcut::Shortcut = s.accel.parse().unwrap();
+        assert_eq!(listed, ANYWHERE_KEY.parse().unwrap());
+        assert!(
+            s.menu.is_none(),
+            "a menu item would claim the key in Yoke only"
+        );
+    }
+
+    #[test]
+    fn the_key_brings_yoke_forward_first_only_for_a_capture_that_cannot_run() {
+        assert!(forward_first(true, "granted"), "stopped");
+        assert!(forward_first(false, "not_granted"));
+        assert!(forward_first(true, "not_granted"));
+        assert!(!forward_first(false, "granted"));
+        assert!(!forward_first(false, "unavailable"));
+    }
+
+    #[test]
+    fn yoke_comes_forward_after_a_capture_unless_cancelled_from_another_app() {
+        let taken = || Ok(Shot::Taken(PathBuf::from("/t/a.png")));
+        assert!(forward_after(false, &taken()));
+        assert!(forward_after(false, &Ok(Shot::Blank)));
+        assert!(forward_after(
+            false,
+            &Err(BridgeError::Failed("screencapture: x".into()))
+        ));
+        assert!(!forward_after(false, &Ok(Shot::Cancelled)));
+        // Yoke stepped aside for its own button: it comes back however the capture ended.
+        assert!(forward_after(true, &Ok(Shot::Cancelled)));
+        assert!(forward_after(true, &taken()));
+    }
 
     #[test]
     fn a_name_for_another_mac_keeps_only_safe_characters() {
