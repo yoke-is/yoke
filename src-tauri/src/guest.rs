@@ -2881,6 +2881,20 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_sign_in_on_redeem_reads_as_the_sign_in_again_message() {
+        let (base, t) = http_once(401, r#"{"error":"unauthorized"}"#);
+        let invite = Invite {
+            relay: base,
+            room: ROOM.into(),
+            key: String::new(),
+            secret: "inv".into(),
+        };
+        let got = RelayRedeem.redeem(&invite, "typed", "tok-1");
+        t.join().unwrap();
+        assert_eq!(got, Err(REDEEM_SIGN_IN_REFUSED.to_string()));
+    }
+
+    #[test]
     fn redeeming_signs_in_with_clerk_and_explains_a_non_member() {
         let invite = |relay: &str| Invite {
             relay: relay.into(),
