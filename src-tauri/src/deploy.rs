@@ -18,7 +18,7 @@ pub struct Discovery {
     pub instructions: Option<String>,
     pub warnings: Vec<String>,
     pub needs_instructions: bool,
-    pub knightwatch: Vec<crate::knightwatch::Review>,
+    pub knightwatch: Vec<crate::knightwatch_reviews::Review>,
 }
 
 /// GitHub.com origins only; credentials, alternate hosts and shell syntax never become API paths.
@@ -194,11 +194,12 @@ fn discover(
                 )),
             }
         }
-        let saved = read(&["sh", "-c", &crate::knightwatch::script(&repo)]).unwrap_or_else(|_| {
-            out.warnings
-                .push("Could not read saved Knightwatch reviews on this project's Mac.".into());
-            String::new()
-        });
+        let saved =
+            read(&["sh", "-c", &crate::knightwatch_reviews::script(&repo)]).unwrap_or_else(|_| {
+                out.warnings
+                    .push("Could not read saved Knightwatch reviews on this project's Mac.".into());
+                String::new()
+            });
         if !saved.trim().is_empty() {
             let pulls = format!("repos/{repo}/pulls?state=open&per_page=100");
             let heads = read(&[
@@ -211,13 +212,13 @@ fn discover(
             ])
             .ok()
             .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .and_then(|v| crate::knightwatch::open_heads(&v));
+            .and_then(|v| crate::knightwatch_reviews::open_heads(&v));
             if heads.is_none() {
                 out.warnings.push(
                     "Could not read open pull requests, so Knightwatch verdicts are shown unchecked.".into(),
                 );
             }
-            out.knightwatch = crate::knightwatch::parse(&saved, heads.as_ref());
+            out.knightwatch = crate::knightwatch_reviews::parse(&saved, heads.as_ref());
         }
     } else {
         out.warnings.push(

@@ -2,7 +2,9 @@
 // down and up (up adds Invite people, the normal host case): nothing is cut off at the right, the
 // project's name shows, and every view tab, action and Here/Away choice keeps its name for screen
 // readers. From a 1000px window up the tabs and the emergency Stop also show their words: an icon
-// alone leaves Memory easy to miss, and an emergency control keeps its word.
+// alone leaves Memory easy to miss, and an emergency control keeps its word. With the relay up it
+// also checks a two-digit needs-you count (?needs=12 adds tasks) and stepping through them,
+// whose controls drop below the chip and must stay inside the window.
 // Run: python3 scripts/check-ui.py -- node scripts/check-app-bar-fit.mjs [screenshot-prefix]
 // APP_BAR_WIDTHS=700,720,... overrides the window widths for a sweep.
 import { chromium } from 'playwright-core';
@@ -10,12 +12,16 @@ import assert from 'node:assert/strict';
 const widths = process.env.APP_BAR_WIDTHS ? process.env.APP_BAR_WIDTHS.split(',').filter(Boolean).map(Number) : [760, 800, 900, 980, 1000, 1100, 1200, 1300, 1400, 1500];
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME ? { executablePath: process.env.CHROME } : {}) });
 try {
-  for (const relay of ['down', 'up']) {
+  for (const [relay, variant] of [['down', ''], ['up', ''], ['up', 'ten'], ['up', 'stepping']]) {
     for (const width of widths) {
       const page = await browser.newPage({ viewport: { width, height: 700 } });
-      await page.goto(process.env.YOKE_MOCK_URL + `?silent=1&update=none${relay === 'up' ? '&relay=up' : ''}`);
+      await page.goto(process.env.YOKE_MOCK_URL + `?silent=1&update=none${relay === 'up' ? '&relay=up' : ''}${variant ? '&needs=12' : ''}`);
       await page.locator('.app-bar h1').waitFor({ state: 'attached' });
       await page.waitForTimeout(1500);
+      if (variant === 'stepping') {
+        await page.click('.review-needs-you');
+        await page.locator('.review-stepper').waitFor();
+      }
       const m = await page.evaluate(() => {
         const bar = document.querySelector('.app-bar');
         const shown = (el) => (el?.getBoundingClientRect().width ?? 0) > 0;
@@ -32,10 +38,18 @@ try {
           needsWords: shown(bar.querySelector('.needs-you-review .needs-words')),
           needs: bar.querySelector('.review-needs-you')?.getAttribute('aria-label'),
           modes: [...bar.querySelectorAll('.availability-modes button')].map((b) => b.getAttribute('aria-label')),
+          count: bar.querySelector('.needs-count')?.textContent,
+          stepper: ((r) => r && { left: r.left, right: r.right, top: r.top, controlsBottom: Math.max(...[...bar.querySelectorAll('button')].filter((b) => !b.closest('.review-stepper')).map((b) => b.getBoundingClientRect().bottom)) })(bar.querySelector('.review-stepper')?.getBoundingClientRect()),
         };
       });
-      const at = `${width}px, relay ${relay}`;
-      if (process.argv[2]) await page.screenshot({ path: `${process.argv[2]}-${relay}-${width}.png`, clip: { x: 0, y: 0, width, height: 70 } });
+      const at = `${width}px, relay ${relay}${variant ? `, ${variant}` : ''}`;
+      if (process.argv[2]) await page.screenshot({ path: `${process.argv[2]}-${relay}${variant ? `-${variant}` : ''}-${width}.png`, clip: { x: 0, y: 0, width, height: variant === 'stepping' ? 110 : 70 } });
+      if (variant) assert.match(m.count ?? '', /^\d\d$/, `${at}: the needs-you count should be two digits`);
+      if (variant === 'stepping') {
+        assert.ok(m.stepper, `${at}: the stepping controls are missing`);
+        assert.ok(m.stepper.left >= 0 && m.stepper.right <= width, `${at}: the stepping controls run off the window (${Math.round(m.stepper.left)}–${Math.round(m.stepper.right)})`);
+        assert.ok(m.stepper.top >= m.stepper.controlsBottom, `${at}: the stepping controls cover the bar's buttons`);
+      }
       assert.equal(m.invite, relay === 'up', `${at}: Invite people should show only with the relay up`);
       assert.ok(m.scroll <= m.client, `${at}: app bar content is ${m.scroll}px in ${m.client}px`);
       assert.ok(m.name > 0, `${at}: the project name is squeezed out`);

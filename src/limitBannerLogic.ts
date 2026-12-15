@@ -129,7 +129,8 @@ export interface HeldCook {
 /** Kitchen's pause text starts with the CLI's error type ("rate_limit: You've hit…"), or is that
  * reason as JSON. A plan or spend limit is `rate_limit` or `billing_error`; other errors ("exceed
  * context limit") aren't limits whatever they say. A Codex pause is the agent's last message, then
- * "Codex error:" and the error; only the error part can say it hit a usage limit. */
+ * "Codex error:" and the error; only the error part can say it hit a usage limit. The Rust watcher
+ * (`is_limit_pause`) keeps the same rule for Claude; both test against limitPauseCases.json. */
 const LIMIT_TYPE = /^(rate_limit|billing_error)\b|"(rate_limit|billing_error)"/;
 const codexError = (text: string) => { const i = text.lastIndexOf("Codex error:"); return i < 0 ? "" : text.slice(i); };
 const isLimit = (c: PausedCook) => LIMIT_TYPE.test(c.paused) || (c.backend === "codex" && /\busage limit\b/i.test(codexError(c.paused)));
