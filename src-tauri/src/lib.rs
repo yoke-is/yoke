@@ -227,6 +227,8 @@ const HOST_ONLY: &[&str] = &[
     // Read-aloud voices are chosen in the host's agent menus.
     "voices_get",
     "voices_set",
+    // Opens the host Mac's own System Settings.
+    "open_spoken_content",
     // 1Password is the host's own account and vaults.
     "op_status",
     "op_vaults",
@@ -289,7 +291,6 @@ const GUEST_SAFE: &[&str] = &[
     "set_badge",
     "notify",
     "open_url",
-    "open_spoken_content",
     "page_preview_open",
     "open_in_app",
     "get_settings",
@@ -3931,6 +3932,7 @@ mod tests {
         assert!(guest_may("guest_join"));
         assert!(!guest_may("tts_speak"));
         assert!(guest_may("tts_stop"));
+        assert!(!guest_may("open_spoken_content"));
     }
 
     #[test]

@@ -21,8 +21,12 @@ export const voices = {
 type Preview = (voice: string | null, rate: number) => void;
 let preview: Preview | null = null;
 
+/** Sent on the document when the preview is set or cleared, for views that don't redraw with render(). */
+export const VOICE_PREVIEW_CHANGED = "yoke-voice-preview";
+
 export function setVoicePreview(fn: Preview | null) {
   preview = fn;
+  document.dispatchEvent(new Event(VOICE_PREVIEW_CHANGED));
   render();
 }
 
