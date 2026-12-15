@@ -94,7 +94,8 @@ function change(c: Record<string, unknown>, shown: string): Promise<void> {
     try {
       voices.choices = await call<VoiceChoices>("voices_set", { change: c });
     } catch (e) {
-      showNotice(`Couldn't save ${shown}'s voice: ${(e as { message?: string }).message ?? e}`);
+      console.warn("yoke: saving read-aloud choice", e);
+      showNotice(`Couldn't save ${shown}'s voice or speed. Try again.`);
     }
     render();
   });
