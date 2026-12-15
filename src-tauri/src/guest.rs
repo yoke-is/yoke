@@ -355,6 +355,16 @@ enum AskFailed {
     Said(String),
 }
 
+impl AskFailed {
+    /// In words for the guest, with `no_answer` for an ask that may still have been done.
+    fn into_text(self, no_answer: &str) -> String {
+        match self {
+            AskFailed::NoAnswer => no_answer.into(),
+            AskFailed::Said(s) => s,
+        }
+    }
+}
+
 /// What the guest says when the host answers an ask with the wrong kind of answer.
 const OTHER_ANSWER: &str = "The host answered with something else; try again.";
 
@@ -1462,10 +1472,7 @@ impl Guest {
 
     /// Ask the host's app to do something for this Owner and wait up to `wait` for its answer.
     pub fn ask_host(&self, ask: OwnerAsk, wait: Duration) -> Result<Answer, String> {
-        self.wait_for(ask, wait).map_err(|e| match e {
-            AskFailed::NoAnswer => NO_ANSWER.into(),
-            AskFailed::Said(s) => s,
-        })
+        self.wait_for(ask, wait).map_err(|e| e.into_text(NO_ANSWER))
     }
 
     fn wait_for(&self, ask: OwnerAsk, wait: Duration) -> Result<Answer, AskFailed> {
@@ -1475,7 +1482,11 @@ impl Guest {
             .map_err(AskFailed::Said)?;
         let until = Instant::now() + wait;
         loop {
-            if let Some(a) = self.with("", |r| r.answer(&id)).map_err(AskFailed::Said)? {
+            // Once sent, a failed read (the room left mid-wait) doesn't say the host didn't do it.
+            if let Some(a) = self
+                .with("", |r| r.answer(&id))
+                .map_err(|_| AskFailed::NoAnswer)?
+            {
                 return a.map_err(AskFailed::Said);
             }
             if Instant::now() >= until {
@@ -1507,10 +1518,9 @@ impl Guest {
             text: text.into(),
         };
         // An unanswered steer may still have been typed: a resend could type it twice.
-        let answer = self.wait_for(ask, wait).map_err(|e| match e {
-            AskFailed::NoAnswer => STEER_UNANSWERED.to_string(),
-            AskFailed::Said(s) => s,
-        })?;
+        let answer = self
+            .wait_for(ask, wait)
+            .map_err(|e| e.into_text(STEER_UNANSWERED))?;
         match answer {
             Answer::Steered(e) => Ok(*e),
             _ => Err(OTHER_ANSWER.into()),
@@ -3242,6 +3252,17 @@ mod tests {
             Err(super::STEER_UNANSWERED.to_string())
         );
         assert!(!super::STEER_UNANSWERED.contains("try again"));
+        // A room left while the steer waits can't say the host didn't type it either.
+        std::thread::scope(|s| {
+            let steer = s.spawn(|| g.steer_within("eng1", "use v2", Duration::from_secs(30)));
+            std::thread::sleep(Duration::from_millis(300));
+            let live = g.live.lock().unwrap().take();
+            assert_eq!(
+                steer.join().unwrap(),
+                Err(super::STEER_UNANSWERED.to_string())
+            );
+            *g.live.lock().unwrap() = live;
+        });
         // Any other ask still says to try again.
         assert_eq!(
             g.ask_host(OwnerAsk::Members, wait).err().as_deref(),
