@@ -15,6 +15,7 @@ let fail: ((path: string, method: string) => number | null) | null;
 let buckets: ((hashes: string[]) => string[][]) | null;
 let limited: string[];
 let allow: boolean;
+let during: ((path: string) => Promise<void>) | null = null;
 
 const b64 = (s: string) => btoa(s);
 const site = (extra: { path: string; data: string }[] = []) => ({ files: [{ path: "/index.html", data: b64("<h1>hi</h1>") }, ...extra] });
@@ -54,6 +55,7 @@ beforeEach(async () => {
       }));
     }
     calls.push({ method, path, auth, body });
+    if (during) await during(path);
     const status = fail?.(path, method);
     if (status) return Response.json({ success: false, errors: [{ code: 10007 }] }, { status });
     const ok = (result: unknown) => Response.json({ success: true, result });
@@ -72,7 +74,7 @@ beforeEach(async () => {
   });
 });
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { during = null; vi.restoreAllMocks(); });
 
 function call(method: string, project: string, body?: unknown, auth: string | null = bearer, length?: string | null) {
   const text = body === undefined ? undefined : JSON.stringify(body);
@@ -271,6 +273,76 @@ describe("POST /api/deploys/<project>", () => {
     expect((await call("POST", "broken", site())).status).toBe(502);
     fail = null;
     expect(await (await call("POST", "next", site())).json()).toEqual({ error: "live_quota" });
+  });
+
+  it("lets only an admin block a person, which takes down every live preview", async () => {
+    expect((await call("POST", "p1", site())).status).toBe(200);
+    expect((await call("POST", "p2", site())).status).toBe(200);
+    expect((await call("POST", `block/${subject}`)).status, "not an admin").toBe(403);
+    settings = { ...settings, DEPLOY_ADMIN_USERS: `user_admin ${subject}` } as Env;
+    calls = [];
+    const blocked = await call("POST", `block/${subject}`);
+    expect(blocked.status).toBe(200);
+    expect(await blocked.json()).toEqual({ blocked: true, taken_down: 2 });
+    const deleted = calls.filter((c) => c.method === "DELETE").map((c) => c.path.split("?")[0]);
+    expect(deleted.sort()).toEqual([`/accounts/${ACCOUNT}/workers/scripts/${await scriptName(subject, "p1")}`, `/accounts/${ACCOUNT}/workers/scripts/${await scriptName(subject, "p2")}`].sort());
+    const refused = await call("POST", "p3", site());
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({ error: "blocked" });
+    expect((await call("DELETE", "p3")).status, "a blocked person can still take down").toBe(200);
+    expect((await call("DELETE", `block/${subject}`)).status).toBe(200);
+    expect((await call("POST", "p3", site())).status, "unblocked").toBe(200);
+  });
+
+  it("guards the kill switch: no token, wrong method, bad id, and a non-admin unblock", async () => {
+    settings = { ...settings, DEPLOY_ADMIN_USERS: "user_admin" } as Env;
+    expect((await call("POST", `block/${subject}`, undefined, null)).status).toBe(401);
+    expect((await call("PUT", `block/${subject}`)).status).toBe(405);
+    expect((await call("POST", "block/not-a-user")).status).toBe(404);
+    await env.CREDITS.get(env.CREDITS.idFromName(subject)).setDeployBlocked(true);
+    expect((await call("DELETE", `block/${subject}`)).status).toBe(403);
+    expect((await call("POST", "p", site())).status, "still blocked").toBe(403);
+  });
+
+  it("unblocks without Cloudflare settings", async () => {
+    settings = { ...settings, DEPLOY_ADMIN_USERS: subject, CLOUDFLARE_DEPLOY_TOKEN: undefined } as Env;
+    expect((await call("POST", `block/${subject}`)).status).toBe(503);
+    expect(await (await call("DELETE", `block/${subject}`)).json()).toEqual({ blocked: false });
+  });
+
+  it("takes down a deploy that finished after its person was blocked", async () => {
+    const account = env.CREDITS.get(env.CREDITS.idFromName(subject));
+    during = async (path) => { if (path.endsWith("/subdomain")) await account.setDeployBlocked(true); };
+    const late = await call("POST", "p", site());
+    expect(late.status).toBe(403);
+    expect(await late.json()).toEqual({ error: "blocked" });
+    const script = await scriptName(subject, "p");
+    expect(calls.some((c) => c.method === "DELETE" && c.path.includes(script))).toBe(true);
+    expect(await account.liveDeploys()).toEqual([]);
+  });
+
+  it("takes down a redeploy whose upload failed after its person was blocked", async () => {
+    expect((await call("POST", "p", site())).status).toBe(200);
+    const account = env.CREDITS.get(env.CREDITS.idFromName(subject));
+    during = async (path) => { if (path.endsWith("/subdomain")) await account.setDeployBlocked(true); };
+    fail = (path, method) => (path.endsWith("/subdomain") && method === "POST" ? 500 : null);
+    calls = [];
+    expect((await call("POST", "p", site())).status).toBe(502);
+    const script = await scriptName(subject, "p");
+    expect(calls.some((c) => c.method === "DELETE" && c.path.includes(script))).toBe(true);
+    expect(await account.liveDeploys()).toEqual([]);
+  });
+
+  it("keeps the rest listed when a takedown fails, so blocking again finishes", async () => {
+    expect((await call("POST", "p1", site())).status).toBe(200);
+    expect((await call("POST", "p2", site())).status).toBe(200);
+    settings = { ...settings, DEPLOY_ADMIN_USERS: subject } as Env;
+    fail = (_path, method) => (method === "DELETE" ? 500 : null);
+    const failed = await call("POST", `block/${subject}`);
+    expect(failed.status).toBe(502);
+    expect(await failed.json()).toEqual({ error: "cloudflare_failed", blocked: true });
+    fail = null;
+    expect(await (await call("POST", `block/${subject}`)).json()).toEqual({ blocked: true, taken_down: 2 });
   });
 
   it("answers 502 without Cloudflare's details when an upload fails", async () => {
