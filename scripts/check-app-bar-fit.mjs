@@ -3,7 +3,7 @@
 // project's name shows, and every view tab, action and Here/Away choice keeps its name for screen
 // readers. From a 1000px window up the tabs and the emergency Stop also show their words: an icon
 // alone leaves Memory easy to miss, and an emergency control keeps its word. With the relay up it
-// also checks a two-digit needs-you count (?needs=12 adds tasks) and stepping through those tasks,
+// also checks a two-digit needs-you count (?needs=12 adds tasks) and stepping through them,
 // whose controls drop below the chip and must stay inside the window.
 // Run: python3 scripts/check-ui.py -- node scripts/check-app-bar-fit.mjs [screenshot-prefix]
 // APP_BAR_WIDTHS=700,720,... overrides the window widths for a sweep.
@@ -15,7 +15,7 @@ try {
   for (const [relay, variant] of [['down', ''], ['up', ''], ['up', 'ten'], ['up', 'stepping']]) {
     for (const width of widths) {
       const page = await browser.newPage({ viewport: { width, height: 700 } });
-      await page.goto(process.env.YOKE_MOCK_URL + `?silent=1&update=none${relay === 'up' ? '&relay=up' : ''}${variant === 'ten' ? '&needs=12' : ''}`);
+      await page.goto(process.env.YOKE_MOCK_URL + `?silent=1&update=none${relay === 'up' ? '&relay=up' : ''}${variant ? '&needs=12' : ''}`);
       await page.locator('.app-bar h1').waitFor({ state: 'attached' });
       await page.waitForTimeout(1500);
       if (variant === 'stepping') {
@@ -44,7 +44,7 @@ try {
       });
       const at = `${width}px, relay ${relay}${variant ? `, ${variant}` : ''}`;
       if (process.argv[2]) await page.screenshot({ path: `${process.argv[2]}-${relay}${variant ? `-${variant}` : ''}-${width}.png`, clip: { x: 0, y: 0, width, height: variant === 'stepping' ? 110 : 70 } });
-      if (variant === 'ten') assert.equal(m.count, '13', `${at}: the needs-you count`);
+      if (variant) assert.match(m.count ?? '', /^\d\d$/, `${at}: the needs-you count should be two digits`);
       if (variant === 'stepping') {
         assert.ok(m.stepper, `${at}: the stepping controls are missing`);
         assert.ok(m.stepper.left >= 0 && m.stepper.right <= width, `${at}: the stepping controls run off the window (${Math.round(m.stepper.left)}–${Math.round(m.stepper.right)})`);
