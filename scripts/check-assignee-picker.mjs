@@ -7,7 +7,7 @@ const browser = await chromium.launch({ headless: true });
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
   await page.goto(`${process.env.YOKE_MOCK_URL}?relay=up&silent=1&update=none`);
-  await page.locator('.view-toggle button[aria-label^="Board"]').click();
+  await page.locator('.build-views button[aria-label^="Board"]').click();
   await page.locator(".board .card", { hasText: "Mock data for the board" }).first().click();
   const pick = page.locator(".drawer select.assignee-pick");
   await pick.waitFor({ timeout: 15000 });
