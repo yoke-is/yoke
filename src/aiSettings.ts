@@ -1,9 +1,8 @@
+import { settingsHelp } from "./settingsDetails";
 import type { Call } from "./settings";
 
-/** Announced with each AI Enabled status read or saved, for sections that follow it. */
+/** Announced on the document with each AI Enabled status read or saved, for whatever follows it. */
 export const AI_STATUS_EVENT = "yoke-ai-status";
-/** Sent on the window after AI Enabled is switched in Settings. */
-export const AI_STATUS_CHANGED = "yoke:ai-status";
 
 export interface AiStatus {
   enabled: boolean;
@@ -67,7 +66,6 @@ export function aiSettings(call: Call): { element: HTMLElement; dispose: () => v
       if (status) status = { ...status, enabled: on, active: on && status.balance_units !== null && status.balance_units > 0 };
       document.dispatchEvent(new CustomEvent(AI_STATUS_EVENT, { detail: status ?? { enabled: on } }));
       message = on ? "AI Enabled is on." : AI_OFF_NOTICE;
-      window.dispatchEvent(new Event(AI_STATUS_CHANGED));
     } catch {
       if (disposed) return;
       message = "Couldn't save AI Enabled. Your choice hasn't changed.";
@@ -95,8 +93,8 @@ export function aiSettings(call: Call): { element: HTMLElement; dispose: () => v
       h("p", { role: "status", "aria-label": "Credit balance", class: "credit-balance" }, balanceText),
       h("p", { class: "help", "aria-live": "polite" }, notice),
       h("label", { class: "check" }, box, "AI Enabled"),
-      h("p", { class: "help" }, "On by default on this Mac. Credit-based AI pauses at zero credits. Turning it off here keeps it off when credits return. 1 credit = $0.01."),
-      h("p", { class: "help" }, "Memory costs 3 credits per minute of Sparkle’s measured chat use. Unused reserved credits are returned after each reading."),
+      h("p", { class: "help" }, "1 credit = $0.01; Memory uses 3/minute."),
+      settingsHelp("On by default on this Mac. Credit-based AI pauses at zero credits. Turning it off here keeps it off when credits return. 1 credit = $0.01.", "Memory costs 3 credits per minute of Sparkle’s measured chat use. Unused reserved credits are returned after each reading."),
       ...(message ? [h("p", { role: "status" }, message)] : []),
       refresh,
     );

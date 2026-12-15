@@ -64,7 +64,8 @@ function checkAvailable() {
  *  Before the saved session is read, it waits for that rather than asking. */
 export function signedIn(what: string, then: () => void, requireOrganization = false) {
   if (person === undefined && loading) return void loading.then(() => signedIn(what, then, requireOrganization));
-  if (person && (!requireOrganization || person.org)) return then();
+  // Signed in is enough: sharing makes a person with no organization the owner of one.
+  if (person) return then();
   pending = { what, then, requireOrganization };
   error = null;
   render();
@@ -77,12 +78,9 @@ async function signIn() {
   error = null;
   render();
   try {
-    // Sharing needs an organization: the relay's sign-in page sets one up before Clerk's consent.
+    // For sharing, the relay's sign-in page sets up a first team before Clerk's consent; a
+    // sign-in that still has none is fine, since sharing then makes the person one of their own.
     person = await call<Person>("auth_sign_in", { prepareOrganization: !!pending?.requireOrganization });
-    if (pending?.requireOrganization && !person.org) {
-      error = "This sign-in didn't include project access. Sign in again and choose an organization if Clerk asks.";
-      return;
-    }
     welcomeName = shownName(person).split(/\s+/)[0];
     const next = pending;
     pending = null;

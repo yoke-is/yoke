@@ -30,6 +30,8 @@ pub mod instruction_scan;
 pub mod instruction_updates;
 pub mod instructions;
 pub mod kitchens;
+pub mod knightwatch;
+pub mod knightwatch_reviews;
 pub mod limit_move;
 pub mod links;
 mod memory_credits;
@@ -100,6 +102,8 @@ const HOST_ONLY: &[&str] = &[
     "nearby_macs",
     "worker_folders",
     "deploy_inspect",
+    "knightwatch_settings",
+    "set_knightwatch_mode",
     "presence_state",
     "presence_set",
     "presence_configure",
@@ -153,6 +157,7 @@ const HOST_ONLY: &[&str] = &[
     "bead_show",
     "bead_set_priority",
     "bead_write",
+    "host_name",
     "canvas_load",
     "canvas_stamp",
     "canvas_save",
@@ -207,6 +212,7 @@ const HOST_ONLY: &[&str] = &[
     "account_remove",
     "account_meter_on",
     "account_accept",
+    "account_keep_duplicate",
     // Sending a chat to Sparkle and its key are the host's choice.
     "memory_read",
     "memories_list",
@@ -1392,6 +1398,12 @@ async fn bead_set_priority(b: State<'_, Bridge>, id: String, bead: String, prior
     .await
 }
 
+/// The name the host's board writes are recorded under, so the board can offer the host as an assignee.
+#[tauri::command]
+fn host_name(b: State<'_, Bridge>) -> String {
+    b.host_author().name
+}
+
 /// Change a bead from the board as the host; returns the name it was recorded under.
 #[tauri::command]
 async fn bead_write(
@@ -1631,6 +1643,23 @@ async fn set_guidelines(b: State<'_, Bridge>, text: String) -> R<()> {
 #[tauri::command]
 async fn set_risk_levels(b: State<'_, Bridge>, definitions: risk::Definitions) -> R<()> {
     blocking(&b, move |b| Ok(risk::save(b.store().dir(), &definitions)?)).await
+}
+
+#[tauri::command]
+async fn knightwatch_settings(b: State<'_, Bridge>) -> R<knightwatch::Settings> {
+    blocking(&b, move |b| Ok(knightwatch::load(b.store().dir())?)).await
+}
+
+#[tauri::command]
+async fn set_knightwatch_mode(
+    b: State<'_, Bridge>,
+    project: String,
+    mode: knightwatch::Mode,
+) -> R<knightwatch::Settings> {
+    blocking(&b, move |b| {
+        Ok(knightwatch::set_mode(b.store().dir(), &project, mode)?)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2349,6 +2378,12 @@ async fn account_signin_cancel(b: State<'_, Bridge>) -> R<()> {
 #[tauri::command]
 async fn account_accept(b: State<'_, Bridge>, id: String) -> R<()> {
     blocking(&b, move |b| Ok(accounts::accept(b.store(), &id)?)).await
+}
+
+/// Keep an account that looks like a duplicate of another.
+#[tauri::command]
+async fn account_keep_duplicate(b: State<'_, Bridge>, id: String) -> R<()> {
+    blocking(&b, move |b| Ok(accounts::keep_duplicate(b.store(), &id)?)).await
 }
 
 #[tauri::command]
@@ -3466,6 +3501,7 @@ pub fn run() {
             bead_show,
             bead_set_priority,
             bead_write,
+            host_name,
             canvas_load,
             canvas_stamp,
             canvas_save,
@@ -3484,6 +3520,8 @@ pub fn run() {
             voices_set,
             set_guidelines,
             set_risk_levels,
+            knightwatch_settings,
+            set_knightwatch_mode,
             set_replacements,
             set_bot_alias,
             set_sparkle,
@@ -3516,6 +3554,7 @@ pub fn run() {
             account_remove,
             account_meter_on,
             account_accept,
+            account_keep_duplicate,
             account_signin_start,
             account_signin_poll,
             account_signin_code,
@@ -3858,11 +3897,99 @@ mod tests {
             .collect()
     }
 
+    /// Every source file with its own `generate_handler!` list, by its path under src/.
+    const HANDLER_SOURCES: [(&str, &str); 3] = [
+        ("lib.rs", include_str!("lib.rs")),
+        ("voice/mod.rs", include_str!("voice/mod.rs")),
+        ("speech.rs", include_str!("speech.rs")),
+    ];
+
+    /// The invoke handler's prefix routes: each prefix's commands go to that file's list alone.
+    const PREFIX_ROUTES: [(&str, &str); 2] = [("voice_", "voice/mod.rs"), ("tts_", "speech.rs")];
+
+    fn all_handled() -> Vec<&'static str> {
+        HANDLER_SOURCES
+            .iter()
+            .flat_map(|(_, src)| handled(src))
+            .collect()
+    }
+
+    fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                rust_files(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    #[test]
+    fn every_handler_list_is_scanned_by_the_classification_tests() {
+        // A module registering its own commands outside HANDLER_SOURCES would skip the guest and
+        // stop classification below, and its commands would ship unclassified.
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rust_files(&src, &mut files);
+        let marker = concat!("generate_handler", "![");
+        let mut found: Vec<String> = files
+            .iter()
+            .filter(|f| std::fs::read_to_string(f).unwrap().contains(marker))
+            .map(|f| {
+                let rel = f.strip_prefix(&src).unwrap();
+                rel.components()
+                    .map(|c| c.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            })
+            .collect();
+        found.sort();
+        let mut listed: Vec<&str> = HANDLER_SOURCES.iter().map(|(path, _)| *path).collect();
+        listed.sort();
+        assert_eq!(
+            found, listed,
+            "add each file with a handler list to HANDLER_SOURCES"
+        );
+    }
+
+    #[test]
+    fn prefix_routed_commands_are_only_in_their_routes_list() {
+        // The router sends a prefixed command to its route's list before the core list, so the
+        // same prefix in any other list can never be reached (tts_charge in lib.rs's list, #628).
+        let src = include_str!("lib.rs");
+        let router = &src[src
+            .find(".invoke_handler(move |invoke|")
+            .expect("invoke handler")..];
+        let router = &router[..router.find("core_handler(invoke)").expect("core fallback")];
+        let mut routed: Vec<&str> = router
+            .split("starts_with(\"")
+            .skip(1)
+            .map(|rest| &rest[..rest.find('"').unwrap()])
+            .collect();
+        routed.sort();
+        let mut listed: Vec<&str> = PREFIX_ROUTES.iter().map(|(prefix, _)| *prefix).collect();
+        listed.sort();
+        assert_eq!(
+            routed, listed,
+            "PREFIX_ROUTES must match the invoke handler's prefix routes"
+        );
+        for (prefix, home) in PREFIX_ROUTES {
+            for (path, src) in HANDLER_SOURCES {
+                for cmd in handled(src) {
+                    assert_eq!(
+                        cmd.starts_with(prefix),
+                        path == home,
+                        "{cmd} is in {path}, but {prefix} commands are routed to {home}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn every_command_is_either_host_only_or_guest_safe() {
-        let mut cmds = handled(include_str!("lib.rs"));
-        cmds.extend(handled(include_str!("voice/mod.rs")));
-        cmds.extend(handled(include_str!("speech.rs")));
+        let cmds = all_handled();
         for cmd in &cmds {
             assert!(
                 HOST_ONLY.contains(cmd) != GUEST_SAFE.contains(cmd),
@@ -3880,9 +4007,7 @@ mod tests {
     #[test]
     fn every_command_is_either_refused_or_safe_while_stopped() {
         use crate::stop::{REFUSED, SAFE_WHILE_STOPPED};
-        let mut cmds = handled(include_str!("lib.rs"));
-        cmds.extend(handled(include_str!("voice/mod.rs")));
-        cmds.extend(handled(include_str!("speech.rs")));
+        let cmds = all_handled();
         let refused: Vec<&str> = REFUSED.iter().map(|(c, _)| *c).collect();
         for cmd in &cmds {
             assert!(

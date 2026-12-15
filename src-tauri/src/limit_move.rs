@@ -63,7 +63,8 @@ impl Move {
 /// Kitchen's pause reasons for a plan, spend or rate limit: the CLI's error type
 /// leads the text ("rate_limit: …") or is quoted in it as JSON. Other errors
 /// that mention a limit ("exceed context limit") are not limits, and the
-/// banner (`limitBannerLogic.ts`) counts the same ones.
+/// banner (`limitBannerLogic.ts`) counts the same ones: both test against
+/// `src/limitPauseCases.json`.
 pub fn is_limit_pause(reason: &str) -> bool {
     const TYPES: [&str; 2] = ["rate_limit", "billing_error"];
     TYPES.iter().any(|t| {
@@ -724,6 +725,7 @@ mod tests {
                 },
                 expected_email: None,
                 keychain: false,
+                keep_duplicate: false,
             },
             logged_in: true,
             email: None,
@@ -740,6 +742,7 @@ mod tests {
             }),
             tap: true,
             pending: false,
+            duplicate_of: None,
         }
     }
 
@@ -759,17 +762,16 @@ mod tests {
 
     #[test]
     fn only_limit_errors_count_as_limit_pauses() {
-        assert!(is_limit_pause(SPEND));
-        assert!(is_limit_pause(
-            "billing_error: Your credit balance is too low"
-        ));
-        assert!(is_limit_pause(r#"{"kind":"rate_limit"}"#));
-        assert!(!is_limit_pause(
-            "invalid_request: input length and max_tokens exceed context limit"
-        ));
-        assert!(!is_limit_pause("server_error: rate limiter unavailable"));
-        assert!(!is_limit_pause("rate_limiter: down"));
-        assert!(!is_limit_pause("waiting for login"));
+        let cases: serde_json::Value =
+            serde_json::from_str(include_str!("../../src/limitPauseCases.json")).unwrap();
+        for (key, want) in [("limit", true), ("notLimit", false)] {
+            let reasons = cases[key].as_array().unwrap();
+            assert!(!reasons.is_empty());
+            for r in reasons {
+                let r = r.as_str().unwrap();
+                assert_eq!(is_limit_pause(r), want, "{r}");
+            }
+        }
     }
 
     #[test]

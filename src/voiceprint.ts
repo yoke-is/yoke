@@ -1,5 +1,6 @@
 // Settings > Your voice: record a short sample once so Speak sends only what the owner says.
 // The voiceprint is made and kept on this Mac (see src-tauri/src/voice/speaker.rs).
+import { settingsHelp } from "./settingsDetails";
 import type { Call } from "./settings";
 
 interface VoiceprintInfo {
@@ -74,11 +75,7 @@ export function voiceprintSection(call: Call): HTMLElement {
     const when = print ? new Date(print.enrolled_at * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "";
     const parts: (Node | null)[] = [
       h("h2", {}, "Your voice"),
-      h(
-        "p",
-        { class: "help" },
-        "Record a short sample once, and Speak holds what it hears in other voices under a “Not you” note instead of sending it. Yoke compares each thing it hears with your sample on this Mac; the sample never leaves it. Remarks under a second are too short to tell apart and follow the usual rules.",
-      ),
+      settingsHelp("Record a short sample once, and Speak holds what it hears in other voices under a “Not you” note instead of sending it. Yoke compares each thing it hears with your sample on this Mac; the sample never leaves it. Remarks under a second are too short to tell apart and follow the usual rules."),
       recording
         ? h(
             "div",
