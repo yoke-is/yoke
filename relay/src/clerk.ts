@@ -155,7 +155,7 @@ export const OWN_ORG_NAME = "Yoke project";
 /** Clerk refused to make an org (organizations off, a per-person limit): asking again won't help. */
 export class OrgRefused extends Error {}
 
-type Org = { id: string; name: string | null; created: number; mine: boolean };
+type Org = { id: string; name: string | null; created: number };
 
 /**
  * The org Yoke made for `user` (they are its admin), making one now when there is none, so a
@@ -173,7 +173,8 @@ export async function ownOrg(env: ClerkEnv, user: string): Promise<{ id: string;
     } catch {
       throw new ClerkUnavailable("unreachable");
     }
-    if (init.method === "POST" && res.status >= 400 && res.status < 500) throw new OrgRefused(`status ${res.status}`);
+    // Only a refusal asking again won't fix; a rate limit, timeout or bad relay key is an outage.
+    if (init.method === "POST" && [400, 402, 403, 422].includes(res.status)) throw new OrgRefused(`status ${res.status}`);
     if (!res.ok) throw new ClerkUnavailable(`status ${res.status}`);
     return res.json<any>().catch(() => {
       throw new ClerkUnavailable("unreadable answer");
@@ -190,11 +191,11 @@ export async function ownOrg(env: ClerkEnv, user: string): Promise<{ id: string;
         if (m.role !== "org:admin" || typeof o?.id !== "string" || !/^org_\w+$/.test(o.id)) return [];
         const name = typeof o.name === "string" && o.name.trim() ? o.name.trim() : null;
         const meta = o.public_metadata as { yoke_owner?: unknown } | undefined;
-        const mine = meta?.yoke_owner === user;
         // The sign-in page's first team carries no mark, only its name.
-        return mine || name === OWN_ORG_NAME ? [{ id: o.id, name, created: Number(o.created_at) || 0, mine }] : [];
+        return meta?.yoke_owner === user || name === OWN_ORG_NAME ? [{ id: o.id, name, created: Number(o.created_at) || 0 }] : [];
       })
-      .sort((a, b) => a.created - b.created);
+      // Ties on id, so two callers always agree on which is first.
+      .sort((a, b) => a.created - b.created || a.id.localeCompare(b.id));
   };
   const found = (await owned())[0];
   if (found) return { id: found.id, name: found.name };
@@ -206,7 +207,8 @@ export async function ownOrg(env: ClerkEnv, user: string): Promise<{ id: string;
   // Two requests at once can each make one: keep the oldest and take back ours if it isn't.
   const first = (await owned())[0];
   if (first && first.id !== made.id) {
-    await fetch(new URL(`/v1/organizations/${made.id}`, api), { method: "DELETE", headers, signal: AbortSignal.timeout(5_000) }).catch(() => {});
+    const gone = await fetch(new URL(`/v1/organizations/${made.id}`, api), { method: "DELETE", headers, signal: AbortSignal.timeout(5_000) }).catch(() => null);
+    if (!gone?.ok) console.warn(`relay: couldn't delete a duplicate own org (${gone ? `status ${gone.status}` : "unreachable"})`);
     return { id: first.id, name: first.name };
   }
   return { id: made.id, name: OWN_ORG_NAME };
