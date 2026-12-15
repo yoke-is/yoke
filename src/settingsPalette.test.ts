@@ -31,3 +31,23 @@ it("opens the editor disclosure when focusing a section from the palette", async
     expect(document.activeElement).toBe(editor);
   } finally { closeSettings(); el.remove(); }
 });
+
+it("keeps the real Settings editors open after a save redraw", async () => {
+  const { settingsView, closeSettings } = await import("./settings");
+  closeSettings();
+  const call = vi.fn(async (cmd: string) => cmd === "get_settings"
+    ? { bots: { aliases: {} }, tools: {}, guidelines: "", instructions: "Keep it brief.", risk_levels: {low:"Low",medium:"Medium",high:"High",very_high:"Very high"} }
+    : cmd === "accounts_list" ? [] : null) as never;
+  const el = settingsView(call); document.body.append(el);
+  try {
+    await new Promise(r => setTimeout(r, 0));
+    for (const name of ["Definitions", "Instructions", "Paths"]) {
+      const detail = [...el.querySelectorAll("details")].find(d => d.querySelector("summary")?.textContent === name)!;
+      detail.open = true;
+    }
+    el.querySelector<HTMLButtonElement>(".save-risk-levels")!.click();
+    await vi.waitFor(() => expect(el.textContent).toContain("Saved risk levels."));
+    for (const name of ["Definitions", "Instructions", "Paths"])
+      expect([...el.querySelectorAll("details")].find(d => d.querySelector("summary")?.textContent === name)?.open).toBe(true);
+  } finally { closeSettings(); el.remove(); }
+});
