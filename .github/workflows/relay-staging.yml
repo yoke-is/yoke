@@ -26,13 +26,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: relay-staging
-    env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      # Optional: wrangler finds the account itself when the token may list accounts.
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    # The token goes only to the steps below that name it, never to npm ci's install scripts.
     steps:
       - id: token
         name: Check for the staging deploy token
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
           if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
             echo "::notice title=Relay staging not deployed::The relay-staging environment has no CLOUDFLARE_API_TOKEN secret yet, so this merge was not deployed. Deploy by hand (relay/README.md) until it is set."
@@ -41,9 +40,9 @@ jobs:
             echo "ready=true" >> "$GITHUB_OUTPUT"
           fi
       - if: steps.token.outputs.ready == 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - if: steps.token.outputs.ready == 'true'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
       - if: steps.token.outputs.ready == 'true'
@@ -51,6 +50,10 @@ jobs:
         run: npm ci
       - if: steps.token.outputs.ready == 'true'
         working-directory: relay
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          # Optional: wrangler finds the account itself when the token may list accounts.
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: npm run deploy:staging
       # The health route doesn't name the commit; this only shows staging still answers.
       - if: steps.token.outputs.ready == 'true'
