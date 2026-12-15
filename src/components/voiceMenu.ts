@@ -29,10 +29,10 @@ function previewButton(label: string, voice: string | null, rate: number): HTMLE
 /** The menu entries for the agent `cook` (shown as `shown`), or none when read-aloud isn't on
  *  offer: for a guest, with AI Enabled off, without Mac voices, or before a player can read. */
 export function readAloudItems(project: string, cook: string, shown: string): HTMLElement[] {
-  if (state.role === "guest") return [];
+  if (state.role === "guest" || !voicePreview()) return [];
   ensureVoices();
   const { choices, list, ai } = voices;
-  if (!choices || !list?.length || !readAloudOffered(ai) || !voicePreview()) return [];
+  if (!choices || !list?.length || !readAloudOffered(ai)) return [];
   const key = agentKey(project, cook);
   const own = choices.voices[SOURCE]?.agents[key];
   const ownSpeed = choices.speed.agents[key];

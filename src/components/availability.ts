@@ -1,4 +1,4 @@
-import { ChevronDown, CircleAlert } from "lucide";
+import { ChevronDown, CircleAlert, House, Smartphone } from "lucide";
 import { render, state } from "../app";
 import { availability, availabilitySettings, configureAvailability, setAvailability, retryAvailability } from "../availability";
 import { button, h } from "../dom";
@@ -11,9 +11,12 @@ export function availabilityControl(): HTMLElement | null {
   const disabled = availability.busy || !value;
   const modes = h("span", { class: "availability-modes", role: "group", "aria-label": "Here or Away" });
   for (const mode of ["here", "away"] as const) {
-    const b = button(mode === "here" ? "Here" : "Away", () => void setAvailability(mode));
+    const word = mode === "here" ? "Here" : "Away";
+    // A narrow app bar shows the icon in place of the word; the name stays in the label and tooltip.
+    const b = button([h("span", { class: "mode-icon" }, icon(mode === "here" ? House : Smartphone, 12)), h("span", { class: "mode-word" }, word)], () => void setAvailability(mode));
+    b.setAttribute("aria-label", word);
     b.setAttribute("aria-pressed", String(value?.mode === mode));
-    b.title = mode === "here" ? "Agents post in Yoke only" : "Also copy agent feedback to iMessage through Plow";
+    b.title = mode === "here" ? "Here: agents post in Yoke only" : "Away: also copy agent feedback to iMessage through Plow";
     b.disabled = disabled;
     modes.append(b);
   }

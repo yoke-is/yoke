@@ -33,8 +33,12 @@ export function needsYouReview(project: string): HTMLElement | null {
     render();
   };
   const at = ids.indexOf(reviewing.get(project) ?? "");
-  const label = `${ids.length} task${ids.length === 1 ? " needs" : "s need"} you`;
-  const start = button(label, () => show(ids[0]), "review-needs-you");
+  const words = ids.length === 1 ? " task needs you" : " tasks need you";
+  const label = `${ids.length}${words}`;
+  // A narrower bar keeps only the count (styles.css); the label stays its name and tooltip.
+  const start = button([h("span", { class: "needs-count" }, String(ids.length)), h("span", { class: "needs-words" }, words)], () => show(ids[0]), "review-needs-you");
+  start.setAttribute("aria-label", label);
+  start.setAttribute("title", label);
   if (at < 0) return h("div", { class: "needs-you-review", role: "group", "aria-label": "Tasks that need you" }, start);
   const step = (glyph: typeof ChevronLeft, label: string, to: number) => {
     const b = iconButton(glyph, label, () => show(ids[to]), "review-step");

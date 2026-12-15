@@ -20,6 +20,13 @@ describe("Here / Away", () => {
     Object.assign(availability, { value: { ...here }, busy: false, open: false, choices: null, error: null, choicesError: null, choosingAway: false });
   });
 
+  it("names each choice for screen readers and in its tooltip, so a narrow bar can show it as an icon", () => {
+    const named = [...availabilityControl()!.querySelectorAll(".availability-modes button")].map((b) => [
+      b.getAttribute("aria-label"), b.querySelector(".mode-icon svg") !== null, b.getAttribute("title")?.split(":")[0],
+    ]);
+    expect(named).toEqual([["Here", true, "Here"], ["Away", true, "Away"]]);
+  });
+
   it("shows which is chosen and switches to Away", async () => {
     const el = availabilityControl()!;
     const pressed = [...el.querySelectorAll(".availability-modes button")].map((b) => [b.textContent, b.getAttribute("aria-pressed")]);

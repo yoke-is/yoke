@@ -154,4 +154,19 @@ describe("sendMessage", () => {
     expect(sent).toEqual(["Please follow mem-site-matches-app."]);
     app.call.mockReset();
   });
+
+  it("can send to the Concierge while a Help conversation is open", async () => {
+    const { chat, sendMessage } = await import("./chat");
+    const p = { id: "hp", name: "H", folder: "/h", kitchen: { host: "local", name: "h" }, chief: "AD" };
+    const sent: unknown[] = [];
+    Object.assign(app.state, { status: new Map(), projects: [p] });
+    chat.threads.set("hp", [{ type: "bot", id: "help1", at: 1, alias: "help", role: "me", from: "", text: "@help", author: { name: "", role: "host" } }]);
+    app.call.mockImplementation(async (cmd: string, a?: { text: string; to: string }) => {
+      if (cmd === "chat_send") sent.push([a!.to, a!.text]);
+      return null;
+    });
+    await sendMessage(p as never, "👍", "quoted", false);
+    expect(sent).toEqual([["hp", "👍"]]);
+    app.call.mockReset();
+  });
 });

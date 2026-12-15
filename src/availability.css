@@ -3,6 +3,12 @@
 .availability-modes button { padding: 4px 8px; border-radius: 4px; color: var(--muted); font-size: 12px; }
 .availability-modes button[aria-pressed="true"] { background: var(--side-sel); color: var(--ink); font-weight: 600; }
 .availability-modes button:disabled { opacity: .65; }
+.availability-modes .mode-icon { display: none; }
+@container app-bar (max-width: 960px) {
+  .availability-modes button { display: inline-flex; padding: 4px 6px; }
+  .availability-modes .mode-icon { display: inline-flex; }
+  .availability-modes .mode-word { display: none; }
+}
 .availability-settings { padding: 5px 2px; display: flex; color: var(--muted); }
 .availability-note { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); max-width: 120px; text-align: left; }
 .availability-note.problem { color: var(--danger); }

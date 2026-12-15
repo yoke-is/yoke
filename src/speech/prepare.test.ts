@@ -90,6 +90,11 @@ describe("prepareSpeech", () => {
     expect(r.startContainer).toBe(el.querySelector("code")!.firstChild);
   });
 
+  it("skips a picture drawn with elements, like an image's reaction count", () => {
+    const ps = prepareSpeech(reply(`<p>Option A</p><div class="message-media"><button>Enlarge</button><span class="image-reactions" role="img" aria-label="1 thumbs up"><svg></svg><span>1</span></span><span class="media-caption">Option A</span></div>`));
+    expect(ps.map((p) => p.text)).toEqual(["Option A", "Option A"]);
+  });
+
   it("reads list items as separate sentences, each word mapped to its item", () => {
     const el = reply("<p>Shopping:</p><ul><li>Milk</li><li>Eggs and <strong>bread</strong></li><li>Done!</li></ul><ol start=\"3\"><li>Third</li></ol>");
     const ps = prepareSpeech(el);

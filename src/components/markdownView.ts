@@ -7,7 +7,7 @@ import { pagePreview } from "./pagePreview";
 import { h, type Child } from "../dom";
 import { parseMarkdown, type Inline } from "../markdown";
 import { markdownTable } from "./markdownTable";
-import { messageImage } from "./messageImage";
+import { messageImage, type ImageTools } from "./messageImage";
 import { codeBlock, codeChip, codeText } from "./codeSnippet";
 
 /** Turns a run of plain text into nodes (e.g. bead chips); code and links are left alone. */
@@ -16,11 +16,12 @@ export type Decorate = (text: string) => Child[];
 /** A button to show after a code block's copy button, or null for none. */
 export type CodeAction = (text: string, lang: string | undefined) => HTMLElement | null;
 
-export function markdown(text: string, decorate: Decorate = (t) => [t], codeAction?: CodeAction, scope = ""): HTMLElement[] {
+export function markdown(text: string, decorate: Decorate = (t) => [t], codeAction?: CodeAction, scope = "", imageTools?: ImageTools): HTMLElement[] {
   const inl = (xs: Inline[]): Child[] => xs.flatMap((x) => inline(x, decorate));
+  let images = 0;
   const rendered = parseMarkdown(text).map((b, index) => {
     if (b.kind === "table") return markdownTable(b, inl);
-    if (b.kind === "image") return messageImage(b.src, b.alt);
+    if (b.kind === "image") return messageImage(b.src, b.alt, imageTools, ++images);
     if (b.kind === "p") return h("p", {}, ...inl(b.inline));
     if (b.kind === "code" && b.lang === "preview") {
       const page = pageMedia(b);
