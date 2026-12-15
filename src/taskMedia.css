@@ -1,6 +1,10 @@
-.task-media-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; margin-bottom: 20px; }
-.task-media-grid .message-media { margin: 0; min-width: 0; }
-.task-media-grid .message-image { width: 100%; }
-.task-media-grid .message-image img { width: 100%; height: 90px; object-fit: contain; }
+/* Images sit side by side from the left, each as wide as its picture at a shared height, so a tall
+   screenshot doesn't float in the middle of a wide empty cell. */
+.task-media-grid { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin-bottom: 20px; }
+.task-media-grid .message-media { margin: 0; display: flex; flex-direction: column; align-items: flex-start; min-width: 64px; max-width: 200px; }
+.task-media-grid .message-image { width: auto; }
+.task-media-grid .message-image img { width: auto; height: 90px; max-width: 200px; object-fit: contain; }
 
 .task-media-grid .media-caption { display: block; font-size: 11px; line-height: 1.4; margin-top: 4px; overflow-wrap: anywhere; }
+/* The caption and source button wrap to the picture's width instead of widening its column. */
+.task-media-grid .message-media > :not(.message-image) { contain: inline-size; width: 100%; box-sizing: border-box; }

@@ -1,7 +1,9 @@
 // Settings > Accounts: the Claude and Codex subscriptions on this Mac, each with its plan usage as
 // the CLI last reported it: through kitchen for agents, or an opt-in status line for Claude
 // sessions outside kitchen. Yoke keeps folder paths only; the CLIs own every login.
+import { settingsHelp } from "./settingsDetails";
 import type { Call } from "./settings";
+import { agentTypeIcon } from "./components/agentTypeIcon";
 
 export interface Window {
   name: string;
@@ -26,6 +28,8 @@ export interface AccountView {
   /** Claude only: use of the monthly spend cap (`used_percent` null when the last ask failed); null or
    * absent with no cap or before Yoke has asked. */
   spend?: { used_percent: number | null; as_of: number } | null;
+  /** The label of an earlier account that looks like the same login. */
+  duplicate_of?: string | null;
 }
 
 export const MONTHLY_SPEND = "monthly spend";
@@ -59,10 +63,10 @@ export function spendLine(a: AccountView): string | null {
   return `Monthly spend: ${w ? `${Math.round(w.used_percent)}% used` : "unknown"}`;
 }
 
-/** What to show in place of a meter. */
+/** The caption under an empty meter, for an account with no reading yet. */
 export function meterHint(a: AccountView): string {
-  if (!a.logged_in) return a.pending ? "Waiting for the sign-in in Terminal…" : "Not signed in.";
-  return a.provider === "claude" ? "Usage shows once a swarm agent on this account has replied." : "Usage shows after a Codex session on this account.";
+  if (!a.logged_in) return a.pending ? "Waiting for the sign-in in Terminal…" : "Not signed in";
+  return "No data yet";
 }
 
 /** Where a meter's reading came from, and how old it is. */
@@ -101,13 +105,18 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
         }),
         h("p", { class: "muted" }, meterSource(a.meter, nowSec)),
       )
-    : h("p", { class: "muted" }, meterHint(a));
+    : h(
+        "div",
+        { class: "meters" },
+        h("div", { class: "meter" }, h("div", { class: "bar empty", role: "meter", "aria-valuenow": "0", "aria-valuetext": meterHint(a), "aria-label": `${a.label} usage` }, h("span")), meterHint(a)),
+      );
   const spend = spendLine(a);
   return h(
     "li",
     { class: "account" },
-    h("div", { class: "account-head" }, h("b", {}, a.label), h("span", { class: "tag" }, a.provider === "claude" ? "Claude" : "Codex"), who ? h("span", { class: "muted" }, who) : null),
+    h("div", { class: "account-head" }, agentTypeIcon(a.provider), h("b", {}, a.label), h("span", { class: "tag" }, a.provider === "claude" ? "Claude" : "Codex"), who ? h("span", { class: "muted" }, who) : null),
     a.warning ? h("p", { class: "warn" }, a.warning) : null,
+    a.duplicate_of ? h("p", { class: "warn" }, `Looks like a duplicate of ${a.duplicate_of}.`) : null,
     meters,
     spend ? h("p", { class: "muted spend" }, spend) : null,
     a.provider === "claude" && a.logged_in && !a.tap
@@ -117,6 +126,7 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
       "div",
       { class: "row" },
       a.provider === "claude" && a.logged_in && !a.tap ? btn("Meter sessions outside swarms", () => act("account_meter_on", { id: a.id }, `Added a status line to ${settingsPath(a)}.`)) : null,
+      a.duplicate_of ? btn("Keep both", () => act("account_keep_duplicate", { id: a.id }, `Kept ${a.label}.`)) : null,
       a.warning && a.email ? btn(`Use ${a.email}`, () => act("account_accept", { id: a.id }, `${a.label} now expects ${a.email}.`)) : null,
       a.dir ? btn("Remove", () => act("account_remove", { id: a.id }, a.keychain ? `Removed ${a.label} and deleted its token from the Keychain. Agents already on it stop at their next restart.` : `Removed ${a.label}. Its login stays in ${a.dir}.${a.pending ? " Close its Terminal sign-in window first." : ""}`), "danger") : null,
     ),
@@ -160,7 +170,8 @@ export function accountsSection(call: Call, now = () => Date.now()): HTMLElement
     const nowSec = Math.floor(now() / 1000);
     const kids: (HTMLElement | null)[] = [
       h("h2", {}, "Accounts"),
-      h("p", { class: "help" }, "Your Claude and Codex subscriptions and how much of each is used. Each account signs in with its own CLI in its own folder; Yoke never reads a login. One sign-in at a time."),
+      h("p", { class: "help" }, "Sign in with each account’s CLI."),
+      settingsHelp("Your Claude and Codex subscriptions and how much of each is used. Each account signs in with its own CLI in its own folder; Yoke never reads a login. One sign-in at a time."),
       status ? h("p", { class: "notice" }, status) : null,
       h("ul", { class: "account-list" }, ...list.map((a) => card(a, act, nowSec))),
       add,

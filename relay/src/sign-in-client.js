@@ -10,9 +10,32 @@ export async function ensureOrganization(clerk) {
   return org.id;
 }
 
+const TURNSTILE = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+
+/** Turnstile widgets render at Turnstile's flexible size (the card's width) unless the caller names a size. */
+export function fitTurnstile(turnstile) {
+  if (!turnstile || turnstile.yokeFitted) return turnstile;
+  const render = turnstile.render.bind(turnstile);
+  turnstile.render = (element, options = {}) => render(element, { size: 'flexible', ...options });
+  turnstile.yokeFitted = true;
+  return turnstile;
+}
+
+/** Load Turnstile, as Clerk's challenge script would, and fit it before that script renders its widget. */
+async function loadProtect(url) {
+  if (!globalThis.turnstile) await new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = TURNSTILE; script.async = true;
+    script.onload = resolve; script.onerror = () => reject(new Error('turnstile_load_failed'));
+    document.head.append(script);
+  });
+  fitTurnstile(globalThis.turnstile);
+  return import(url);
+}
+
 /** Clerk's bot protection: run the challenge script Clerk names, then submit its proof.
  *  Clerk's own UI does this in a modal; this page loads only the headless SDK. */
-export async function passProtectCheck(resource, container, load = (url) => import(url)) {
+export async function passProtectCheck(resource, container, load = loadProtect) {
   const check = resource?.protectCheck;
   if (!check) return resource;
   let url;
@@ -21,14 +44,16 @@ export async function passProtectCheck(resource, container, load = (url) => impo
   if (url.protocol !== 'https:' || url.port || url.username || url.password || !url.hostname.endsWith('.protect.clerk.com'))
     throw new Error('protect_check_invalid_sdk_url');
   if (!container) throw new Error('protect_check_no_container');
-  // Like Clerk's own UI, keep the container laid out (a challenge widget may measure it), so visibility requests are
-  // ignored, and remove the widget once the script resolves, which it does only when its proof is final.
+  // Like Clerk's own UI, keep the container laid out (a challenge widget may measure it): a visibility request only
+  // spaces it from the form while it shows. Remove the widget once the script resolves, which it does only when its
+  // proof is final.
   let proofToken;
+  const setWidgetVisible = (visible) => { container.classList.toggle('showing', !!visible); };
   try {
     const run = (await load(url.href))?.default;
     if (typeof run !== 'function') throw new Error('protect_check_invalid_script');
-    proofToken = await run(container, { token: check.token, uiHints: check.uiHints, setWidgetVisible: () => {} });
-  } finally { container.replaceChildren(); }
+    proofToken = await run(container, { token: check.token, uiHints: check.uiHints, setWidgetVisible });
+  } finally { container.replaceChildren(); container.classList.remove('showing'); }
   return resource.submitProtectCheck({ proofToken });
 }
 
@@ -112,6 +137,9 @@ function takeContinue(clerk) {
   return !!clerk.session?.id && saved?.session === clerk.session.id && Date.now() - saved.at < 120000;
 }
 
+/** Show the page itself again after "Signing you in…" (see sign-in.html). */
+export function settle(root = document) { root.documentElement.classList.remove('resuming'); }
+
 export function mountExistingSession(clerk, config, root = document) {
   const next = resumeUrl(resumeParam(location.search), config.issuer, config.client);
   const previous = root.querySelector('form'), form = previous.cloneNode(false);
@@ -131,7 +159,7 @@ export function mountExistingSession(clerk, config, root = document) {
       if (pressed) rememberContinue(clerk);
       await clerk.redirectWithAuth(next ?? config.home);
     }
-    catch { error.textContent = 'Could not prepare project access. Try again or use a different account.'; }
+    catch { settle(root); error.textContent = 'Could not prepare project access. Try again or use a different account.'; }
     finally { button.disabled = false; }
   };
   form.addEventListener('submit', (event) => { event.preventDefault(); go(true); });
@@ -140,10 +168,12 @@ export function mountExistingSession(clerk, config, root = document) {
     try { await clerk.signOut({ redirectUrl: location.href }); }
     catch { error.textContent = 'Could not switch accounts. Try again.'; }
   });
-  if (takeContinue(clerk)) go(false);
+  // Going straight on keeps "Signing you in…" up; otherwise ask.
+  if (takeContinue(clerk)) go(false); else settle(root);
 }
 
 export function mountEmailPage(clerk, config, root = document) {
+  settle(root);
   const form = root.querySelector('form'), heading = root.querySelector('h1');
   const toggle = root.querySelector('.switch'), error = root.querySelector('[role="alert"]');
   const protect = { container: root.querySelector('#clerk-protect-check') };
