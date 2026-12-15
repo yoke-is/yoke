@@ -1227,6 +1227,11 @@ mockIPC(async (cmd, args) => {
     case "set_auto_update":
       localStorage.setItem(AUTO_KEY, a.on ? "on" : "off");
       return a.on;
+    case "account_rename": {
+      const acc = savedAccounts.find((x) => x.id === a.id);
+      if (acc) acc.label = a.label;
+      return null;
+    }
     case "account_keep_duplicate": {
       const acc = savedAccounts.find((x) => x.id === a.id);
       if (acc) acc.duplicate_of = null;

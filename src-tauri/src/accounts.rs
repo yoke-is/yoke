@@ -669,6 +669,25 @@ pub fn keep_duplicate(store: &Store, id: &str) -> io::Result<()> {
     write_json(&store.dir().join(FILE), &a)
 }
 
+/// Rename account `id`, this Mac's own logins included.
+pub fn rename(store: &Store, id: &str, label: &str) -> io::Result<()> {
+    let label = label.trim();
+    if label.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Name the account",
+        ));
+    }
+    let _g = store.lock();
+    let mut a = load(store)?;
+    a.accounts
+        .iter_mut()
+        .find(|x| x.id == id)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no account {id}")))?
+        .label = label.into();
+    write_json(&store.dir().join(FILE), &a)
+}
+
 /// Forget an added account. Its folder (and the CLI's login for it) is left alone; a token Yoke
 /// put in the Keychain is deleted, and so is the account's entry in kitchen's `kitchen.json`.
 pub fn remove(store: &Store, id: &str) -> io::Result<()> {
@@ -826,6 +845,26 @@ mod tests {
         // Taking a folder's new login forgets a Keep both said about the old one.
         accept(&s, "b").unwrap();
         assert_eq!(duplicates(&s)[1], ("b".into(), Some("a".into())));
+    }
+
+    #[test]
+    fn rename_keeps_a_new_name_for_any_account_and_refuses_a_blank_one() {
+        let (_d, s) = store();
+        let (work, _) = add(&s, "claude", "Work").unwrap();
+        rename(&s, "claude-default", "  Personal Max ").unwrap();
+        rename(&s, &work.id, "Team").unwrap();
+        let label = |id: &str| find(&s, id).unwrap().label;
+        assert_eq!(label("claude-default"), "Personal Max");
+        assert_eq!(label(&work.id), "Team");
+        assert_eq!(
+            rename(&s, &work.id, "   ").unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(label(&work.id), "Team");
+        assert_eq!(
+            rename(&s, "missing", "X").unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
     }
 
     #[test]

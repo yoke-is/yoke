@@ -211,6 +211,7 @@ const HOST_ONLY: &[&str] = &[
     "accounts_list",
     "account_add",
     "account_remove",
+    "account_rename",
     "account_meter_on",
     "account_accept",
     "account_keep_duplicate",
@@ -2375,6 +2376,12 @@ async fn account_signin_cancel(b: State<'_, Bridge>) -> R<()> {
     .await
 }
 
+/// Give an account a new name.
+#[tauri::command]
+async fn account_rename(b: State<'_, Bridge>, id: String, label: String) -> R<()> {
+    blocking(&b, move |b| Ok(accounts::rename(b.store(), &id, &label)?)).await
+}
+
 /// Take the email an account's folder logs in as now as the expected one.
 #[tauri::command]
 async fn account_accept(b: State<'_, Bridge>, id: String) -> R<()> {
@@ -3557,6 +3564,7 @@ pub fn run() {
             account_remove,
             account_meter_on,
             account_accept,
+            account_rename,
             account_keep_duplicate,
             account_signin_start,
             account_signin_poll,
