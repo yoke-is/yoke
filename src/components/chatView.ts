@@ -214,9 +214,15 @@ function scroller(id: string): Scroller {
       // loaded and grown the thread: the reader didn't leave the end, the end moved.
       if (el.scrollTop === made.pinned) return;
       made.top = el.scrollTop;
-      made.win.atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
-      // Still at the end (the thread shrank and the browser moved the view): keep following.
-      made.pinned = made.win.atBottom ? el.scrollTop : null;
+      const fromEnd = el.scrollHeight - el.scrollTop - el.clientHeight;
+      made.win.atBottom = fromEnd < 40;
+      // Still exactly at the end (the thread shrank and the browser moved the view): keep
+      // following. A reader who scrolled up at all stops following, however little.
+      made.pinned = fromEnd <= 1 ? el.scrollTop : null;
+    });
+    // A row the reader opens grows the thread too, but they want it where they opened it.
+    el.addEventListener("click", (e) => {
+      if ((e.target as Element | null)?.closest?.("summary")) made.pinned = null;
     });
     if (typeof ResizeObserver !== "undefined") made.grown = new ResizeObserver(() => {
       if (el.isConnected && made.pinned !== null) pin(made);
