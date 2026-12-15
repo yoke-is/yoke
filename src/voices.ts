@@ -21,8 +21,12 @@ export const voices = {
 type Preview = (voice: string | null, rate: number) => void;
 let preview: Preview | null = null;
 
+/** Sent on the document when the preview is set or cleared, for views that don't redraw with render(). */
+export const VOICE_PREVIEW_CHANGED = "yoke-voice-preview";
+
 export function setVoicePreview(fn: Preview | null) {
   preview = fn;
+  document.dispatchEvent(new Event(VOICE_PREVIEW_CHANGED));
   render();
 }
 
@@ -38,9 +42,12 @@ function macVoices(): Promise<MacVoice[]> {
 // Numbers each read of the Mac's voices, so an older read never overwrites a newer one.
 let reads = 0;
 
+// The latest load of the choices and voices; it settles whether it succeeds or fails.
+let voicesLoad: Promise<void> = Promise.resolve();
+
 /** Load the choices and voices once (again a minute after a failure), and AI Enabled every
- *  half minute while menus draw. */
-export function ensureVoices(now = Date.now()) {
+ *  half minute while menus draw. Settles when the load under way, if any, has. */
+export function ensureVoices(now = Date.now()): Promise<void> {
   if (now - voices.aiAt >= AI_MS) {
     voices.aiAt = now;
     call<AiStatus>("ai_status").then(
@@ -52,13 +59,13 @@ export function ensureVoices(now = Date.now()) {
       () => {},
     );
   }
-  if (voices.loading || (voices.choices && voices.list) || now - voices.failedAt < RETRY_MS) return;
+  if (voices.loading || (voices.choices && voices.list) || now - voices.failedAt < RETRY_MS) return voicesLoad;
   voices.loading = true;
   // Each part applies on its own; only a part that failed is read again.
   const choices = voices.choices ? Promise.resolve(voices.choices) : call<VoiceChoices>("voices_get");
   const n = voices.list ? reads : ++reads;
   const list = voices.list ? Promise.resolve(voices.list) : macVoices();
-  Promise.allSettled([choices, list]).then(([c, l]) => {
+  voicesLoad = Promise.allSettled([choices, list]).then(([c, l]) => {
     voices.loading = false;
     if (c.status === "fulfilled") voices.choices = c.value ?? { voices: {}, speed: { agents: {} } };
     // An overtaken read still fills an empty list; it never replaces a newer one.
@@ -70,6 +77,7 @@ export function ensureVoices(now = Date.now()) {
     }
     render();
   });
+  return voicesLoad;
 }
 
 /** Read the Mac's voices again, so a voice added or removed since shows as it is. A failed read
@@ -90,7 +98,8 @@ function change(c: Record<string, unknown>, shown: string): Promise<void> {
     try {
       voices.choices = await call<VoiceChoices>("voices_set", { change: c });
     } catch (e) {
-      showNotice(`Couldn't save ${shown}'s voice: ${(e as { message?: string }).message ?? e}`);
+      console.warn("yoke: saving read-aloud choice", e);
+      showNotice(`Couldn't save ${shown}'s voice or speed. Try again.`);
     }
     render();
   });

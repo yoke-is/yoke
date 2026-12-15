@@ -67,3 +67,20 @@ Memory; explicit chat mode supersedes it without changing the approved minute pr
   No standalone spec section or Done-when clause exists in the bead; this sheet
   follows the ticket’s explicit deliverables. Partner deployment remains an operational prerequisite; DROdio has approved the
   3-credits/minute price. This sheet makes no deployment change.
+
+## Read aloud (Mac voices)
+
+Added 14 December 2026. **1 credit per started 1,000 spoken characters, at least
+1 credit per playback.** Speech is made by the Mac's own voices, so Yoke has no
+provider cost; the price follows DROdio's rule that read-aloud charges credits even
+on Mac voices. Characters are counted after text preparation (code blocks and URLs
+removed), in Unicode code points. Stopping early is not refunded; listening to the
+same reply again is a new playback and charges again.
+
+| Reply | Characters | Credits |
+| --- | ---: | ---: |
+| Median reply | 603 | 1 |
+| p90 reply | 1,489 | 2 |
+| Longest one charge allows | 100,000 | 100 |
+
+The 100 sign-up credits cover about 80 to 100 replies at this mix.
