@@ -59,10 +59,10 @@ export function spendLine(a: AccountView): string | null {
   return `Monthly spend: ${w ? `${Math.round(w.used_percent)}% used` : "unknown"}`;
 }
 
-/** What to show in place of a meter. */
+/** The caption under an empty meter, for an account with no reading yet. */
 export function meterHint(a: AccountView): string {
-  if (!a.logged_in) return a.pending ? "Waiting for the sign-in in Terminal…" : "Not signed in.";
-  return a.provider === "claude" ? "Usage shows once a swarm agent on this account has replied." : "Usage shows after a Codex session on this account.";
+  if (!a.logged_in) return a.pending ? "Waiting for the sign-in in Terminal…" : "Not signed in";
+  return "No data yet";
 }
 
 /** Where a meter's reading came from, and how old it is. */
@@ -101,7 +101,11 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
         }),
         h("p", { class: "muted" }, meterSource(a.meter, nowSec)),
       )
-    : h("p", { class: "muted" }, meterHint(a));
+    : h(
+        "div",
+        { class: "meters" },
+        h("div", { class: "meter" }, h("div", { class: "bar empty", role: "meter", "aria-valuenow": "0", "aria-valuetext": meterHint(a), "aria-label": `${a.label} usage` }, h("span")), meterHint(a)),
+      );
   const spend = spendLine(a);
   return h(
     "li",
