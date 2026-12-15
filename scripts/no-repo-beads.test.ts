@@ -7,8 +7,18 @@ import { expect, it } from "vitest";
 // here makes `bd` write a fresh, empty database into every clone (so `bd ready`
 // says there is no work), and its sync remote would push the tracker to this repo.
 const root = fileURLToPath(new URL("..", import.meta.url));
-const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
+// A person's global gitignore must not decide these answers.
+const git = (...args: string[]) =>
+  execFileSync("git", ["-c", "core.excludesFile=/dev/null", ...args], { cwd: root, encoding: "utf8" });
 const read = (path: string) => (existsSync(root + path) ? readFileSync(root + path, "utf8") : "");
+
+function commands(value: unknown): string[] {
+  if (Array.isArray(value)) return value.flatMap(commands);
+  if (value && typeof value === "object") {
+    return Object.entries(value).flatMap(([key, v]) => (key === "command" && typeof v === "string" ? [v] : commands(v)));
+  }
+  return [];
+}
 
 it("tracks no beads workspace", () => {
   expect(git("ls-files", "--", ".beads").trim()).toBe("");
@@ -20,14 +30,18 @@ it("ignores a .beads folder a stray 'bd init' leaves behind", () => {
 
 it("starts no session by running bd, in any agent harness", () => {
   for (const path of [".claude/settings.json", ".codex/hooks.json", ".cursor/hooks.json"]) {
-    const commands = [...read(path).matchAll(/"command":\s*"([^"]*)"/g)].map((m) => m[1]);
-    expect(commands.filter((c) => /(^|[\s;&|])bd\s/.test(c)), path).toEqual([]);
+    const text = read(path);
+    const runsBd = commands(text ? JSON.parse(text) : {}).filter((c) => /(^|[\s;&|/])bd(\s|$)/.test(c));
+    expect(runsBd, path).toEqual([]);
   }
 });
 
 it("tells agents the tracker lives outside this repository", () => {
   const agents = read("AGENTS.md");
   expect(agents).not.toMatch(/sync uses `refs\/dolt\/data` on your git remote/);
-  expect(agents).toMatch(/not in this repository/);
-  expect(agents).toMatch(/never run `bd init`/i);
+  for (const path of ["AGENTS.md", ".cursor/rules/beads.mdc", ".agents/skills/beads/SKILL.md"]) {
+    const text = read(path);
+    expect(text, path).toMatch(/not in this repository/);
+    expect(text, path).toMatch(/never run `bd init`/i);
+  }
 });
