@@ -83,13 +83,21 @@ export async function attachFile(p: Project) {
 /** Take a screenshot of any app for `p`. Without Screen Recording, macOS is asked for it (which
  *  lists Yoke in System Settings) and nothing is captured: it would be only the desktop picture. */
 export async function screenshot(p: Project) {
-  const access = await call<string>("screenshot_access").catch(() => "unavailable");
-  if (access !== "not_granted") return capture(p);
-  const asked = await call<string>("screenshot_request_access").catch(() => "not_granted");
-  if (asked !== "not_granted") return capture(p);
-  notes.set(p.id, { kind: "denied", text: DENIED });
-  render();
+  // One crosshair at a time: ⌘⇧2 or the button pressed again while dragging does nothing.
+  if (capturing) return;
+  capturing = true;
+  try {
+    const access = await call<string>("screenshot_access").catch(() => "unavailable");
+    if (access !== "not_granted") return await capture(p);
+    const asked = await call<string>("screenshot_request_access").catch(() => "not_granted");
+    if (asked !== "not_granted") return await capture(p);
+    notes.set(p.id, { kind: "denied", text: DENIED });
+    render();
+  } finally {
+    capturing = false;
+  }
 }
+let capturing = false;
 
 async function capture(p: Project) {
   notes.delete(p.id);

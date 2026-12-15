@@ -574,6 +574,10 @@ fn capture_anywhere_key(app: &tauri::App, stop: &Arc<stop::Stop>) {
             if e.state != ShortcutState::Pressed {
                 return;
             }
+            // A guest's window attaches nothing.
+            if app.state::<Arc<guest::Guest>>().mode() == guest::Mode::Guest {
+                return;
+            }
             let Some(window) = app.get_webview_window("main") else {
                 return;
             };
@@ -3871,14 +3875,12 @@ async fn screenshot_request_access() -> &'static str {
 #[tauri::command]
 async fn screenshot_take(window: tauri::WebviewWindow) -> R<Option<String>> {
     let stepped_aside = window.is_focused().unwrap_or(false) && window.hide().is_ok();
+    let _back = capture::Comeback::new(stepped_aside, || bring_forward(&window));
     // one-shot: takes one screenshot
     let shot = tauri::async_runtime::spawn_blocking(capture::take_screenshot)
         .await
-        .map_err(|e| UiError {
-            kind: "failed".into(),
-            message: e.to_string(),
-        })?;
-    if capture::forward_after(stepped_aside, &shot) {
+        .unwrap_or_else(|e| Err(BridgeError::Failed(e.to_string())));
+    if !stepped_aside && capture::forward_after(false, &shot) {
         bring_forward(&window);
     }
     match shot? {
@@ -4998,10 +5000,11 @@ mod tests {
 
     #[test]
     fn while_stopped_no_screenshot_is_taken_but_screen_recording_can_still_be_set_up() {
+        let e = super::stopped_refusal(true, "screenshot_take").unwrap();
+        // The window shows a refusal of this kind as its message alone.
+        assert_eq!(e.kind, "stopped");
         assert_eq!(
-            super::stopped_refusal(true, "screenshot_take")
-                .unwrap()
-                .message,
+            e.message,
             "Everything is stopped. Resume to take a screenshot."
         );
         assert!(super::stopped_refusal(false, "screenshot_take").is_none());

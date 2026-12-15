@@ -37,6 +37,24 @@ pub fn forward_after(stepped_aside: bool, shot: &Result<Shot>) -> bool {
     stepped_aside || !matches!(shot, Ok(Shot::Cancelled))
 }
 
+/// Brings a window that stepped aside back when dropped, however the capture ends: with a
+/// picture, an error, a panic, or the call abandoned.
+pub struct Comeback<F: FnMut()>(Option<F>);
+
+impl<F: FnMut()> Comeback<F> {
+    pub fn new(stepped_aside: bool, back: F) -> Self {
+        Self(stepped_aside.then_some(back))
+    }
+}
+
+impl<F: FnMut()> Drop for Comeback<F> {
+    fn drop(&mut self) {
+        if let Some(back) = self.0.as_mut() {
+            back();
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Attachment {
     /// Where the project's agents can read it.
@@ -522,6 +540,26 @@ mod tests {
         assert!(forward_first(true, "not_granted"));
         assert!(!forward_first(false, "granted"));
         assert!(!forward_first(false, "unavailable"));
+    }
+
+    #[test]
+    fn a_window_that_stepped_aside_comes_back_even_when_the_capture_panics() {
+        use std::cell::Cell;
+        let back = Cell::new(0);
+        drop(Comeback::new(true, || back.set(back.get() + 1)));
+        assert_eq!(back.get(), 1);
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _back = Comeback::new(true, || back.set(back.get() + 1));
+            panic!("screencapture went away");
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(back.get(), 2, "brought back while unwinding");
+        drop(Comeback::new(false, || back.set(back.get() + 1)));
+        assert_eq!(
+            back.get(),
+            2,
+            "a window that didn't step aside isn't touched"
+        );
     }
 
     #[test]
