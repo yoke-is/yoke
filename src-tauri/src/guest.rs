@@ -3255,7 +3255,10 @@ mod tests {
         // A room left while the steer waits can't say the host didn't type it either.
         std::thread::scope(|s| {
             let steer = s.spawn(|| g.steer_within("eng1", "use v2", Duration::from_secs(30)));
-            std::thread::sleep(Duration::from_millis(300));
+            // Leave only once the steer is sent: leaving first is a plain "not joined" refusal.
+            wait_for("the steer to be sent", 10, || {
+                g.with("", |r| !r.asks.is_empty()).unwrap()
+            });
             let live = g.live.lock().unwrap().take();
             assert_eq!(
                 steer.join().unwrap(),
