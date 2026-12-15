@@ -14,7 +14,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { SignJWT, importPKCS8 } from "jose";
+import { SignJWT, decodeJwt, importPKCS8 } from "jose";
 
 const [dir, port = "8799"] = process.argv.slice(2);
 if (!dir) {
@@ -89,9 +89,9 @@ server.listen(Number(port), "127.0.0.1", async () => {
     `export YOKE_TEST_GUEST_TOKEN=${await token("user_guest")}`,
   ];
   writeFileSync(join(dir, "app.env"), appEnv.join("\n") + "\n", { mode: 0o600 });
-  // Tokens last 12 h (setExpirationTime above).
-  const exp = Math.floor(Date.now() / 1000) + 12 * 3600;
-  for (const [file, user] of [["host.json", "user_host"], ["visitor.json", "user_visitor"]])
-    writeFileSync(join(dir, file), JSON.stringify({ token: await token(user), org: orgOf(user), exp }) + "\n", { mode: 0o600 });
+  for (const [file, user] of [["host.json", "user_host"], ["visitor.json", "user_visitor"]]) {
+    const signed = await token(user);
+    writeFileSync(join(dir, file), JSON.stringify({ token: signed, org: orgOf(user), exp: decodeJwt(signed).exp }) + "\n", { mode: 0o600 });
+  }
   console.log(`fake Clerk on http://127.0.0.1:${port}; wrote relay.env, app.env, host.json and visitor.json in ${dir}`);
 });
