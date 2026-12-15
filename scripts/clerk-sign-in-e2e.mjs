@@ -9,13 +9,17 @@
 //   app      sign in from the app's authorize URL; drive the hosted page; exchange the code
 //   orgless  sign up <email> in the browser through Clerk JS, without an organization, and stay
 //            signed in (then run `app` with the same profileDir: the yoke-49zs case)
+//   probe    no <email>: open the app's authorize URL and check that Clerk hands the browser to the
+//            relay's own sign-in page with the Clerk JS it asks for. A quick check after a deploy:
+//            the bare /sign-in can render while the real flow lands somewhere else.
 //
 // Use Clerk test-mode addresses only (name+clerk_test@domain; code 424242).
 // YOKE_RELAY defaults to staging; production is refused. CHROME overrides the browser binary.
 // CLERK_SECRET_KEY (the development instance's sk_test_ key; pass it through `op run`, never on
 // the command line) turns on Clerk Testing Tokens, which let automated Chrome past Clerk's bot
 // check. Without it, a sign-up from headless Chrome may be refused as suspicious.
-// Exit: 0 pass, 1 error, 2 no callback, 3 token refused, 4 signed in without an organization.
+// Exit: 0 pass, 1 error, 2 no callback, 3 token refused, 4 signed in without an organization,
+// 5 probe did not reach the Yoke page.
 import http from "node:http";
 import crypto from "node:crypto";
 import { pathToFileURL } from "node:url";
@@ -30,14 +34,14 @@ export function authorizeUrl(issuer, client, redirect, challenge, state) {
   return `${issuer}/oauth/authorize?response_type=code&client_id=${enc(client)}&redirect_uri=${enc(redirect)}&scope=${enc(SCOPES)}&code_challenge=${challenge}&code_challenge_method=S256&state=${state}`;
 }
 
-/** Only a staging or local relay, a Clerk development instance and a test-mode address. */
-export function checkTarget({ relay, issuer, email }) {
+/** Only a staging or local relay, a Clerk development instance and, unless it only probes, a test-mode address. */
+export function checkTarget({ relay, issuer, email }, mode) {
   const r = new URL(relay);
   if (!(r.origin === "https://relay-staging.yoke.is" || (r.protocol === "http:" && r.hostname === "127.0.0.1")))
     throw new Error(`refusing relay ${r.origin}: staging or 127.0.0.1 only`);
   if (!/^https:\/\/[a-z0-9-]+\.clerk\.accounts\.dev$/.test(issuer ?? ""))
     throw new Error("YOKE_CLERK_ISSUER must be a Clerk development instance (https://<name>.clerk.accounts.dev)");
-  if (!/^[^@\s]+\+clerk_test[^@\s]*@[^@\s]+$/.test(email ?? ""))
+  if (mode !== "probe" && !/^[^@\s]+\+clerk_test[^@\s]*@[^@\s]+$/.test(email ?? ""))
     throw new Error("use a Clerk test-mode address (name+clerk_test@domain)");
 }
 
@@ -63,6 +67,19 @@ export function checkSecret(key) {
   if (!/^sk_test_/.test(key ?? "")) throw new Error("CLERK_SECRET_KEY must be a development instance key (sk_test_...)");
 }
 
+/** Must match the clerk-js@N the relay's sign-in page loads (the test checks). */
+const CLERK_JS_MAJOR = 6;
+
+/** Whether a probe ended on the relay's own sign-in page, titled for Yoke, with the Clerk JS major
+ *  relay/src/sign-in.ts loads. */
+export function probeVerdict({ url, relay, title, clerk }) {
+  let u;
+  try { u = new URL(url); } catch { return { pass: false, why: "unreadable final URL" }; }
+  if (u.origin !== new URL(relay).origin || u.pathname !== "/sign-in") return { pass: false, why: `ended on ${u.origin}${u.pathname}, not the relay's /sign-in` };
+  if (!/Yoke/.test(title ?? "")) return { pass: false, why: `page title "${title}" is not Yoke's` };
+  if (Number(String(clerk ?? "").split(".")[0]) !== CLERK_JS_MAJOR) return { pass: false, why: `clerk-js ${clerk ?? "never loaded"}, expected ${CLERK_JS_MAJOR}.x` };
+  return { pass: true, why: `Yoke sign-in page with clerk-js ${clerk}` };
+}
 /** The JWT's claims, or null for an opaque or unreadable token. */
 export function claims(token) {
   const parts = token.split(".");
@@ -89,14 +106,15 @@ const getJson = async (url, init) => {
 };
 
 async function main([mode, email, profile, prefix]) {
-  if (!["app", "orgless"].includes(mode) || !profile || !prefix) {
-    console.error("usage: node scripts/clerk-sign-in-e2e.mjs app|orgless <email> <profileDir> <shotPrefix>");
+  if (mode === "probe") [email, profile, prefix] = [undefined, email, profile];
+  if (!["app", "orgless", "probe"].includes(mode) || !profile || !prefix) {
+    console.error("usage: node scripts/clerk-sign-in-e2e.mjs app|orgless <email> <profileDir> <shotPrefix>\n       node scripts/clerk-sign-in-e2e.mjs probe <profileDir> <shotPrefix>");
     return 64;
   }
   const issuer = (process.env.YOKE_CLERK_ISSUER ?? "").replace(/\/$/, "");
   const client = process.env.YOKE_CLERK_CLIENT_ID ?? "";
   const relay = process.env.YOKE_RELAY ?? "https://relay-staging.yoke.is";
-  checkTarget({ relay, issuer, email });
+  checkTarget({ relay, issuer, email }, mode);
   if (!client) throw new Error("set YOKE_CLERK_CLIENT_ID");
 
   const { chromium } = await import("playwright-core");
@@ -193,6 +211,18 @@ async function main([mode, email, profile, prefix]) {
       await shot("relay-signed-in");
       log("RESULT", r.errors ? `FAIL ${[...r.errors, r.message].filter(Boolean).join(", ") || "sign-up failed"}` : "PASS signed in with no organization");
       return r.errors ? 1 : 0;
+    }
+
+    if (mode === "probe") {
+      // A port nothing listens on: the probe never gets as far as the callback.
+      const url = authorizeUrl(issuer, client, "http://127.0.0.1:9/callback", b64(crypto.randomBytes(32)), b64(crypto.randomBytes(16)));
+      await page.goto(url).catch((e) => log("goto:", e.message));
+      await page.waitForFunction(() => window.Clerk?.loaded, null, { timeout: 30000 }).catch(() => {});
+      const seen = { url: page.url(), relay, title: await page.title().catch(() => ""), clerk: await page.evaluate(() => window.Clerk?.version).catch(() => undefined) };
+      await shot("probe");
+      const v = probeVerdict(seen);
+      log(v.pass ? "RESULT PASS" : "RESULT FAIL", v.why);
+      return v.pass ? 0 : 5;
     }
 
     // mode app: the loopback listener and authorize URL of auth.rs

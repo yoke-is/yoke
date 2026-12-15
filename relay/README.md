@@ -30,6 +30,10 @@ npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/orgs/*, /api/m
                                        # /api/credits*, /api/health and /join/* (see wrangler.toml)
 ```
 
+After a staging deploy, check the sign-in page the way the app reaches it, through Clerk's authorize
+URL, not the bare `/sign-in` (it can render while the real flow lands elsewhere). From the repo root:
+`YOKE_CLERK_ISSUER=… YOKE_CLERK_CLIENT_ID=… node scripts/clerk-sign-in-e2e.mjs probe <profileDir> <shotPrefix>`.
+
 The Clerk and APNs settings live in the Cloudflare dashboard. `keep_vars = true` in `wrangler.toml` keeps
 them through a deploy; without it a deploy would replace them with the file's (none) and switch room
 sign-in off.
