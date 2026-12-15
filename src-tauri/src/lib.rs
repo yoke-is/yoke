@@ -967,16 +967,20 @@ async fn remove_project(
     b: State<'_, Bridge>,
     r: State<'_, Arc<rooms::Rooms>>,
     id: String,
-) -> R<()> {
+) -> R<Option<String>> {
     let r = Arc::clone(r.inner());
     blocking(&b, move |b| {
         b.store().remove_project(&id)?;
         // Its chat stops going to Sparkle, and what was kept from it goes too.
         let _ = b.set_sparkle(&id, false);
         memory_store::forget_everywhere(b.store().dir(), &id);
-        if let Err(e) = library::forget_project(b.store().dir(), &id) {
+        // The Forget prompt promises this, so a failure is said, not only logged.
+        let library = library::forget_project(b.store().dir(), &id).err().map(|e| {
             eprintln!("yoke: couldn't delete the removed project's Library: {e}");
-        }
+            format!(
+                "Its Library couldn't be deleted; its files are still in library/{id} in Yoke's data folder."
+            )
+        });
         // The project is gone either way; stale names only take a little space.
         let _ = agents::forget_project(b.store(), &id);
         if let Err(e) = owners::forget_project(b.store(), &id) {
@@ -994,7 +998,7 @@ async fn remove_project(
                 eprintln!("yoke: closing the removed project's room: {e}");
             }
         });
-        Ok(())
+        Ok(library)
     })
     .await
 }
