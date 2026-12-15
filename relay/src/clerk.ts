@@ -125,3 +125,91 @@ export async function membership(env: ClerkEnv, org: string, user: string): Prom
   if (org_name) person.org_name = org_name;
   return person;
 }
+
+/** Verified Clerk profile for a project-scoped room; project admission is kept by the room. */
+export async function profile(env: ClerkEnv, user: string): Promise<Person | null> {
+  if (!env.CLERK_SECRET_KEY) throw new ClerkUnavailable("no secret key");
+  let res: Response;
+  try {
+    res = await fetch(new URL(`/v1/users/${user}`, env.CLERK_API_URL ?? "https://api.clerk.com"), {
+      headers: { authorization: `Bearer ${env.CLERK_SECRET_KEY}` }, signal: AbortSignal.timeout(5_000),
+    });
+  } catch { throw new ClerkUnavailable("unreachable"); }
+  if (res.status === 404) return null;
+  if (!res.ok) throw new ClerkUnavailable(`status ${res.status}`);
+  const data = await res.json<{
+    id?: string; first_name?: string | null; last_name?: string | null; username?: string | null;
+    banned?: boolean; locked?: boolean; primary_email_address_id?: string | null;
+    email_addresses?: { id: string; email_address: string }[];
+  }>().catch(() => { throw new ClerkUnavailable("unreadable answer"); });
+  if (!data || data.id !== user) throw new ClerkUnavailable("wrong profile");
+  if (data.banned || data.locked) return null;
+  const email = data.email_addresses?.find((e) => e.id === data.primary_email_address_id)?.email_address ?? "";
+  const name = [data.first_name, data.last_name].filter(Boolean).join(" ").trim() || data.username || email;
+  return { role: "project:member", name, email };
+}
+
+/** What a new team is called; the hosted sign-in page names the one it makes the same way. */
+export const OWN_ORG_NAME = "Yoke project";
+
+/** Clerk refused to make an org (organizations off, a per-person limit): asking again won't help. */
+export class OrgRefused extends Error {}
+
+type Org = { id: string; name: string | null; created: number };
+
+/**
+ * The org Yoke made for `user` (they are its admin), making one now when there is none, so a
+ * signed-in person can always share a project without being added to anyone's team first. Only an
+ * org made for them counts: one they administer for others (a company's) is never picked.
+ */
+export async function ownOrg(env: ClerkEnv, user: string): Promise<{ id: string; name: string | null }> {
+  if (!env.CLERK_SECRET_KEY) throw new ClerkUnavailable("no secret key");
+  const api = env.CLERK_API_URL ?? "https://api.clerk.com";
+  const headers = { authorization: `Bearer ${env.CLERK_SECRET_KEY}`, "content-type": "application/json" };
+  const ask = async (url: URL, init: RequestInit = {}) => {
+    let res: Response;
+    try {
+      res = await fetch(url, { ...init, headers, signal: AbortSignal.timeout(5_000) });
+    } catch {
+      throw new ClerkUnavailable("unreachable");
+    }
+    // Only a refusal asking again won't fix; a rate limit, timeout or bad relay key is an outage.
+    if (init.method === "POST" && [400, 402, 403, 422].includes(res.status)) throw new OrgRefused(`status ${res.status}`);
+    if (!res.ok) throw new ClerkUnavailable(`status ${res.status}`);
+    return res.json<any>().catch(() => {
+      throw new ClerkUnavailable("unreadable answer");
+    });
+  };
+  // Oldest first, so every caller settles on the same one.
+  const owned = async (): Promise<Org[]> => {
+    const list = new URL(`/v1/users/${user}/organization_memberships`, api);
+    list.searchParams.set("limit", "500");
+    const rows: { role?: string; organization?: Record<string, unknown> }[] = (await ask(list)).data ?? [];
+    return rows
+      .flatMap((m) => {
+        const o = m.organization;
+        if (m.role !== "org:admin" || typeof o?.id !== "string" || !/^org_\w+$/.test(o.id)) return [];
+        const name = typeof o.name === "string" && o.name.trim() ? o.name.trim() : null;
+        const meta = o.public_metadata as { yoke_owner?: unknown } | undefined;
+        // The sign-in page's first team carries no mark, only its name.
+        return meta?.yoke_owner === user || name === OWN_ORG_NAME ? [{ id: o.id, name, created: Number(o.created_at) || 0 }] : [];
+      })
+      // Ties on id, so two callers always agree on which is first.
+      .sort((a, b) => a.created - b.created || a.id.localeCompare(b.id));
+  };
+  const found = (await owned())[0];
+  if (found) return { id: found.id, name: found.name };
+  const made = await ask(new URL("/v1/organizations", api), {
+    method: "POST",
+    body: JSON.stringify({ name: OWN_ORG_NAME, created_by: user, public_metadata: { yoke_owner: user } }),
+  });
+  if (typeof made?.id !== "string" || !/^org_\w+$/.test(made.id)) throw new ClerkUnavailable("unreadable new org");
+  // Two requests at once can each make one: keep the oldest and take back ours if it isn't.
+  const first = (await owned())[0];
+  if (first && first.id !== made.id) {
+    const gone = await fetch(new URL(`/v1/organizations/${made.id}`, api), { method: "DELETE", headers, signal: AbortSignal.timeout(5_000) }).catch(() => null);
+    if (!gone?.ok) console.warn(`relay: couldn't delete a duplicate own org (${gone ? `status ${gone.status}` : "unreachable"})`);
+    return { id: first.id, name: first.name };
+  }
+  return { id: made.id, name: OWN_ORG_NAME };
+}

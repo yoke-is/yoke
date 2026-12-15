@@ -1,0 +1,222 @@
+import { listen } from "@tauri-apps/api/event";
+import { select, selectedProject, setMode, setView, render, state, type Mode } from "./app";
+import type { View } from "./context";
+import { h } from "./dom";
+import { isRemoteAgent } from "./logic";
+import { openDialog } from "./components/dialogs";
+import { confirmEmergencyStop } from "./components/emergencyStop";
+import { closeX } from "./components/closeX";
+import { closeCommandPalette } from "./commandPalette";
+import { escapeReport } from "./components/reportProblem";
+import { closeSidePanel } from "./components/sidePanel";
+import { escapeWhatsNew } from "./components/versionLabel";
+import { stop, stopAll } from "./stop";
+import { ariaKeys, glyphs, sheetRows, shortcut, shortcutFor, stepProject } from "./shortcutsLogic";
+
+let sheetOpen = false;
+
+function sidebarIds(): string[] {
+  return state.projects.filter((p) => !isRemoteAgent(p)).map((p) => p.id);
+}
+
+function show(view: View): boolean {
+  const p = selectedProject();
+  if (!p || (state.role === "guest" && (view === "memory" || view === "deploy"))) return false;
+  if (state.mode.kind !== "view") state.mode = { kind: "view" };
+  setView(view);
+  return true;
+}
+
+function focusComposer(): boolean {
+  if (!selectedProject()) return false;
+  if (state.mode.kind !== "view" || state.view !== "chat") show("chat");
+  document.querySelector<HTMLTextAreaElement>(".composer-wrap textarea")?.focus();
+  return true;
+}
+
+function host(mode: Mode): boolean {
+  if (state.role === "guest") return false;
+  setMode(mode);
+  return true;
+}
+
+/** Settings and the sheet replace the command palette: left open, it would cover what they show. */
+function replacePalette(): true {
+  closeCommandPalette(false);
+  return true;
+}
+
+function dialog(kind: "bots" | "invite"): boolean {
+  const p = selectedProject();
+  // Settings and Add project have no toolbar and draw no dialogs.
+  if (!p || state.role === "guest" || state.mode.kind === "settings" || state.mode.kind === "add" || (kind === "invite" && !state.relayUp)) return false;
+  openDialog(kind, p.id);
+  return true;
+}
+
+/** What each shortcut does: the same thing as clicking its control. Each says whether it acted;
+ *  where the control isn't offered (a guest's missing Settings, Invite while the relay is down)
+ *  it does nothing and the key goes on to whatever else wants it. */
+const ACTIONS: Record<string, () => boolean> = {
+  settings: () => host({ kind: "settings" }) && replacePalette(),
+  swarms: () => host({ kind: "kitchens" }),
+  "previous-project": () => step(-1),
+  "next-project": () => step(1),
+  chat: () => show("chat"),
+  board: () => show("board"),
+  memory: () => show("memory"),
+  deploy: () => show("deploy"),
+  "message-box": focusComposer,
+  "new-project": () => host({ kind: "add" }),
+  "add-agent": () => dialog("bots"),
+  invite: () => dialog("invite"),
+  // Pressing the switch itself: it isn't drawn for a guest, and it checks credits and AI as a click does.
+  "read-aloud": () => {
+    const toggle = document.querySelector<HTMLButtonElement>(".read-aloud-toggle");
+    toggle?.click();
+    return !!toggle;
+  },
+  "emergency-stop": () => {
+    if (!stop.state || stop.state.stopped) return false;
+    confirmEmergencyStop(() => void stopAll("button"));
+    return true;
+  },
+  shortcuts: () => {
+    sheetOpen = !sheetOpen;
+    if (sheetOpen) replacePalette();
+    render();
+    return true;
+  },
+};
+for (let n = 1; n <= 9; n++) {
+  ACTIONS[`project-${n}`] = () => {
+    const id = sidebarIds()[n - 1];
+    if (id) select(id);
+    return !!id;
+  };
+}
+
+function step(by: 1 | -1): boolean {
+  const id = stepProject(sidebarIds(), state.selected, by);
+  if (id) select(id);
+  return !!id;
+}
+
+/** Holding these steps through the projects at the key-repeat rate. */
+const REPEATABLE = new Set(["previous-project", "next-project"]);
+/** Shortcuts that still work while a modal is up: Settings and the stop answer to anything, and ⌘/ closes its own sheet. */
+const OVER_MODALS = new Set(["settings", "emergency-stop", "shortcuts"]);
+const modalOpen = () => !!document.querySelector('[aria-modal="true"], dialog[open]');
+
+/** A key press and the native menu item it also triggers arrive as two events: whichever comes
+ *  second within 400 ms is the same press. Two presses from one source always both count. */
+let last: { id: string; source: "key" | "menu"; at: number } | null = null;
+function run(id: string, source: "key" | "menu"): boolean {
+  const now = Date.now();
+  if (last && last.id === id && last.source !== source && now - last.at < 400) {
+    last = null;
+    return true;
+  }
+  if (modalOpen() && !OVER_MODALS.has(id)) return false;
+  const ran = ACTIONS[id]?.() ?? false;
+  if (ran) last = { id, source, at: now };
+  return ran;
+}
+
+const editable = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || t.matches("input, textarea, select") || !!t.closest(".xterm"));
+
+/** A dialog or menu on screen. Every chat message keeps a closed menu in its <details>, and some
+ *  menus wait with `hidden`; neither is open. The Update ready prompt is a corner notice that can
+ *  stay up for hours, so it doesn't count. */
+const shownPopup = () => [...document.querySelectorAll("[role=dialog]:not(.update-prompt), [role=menu]")].some((el) => !el.closest("[hidden], details:not([open])"));
+
+/** Escape leaves a full-window panel (Settings, Swarms, Add project) once nothing nearer claimed it:
+ *  a dialog, a field, the terminal, a menu. */
+function closePanel(e: KeyboardEvent): boolean {
+  // A native modal (the emergency-stop confirmation) cancels itself on Escape; taking the key
+  // here would stop that.
+  if ((e.target as Element | null)?.closest?.("dialog[open]")) return false;
+  // Top layer first: the shortcut sheet can open over the overlays, the report sits above What's new.
+  if (sheetOpen) {
+    sheetOpen = false;
+    render();
+    return true;
+  }
+  if (escapeReport() || escapeWhatsNew()) return true;
+  if (e.defaultPrevented || editable(e.target) || shownPopup()) return false;
+  if (closeSidePanel()) return true;
+  if (!["settings", "kitchens", "add"].includes(state.mode.kind)) return false;
+  setMode({ kind: "view" });
+  return true;
+}
+
+/** One keyboard map for the window and the native menus; see shortcuts.json. */
+export function installShortcuts(): () => void {
+  let disposed = false;
+  let held: string | null = null;
+  const keydown = (e: KeyboardEvent) => {
+    if (e.isComposing) return;
+    const s = shortcutFor(e);
+    if (!s || s.id === "close-panel") return;
+    // A held key acts once; its repeats are swallowed only if that first press acted.
+    if (e.repeat && !REPEATABLE.has(s.id)) return void (held === s.id && e.preventDefault());
+    held = run(s.id, "key") ? s.id : null;
+    if (!held) return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  const escape = (e: KeyboardEvent) => {
+    if (shortcutFor(e)?.id === "close-panel" && !e.isComposing && closePanel(e)) e.preventDefault();
+  };
+  // Capture runs before focused fields, terminal panes and modal key handlers; Escape waits
+  // for the bubble so those get it first.
+  window.addEventListener("keydown", keydown, true);
+  window.addEventListener("keydown", escape);
+  const quiet = (error: unknown) => {
+    console.error("Menu shortcuts unavailable", error);
+    return () => {};
+  };
+  const unlisten = [listen("open-settings", () => !disposed && run("settings", "menu")).catch(quiet), listen<string>("shortcut", (e) => !disposed && run(e.payload, "menu")).catch(quiet)];
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    window.removeEventListener("keydown", keydown, true);
+    window.removeEventListener("keydown", escape);
+    for (const u of unlisten) void u.then((remove) => remove());
+  };
+}
+
+/** Marks a control with its shortcut: a small pill on the right that shows on hover (drawn from
+ *  data-shortcut in CSS, so the control's own text and name stay as they were) and the keys for
+ *  assistive tech. */
+export function withShortcut<T extends HTMLElement>(el: T, id: string): T {
+  const s = shortcut(id);
+  if (!s) return el;
+  el.dataset.shortcut = glyphs(s.accel);
+  el.setAttribute("aria-keyshortcuts", ariaKeys(s.accel));
+  return el;
+}
+
+/** ⌘/: every shortcut on one sheet. */
+export function shortcutSheet(): HTMLElement | null {
+  if (!sheetOpen) return null;
+  const close = () => {
+    sheetOpen = false;
+    render();
+  };
+  const scrim = h(
+    "div",
+    { class: "whats-new-scrim" },
+    h(
+      "div",
+      { class: "whats-new shortcut-sheet", role: "dialog", "aria-modal": "true", "aria-label": "Keyboard shortcuts" },
+      closeX(close),
+      h("h2", {}, "Keyboard shortcuts"),
+      ...sheetRows().map(({ group, rows }) =>
+        h("section", {}, h("h3", {}, group), h("dl", {}, ...rows.flatMap((r) => [h("dt", {}, r.label), h("dd", {}, h("kbd", { class: "kbd-pill" }, r.keys))]))),
+      ),
+    ),
+  );
+  scrim.addEventListener("click", (e) => e.target === scrim && close());
+  return scrim;
+}

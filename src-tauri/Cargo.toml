@@ -1,6 +1,6 @@
 [package]
 name = "yoke"
-version = "0.1.13"
+version = "0.1.17"
 description = "Yoke: a desktop home for your agent team"
 license = "MIT"
 edition = "2021"
@@ -37,6 +37,13 @@ required-features = ["dev-tools"]
 name = "yoke-memory"
 path = "src/bin/yoke-memory.rs"
 required-features = ["dev-tools"]
+
+# Renders speech silently with AVSpeechSynthesizer, whose callbacks arrive on the main queue:
+# this test's own main() pumps the main run loop, which libtest's runner never does.
+[[test]]
+name = "speech_render"
+harness = false
+required-features = ["voice"]
 
 [[bin]]
 name = "yoke-voice-probe"
@@ -93,6 +100,14 @@ objc2-av-foundation = { version = "0.3", optional = true, default-features = fal
     "AVCaptureDevice",
     "AVMediaFormat",
 ] }
+# Read-aloud on Mac voices (speech.rs); its synthesizer lives on the main queue.
+dispatch2 = { version = "0.3", optional = true, default-features = false, features = ["std"] }
+objc2-avf-audio = { version = "0.3", optional = true, default-features = false, features = [
+    "std",
+    "block2",
+    "AVSpeechSynthesis",
+    "AVAudioBuffer",
+] }
 objc2-foundation = { version = "0.3", optional = true, default-features = false, features = [
     "std",
     "block2",
@@ -100,6 +115,8 @@ objc2-foundation = { version = "0.3", optional = true, default-features = false,
     "NSNotification",
     "NSOperation",
     "NSString",
+    "NSDate",
+    "NSRunLoop",
 ] }
 objc2-app-kit = { version = "0.3", optional = true, default-features = false, features = ["std", "NSWorkspace"] }
 
@@ -109,7 +126,7 @@ dev-tools = []
 # Test builds only: check every 15 s and restart from the update prompt by itself, standing
 # in for the click on "Restart to update" in an end-to-end test of the installed app.
 update-e2e = []
-voice = ["dep:cpal", "dep:sherpa-onnx", "dep:bzip2", "dep:tar", "dep:hound", "dep:objc2", "dep:block2", "dep:objc2-av-foundation", "dep:objc2-foundation", "dep:objc2-app-kit"]
+voice = ["dep:cpal", "dep:sherpa-onnx", "dep:bzip2", "dep:tar", "dep:hound", "dep:objc2", "dep:block2", "dep:objc2-av-foundation", "dep:objc2-avf-audio", "dep:dispatch2", "dep:objc2-foundation", "dep:objc2-app-kit"]
 
 [dev-dependencies]
 tempfile = "3"

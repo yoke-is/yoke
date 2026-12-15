@@ -29,6 +29,16 @@ describe("window update safety", () => {
     expect(updateSafety().replying).toBe(false);
     chat.threads.set("q", [sent, { type: "cancelled", id: "m", at: 4 }]); expect(updateSafety().replying).toBe(false);
   });
+  it("doesn't wait for an answer to a thumbs up on an image, which may never come", async () => {
+    const { encodeReply } = await import("./replyLogic");
+    const context = encodeReply({ id: "m", source: "reply|m|r", from: "AD", text: "[Image 1: A]", image: 1 });
+    chat.threads.set("q", [{ type: "sent", id: "r", at: 1, text: "👍", to: "q", label: "AD", context, author: HOST }]);
+    expect(updateSafety().replying).toBe(false);
+    chat.pollError.set("r", "offline"); expect(updateSafety().replying).toBe(false);
+    chat.threads.set("p", [{ type: "sent", id: "w", at: 1, text: "work", to: "p", label: "AD", author: HOST }, { type: "reply", id: "w", at: 2, text: "done", file: "f", seq: null, is_final: true }]);
+    chat.pollError.set("w", "offline"); expect(updateSafety().replying).toBe(true);
+    chat.pollError.clear();
+  });
   it("does not mistake an unread conversation or failed poll for a safe moment", () => {
     chat.threads.delete("q"); expect(updateSafety().replying).toBe(true);
     chat.threads.set("q", []); chat.pollError.set("m", "offline"); expect(updateSafety().replying).toBe(true);

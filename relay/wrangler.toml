@@ -7,6 +7,10 @@ name = "yoke-relay-staging"
 main = "src/index.ts"
 compatibility_date = "2026-12-01"
 workers_dev = false
+# The Clerk and APNs settings below are set in the Cloudflare dashboard, not here. Without this, a
+# deploy replaces the dashboard's plain-text vars with this file's (none), switching room sign-in
+# off. Wrangler reads keep_vars only at the top level; it applies to --env production too.
+keep_vars = true
 routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 # Clerk (D16). Public config, set per environment once DROdio's Clerk app exists:
 #   CLERK_ISSUER (the Frontend API URL), CLERK_AUDIENCE (the "Yoke desktop" OAuth client id),
@@ -24,6 +28,11 @@ routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 # partner account's payer and owner have been decided.
 # The join page embeds joinPage's source; esbuild's name-keeping helper doesn't exist in the browser.
 keep_names = false
+
+[[rules]]
+type = "Text"
+globs = ["**/sign-in-client.js", "**/*.html", "**/yoke-logo.svg"]
+fallthrough = true
 
 [[durable_objects.bindings]]
 name = "ROOMS"
@@ -68,7 +77,11 @@ routes = [
   { pattern = "yoke.is/api/health", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/orgs/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/memory/*", zone_name = "yoke.is" },
-  { pattern = "yoke.is/api/credits", zone_name = "yoke.is" },
+  { pattern = "yoke.is/api/speech/*", zone_name = "yoke.is" },
+  { pattern = "yoke.is/api/account", zone_name = "yoke.is" },
+  # Cloudflare matches the query string too and forbids it in patterns, so only a trailing `*` lets
+  # paged reads (?before=N) through. That reserves the whole /api/credits prefix for the relay.
+  { pattern = "yoke.is/api/credits*", zone_name = "yoke.is" },
 ]
 durable_objects.bindings = [
   { name = "ROOMS", class_name = "Room" },

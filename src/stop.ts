@@ -1,11 +1,11 @@
 import { listen } from "@tauri-apps/api/event";
 import { OctagonX } from "lucide";
-import { call, render } from "./app";
+import { call, loadProjects, render } from "./app";
 import { button, h } from "./dom";
 import { icon } from "./components/icons";
 import type { KitchenRef, UiError } from "./logic";
 import { afterResume, canResume, canRetry, isStopKey, kitchenLine, kitchensUnchecked, stopLine, stopSince, stopTitle, type StopState } from "./stopLogic";
-import { stopped } from "./stopSignal";
+import { stopped, observeStop } from "./stopSignal";
 import { confirmEmergencyStop, dismissEmergencyStop } from "./components/emergencyStop";
 
 /** The global stop as the window knows it: null until the core has answered. `error` is a
@@ -41,8 +41,10 @@ async function loadSuspended() {
 function take(next: StopState) {
   const was = stop.state?.stopped ?? false;
   stop.state = next;
+  observeStop(next.stopped);
   if (next.stopped) dismissEmergencyStop();
   if (next.stopped && !was) stopped();
+  if (was && !next.stopped) void loadProjects();
   if (next.stopped && next.by === "unreadable") void loadSuspended();
   if (!next.stopped) {
     stop.suspended = null;
@@ -178,7 +180,8 @@ function suspendedPicks(): HTMLElement | null {
 /** The toolbar's Stop button (⌘.); hidden while stopped, where the bar has Resume. */
 export function stopButton(): HTMLElement | null {
   if (!stop.state || stop.state.stopped) return null;
-  const b = button([icon(OctagonX), "Stop"], () => confirmEmergencyStop(() => void stopAll("button")), "bar-act stop-act");
+  const b = button([icon(OctagonX), h("span", { class: "bar-word" }, "Stop")], () => confirmEmergencyStop(() => void stopAll("button")), "bar-act stop-act");
+  b.setAttribute("aria-label", "Stop");
   b.setAttribute("title", "Emergency stop — asks before stopping. ⌘. stops immediately.");
   return b;
 }

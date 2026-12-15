@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Bead } from "./boardLogic";
-import { beadFinder, categoryOf, savedItems, splitMemoryKeys, headline, graphOf, memoryItems, sourceOf, type Moment, chatKey, creditLine, missingNote } from "./memoryLogic";
+import { beadFinder, categoryOf, kindLabel, kindsIn, passesKind, savedItems, splitMemoryKeys, headline, graphOf, memoryItems, sourceOf, type Moment, chatKey, creditLine, missingNote } from "./memoryLogic";
 
 const bead = (id: string, title: string, issue_type = "task", parent: string | null = null): Bead => ({
   id, title, issue_type, parent, description: "", status: "open", priority: 2, assignee: null, labels: [], dependencies: [], created_at: null, updated_at: null, closed_at: null,
@@ -184,6 +184,9 @@ describe("a moment kind Sparkle's organization doesn't define", () => {
     for (const name of ["memory", "coding_rule", "gotcha"]) expect(note).toContain(`"${name}"`);
     expect(note).not.toContain("Whoever manages");
     expect(note).not.toContain("only decisions and actions");
+    // Plain words: Sparkle's setup terms meant nothing to the person reading it.
+    expect(note).not.toContain("custom moments");
+    expect(note).not.toContain("organization");
   });
 });
 
@@ -191,4 +194,40 @@ it("links hyphen memory aliases only for known saved keys and leaves lookalikes 
  const known=(key:string)=>key==="release-rule";
  expect(splitMemoryKeys("mem-release-rule.",known)).toEqual([{text:"mem:release-rule",key:"release-rule"},{text:"."}]);
  for(const text of ["mem-leak", "item-mem-x", "mem-"]) expect(splitMemoryKeys(text,known)).toEqual([{text}]);
+});
+
+describe("moment kinds", () => {
+  it("shows the catalog's starter moments, each under its own label", () => {
+    const ms = [
+      moment("g", "gotcha", "The crawler ignores robots.txt on retries", "person:Lena Ortiz", "Lena Ortiz", 3),
+      moment("b", "blocker", "Waiting on Marcus for the crawl rate", "agent:crawler", "crawler", 2),
+      moment("c", "coding_rule", "Every ranking change ships behind a flag", "person:Priya Raman", "Priya Raman", 1),
+      moment("r", "request.do", "Add a freshness test", "person:Lena Ortiz", "Lena Ortiz", 0),
+    ];
+    const items = memoryItems(ms, new Set(), "all");
+    expect(items.map((i) => [i.id, i.kind, i.category, kindLabel(i.kind)])).toEqual([
+      ["g", "gotcha", "memory", "Gotcha"],
+      ["b", "blocker", "action", "Blocker"],
+      ["c", "coding_rule", "memory", "Coding rule"],
+      ["r", "request.do", "action", "Action"],
+    ]);
+    expect(kindsIn(items)).toEqual([
+      { key: "gotcha", label: "Gotcha" },
+      { key: "blocker", label: "Blocker" },
+      { key: "coding_rule", label: "Coding rule" },
+      { key: "action", label: "Action" },
+    ]);
+    expect(items.filter((i) => passesKind(i, "gotcha")).map((i) => i.id)).toEqual(["g"]);
+    expect(items.filter((i) => passesKind(i, null))).toHaveLength(4);
+  });
+
+  it("keeps a kind the catalog has switched off out of Memory", () => {
+    expect(categoryOf("rejected_option")).toBeNull();
+    expect(memoryItems([moment("f", "rejected_option", "x", "person:A", "A")], new Set(), "all")).toEqual([]);
+  });
+
+  it("gives saved memories the memory kind", () => {
+    const [it] = savedItems([{ key: "k", text: "Staging resets on Sunday", priority: null, said: null }], new Set(), "all");
+    expect([it.kind, kindLabel(it.kind)]).toEqual(["memory", "Memory"]);
+  });
 });

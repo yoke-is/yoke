@@ -6,6 +6,7 @@ import { button, h } from "../dom";
 import { problemDetail, type UiError } from "../logic";
 import { cardWords, type KitchenCard } from "../kitchensLogic";
 import "../swarms.css";
+import { workerSetup, workerSetupShown } from "./workerSetup";
 import { icon } from "./icons";
 import { SwarmIcon } from "./swarmIcon";
 
@@ -81,19 +82,14 @@ function addSwarm(): HTMLElement {
   const toggle = button([icon(SwarmIcon), "Add a swarm"], () => {
     adding = !adding;
     steps.hidden = !adding;
+    if (adding) workerSetupShown();
     toggle.setAttribute("aria-expanded", String(adding));
   }, "swarm-add");
   toggle.setAttribute("aria-expanded", String(adding));
   toggle.setAttribute("aria-controls", "swarm-setup");
-  const steps = h("section", { id: "swarm-setup", class: "swarm-setup", "aria-label": "Set up a swarm on another Mac" },
-    h("h3", {}, "Set up a swarm on another Mac"),
-    h("ol", {},
-      h("li", {}, "On the other Mac, open Yoke, choose to host, and open the project's folder."),
-      h("li", {}, "On that Mac, turn on Remote Login in System Settings → General → Sharing."),
-      h("li", {}, "Add the project here using that Mac's SSH host and the project's folder; Yoke finds its swarm.")),
-    h("p", { class: "muted" }, "One Mac can run several swarms."),
-    button("Connect a project", () => setMode({ kind: "add" }), "btn"));
+  const steps = h("div", { id: "swarm-setup" }, workerSetup());
   steps.hidden = !adding;
+  if (adding) workerSetupShown();
   return h("li", { class: "swarm-add-node" }, toggle, steps);
 }
 
@@ -116,7 +112,6 @@ export function kitchensView(): HTMLElement {
     ? h("p", { class: "muted" }, problem ? `Swarms couldn't be read: ${problem}` : "Reading swarms…")
     : swarmTree(cards);
   return h("div", { class: "kitchens swarms" },
-    h("div", { class: "k-top" }, h("h2", {}, icon(SwarmIcon, 24), "Swarms"), button("Done", () => (stopKitchens(), setMode({ kind: "view" })), "btn")),
     h("p", { class: "swarm-explanation" }, "A swarm is a project's Concierge and agents, working together on one Mac."),
     list);
 }

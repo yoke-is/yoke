@@ -89,6 +89,43 @@ describe("startPolling", () => {
   });
 });
 
+describe("poll cursor", () => {
+  it("asks only for what followed the last poll, and leaves the thread alone when nothing did", async () => {
+    vi.resetModules();
+    vi.useFakeTimers();
+    try {
+      const app = await import("./app");
+      const { chat, startPolling } = await import("./chat");
+      (app.state as { projects: unknown[] }).projects = [{ id: "cur" }];
+      const post = (id: string) => ({ type: "posted" as const, id, at: 1, file: `${id}.md`, text: id });
+      const answers = [
+        { events: [post("a")], errors: [], cursor: 10, full: true },
+        { events: [post("b")], errors: [], cursor: 20, full: false },
+        { events: [], errors: [], cursor: 20, full: false },
+      ];
+      const sent: unknown[] = [];
+      vi.mocked(app.call).mockImplementation(((cmd: string, args: { since?: number }) => {
+        if (cmd !== "chat_outbox") return Promise.reject(new Error(cmd));
+        sent.push(args.since);
+        return Promise.resolve(answers.shift());
+      }) as never);
+      startPolling();
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(chat.threads.get("cur")?.map((e) => e.id)).toEqual(["a"]);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(chat.threads.get("cur")?.map((e) => e.id)).toEqual(["a", "b"]);
+      vi.mocked(app.render).mockClear();
+      const shown = chat.threads.get("cur");
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(sent).toEqual([undefined, 10, 20]);
+      expect(chat.threads.get("cur")).toBe(shown);
+      expect(app.render).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("noteBeads", () => {
   it("reports a change when only what the status light reads changes", async () => {
     const { chat, noteBeads } = await import("./chat");
@@ -97,5 +134,39 @@ describe("noteBeads", () => {
     expect(noteBeads("lc", [b(["needs-you"])])).toBe(true);
     expect(chat.needsYou.get("lc")).toBe(1);
     expect(noteBeads("lc", [b(["needs-you"])])).toBe(false);
+  });
+});
+
+describe("sendMessage", () => {
+  it("spells a saved memory's compact id as its key in what the agents get", async () => {
+    const { sendMessage } = await import("./chat");
+    const { memoryId } = await import("./memoryIdLogic");
+    const p = { id: "mp", name: "M", folder: "/m", kitchen: { host: "local", name: "m" }, chief: "AD" };
+    const compact = memoryId({ project: "mp", source: "saved", storageId: "site-matches-app" });
+    const sent: unknown[] = [];
+    Object.assign(app.state, { status: new Map(), projects: [p] });
+    app.call.mockImplementation(async (cmd: string, a?: { text: string }) => {
+      if (cmd === "memories_list") return [{ key: "site-matches-app", text: "The site matches the app." }];
+      if (cmd === "chat_send") sent.push(a!.text);
+      return null;
+    });
+    await sendMessage(p as never, `Please follow ${compact}.`);
+    expect(sent).toEqual(["Please follow mem-site-matches-app."]);
+    app.call.mockReset();
+  });
+
+  it("can send to the Concierge while a Help conversation is open", async () => {
+    const { chat, sendMessage } = await import("./chat");
+    const p = { id: "hp", name: "H", folder: "/h", kitchen: { host: "local", name: "h" }, chief: "AD" };
+    const sent: unknown[] = [];
+    Object.assign(app.state, { status: new Map(), projects: [p] });
+    chat.threads.set("hp", [{ type: "bot", id: "help1", at: 1, alias: "help", role: "me", from: "", text: "@help", author: { name: "", role: "host" } }]);
+    app.call.mockImplementation(async (cmd: string, a?: { text: string; to: string }) => {
+      if (cmd === "chat_send") sent.push([a!.to, a!.text]);
+      return null;
+    });
+    await sendMessage(p as never, "👍", "quoted", false);
+    expect(sent).toEqual([["hp", "👍"]]);
+    app.call.mockReset();
   });
 });

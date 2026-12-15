@@ -14,3 +14,8 @@ declare namespace Cloudflare {
     TEST_APNS_PUBLIC: string;
   }
 }
+
+declare module "*?raw" {
+  const text: string;
+  export default text;
+}

@@ -33,7 +33,7 @@ it("keeps a known destination clickable when lookup fails, without guessing its 
 it("decorates prose and PR links while leaving code and unrelated links literal", async () => {
   app.call.mockResolvedValue(null);
   const host = document.createElement("div");
-  host.append(...markdown("PR #326 and yoke-site#58. `PR #21` [review](https://github.com/team/app/pull/12) [PR #55](https://example.com)\n\n```\nPR #24\n```", undefined, undefined, "p"));
+  host.append(...markdown("PR #326 and yoke-site#58. `PR #21` [review](https://github.com/team/app/pull/12) [PR #55](https://example.com)\n\n```\nPR #24\n```", undefined, undefined, undefined, undefined, "p"));
   expect(host.querySelectorAll(".pr-pill")).toHaveLength(3);
   expect(host.querySelector("code .pr-pill")).toBeNull();
   expect(host.querySelector("a .pr-pill")).toBeNull();
@@ -45,7 +45,7 @@ it("decorates prose and PR links while leaving code and unrelated links literal"
 
 it("keeps PR context across emphasis without taking it from code", () => {
   const h = document.createElement("div");
-  h.append(...markdown("PR **#337** and _#338_.\n\n`PR` issue #339", undefined, undefined, "p"));
+  h.append(...markdown("PR **#337** and _#338_.\n\n`PR` issue #339", undefined, undefined, undefined, undefined, "p"));
   expect(h.querySelectorAll(".pr-pill")).toHaveLength(2);
   expect(h.querySelector("strong .pr-pill")).not.toBeNull();
 });

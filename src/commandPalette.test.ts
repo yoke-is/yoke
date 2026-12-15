@@ -28,13 +28,13 @@ beforeEach(() => {
   app.call.mockImplementation(async (_cmd, { id }) => [{ id: "yoke-abc", title: id === "remote" ? "Remote repair" : "Local repair", issue_type: "task", status: "open" }]);
 });
 afterEach(() => closeCommandPalette(false));
-it("opens from an editor with Cmd/Ctrl-K, supports arrows, traps Tab, and restores focus on Escape", async () => {
+it("opens from an editor with Cmd-K, supports arrows, traps Tab, and restores focus on Escape", async () => {
   const editor = document.createElement("textarea"); document.body.append(editor); editor.focus();
   key("k", { metaKey: true }); expect(document.activeElement).toBe(input());
   const first = input().getAttribute("aria-activedescendant"); key("ArrowDown"); expect(input().getAttribute("aria-activedescendant")).not.toBe(first);
   key("Tab"); expect(document.activeElement?.getAttribute("aria-label")).toBe("Close command palette"); key("Tab", { shiftKey: true }); expect(document.activeElement).toBe(input());
   key("Escape"); expect(document.querySelector('[role="dialog"]')).toBeNull(); expect(document.activeElement).toBe(editor);
-  key("k", { ctrlKey: true }); expect(input()).toBeTruthy();
+  key("k", { ctrlKey: true }); expect(input()).toBeNull();
 });
 it("searches both projects' task titles and opens the task after switching projects", async () => {
   openCommandPalette(); await vi.waitFor(() => expect(document.body.textContent).toContain("Remote repair"));
@@ -46,6 +46,15 @@ it("routes project, agent, setting and action results through existing navigatio
   openCommandPalette(); search("AP"); key("Enter"); expect(routes.openLive).toHaveBeenCalledWith(remote, "sous");
   openCommandPalette(); search("autonomy"); key("Enter"); expect(app.setMode).toHaveBeenCalledWith({ kind: "settings" }); expect(routes.focusSettingsSection).toHaveBeenCalledWith("Autonomy");
   openCommandPalette(); search("add agent"); key("Enter"); expect(routes.openDialog).toHaveBeenCalledWith("bots", "remote");
+});
+it("leaves Settings before opening a dialog, since Settings hides the dialog layer", () => {
+  for (const [query, kind] of [["add agent", "bots"], ["invite", "invite"]]) {
+    vi.clearAllMocks();
+    openCommandPalette(); search(query); key("Enter");
+    expect(routes.openDialog).toHaveBeenCalledWith(kind, "local");
+    expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
+    expect(app.setMode.mock.invocationCallOrder[0]).toBeLessThan(routes.openDialog.mock.invocationCallOrder[0]);
+  }
 });
 it("shows loading and failure honestly, preserves a query, and ignores a closed session's late response", async () => {
   let resolve!: (rows: any[]) => void;
@@ -80,4 +89,14 @@ it("includes conditional settings only when the same reads used by Settings make
   search("voiceprint"); key("Enter"); expect(routes.focusSettingsSection).toHaveBeenCalledWith("Your voice");
   app.call.mockRejectedValue(new Error("unavailable")); openCommandPalette(); await Promise.resolve(); await Promise.resolve();
   expect(document.body.textContent).not.toContain("Your voice"); expect(document.body.textContent).not.toContain("Try a bot");
+});
+
+it.each(["message", "terminal"])("leaves Ctrl-K unhandled for the %s editor", (kind) => {
+  const wrap = document.createElement("div"); wrap.className = kind === "terminal" ? "xterm" : "composer-wrap";
+  const editor = document.createElement("textarea"); wrap.append(editor); document.body.append(wrap); editor.focus();
+  const reached = vi.fn(); editor.addEventListener("keydown", reached);
+  const event = new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true, cancelable: true });
+  expect(editor.dispatchEvent(event)).toBe(true);
+  expect(reached).toHaveBeenCalledOnce(); expect(event.defaultPrevented).toBe(false); expect(input()).toBeNull();
+  key("k", { metaKey: true }); expect(document.activeElement).toBe(input());
 });

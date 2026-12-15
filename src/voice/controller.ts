@@ -213,6 +213,7 @@ export const LOG_EVENTS = [
   "countdown-stale",
   "ptt-release",
   "ptt-held-short",
+  "ptt-skipped-handed-back",
   "held-not-you",
   "held-unchecked",
   "held-claimed",
@@ -850,6 +851,12 @@ export class VoiceController {
     if (hold) this.log("ptt-release", { words: wordCount(heard), ms: (hold.upAt ?? this.o.now()) - hold.downAt });
     if (heard.trim() && tooShortToAutoSend(heard)) {
       this.log("ptt-held-short");
+      return;
+    }
+    // Words a failed send handed back may already have arrived (an unreadable reply isn't a
+    // refusal), and ⌘ is every shortcut's modifier: a hold that adds nothing leaves them for Send.
+    if (!heard.trim() && this.s.pauseWontSend) {
+      this.log("ptt-skipped-handed-back");
       return;
     }
     await this.doSend();

@@ -11,7 +11,7 @@ vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {}, removeIt
 const board = vi.hoisted(() => ({ landOn: vi.fn() }));
 vi.mock("./board", () => board);
 
-const { loadPerson, personChip, resetSignIn, signInOverlay } = await import("./signin");
+const { loadPerson, personChip, resetSignIn, signedIn, signInOverlay } = await import("./signin");
 const { roomFacts } = await import("./room");
 const { welcome } = await import("./guest");
 
@@ -20,7 +20,7 @@ const ANA: { user_id: string; name: string; email: string; org: string | null; o
   name: "Ana Lee",
   email: "ana@example.com",
   org: "org_9",
-  org_name: "Zight hackathon",
+  org_name: "Hooli hackathon",
 };
 const project = { id: "p1", name: "Site", folder: "/x", kitchen: { host: "local", name: "site" } };
 const calls = () => app.call.mock.calls.map((c) => c[0]);
@@ -46,7 +46,7 @@ function backend(room: unknown = null, as: typeof ANA = ANA) {
 async function signInFromStep(heading: string) {
   const step = signInOverlay()!;
   expect(step.querySelector("h2")!.textContent).toBe(heading);
-  click(step, "Sign in");
+  click(step, "Sign up");
   await settle();
   expect(signInOverlay()).toBeNull();
 }
@@ -72,7 +72,7 @@ describe("sign-in", () => {
     await loadRoom(null);
     click(roomFacts(project), "Invite someone to this project");
     expect(calls()).not.toContain("room_create");
-    await signInFromStep("Sign in to create a room");
+    await signInFromStep("Share the Site project");
     expect(calls()).toContain("room_create");
   });
 
@@ -82,7 +82,7 @@ describe("sign-in", () => {
     await loadRoom({ online: true, hold: false, members: [], held: [] }, "p2");
     click(roomFacts({ ...project, id: "p2" }), "Copy invite link");
     expect(calls()).not.toContain("room_invite");
-    await signInFromStep("Sign in to invite people");
+    await signInFromStep("Share the Site project");
     expect(copy).toHaveBeenCalledWith("https://yoke.is/join/r#k=x");
   });
 
@@ -94,9 +94,9 @@ describe("sign-in", () => {
     vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
     await loadRoom({ online: true, hold: false, members: [], held: [] }, "p9");
     click(roomFacts({ ...project, id: "p9" }, "t-1"), "Copy invite link");
-    if (signInOverlay()) await signInFromStep("Sign in to invite people");
+    if (signInOverlay()) await signInFromStep("Share the Site project");
     await settle();
-    expect(app.call).toHaveBeenCalledWith("room_invite", { id: "p9", bead: "t-1" });
+    expect(app.call).toHaveBeenCalledWith("room_invite", { id: "p9", bead: "t-1", role: "collaborator" });
     expect(copy).toHaveBeenCalled();
     expect(roomFacts({ ...project, id: "p9" }, "t-1").querySelector(".room-note")!.textContent).toContain("It opens on t-1 and its canvases.");
   });
@@ -107,7 +107,7 @@ describe("sign-in", () => {
       const form = welcome(() => {}).querySelector("form")!;
       form.querySelector("textarea")!.value = link;
       form.dispatchEvent(new Event("submit", { cancelable: true }));
-      if (signInOverlay()) await signInFromStep("Sign in to join this room");
+      if (signInOverlay()) await signInFromStep("Join this room");
       await vi.waitFor(() => expect(calls()).toContain("guest_join"));
       await settle();
     };
@@ -129,7 +129,7 @@ describe("sign-in", () => {
     expect(form.querySelector("input[name=name]")).toBeNull();
     form.dispatchEvent(new Event("submit", { cancelable: true }));
     expect(calls()).not.toContain("guest_join");
-    await signInFromStep("Sign in to join this room");
+    await signInFromStep("Join this room");
     expect(app.call).toHaveBeenCalledWith("guest_join", { link: "https://yoke.is/join/r#k=x&i=y", name: "Ana Lee" });
   });
 
@@ -143,7 +143,7 @@ describe("sign-in", () => {
     app.call.mockImplementationOnce(async () => "yoke://join/b#k=x&i=z").mockImplementation(answer);
     await takeJoinLink();
     expect(form.querySelector("textarea")!.value).toBe("yoke://join/b#k=x&i=z");
-    await signInFromStep("Sign in to join this room");
+    await signInFromStep("Join this room");
     expect(app.call).toHaveBeenCalledWith("guest_join", { link: "https://yoke.is/join/a#k=x&i=y", name: "Ana Lee" });
     expect(calls().filter((c) => c === "guest_join")).toHaveLength(1);
   });
@@ -159,7 +159,7 @@ describe("sign-in", () => {
       const form = welcome(() => {}).querySelector("form")!;
       form.querySelector("textarea")!.value = "https://yoke.is/join/r#k=x&i=y";
       form.dispatchEvent(new Event("submit", { cancelable: true }));
-      await signInFromStep("Sign in to join this room");
+      await signInFromStep("Join this room");
       await settle();
       expect(app.call).toHaveBeenLastCalledWith("guest_join", { link: "https://yoke.is/join/r#k=x&i=y", name });
     }
@@ -181,14 +181,14 @@ describe("sign-in", () => {
     expect(app.call).toHaveBeenCalledWith("guest_join", { link: "https://yoke.is/join/r#k=x&i=y", name: "Ana Lee" });
   });
 
-  it("Cancel closes the step, stops the browser wait, and runs nothing", async () => {
+  it("the X closes the step, stops the browser wait, and runs nothing", async () => {
     let finish!: (e: unknown) => void;
     await loadRoom(null, "p3");
     app.call.mockImplementation((cmd: string) => (cmd === "auth_sign_in" ? new Promise((_, no) => (finish = no)) : Promise.resolve(null)));
     click(roomFacts({ ...project, id: "p3" }), "Invite someone to this project");
-    click(signInOverlay()!, "Sign in");
+    click(signInOverlay()!, "Sign up");
     expect(signInOverlay()!.textContent).toContain("Waiting for your browser");
-    click(signInOverlay()!, "Cancel");
+    signInOverlay()!.querySelector<HTMLElement>("[aria-label=Close]")!.click();
     expect(calls()).toContain("auth_cancel_sign_in");
     finish({ kind: "cancelled", message: "Sign-in was cancelled" });
     await settle();
@@ -205,7 +205,7 @@ describe("sign-in", () => {
     await settle();
     click(roomFacts({ ...project, id: "p6" }), "Invite someone to this project");
     const step = signInOverlay()!;
-    expect(step.querySelector("h2")!.textContent).toBe("Sign in to create a room");
+    expect(step.querySelector("h2")!.textContent).toBe("Share the Site project");
     expect(step.querySelector(".help")!.textContent).toBe("Sign-in isn't available yet. We'll turn it on soon.");
     expect([...step.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual(["Close"]);
     expect(step.textContent).not.toMatch(/YOKE_|clerk|\.json|\//i);
@@ -223,7 +223,7 @@ describe("sign-in", () => {
       return null;
     });
     click(roomFacts({ ...project, id: "p7" }), "Invite someone to this project");
-    click(signInOverlay()!, "Sign in");
+    click(signInOverlay()!, "Sign up");
     await settle();
     const step = signInOverlay()!;
     expect(step.querySelector(".help")!.textContent).toBe("Sign-in isn't available yet. We'll turn it on soon.");
@@ -234,10 +234,10 @@ describe("sign-in", () => {
   it("shows Clerk's name and org on the chip; Sign out returns to signed-out", async () => {
     await signInFrom();
     const chip = personChip()!;
-    expect(chip.textContent).toBe("Ana LeeZight hackathon");
-    click(chip, "Ana LeeZight hackathon");
-    click(personChip()!, "Manage team");
-    expect(calls()).toContain("auth_manage_team");
+    expect(chip.textContent).toBe("Welcome, AnaAna LeeSigned in");
+    click(chip, "Ana LeeSigned in");
+    // Project access lives in the Invite dialog; the org page no longer controls project rooms.
+    expect([...personChip()!.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Sign out", "Remove this Mac", "Delete account", "Ana LeeSigned in"]);
     click(personChip()!, "Sign out");
     await settle();
     expect(calls()).toContain("auth_sign_out");
@@ -251,10 +251,10 @@ describe("sign-in", () => {
   it("never shows the org's id when Clerk gave no name", async () => {
     await signInFrom({ ...ANA, org_name: null }, "p6");
     const chip = personChip()!;
-    expect(chip.textContent).toBe("Ana Lee");
-    click(chip, "Ana Lee");
+    expect(chip.querySelector(".person-chip")!.textContent).toBe("Ana LeeSigned in");
+    click(chip, "Ana LeeSigned in");
     expect(personChip()!.textContent).not.toContain("org_9");
-    expect([...personChip()!.querySelectorAll("button")].map((b) => b.textContent)).toContain("Manage team");
+    expect(personChip()!.textContent).not.toContain("Manage");
   });
 });
 
@@ -268,5 +268,208 @@ async function loadRoom(room: unknown, id = "p1", as = ANA) {
 async function signInFrom(as = ANA, id = "p5") {
   await loadRoom(null, id, as);
   click(roomFacts({ ...project, id }), "Invite someone to this project");
-  await signInFromStep("Sign in to create a room");
+  await signInFromStep("Share the Site project");
 }
+
+
+it("Log in starts the same browser sign-in as Sign up and then shares", async () => {
+  await loadRoom(null, "logs-in");
+  click(roomFacts({ ...project, id: "logs-in" }), "Invite someone to this project");
+  click(signInOverlay()!, "Log in");
+  await settle();
+  expect(signInOverlay()).toBeNull();
+  expect(calls()).toContain("auth_sign_in");
+  expect(calls()).toContain("room_create");
+});
+
+it("offers only the project-specific sign-in action and welcomes the automatically provisioned project owner", async () => {
+  await loadRoom(null, "first-person");
+  backend(null, { ...ANA, name: "DROdio", org: "org_first", org_name: "Yoke project" });
+  await loadPerson();
+  click(roomFacts({ ...project, id: "first-person" }), "Invite someone to this project");
+  const step = signInOverlay()!;
+  expect(step.querySelector("h2")!.textContent).toBe("Share the Site project");
+  expect(step.querySelector(".help")).toBeNull();
+  expect(step.textContent).not.toMatch(/team|owner/i);
+  // Sign up leads, Log in sits beside it, and only the X closes: there is no Cancel.
+  const labels = [...step.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? b.textContent);
+  expect(labels).toEqual(["Close", "Log in", "Sign up"]);
+  expect(step.querySelector(".btn.primary")!.textContent).toBe("Sign up");
+  click(step, "Sign up"); await settle();
+  expect(calls()).toContain("room_create");
+  const identity = personChip()!;
+  expect(identity.textContent).toContain("Welcome, DROdio");
+  expect(identity.querySelector(".person-chip")!.textContent).toContain("DROdio");
+  expect(identity.textContent).not.toMatch(/team|owner/i);
+});
+
+it("a signed-in person on no team goes straight to sharing, with no second sign-in", async () => {
+  const p = { ...project, id: "old-personal-session" };
+  await loadRoom(null, p.id);
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd === "auth_person") return { ...ANA, org: null, org_name: null };
+    if (cmd === "room_view") return null;
+    if (cmd === "room_create") return { online: true, hold: false, members: [], held: [] };
+    return true;
+  });
+  await loadPerson(); app.call.mockClear();
+  click(roomFacts(p), "Invite someone to this project");
+  await settle();
+  expect(calls()).toContain("room_create");
+  expect(calls()).not.toContain("auth_sign_in");
+  expect(signInOverlay()).toBeNull();
+});
+it("shares after a sign-in that brought no organization, and never says to sign in again", async () => {
+  const p = { ...project, id: "missing-org-grant" };
+  await loadRoom(null, p.id, { ...ANA, org: null, org_name: null });
+  click(roomFacts(p), "Invite someone to this project");
+  click(signInOverlay()!, "Sign up"); await settle();
+  expect(calls()).toContain("room_create");
+  expect(signInOverlay()).toBeNull();
+});
+it("only a sign-in for sharing goes through the page that sets up project access", async () => {
+  const signIns = () => app.call.mock.calls.filter((c) => c[0] === "auth_sign_in").map((c) => c[1]);
+  signedIn("join this room", () => {});
+  await signInFromStep("Join this room");
+  expect(signIns()).toEqual([{ prepareOrganization: false }]);
+
+  app.call.mockReset(); resetSignIn();
+  const p = { ...project, id: "hosted-org-setup" };
+  await loadRoom(null, p.id, ANA);
+  click(roomFacts(p), "Invite someone to this project");
+  click(signInOverlay()!, "Sign up"); await settle();
+  expect(signIns()).toEqual([{ prepareOrganization: true }]);
+});
+
+describe("Remove this Mac and Delete account", () => {
+  const BO = { ...ANA, user_id: "user_2", name: "Bo Chen", email: "bo@example.com" };
+  let who: typeof ANA | null;
+  let fail: unknown;
+
+  async function menu() {
+    who = ANA;
+    fail = null;
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "auth_person") return who;
+      if (cmd === "auth_remove_mac" || cmd === "auth_delete_account") {
+        if (fail) throw fail;
+        return (who = null);
+      }
+      return null;
+    });
+    await loadPerson();
+    personChip()!.querySelector<HTMLButtonElement>(".person-chip")!.click();
+    return personChip()!;
+  }
+  const dialog = () => signInOverlay()!;
+  const confirmButton = (text: string) => [...dialog().querySelectorAll("button")].find((b) => b.textContent === text)!;
+  function agree() {
+    const box = dialog().querySelector<HTMLInputElement>("input[type=checkbox]")!;
+    box.checked = true;
+    box.dispatchEvent(new Event("change"));
+  }
+
+  it("offers both in the signed-in person's menu, and opening one changes nothing", async () => {
+    const m = await menu();
+    expect([...m.querySelectorAll("button")].map((b) => b.textContent)).toEqual(expect.arrayContaining(["Sign out", "Remove this Mac", "Delete account"]));
+    click(m, "Delete account");
+    expect(dialog().querySelector("h2")!.textContent).toBe("Delete your Yoke account?");
+    click(dialog(), "Cancel");
+    expect(signInOverlay()).toBeNull();
+    expect(calls()).not.toContain("auth_delete_account");
+    expect(personChip()).not.toBeNull();
+  });
+
+  it("deletes the account only after an explicit confirmation, for the person shown", async () => {
+    click(await menu(), "Delete account");
+    expect(dialog().textContent).toContain("can't be undone");
+    expect(dialog().textContent).toContain("Your projects and chats stay on this Mac");
+    expect(confirmButton("Delete account permanently").disabled).toBe(true);
+    click(dialog(), "Delete account permanently");
+    await settle();
+    expect(calls()).not.toContain("auth_delete_account");
+    agree();
+    expect(confirmButton("Delete account permanently").disabled).toBe(false);
+    click(dialog(), "Delete account permanently");
+    await settle();
+    expect(app.call).toHaveBeenCalledWith("auth_delete_account", { expectedUser: "user_1" });
+    expect(personChip()).toBeNull();
+    expect(signInOverlay()).toBeNull();
+  });
+
+  it("refuses when a different person is signed in than the one the dialog opened for", async () => {
+    click(await menu(), "Delete account");
+    agree();
+    who = BO;
+    await loadPerson();
+    expect(dialog().textContent).toContain("A different account is signed in now");
+    expect(confirmButton("Delete account permanently").disabled).toBe(true);
+    click(dialog(), "Delete account permanently");
+    await settle();
+    expect(calls()).not.toContain("auth_delete_account");
+  });
+
+  it("says so when the person is signed out some other way while it is open", async () => {
+    click(await menu(), "Remove this Mac");
+    expect(dialog().textContent).not.toContain("signed out");
+    who = null;
+    await loadPerson();
+    expect(dialog().querySelector("[role=alert]")!.textContent).toBe("You're signed out now, so there's nothing here to do. Close this.");
+    expect(confirmButton("Remove this Mac").disabled).toBe(true);
+  });
+
+  it("shows a plain error on failure, never the raw upstream text, and stays signed in to retry", async () => {
+    click(await menu(), "Delete account");
+    agree();
+    fail = { kind: "auth", message: "sign-in failed: relay answered 502 sk_live_upstream_body" };
+    click(dialog(), "Delete account permanently");
+    await settle();
+    await settle();
+    expect(dialog().textContent).toContain("Couldn't finish. Check your connection, then try again.");
+    expect(dialog().textContent).not.toContain("sk_live");
+    expect(personChip()).not.toBeNull();
+    // The backend's own account words are shown as they are.
+    fail = { kind: "account", message: "Yoke couldn't delete your Memory, so your account was kept. Try again." };
+    click(dialog(), "Delete account permanently");
+    await settle();
+    await settle();
+    expect(dialog().textContent).toContain("so your account was kept");
+    fail = null;
+    click(dialog(), "Delete account permanently");
+    await settle();
+    expect(personChip()).toBeNull();
+  });
+
+  it("after a deletion that signed out but failed locally, says only that, and can't run again", async () => {
+    click(await menu(), "Delete account");
+    agree();
+    fail = { kind: "account", message: "Your account was deleted. Yoke couldn't remove your Memory files on this Mac. Try again." };
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "auth_person") return who;
+      if (cmd === "auth_delete_account") {
+        who = null;
+        throw fail;
+      }
+      return null;
+    });
+    click(dialog(), "Delete account permanently");
+    await settle();
+    await settle();
+    expect(dialog().textContent).toContain("Your account was deleted.");
+    expect(dialog().textContent).not.toContain("A different account");
+    expect(confirmButton("Delete account permanently").disabled).toBe(true);
+    expect(personChip()).toBeNull();
+  });
+
+  it("removes this Mac without touching the account, and says other Macs stay signed in", async () => {
+    click(await menu(), "Remove this Mac");
+    expect(dialog().querySelector("h2")!.textContent).toBe("Remove this Mac?");
+    expect(dialog().textContent).toContain("other Macs you're signed in on stay signed in");
+    expect(dialog().textContent).not.toContain("key");
+    click(dialog(), "Remove this Mac");
+    await settle();
+    expect(app.call).toHaveBeenCalledWith("auth_remove_mac", { expectedUser: "user_1" });
+    expect(calls()).not.toContain("auth_delete_account");
+    expect(personChip()).toBeNull();
+  });
+});

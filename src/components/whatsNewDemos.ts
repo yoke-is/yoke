@@ -10,6 +10,7 @@ import rough from "roughjs";
 import { pillDot } from "../boardLogic";
 import { KINDS, type KindKey } from "../agentLogic";
 import { h } from "../dom";
+import { sectionArtwork } from "./sectionArtwork";
 import { kindIcon } from "./kindIcon";
 
 /** A cursor that moves and clicks along the scene's own keyframes. */
@@ -256,10 +257,6 @@ const SKETCHES: Record<string, { label: string; svg: string }> = {
     label: "Sketch: a task holds several canvases, shown as thumbnails above its comments",
     svg: `<rect x="60" y="20" width="200" height="140"/><path d="M76 38 H180"/><rect x="76" y="52" width="50" height="34"/><rect x="134" y="52" width="50" height="34"/><rect x="192" y="52" width="50" height="34"/><path d="M84 76 q8 -14 16 -2 t16 -4 M142 78 l12 -14 12 14 M200 70 h34 M200 78 h22"/><path d="M76 104 H244 M76 120 H220 M76 136 H200"/>`,
   },
-  memory: {
-    label: "Sketch: Memory saves what the project learned, and says what to do when it's empty",
-    svg: `<rect x="70" y="30" width="150" height="96"/><rect x="90" y="48" width="150" height="96" fill="#fff"/><path d="M106 70 H220 M106 86 H200 M106 102 H210 M106 118 H170"/><circle cx="226" cy="122" r="18" fill="#fff"/><path d="M239 135 l16 16"/>`,
-  },
   "env-backup": {
     label: "Sketch: a project's .env files back up to a 1Password vault, and restore with Undo",
     svg: `<path d="M50 50 h50 l14 14 v66 h-64 z M100 50 v14 h14"/><path d="M60 82 h40 M60 96 h30 M60 110 h36"/><path d="M128 92 H178 M170 84 l8 8 -8 8"/><rect x="190" y="40" width="96" height="104"/><circle cx="238" cy="92" r="26"/><circle cx="238" cy="92" r="6"/><path d="M238 66 v12 M238 106 v12 M212 92 h12 M252 92 h12"/>`,
@@ -301,7 +298,6 @@ const agentSketch = (x: number, y: number) => `<rect x="${x}" y="${y}" width="24
 const BANNERS: Record<string, string> = {
   "agents-and-chat": `${teammateSketch(73, 19, 24)}${teammateSketch(229, 19, -24)}<path d="M41 65 H261 M49 65 L46 77 M253 65 L257 77"/>${phoneSketch(123, 12, .65)}${phoneSketch(167, 18, .65)}<path d="M280 40 Q307 19 333 39 M325 31 L333 39 L323 42"/>${agentSketch(356, 28)}${agentSketch(410, 28)}${phoneSketch(471, 9, .8)}<path d="M446 40 H463 M457 35 L463 40 L457 45"/>`,
   "tasks-and-the-board": `<rect x="65" y="14" width="112" height="52"/><rect x="199" y="14" width="112" height="52"/><rect x="333" y="14" width="112" height="52"/><path d="M78 25 H146 M212 25 H272 M346 25 H413"/><rect x="79" y="35" width="62" height="20"/><rect x="213" y="35" width="62" height="20"/><rect x="347" y="35" width="62" height="20"/><path d="M146 45 Q178 65 205 45 M196 42 L205 45 L199 53 M465 42 L480 56 L511 24"/>`,
-  memory: `<rect x="88" y="13" width="127" height="45"/><rect x="105" y="25" width="127" height="45" fill="#fff"/><path d="M120 37 H208 M120 48 H196 M120 59 H180"/><circle cx="265" cy="39" r="19"/><path d="M279 53 L297 70 M321 40 H354 M370 26 L414 42 M370 56 L414 42 M434 42 H486"/><circle cx="364" cy="23" r="8"/><circle cx="364" cy="59" r="8"/><circle cx="424" cy="42" r="10"/><circle cx="496" cy="42" r="8"/>`,
   "stop-everything": `${agentSketch(83, 27)}${agentSketch(142, 27)}${agentSketch(201, 27)}<path d="M112 61 H251 Q270 61 280 44"/><rect x="288" y="21" width="154" height="38"/><path d="M308 31 V49 M317 31 V49 M335 40 H418"/><path d="M467 20 H493 L511 38 V48 L493 66 H467 L449 48 V38 Z M472 32 V52 M486 32 V52"/>`,
   "1password": `<path d="M106 13 H143 L158 28 V67 H106 Z M143 13 V28 H158 M116 39 H147 M116 49 H140 M116 59 H144 M184 40 H263 M253 31 L263 40 L253 49"/><rect x="298" y="10" width="78" height="60"/><circle cx="337" cy="40" r="19"/><circle cx="337" cy="40" r="4"/><path d="M337 21 V29 M337 51 V59 M318 40 H326 M348 40 H356 M407 26 Q445 6 472 28 M463 19 L472 28 L461 30 M472 52 Q440 75 407 54 M417 52 L407 54 L414 63"/>`,
   "shared-canvases": `${teammateSketch(92, 17, 24)}${teammateSketch(246, 17, -24)}<path d="M58 63 H278 M68 63 L63 77 M267 63 L272 77"/>${phoneSketch(145, 8, .72)}<path d="M197 30 L215 18 L215 39 Z M186 51 H207 M302 36 Q327 17 350 35 M342 28 L350 35 L339 39"/>${phoneSketch(376, 8, .85)}${phoneSketch(445, 13, .75)}<path d="M411 40 H437 M429 33 L437 40 L429 47"/>`,
@@ -310,7 +306,9 @@ const BANNERS: Record<string, string> = {
 };
 
 /** Static chapter art; the section's real HTML heading remains available to every reader. */
-export function sectionBanner(key: string): HTMLElement {
-  const drawing = Object.hasOwn(BANNERS, key) ? BANNERS[key] : BANNERS.more;
-  return h("div", { class: "pencil-banner", "aria-hidden": "true" }, pencil(drawing, 560, 80));
+export function sectionBanner(key: string): HTMLElement | null {
+  const artwork = sectionArtwork(key);
+  if (artwork) return artwork;
+  if (!Object.hasOwn(BANNERS, key)) return null;
+  return h("div", { class: "pencil-banner", "aria-hidden": "true" }, pencil(BANNERS[key], 560, 80));
 }

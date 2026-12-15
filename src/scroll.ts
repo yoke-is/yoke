@@ -1,7 +1,7 @@
 // Scroll containers rebuilt by the desktop render. Other scrolled descendants (including
 // embedded editors) are restored by element identity when their DOM is retained.
 const BOXES = [
-  "main", ".projects", ".panel", ".epics", ".lane-cards", ".drawer", ".rank-menu",
+  "main", ".projects", ".panel", ".epics", ".lane-cards", ".drawer", ".task-panel-content", ".rank-menu",
   ".mem-saved", ".mem-timeline", ".settings-nav", ".whats-new",
   ".whats-new .notes", ".chat-picks", ".diagnostics", ".demo-zoom", ".term-tabs",
   "pre", "textarea", "input",

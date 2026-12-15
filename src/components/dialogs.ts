@@ -3,19 +3,22 @@
 // outside or the close button closes them.
 import { open as openFolder } from "@tauri-apps/plugin-dialog";
 import { call, refreshProject, render, selectedProject, showNotice, state } from "../app";
-import { keepAgent } from "../agents";
+import { agents, keepAgent } from "../agents";
 import { loadBots } from "../chat";
 import { button, h } from "../dom";
 import type { KitchenStatus, Project, UiError } from "../logic";
 import { failedWhileStopped } from "../stopLogic";
-import { roomFacts } from "../room";
-import { AGENT_TYPES, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, nextCookName, preselect, reachesPeople, setupFixText, signinText, type AgentType, type ChatList, type Hire, type HireBackend, type PickableAccount, type PlowChat, type SetupFix, type Signin } from "../addAgent";
+import { prepareInvite, roomFacts } from "../room";
+import { AGENT_TYPES, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, signinText, type AgentType, type ChatList, type Hire, type HireBackend, type PickableAccount, type PlowChat, type SetupFix, type Signin } from "../addAgent";
 import { instructionsCopy, type AgentInstructions } from "../instructionsLogic";
 import { closeX } from "./closeX";
 import { openIn } from "./msgMenu";
 import { APP_NAME, type DesktopApp } from "../openInApp";
 import { codeBlock } from "./codeSnippet";
 import { startChatForm } from "./startChat";
+import { agentTypeIcon } from "./agentTypeIcon";
+import { Plus } from "lucide";
+import { icon } from "./icons";
 
 type Instructions = { kind: "instructions"; project: string; cook: string; shown: string; reset: boolean };
 type Open = { kind: "invite" | "bots"; project: string; bead?: string } | Instructions | null;
@@ -31,6 +34,8 @@ export function openDialog(kind: "invite" | "bots", project: string, bead?: stri
   botsEl = null;
   invite = null;
   render();
+  const p = selectedProject();
+  if (kind === "invite" && p?.id === project) prepareInvite(p);
 }
 
 /** An agent's instructions: edit its own, or with `reset`, give it the default from Settings. */
@@ -146,12 +151,16 @@ function addAgentForm(p: Project): HTMLElement {
   advanced.addEventListener("toggle", showChats);
   const hireBox = h("div", { class: "hire-box" });
   const tiles: HTMLButtonElement[] = [];
+  const reserved = new Set<string>();
+  let addClaudeAccount: (() => void) | null = null;
+  let currentHire: ReturnType<typeof hireForm> | null = null;
   const choose = (t: AgentType, tile: HTMLButtonElement) => {
     // Again on the chosen tile: keep what's typed in its form.
     if (t.action.kind === "hire" && tile.getAttribute("aria-pressed") === "true") return;
     for (const x of tiles) x.setAttribute("aria-pressed", String(x === tile));
     if (t.action.kind === "hire") {
-      hireBox.replaceChildren(hireForm(p, t.label, t.action.backend));
+      currentHire = hireForm(p, t.label, t.action.backend, reserved);
+      hireBox.replaceChildren(currentHire.el);
       hireBox.querySelector("input")?.focus();
     } else if (t.action.kind === "plow") {
       // A chat started here is added to the list under Advanced: draw that list again.
@@ -166,29 +175,54 @@ function addAgentForm(p: Project): HTMLElement {
   };
   const tile = (t: AgentType) => {
     const b = button(
-      [h("span", { class: "glyph", "aria-hidden": "true" }, t.glyph), h("span", { class: "label" }, t.label), h("span", { class: "blurb" }, t.blurb)],
+      [agentTypeIcon(t.key), h("span", { class: "label" }, t.label), ...(t.action.kind === "app" || t.action.kind === "soon" ? [h("span", { class: "blurb" }, t.action.kind === "app" ? "Own app" : "Planned")] : [])],
       () => choose(t, b),
-      `type-tile ${t.action.kind}`,
+      `type-tile type-${t.action.kind}`,
     );
+    b.setAttribute("aria-description", t.blurb);
+    if (t.action.kind === "hire" && t.action.backend === "claude") addClaudeAccount = () => {
+      choose(t, b);
+      currentHire?.startSignin();
+    };
     if (t.action.kind === "soon") b.disabled = true;
     else tiles.push(b);
     return h("li", {}, b);
   };
+  const kinds = AGENT_TYPES.map(tile);
+  if (p.kitchen.host === "local" && addClaudeAccount) {
+    const mark = agentTypeIcon("claude");
+    mark.append(icon(Plus, 12));
+    mark.classList.add("account-icon");
+    const accountTile = button(
+      [mark, h("span", { class: "label" }, "Claude account"), h("span", { class: "blurb" }, "Sign in")],
+      addClaudeAccount,
+      "type-tile type-account",
+    );
+    accountTile.setAttribute("aria-label", "Claude account: Sign in");
+    accountTile.setAttribute("aria-description", "Sign in to another plan");
+    kinds.push(h("li", {}, accountTile));
+  }
   return h(
     "div",
     { class: "add-agent" },
-    h("p", { class: "help" }, `Choose the kind of agent to add to ${p.name}.`),
-    h("ul", { class: "agent-types", "aria-label": "Kinds of agent" }, ...AGENT_TYPES.map(tile)),
+    h("p", { class: "help" }, `For ${p.name}.`),
+    h("ul", { class: "agent-types", "aria-label": "Kinds of agent" }, ...kinds),
+    h("details", { class: "agent-type-help" }, h("summary", {}, "About"), h("dl", {}, ...AGENT_TYPES.flatMap(t => [h("dt", {}, t.label), h("dd", {}, t.blurb)]))),
     hireBox,
     advanced,
   );
 }
 
 /** Name and folder for a new cook, then `agent_hire`: what it came to shows below. */
-function hireForm(p: Project, label: string, backend: HireBackend): HTMLElement {
+function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set<string>): { el: HTMLElement; startSignin: () => void } {
   const st = state.status.get(p.id);
-  const taken = new Set(st && typeof st === "object" && "agents" in st ? st.agents.map((a) => a.name) : []);
-  const name = h("input", { name: "cook", value: nextCookName(backend, taken), "aria-label": "Name", autocomplete: "off", spellcheck: "false" });
+  const roster = st && typeof st === "object" && "agents" in st ? st.agents : [];
+  const taken = new Set(roster.flatMap((a) => [a.name, agents.aliases[p.id]?.[a.name] ?? ""]));
+  for (const pending of reserved) taken.add(pending);
+  for (const project of state.projects) {
+    for (const handle of [project.chief || "Concierge", project.name, slugAlias(project.name)]) taken.add(handle);
+  }
+  const name = h("input", { name: "cook", value: nextCookName(taken), "aria-label": "Name", autocomplete: "off", spellcheck: "false" });
   const folder = h("input", { name: "folder", value: p.folder, "aria-label": "Working folder", autocomplete: "off", spellcheck: "false" });
   // A folder picker only for this Mac: it can't browse another Mac's disk.
   const pick = p.kitchen.host === "local"
@@ -242,6 +276,8 @@ function hireForm(p: Project, label: string, backend: HireBackend): HTMLElement 
     const n = name.value.trim();
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(n)) return say("A name is letters, digits, - or _, with no spaces.");
     busy = add.disabled = true;
+    // A different runtime form may open before this request or status refresh settles.
+    reserved.add(n);
     out.replaceChildren(h("p", { class: "muted" }, `Adding ${n}…`));
     try {
       const on = account?.chosen() ?? null;
@@ -251,18 +287,20 @@ function hireForm(p: Project, label: string, backend: HireBackend): HTMLElement 
         keepAgent(p.id, n, true);
         void refreshProject(p.id);
         taken.add(n);
-        name.value = nextCookName(backend, taken);
+        name.value = nextCookName(taken);
         say(`Added ${n}${on ? ` on ${on.text}` : ""}. It's starting up and shows under Agents when it's ready.`);
       } else {
+        reserved.delete(n);
         out.replaceChildren(h("p", { class: "notice" }, r.message), ...r.commands.map((c) => codeBlock(c)), r.setup ? fixButton(r.setup) : "");
       }
     } catch (e) {
+      reserved.delete(n);
       say((e as UiError).message);
     } finally {
       busy = add.disabled = false;
     }
   });
-  return form;
+  return { el: form, startSignin: () => account?.start() };
 }
 
 /** Agents with work on each account, across this Mac's kitchens as last refreshed. */
@@ -280,7 +318,7 @@ let signinOwner: object | null = null;
 /** Add agent's "Account" row: which subscription the new cook runs on, and an in-app sign-in
  * to add one. Nothing is chosen for the person: the picker starts on the account with the most
  * headroom, and Add confirms it. */
-function accountPicker(backend: HireBackend): { el: HTMLElement; chosen: () => { id: string; text: string } } {
+function accountPicker(backend: HireBackend): { el: HTMLElement; start: () => void; chosen: () => { id: string; text: string } } {
   const select = h("select", { name: "account", "aria-label": "Account" });
   const panel = h("div", { class: "signin", role: "status" });
   const nowSec = () => Math.floor(Date.now() / 1000);
@@ -448,6 +486,7 @@ function accountPicker(backend: HireBackend): { el: HTMLElement; chosen: () => {
   const el = h("div", { class: "account-pick" }, h("label", {}, h("span", {}, "Account"), select), h("div", { class: "row" }, signIn), panel);
   return {
     el,
+    start: () => { if (!active) begin(); },
     chosen: () => ({ id: select.value, text: select.selectedOptions[0]?.textContent?.replace(/ · \d+% used$/, "") ?? select.value }),
   };
 }

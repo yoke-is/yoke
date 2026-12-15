@@ -49,7 +49,7 @@ describe("host setup", () => {
     answer(steps({ kitchen: true, bd: true, claude: true, tmux: true, sign_in: true }));
     await started;
     // Every tool there: still shown, to open a first folder.
-    expect(setupView().textContent).toContain("Choose a folder and open its sous");
+    expect(setupView().textContent).toContain("Choose a folder and open its lead agent");
   });
 
   it("comes back at launch only while unfinished, until a folder is opened or it is skipped", async () => {

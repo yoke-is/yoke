@@ -130,6 +130,16 @@ describe("a mailbox socket", () => {
   });
 });
 
+describe("a slow client", () => {
+  it("gets in when it signs a moment after the challenge, as a loaded Mac or test runner does", async () => {
+    const m = await enroll();
+    const c = await connect(m.id);
+    await new Promise((r) => setTimeout(r, 500));
+    c.send({ type: "auth", token: m.tok, sig: await sign(m.key, authMessage(m.id, c.nonce)) });
+    expect(await c.next()).toEqual({ v: 1, type: "hello", mac: m.id });
+  });
+});
+
 describe("mail between one owner's Macs", () => {
   it("waits for an offline Mac, arrives in order, and is gone once acked", async () => {
     const a = await enroll();
@@ -255,6 +265,25 @@ describe("removing a Mac", () => {
     // Another owner can't remove someone else's Mac.
     const stranger = await enroll();
     expect((await call(`/api/mail/macs/${a.id}`, stranger.tok, "DELETE")).status).toBe(404);
+  });
+});
+
+describe("a removed Mac that reconnects later", () => {
+  it("is told it was removed with 4003, not given a 404 it would retry", async () => {
+    const a = await enroll();
+    const b = await enroll(a.user);
+    expect((await call(`/api/mail/macs/${b.id}`, a.tok, "DELETE")).status).toBe(204);
+    const res = await SELF.fetch(`${BASE}/api/mail/macs/${b.id}/ws`, { headers: { upgrade: "websocket" } });
+    expect(res.status).toBe(101);
+    const ws = res.webSocket!;
+    const closed = new Promise<number>((r) => ws.addEventListener("close", (e) => r(e.code)));
+    ws.accept();
+    expect(await closed).toBe(4003);
+    // Nothing was stored by answering it, and a Mac never enrolled still gets a 404.
+    const meta = await runInDurableObject(box(b.id), (_: Mailbox, s) => s.storage.sql.exec("SELECT k FROM meta").toArray());
+    expect(meta).toEqual([{ k: "revoked" }]);
+    const never = "0".repeat(32);
+    expect((await SELF.fetch(`${BASE}/api/mail/macs/${never}/ws`, { headers: { upgrade: "websocket" } })).status).toBe(404);
   });
 });
 

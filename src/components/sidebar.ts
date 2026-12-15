@@ -6,18 +6,21 @@ import { button, h, img } from "../dom";
 import { isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
 import { Plus, Settings } from "lucide";
+import { allocationBadge, syncAllocation } from "./allocation";
 import { cachedForm } from "./forms";
 import { icon, iconButton } from "./icons";
 import { SwarmIcon } from "./swarmIcon";
 import { trashButton } from "./trash";
 import { versionLabel } from "./versionLabel";
 import { personChip } from "../signin";
+import { withShortcut } from "../shortcuts";
 
 export function sidebar(): HTMLElement {
   ensureLights();
+  syncAllocation();
   const list = h("ul", { class: "projects" });
   // Other Macs' agents are listed under Remote in the agents panel instead.
-  for (const p of state.projects.filter((x) => !isRemoteAgent(x))) {
+  for (const [i, p] of state.projects.filter((x) => !isRemoteAgent(x)).entries()) {
     const current = p.id === state.selected;
     const li = withContext(h("li", {}), projectContext(p, current));
     if (state.mode.kind === "rename" && state.mode.id === p.id) {
@@ -31,8 +34,11 @@ export function sidebar(): HTMLElement {
         mono.setAttribute("aria-label", `Status ${light.color}: ${light.why}`);
       }
       const row = button([mono, h("span", { class: "name" }, p.name), h("span", { class: "sub" }, subtitle(p))], () => select(p.id), "proj");
+      if (i < 9) withShortcut(row, `project-${i + 1}`);
       if (current) row.setAttribute("aria-current", "true");
       li.append(row);
+      const badge = allocationBadge(p.id);
+      if (badge) li.append(badge);
       // A guest's project is the host's: renaming and forgetting it are the host's (D9).
       if (state.role !== "guest") {
         row.setAttribute("title", "Double-click (or F2) to rename");
@@ -54,7 +60,7 @@ export function sidebar(): HTMLElement {
       { class: "side-head" },
       h("h2", {}, "Projects"),
       // Adding projects and Settings (bots, tool paths) are the host's (D9).
-      state.role === "guest" ? null : withContext(iconButton(Plus, "Add project", () => setMode({ kind: "add" }), "add-proj"), controlContext("Add a project to Yoke")),
+      state.role === "guest" ? null : withContext(withShortcut(iconButton(Plus, "Add project", () => setMode({ kind: "add" }), "add-proj"), "new-project"), controlContext("Add a project to Yoke")),
     ),
     state.loadError ? h("p", { class: "error" }, state.loadError.message) : null,
     list,
@@ -63,10 +69,10 @@ export function sidebar(): HTMLElement {
     commandPaletteButton(),
     state.role === "guest"
       ? null
-      : withContext(button([icon(SwarmIcon), "Swarms"], () => setMode({ kind: "kitchens" }), "add"), controlContext("Open Swarms: every project's Concierge and agents")),
+      : withContext(withShortcut(button([icon(SwarmIcon), "Swarms"], () => setMode({ kind: "kitchens" }), "add"), "swarms"), controlContext("Open Swarms: every project's Concierge and agents")),
     state.role === "guest"
       ? null
-      : withContext(button([icon(Settings), "Settings"], () => setMode({ kind: "settings" }), "add"), controlContext("Open Settings: Plow, tool paths and updates")),
+      : withContext(withShortcut(button([icon(Settings), "Settings"], () => setMode({ kind: "settings" }), "add"), "settings"), controlContext("Open Settings: Plow, tool paths and updates")),
     versionLabel(),
   );
 }
@@ -85,15 +91,19 @@ function subtitle(p: Project): string {
 export function renameForm(p: Project, withSubtitle = true): HTMLElement {
   const input = h("input", { value: p.name, "aria-label": "Project name", maxlength: "60" });
   const sub = h("input", { value: p.subtitle ?? "", placeholder: kitchenLabel(p), "aria-label": "Project subtitle", maxlength: "80" });
+  const recoverFolder = !p.folder || state.swarmFailures?.has(p.id);
+  const folder = h("input", {value:p.folder, "aria-label":"Project folder", placeholder:"Choose the project's folder"});
   const mono = withSubtitle ? h("span", { class: `mono ${lightOf(p)?.color ?? ""}` }, initial(p.name)) : null;
-  const form = h("form", { class: "proj rename" }, mono, input, withSubtitle ? sub : null, h("button", { type: "submit", hidden: "" }));
+  const form = h("form", { class: "proj rename" }, mono, input, withSubtitle ? sub : null, withSubtitle && recoverFolder ? folder : null, h("button", { type: "submit", hidden: "" }));
   let done = false;
   const finish = (save: boolean) => {
     if (done) return;
     done = true;
     const name = input.value.trim();
-    if (save && name) renameProject(p.id, name, sub.value.trim());
-    else {
+    if (save && name) {
+      if (withSubtitle && recoverFolder) renameProject(p.id, name, sub.value.trim(), folder.value.trim());
+      else renameProject(p.id, name, sub.value.trim());
+    } else {
       setMode({ kind: "view" });
       loadProjects();
     }

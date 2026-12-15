@@ -10,7 +10,8 @@ import { controlContext, withContext } from "./context";
 import { button, h, img } from "./dom";
 import type { KitchenStatus, Project, UiError } from "./logic";
 import { authorName, queuedBehind, type Author, type ChatEvent } from "./thread";
-import { selectionTagLine } from "./drag/tag";
+import { quotedContext } from "./components/chatReply";
+import { showInChat } from "./components/chatView";
 import { SETUP_PENDING, startSetup } from "./setup";
 import { AUTO_KEY } from "./voice/controller";
 import { shownName, signedIn, signedInPerson } from "./signin";
@@ -32,6 +33,8 @@ export function becomeGuest(v: GuestView) {
   state.role = "guest";
   state.joined = v;
   chat.viewer = viewerOf(v);
+  wasViewer = v.access === "viewer";
+  void import("./canvas/live").then((m) => m.guestViewer(wasViewer));
   try {
     if (localStorage.getItem(AUTO_KEY) === null) localStorage.setItem(AUTO_KEY, "false");
   } catch {
@@ -159,11 +162,18 @@ export function watchGuest() {
 
 /** Whether the host was online at the last refresh: a canvas edited while it was away syncs when it's back. */
 let hostWasOnline = true;
+/** Whether the guest was a Viewer at the last refresh. */
+let wasViewer = false;
 
 async function refreshGuest() {
   const v = await call<GuestView | null>("guest_view").catch(() => null);
   if (!v) return;
   state.joined = v;
+  const viewer = v.access === "viewer";
+  if (viewer !== wasViewer) {
+    wasViewer = viewer;
+    void import("./canvas/live").then((m) => m.guestViewer(viewer));
+  }
   if (v.host_online !== hostWasOnline) {
     hostWasOnline = v.host_online;
     void import("./canvas/live").then((m) => m.guestHostOnline(v.host_online));
@@ -178,9 +188,13 @@ async function refreshGuest() {
 export function guestBanner(): HTMLElement | null {
   const v = state.joined;
   if (!v) return null;
-  const why = v.removed
-    ? "The host removed you from this room. Leave it to join another."
-    : v.problem
+  const why = v.deleted
+    ? "The host deleted this room. Leave it to join another."
+    : v.left_org
+    ? "You're no longer in the host's organization, so this room is closed to you. Leave it to join another."
+    : v.removed
+      ? "The host removed you from this room. Leave it to join another."
+      : v.problem
       ? v.problem
       : !v.connected
         ? "Can't reach the room right now. Messages you send wait here and go when it's back."
@@ -211,7 +225,7 @@ export function guestFacts(): HTMLElement {
         button("Leave room…", () => ((leaving = true), render()), "link"),
         controlContext("Leave this room"),
       );
-  return h("dl", { class: "facts" }, h("dt", {}, "You"), h("dd", {}, `${v.name}, a guest`), h("dt", {}, "Room"), h("dd", {}, leave));
+  return h("dl", { class: "facts" }, h("dt", {}, "You"), h("dd", {}, `${v.name}, a guest${v.access ? ` · ${v.access[0].toUpperCase()}${v.access.slice(1)}` : ""}`), h("dt", {}, "Room"), h("dd", {}, leave));
 }
 
 async function leaveRoom() {
@@ -249,7 +263,9 @@ export function pendingTurns(p: Project): HTMLElement[] {
     return h(
       "div",
       { class: "msg me pending" },
-      m.context ? selectionTagLine(m.context) : null,
+      m.context
+        ? quotedContext(m.context, { events: () => chat.threads.get(p.id) ?? [], show: (k) => showInChat(p.id, k), choose: () => {} })
+        : null,
       h("div", { class: "bubble" }, m.text),
       h(
         "div",

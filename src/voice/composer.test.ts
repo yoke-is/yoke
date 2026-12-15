@@ -429,3 +429,37 @@ describe("the composer in a narrow window", () => {
     }
   });
 });
+
+describe("marked words in the draft", () => {
+  it("draws the runs `marks` picks out as pills over the typed draft, and redraws as it changes", async () => {
+    const backend: VoiceBackend = {
+      status: async () => ({ available: true, mic: "authorized", settings_link: false, model_ready: true, model_loaded: true, listening: false }),
+      prepare: async () => {},
+      start: async () => "MacBook Microphone",
+      stop: async () => "",
+      openSettings: async () => {},
+      onEvent: async () => () => {},
+    };
+    const prefs = { get: (k: string) => (k === "yoke.voice.mode" ? "send" : null), set: () => {} };
+    const marks = (t: string) => t.split(/(@improver\b)/).filter(Boolean).map((text) => ({ text, mark: text === "@improver" }));
+    const vc = createVoiceComposer({ send: () => {}, backend, prefs, marks });
+    document.body.append(vc.el);
+    await vc.controller.init();
+    const text = vc.el.querySelector("textarea")!;
+    const type = async (value: string) => {
+      text.value = value;
+      text.dispatchEvent(new Event("input"));
+      await flush();
+    };
+    const draft = () => vc.el.querySelector(".vc-ghost-draft")!;
+    await type("@improver please look");
+    expect([...draft().querySelectorAll(".vc-mark")].map((m) => m.textContent)).toEqual(["@improver"]);
+    // The layer's words still match the box exactly, so the pill sits over the typed name.
+    expect(draft().textContent).toBe("@improver please look");
+    await type("@improve please look");
+    expect(draft().querySelectorAll(".vc-mark")).toHaveLength(0);
+    expect(draft().textContent).toBe("@improve please look");
+    vc.destroy();
+    vc.el.remove();
+  });
+});

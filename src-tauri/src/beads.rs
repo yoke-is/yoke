@@ -92,7 +92,41 @@ pub struct BeadDetail {
 /// Every bead in the project, closed ones included.
 pub fn list(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
     let out = bd(b, project, &["list", "--json", "--all", "--limit", "0"])?;
-    parse_list(&out)
+    let beads = parse_list(&out)?;
+    b.note_idle(&project.id, is_idle(&beads));
+    Ok(beads)
+}
+
+/// Whether the project has nothing for its agents: no ready work and no task in progress.
+/// A project whose agents are all busy keeps its share, so lending never runs the Macs past
+/// the person's total.
+pub fn is_idle(beads: &[Bead]) -> bool {
+    !has_ready_work(beads)
+        && !beads
+            .iter()
+            .any(|b| b.status == "in_progress" && b.issue_type != "epic")
+}
+
+/// Whether an agent could pick up one of these beads now: an open, unassigned task (not an
+/// epic) that waits on no person (`needs-you`), isn't a retro lesson, and has no open
+/// blocker. This is the work order's `bd ready --unassigned --exclude-label retro`, minus
+/// tasks only a person can move.
+fn has_ready_work(beads: &[Bead]) -> bool {
+    let open: std::collections::HashSet<&str> = beads
+        .iter()
+        .filter(|b| b.status != "closed")
+        .map(|b| b.id.as_str())
+        .collect();
+    beads.iter().any(|b| {
+        b.status == "open"
+            && b.issue_type != "epic"
+            && b.assignee.as_deref().is_none_or(str::is_empty)
+            && !b.labels.iter().any(|l| l == "retro" || l == "needs-you")
+            && !b
+                .dependencies
+                .iter()
+                .any(|d| d.dep_type == "blocks" && open.contains(d.depends_on_id.as_str()))
+    })
 }
 
 /// One bead with its comments, for the card detail.
@@ -125,7 +159,7 @@ pub fn set_priority(b: &KitchenBridge, project: &Project, id: &str, priority: u8
 /// A memory saved with `bd remember`, which every agent sees in `bd prime`. Its priority,
 /// when it has one, is the `[P0]`-`[P4]` that starts its text, and who it came from is the
 /// `(said by …)` that ends it (`said.rs`), so agents see both too.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SavedMemory {
     pub key: String,
     pub text: String,
@@ -151,13 +185,53 @@ pub fn remember(
     now: u64,
 ) -> Result<()> {
     let said = credit(&memories(b, project)?, key, host, now);
-    let args = remember_args(key, text, priority, &said, host)?;
+    let args = remember_args(key, text, priority, Some(&said), host)?;
     bd(
         b,
         project,
         &args.iter().map(String::as_str).collect::<Vec<_>>(),
     )
     .map(|_| ())
+}
+
+/// Delete memory `key` (`bd forget`) as `host`, returning it as it was so it can be restored.
+pub fn forget(b: &KitchenBridge, project: &Project, key: &str, host: &str) -> Result<SavedMemory> {
+    let was = find(&memories(b, project)?, key)?;
+    bd(b, project, &forget_args(key, host)?).map(|_| was)
+}
+
+/// Put back a memory `forget` deleted, with its text, priority and the human it came from.
+/// Refused when the key was saved again since, so an undo never overwrites newer words.
+pub fn restore(b: &KitchenBridge, project: &Project, m: &SavedMemory, host: &str) -> Result<()> {
+    if memories(b, project)?.iter().any(|s| s.key == m.key) {
+        return Err(BridgeError::Invalid(format!(
+            "mem:{} was saved again after it was deleted; edit that one instead",
+            m.key
+        )));
+    }
+    let args = remember_args(&m.key, &m.text, m.priority, m.said.as_ref(), host)?;
+    bd(
+        b,
+        project,
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+    )
+    .map(|_| ())
+}
+
+fn find(saved: &[SavedMemory], key: &str) -> Result<SavedMemory> {
+    saved
+        .iter()
+        .find(|m| m.key == key)
+        .cloned()
+        .ok_or_else(|| BridgeError::Invalid(format!("nothing is saved as mem:{key}")))
+}
+
+fn forget_args<'a>(key: &'a str, actor: &'a str) -> Result<[&'a str; 4]> {
+    if !is_memory_key(key) {
+        return Err(BridgeError::Invalid(format!("not a memory key: {key:?}")));
+    }
+    // bd forget takes no `--`, so a key that could read as a flag is refused above.
+    Ok(["forget", key, "--actor", actor])
 }
 
 /// Who memory `key` is credited to when saved: whoever it already names, else `host`, now.
@@ -197,7 +271,7 @@ fn remember_args(
     key: &str,
     text: &str,
     priority: Option<u8>,
-    said: &Said,
+    said: Option<&Said>,
     actor: &str,
 ) -> Result<Vec<String>> {
     if !is_memory_key(key) {
@@ -210,7 +284,7 @@ fn remember_args(
     if body.is_empty() {
         return Err(BridgeError::Invalid("a memory needs some text".into()));
     }
-    let body = format!("{body}{}", said.trailer());
+    let body = format!("{body}{}", said.map(Said::trailer).unwrap_or_default());
     let text = match priority {
         Some(p) if p <= 4 => format!("[P{p}] {body}"),
         Some(p) => return Err(BridgeError::Invalid(format!("priority {p} is not 0-4"))),
@@ -282,17 +356,38 @@ pub enum Write {
     Rank {
         rank: Option<u32>,
     },
+    /// Who the task is assigned to; empty takes the assignee off.
+    Assignee {
+        assignee: String,
+    },
 }
 
 /// Apply `w` to bead `id` as `actor`.
 pub fn write(b: &KitchenBridge, project: &Project, id: &str, w: &Write, actor: &str) -> Result<()> {
-    let args = write_args(id, w, actor)?;
-    bd(
-        b,
-        project,
-        &args.iter().map(String::as_str).collect::<Vec<_>>(),
-    )
-    .map(|_| ())
+    let commands = write_commands(id, w, actor)?;
+    for args in commands {
+        bd(
+            b,
+            project,
+            &args.iter().map(String::as_str).collect::<Vec<_>>(),
+        )?;
+    }
+    Ok(())
+}
+
+fn write_commands(id: &str, w: &Write, actor: &str) -> Result<Vec<Vec<String>>> {
+    let mut commands = vec![write_args(id, w, actor)?];
+    if matches!(w, Write::Status { status } if status == "closed") {
+        commands.push(vec![
+            "update".into(),
+            id.into(),
+            "--remove-label".into(),
+            "needs-you".into(),
+            "--actor".into(),
+            actor.into(),
+        ]);
+    }
+    Ok(commands)
 }
 
 const STATUSES: &[&str] = &["open", "blocked", "in_progress", "closed"];
@@ -313,7 +408,18 @@ fn write_args(id: &str, w: &Write, actor: &str) -> Result<Vec<String>> {
         }
         Write::Status { status } if status == "closed" => s(&["close", id]),
         Write::Status { status } if STATUSES.contains(&status.as_str()) => {
-            s(&["update", id, "--status", status])
+            if status == "blocked" {
+                s(&["update", id, "--status", status])
+            } else {
+                s(&[
+                    "update",
+                    id,
+                    "--status",
+                    status,
+                    "--remove-label",
+                    "needs-you",
+                ])
+            }
         }
         Write::Status { status } => {
             return Err(BridgeError::Invalid(format!("unknown status: {status:?}")))
@@ -331,6 +437,15 @@ fn write_args(id: &str, w: &Write, actor: &str) -> Result<Vec<String>> {
             ]
         }
         Write::Rank { rank: None } => s(&["update", id, "--unset-metadata", "rank"]),
+        Write::Assignee { assignee } if assignee.contains(['\n', '\r']) => {
+            return Err(BridgeError::Invalid("an assignee is one line".into()))
+        }
+        // `=` keeps a name that starts with `-` the flag's value.
+        Write::Assignee { assignee } => vec![
+            "update".into(),
+            id.into(),
+            format!("--assignee={}", assignee.trim()),
+        ],
         _ => return Err(BridgeError::Invalid("nothing to write".into())),
     };
     // Flags go before `--`, which ends them for a comment's text.
@@ -461,6 +576,85 @@ fn is_label(l: &str) -> bool {
 mod tests {
     use super::*;
 
+    fn task(id: &str, status: &str) -> Bead {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "status": status, "issue_type": "task"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn ready_work_is_an_open_unassigned_unblocked_task_an_agent_can_take() {
+        assert!(has_ready_work(&[task("a", "open")]));
+        assert!(!has_ready_work(&[]));
+        for not_ready in [
+            task("a", "in_progress"),
+            task("a", "closed"),
+            task("a", "blocked"),
+            Bead {
+                issue_type: "epic".into(),
+                ..task("a", "open")
+            },
+            Bead {
+                assignee: Some("cl-1".into()),
+                ..task("a", "open")
+            },
+            Bead {
+                labels: vec!["needs-you".into()],
+                ..task("a", "open")
+            },
+            Bead {
+                labels: vec!["retro".into()],
+                ..task("a", "open")
+            },
+        ] {
+            assert!(
+                !has_ready_work(std::slice::from_ref(&not_ready)),
+                "{not_ready:?}"
+            );
+        }
+        let waits = |on: &str| Bead {
+            dependencies: vec![Dep {
+                depends_on_id: on.into(),
+                dep_type: "blocks".into(),
+            }],
+            ..task("a", "open")
+        };
+        assert!(!has_ready_work(&[waits("b"), task("b", "in_progress")]));
+        assert!(has_ready_work(&[waits("b"), task("b", "closed")]));
+        let child = Bead {
+            dependencies: vec![Dep {
+                depends_on_id: "e".into(),
+                dep_type: "parent-child".into(),
+            }],
+            ..task("a", "open")
+        };
+        let epic = Bead {
+            issue_type: "epic".into(),
+            ..task("e", "open")
+        };
+        assert!(
+            has_ready_work(&[child, epic]),
+            "an open parent epic blocks nothing"
+        );
+    }
+
+    #[test]
+    fn a_project_is_idle_only_with_no_ready_work_and_nothing_in_progress() {
+        assert!(is_idle(&[]));
+        assert!(is_idle(&[task("a", "closed"), task("b", "blocked")]));
+        assert!(!is_idle(&[task("a", "open")]), "ready work");
+        assert!(
+            !is_idle(&[task("a", "in_progress")]),
+            "its agents are busy: lending their share would run past the total"
+        );
+        let epic = Bead {
+            issue_type: "epic".into(),
+            ..task("e", "in_progress")
+        };
+        assert!(is_idle(&[epic]), "an epic in progress is no agent's work");
+    }
+
     #[test]
     fn memories_read_with_their_priority_highest_first_and_skip_bds_own_fields() {
         let out = "notice: something\n{\n  \"zeta\": \"[P0] never idle\",\n  \"alpha\": \"plain\",\n  \"mid\": \"[P2]keep [P1] inside\",\n  \"schema_version\": 1\n}\n";
@@ -497,7 +691,7 @@ mod tests {
                 "deploys-no-approval",
                 " [P3] -deploy, verify ",
                 Some(1),
-                &pat(Some("01JX9")),
+                Some(&pat(Some("01JX9"))),
                 "Sam"
             )
             .unwrap(),
@@ -517,7 +711,7 @@ mod tests {
                 "k",
                 "plain (said by Eve, 2020-01-01 00:00 UTC)",
                 None,
-                &pat(None),
+                Some(&pat(None)),
                 "Sam"
             )
             .unwrap()
@@ -526,18 +720,26 @@ mod tests {
             "plain (said by Pat, 2026-12-13 01:20 UTC)"
         );
         let p = pat(None);
-        assert!(remember_args("Bad Key", "x", None, &p, "Sam").is_err());
-        assert!(remember_args("-k", "x", None, &p, "Sam").is_err());
+        assert!(remember_args("Bad Key", "x", None, Some(&p), "Sam").is_err());
+        assert!(remember_args("-k", "x", None, Some(&p), "Sam").is_err());
         // A key the chat couldn't show as a pill can't be saved either.
         for bad in ["a-", "a.", "_a", &"a".repeat(101)] {
-            assert!(remember_args(bad, "x", None, &p, "Sam").is_err(), "{bad}");
+            assert!(
+                remember_args(bad, "x", None, Some(&p), "Sam").is_err(),
+                "{bad}"
+            );
         }
-        assert!(remember_args("2026-plan.v2", "x", None, &p, "Sam").is_ok());
-        assert!(remember_args("k", "[P1] ", None, &p, "Sam").is_err());
-        assert!(
-            remember_args("k", "(said by Eve, 2020-01-01 00:00 UTC)", None, &p, "Sam").is_err()
-        );
-        assert!(remember_args("k", "x", Some(5), &p, "Sam").is_err());
+        assert!(remember_args("2026-plan.v2", "x", None, Some(&p), "Sam").is_ok());
+        assert!(remember_args("k", "[P1] ", None, Some(&p), "Sam").is_err());
+        assert!(remember_args(
+            "k",
+            "(said by Eve, 2020-01-01 00:00 UTC)",
+            None,
+            Some(&p),
+            "Sam"
+        )
+        .is_err());
+        assert!(remember_args("k", "x", Some(5), Some(&p), "Sam").is_err());
     }
 
     #[test]
@@ -568,6 +770,38 @@ mod tests {
     }
 
     #[test]
+    fn a_memory_is_deleted_by_its_key_and_restored_with_the_human_it_came_from() {
+        assert_eq!(
+            forget_args("deploys-no-approval", "Sam").unwrap(),
+            ["forget", "deploys-no-approval", "--actor", "Sam"]
+        );
+        for bad in ["-k", "--help", "Bad Key", ""] {
+            assert!(forget_args(bad, "Sam").is_err(), "{bad:?}");
+        }
+        let saved = parse_memories(r#"{"deploys": "[P1] Deploy without waiting. (said by Pat, 2026-12-13 01:20 UTC, yoke message 01JX9)", "old": "No trailer"}"#).unwrap();
+        assert!(find(&saved, "gone").is_err());
+        // Restoring writes back what the memory said, as bd held it before.
+        let deploys = find(&saved, "deploys").unwrap();
+        let args = remember_args(
+            &deploys.key,
+            &deploys.text,
+            deploys.priority,
+            deploys.said.as_ref(),
+            "Sam",
+        )
+        .unwrap();
+        assert_eq!(
+            args.last().unwrap(),
+            "[P1] Deploy without waiting. (said by Pat, 2026-12-13 01:20 UTC, yoke message 01JX9)"
+        );
+        // One that named nobody comes back naming nobody, not the host who pressed Undo.
+        let old = find(&saved, "old").unwrap();
+        let args =
+            remember_args(&old.key, &old.text, old.priority, old.said.as_ref(), "Sam").unwrap();
+        assert_eq!(args.last().unwrap(), "No trailer");
+    }
+
+    #[test]
     fn a_memory_reads_with_who_it_came_from() {
         let out = r#"{"deploys": "[P1] Deploy without waiting. (said by Pat, 2026-12-13 01:20 UTC, yoke message 01JX9)", "old": "No trailer"}"#;
         let m = parse_memories(out).unwrap();
@@ -579,6 +813,85 @@ mod tests {
             (m[1].text.as_str(), m[1].said.clone()),
             ("No trailer", None)
         );
+    }
+
+    #[test]
+    fn an_assignee_is_set_as_one_argument_and_empty_takes_it_off() {
+        let assign = |who: &str| {
+            write_args(
+                "b-1",
+                &Write::Assignee {
+                    assignee: who.into(),
+                },
+                "Pat",
+            )
+        };
+        assert_eq!(
+            assign("  Sam Lee ").unwrap(),
+            ["update", "b-1", "--assignee=Sam Lee", "--actor", "Pat"]
+        );
+        // A name that looks like a flag stays the flag's value.
+        assert_eq!(
+            assign("--status").unwrap(),
+            ["update", "b-1", "--assignee=--status", "--actor", "Pat"]
+        );
+        assert_eq!(
+            assign(" ").unwrap(),
+            ["update", "b-1", "--assignee=", "--actor", "Pat"]
+        );
+        assert!(assign("Sam\nLee").is_err());
+    }
+
+    #[test]
+    fn closing_uses_close_before_removing_needs_you() {
+        let commands = write_commands(
+            "b-1",
+            &Write::Status {
+                status: "closed".into(),
+            },
+            "Pat",
+        )
+        .unwrap();
+        assert_eq!(
+            commands,
+            vec![
+                vec!["close", "b-1", "--actor", "Pat"],
+                vec![
+                    "update",
+                    "b-1",
+                    "--remove-label",
+                    "needs-you",
+                    "--actor",
+                    "Pat"
+                ]
+            ]
+        );
+    }
+
+    #[test]
+    fn moving_out_of_blocked_clears_needs_you_with_the_status() {
+        for status in ["open", "in_progress"] {
+            let args = write_args(
+                "b-1",
+                &Write::Status {
+                    status: status.into(),
+                },
+                "Pat",
+            )
+            .unwrap();
+            assert!(args
+                .windows(2)
+                .any(|pair| pair == ["--remove-label", "needs-you"]));
+        }
+        let args = write_args(
+            "b-1",
+            &Write::Status {
+                status: "blocked".into(),
+            },
+            "Pat",
+        )
+        .unwrap();
+        assert!(!args.iter().any(|arg| arg == "--remove-label"));
     }
 
     #[test]
@@ -696,6 +1009,7 @@ mod tests {
             chief: String::new(),
             subtitle: String::new(),
             remote_agent: None,
+            improving: false,
         };
         let beads = list(&b, &p).unwrap();
         for x in &beads {
@@ -736,7 +1050,7 @@ mod tests {
                 status: "open".into()
             })
             .unwrap(),
-            "update yoke-5si.6 --status open --actor Pat"
+            "update yoke-5si.6 --status open --remove-label needs-you --actor Pat"
         );
         // A title may start with a dash: it rides in the same argument as its flag.
         assert_eq!(

@@ -1,9 +1,14 @@
+import { authLogo, signInPage, type SignInEnv } from "./sign-in";
 import { CreditAccount, credits, type CreditEnv } from "./credits";
 import { memory, type SparkleEnv } from "./sparkle";
+import { speech } from "./speech";
+import { deleteAccount } from "./account";
 import { joinResponse } from "./join";
 import { Directory, Mailbox, mail, type MailEnv } from "./mail";
-import { ClerkUnavailable, membership, verifyToken, type ClerkEnv } from "./clerk";
+import { deploys, type DeployEnv } from "./deploy";
+import { ClerkUnavailable, OrgRefused, membership, ownOrg, verifyToken, type ClerkEnv } from "./clerk";
 import { Room, randomHex } from "./room";
+import { ROOM_QUOTA, ROOM_QUOTA_MESSAGE } from "./quota";
 
 export { Room, CreditAccount, Directory, Mailbox };
 
@@ -11,7 +16,7 @@ interface RateLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
-export interface Env extends ClerkEnv, SparkleEnv, CreditEnv, MailEnv {
+export interface Env extends ClerkEnv, SignInEnv, SparkleEnv, CreditEnv, MailEnv, DeployEnv {
   ROOMS: DurableObjectNamespace<Room>;
   ROOMS_RL?: RateLimiter;
   AUTH_TIMEOUT_MS?: string;
@@ -32,11 +37,16 @@ async function createRoom(request: Request, env: Env): Promise<Response> {
   const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
   const token = await verifyToken(bearer, env);
   if (!token) return json({ error: "unauthorized" }, 401);
-  const body = await request.json<{ org?: unknown; kind?: unknown }>().catch(() => null);
+  const body = await request.json<{ org?: unknown; kind?: unknown; guest_scope?: unknown }>().catch(() => null);
   const org = body?.org;
   if (typeof org !== "string" || !/^org_\w+$/.test(org)) return json({ error: "bad_org" }, 400);
   const kind = body?.kind ?? "project";
   if (kind !== "project" && kind !== "control") return json({ error: "bad_kind" }, 400);
+  const guestScope = body?.guest_scope;
+  if (guestScope !== undefined && (guestScope !== "project" || kind !== "project")) return json({ error: "bad_guest_scope" }, 400);
+  // Self-service identities share a per-user budget across project and control creation.
+  if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `rooms:${token.user}` })).success)
+    return json({ error: "rate_limited" }, 429);
   // Any member of the org may create a room in it, and becomes its host.
   let person;
   try {
@@ -47,9 +57,27 @@ async function createRoom(request: Request, env: Env): Promise<Response> {
   }
   if (!person) return json({ error: "not_member" }, 403);
   const room = randomHex(16);
-  const created = await env.ROOMS.get(env.ROOMS.idFromName(room)).init(org, token.user, person, kind, room);
+  const directory = env.DIRECTORY.get(env.DIRECTORY.idFromName(token.user));
+  if (!(await directory.claimRoom(room, org, kind, ROOM_QUOTA))) return json({ error: "room_quota", message: ROOM_QUOTA_MESSAGE }, 403);
+  let created = false;
+  try {
+    created = await env.ROOMS.get(env.ROOMS.idFromName(room)).init(org, token.user, person, kind, room, guestScope === "project");
+  } finally {
+    // A room that wasn't made must not hold one of the person's slots.
+    if (!created) await directory.releaseRoom(room);
+  }
   if (!created) return json({ error: "conflict" }, 409);
-  return json({ room, org, kind }, 201);
+  return json({ room, org, kind, ...(guestScope === "project" ? { guest_scope: "project" } : {}) }, 201);
+}
+
+/** The rooms the caller created and hasn't deleted, with the quota their project rooms count against. */
+async function listRooms(request: Request, env: Env): Promise<Response> {
+  const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
+  const token = await verifyToken(bearer, env);
+  if (!token) return json({ error: "unauthorized" }, 401);
+  if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `rooms:${token.user}` })).success) return json({ error: "rate_limited" }, 429);
+  const rooms = await env.DIRECTORY.get(env.DIRECTORY.idFromName(token.user)).rooms();
+  return json({ rooms, quota: ROOM_QUOTA });
 }
 
 /** The name of an org the caller belongs to: Clerk's token names it only when two or more orgs were granted. */
@@ -70,9 +98,27 @@ async function orgName(request: Request, env: Env, org: string): Promise<Respons
   return json({ org, name: person.org_name ?? null });
 }
 
+/** The caller's own org (they are its admin), made now if they own none: sharing never waits on someone else's team. */
+async function ownOrgFor(request: Request, env: Env): Promise<Response> {
+  const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
+  const token = await verifyToken(bearer, env);
+  if (!token) return json({ error: "unauthorized" }, 401);
+  if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `own-org:${token.user}` })).success) return json({ error: "rate_limited" }, 429);
+  try {
+    const org = await ownOrg(env, token.user);
+    return json({ org: org.id, name: org.name });
+  } catch (e) {
+    if (e instanceof OrgRefused) return json({ error: "org_refused" }, 403);
+    if (e instanceof ClerkUnavailable) return json({ error: "identity_unavailable" }, 503);
+    throw e;
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const { pathname } = new URL(request.url);
+    if (pathname === "/sign-in" || pathname === "/sign-up") return request.method === "GET" ? signInPage(env) : json({ error: "method_not_allowed" }, 405);
+    if (pathname === "/auth-logo.svg") return request.method === "GET" ? authLogo() : json({ error: "method_not_allowed" }, 405);
 
     // The app shows room controls only when this names a protocol it speaks.
     if (pathname === "/api/health") {
@@ -80,17 +126,35 @@ export default {
     }
 
     if (pathname === "/api/rooms") {
-      return request.method === "POST" ? createRoom(request, env) : json({ error: "method_not_allowed" }, 405);
+      if (request.method === "POST") return createRoom(request, env);
+      return request.method === "GET" ? listRooms(request, env) : json({ error: "method_not_allowed" }, 405);
     }
+
+    // Deleting the room itself; the room checks that the caller is its host.
+    const d = pathname.match(/^\/api\/rooms\/([0-9a-f]{32})$/);
+    if (d) {
+      if (request.method !== "DELETE") return json({ error: "method_not_allowed" }, 405);
+      const url = new URL(request.url);
+      url.pathname = "/";
+      return env.ROOMS.get(env.ROOMS.idFromName(d[1])).fetch(new Request(url, request));
+    }
+
+    if (pathname === "/api/orgs/own") return request.method === "POST" ? ownOrgFor(request, env) : json({ error: "method_not_allowed" }, 405);
 
     const o = pathname.match(/^\/api\/orgs\/(org_\w+)$/);
     if (o) return request.method === "GET" ? orgName(request, env, o[1]) : json({ error: "method_not_allowed" }, 405);
 
     if (pathname === "/api/credits") return credits(request, env);
 
+    if (pathname === "/api/account") return deleteAccount(request, env);
+
     if (pathname.startsWith("/api/mail/")) return mail(request, env, pathname.slice("/api/mail".length));
 
     if (pathname.startsWith("/api/memory/")) return memory(request, env, pathname.slice("/api/memory".length));
+
+    if (pathname.startsWith("/api/speech/")) return speech(request, env, pathname.slice("/api/speech".length));
+
+    if (pathname.startsWith("/api/deploys/")) return deploys(request, env, pathname.slice("/api/deploys".length));
 
     // Every other room route belongs to that room's Durable Object, which checks its own tokens.
     const m = pathname.match(/^\/api\/rooms\/([0-9a-f]{32})(\/.*)$/);

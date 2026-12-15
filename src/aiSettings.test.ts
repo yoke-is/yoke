@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { aiSettings, type AiStatus } from "./aiSettings";
+import { AI_STATUS_EVENT, aiSettings, type AiStatus } from "./aiSettings";
 import type { Call } from "./settings";
 
 const flush = async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); };
@@ -41,6 +41,21 @@ describe("AI Enabled in Settings", () => {
       refresh.click(); await flush();
       expect(view.box().checked).toBe(false);
     } finally { view.close(); }
+  });
+
+  it("announces an AI Enabled switch with its new status, then the status read after it", async () => {
+    const heard = vi.fn();
+    const view = mount(async (cmd, args) => (cmd === "set_ai_enabled" ? !!args?.on : snapshot(true)));
+    try {
+      await flush();
+      document.addEventListener(AI_STATUS_EVENT, heard);
+      view.box().click();
+      await flush();
+      const details = heard.mock.calls.map(([e]) => (e as CustomEvent).detail);
+      expect(details).toHaveLength(2);
+      expect(details[0].enabled).toBe(false);
+      expect(details[1]).toEqual(snapshot(true));
+    } finally { view.close(); document.removeEventListener(AI_STATUS_EVENT, heard); }
   });
 
   it("pauses at zero and resumes when credits return, except for manual Off", async () => {
@@ -142,4 +157,25 @@ describe("AI Enabled in Settings", () => {
     expect(view.box().checked).toBe(false);
     expect(view.balance()).toBe("Credit balance unavailable");
   });
+});
+
+it("announces AI Enabled as it reads and saves it, so Read aloud follows the switch", async () => {
+  let enabled = true;
+  const seen: boolean[] = [];
+  const listen = (e: Event) => seen.push((e as CustomEvent<AiStatus>).detail.enabled);
+  document.addEventListener(AI_STATUS_EVENT, listen);
+  const view = mount(async (cmd, args) => {
+    if (cmd === "set_ai_enabled") { enabled = !!args?.on; return enabled; }
+    return snapshot(enabled);
+  });
+  try {
+    await flush();
+    expect(seen).toEqual([true]);
+    view.box().click();
+    await flush();
+    expect(seen.slice(0, 2)).toEqual([true, false]);
+  } finally {
+    view.close();
+    document.removeEventListener(AI_STATUS_EVENT, listen);
+  }
 });

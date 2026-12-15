@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const call = vi.fn(async (..._a: unknown[]) => null as unknown);
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, subtitle: "the app" };
@@ -18,6 +18,8 @@ const app = {
   state: { role: "host", projects: [p] as unknown[], selected: "p", view: "chat", mode: { kind: "view" } as { kind: string }, status: new Map(), loadError: null },
 };
 vi.mock("../app", () => app);
+// Agent rows start a page-wide preview poll; stop it before this file's DOM is torn down.
+afterEach(async () => (await import("./agentPreview")).stopPreviews());
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const answers = (over: Record<string, unknown> = {}) =>
@@ -70,8 +72,8 @@ describe("agent instructions from the ⋯ menu", () => {
     more(rowOf(m.panel(), "app"))!.click();
     const open = m.panel();
     expect(more(rowOf(open, "app"))!.getAttribute("aria-expanded")).toBe("true");
-    expect([...open.querySelectorAll("[role=menuitem]")].map((b) => b.textContent)).toEqual(["Edit instructions", "Reset to default", "Retire"]);
-    itemOf(open, "Edit instructions").click();
+    expect([...open.querySelectorAll("[role=menuitem]")].map((b) => b.textContent)).toEqual(["Instructions", "Reset instructions", "Retire"]);
+    itemOf(open, "Instructions").click();
     // The menu closes when an item is chosen.
     expect(m.panel().querySelector(".agent-menu")).toBeNull();
     const d = m.overlay()!;
@@ -93,12 +95,12 @@ describe("agent instructions from the ⋯ menu", () => {
     answers();
     const m = await modules();
     more(rowOf(m.panel(), "app"))!.click();
-    itemOf(m.panel(), "Reset to default").click();
+    itemOf(m.panel(), "Reset instructions").click();
     const d = m.overlay()!;
     await tick();
     const box = d.querySelector("textarea")!;
     expect([box.value, box.readOnly]).toEqual(["The default.\n", true]);
-    expect(d.querySelector<HTMLButtonElement>("button[type=submit]")!.textContent).toBe("Reset to default");
+    expect(d.querySelector<HTMLButtonElement>("button[type=submit]")!.textContent).toBe("Reset");
     d.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
     await tick();
     expect(call).toHaveBeenCalledWith("agent_instructions_reset", { id: "p", cook: "app" });
@@ -110,11 +112,11 @@ describe("agent instructions from the ⋯ menu", () => {
     answers({ agent_instructions: { text: "The default.\n", own: false, applies: "Applies when the agent next starts.", locked: why } });
     const m = await modules();
     more(rowOf(m.panel(), "app"))!.click();
-    itemOf(m.panel(), "Edit instructions").click();
+    itemOf(m.panel(), "Instructions").click();
     const d = m.overlay()!;
     await tick();
     expect(d.textContent).toContain(why);
-    expect(d.textContent).toContain("app has no instructions of its own yet");
+    expect(d.textContent).toContain("No custom instructions; copy of Settings defaults.");
     expect(d.querySelector<HTMLButtonElement>("button[type=submit]")!.disabled).toBe(true);
     expect(d.querySelector("textarea")!.readOnly).toBe(true);
   });
@@ -127,7 +129,7 @@ describe("agent instructions from the ⋯ menu", () => {
     });
     const m = await modules();
     more(rowOf(m.panel(), "app"))!.click();
-    itemOf(m.panel(), "Edit instructions").click();
+    itemOf(m.panel(), "Instructions").click();
     const d = m.overlay()!;
     await tick();
     expect(d.textContent).toContain("Couldn't load app's instructions: can't reach box");
@@ -160,7 +162,7 @@ describe("Settings: instructions for new agents", () => {
           : null,
     );
     const { settingsView } = await import("../settings");
-    const el = settingsView(settingsCall as never, () => {});
+    const el = settingsView(settingsCall as never);
     await tick();
     const box = el.querySelector<HTMLTextAreaElement>("textarea[name=instructions]")!;
     expect(box.value).toBe("The default.\n");

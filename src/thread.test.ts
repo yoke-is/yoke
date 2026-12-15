@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, CONCIERGE, authorName, mayNameBeads, queuedBehind, mergePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent, beadMentions, OPENING_QUESTION } from "./thread";
+import { cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, CONCIERGE, authorName, mayNameBeads, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent, beadMentions, OPENING_QUESTION } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -26,7 +26,7 @@ describe("route", () => {
     expect(to("@pool-house-imac hi", yoke, all)).toBe("I");
   });
   it("names an unnamed Concierge \"Concierge\", never after its project, and @Concierge means this project's", () => {
-    const other: Project = { ...plain, id: "Q", name: "Zight M&A" };
+    const other: Project = { ...plain, id: "Q", name: "Hooli Labs" };
     expect(mentionables([other])[0]).toEqual({ handle: "Concierge", project: "Q", label: "Concierge" });
     expect(to("@Concierge hi", plain, [other, plain])).toBe("P");
     expect(to("@Concierge hi", other, [other, plain])).toBe("Q");
@@ -420,32 +420,54 @@ describe("messages that wait on the person's answer", () => {
     const toCook: ChatEvent = { type: "sent", id: "c", at: 1, text: "q", to: "p", label: "app", cook: "app" };
     const posted: ChatEvent = { type: "posted", id: "o1", at: 5, file: "o1.md", text: ask };
     const bot: ChatEvent = { type: "bot", id: "b", at: 6, alias: "grok", role: "bot", from: "Grok", text: ask };
-    expect([...askersWaiting([toCook, sent("m", 2), reply("c", 3, ask), bot], HOST)]).toEqual(["app"]);
-    expect([...askersWaiting([sent("m", 1), reply("m", 2, ask)], HOST)]).toEqual([CONCIERGE]);
-    expect([...askersWaiting([toCook, posted], HOST)]).toEqual([CONCIERGE]);
+    expect([...askersWaiting([toCook, sent("m", 2), reply("c", 3, ask), bot], HOST, new Set())]).toEqual(["app"]);
+    expect([...askersWaiting([sent("m", 1), reply("m", 2, ask)], HOST, new Set())]).toEqual([CONCIERGE]);
+    expect([...askersWaiting([toCook, posted], HOST, new Set())]).toEqual([CONCIERGE]);
     // Answered by writing again, or never marked: no one waits.
-    expect(askersWaiting([toCook, reply("c", 3, ask), sent("n", 4)], HOST).size).toBe(0);
-    expect(askersWaiting([toCook, reply("c", 3, "Done.")], HOST).size).toBe(0);
+    expect(askersWaiting([toCook, reply("c", 3, ask), sent("n", 4)], HOST, new Set()).size).toBe(0);
+    expect(askersWaiting([toCook, reply("c", 3, "Done.")], HOST, new Set()).size).toBe(0);
     // An answer whose message isn't in the thread: not guessed at.
-    expect(askersWaiting([reply("gone", 3, ask)], HOST).size).toBe(0);
+    expect(askersWaiting([reply("gone", 3, ask)], HOST, new Set()).size).toBe(0);
   });
 
   it("counts marked answers, posts and bot replies newer than the viewer's last message", () => {
     const posted: ChatEvent = { type: "posted", id: "o1", at: 5, file: "o1.md", text: ask };
     const bot: ChatEvent = { type: "bot", id: "b", at: 6, alias: "grok", role: "bot", from: "Grok", text: ask };
-    expect(waitingOnYou([sent("m", 1), reply("m", 2, ask), posted, bot], HOST)).toBe(3);
+    expect(waitingOnYou([sent("m", 1), reply("m", 2, ask), posted, bot], HOST, new Set())).toBe(3);
     // A progress note or an unmarked answer doesn't wait on anyone.
-    expect(waitingOnYou([sent("m", 1), reply("m", 2, ask, false), reply("m", 3, "Done.")], HOST)).toBe(0);
+    expect(waitingOnYou([sent("m", 1), reply("m", 2, ask, false), reply("m", 3, "Done.")], HOST, new Set())).toBe(0);
     // Writing in the thread again answers what came before.
-    expect(waitingOnYou([sent("m", 1), reply("m", 2, ask), sent("n", 3)], HOST)).toBe(0);
+    expect(waitingOnYou([sent("m", 1), reply("m", 2, ask), sent("n", 3)], HOST, new Set())).toBe(0);
     // Thread order decides, whatever the clocks say.
-    expect(waitingOnYou([sent("m", 9), reply("m", 2, ask)], HOST)).toBe(1);
-    expect(waitingOnYou([reply("m", 9, ask), sent("n", 2)], HOST)).toBe(0);
+    expect(waitingOnYou([sent("m", 9), reply("m", 2, ask)], HOST, new Set())).toBe(1);
+    expect(waitingOnYou([reply("m", 9, ask), sent("n", 2)], HOST, new Set())).toBe(0);
     // Asking a bot counts as writing; a guest asking one doesn't.
     const meBot = (author?: Author): ChatEvent => ({ type: "bot", id: "x", at: 4, alias: "grok", role: "me", from: "me", text: "@grok hm", author });
-    expect(waitingOnYou([reply("m", 2, ask), meBot()], HOST)).toBe(0);
-    expect(waitingOnYou([reply("m", 2, ask), meBot({ id: "u1", name: "Sam", role: "guest" })], HOST)).toBe(1);
+    expect(waitingOnYou([reply("m", 2, ask), meBot()], HOST, new Set())).toBe(0);
+    expect(waitingOnYou([reply("m", 2, ask), meBot({ id: "u1", name: "Sam", role: "guest" })], HOST, new Set())).toBe(1);
     // A guest's message isn't the host's answer.
-    expect(waitingOnYou([sent("m", 1), reply("m", 2, ask), sent("g", 3, { id: "u1", name: "Sam", role: "guest" })], HOST)).toBe(1);
+    expect(waitingOnYou([sent("m", 1), reply("m", 2, ask), sent("g", 3, { id: "u1", name: "Sam", role: "guest" })], HOST, new Set())).toBe(1);
+  });
+});
+
+describe("takePolled", () => {
+  const post = (id: string): ChatEvent => ({ type: "posted", id, at: 1, file: `${id}.md`, text: id });
+  it("extends the held copy with what followed its cursor", () => {
+    const held = { cursor: 10, events: [post("a")] };
+    const r = takePolled(held, held, { events: [post("b")], errors: [], cursor: 20, full: false });
+    expect(r.copy?.map((e) => e.id)).toEqual(["a", "b"]);
+    expect(r.held).toEqual({ cursor: 20, events: r.copy });
+    expect(takePolled(held, held, { events: [], errors: [], cursor: 10, full: false })).toEqual({ copy: null, held });
+  });
+  it("drops an answer to a cursor a newer poll already moved on", () => {
+    const old = { cursor: 10, events: [post("a")] };
+    const now = { cursor: 20, events: [post("a"), post("b")] };
+    expect(takePolled(now, old, { events: [post("b")], errors: [], cursor: 20, full: false })).toEqual({ copy: null, held: now });
+  });
+  it("takes a whole thread as the copy, held only with a cursor", () => {
+    const held = { cursor: 10, events: [post("a")] };
+    expect(takePolled(held, held, { events: [post("x")], errors: [], cursor: 5, full: true })).toEqual({ copy: [post("x")], held: { cursor: 5, events: [post("x")] } });
+    // A guest's room has no cursor to give.
+    expect(takePolled(held, held, { events: [post("x")], errors: [], cursor: null, full: true }).held).toBeUndefined();
   });
 });
