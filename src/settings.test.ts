@@ -332,3 +332,38 @@ describe("Settings > Agents: an accepted update", () => {
     expect(el.textContent).toContain("unsaved edits");
   });
 });
+
+describe("Settings switch threshold", () => {
+  it("shows the saved threshold, and saves a new one or Off", async () => {
+    let saved = 90;
+    const call = vi.fn(async (cmd: string, a?: Record<string, unknown>) => {
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, switch_at: saved, guidelines: "", instructions: "" };
+      if (cmd === "set_switch_at") saved = Number(a?.percent);
+      if (cmd === "accounts_list") return [];
+      return null;
+    }) as never;
+    const { closeSettings, settingsView } = await import("./settings");
+    closeSettings();
+    const el = settingsView(call);
+    document.body.append(el);
+    try {
+      await flush();
+      const pick = () => el.querySelector<HTMLSelectElement>('select[name="switch_at"]')!;
+      expect(pick().closest("section")?.querySelector("h2")?.textContent).toBe("Usage limits");
+      expect([pick().value, [...pick().options].map((o) => o.textContent)]).toEqual(["90", ["Off", "70%", "80%", "85%", "90%", "95%"]]);
+      pick().value = "80";
+      pick().dispatchEvent(new Event("change"));
+      await flush();
+      expect([saved, pick().value]).toEqual([80, "80"]);
+      expect(el.textContent).toContain("Yoke will move running agents at 80% of an account's limit.");
+      pick().value = "0";
+      pick().dispatchEvent(new Event("change"));
+      await flush();
+      expect([saved, pick().value]).toEqual([0, "0"]);
+      expect(el.textContent).toContain("Yoke will move only agents already paused on a limit.");
+    } finally {
+      closeSettings();
+      el.remove();
+    }
+  });
+});
