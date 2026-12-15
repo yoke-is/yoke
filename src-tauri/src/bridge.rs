@@ -492,6 +492,27 @@ impl KitchenBridge {
         Ok(on)
     }
 
+    /// Set the switch threshold (from Settings): a percent from 50 to 99, or 0 for off. The
+    /// choice takes effect only once it is saved.
+    pub fn set_switch_at(&self, percent: u8) -> Result<u8> {
+        if percent != 0 && !(50..=99).contains(&percent) {
+            return Err(BridgeError::Invalid(format!(
+                "the switch threshold is 50% to 99%, or off; not {percent}%"
+            )));
+        }
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. The switch threshold wasn't changed.".into(),
+            ));
+        }
+        let mut c = self.config.lock().unwrap();
+        let mut next = c.clone();
+        next.switch_at = Some(percent);
+        self.save_config(&next)?;
+        *c = next;
+        Ok(percent)
+    }
+
     /// Persist the person's preference only after its config write succeeds.
     pub fn set_ai_enabled(&self, on: bool) -> Result<bool> {
         if !self.persist {
@@ -4559,6 +4580,26 @@ esac
         fs::create_dir(&file).unwrap();
         assert!(b.set_ai_enabled(false).is_err());
         assert!(!b.config().no_ai_enabled);
+    }
+
+    #[test]
+    fn switch_threshold_defaults_to_90_turns_off_and_keeps_the_old_choice_on_a_failed_save() {
+        let rig = Rig::new();
+        let b = &rig.bridge;
+        assert_eq!(b.config().switch_at(), Some(90));
+        assert_eq!(b.set_switch_at(80).unwrap(), 80);
+        assert_eq!(b.store().load_config().unwrap().switch_at(), Some(80));
+        b.set_switch_at(0).unwrap();
+        assert_eq!(b.store().load_config().unwrap().switch_at(), None);
+        for bad in [1, 49, 100, 200] {
+            assert!(b.set_switch_at(bad).is_err(), "{bad}");
+        }
+        assert_eq!(b.config().switch_at(), None);
+        let file = b.store().dir().join("config.json");
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        assert!(b.set_switch_at(95).is_err());
+        assert_eq!(b.config().switch_at(), None);
     }
 
     #[test]

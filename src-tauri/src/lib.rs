@@ -318,6 +318,7 @@ const GUEST_SAFE: &[&str] = &[
     "set_guidelines",
     "set_replacements",
     "set_auto_update",
+    "set_switch_at",
     "app_version",
     "report_preview",
     "report_send",
@@ -1658,6 +1659,8 @@ struct SettingsView {
     bots: bots::BotSettings,
     tools: store::ToolPaths,
     auto_update: bool,
+    /// The percent of an account's limit at which running agents move; 0 when off.
+    switch_at: u8,
     guidelines: String,
     risk_levels: risk::Definitions,
     risk_levels_error: Option<String>,
@@ -1687,12 +1690,14 @@ async fn capacity_estimate(b: State<'_, Bridge>) -> R<capacity::Estimate> {
 async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
     blocking(&b, |b| {
         let c = b.config();
+        let switch_at = c.switch_at().unwrap_or(0);
         let (table, moved) = replacements::load_or_move_aside(b.store().dir())?;
         let (risk_levels, risk_levels_error) = risk::for_settings(b.store().dir());
         Ok(SettingsView {
             bots: bots::load(b.store())?,
             tools: c.tools,
             auto_update: !c.no_auto_update,
+            switch_at,
             guidelines: b.store().guidelines_or_empty(),
             risk_levels,
             risk_levels_error,
@@ -1792,6 +1797,11 @@ async fn set_replacements(
 #[tauri::command]
 async fn set_auto_update(b: State<'_, Bridge>, on: bool) -> R<bool> {
     blocking(&b, move |b| Ok(b.set_auto_update(on)?)).await
+}
+
+#[tauri::command]
+async fn set_switch_at(b: State<'_, Bridge>, percent: u8) -> R<u8> {
+    blocking(&b, move |b| Ok(b.set_switch_at(percent)?)).await
 }
 
 #[tauri::command]
@@ -3841,6 +3851,7 @@ pub fn run() {
             account_signin_name,
             account_signin_cancel,
             set_auto_update,
+            set_switch_at,
             updater::app_version,
             report::report_preview,
             report::report_send,

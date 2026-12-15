@@ -1,4 +1,5 @@
-//! Moving agents paused on a usage limit to another signed-in account of the
+//! Moving agents paused on a usage limit, or still running on an account that
+//! reached the host's switch threshold, to another signed-in account of the
 //! same person, one agent at a time. The automatic watcher and the banner's
 //! "Move paused agents" button both run [`move_next`]; each move is written to
 //! `limit-moves.jsonl` with its old and new account labels (never an email or a
@@ -20,6 +21,10 @@ const LOG: &str = "limit-moves.jsonl";
 
 /// An agent's usage on its account must be under this for it to take a moved agent.
 const ROOM_BELOW: f64 = 80.0;
+
+/// The share of an account's limit at which the watcher moves its running agents, unless the
+/// host picked another or turned it off in Settings.
+pub const SWITCH_AT_DEFAULT: u8 = 90;
 
 /// One agent as the planner sees it.
 #[derive(Debug, Clone, PartialEq)]
@@ -51,6 +56,10 @@ pub struct Move {
     /// The agent's name after the move, when a replacement took over under a new one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renamed: Option<String>,
+    /// How full the old account was, in percent, when a still-running agent was moved off it at
+    /// the switch threshold; `None` for an agent paused on its limit and for a move back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_percent: Option<u8>,
 }
 
 impl Move {
@@ -96,41 +105,89 @@ fn used(a: &AccountView, now: i64) -> Option<f64> {
     )
 }
 
-/// The next agent to move and where, or `None`. A candidate is a Claude agent
-/// paused on a limit whose owner is `me`; it goes to another signed-in Claude
-/// account with room (most room first, an unread one last), never one whose
-/// monthly spend cap is as full as a window without room, nor one whose
-/// agents are paused on a limit too, and never one whose signed-in email
-/// changed from the one Yoke first saw there (someone else's login).
+/// How full `a` is at `now`: its most-used running window or its monthly spend cap, whichever
+/// is fuller; `None` with neither read.
+fn fullness(a: &Listed, now: i64) -> Option<f64> {
+    let spend = a.spend.and_then(|s| s.used_percent);
+    match (used(&a.view, now), spend) {
+        (Some(x), Some(y)) => Some(x.max(y)),
+        (x, y) => x.or(y),
+    }
+}
+
+/// [`pick_at`] without the switch threshold: only agents paused on a limit.
 pub fn pick(cooks: &[Cook], accts: &[Listed], me: Option<&Who>, now: i64) -> Option<Move> {
+    pick_at(cooks, accts, me, now, None)
+}
+
+/// The next agent to move and where, or `None`. A candidate is a Claude agent
+/// whose owner is `me` and that is paused on a limit or, with `switch_at` set, still
+/// running on an account at least that full (paused ones first, then the fullest
+/// account's). It goes to another signed-in Claude account with room (most room
+/// first, an unread one last), never one whose monthly spend cap is as full as a
+/// window without room, nor one whose agents are paused on a limit too, and never
+/// one whose signed-in email changed from the one Yoke first saw there (someone
+/// else's login). With `switch_at` set, room also means under that threshold, so a
+/// moved agent never lands where it would be moved again.
+pub fn pick_at(
+    cooks: &[Cook],
+    accts: &[Listed],
+    me: Option<&Who>,
+    now: i64,
+    switch_at: Option<f64>,
+) -> Option<Move> {
     let me = me?;
+    let room = switch_at.map_or(ROOM_BELOW, |s| s.min(ROOM_BELOW));
     let hit: Vec<&Cook> = cooks
         .iter()
         .filter(|c| c.paused.as_deref().is_some_and(is_limit_pause))
         .collect();
     let full: BTreeSet<String> = hit.iter().map(|c| account_of(c)).collect();
+    let fullness_of = |c: &Cook| {
+        let id = account_of(c);
+        accts
+            .iter()
+            .find(|a| a.view.account.id == id)
+            .and_then(|a| fullness(a, now))
+    };
+    let mut over: Vec<(&Cook, f64)> = match switch_at {
+        Some(at) => cooks
+            .iter()
+            .filter(|c| c.paused.is_none())
+            .filter_map(|c| fullness_of(c).filter(|f| *f >= at).map(|f| (c, f)))
+            .collect(),
+        None => Vec::new(),
+    };
+    over.sort_by(|x, y| y.1.total_cmp(&x.1));
     let mut targets: Vec<(&AccountView, f64)> = accts
         .iter()
         .filter(|a| {
             a.spend
                 .and_then(|s| s.used_percent)
-                .is_none_or(|p| p < ROOM_BELOW)
+                .is_none_or(|p| p < room)
         })
         .map(|a| &a.view)
         .filter(|a| a.account.provider == "claude" && a.logged_in && a.warning.is_none())
         .filter(|a| !full.contains(&a.account.id))
         .filter_map(|a| match used(a, now) {
-            Some(u) if u < ROOM_BELOW => Some((a, u)),
+            Some(u) if u < room => Some((a, u)),
             Some(_) => None,
             None => Some((a, f64::INFINITY)),
         })
         .collect();
     targets.sort_by(|x, y| x.1.total_cmp(&y.1));
     let to = targets.first()?.0;
-    let cook = hit.into_iter().find(|c| {
+    let movable = |c: &Cook| {
         c.backend.as_deref().unwrap_or("claude") == "claude"
             && c.owner.as_ref().is_some_and(|o| same_person(o, me))
-    })?;
+    };
+    let (cook, at_percent) = match hit.into_iter().find(|c| movable(c)) {
+        Some(c) => (c, None),
+        None => over
+            .into_iter()
+            .find(|(c, _)| movable(c))
+            .map(|(c, f)| (c, Some(f.round().clamp(0.0, 100.0) as u8)))?,
+    };
     let from = account_of(cook);
     let from_label = accts
         .iter()
@@ -145,6 +202,7 @@ pub fn pick(cooks: &[Cook], accts: &[Listed], me: Option<&Who>, now: i64) -> Opt
         to_label: to.account.label.clone(),
         active: cook.active.clone(),
         renamed: None,
+        at_percent,
     })
 }
 
@@ -167,6 +225,10 @@ pub trait Mover {
     }
     /// The planner's inputs, read now.
     fn read(&self) -> Result<(Vec<Cook>, Vec<Listed>, Option<Who>)>;
+    /// The host's switch threshold in percent; `None` when it is off.
+    fn switch_at(&self) -> Option<f64> {
+        None
+    }
     /// Move one agent: kitchen's own move when it has one, else [`rehire`]. Returns the
     /// agent's new name when a replacement took over under one.
     fn apply(&self, m: &Move) -> Result<Option<String>>;
@@ -183,8 +245,10 @@ pub enum Outcome {
     Stopped,
 }
 
-/// Move at most one paused agent. Stop is checked before reading and again just
-/// before acting, so a Stop pressed meanwhile still prevents the move.
+/// Move at most one agent. Stop is checked before reading and again just before
+/// acting, so a Stop pressed meanwhile still prevents the move. Only the watcher
+/// (`auto`) moves running agents at the switch threshold; the Move paused agents
+/// button moves paused ones only.
 pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
     if m.stopped() {
         return Ok(Outcome::Stopped);
@@ -195,7 +259,8 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
         let held = m.held()?;
         cooks.retain(|c| !held.contains(&(c.project.clone(), c.name.clone())));
     }
-    let Some(mv) = pick(&cooks, &accts, me.as_ref(), now) else {
+    let switch_at = if how == "auto" { m.switch_at() } else { None };
+    let Some(mv) = pick_at(&cooks, &accts, me.as_ref(), now, switch_at) else {
         return Ok(Outcome::Nothing);
     };
     if m.stopped() {
@@ -231,7 +296,7 @@ pub fn log_move(store: &Store, m: &Move, how: &str, at: i64) -> Result<()> {
         "from": m.from, "from_label": m.from_label, "to": m.to, "to_label": m.to_label,
     });
     if how == "failed" {
-        line["outcome"] = format!("{} stays paused on {}", m.cook, m.from_label).into();
+        line["outcome"] = format!("{} {} {}", m.cook, stays(m), m.from_label).into();
     } else {
         line["undo"] = format!("move {} back to {}", m.name_after(), m.from_label).into();
         if let Some(r) = &m.renamed {
@@ -366,6 +431,7 @@ pub fn move_back(m: &dyn Mover, last: &Move) -> Result<Outcome> {
         to_label: last.from_label.clone(),
         active: cook.active.clone(),
         renamed: None,
+        at_percent: None,
     };
     if m.stopped() {
         return Ok(Outcome::Stopped);
@@ -375,14 +441,27 @@ pub fn move_back(m: &dyn Mover, last: &Move) -> Result<Outcome> {
     Ok(Outcome::Moved { moved: back })
 }
 
+/// Where a move that didn't happen leaves its agent.
+fn stays(m: &Move) -> &'static str {
+    if m.at_percent.is_some() {
+        "stays on"
+    } else {
+        "stays paused on"
+    }
+}
+
 /// The ticket a re-hired agent starts with: what it replaces and where to pick up.
 pub fn handoff_text(m: &Move) -> String {
     let work = m.active.as_deref().map_or_else(
         || "It had no open ticket.".to_string(),
         |t| format!("Its open ticket was {t}: read that ticket and its notes, then finish it."),
     );
+    let why = m.at_percent.map_or_else(
+        || "paused on the usage limit of".to_string(),
+        |p| format!("had used {p}% of the usage limit of"),
+    );
     format!(
-        "You take over from {cook}, which paused on the usage limit of account \"{from}\" and was moved to account \"{to}\". {work} Check the git worktree and beads it was using before changing anything.",
+        "You take over from {cook}, which {why} account \"{from}\" and was moved to account \"{to}\". {work} Check the git worktree and beads it was using before changing anything.",
         cook = m.cook,
         from = m.from_label,
         to = m.to_label,
@@ -406,8 +485,10 @@ pub fn rehire(h: &dyn Hands, m: &Move) -> Result<String> {
     let name = free_name(&m.cook, &h.names()?);
     let stays = |why: String| {
         failed(&format!(
-            "{} stays paused on \"{}\": its replacement couldn't start ({why})",
-            m.cook, m.from_label
+            "{} {} \"{}\": its replacement couldn't start ({why})",
+            m.cook,
+            stays(m),
+            m.from_label
         ))
     };
     match h.hire(&name) {
@@ -476,6 +557,10 @@ impl Mover for Live<'_> {
 
     fn held(&self) -> Result<BTreeSet<(String, String)>> {
         held_agents(self.b.store())
+    }
+
+    fn switch_at(&self) -> Option<f64> {
+        self.b.config().switch_at().map(f64::from)
     }
 
     /// Agents of this Mac's projects (saved accounts are for agents on this Mac), with the
@@ -687,7 +772,7 @@ pub fn now_secs() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-/// How often the watcher looks for a limit-paused agent to move.
+/// How often the watcher looks for an agent to move.
 pub const WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[cfg(test)]
@@ -975,6 +1060,158 @@ mod tests {
     }
 
     #[test]
+    fn moves_a_running_agent_once_its_account_reaches_the_switch_threshold() {
+        let accts = [
+            acct("claude-default", "Main", Some(92.0)),
+            acct("w", "Work", Some(40.0)),
+        ];
+        let eng = [cook("eng", None, None, Some(me()))];
+        let m = pick_at(&eng, &accts, Some(&me()), NOW, Some(90.0)).unwrap();
+        assert_eq!(
+            (m.cook.as_str(), m.to.as_str(), m.at_percent),
+            ("eng", "w", Some(92))
+        );
+        // Off, below the threshold, or paused for another reason: it stays.
+        assert_eq!(pick_at(&eng, &accts, Some(&me()), NOW, None), None);
+        assert_eq!(pick_at(&eng, &accts, Some(&me()), NOW, Some(95.0)), None);
+        let other = [cook("eng", None, Some("exceed context limit"), Some(me()))];
+        assert_eq!(pick_at(&other, &accts, Some(&me()), NOW, Some(90.0)), None);
+        // Never someone else's running agent.
+        let theirs = Who {
+            name: "Sam".into(),
+            user_id: Some("u2".into()),
+        };
+        let sams = [cook("eng", None, None, Some(theirs))];
+        assert_eq!(pick_at(&sams, &accts, Some(&me()), NOW, Some(90.0)), None);
+    }
+
+    #[test]
+    fn a_full_monthly_cap_counts_toward_the_switch_threshold() {
+        let mut main = acct("claude-default", "Main", Some(10.0));
+        main.spend = Some(crate::spend::Spend {
+            used_percent: Some(91.0),
+            as_of: NOW,
+        });
+        let accts = [main, acct("w", "Work", Some(40.0))];
+        let m = pick_at(
+            &[cook("eng", None, None, Some(me()))],
+            &accts,
+            Some(&me()),
+            NOW,
+            Some(90.0),
+        )
+        .unwrap();
+        assert_eq!(m.at_percent, Some(91));
+    }
+
+    #[test]
+    fn a_paused_agent_moves_before_a_running_one_and_the_fullest_running_one_first() {
+        let accts = [
+            acct("claude-default", "Main", Some(95.0)),
+            acct("a", "Alt", Some(91.0)),
+            acct("w", "Work", Some(10.0)),
+        ];
+        let calm = cook("calm", Some("a"), None, Some(me()));
+        let busy = cook("busy", None, None, Some(me()));
+        let stuck = cook("stuck", Some("a"), Some(SPEND), Some(me()));
+        let first = |cooks: &[Cook]| pick_at(cooks, &accts, Some(&me()), NOW, Some(90.0)).unwrap();
+        assert_eq!(first(&[calm.clone(), busy.clone(), stuck]).cook, "stuck");
+        assert_eq!(first(&[calm, busy]).cook, "busy");
+    }
+
+    #[test]
+    fn a_low_switch_threshold_also_lowers_the_room_a_new_account_needs() {
+        // At 70%, Work (75%) would itself be over the threshold: moving there would move it again.
+        let accts = [
+            acct("claude-default", "Main", Some(78.0)),
+            acct("w", "Work", Some(75.0)),
+        ];
+        let eng = [cook("eng", None, None, Some(me()))];
+        assert_eq!(pick_at(&eng, &accts, Some(&me()), NOW, Some(70.0)), None);
+        let roomy = [accts[0].clone(), acct("w", "Work", Some(65.0))];
+        assert_eq!(
+            pick_at(&eng, &roomy, Some(&me()), NOW, Some(70.0)).map(|m| m.to),
+            Some("w".to_string())
+        );
+    }
+
+    /// A Mover whose only agent is running on a 95% account.
+    struct Running {
+        switch_at: Option<f64>,
+        applied: RefCell<Vec<Move>>,
+    }
+
+    impl Mover for Running {
+        fn stopped(&self) -> bool {
+            false
+        }
+        fn read(&self) -> Result<(Vec<Cook>, Vec<Listed>, Option<Who>)> {
+            Ok((
+                vec![cook("eng", None, None, Some(me()))],
+                vec![
+                    acct("claude-default", "Main", Some(95.0)),
+                    acct("w", "Work", Some(5.0)),
+                ],
+                Some(me()),
+            ))
+        }
+        fn switch_at(&self) -> Option<f64> {
+            self.switch_at
+        }
+        fn apply(&self, m: &Move) -> Result<Option<String>> {
+            self.applied.borrow_mut().push(m.clone());
+            Ok(None)
+        }
+        fn log(&self, _: &Move, _: &str) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn only_the_watcher_moves_running_agents_and_only_while_the_threshold_is_on() {
+        let on = Running {
+            switch_at: Some(90.0),
+            applied: RefCell::default(),
+        };
+        assert!(matches!(
+            move_next(&on, NOW, "button").unwrap(),
+            Outcome::Nothing
+        ));
+        assert!(matches!(
+            move_next(&on, NOW, "auto").unwrap(),
+            Outcome::Moved { .. }
+        ));
+        assert_eq!(on.applied.borrow()[0].at_percent, Some(95));
+        let off = Running {
+            switch_at: None,
+            applied: RefCell::default(),
+        };
+        assert!(matches!(
+            move_next(&off, NOW, "auto").unwrap(),
+            Outcome::Nothing
+        ));
+    }
+
+    #[test]
+    fn a_running_agents_move_says_how_full_its_account_was_not_that_it_paused() {
+        let m = Move {
+            at_percent: Some(91),
+            active: Some("t1".into()),
+            ..eng_to_work()
+        };
+        assert!(
+            handoff_text(&m).contains("which had used 91% of the usage limit of account \"Main\"")
+        );
+        assert!(!handoff_text(&m).contains("paused"));
+        assert!(handoff_text(&eng_to_work()).contains("which paused on the usage limit"));
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        log_move(&store, &m, "failed", NOW).unwrap();
+        let log = std::fs::read_to_string(dir.path().join(LOG)).unwrap();
+        assert!(log.contains("\"outcome\":\"eng stays on Main\""), "{log}");
+    }
+
+    #[test]
     fn stop_halts_it_before_reading_and_before_acting() {
         let f = fake(true, false);
         assert_eq!(move_next(&f, NOW, "auto").unwrap(), Outcome::Stopped);
@@ -1083,6 +1320,7 @@ mod tests {
             to_label: "Work".into(),
             active: None,
             renamed: None,
+            at_percent: None,
         }
     }
 
