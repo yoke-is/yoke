@@ -567,6 +567,9 @@ fn shut_saved(dir: &Path, relay: &str, mut h: HostRoom) -> Result<(), String> {
     }
 }
 
+/// Sharing found no signed-in person (a saved session that stopped working reads as none).
+pub const SIGN_IN_FIRST: &str = "Sign in first to share this project.";
+
 /// The organization the signed-in person picked at sign-in, if any; sharing makes them one otherwise.
 fn signed_in_org() -> Result<Option<String>, String> {
     org_of(crate::auth::person().map_err(|e| e.to_string())?)
@@ -574,7 +577,7 @@ fn signed_in_org() -> Result<Option<String>, String> {
 
 fn org_of(p: Option<crate::auth::Person>) -> Result<Option<String>, String> {
     match p {
-        None => Err("Sign in first to share this project.".into()),
+        None => Err(SIGN_IN_FIRST.into()),
         Some(p) => Ok(p.org.filter(|o| !o.is_empty())),
     }
 }

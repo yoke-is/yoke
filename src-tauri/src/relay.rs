@@ -130,12 +130,14 @@ fn bearer(token: &Token) -> Result<String, String> {
 /// Shared with UI error classification so only rejected sharing requests offer Retry.
 pub const SHARING_THROTTLED: &str = "Sharing is busy right now. Wait a minute, then try again.";
 
+/// The relay refused the access token; the window asks the person to sign in again.
+pub const SIGN_IN_REFUSED: &str =
+    "The relay didn't accept your sign-in. Sign out and sign in again.";
+
 /// Known sign-in, permission and temporary sharing problems; other errors as `why`.
 fn identity(e: ureq::Error) -> String {
     match e {
-        ureq::Error::Status(401, _) => {
-            "The relay didn't accept your sign-in. Sign out and sign in again.".into()
-        }
+        ureq::Error::Status(401, _) => SIGN_IN_REFUSED.into(),
         ureq::Error::Status(403, r) => {
             let body = r.into_json::<serde_json::Value>().unwrap_or_default();
             match body["error"].as_str() {
