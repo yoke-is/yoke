@@ -118,7 +118,7 @@ describe("readAloudSwitch", () => {
     toggle().click();
     await flush();
     status = new Error("offline");
-    window.dispatchEvent(new Event("yoke:ai-status"));
+    document.dispatchEvent(new CustomEvent("yoke-ai-status"));
     await flush();
     expect(toggle().getAttribute("aria-pressed")).toBe("true");
   });
@@ -337,7 +337,7 @@ describe("readAloudSwitch", () => {
     expect(live).toContain("no credits left");
     expect(live).not.toMatch(/\u00a0$/);
     // A status poll that still shows credits doesn't wipe the refusal the relay gave.
-    window.dispatchEvent(new Event("yoke:ai-status"));
+    document.dispatchEvent(new CustomEvent("yoke-ai-status", { detail: status }));
     await flush();
     expect(document.querySelector(".read-aloud-notice")?.textContent).toContain("no credits left");
     expect(cmds().filter((c) => c === "tts_charge")).toHaveLength(1);
@@ -365,7 +365,7 @@ describe("readAloudSwitch", () => {
       elsewhere.dispatchEvent(new Event("pointerdown", { bubbles: true }));
       draw();
       expect(notice()).toBeNull();
-      for (const leave of [() => elsewhere.dispatchEvent(new Event("focusin", { bubbles: true })), () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })), () => ((status = ON), window.dispatchEvent(new Event("yoke:ai-status")))]) {
+      for (const leave of [() => elsewhere.dispatchEvent(new Event("focusin", { bubbles: true })), () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })), () => ((status = ON), document.dispatchEvent(new CustomEvent("yoke-ai-status", { detail: status })))]) {
         status = { ...ON, active: false, balance_units: 0 };
         toggle().click();
         await flush();
