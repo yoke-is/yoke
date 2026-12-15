@@ -10,6 +10,7 @@ const previews = new Map<string, Preview>();
 
 async function load(p: Project, s: Preview) {
   s.loading = true;
+  s.error = undefined;
   try { s.value = await call<SiteState>("site_deploy_state", { id: p.id }); s.error = undefined; }
   catch { s.error = "Couldn't read this project's site. Try again."; }
   finally { s.loading = false; render(); }
@@ -30,9 +31,10 @@ async function act(p: Project, s: Preview, busy: "deploying" | "taking_down") {
   } finally { s.busy = null; render(); }
 }
 
-/** Forget the project's preview state so the next render reads it again (the Deploy tab's Refresh). */
-export function reloadPreview(id: string) {
-  if (!previews.get(id)?.busy) previews.delete(id);
+/** Read the project's site again, keeping what's shown until the answer comes (the Deploy tab's Refresh). */
+export function reloadPreview(p: Project) {
+  const s = previews.get(p.id);
+  if (s && !s.busy && !s.loading) void load(p, s);
 }
 
 export function sitePreview(p: Project): HTMLElement | null {
@@ -50,7 +52,8 @@ export function sitePreview(p: Project): HTMLElement | null {
 /** Kept apart from loading so each state renders without a backend. */
 export function previewSection(s: Preview, deploy: () => void, takeDown: () => void): HTMLElement | null {
   const v = s.value;
-  if (!v || !v.local) return null;
+  if (!v) return s.error ? h("section", { class: "deploy-note deploy-preview", "aria-label": "Preview" }, h("h3", {}, "Preview"), h("p", { role: "alert" }, `${s.error} Refresh reads it again.`)) : null;
+  if (!v.local) return null;
   const live = v.live;
   const deployBtn = button(s.busy === "deploying" ? "Deploying…" : live ? "Deploy again" : "Deploy preview", deploy, "deploy-site");
   deployBtn.disabled = !!s.busy || !v.site;
