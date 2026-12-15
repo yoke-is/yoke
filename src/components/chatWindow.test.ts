@@ -103,36 +103,46 @@ it("stays at the end when the thread grows between a jump there and that jump's 
   const resized: (() => void)[] = [];
   vi.stubGlobal("ResizeObserver", class { constructor(cb: () => void) { resized.push(cb); } observe() {} disconnect() {} });
   const grow = () => resized.forEach((cb) => cb());
-  const { chat } = await import("../chat");
-  const { chatView, dropScrollers } = await import("./chatView");
-  dropScrollers(new Set());
-  chat.threads.set("w", thread(5));
-  const view = chatView(p as never);
-  document.body.replaceChildren(view);
-  const box = view.querySelector<HTMLElement>(".thread")!;
-  let height = 1000;
-  Object.defineProperty(box, "scrollHeight", { get: () => height });
-  Object.defineProperty(box, "clientHeight", { get: () => 100 });
-  const end = async () => {
-    document.body.replaceChildren(chatView(p as never));
-    await Promise.resolve();
-    return box.scrollTop;
-  };
-  expect(await end()).toBe(1000);
-  // An image's size arrives, and only then does the jump's own scroll event.
-  height = 1400;
-  box.dispatchEvent(new Event("scroll"));
-  expect(await end()).toBe(1400);
-  // Growing while the reader is at the end: the view follows before the next redraw.
-  height = 1800;
-  grow();
-  expect(box.scrollTop).toBe(1800);
-  // The reader scrolls up: growth and redraws leave them there.
-  box.scrollTop = 500;
-  box.dispatchEvent(new Event("scroll"));
-  height = 2000;
-  grow();
-  expect(box.scrollTop).toBe(500);
-  expect(await end()).toBe(500);
-  vi.unstubAllGlobals();
+  try {
+    const { chat } = await import("../chat");
+    const { chatView, dropScrollers } = await import("./chatView");
+    dropScrollers(new Set());
+    chat.threads.set("w", thread(5));
+    const view = chatView(p as never);
+    document.body.replaceChildren(view);
+    const box = view.querySelector<HTMLElement>(".thread")!;
+    let height = 1000;
+    Object.defineProperty(box, "scrollHeight", { get: () => height });
+    Object.defineProperty(box, "clientHeight", { get: () => 100 });
+    const end = async () => {
+      document.body.replaceChildren(chatView(p as never));
+      await Promise.resolve();
+      return box.scrollTop;
+    };
+    expect(await end()).toBe(1000);
+    // An image's size arrives, and only then does the jump's own scroll event.
+    height = 1400;
+    box.dispatchEvent(new Event("scroll"));
+    expect(await end()).toBe(1400);
+    // Growing while the reader is at the end: the view follows before the next redraw.
+    height = 1800;
+    grow();
+    expect(box.scrollTop).toBe(1800);
+    // It shrinks while the reader is at the end: the browser pulls the view up, which still follows.
+    height = 1600;
+    box.scrollTop = 1500;
+    box.dispatchEvent(new Event("scroll"));
+    height = 1900;
+    grow();
+    expect(box.scrollTop).toBe(1900);
+    // The reader scrolls up: growth and redraws leave them there.
+    box.scrollTop = 500;
+    box.dispatchEvent(new Event("scroll"));
+    height = 2000;
+    grow();
+    expect(box.scrollTop).toBe(500);
+    expect(await end()).toBe(500);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
