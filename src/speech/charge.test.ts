@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from "vitest";
 import { AI_OFF_NOTICE, CREDITS_UNREADABLE_NOTICE, NO_CREDITS_NOTICE } from "../aiSettings";
-import { PLAY_FAILED_NOTICE, playbackNotice, spokenLength, startReply } from "./charge";
+import { PLAY_FAILED_NOTICE, TOO_LONG_NOTICE, playbackNotice, spokenLength, startReply } from "./charge";
 
 type Seen = { cmd: string; args?: Record<string, unknown> };
 
@@ -99,9 +99,10 @@ describe("startReply", () => {
     expect(out.spoken).toEqual(["Hello."]);
   });
 
-  it("doesn't play a start that a stop or newer start overtook", async () => {
+  it("says a reply is too long when it is over the most one charge covers", async () => {
     const out = speaker();
-    expect(await startReply(fakeRelay({ status: "superseded" }).call, "r", ["Hello."], out.speak)).toEqual({ played: false });
+    expect(await startReply(fakeRelay({ status: "too_long" }).call, "r", ["Hello."], out.speak))
+      .toEqual({ played: false, notice: TOO_LONG_NOTICE, settings: false });
     expect(out.spoken).toEqual([]);
   });
 

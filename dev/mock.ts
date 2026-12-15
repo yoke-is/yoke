@@ -1112,6 +1112,7 @@ mockIPC(async (cmd, args) => {
     case "tts_charge": {
       if (localStorage.getItem("yoke-mock-ai") === "off") return { status: "ai_off" };
       if (params.has("credits-unavailable")) return { status: "unavailable" };
+      if (Number(a.chars) > 100_000) return { status: "too_long" };
       const balance = Number(localStorage.getItem("yoke-mock-credit-units") ?? (Number(params.get("credits") ?? 100) * 1_000_000));
       const cost = Math.max(1, Math.ceil(Number(a.chars) / 1000)) * 1_000_000;
       if (balance < cost) return { status: "no_credits" };

@@ -18,8 +18,8 @@ pub enum Charge {
     AiOff,
     NoCredits,
     Unavailable,
-    /// Paid, but a stop or a newer start came first, so this start must not play.
-    Superseded,
+    /// The reply is longer than one charge may cover.
+    TooLong,
 }
 
 #[derive(Deserialize)]
@@ -43,7 +43,10 @@ pub(crate) fn pay_at(enabled: bool, chars: u64, base: &str, token: &Token) -> Ch
     if !enabled {
         return Charge::AiOff;
     }
-    if chars == 0 || chars > MAX_CHARS {
+    if chars > MAX_CHARS {
+        return Charge::TooLong;
+    }
+    if chars == 0 {
         return Charge::Unavailable;
     }
     let operation = crate::store::new_id();
@@ -103,14 +106,6 @@ pub(crate) mod tests {
     pub(crate) fn relay(
         answers: Vec<(&'static str, &'static str)>,
     ) -> (String, Arc<StdMutex<Vec<String>>>) {
-        relay_held(answers, None)
-    }
-
-    /// Like `relay`, but holds its first answer until `hold` receives.
-    pub(crate) fn relay_held(
-        answers: Vec<(&'static str, &'static str)>,
-        mut hold: Option<std::sync::mpsc::Receiver<()>>,
-    ) -> (String, Arc<StdMutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let seen = Arc::new(StdMutex::new(Vec::new()));
@@ -150,9 +145,6 @@ pub(crate) mod tests {
                 log.lock()
                     .unwrap()
                     .push(text.split("\r\n\r\n").nth(1).unwrap_or("").to_string());
-                if let Some(hold) = hold.take() {
-                    hold.recv().unwrap();
-                }
                 if code.is_empty() {
                     continue; // drop the connection without an answer
                 }
@@ -192,9 +184,11 @@ pub(crate) mod tests {
         // Nothing listens here, so a request would answer Unavailable.
         let nowhere = "http://127.0.0.1:9";
         assert_eq!(pay_at(false, 10, nowhere, &token()), Charge::AiOff);
-        for chars in [0, MAX_CHARS + 1] {
-            assert_eq!(pay_at(true, chars, nowhere, &token()), Charge::Unavailable);
-        }
+        assert_eq!(pay_at(true, 0, nowhere, &token()), Charge::Unavailable);
+        assert_eq!(
+            pay_at(true, MAX_CHARS + 1, nowhere, &token()),
+            Charge::TooLong
+        );
     }
 
     #[test]
