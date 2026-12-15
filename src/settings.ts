@@ -1,5 +1,5 @@
 // Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the toolbar's Add agent.
-import { settingsHelp, settingsDetails } from "./settingsDetails";
+import { settingsHelp, settingsDetails, bindSettingsDetails } from "./settingsDetails";
 import { capacitySection } from "./capacity";
 import { aiSettings } from "./aiSettings";
 import { readAloudSection } from "./readAloudSettings";
@@ -90,6 +90,7 @@ export function settingsView(call: Call): HTMLElement {
   if (view) return view;
   const el = h("section", { class: "settings", "aria-label": "Settings" });
   view = el;
+  bindSettingsDetails(el);
   const nav = h("nav", { class: "settings-nav", "aria-label": "Settings sections" });
   const content = h("div", { class: "settings-content" });
   let currentSection = "Autonomy";
@@ -410,8 +411,9 @@ export function settingsView(call: Call): HTMLElement {
       });
       // Ticked before agents' conversations with each other were sent: its chat goes without them until the host allows them in Memory.
       const chatOnly = box.checked && !(d?.sparkle?.agent_projects ?? []).includes(p.id);
-      box.setAttribute("aria-label", chatOnly ? `Send ${p.name}'s chat to Sparkle; agents' conversations wait for approval in Memory` : `Send ${p.name}'s chat and agent conversations to Sparkle`);
-      return h("label", { class: "check" }, box, chatOnly ? `${p.name}: chat (approve agents in Memory)` : `${p.name}: chat + agents`);
+      const label = chatOnly ? `${p.name}: chat (approve agents in Memory)` : `${p.name}: chat + agents`;
+      box.setAttribute("aria-label", `${label}. ` + (chatOnly ? `Send ${p.name}'s chat to Sparkle; agents' conversations wait for approval in Memory` : `Send ${p.name}'s chat and agent conversations to Sparkle`));
+      return h("label", { class: "check" }, box, label);
     });
     const keyControl = d?.sparkle?.has_key
       ? h("div", { class: "field" }, "Legacy Sparkle key", h("div", { class: "row" },
@@ -576,4 +578,5 @@ export function closeSettings() {
   removeScrollListener?.();
   removeScrollListener = null;
   view = null;
+  bindSettingsDetails(null);
 }
