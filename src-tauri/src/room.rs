@@ -560,6 +560,11 @@ impl HostRoom {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn opening(&self, member: &str) -> usize {
+        self.library_open.get(member).copied().unwrap_or(0)
+    }
+
     /// A new connection: opens of the last one were never sent, and their guests stopped waiting.
     pub fn forget_library_opens(&mut self) {
         self.library_open.clear();
@@ -1137,9 +1142,10 @@ impl HostRoom {
         use crate::library::{Kind, Library, NewItem};
         use crate::library_room::{Ask, Reply};
         let lib = Library::of(&self.store_dir, &self.room.project).map_err(|e| e.to_string())?;
-        // Charged before the work: what answering costs the host, not what the ask weighs.
-        let cost = match &ask {
-            Ask::List {} => crate::library_room::LIST_COST,
+        // Charged before the work: what answering costs the host, not what the ask weighs. A
+        // refusal costs a list too (the least any ask costs), so none is free to repeat.
+        let (cost, refusal) = match &ask {
+            Ask::List {} => (crate::library_room::LIST_COST, None),
             Ask::Get { item } => {
                 // Refused here, never handed to a worker: what waits is bounded per guest.
                 let size = lib
@@ -1147,14 +1153,15 @@ impl HostRoom {
                     .map_err(|e| e.to_string())?
                     .iter()
                     .find(|i| &i.id == item)
-                    .map(|i| i.size)
-                    .ok_or(NOT_IN_LIBRARY)?;
-                if self.library_open.get(member).copied().unwrap_or(0) >= OPENS_AT_ONCE {
-                    return Err(OPENS_WAIT.into());
+                    .map(|i| i.size);
+                let opening = self.library_open.get(member).copied().unwrap_or(0);
+                match size {
+                    None => (0, Some(NOT_IN_LIBRARY)),
+                    Some(_) if opening >= OPENS_AT_ONCE => (0, Some(OPENS_WAIT)),
+                    Some(size) => (size, None),
                 }
-                size
             }
-            Ask::Add { .. } => payload.len() as u64,
+            Ask::Add { .. } => (payload.len() as u64, None),
         };
         if !self
             .library_budget
@@ -1163,6 +1170,9 @@ impl HostRoom {
             .spend(std::time::Instant::now(), cost)
         {
             return Err(crate::library_room::TOO_MUCH.into());
+        }
+        if let Some(why) = refusal {
+            return Err(why.into());
         }
         match ask {
             Ask::List {} => Ok(Some((
@@ -2676,8 +2686,22 @@ pub(crate) mod tests {
             item: "nope".into(),
         };
         assert_eq!(answer(ask("q4", &gone)), refused(NOT_IN_LIBRARY));
-        assert_eq!(h.take_library_work().len(), 1);
-        // Once one is sent, there's room for another.
+        // Refusals are charged too: a stream of them runs out of budget like anything else.
+        let mut too_much = false;
+        for n in 0..2_000 {
+            if answer(ask(&format!("r{n}"), &gone)) == refused(crate::library_room::TOO_MUCH) {
+                too_much = true;
+                break;
+            }
+        }
+        assert!(too_much, "refusals were free");
+        assert_eq!(
+            h.take_library_work().len(),
+            1,
+            "no refusal reached a worker"
+        );
+        // Once one is sent, there's room for another (with the budget full again).
+        h.library_budget.remove("m1");
         h.library_sent("m1");
         let mut ask = |req: &str| -> Vec<Frame> {
             library_ask(&h, "m1", req, &get)

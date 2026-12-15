@@ -723,9 +723,20 @@ fn session(
     lock().forget_library_opens();
     let (work, to_seal) = std::sync::mpsc::channel::<crate::room::LibraryWork>();
     let (sealed_tx, sealed) = std::sync::mpsc::channel::<(String, Vec<Frame>)>();
-    // Ends when this loop does, on a stop too: the sender goes, and the item in hand is the last.
+    // Set when this connection's loop returns, a stop included: nothing still queued is read.
+    struct Ended(std::sync::Arc<AtomicBool>);
+    impl Drop for Ended {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    let ended = Ended(std::sync::Arc::default());
+    let over = std::sync::Arc::clone(&ended.0);
     crate::stop::spawn("room-library", move || {
         for w in to_seal {
+            if over.load(Ordering::Relaxed) {
+                return;
+            }
             let member = w.member.clone();
             if sealed_tx.send((member, w.run())).is_err() {
                 return;
@@ -808,8 +819,12 @@ fn session(
                             }
                             out.queue.extend(replies);
                             for w in opens {
-                                // The worker lives as long as this loop, so it is listening.
-                                let _ = work.send(w);
+                                let member = w.member.clone();
+                                if work.send(w).is_err() {
+                                    // The worker ended (it panicked): this open won't come.
+                                    eprintln!("yoke: the room's Library worker stopped; a guest's open was dropped");
+                                    lock().library_sent(&member);
+                                }
                             }
                         }
                         Err(e) => eprintln!("yoke: an unreadable relay frame: {e}"),
@@ -1726,6 +1741,11 @@ mod tests {
         let parts: Vec<usize> = (0..got.len()).filter(|&i| is_part(&got[i])).collect();
         let ack = got.iter().position(|f| f.kind == "ack").expect("acked");
         assert!(expected > 20, "{expected} parts");
+        assert_eq!(
+            room.lock().unwrap().opening("m1"),
+            0,
+            "sent, so not counted"
+        );
         // The chat message was answered while the open was still going out.
         assert!(
             ack < *parts.last().unwrap(),
