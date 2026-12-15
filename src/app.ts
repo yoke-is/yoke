@@ -5,6 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { rememberRemote } from "./remoteStatus";
 import type { View } from "./context";
 import { ensureBeadIds, loadThreads } from "./chat";
+import { SOON } from "./renderSoon";
 import { noteLatest } from "./components/team";
 import { toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
 
@@ -77,7 +78,20 @@ let renderFn: () => void = () => {};
 export function onRender(fn: () => void) {
   renderFn = fn;
 }
-export function render() {
+let soon = 0;
+
+/** With SOON, waits for the next frame (see renderSoon.ts); any render() before that frame
+ *  does the redraw, and the frame's is dropped. */
+export function render(when?: unknown) {
+  if (when === SOON) {
+    soon ||= requestAnimationFrame(() => {
+      soon = 0;
+      renderFn();
+    });
+    return;
+  }
+  if (soon) cancelAnimationFrame(soon);
+  soon = 0;
   renderFn();
 }
 
