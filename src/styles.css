@@ -475,6 +475,10 @@ button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--sid
 .add-form .actions { gap: 10px; }
 .errors, .error { color: var(--danger); }
 .empty { display: grid; place-items: center; align-content: center; gap: 8px; color: var(--muted); }
+.chat-start { margin: 56px 0 24px; display: grid; gap: 10px; justify-items: start; }
+.chat-start h2 { margin: 0; font-size: 20px; }
+.chat-start p { margin: 0; }
+.chat-start .actions { gap: 10px; margin-top: 6px; }
 
 /* Guest mode: the first-launch fork, and messages still on their way to the host */
 .welcome { display: flex; flex-direction: column; align-items: center; gap: 32px; height: 100vh; overflow: auto; box-sizing: border-box; }

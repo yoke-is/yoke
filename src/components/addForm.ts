@@ -14,6 +14,13 @@ export function addForm(): HTMLElement {
     "This project gets its own swarm: lead agent, agents, beads and thread.",
   );
   const errors = h("ul", { class: "errors" });
+  const submit = h("button", { type: "submit", class: "btn primary" }, "Add project");
+  // Preparing the swarm can take a while; show it, and don't add the same project twice.
+  const busy = (on: boolean) => {
+    submit.disabled = on;
+    submit.textContent = on ? "Adding…" : "Add project";
+    form.setAttribute("aria-busy", String(on));
+  };
 
   const pick = withContext(
     button("Choose…", async () => {
@@ -45,7 +52,7 @@ export function addForm(): HTMLElement {
       h(
         "div",
         { class: "actions" },
-        h("button", { type: "submit", class: "btn primary" }, "Add project"),
+        submit,
         button("Cancel", () => setMode({ kind: "view" }), "btn"),
       ),
     ),
@@ -61,8 +68,10 @@ export function addForm(): HTMLElement {
     };
     const errs = validateNewProject(f);
     errors.replaceChildren(...errs.map((e) => h("li", {}, e)));
-    if (errs.length) return;
+    if (errs.length || submit.disabled) return;
+    busy(true);
     const err = await addProject(f);
+    busy(false);
     if (err) errors.replaceChildren(h("li", {}, err.message));
   });
   return form;

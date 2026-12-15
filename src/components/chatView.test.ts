@@ -306,3 +306,28 @@ it("keeps task-tracking errors visible instead of folding them", async () => {
   expect(view.querySelector<HTMLDetailsElement>(".project-facts")!.open).toBe(true);
   expect(view.querySelector(".facts")!.textContent).toContain("can't check: Permission refused");
 });
+
+describe("a project with an empty chat", () => {
+  it("offers Add agent, and Invite people while the relay is up, to the host only", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    app.state.role = "host";
+    chat.threads.set("p", []);
+    const start = () => chatView(p as never).querySelector(".chat-start");
+    const labels = () => [...start()!.querySelectorAll("button")].map((b) => b.textContent);
+    expect(start()?.querySelector("h2")?.textContent).toBe("Ask the Concierge for something");
+    expect(labels()).toEqual(["Add agent"]);
+    (app.state as { relayUp?: boolean }).relayUp = true;
+    expect(labels()).toEqual(["Add agent", "Invite people"]);
+    Object.assign(app.state, { role: "guest", joined: { room: "r", name: "Sam", access: "member", admitted: true, outbox: [] } });
+    expect(start()).toBeNull();
+    Object.assign(app.state, { role: "host", joined: undefined });
+    chat.threads.set("p", [{ type: "sent", id: "m1", at: 1, text: "hi", to: "p", label: "Concierge" }]);
+    expect(start()).toBeNull();
+    // Before the thread has loaded, an empty chat isn't known yet.
+    chat.threads.delete("p");
+    expect(start()).toBeNull();
+    (app.state as { relayUp?: boolean }).relayUp = false;
+  });
+});
