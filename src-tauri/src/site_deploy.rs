@@ -1,7 +1,8 @@
 //! Deploy a local project's static site to a preview URL through the relay's Deploy API
 //! (`relay/src/deploy.ts`). Only the files of the site's folder are sent, with the signed-in
-//! person's access token; each deploy and takedown is logged in `deploys.jsonl`, and Take down
-//! undoes a deploy.
+//! person's access token; each deploy, rollback and takedown is logged in `deploys.jsonl`, with
+//! who did it and the project's commit. Take down undoes a deploy; Roll back re-points the preview
+//! to the upload before, and rolling back again undoes that.
 use crate::relay::Token;
 use crate::store::Store;
 use base64::Engine;
@@ -204,6 +205,9 @@ pub enum Outcome {
         skipped: Vec<String>,
     },
     TakenDown,
+    RolledBack {
+        url: String,
+    },
     Refused {
         reason: String,
     },
@@ -223,6 +227,25 @@ fn takedown_reason(status: u16) -> String {
         429 => "Too many requests at once. Wait a minute and try again.".into(),
         503 => "Deploys are switched off right now, so the preview can't be taken down yet. Try again later.".into(),
         _ => "The preview wasn't taken down. Try again in a minute.".into(),
+    }
+}
+
+/// Why a rollback didn't go through, in words a person can act on.
+fn rollback_reason(status: u16, error: &str) -> String {
+    match (status, error) {
+        (401, _) => "Sign in to Yoke to roll the preview back.".into(),
+        (403, "blocked") => {
+            "Deploys are switched off for this account. Ask for help at yoke.is/support.".into()
+        }
+        (403, _) => "Deploys are open to invited people only for now.".into(),
+        (402, _) => {
+            "This preview is paused because your credits ran out. Deploy it again once you have credits.".into()
+        }
+        (404, _) => "This preview isn't live, so there's nothing to roll back.".into(),
+        (409, _) => "There's no earlier upload to roll back to.".into(),
+        (429, _) => "Too many requests at once. Wait a minute and try again.".into(),
+        (503, _) => "Deploys are switched off right now. Try again later.".into(),
+        _ => "The preview wasn't rolled back. Try again in a minute.".into(),
     }
 }
 
@@ -351,12 +374,55 @@ pub fn take_down_at(base: &str, token: &Token, id: &str) -> Outcome {
     }
 }
 
+/// Re-point project `id`'s preview to the upload before the one it shows now.
+pub fn roll_back_at(base: &str, token: &Token, id: &str) -> Outcome {
+    let Ok(url) = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}/rollback")) else {
+        return refused("Yoke's relay address isn't one it can deploy through.");
+    };
+    let Ok(token) = token() else {
+        return refused("Sign in to Yoke to roll the preview back.");
+    };
+    match agent()
+        .post(&url)
+        .set("Authorization", &format!("Bearer {token}"))
+        .call()
+    {
+        Ok(r) => match read(r).url {
+            Some(url) if url.starts_with("https://") => Outcome::RolledBack { url },
+            _ => refused(rollback_reason(0, "")),
+        },
+        Err(ureq::Error::Status(code, r)) => refused(rollback_reason(
+            code,
+            read(r).error.as_deref().unwrap_or(""),
+        )),
+        Err(_) => refused("Couldn't reach Yoke's relay. Check the connection and try again."),
+    }
+}
+
+/// The commit a project folder's repository is at, abbreviated; `None` outside a repository,
+/// before the first commit, or without git. It stays on the Mac, in `deploys.jsonl`.
+pub fn commit_of(folder: &Path) -> Option<String> {
+    let git = crate::envfiles::git_path()?;
+    let args = ["rev-parse", "--short=7", "HEAD"].map(String::from);
+    let out = crate::envfiles::git_run(folder, git, &args, None).ok()?;
+    let sha = out.stdout.trim();
+    (out.code == Some(0) && sha.len() >= 7 && sha.chars().all(|c| c.is_ascii_hexdigit()))
+        .then(|| sha.to_string())
+}
+
+/// Who acted, and on which commit, for a log line.
+#[derive(Debug, Clone, Default)]
+pub struct Who {
+    pub by: Option<String>,
+    pub commit: Option<String>,
+}
+
 /// One line of `deploys.jsonl`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
     pub at: i64,
     pub project: String,
-    /// `deploy` or `take_down`.
+    /// `deploy`, `roll_back` or `take_down`.
     pub action: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
@@ -369,16 +435,34 @@ pub struct Entry {
     /// Files a deploy left out because they look private.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<String>,
+    /// The signed-in person's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    /// The project's commit when it was deployed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
 }
 
 /// Log what was done for `project` and return the line written.
 pub fn log(store: &Store, project: &str, action: &str, outcome: &Outcome, at: i64) -> Entry {
+    log_by(store, project, action, outcome, at, &Who::default())
+}
+
+/// `log`, naming who acted and the commit.
+pub fn log_by(
+    store: &Store,
+    project: &str,
+    action: &str,
+    outcome: &Outcome,
+    at: i64,
+    who: &Who,
+) -> Entry {
     let entry = Entry {
         at,
         project: project.into(),
         action: action.into(),
         url: match outcome {
-            Outcome::Deployed { url, .. } => Some(url.clone()),
+            Outcome::Deployed { url, .. } | Outcome::RolledBack { url } => Some(url.clone()),
             _ => None,
         },
         ok: !matches!(outcome, Outcome::Refused { .. }),
@@ -386,11 +470,17 @@ pub fn log(store: &Store, project: &str, action: &str, outcome: &Outcome, at: i6
             Outcome::Refused { reason } => Some(reason.clone()),
             _ => None,
         },
-        undo: matches!(outcome, Outcome::Deployed { .. }).then(|| "take the preview down".into()),
+        undo: match outcome {
+            Outcome::Deployed { .. } => Some("take the preview down".into()),
+            Outcome::RolledBack { .. } => Some("roll back again".into()),
+            _ => None,
+        },
         skipped: match outcome {
             Outcome::Deployed { skipped, .. } => skipped.clone(),
             _ => Vec::new(),
         },
+        by: who.by.clone(),
+        commit: who.commit.clone(),
     };
     let _g = store.lock();
     if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -410,13 +500,33 @@ pub fn live(store: &Store, project: &str) -> Option<String> {
 
 /// The log line of `project`'s live preview, if it has one: its address and what it left out.
 pub fn live_deploy(store: &Store, project: &str) -> Option<Entry> {
+    let last = history(store, project).into_iter().next()?;
+    (last.action != "take_down").then_some(last)
+}
+
+/// How many of the project's log lines the Deploy tab lists.
+const HISTORY: usize = 20;
+
+/// The project's deploys, rollbacks and takedowns that went through, newest first: at most
+/// `HISTORY`, and every line stays in `deploys.jsonl`.
+pub fn history(store: &Store, project: &str) -> Vec<Entry> {
     let text = std::fs::read_to_string(store.dir().join(LOG)).unwrap_or_default();
-    let last = text
-        .lines()
+    text.lines()
         .rev()
         .filter_map(|l| serde_json::from_str::<Entry>(l).ok())
-        .find(|e| e.project == project && e.ok)?;
-    (last.action == "deploy").then_some(last)
+        .filter(|e| e.project == project && e.ok)
+        .take(HISTORY)
+        .collect()
+}
+
+/// Whether the live preview has an earlier upload to go back to: two deploys since the last
+/// takedown, which deletes the Worker and every upload with it. The relay has the last word.
+pub fn can_roll_back(store: &Store, project: &str) -> bool {
+    let h = history(store, project);
+    let since = h.iter().take_while(|e| e.action != "take_down");
+    !h.is_empty()
+        && h[0].action != "take_down"
+        && since.filter(|e| e.action == "deploy").count() >= 2
 }
 
 #[cfg(test)]
@@ -796,6 +906,136 @@ mod tests {
         assert!(seen.lock().unwrap()[0]
             .0
             .starts_with("DELETE /api/deploys/01PROJECT "));
+    }
+
+    #[test]
+    fn rolls_back_with_a_post_and_says_why_when_refused() {
+        let (base, seen) = relay(vec![
+            ("200 OK", r#"{"url":"https://a.workers.dev"}"#),
+            ("409 Conflict", r#"{"error":"no_previous"}"#),
+            ("404 Not Found", r#"{"error":"nothing_live"}"#),
+            ("403 Forbidden", r#"{"error":"blocked"}"#),
+            (
+                "402 Payment Required",
+                r#"{"error":"paused","price_credits":5}"#,
+            ),
+        ]);
+        assert_eq!(
+            roll_back_at(&base, &token(), "01PROJECT"),
+            Outcome::RolledBack {
+                url: "https://a.workers.dev".into()
+            }
+        );
+        assert!(seen.lock().unwrap()[0]
+            .0
+            .starts_with("POST /api/deploys/01PROJECT/rollback "));
+        for want in [
+            "There's no earlier upload to roll back to.",
+            "This preview isn't live, so there's nothing to roll back.",
+            "Deploys are switched off for this account. Ask for help at yoke.is/support.",
+            "This preview is paused because your credits ran out. Deploy it again once you have credits.",
+        ] {
+            assert_eq!(roll_back_at(&base, &token(), "01PROJECT"), refused(want));
+        }
+    }
+
+    fn deployed(url: &str) -> Outcome {
+        Outcome::Deployed {
+            url: url.into(),
+            skipped: vec![],
+        }
+    }
+
+    #[test]
+    fn lists_the_history_and_offers_roll_back_only_with_an_earlier_upload_live() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let who = |c: &str| Who {
+            by: Some("Ada Lovelace".into()),
+            commit: Some(c.into()),
+        };
+        let url = "https://a.workers.dev";
+        log_by(&store, "p1", "deploy", &deployed(url), 1, &who("aaaaaaa"));
+        assert!(
+            !can_roll_back(&store, "p1"),
+            "one upload has nothing before it"
+        );
+        log(
+            &store,
+            "p2",
+            "deploy",
+            &deployed("https://b.workers.dev"),
+            2,
+        );
+        log_by(&store, "p1", "deploy", &refused("nope"), 3, &who("bbbbbbb"));
+        assert!(
+            !can_roll_back(&store, "p1"),
+            "a refused deploy uploaded nothing"
+        );
+        log_by(&store, "p1", "deploy", &deployed(url), 4, &who("ccccccc"));
+        assert!(can_roll_back(&store, "p1"));
+        let back = log_by(
+            &store,
+            "p1",
+            "roll_back",
+            &Outcome::RolledBack { url: url.into() },
+            5,
+            &Who::default(),
+        );
+        assert_eq!(back.undo.as_deref(), Some("roll back again"));
+        assert_eq!(live(&store, "p1").as_deref(), Some(url));
+        assert!(can_roll_back(&store, "p1"), "rolling back again undoes it");
+        let h = history(&store, "p1");
+        assert_eq!(
+            h.iter()
+                .map(|e| (e.at, e.action.as_str()))
+                .collect::<Vec<_>>(),
+            [(5, "roll_back"), (4, "deploy"), (1, "deploy")],
+            "newest first, this project's, only what went through"
+        );
+        assert_eq!(h[1].by.as_deref(), Some("Ada Lovelace"));
+        assert_eq!(h[1].commit.as_deref(), Some("ccccccc"));
+        log(&store, "p1", "take_down", &Outcome::TakenDown, 6);
+        assert!(
+            !can_roll_back(&store, "p1"),
+            "a takedown deletes every upload"
+        );
+        log(&store, "p1", "deploy", &deployed(url), 7);
+        assert!(
+            !can_roll_back(&store, "p1"),
+            "only uploads since the takedown count"
+        );
+    }
+
+    #[test]
+    fn names_the_commit_a_git_project_is_at() {
+        let Some(git) = crate::envfiles::git_path() else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(commit_of(dir.path()), None, "not a repository");
+        let run = |args: &[&str]| {
+            let ok = std::process::Command::new(git)
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&ok.stdout).trim().to_string()
+        };
+        run(&["init", "-q"]);
+        assert_eq!(commit_of(dir.path()), None, "no commit yet");
+        run(&["commit", "-q", "--allow-empty", "-m", "x"]);
+        let head = run(&["rev-parse", "--short=7", "HEAD"]);
+        assert_eq!(head.len(), 7);
+        assert_eq!(commit_of(dir.path()), Some(head));
     }
 
     #[test]

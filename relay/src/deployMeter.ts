@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { UNITS_PER_CREDIT, type CreditEnv } from "./credits";
-import { pause, type DeployEnv } from "./deploy";
+import { pause, rollBack, type DeployEnv } from "./deploy";
 import { DEPLOY_CREDITS_PER_MONTH, DEPLOY_PERIOD_MS } from "./deployPrice";
 
 export { DEPLOY_CREDITS_PER_MONTH, DEPLOY_PERIOD_MS };
@@ -76,6 +76,18 @@ export class DeployMeter extends DurableObject<MeterEnv> {
       const meter = await this.meter();
       if (meter) await this.ctx.storage.put("meter", { ...meter, state: "down" });
       await this.ctx.storage.deleteAlarm();
+    });
+  }
+
+  /** Points the preview back at the upload before, unless it is paused or down: the upload
+   * before a paused page is the site whose credits ran out. Held across the rollback so a renewal
+   * can't pause the preview between the check and Cloudflare. A preview from before the Deploy
+   * pack has no meter and rolls back as before. */
+  async rollBack(name: string): Promise<{ ok: true; url: string | null } | { ok: false; error: "paused" }> {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const meter = await this.meter();
+      if (meter && meter.state !== "live") return { ok: false as const, error: "paused" as const };
+      return { ok: true as const, url: await rollBack(this.env, name) };
     });
   }
 
