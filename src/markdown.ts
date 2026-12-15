@@ -127,7 +127,8 @@ const DOMAIN_ENDINGS = "com|org|net|io|is|ai|dev|co|me|bot|xyz|tech|cloud|biz|us
 const DOMAIN = new RegExp(`(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:${DOMAIN_ENDINGS})(?::\\d{1,5})?(?!\\.?[\\p{L}\\p{N}_-]|[(@]|:\\d)`, "iuy");
 const DOMAIN_AFTER = /[\p{L}\p{N}.@/_\\-]/u;
 
-const FENCE = /^\s*(```|~~~)\s*([^\s`]*)/;
+// A fence closes on a line of at least as many of its marks, so a longer fence can hold a shorter one.
+const FENCE = /^\s*(`{3,}|~{3,})\s*([^\s`]*)/;
 const HEADING = /^\s{0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$/;
 const BULLET = /^\s*[-*+]\s+(.*)$/;
 const NUMBERED = /^\s*(\d{1,9})[.)]\s+(.*)$/;
