@@ -89,6 +89,11 @@ describe("readAloudSwitch", () => {
     expect(next.toggle().getAttribute("aria-pressed")).toBe("true");
   });
 
+  it("shows its shortcut, ⌘⇧R, on hover and to assistive tech", async () => {
+    const { toggle } = await load();
+    expect([toggle().dataset.shortcut, toggle().getAttribute("aria-keyshortcuts")]).toEqual(["⌘⇧R", "Meta+Shift+R"]);
+  });
+
   it("is hidden for a guest", async () => {
     const { readAloudSwitch } = await load();
     app.state.role = "guest";
