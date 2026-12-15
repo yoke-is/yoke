@@ -245,6 +245,16 @@ describe("POST /api/deploys/<project>", () => {
     expect((await call("POST", "last", site())).status).toBe(200);
   });
 
+  it("gives the place back without a takedown when the upload failed before the Worker was made", async () => {
+    for (let i = 0; i < LIVE_PREVIEWS - 1; i++) expect((await call("POST", `p${i}`, site())).status).toBe(200);
+    fail = (path) => (path.endsWith("/assets-upload-session") ? 500 : null);
+    calls = [];
+    expect((await call("POST", "broken", site())).status).toBe(502);
+    expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+    fail = null;
+    expect((await call("POST", "last", site())).status).toBe(200);
+  });
+
   it("keeps the place taken when the half-made Worker can't be taken down", async () => {
     for (let i = 0; i < LIVE_PREVIEWS - 1; i++) expect((await call("POST", `p${i}`, site())).status).toBe(200);
     fail = (path, method) => ((path.endsWith("/subdomain") && method === "POST") || method === "DELETE" ? 500 : null);
