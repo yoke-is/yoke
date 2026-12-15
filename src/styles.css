@@ -130,10 +130,11 @@ input, select { font: inherit; color: inherit; }
 /* A narrower bar drops the action buttons' words first, then the emergency Stop's word (kept as long
    as the bar has room for it), then the view tabs' words; each keeps its name in its label and tooltip. */
 .app-bar { container: app-bar / inline-size; }
-@container app-bar (max-width: 1000px) { .app-bar .bar-act:not(.stop-act) .bar-word { display: none; } }
+/* The action words need about 1053px with the relay up and a two-digit needs-you count. */
+@container app-bar (max-width: 1060px) { .app-bar .bar-act:not(.stop-act) .bar-word { display: none; } }
 @container app-bar (max-width: 930px) { .app-bar .view-toggle button { padding-inline: 7px; } }
-/* Under 800px the bar's controls tighten so the tabs and Stop keep their words beside the needs-you chip. */
-@container app-bar (max-width: 800px) { .app-bar .view-toggle button { gap: 3px; padding-inline: 4px; } .app-bar .bar-icon { padding: 6px 4px; } .app-bar .bar-act, .needs-you-review .review-needs-you { padding-inline: 6px; } }
+/* Under 800px the bar's controls tighten so the tabs and Stop keep their words. */
+@container app-bar (max-width: 800px) { .app-bar .view-toggle button { gap: 3px; padding-inline: 4px; } .app-bar .bar-icon { padding: 6px 4px; } .app-bar .bar-act { padding-inline: 6px; } }
 @container app-bar (max-width: 730px) { .app-bar .stop-act .bar-word { display: none; } }
 @container app-bar (max-width: 720px) { .view-toggle .view-word { display: none; } }
 .modes { display: inline-flex; padding: 2px; border-radius: var(--radius-control); background: rgba(21, 20, 15, 0.06); }
@@ -143,14 +144,6 @@ input, select { font: inherit; color: inherit; }
 .view-toggle .badge { min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 4px; background: var(--bad, #a61b1b); color: #fff; font: 600 10px/16px var(--text); text-align: center; pointer-events: none; }
 /* Amber is never text, so a waiting count is ink on amber. */
 .view-toggle .badge.waiting { background: var(--warn, #e07b00); color: var(--ink, #15140f); }
-.needs-you-review { position: relative; display: flex; align-items: center; }
-.needs-you-review .review-stepper { position: absolute; top: calc(100% + 6px); right: 0; z-index: 30; display: flex; align-items: center; gap: 6px; padding: 6px; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); box-shadow: 0 4px 12px rgba(21, 20, 15, 0.12); }
-.needs-you-review button { padding: 4px 9px; border: 1px solid var(--rule); border-radius: 6px; background: transparent; font-size: 12px; white-space: nowrap; }
-.needs-you-review .review-needs-you { display: inline-flex; align-items: center; gap: 4px; border-color: var(--bad, #a61b1b); color: var(--bad, #a61b1b); font-weight: 600; }
-@container app-bar (max-width: 1180px) { .needs-you-review .needs-words { display: none; } .needs-you-review .review-needs-you { min-width: 26px; } }
-.needs-you-review .review-step { display: inline-flex; padding: 3px 5px; }
-.needs-you-review button:disabled { opacity: .5; cursor: default; }
-.needs-you-review .review-position { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .bar-acts { display: inline-flex; gap: 4px; }
 .bar-act { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border-radius: var(--radius-control); color: var(--muted); font-weight: 500; white-space: nowrap; }
 .bar-act:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
@@ -262,6 +255,8 @@ input, select { font: inherit; color: inherit; }
 .facts dt { color: var(--faint); }
 .facts dd { margin: 0; overflow-wrap: anywhere; }
 .facts dd.room { display: grid; gap: 4px; }
+.room-email { width: 220px; padding: 3px 6px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); }
+.room-role { padding: 1px 4px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--white); }
 .room-held { color: var(--ink, inherit); }
 .room-note { color: var(--faint); }
 .room-context { margin: 2px 0; white-space: pre-wrap; font-size: 12px; color: var(--faint); }
@@ -386,6 +381,7 @@ input, select { font: inherit; color: inherit; }
 /* Composer: src/voice/voice.css draws it; the mention list sits on its box */
 .composer-wrap { padding: 0 0 20px; }
 .composer-wrap .handoff { margin: 0 4px 6px; }
+.composer-view-only { box-sizing: border-box; width: 100%; resize: none; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--side); color: var(--faint); font: inherit; }
 .vc-box { position: relative; }
 .mentions { position: absolute; bottom: 100%; left: 10px; margin: 0 0 6px; padding: 4px; list-style: none; background: var(--white); border: 1px solid var(--rule); border-radius: 8px; box-shadow: 0 4px 14px rgba(21, 20, 15, .1); min-width: 220px; }
 .mentions li { padding: 5px 8px; border-radius: 5px; }
@@ -686,3 +682,17 @@ button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--sid
 .agent-request-confirm { margin-top: 8px; padding: 10px; border: 1px solid #ffb200; border-radius: 4px; background: #fff9e8; }
 .agent-request-confirm p, .agent-request-error { margin: 0 0 8px; }
 .agent-request-confirm label { display: flex; align-items: center; gap: 6px; }
+
+/* The project's members beside its name: small overlapping circles, names on hover. */
+.app-bar .member-avatars { display: inline-flex; flex-shrink: 0; }
+.app-bar .member-avatar {
+  width: 22px; height: 22px; border-radius: 50%; display: inline-grid; place-items: center;
+  font: 600 10px/1 var(--display); color: var(--ink); background: var(--side-sel);
+  border: 2px solid var(--paper); margin-left: -6px; cursor: default;
+}
+.app-bar .member-avatar:first-child { margin-left: 0; }
+.project-facts { margin-bottom: 16px; }
+.project-facts > summary, .agent-type-help > summary { cursor: pointer; color: var(--ink-2); font-size: 12.5px; }
+.project-facts[open] > summary { margin-bottom: 12px; }
+.agent-type-help { margin: 8px 0; }
+.agent-type-help dl { font-size: 12.5px; }

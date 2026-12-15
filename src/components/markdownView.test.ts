@@ -8,8 +8,8 @@ describe("links in chat messages", () => {
   it("make a reply's bare URLs and Markdown links open in the default browser", async () => {
     const { markdown } = await import("./markdownView");
     const [p] = markdown("Pushed: https://github.com/yoke-is/yoke/pull/13. Notes in [the doc](https://x.test/doc).");
-    const links = [...p.querySelectorAll<HTMLElement>("a")];
-    expect(links.map((a) => [a.textContent, a.dataset.href])).toEqual([
+    const links = [...p.querySelectorAll<HTMLElement>('[role="link"]')];
+    expect(links.map((a) => [a.querySelector(".pr-label")?.textContent ?? a.textContent, a.dataset.href])).toEqual([
       ["https://github.com/yoke-is/yoke/pull/13", "https://github.com/yoke-is/yoke/pull/13"],
       ["the doc", "https://x.test/doc"],
     ]);
@@ -17,6 +17,15 @@ describe("links in chat messages", () => {
     expect(links.every((a) => !a.hasAttribute("href"))).toBe(true);
     links[0].click();
     expect(call).toHaveBeenLastCalledWith("open_url", { url: "https://github.com/yoke-is/yoke/pull/13" });
+  });
+
+  it("open a bare domain such as yoke.is at its https address", async () => {
+    const { markdown } = await import("./markdownView");
+    const [p] = markdown("Live on yoke.is now.");
+    const a = p.querySelector<HTMLElement>("a");
+    expect([a?.textContent, a?.dataset.href]).toEqual(["yoke.is", "https://yoke.is"]);
+    a?.click();
+    expect(call).toHaveBeenLastCalledWith("open_url", { url: "https://yoke.is" });
   });
 });
 

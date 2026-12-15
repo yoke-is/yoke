@@ -10,6 +10,7 @@ import { ensureVoices, setVoicePreview } from "../voices";
 import { createPlayer, IDLE, type Player, type PlayerState, type Voice } from "../speech/player";
 import { readAloudOffered } from "../speech/speaker";
 import { onStop } from "../stopSignal";
+import { toast } from "./toast";
 import { followAlong } from "../speech/followAlong";
 
 /** Undefined until first read; null when it couldn't be read. */
@@ -97,11 +98,16 @@ export function say(text: string) {
 }
 
 // ▶ and Test voice in the voice menus: a reading in progress stops, then the core says its fixed
-// preview line. A refusal (stopped, AI Enabled off, too many previews) is announced; the reading
-// has stopped all the same, as a press of Stop would.
+// preview line. A refusal (stopped, AI Enabled off, too many previews) is announced and shown in
+// a toast, which Settings and the chat's menus both show; the reading has stopped all the same, as
+// a press of Stop would. The live region announces a repeat, which a new toast may not, so the
+// toast stays silent rather than say it twice.
 setVoicePreview((voice, rate) => {
   shared().stop();
-  speaker.preview(voice, rate).catch((err: Error) => say(err.message));
+  speaker.preview(voice, rate).catch((err: Error) => {
+    say(err.message);
+    toast(err.message, { silent: true });
+  });
 });
 
 const VOICES_WAIT_MS = 2000;

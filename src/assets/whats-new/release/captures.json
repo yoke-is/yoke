@@ -1,4 +1,31 @@
 {
-  "version": "",
-  "images": []
+  "version": "0.1.18",
+  "source": "ebe87b31e2233237464485a8ec0d1bd71d71d02e",
+  "images": [
+    {
+      "id": "invite-people",
+      "file": "invite-people.png",
+      "alt": "Invite people: an email address, and the role the person joins as"
+    },
+    {
+      "id": "task-assignee",
+      "file": "task-assignee.png",
+      "alt": "A task’s panel, with a picker for who it’s assigned to"
+    },
+    {
+      "id": "read-aloud",
+      "file": "read-aloud.png",
+      "alt": "The Read aloud switch, on, in the top bar"
+    },
+    {
+      "id": "board-view",
+      "file": "board-view.png",
+      "alt": "The Board, with tasks in columns"
+    },
+    {
+      "id": "account-usage",
+      "file": "account-usage.png",
+      "alt": "Settings → Accounts, with each account’s usage and monthly spend"
+    }
+  ]
 }

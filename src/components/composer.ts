@@ -88,10 +88,20 @@ const refs = new Map<string, string>();
 /** Task mentions selected for each draft. */
 const taskMentions = new Map<string, string[]>();
 export function hasComposerDrafts(): boolean {
+  // A Viewer's composer shows no draft, so none holds anything up.
+  if (state.role === "guest" && state.joined?.access === "viewer") return false;
   return hasSketchDrafts() || hasReplies() || switching || !!built?.text.value.trim() || [...drafts].some(([id, text]) => (id !== current?.id || !built) && !!text.trim()) || [...taskMentions.values()].some(ids => ids.length > 0);
 }
 
+/** A Viewer's composer: greyed, with nothing to type into or send. */
+function viewOnly(): HTMLElement {
+  const box = h("textarea", { class: "composer-view-only", rows: "1", placeholder: "You can view only", "aria-label": "Message: you can view only" }) as HTMLTextAreaElement;
+  box.disabled = true;
+  return h("div", { class: "composer-wrap view-only" }, h("div", { class: "col" }, box));
+}
+
 export function composer(p: Project): HTMLElement {
+  if (state.role === "guest" && state.joined?.access === "viewer") return viewOnly();
   if (mic.parked) return h("div", { class: "composer-wrap" }, h("div", { class: "col" }, h("p", { class: "handoff note" }, "Writing in the selection’s chat…")));
   built ??= build();
   shown = p;
