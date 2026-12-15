@@ -223,6 +223,7 @@ const HOST_ONLY: &[&str] = &[
     "account_meter_on",
     "account_accept",
     "account_keep_duplicate",
+    "account_trust",
     // Sending a chat to Sparkle and its key are the host's choice.
     "memory_read",
     "memories_list",
@@ -2497,6 +2498,24 @@ async fn account_accept(b: State<'_, Bridge>, id: String) -> R<()> {
     blocking(&b, move |b| Ok(accounts::accept(b.store(), &id)?)).await
 }
 
+/// Answer "Let agents on this account work in your projects?" for its Claude login: yes trusts
+/// every project folder on this Mac in that login's config, no takes Yoke's trust back.
+#[tauri::command]
+async fn account_trust(b: State<'_, Bridge>, id: String, allow: bool) -> R<()> {
+    blocking(&b, move |b| {
+        let folders: Vec<String> = b
+            .store()
+            .load_projects()?
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| p.is_local())
+            .map(|p| p.folder)
+            .collect();
+        Ok(accounts::set_trust(b.store(), &id, allow, &folders)?)
+    })
+    .await
+}
+
 /// Keep an account that looks like a duplicate of another.
 #[tauri::command]
 async fn account_keep_duplicate(b: State<'_, Bridge>, id: String) -> R<()> {
@@ -3726,6 +3745,7 @@ pub fn run() {
             account_add,
             account_remove,
             account_meter_on,
+            account_trust,
             account_accept,
             account_rename,
             account_keep_duplicate,

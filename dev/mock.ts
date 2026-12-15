@@ -82,6 +82,8 @@ const savedAccounts: Record<string, unknown>[] = params.has("accounts")
       mockAccount("codex-default", "codex", "This Mac's Codex login"),
       // `&dup`: a second sign-in to this Mac's login, flagged as a likely duplicate.
       ...(params.has("dup") ? [mockAccount("01jdup", "claude", "Personal Max", { email: "me@example.com", duplicate_of: "This Mac's Claude login" })] : []),
+      // `&folder`: a Claude login in its own folder, not yet asked whether its agents may work in your projects.
+      ...(params.has("folder") ? [mockAccount("01jteam", "claude", "Team", { email: "team@example.com", keychain: false })] : []),
     ]
   : [];
 // Updates: `?update=ready` (default), `?update=none` or `?update=error`; `?noauto=1` starts
@@ -1232,6 +1234,11 @@ mockIPC(async (cmd, args) => {
     case "account_rename": {
       const acc = savedAccounts.find((x) => x.id === a.id);
       if (acc) acc.label = a.label;
+      return null;
+    }
+    case "account_trust": {
+      const acc = savedAccounts.find((x) => x.id === a.id);
+      if (acc) acc.trust_projects = a.allow;
       return null;
     }
     case "account_keep_duplicate": {
