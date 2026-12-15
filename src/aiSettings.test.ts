@@ -43,20 +43,19 @@ describe("AI Enabled in Settings", () => {
     } finally { view.close(); }
   });
 
-  it("announces an AI Enabled switch with its new status on the one status event, not a second window event", async () => {
+  it("announces an AI Enabled switch with its new status, then the status read after it", async () => {
     const heard = vi.fn();
-    const old = vi.fn();
-    window.addEventListener("yoke:ai-status", old);
     const view = mount(async (cmd, args) => (cmd === "set_ai_enabled" ? !!args?.on : snapshot(true)));
     try {
       await flush();
       document.addEventListener(AI_STATUS_EVENT, heard);
       view.box().click();
       await flush();
-      // The save's own announcement comes first; the read after it announces again.
-      expect((heard.mock.calls[0][0] as CustomEvent).detail.enabled).toBe(false);
-      expect(old).not.toHaveBeenCalled();
-    } finally { view.close(); window.removeEventListener("yoke:ai-status", old); document.removeEventListener(AI_STATUS_EVENT, heard); }
+      const details = heard.mock.calls.map(([e]) => (e as CustomEvent).detail);
+      expect(details).toHaveLength(2);
+      expect(details[0].enabled).toBe(false);
+      expect(details[1]).toEqual(snapshot(true));
+    } finally { view.close(); document.removeEventListener(AI_STATUS_EVENT, heard); }
   });
 
   it("pauses at zero and resumes when credits return, except for manual Off", async () => {
