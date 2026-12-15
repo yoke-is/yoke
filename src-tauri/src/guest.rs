@@ -842,7 +842,17 @@ impl GuestRoom {
                         .iter_mut()
                         .find(|p| p.id == a.id && a.id == sealed_id)
                     {
-                        p.ack = Some(a.ack);
+                        // A host that predates asking an agent by name reads one as a message it can't parse.
+                        p.ack = Some(match a.ack {
+                            Ack::Refused { error }
+                                if p.cook.is_some() && error.starts_with(NOT_A_MESSAGE) =>
+                            {
+                                Ack::Refused {
+                                    error: HOST_TOO_OLD_FOR_AGENTS.into(),
+                                }
+                            }
+                            ack => ack,
+                        });
                     }
                 }
             }
