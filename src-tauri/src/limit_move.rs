@@ -536,9 +536,7 @@ impl Mover for Live<'_> {
             crate::hired_on::hired(store, &m.project, &m.cook, to)?;
             return Ok(None);
         }
-        let full = b
-            .kitchen_call(&k.host, &k.name, &["status", "--full"])
-            .unwrap_or_default();
+        let full = crate::agents::current_status(b, &k).unwrap_or_default();
         let (folder, mut profile) = rehire_profile(&full, &m.cook, &p.folder);
         // An agent on Yoke's own instructions keeps its text; one on a kitchen role has the role's.
         if profile.role.is_none() {
