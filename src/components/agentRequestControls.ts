@@ -7,18 +7,18 @@ import { button, h } from "../dom";
 import type { Project } from "../logic";
 
 type View = { el: HTMLElement; confirm: boolean; acknowledged: boolean; error: string };
-const views = new Map<string, View>();
+/** Each log row's controls. The log drops rows it no longer draws, and their controls go with them. */
+const views = new WeakMap<HTMLElement, View>();
 
-/** Host actions stay inside the disclosure and never become questions in the stream. */
-export function agentRequestControls(p: Project, event: AgentChat): HTMLElement | null {
+/** Host actions stay inside the disclosure (`row`, one person's view of `event`) and never become questions in the stream. */
+export function agentRequestControls(p: Project, event: AgentChat, row: HTMLElement): HTMLElement | null {
   const request = chat.agentRequests.get(p.id)?.find(r => r.id === event.id);
   if (state.role !== "host" || !request) return null;
   const person = chatPreferencePerson();
-  const key = JSON.stringify([person, p.id, event.id]);
-  let view = views.get(key);
+  let view = views.get(row);
   if (!view) {
     view = {el:h("div",{class:"agent-request-controls"}),confirm:false,acknowledged:false,error:""};
-    views.set(key,view);
+    views.set(row,view);
   }
   const current = view;
   const active = document.activeElement instanceof HTMLElement && current.el.contains(document.activeElement) ? document.activeElement.dataset.agentControl : undefined;

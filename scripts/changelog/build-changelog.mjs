@@ -5,7 +5,7 @@
 // and commits that touch no product files are recorded as skips without a model call; the rest go to
 // Claude Haiku in batches, which writes an entry or judges the commit not user-facing.
 //
-//   node scripts/changelog/build-changelog.mjs [--limit 40] [--backfill] [--check]
+//   node scripts/changelog/build-changelog.mjs [--limit 40] [--backfill] [--check] [--only "SHA SHA ..."]
 //
 // The model runs through headless Claude Code (`claude -p`) on a Claude subscription, not an API key:
 // in CI from CLAUDE_CODE_OAUTH_TOKEN (minted with `claude setup-token`), locally from the CLI's own login.
@@ -13,6 +13,8 @@
 // (default `claude`). Entries for commits more than 3 days old are stored as already emailed, so history
 // never reaches subscribers as news; --backfill stores every entry that way.
 // --check makes no model call: it fails if a commit older than 2 hours is neither an entry nor a skip.
+// --only curates just the named commits (full shas), however far back, instead of the newest 600: for
+// rewriting entries deleted from yoke.is. Commits yoke.is still has are left alone, as on any run.
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
@@ -53,7 +55,8 @@ HARD RULES (never violate):
 1. NO PII. Never include a specific person's name, email, company, or handle, not even ones in the commit. Say "a user", "someone".
 2. NO secrets, credentials, keys, environment variable names, file paths, or infrastructure detail.
 3. NO ticket or bead IDs, PR numbers, or code symbols. Be honest and specific about the capability, but legible to a non-engineer.
-4. NO operational rollout or coordinated upgrade instructions. Describe a product benefit, never tell everyone in a room to update or upgrade together. If coordination is the only change, skip the commit.`;
+4. NO operational rollout or coordinated upgrade instructions. Describe a product benefit, never tell everyone in a room to update or upgrade together. If coordination is the only change, skip the commit.
+5. Call the agents' runtime the swarm: say "swarm", never "kitchen", even when the commit says kitchen.`;
 
 // FF writes entries only for conventional "feat/fix/…" subjects. Yoke's subjects are plain English, so the
 // same cut is made on what a commit is: a chore by its subject, or a change to no product file.
@@ -66,8 +69,9 @@ export function choreReason(c) {
   return null;
 }
 
-export function readCommits(git, limit = SCAN) {
-  const raw = git(["log", "--no-merges", `-n${limit}`, "--name-only", "--format=%x1e%H%x1f%cI%x1f%s%x1f%b%x1f"]);
+export function readCommits(git, limit = SCAN, only = []) {
+  const which = only.length ? ["--no-walk=unsorted", ...only] : [`-n${limit}`];
+  const raw = git(["log", "--no-merges", ...which, "--name-only", "--format=%x1e%H%x1f%cI%x1f%s%x1f%b%x1f"]);
   return raw.split("\x1e").filter((r) => r.trim()).map((r) => {
     const [sha, date, subject, body, files = ""] = r.split("\x1f");
     return {
@@ -76,6 +80,15 @@ export function readCommits(git, limit = SCAN) {
       files: files.split("\n").map((f) => f.trim()).filter(Boolean),
     };
   });
+}
+
+// The shas after --only, as full 40-hex shas; none when --only isn't given.
+export function onlyShas(argv) {
+  const i = argv.indexOf("--only");
+  if (i < 0) return [];
+  const shas = (argv[i + 1] ?? "").split(/[\s,]+/).filter(Boolean);
+  if (!shas.length || shas.some((x) => !/^[0-9a-f]{40}$/.test(x))) throw new Error("--only needs full 40-character commit shas, separated by spaces or commas");
+  return shas;
 }
 
 export function prompt(batch) {
@@ -93,6 +106,9 @@ const LEAKS = [
   [/(?=[A-Za-z0-9+/_]*\d)(?=[A-Za-z0-9+/_]*[a-z])(?=[A-Za-z0-9+/_]*[A-Z])[A-Za-z0-9+/_]{32,}/, "a long token"],
   [/(^|[\s(`'"])(\.{0,2}\/)?[\w.-]+\/[\w.-]+\.(ts|tsx|js|mjs|rs|sh|json|toml|yml|md|css|html)\b/, "a file path"],
   [/(^|\s)#\d+\b|\bPR ?\d+\b/i, "a PR number"],
+  // Readers know the agents' runtime as the swarm; "kitchen" is only the CLI's name. A commit the model
+  // can only describe as a kitchen change stays held, and its warning shows on every run.
+  [/kitchen/i, "the word kitchen"],
   [/\b(?=[a-z0-9]*\d)(?=[a-z0-9]*[a-z])[a-z0-9]{40,}\b/, "a long token"],
 ];
 // Bead ids can look like words (yoke-dqq, yoke-app). One with a digit or a child number is held wherever
@@ -260,7 +276,7 @@ async function main() {
   if (!process.env.CHANGELOG_TOKEN) throw new Error("CHANGELOG_TOKEN is not set");
   const git = (args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 64 << 20 });
   const known = await knownShas();
-  const all = readCommits(git);
+  const all = readCommits(git, SCAN, onlyShas(process.argv));
   const fresh = all.filter((c) => !known.has(c.sha));
 
   if (check) {

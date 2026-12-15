@@ -30,4 +30,21 @@ Generated attachment pairs are retained so earlier messages can still open their
 
 ## Repeat the browser check
 
-Install the repo dependencies, start `npm run dev -- --host 127.0.0.1`, and run `scripts/slot.sh -- env PREVIEW_ORIGIN=http://127.0.0.1:5173 CHROME_PATH=/path/to/chrome SCREENSHOT_DIR=/private/tmp/visual-work node dev/visualWork.check.mjs`. The repo's Playwright dependency supplies `playwright-core`; install its matching Chromium and WebKit browsers before the run. The check uses the opt-in `/dev/mock.html?visual-work=1` fixture under the production CSP, never a desktop app window.
+The check needs two browsers and a Rust toolchain. After `npm ci`, install the Chromium and WebKit builds that the repo's pinned `playwright-core` expects with `npx playwright-core install chromium webkit`. Leave `CHROME_PATH` unset to use that Chromium, or set it to another Chrome. Rust stable records the wrapper fixture.
+
+`scripts/check-ui.py` starts its own Vite server on a free port and stops it afterwards, so the check never depends on a server that is already running. Inside that run, the Rust test `protocol_response_is_scoped_single_use_and_refused_while_stopped` records the preview protocol's responses for the same origin, and the browser check replays them. Build the Rust tests first, so the build doesn't count against the check's deadline:
+
+```sh
+(cd src-tauri && ../scripts/cargo-slot.sh test --features dev-tools,update-e2e --lib --no-run)
+python3 scripts/check-ui.py --timeout 600 -- sh -c '
+set -e
+origin=${YOKE_MOCK_URL%/dev/mock.html}
+out=$(mktemp -d)
+(cd src-tauri && YOKE_PREVIEW_TEST_URL="$origin/dev/visualWorkPage.html" YOKE_PREVIEW_FIXTURE="$out/fixture.json" \
+  ../scripts/cargo-slot.sh test --features dev-tools,update-e2e --lib page_preview::tests::protocol_response)
+PREVIEW_ORIGIN="$origin" PREVIEW_FIXTURE="$out/fixture.json" SCREENSHOT_DIR="$out" \
+  scripts/slot.sh -- node dev/visualWork.check.mjs
+echo "Screenshots: $out"'
+```
+
+The check opens the opt-in `/dev/mock.html?visual-work=1` fixture under the production CSP in headless Chromium and WebKit. It never opens a desktop app window.

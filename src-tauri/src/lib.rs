@@ -47,6 +47,7 @@ pub mod pinned;
 pub mod preamble;
 pub mod presence;
 mod presence_media;
+pub mod products;
 pub mod pull_requests;
 pub mod quote;
 pub mod relay;
@@ -112,6 +113,8 @@ const HOST_ONLY: &[&str] = &[
     "site_deploy",
     "site_take_down",
     "site_roll_back",
+    "products",
+    "product_thumbnail",
     "starter_ci_state",
     "starter_ci_open",
     "starter_ci_close",
@@ -336,6 +339,7 @@ const GUEST_SAFE: &[&str] = &[
     "set_guidelines",
     "set_replacements",
     "set_auto_update",
+    "set_switch_at",
     "app_version",
     "report_preview",
     "report_send",
@@ -362,9 +366,19 @@ fn guest_may(cmd: &str) -> bool {
     GUEST_SAFE.contains(&cmd)
 }
 
+/// Errors that mean the saved session no longer works: the window shows the Sign in step for them.
+const SIGN_IN_AGAIN: [&str; 4] = [
+    auth::SIGNED_OUT,
+    relay::SIGN_IN_REFUSED,
+    guest::REDEEM_SIGN_IN_REFUSED,
+    rooms::SIGN_IN_FIRST,
+];
+
 fn sharing_error_kind(message: &str) -> &'static str {
     if message == relay::SHARING_THROTTLED {
         "sharing_throttled"
+    } else if SIGN_IN_AGAIN.contains(&message) {
+        "auth"
     } else {
         "failed"
     }
@@ -1063,14 +1077,73 @@ async fn site_deploy(
             by: deployer(),
             commit: site_deploy::commit_of(std::path::Path::new(&p.folder)),
         };
-        Ok(site_deploy::log_by(
+        let entry = site_deploy::log_by(
             b.store(),
             &id,
             "deploy",
             &outcome,
             limit_move::now_secs(),
             &who,
+        );
+        screenshot(b.store(), &entry, &stop);
+        Ok(entry)
+    })
+    .await
+}
+
+/// Screenshot the page a deploy or rollback put live, on its own thread so the deploy's answer
+/// doesn't wait for it; a screenshot that fails leaves the product without a thumbnail.
+fn screenshot(store: &Store, entry: &site_deploy::Entry, stop: &Arc<stop::Stop>) {
+    if !entry.ok || entry.url.is_none() || stop.is_stopped() {
+        return;
+    }
+    let (store, entry, stop) = (
+        Store::new(store.dir().to_path_buf()),
+        entry.clone(),
+        Arc::clone(stop),
+    );
+    // one-shot: one screenshot of a fresh preview, ended by the global stop
+    std::thread::spawn(move || {
+        let stopped = || stop.is_stopped();
+        products::refresh(&store, &entry, &stopped, &|url, out| {
+            products::shoot_with_browser(url, out, &stopped)
+        });
+    });
+}
+
+/// The products deployed from Yoke, or one project's, each with the relay's word on its state
+/// and its screenshot.
+#[tauri::command]
+async fn products(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    project: Option<String>,
+) -> R<Vec<products::Product>> {
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        let projects = b.store().load_projects()?.unwrap_or_default();
+        // The Deploy tab's own read of each preview's state; none while everything is stopped.
+        let relay = |id: &str| {
+            (!stop.is_stopped())
+                .then(|| site_deploy::pack_at(&relay::base(), &relay::clerk_token(), id))
+                .flatten()
+                .map(|p| p.state)
+        };
+        Ok(products::list(
+            b.store(),
+            &projects,
+            project.as_deref(),
+            &relay,
         ))
+    })
+    .await
+}
+
+/// A project's live product screenshot for the Shipped page, as a `data:` URL.
+#[tauri::command]
+async fn product_thumbnail(b: State<'_, Bridge>, project: String) -> R<Option<String>> {
+    blocking(&b, move |b| {
+        Ok(products::thumbnail_data(b.store(), &project))
     })
     .await
 }
@@ -1088,7 +1161,12 @@ fn deployer() -> Option<String> {
 
 /// Re-point a project's preview to the upload before the live one. Rolling back again undoes it.
 #[tauri::command]
-async fn site_roll_back(b: State<'_, Bridge>, id: String) -> R<site_deploy::Entry> {
+async fn site_roll_back(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+) -> R<site_deploy::Entry> {
+    let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
         b.store().get_project(&id)?;
         let outcome = site_deploy::roll_back_at(&relay::base(), &relay::clerk_token(), &id);
@@ -1096,14 +1174,16 @@ async fn site_roll_back(b: State<'_, Bridge>, id: String) -> R<site_deploy::Entr
             by: deployer(),
             commit: None,
         };
-        Ok(site_deploy::log_by(
+        let entry = site_deploy::log_by(
             b.store(),
             &id,
             "roll_back",
             &outcome,
             limit_move::now_secs(),
             &who,
-        ))
+        );
+        screenshot(b.store(), &entry, &stop);
+        Ok(entry)
     })
     .await
 }
@@ -1206,13 +1286,17 @@ async fn site_take_down(b: State<'_, Bridge>, id: String) -> R<site_deploy::Entr
     blocking(&b, move |b| {
         b.store().get_project(&id)?;
         let outcome = site_deploy::take_down_at(&relay::base(), &relay::clerk_token(), &id);
-        Ok(site_deploy::log(
+        let entry = site_deploy::log(
             b.store(),
             &id,
             "take_down",
             &outcome,
             limit_move::now_secs(),
-        ))
+        );
+        if outcome == site_deploy::Outcome::TakenDown {
+            products::forget(b.store(), &id);
+        }
+        Ok(entry)
     })
     .await
 }
@@ -1941,6 +2025,8 @@ struct SettingsView {
     bots: bots::BotSettings,
     tools: store::ToolPaths,
     auto_update: bool,
+    /// The percent of an account's limit at which running agents move; 0 when off.
+    switch_at: u8,
     guidelines: String,
     risk_levels: risk::Definitions,
     risk_levels_error: Option<String>,
@@ -1970,12 +2056,14 @@ async fn capacity_estimate(b: State<'_, Bridge>) -> R<capacity::Estimate> {
 async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
     blocking(&b, |b| {
         let c = b.config();
+        let switch_at = c.switch_at().unwrap_or(0);
         let (table, moved) = replacements::load_or_move_aside(b.store().dir())?;
         let (risk_levels, risk_levels_error) = risk::for_settings(b.store().dir());
         Ok(SettingsView {
             bots: bots::load(b.store())?,
             tools: c.tools,
             auto_update: !c.no_auto_update,
+            switch_at,
             guidelines: b.store().guidelines_or_empty(),
             risk_levels,
             risk_levels_error,
@@ -2126,6 +2214,11 @@ async fn set_replacements(
 #[tauri::command]
 async fn set_auto_update(b: State<'_, Bridge>, on: bool) -> R<bool> {
     blocking(&b, move |b| Ok(b.set_auto_update(on)?)).await
+}
+
+#[tauri::command]
+async fn set_switch_at(b: State<'_, Bridge>, percent: u8) -> R<u8> {
+    blocking(&b, move |b| Ok(b.set_switch_at(percent)?)).await
 }
 
 #[tauri::command]
@@ -4087,6 +4180,8 @@ pub fn run() {
             site_deploy,
             site_take_down,
             site_roll_back,
+            products,
+            product_thumbnail,
             starter_ci_state,
             starter_ci_open,
             starter_ci_close,
@@ -4216,6 +4311,7 @@ pub fn run() {
             account_signin_name,
             account_signin_cancel,
             set_auto_update,
+            set_switch_at,
             updater::app_version,
             report::report_preview,
             report::report_send,
@@ -4525,6 +4621,24 @@ mod tests {
         );
         let other = UiError::from(crate::auth::AuthError::Refused("no".into()));
         assert_eq!(other.kind, "auth");
+    }
+
+    #[test]
+    fn a_session_that_stopped_working_reaches_the_window_as_auth() {
+        for message in [
+            crate::auth::AuthError::SignedOut.to_string(),
+            crate::relay::SIGN_IN_REFUSED.to_string(),
+            crate::guest::REDEEM_SIGN_IN_REFUSED.to_string(),
+            crate::rooms::SIGN_IN_FIRST.to_string(),
+        ] {
+            let e = super::from_room::<()>(Err(message.clone())).unwrap_err();
+            assert_eq!(
+                (e.kind.as_str(), e.message.as_str()),
+                ("auth", message.as_str())
+            );
+        }
+        let other = super::from_room::<()>(Err("the relay answered 500 ".into())).unwrap_err();
+        assert_eq!(other.kind, "failed");
     }
 
     #[test]
