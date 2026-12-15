@@ -16,4 +16,10 @@ Each project has one preview address; Deploy again replaces what it serves. A pe
 
 Yoke sends the files to its relay, which uploads them to Cloudflare (`relay/src/deploy.ts`); the Mac never holds a Cloudflare credential (`src-tauri/src/site_deploy.rs`).
 
+## Knightwatch reviews
+
+For a project on this Mac whose `origin` is on GitHub.com, the Deploy tab lists the open pull requests with each one's newest saved Knightwatch verdict. Review now asks for a review of one pull request; it is offered when there is no finished verdict on the pull request's current commit, the project isn't Off in Settings, and setup is complete. What setup still needs is listed there, and Install Knightwatch downloads the pinned CLI.
+
+The review runs on this Mac with the person's own Claude Code and Codex sign-ins, and nothing is posted to GitHub. Reviews run one at a time, and one the person asked for goes before the automatic ones. While one waits or runs, the open tab reads the pull requests again every 15 seconds and shows the verdict when it ends. Turning the project Off drops a request still waiting. Global Stop ends the review in flight, which runs again after Resume (`src-tauri/src/knightwatch_runner.rs`).
+
 GitHub API references: [deployments](https://docs.github.com/en/rest/deployments/deployments), [releases](https://docs.github.com/en/rest/releases/releases), [workflows](https://docs.github.com/en/rest/actions/workflows), [check runs](https://docs.github.com/en/rest/checks/runs).

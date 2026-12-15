@@ -4,6 +4,7 @@ vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn(), setView: vi.fn() }));
 vi.mock("../chat", () => ({ sendMessage: vi.fn() }));
 vi.mock("./sitePreview", () => ({ sitePreview: () => null, reloadPreview: vi.fn() }));
 vi.mock("./starterCi", () => ({ starterCi: () => null, reloadCi: vi.fn() }));
+vi.mock("./knightwatchAsk", () => ({ knightwatchAsk: () => null, reloadAsk: vi.fn() }));
 import { discoveryView, deployView, knightwatchSection } from "./deployView";
 import { call, render, setView } from "../app";
 import { sendMessage } from "../chat";
