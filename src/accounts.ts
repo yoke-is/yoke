@@ -152,7 +152,7 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
   const spend = spendLine(a);
   return h(
     "li",
-    { class: "account" },
+    { class: "account", "data-id": a.id },
     h("div", { class: "account-head" }, nameField(a, r), h("span", { class: "tag" }, a.provider === "claude" ? "Claude" : "Codex"), who ? h("span", { class: "muted" }, who) : null),
     a.warning ? h("p", { class: "warn" }, a.warning) : null,
     meters,
@@ -209,6 +209,8 @@ export function accountsSection(call: Call, now = () => Date.now()): HTMLElement
         await call("account_rename", { id: a.id, label });
         // A refresh during the edit or the call may have replaced `list`, and `a` with it.
         for (const x of [a, list.find((x) => x.id === a.id)]) if (x) x.label = label;
+        // A refresh sent before the rename may still land with the old name; this one can't.
+        void load();
       } catch (e) {
         status = (e as { message?: string })?.message ?? String(e);
         stale = true;
@@ -246,6 +248,9 @@ export function accountsSection(call: Call, now = () => Date.now()): HTMLElement
   });
 
   function draw() {
+    // Rebuilding the cards would drop focus from a card's button; put it back on the same one.
+    const focused = document.activeElement;
+    const keep = el.contains(focused) && focused instanceof HTMLButtonElement ? { id: focused.closest<HTMLElement>(".account")?.dataset.id, text: focused.textContent } : null;
     const nowSec = Math.floor(now() / 1000);
     const kids: (HTMLElement | null)[] = [
       h("h2", {}, "Accounts"),
@@ -256,6 +261,7 @@ export function accountsSection(call: Call, now = () => Date.now()): HTMLElement
       add,
     ];
     el.replaceChildren(...kids.filter((k): k is HTMLElement => k !== null));
+    if (keep?.id) [...(el.querySelector(`.account[data-id="${CSS.escape(keep.id)}"]`)?.querySelectorAll("button") ?? [])].find((b) => b.textContent === keep.text)?.focus();
   }
 
   draw();
