@@ -1,6 +1,6 @@
 import { verifyToken } from "./clerk";
 import type { Env } from "./index";
-import { DEPLOY_CREDITS_PER_MONTH } from "./deployMeter";
+import { DEPLOY_CREDITS_PER_MONTH } from "./deployPrice";
 
 /** Deploying a person's static site to a preview URL. Off unless DEPLOY_ENABLED is "1", and only
  * for the Clerk user ids in DEPLOY_ALLOWED_USERS: until user sites have an account and domain of
@@ -194,7 +194,7 @@ export async function pause(env: DeployEnv, name: string): Promise<void> {
   const form = new FormData();
   form.append("metadata", JSON.stringify({ main_module: "index.js", compatibility_date: COMPATIBILITY_DATE, bindings: [] }));
   form.append("index.js", new Blob([PAUSED_WORKER], { type: "application/javascript+module" }), "index.js");
-  await cf(env, `/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/scripts/${name}`, { method: "PUT", body: form });
+  await cf(env, `/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/scripts/${name}`, { method: "PUT", body: form, signal: AbortSignal.timeout(10_000) });
 }
 
 /** Deletes the Worker `name`; one already gone counts as taken down. */
@@ -217,7 +217,14 @@ export async function deploys(request: Request, env: Env, path: string): Promise
   const meterFor = async () => env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(await scriptName(person.user, project)));
   // Only the caller's own preview, so it answers before the allowlist: a paused site's owner can
   // always read why, and the price shows before a first deploy.
-  if (request.method === "GET") return json(await (await meterFor()).status(), 200);
+  if (request.method === "GET") {
+    try {
+      return json(await (await meterFor()).status(), 200);
+    } catch (e) {
+      console.error("deploy status failed", e instanceof Error ? e.message : e);
+      return json({ error: "status_unavailable" }, 502);
+    }
+  }
   // The allowlist comes before the switch, so a person can be added from the log line of their
   // first refused try, even while deploys are off. The id goes only to the Worker's log.
   if (!allowed(env, person.user)) {
@@ -267,6 +274,11 @@ export async function deploys(request: Request, env: Env, path: string): Promise
       // place back; if the takedown fails too, the place stays taken rather than uncounted. Two
       // overlapping deploys of one new project could take down the other's Worker: the Mac sends
       // one at a time, so that race is accepted.
+      try {
+        await meter.uploadFailed(paid.was);
+      } catch (revert) {
+        console.error("deploy meter revert failed", revert instanceof Error ? revert.message : revert);
+      }
       if (!quota.was_live) {
         try {
           if (made.worker) await takeDown(env, name);
@@ -277,7 +289,6 @@ export async function deploys(request: Request, env: Env, path: string): Promise
       }
       throw e;
     }
-    await meter.deployed();
     return json({ url }, 200);
   } catch (e) {
     console.error("deploy failed", e instanceof CloudflareError ? e.message : e);

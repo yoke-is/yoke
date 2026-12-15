@@ -403,6 +403,44 @@ describe("the Deploy pack: 5 credits per live preview per month", () => {
     expect((await status("q")).state).toBe("down");
   });
 
+  it("says the ledger couldn't be reached when the charge can't be made, and uploads nothing", async () => {
+    // A receipt already holding this period's id with other facts makes the ledger refuse the charge.
+    await ledger().debit({ operation: `deploy:${await scriptName(subject, "p")}:1`, amount_units: 1, feature: "deploy_pack" });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const res = await call("POST", "p", site());
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: "credits_unavailable" });
+    expect(calls).toEqual([]);
+    expect(await ledger().isDeployLive("p")).toBe(false);
+  });
+
+  it("arms the renewal before uploading, and puts the state back when the upload fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    fail = (path) => (path.endsWith("/assets-upload-session") ? 500 : null);
+    expect((await call("POST", "p", site())).status).toBe(502);
+    expect((await status("p")).state).toBe("none");
+    expect(await runInDurableObject(await meter("p"), (_o, state) => state.storage.getAlarm())).toBeNull();
+    // The period stays paid: the retry is free, and live with its renewal armed.
+    fail = null;
+    expect((await call("POST", "p", site())).status).toBe(200);
+    expect(await charges()).toHaveLength(1);
+    const paid = (await status("p")).paid_until!;
+    expect(await runInDurableObject(await meter("p"), (_o, state) => state.storage.getAlarm())).toBe(paid);
+    // A paused site whose paid redeploy fails stays paused, not live.
+    await drain();
+    await expire("p");
+    await runDurableObjectAlarm(await meter("p"));
+    expect((await status("p")).state).toBe("paused");
+    await runInDurableObject(ledger(), async (_o, state) => {
+      const last = state.storage.sql.exec<{ balance_units: number }>("SELECT balance_units FROM entries ORDER BY sequence DESC LIMIT 1").one();
+      state.storage.sql.exec("INSERT INTO entries (operation, delta_units, balance_units, feature, created_at) VALUES (?, ?, ?, ?, ?)",
+        "test:topup2", 10 * UNITS_PER_CREDIT, last.balance_units + 10 * UNITS_PER_CREDIT, "test", new Date().toISOString());
+    });
+    fail = (path) => (path.endsWith("/assets-upload-session") ? 500 : null);
+    expect((await call("POST", "p", site())).status).toBe(502);
+    expect((await status("p")).state).toBe("paused");
+  });
+
   it("tries a renewal again later when Cloudflare can't put up the paused page", async () => {
     expect((await call("POST", "p", site())).status).toBe(200);
     await drain();

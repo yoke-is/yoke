@@ -1,11 +1,9 @@
 import { DurableObject } from "cloudflare:workers";
 import { UNITS_PER_CREDIT, type CreditEnv } from "./credits";
 import { pause, type DeployEnv } from "./deploy";
+import { DEPLOY_CREDITS_PER_MONTH, DEPLOY_PERIOD_MS } from "./deployPrice";
 
-/** The Deploy pack: each live preview costs this many credits for each period it is up. */
-export const DEPLOY_CREDITS_PER_MONTH = 5;
-/** A "month" of hosting is 30 days from the deploy that paid for it. */
-export const DEPLOY_PERIOD_MS = 30 * 24 * 60 * 60 * 1000;
+export { DEPLOY_CREDITS_PER_MONTH, DEPLOY_PERIOD_MS };
 /** How soon a renewal that couldn't reach the ledger or Cloudflare tries again. */
 export const RENEW_RETRY_MS = 10 * 60 * 1000;
 
@@ -21,7 +19,8 @@ export interface MeterEnv extends CreditEnv, DeployEnv {
 
 /** One object per hosted preview (its ydp- Worker name), with its own alarm for the monthly
  * renewal. Each period is a separate ledger receipt, `deploy:<name>:<period>`, so a retried
- * charge never debits twice. */
+ * charge never debits twice. The lock is held across the ledger call (another Durable Object)
+ * and the paused-page upload, which `pause` caps at 10 s, so it stays far under the 30 s limit. */
 export class DeployMeter extends DurableObject<MeterEnv> {
   private meter() {
     return this.ctx.storage.get<Meter>("meter");
@@ -45,24 +44,29 @@ export class DeployMeter extends DurableObject<MeterEnv> {
   }
 
   /** Before an upload: a preview inside a paid period deploys again for free; otherwise the next
-   * period is charged now. Refuses at zero credits, before anything reaches Cloudflare. */
-  async beforeDeploy(user: string, project: string, name: string, now = Date.now()): Promise<{ ok: true } | { ok: false; error: "insufficient_credits" }> {
+   * period is charged now. Refuses at zero credits, before anything reaches Cloudflare. Once paid
+   * the preview counts as live and its renewal is armed before the upload starts, so no upload
+   * can leave a site up without one. Answers the state before, for `uploadFailed`. */
+  async beforeDeploy(user: string, project: string, name: string, now = Date.now()): Promise<{ ok: true; was: MeterState } | { ok: false; error: "insufficient_credits" }> {
     return this.ctx.blockConcurrencyWhile(async () => {
       const meter = (await this.meter()) ?? { user, project, name, period: 0, paid_until: 0, state: "none" as MeterState };
+      const was = meter.state;
       if (meter.paid_until <= now && !(await this.charge(meter, now))) return { ok: false as const, error: "insufficient_credits" as const };
-      await this.ctx.storage.put("meter", meter);
-      return { ok: true as const };
-    });
-  }
-
-  /** After an upload: the preview is live until its paid period ends, when the alarm renews it. */
-  async deployed(): Promise<void> {
-    await this.ctx.blockConcurrencyWhile(async () => {
-      const meter = await this.meter();
-      if (!meter) return;
       meter.state = "live";
       await this.ctx.storage.put("meter", meter);
       await this.ctx.storage.setAlarm(meter.paid_until);
+      return { ok: true as const, was };
+    });
+  }
+
+  /** The upload failed: what was up before still is (the paused page, or nothing), so the state
+   * goes back. The period stays paid; a deploy inside it is free. */
+  async uploadFailed(was: MeterState): Promise<void> {
+    await this.ctx.blockConcurrencyWhile(async () => {
+      const meter = await this.meter();
+      if (!meter || was === "live") return;
+      await this.ctx.storage.put("meter", { ...meter, state: was });
+      await this.ctx.storage.deleteAlarm();
     });
   }
 
