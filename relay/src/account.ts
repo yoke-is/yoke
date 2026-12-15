@@ -1,11 +1,13 @@
 import { verifyToken } from "./clerk";
+import { CloudflareError, takeDownAll } from "./deploy";
 import type { Env } from "./index";
 
 const answer = (error: string, status: number) =>
   new Response(JSON.stringify({ error }), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 
-/** Delete the signed-in person's account: their Memory first, then their Clerk user.
- * A failed purge leaves the Clerk identity in place, so the same person can retry. */
+/** Delete the signed-in person's account: their Memory first, then their live previews and what
+ * the relay kept for their deploys, then their Clerk user. A failed step leaves the Clerk identity
+ * in place, so the same person can retry. */
 export async function deleteAccount(request: Request, env: Env): Promise<Response> {
   if (request.method !== "DELETE") return answer("method_not_allowed", 405);
   const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
@@ -26,6 +28,23 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
     if ("error" in purged) return answer("memory_purge_failed", 502);
   } catch {
     return answer("memory_purge_failed", 502);
+  }
+  try {
+    const account = env.CREDITS.get(env.CREDITS.idFromName(person.user));
+    // Blocked first, so a deploy racing the sweep, or a later one on a still-valid token, can't
+    // publish a preview nothing tracks (a deploy in flight takes itself down on finding the block).
+    await account.setDeployBlocked(true);
+    if ((await account.liveDeploys()).length) {
+      if (!env.CLOUDFLARE_ACCOUNT_ID || !env.CLOUDFLARE_DEPLOY_TOKEN) {
+        console.error("account takedown failed: deploys aren't configured");
+        return answer("previews_takedown_failed", 502);
+      }
+      await takeDownAll(env, person.user, account);
+    }
+    await account.clearDeploys();
+  } catch (e) {
+    console.error("account takedown failed", e instanceof CloudflareError ? e.message : e);
+    return answer("previews_takedown_failed", 502);
   }
   try {
     const removed = await fetch(new URL(`/v1/users/${encodeURIComponent(person.user)}`, clerk), {
