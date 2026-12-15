@@ -163,9 +163,13 @@ describe("following the end", () => {
     const size = { height: 1000 };
     Object.defineProperty(box, "scrollHeight", { get: () => size.height });
     Object.defineProperty(box, "clientHeight", { get: () => 100 });
-    document.body.replaceChildren(chatView(p as never));
-    await Promise.resolve();
-    return { box, size };
+    // Redraw with those sizes in place (the project keeps the same box), so the view jumps to the end.
+    const redraw = async () => {
+      document.body.replaceChildren(chatView(p as never));
+      await Promise.resolve();
+    };
+    await redraw();
+    return { box, size, redraw };
   };
   afterEach(() => vi.unstubAllGlobals());
 
@@ -181,10 +185,13 @@ describe("following the end", () => {
   });
 
   it("stops following when the reader opens something in the thread", async () => {
-    const { box, size } = await setup();
+    const { box, size, redraw } = await setup();
     box.querySelector<HTMLElement>(".project-facts summary")!.click();
     size.height = 1400;
     grow();
+    expect(box.scrollTop).toBe(1000);
+    // Nor does the next redraw take it away.
+    await redraw();
     expect(box.scrollTop).toBe(1000);
   });
 });

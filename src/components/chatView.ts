@@ -53,6 +53,9 @@ import { agentVoice } from "../voices";
  *  thread's size, so the view follows growth the redraw didn't cause (an image's size arriving). */
 interface Scroller { el: HTMLElement; rail: Rail; top: number; mine: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; grown?: ResizeObserver; earlier?: HTMLButtonElement }
 const scrollers = new Map<string, Scroller>();
+/** Where the browser clamps a view at the end: rounding a fractional scrollTop leaves up to a
+ *  pixel, and any real scroll up moves further than that. */
+const AT_END_PX = 1;
 
 /** Turns drawn at first, and added by each "Show earlier" press. */
 export const CHAT_PAGE = 100;
@@ -218,11 +221,14 @@ function scroller(id: string): Scroller {
       made.win.atBottom = fromEnd < 40;
       // Still exactly at the end (the thread shrank and the browser moved the view): keep
       // following. A reader who scrolled up at all stops following, however little.
-      made.pinned = fromEnd <= 1 ? el.scrollTop : null;
+      made.pinned = fromEnd <= AT_END_PX ? el.scrollTop : null;
     });
     // A row the reader opens grows the thread too, but they want it where they opened it.
     el.addEventListener("click", (e) => {
-      if ((e.target as Element | null)?.closest?.("summary")) made.pinned = null;
+      if (!(e.target as Element | null)?.closest?.("summary")) return;
+      made.pinned = null;
+      made.win.atBottom = false;
+      made.top = el.scrollTop;
     });
     if (typeof ResizeObserver !== "undefined") made.grown = new ResizeObserver(() => {
       if (el.isConnected && made.pinned !== null) pin(made);
