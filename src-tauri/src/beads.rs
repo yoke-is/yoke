@@ -129,12 +129,23 @@ pub fn list(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
 /// bytes plus the name and length of every file beside it (a write appends to the journal),
 /// and bd's own config. Not mtimes: Dolt rewrites the manifest's mtime on plain reads. Nor
 /// `journal.idx`, an index of the journal that Dolt rewrites (shrinking it) without a write.
-/// None when the store isn't an embedded one in `<folder>/.beads` (server mode, a redirect),
-/// so bd always runs.
+/// None unless `<folder>/.beads/metadata.json` says the store is embedded and nothing points
+/// bd elsewhere (a redirect, `BEADS_DIR`, `BEADS_DOLT_*`), so bd always runs.
 fn store_key(folder: &std::path::Path) -> Option<Vec<u8>> {
     use std::fs;
     let beads = folder.join(".beads");
-    if beads.join("redirect").exists() {
+    if beads.join("redirect").exists()
+        || std::env::vars_os().any(|(k, _)| {
+            let k = k.to_string_lossy();
+            k == "BEADS_DIR" || k.starts_with("BEADS_DOLT")
+        })
+    {
+        return None;
+    }
+    // A store moved to server mode can leave its old embedded folder behind.
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&fs::read(beads.join("metadata.json")).ok()?).ok()?;
+    if metadata.get("dolt_mode")?.as_str()? != "embedded" {
         return None;
     }
     let mut key = folder.as_os_str().as_encoded_bytes().to_vec();

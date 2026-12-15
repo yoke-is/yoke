@@ -4762,6 +4762,8 @@ esac
         fs::create_dir_all(&noms).unwrap();
         fs::write(noms.join("manifest"), "root-1").unwrap();
         fs::write(noms.join("journal"), "a").unwrap();
+        let embedded = r#"{"backend":"dolt","dolt_mode":"embedded"}"#;
+        fs::write(folder.join(".beads/metadata.json"), embedded).unwrap();
         let p = rig.project(LOCAL, "chef", folder.to_str().unwrap());
         let lists = || {
             rig.calls()
@@ -4798,18 +4800,29 @@ esac
         assert_eq!(lists(), 3, "a longer journal runs bd");
         crate::beads::list(&rig.bridge, &p).unwrap();
         assert_eq!(lists(), 3);
+        fs::write(folder.join(".beads/config.yaml"), "issue-prefix: p").unwrap();
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        assert_eq!(lists(), 4, "a config change runs bd");
+
+        // Moved to a Dolt server: the embedded folder left behind isn't the data any more.
+        let server = r#"{"backend":"dolt","dolt_mode":"server"}"#;
+        fs::write(folder.join(".beads/metadata.json"), server).unwrap();
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        assert_eq!(lists(), 6, "a server-mode store runs bd every time");
+        fs::write(folder.join(".beads/metadata.json"), embedded).unwrap();
 
         let plain = rig.dir.path().join("plain");
         fs::create_dir_all(&plain).unwrap();
         let q = rig.project(LOCAL, "chef", plain.to_str().unwrap());
         crate::beads::list(&rig.bridge, &q).unwrap();
         crate::beads::list(&rig.bridge, &q).unwrap();
-        assert_eq!(lists(), 5, "without an embedded store bd runs every time");
+        assert_eq!(lists(), 8, "without an embedded store bd runs every time");
 
         fs::write(folder.join(".beads/redirect"), "../elsewhere/.beads").unwrap();
         crate::beads::list(&rig.bridge, &p).unwrap();
         crate::beads::list(&rig.bridge, &p).unwrap();
-        assert_eq!(lists(), 7, "a redirected store isn't the one read here");
+        assert_eq!(lists(), 10, "a redirected store isn't the one read here");
     }
 
     #[test]
