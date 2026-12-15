@@ -20,10 +20,10 @@ gitdir="$(git rev-parse --absolute-git-dir 2>/dev/null)" && stamp="$gitdir/stop-
 state="$( { echo "$base"; printf '%s\n' "$changed"; git diff "$base" -- src-tauri
   git ls-files --others --exclude-standard -z -- src-tauri | xargs -0 git hash-object --; } 2>/dev/null | git hash-object --stdin)"
 [ -n "$state" ] && [ "$(cat "$stamp" 2>/dev/null)" = "$state" ] && exit 0
-slot="$(cd "$(dirname "$0")" && pwd)/slot.sh"
+cargo_slot="$(cd "$(dirname "$0")" && pwd)/cargo-slot.sh"
 cd src-tauri || exit 0
-# Takes one of the machine-wide heavy-work slots, so many agents stopping at once don't all build.
-if ! out="$(bash "$slot" --label "cargo check $PWD" -- cargo check --quiet --features dev-tools,update-e2e 2>&1)"; then
+# Takes one of the machine-wide cargo slots, so many agents stopping at once don't all build.
+if ! out="$(bash "$cargo_slot" check --quiet --features dev-tools,update-e2e 2>&1)"; then
   printf '%s\n' "$out" | tail -n 40 >&2
   echo "cargo check failed for this branch's Rust changes; fix it before stopping." >&2
   exit 2
