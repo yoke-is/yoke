@@ -3,7 +3,7 @@ import { call, render, setView } from "../app";
 import { sendMessage } from "../chat";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
-import { reloadPreview, sitePreview } from "./sitePreview";
+import { reloadPreview, sitePreview, type HeadChecks } from "./sitePreview";
 
 export interface DeployDiscovery {
   repository: string | null;
@@ -12,6 +12,7 @@ export interface DeployDiscovery {
   warnings: string[];
   needs_instructions: boolean;
   knightwatch?: KnightwatchReview[];
+  head_checks?: HeadChecks | null;
 }
 export interface KnightwatchReview {
   pr: number;
@@ -94,7 +95,7 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
   ask.disabled = state.sending || state.loading;
   return h("main", { class: "deploy-view", "aria-label": "Deploy" },
     h("div", { class: "deploy-title" }, h("div", {}, h("h2", {}, "How this project ships"), h("p", {}, value?.repository ?? p.name)), retry),
-    sitePreview(p),
+    sitePreview(p, value?.head_checks),
     state.loading ? h("p", { role: "status" }, "Inspecting deployment evidence…") : null,
     state.error ? h("p", { role: "alert" }, state.error) : null,
     state.error && value ? h("p", {}, "Showing the previous inspection; it may be out of date.") : null,
