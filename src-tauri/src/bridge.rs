@@ -919,6 +919,14 @@ impl KitchenBridge {
     /// Each kitchen a project uses, once; a project whose kitchen isn't known yet is looked
     /// up, and kept by its empty name when that fails, so the stop shows it as not found.
     pub fn project_kitchens(&self) -> std::result::Result<Vec<KitchenRef>, String> {
+        self.stop_targets().map(|(targets, _)| targets)
+    }
+
+    /// `project_kitchens`, plus why that list may be missing a running swarm: a host that
+    /// couldn't say which swarms it runs, or repair history that couldn't be read.
+    pub fn stop_targets(&self) -> std::result::Result<(Vec<KitchenRef>, Option<String>), String> {
+        let mut problems: Vec<String> = Vec::new();
+        let mut unasked: Vec<String> = Vec::new();
         let projects = self
             .store
             .load_projects()
@@ -936,9 +944,20 @@ impl KitchenBridge {
                 out.push(p.kitchen.clone());
             }
             if p.kitchen.name.is_empty() || pending.contains(&p.id) {
-                let kitchens = hosts
-                    .entry(p.kitchen.host.clone())
-                    .or_insert_with(|| self.list_kitchens(&p.kitchen.host).unwrap_or_default());
+                let kitchens = hosts.entry(p.kitchen.host.clone()).or_insert_with(|| {
+                    self.list_kitchens(&p.kitchen.host).unwrap_or_else(|e| {
+                        eprintln!(
+                            "yoke: Stop couldn't list the swarms on {}: {e}",
+                            p.kitchen.host
+                        );
+                        unasked.push(if p.kitchen.host == LOCAL {
+                            "this Mac".to_string()
+                        } else {
+                            p.kitchen.host.clone()
+                        });
+                        Vec::new()
+                    })
+                });
                 let mut found = false;
                 for k in kitchens.iter().filter(|k| k.running) {
                     let matches = !p.folder.is_empty()
@@ -969,9 +988,15 @@ impl KitchenBridge {
                 }
             }
         }
+        if !unasked.is_empty() {
+            problems.insert(0, unasked_sentence(&unasked));
+        }
         // A routing repair must not erase Stop's knowledge of the previous swarm.
         let actions = self.store.actions().unwrap_or_else(|error| {
             eprintln!("yoke: could not read additional Stop targets from repair history: {error}");
+            problems.push(
+                "Yoke couldn't read its swarm repair history, so a swarm a project used before a repair wasn't checked.".into(),
+            );
             Vec::new()
         });
         for action in actions {
@@ -985,7 +1010,7 @@ impl KitchenBridge {
                 }
             }
         }
-        Ok(out)
+        Ok((out, (!problems.is_empty()).then(|| problems.join(" "))))
     }
 
     /// The PATH Yoke gives the CLIs it runs on this Mac.
@@ -1656,9 +1681,27 @@ impl KitchenBridge {
     }
 }
 
+/// Stop's sentence naming the places it couldn't ask: "this Mac", "this Mac and box",
+/// "a, b and c".
+pub(crate) fn unasked_sentence(places: &[String]) -> String {
+    let names = match places {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    let verb = if places.len() == 1 { "it's" } else { "they're" };
+    format!("Couldn't ask {names} which swarms {verb} running.")
+}
+
 impl crate::stop::Kitchens for KitchenBridge {
     fn targets(&self) -> std::result::Result<Vec<KitchenRef>, String> {
         self.project_kitchens()
+    }
+
+    fn targets_and_warning(
+        &self,
+    ) -> std::result::Result<(Vec<KitchenRef>, Option<String>), String> {
+        self.stop_targets()
     }
 
     fn list(&self, host: &str) -> Result<Vec<KitchenInfo>> {
