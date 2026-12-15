@@ -1663,12 +1663,19 @@ fn fit_event(mut e: Event) -> Option<Event> {
     if size(&e) <= MAX_PLAIN {
         return Some(e);
     }
+    let excess = size(&e) - MAX_PLAIN;
     if let Event::Sent { text, .. }
     | Event::Reply { text, .. }
     | Event::Posted { text, .. }
     | Event::Bot { text, .. } = &mut e
     {
-        *text = crate::chat::text_with_image_notice(text, "[Image not shown: too large to share]");
+        // Base64 needs no escaping, so what the images lose the JSON loses too.
+        let smaller = crate::chat::shrink_images(text, excess);
+        *text = if text.len().saturating_sub(smaller.len()) >= excess {
+            smaller
+        } else {
+            crate::chat::text_with_image_notice(text, "[Image not shown: too large to share]")
+        };
     }
     if size(&e) <= MAX_PLAIN {
         return Some(e);
@@ -2793,6 +2800,52 @@ pub(crate) mod tests {
             panic!("posted event");
         };
         assert!(text.contains("[Image not shown: too large to share]"));
+        assert!(!text.contains("base64,"));
+    }
+
+    #[test]
+    fn a_full_window_screenshot_reaches_the_room_smaller() {
+        use base64::Engine;
+        // A real 2400x1350 screenshot of the board: about 194 KB as a data URL.
+        let png = include_bytes!("../../test-fixtures/room-screenshot.png");
+        let data = base64::engine::general_purpose::STANDARD.encode(png);
+        let event = Event::Posted {
+            id: "M".into(),
+            at: 1,
+            file: "M.md".into(),
+            text: format!("Here is the board.\n\n![Board](data:image/png;base64,{data})\n\nDone."),
+        };
+        assert!(serde_json::to_string(&event).unwrap().len() > MAX_PLAIN);
+        let fitted = fit_event(event).unwrap();
+        assert!(serde_json::to_string(&fitted).unwrap().len() <= MAX_PLAIN);
+        let Event::Posted { text, .. } = fitted else {
+            panic!("posted event");
+        };
+        assert!(
+            !text.contains("[Image not shown"),
+            "{}",
+            &text[..200.min(text.len())]
+        );
+        assert!(text.starts_with("Here is the board.\n\n![Board](data:image/"));
+        assert!(text.ends_with(")\n\nDone."));
+        let url = &text[text.find("data:").unwrap()..text.rfind(')').unwrap()];
+        let (w, h) = crate::chat::image_size(url).expect("a readable image");
+        assert!(w >= 1280 && w * 1350 / 2400 == h, "{w}x{h}");
+
+        // With text leaving it a few kilobytes, no size fits: the guest is told plainly.
+        let crowded = Event::Posted {
+            id: "N".into(),
+            at: 1,
+            file: "N.md".into(),
+            text: format!(
+                "{}\n\n![Board](data:image/png;base64,{data})",
+                "a".repeat(MAX_PLAIN - 5_000)
+            ),
+        };
+        let Event::Posted { text, .. } = fit_event(crowded).unwrap() else {
+            panic!("posted event");
+        };
+        assert!(text.ends_with("[Image not shown: too large to share]"));
         assert!(!text.contains("base64,"));
     }
 
