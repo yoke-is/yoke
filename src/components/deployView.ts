@@ -4,6 +4,7 @@ import { sendMessage } from "../chat";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
 import { reloadPreview, sitePreview, type HeadChecks } from "./sitePreview";
+import { reloadCi, starterCi } from "./starterCi";
 
 export interface DeployDiscovery {
   repository: string | null;
@@ -52,6 +53,7 @@ const REQUEST = "Investigate how this project ships. Write a short .yoke/deploy.
 
 async function refresh(p: Project, state: Loaded) {
   reloadPreview(p);
+  reloadCi(p);
   state.loading = true;
   state.error = undefined;
   render();
@@ -96,6 +98,7 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
   return h("main", { class: "deploy-view", "aria-label": "Deploy" },
     h("div", { class: "deploy-title" }, h("div", {}, h("h2", {}, "How this project ships"), h("p", {}, value?.repository ?? p.name)), retry),
     sitePreview(p, value?.head_checks),
+    starterCi(p),
     state.loading ? h("p", { role: "status" }, "Inspecting deployment evidence…") : null,
     state.error ? h("p", { role: "alert" }, state.error) : null,
     state.error && value ? h("p", {}, "Showing the previous inspection; it may be out of date.") : null,

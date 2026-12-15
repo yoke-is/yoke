@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn(), setView: vi.fn() }));
 vi.mock("../chat", () => ({ sendMessage: vi.fn() }));
 vi.mock("./sitePreview", () => ({ sitePreview: vi.fn(() => null), reloadPreview: vi.fn() }));
+vi.mock("./starterCi", () => ({ starterCi: () => null, reloadCi: vi.fn() }));
 import { discoveryView, deployView, knightwatchSection } from "./deployView";
 import { call, render, setView } from "../app";
 import { sendMessage } from "../chat";
