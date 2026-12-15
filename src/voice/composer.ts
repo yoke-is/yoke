@@ -172,9 +172,11 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     for (const run of opts.marks(text.value)) {
       const end = start + run.text.length;
       if (run.mark && start < caret && caret <= end) {
+        const before = text.value;
         text.setSelectionRange(start, end);
         // Through the editing command where there is one, so Undo brings the name back.
-        if (!document.execCommand?.("delete")) {
+        document.execCommand?.("delete");
+        if (text.value === before) {
           text.setRangeText("", start, end, "start");
           text.dispatchEvent(new Event("input", { bubbles: true }));
         }
@@ -268,7 +270,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   });
   text.addEventListener("pointerdown", () => controller.gesture());
   text.addEventListener("keydown", (e) => {
-    if (e.key === "Backspace" && !e.isComposing && takePill()) {
+    // A plain Backspace: with a modifier it keeps the box's own word or line delete.
+    if (e.key === "Backspace" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.isComposing && takePill()) {
       e.preventDefault();
       return;
     }
