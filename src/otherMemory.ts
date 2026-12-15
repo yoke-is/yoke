@@ -19,7 +19,7 @@ export function otherMemory(call: Call): HTMLElement {
     show(
       h("h3", {}, "Other accounts"),
       h("p", { class: "help" }, `Memory from ${accounts(users.length)} is still on this Mac.`),
-      settingsHelp("It belongs to accounts other than the one signed in here, such as one deleted from the web or another Mac. Yoke never removes it on its own. Moving it to the Trash takes it out of Yoke; to undo, drag its Yoke Memory folder from the Trash back into memory-accounts in Yoke's data folder, named as the account id."),
+      settingsHelp("It belongs to accounts other than the one signed in here, such as one deleted from the web or another Mac. Yoke never removes it on its own. Moving it to the Trash takes it out of Yoke; to undo, open its Yoke Memory folder in the Trash and drag the account's folder back into memory-accounts in Yoke's data folder."),
       h("div", { class: "row" }, ask),
     );
   };
