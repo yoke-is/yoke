@@ -27,4 +27,9 @@
 .deploy-site { background: var(--amber); border-color: transparent; color: #15140f; }
 .deploy-site:disabled, .deploy-take-down:disabled { opacity: 0.6; }
 .deploy-live, .deploy-skipped { overflow-wrap: anywhere; }
+.deploy-ci { max-width: 720px; }
+.deploy-ci .ci-add, .deploy-ci .ci-open, .deploy-ci .ci-cancel, .deploy-ci .ci-close { border: 1px solid var(--rule); padding: 7px 12px; border-radius: 6px; }
+.deploy-ci .ci-open { background: var(--amber); border-color: transparent; color: #15140f; }
+.deploy-ci button:disabled { opacity: 0.6; }
+.deploy-note pre.deploy-ci-diff { font: 12px/1.5 var(--mono, ui-monospace, monospace); white-space: pre; overflow: auto; max-height: 320px; padding: 10px 12px; background: var(--side); border-radius: 6px; color: var(--ok); }
 @media (max-width: 900px) { .deploy-view { padding: 20px; } }

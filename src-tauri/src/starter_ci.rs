@@ -1,0 +1,888 @@
+//! Starter CI: a test-and-build GitHub Actions workflow that Yoke proposes for a project's
+//! GitHub repo. The person sees the whole file first (`plan`); only their Open pull request
+//! click writes anything (`open`), and then only to a new branch and a pull request in their
+//! repo, through their own `gh` sign-in. Nothing lands on the default branch until they merge
+//! it. Close pull request (`close`) is the undo. Each attempt is logged in `starter-ci.jsonl`.
+use crate::store::Store;
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::io::Write;
+
+pub const PATH: &str = ".github/workflows/yoke-ci.yml";
+pub const BRANCH: &str = "yoke/starter-ci";
+const LOG: &str = "starter-ci.jsonl";
+const TITLE: &str = "Add a starter CI workflow (test and build)";
+
+/// Files that tell what kind of project this is, as `detect` reads them.
+pub const MARKERS: [&str; 12] = [
+    "package.json",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "Cargo.toml",
+    "src-tauri/tauri.conf.json",
+    "src-tauri/Cargo.toml",
+    "Package.swift",
+    "go.mod",
+    "pyproject.toml",
+    "requirements.txt",
+    PATH,
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Tauri,
+    Swift,
+    Node,
+    Rust,
+    Go,
+    Python,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Plan {
+    pub repo: String,
+    pub path: String,
+    pub kind: Kind,
+    /// The runner the workflow asks for: `macos-latest` for a Mac app, else `ubuntu-latest`.
+    pub runner: String,
+    pub content: String,
+    /// sha256 of `content`: `open` writes only the file the person saw.
+    pub digest: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outcome {
+    Opened { repo: String, pr: u64, url: String },
+    Closed { repo: String, pr: u64 },
+    Refused { reason: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Entry {
+    pub at: i64,
+    pub project: String,
+    /// `open` or `close`.
+    pub action: String,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// How to undo it, for a pull request that was opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo: Option<String>,
+}
+
+fn script(pkg: &Value, name: &str) -> bool {
+    pkg["scripts"][name]
+        .as_str()
+        // npm init's placeholder test fails on purpose; it isn't a test suite.
+        .is_some_and(|s| !s.trim().is_empty() && !s.contains("no test specified"))
+}
+
+/// Package manager steps for a Node project: (setup-node cache, install, run prefix). pnpm and
+/// yarn come from corepack after setup-node, so setup-node can't cache them.
+fn node_tool(has: &dyn Fn(&str) -> bool) -> (&'static str, &'static str, &'static str) {
+    if has("pnpm-lock.yaml") {
+        (
+            "",
+            "corepack enable && pnpm install --frozen-lockfile",
+            "pnpm",
+        )
+    } else if has("yarn.lock") {
+        (
+            "",
+            "corepack enable && yarn install --frozen-lockfile",
+            "yarn",
+        )
+    } else if has("package-lock.json") {
+        ("npm", "npm ci", "npm run")
+    } else {
+        ("", "npm install", "npm run")
+    }
+}
+
+fn node_steps(has: &dyn Fn(&str) -> bool, pkg: &Value) -> Vec<String> {
+    let (cache, install, run) = node_tool(has);
+    let mut setup =
+        "      - uses: actions/setup-node@v4\n        with:\n          node-version: lts/*\n"
+            .to_string();
+    if !cache.is_empty() {
+        setup.push_str(&format!("          cache: {cache}\n"));
+    }
+    let mut out = vec![setup, format!("      - run: {install}\n")];
+    if script(pkg, "test") {
+        out.push(format!("      - run: {run} test\n"));
+    }
+    if script(pkg, "build") {
+        out.push(format!("      - run: {run} build\n"));
+    }
+    out
+}
+
+/// What kind of project the folder holds, from its marker files (`has`) and `package.json`.
+pub fn detect(has: &dyn Fn(&str) -> bool, package_json: Option<&str>) -> Option<Kind> {
+    let pkg = package_json.and_then(|s| serde_json::from_str::<Value>(s).ok());
+    if has("src-tauri/tauri.conf.json") && has("src-tauri/Cargo.toml") {
+        Some(Kind::Tauri)
+    } else if has("Package.swift") {
+        Some(Kind::Swift)
+    } else if pkg
+        .as_ref()
+        .is_some_and(|p| script(p, "test") || script(p, "build"))
+    {
+        Some(Kind::Node)
+    } else if has("Cargo.toml") {
+        Some(Kind::Rust)
+    } else if has("go.mod") {
+        Some(Kind::Go)
+    } else if has("pyproject.toml") || has("requirements.txt") {
+        Some(Kind::Python)
+    } else {
+        None
+    }
+}
+
+/// The workflow file for `kind`. A Mac app runs on `macos-latest` (about 10x the minutes of
+/// Linux on a private repo); everything else on `ubuntu-latest`.
+pub fn workflow(kind: Kind, has: &dyn Fn(&str) -> bool, package_json: Option<&str>) -> String {
+    let pkg = package_json
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .unwrap_or(Value::Null);
+    let runner = runner(kind);
+    let mut steps = vec!["      - uses: actions/checkout@v4\n".to_string()];
+    match kind {
+        Kind::Tauri => {
+            if package_json.is_some() {
+                steps.extend(node_steps(has, &pkg));
+            }
+            steps.push("      - run: cargo test --manifest-path src-tauri/Cargo.toml\n".into());
+        }
+        Kind::Swift => {
+            steps.push("      - run: swift build\n".into());
+            steps.push("      - run: swift test\n".into());
+        }
+        Kind::Node => steps.extend(node_steps(has, &pkg)),
+        Kind::Rust => {
+            steps.push("      - run: cargo build\n".into());
+            steps.push("      - run: cargo test\n".into());
+        }
+        Kind::Go => {
+            steps.push("      - uses: actions/setup-go@v5\n        with:\n          go-version-file: go.mod\n".into());
+            steps.push("      - run: go build ./...\n".into());
+            steps.push("      - run: go test ./...\n".into());
+        }
+        Kind::Python => {
+            steps.push("      - uses: actions/setup-python@v5\n        with:\n          python-version: \"3.x\"\n".into());
+            steps.push(if has("pyproject.toml") {
+                "      - run: pip install . pytest\n".into()
+            } else {
+                "      - run: pip install -r requirements.txt pytest\n".into()
+            });
+            steps.push("      - run: python -m pytest\n".into());
+        }
+    }
+    format!(
+        "# Starter CI from Yoke: runs this project's tests and build on every push and pull request,\n\
+         # on GitHub's runners and your account's Actions minutes. Edit it freely.\n\
+         name: CI\n\
+         on:\n  push:\n  pull_request:\n\
+         permissions:\n  contents: read\n\
+         concurrency:\n  group: ci-${{{{ github.ref }}}}\n  cancel-in-progress: true\n\
+         jobs:\n  test-and-build:\n    runs-on: {runner}\n    steps:\n{}",
+        steps.concat()
+    )
+}
+
+fn runner(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Tauri | Kind::Swift => "macos-latest",
+        _ => "ubuntu-latest",
+    }
+}
+
+pub fn digest(content: &str) -> String {
+    Sha256::digest(content.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The workflow Yoke would propose for `repo`, or why it can't.
+pub fn plan(
+    repo: Option<&str>,
+    has: &dyn Fn(&str) -> bool,
+    package_json: Option<&str>,
+) -> Result<Plan, String> {
+    let repo = repo.ok_or("Starter CI needs the project's origin on GitHub.com.")?;
+    if has(PATH) {
+        return Err(format!("This project already has {PATH}."));
+    }
+    let kind = detect(has, package_json).ok_or(
+        "Yoke couldn't tell how this project builds and tests (no package.json scripts, Cargo.toml, Package.swift, go.mod or pyproject.toml).",
+    )?;
+    let content = workflow(kind, has, package_json);
+    Ok(Plan {
+        repo: repo.into(),
+        path: PATH.into(),
+        kind,
+        runner: runner(kind).into(),
+        digest: digest(&content),
+        content,
+    })
+}
+
+/// Runs `gh` with these arguments in the project's folder: Ok(stdout), or Err(what gh said).
+pub type Gh<'a> = &'a dyn Fn(&[&str]) -> Result<String, String>;
+
+fn json(s: &str) -> Value {
+    serde_json::from_str(s).unwrap_or(Value::Null)
+}
+
+/// Why GitHub refused, in words a person can act on (never gh's raw output).
+fn why(step: &str, err: &str) -> String {
+    if err.contains("workflow` scope") || err.contains("workflow scope") {
+        "GitHub refused to add a workflow file: GitHub CLI's sign-in lacks the workflow permission. Run gh auth refresh -s workflow in Terminal, then try again.".into()
+    } else if err.contains("Reference already exists") {
+        format!("The branch {BRANCH} already exists in the repo. Delete it or merge its pull request, then try again.")
+    } else if err.contains("HTTP 403") || err.contains("HTTP 404") {
+        format!("GitHub refused to {step}. Check that your GitHub sign-in can push to this repo.")
+    } else {
+        format!("Couldn't {step}. Check the GitHub sign-in and try again.")
+    }
+}
+
+/// Open the pull request with exactly the file the person was shown (`seen` is its digest).
+pub fn open(gh: Gh, plan: &Plan, seen: &str) -> Outcome {
+    let refused = |reason: String| Outcome::Refused { reason };
+    if plan.digest != seen {
+        return refused("The proposed workflow changed since it was shown. Look at it again before opening the pull request.".into());
+    }
+    let repo = &plan.repo;
+    let base = match gh(&["api", &format!("repos/{repo}"), "--jq", ".default_branch"]) {
+        Ok(b) if !b.trim().is_empty() => b.trim().to_string(),
+        Ok(_) => return refused("Couldn't read the repo's default branch.".into()),
+        Err(e) => return refused(why("read the repo", &e)),
+    };
+    let sha = match gh(&[
+        "api",
+        &format!("repos/{repo}/git/ref/heads/{base}"),
+        "--jq",
+        ".object.sha",
+    ]) {
+        Ok(s) if !s.trim().is_empty() => s.trim().to_string(),
+        Ok(_) => return refused(format!("Couldn't read the head of {base}.")),
+        Err(e) => return refused(why(&format!("read the head of {base}"), &e)),
+    };
+    if let Err(e) = gh(&[
+        "api",
+        "-X",
+        "POST",
+        &format!("repos/{repo}/git/refs"),
+        "-f",
+        &format!("ref=refs/heads/{BRANCH}"),
+        "-f",
+        &format!("sha={sha}"),
+    ]) {
+        return refused(why("create a branch", &e));
+    }
+    let delete_branch = || {
+        let _ = gh(&[
+            "api",
+            "-X",
+            "DELETE",
+            &format!("repos/{repo}/git/refs/heads/{BRANCH}"),
+        ]);
+    };
+    let content = base64::engine::general_purpose::STANDARD.encode(&plan.content);
+    if let Err(e) = gh(&[
+        "api",
+        "-X",
+        "PUT",
+        &format!("repos/{repo}/contents/{}", plan.path),
+        "-f",
+        &format!("message={TITLE}"),
+        "-f",
+        &format!("content={content}"),
+        "-f",
+        &format!("branch={BRANCH}"),
+    ]) {
+        delete_branch();
+        return refused(why("add the workflow file", &e));
+    }
+    let body = format!(
+        "Adds `{}`: runs this project's tests and build on every push and pull request, on `{}` with your account's GitHub Actions minutes. Proposed from Yoke's Deploy tab; nothing runs until this is merged.",
+        plan.path, plan.runner
+    );
+    match gh(&[
+        "api",
+        "-X",
+        "POST",
+        &format!("repos/{repo}/pulls"),
+        "-f",
+        &format!("title={TITLE}"),
+        "-f",
+        &format!("head={BRANCH}"),
+        "-f",
+        &format!("base={base}"),
+        "-f",
+        &format!("body={body}"),
+    ])
+    .map(|s| json(&s))
+    {
+        Ok(v) => match (v["number"].as_u64(), v["html_url"].as_str()) {
+            (Some(pr), Some(url)) => Outcome::Opened {
+                repo: repo.clone(),
+                pr,
+                url: url.into(),
+            },
+            _ => refused(
+                "GitHub didn't say which pull request it opened. Look in the repo's pull requests."
+                    .into(),
+            ),
+        },
+        Err(e) => {
+            delete_branch();
+            refused(why("open the pull request", &e))
+        }
+    }
+}
+
+/// Undo `open`: close the pull request and delete its branch. A merged one isn't undone here.
+pub fn close(gh: Gh, repo: &str, pr: u64) -> Outcome {
+    let state = gh(&[
+        "api",
+        &format!("repos/{repo}/pulls/{pr}"),
+        "--jq",
+        "[.state, .merged] | @tsv",
+    ]);
+    match state.as_deref().map(str::trim) {
+        Ok("closed\ttrue") => {
+            return Outcome::Refused {
+                reason: format!("Pull request #{pr} is already merged. Remove {PATH} in a new pull request to undo it."),
+            }
+        }
+        Ok("open\tfalse") => {
+            if let Err(e) = gh(&[
+                "api",
+                "-X",
+                "PATCH",
+                &format!("repos/{repo}/pulls/{pr}"),
+                "-f",
+                "state=closed",
+            ]) {
+                return Outcome::Refused {
+                    reason: why("close the pull request", &e),
+                };
+            }
+        }
+        Ok(_) => {}
+        Err(e) => {
+            return Outcome::Refused {
+                reason: why("read the pull request", e),
+            }
+        }
+    }
+    // Gone already is fine: the branch only held the proposal.
+    let _ = gh(&[
+        "api",
+        "-X",
+        "DELETE",
+        &format!("repos/{repo}/git/refs/heads/{BRANCH}"),
+    ]);
+    Outcome::Closed {
+        repo: repo.into(),
+        pr,
+    }
+}
+
+pub fn log(store: &Store, project: &str, action: &str, outcome: &Outcome, at: i64) -> Entry {
+    let (repo, pr, url) = match outcome {
+        Outcome::Opened { repo, pr, url } => (Some(repo.clone()), Some(*pr), Some(url.clone())),
+        Outcome::Closed { repo, pr } => (Some(repo.clone()), Some(*pr), None),
+        Outcome::Refused { .. } => (None, None, None),
+    };
+    let entry = Entry {
+        at,
+        project: project.into(),
+        action: action.into(),
+        ok: !matches!(outcome, Outcome::Refused { .. }),
+        repo,
+        pr,
+        url,
+        reason: match outcome {
+            Outcome::Refused { reason } => Some(reason.clone()),
+            _ => None,
+        },
+        undo: matches!(outcome, Outcome::Opened { .. }).then(|| "close the pull request".into()),
+    };
+    let _g = store.lock();
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(store.dir().join(LOG))
+    {
+        let _ = writeln!(f, "{}", serde_json::to_string(&entry).unwrap_or_default());
+    }
+    entry
+}
+
+/// The project's open starter-CI pull request, as Yoke last left it: its newest successful
+/// open, unless a close came after it.
+pub fn pending(store: &Store, project: &str) -> Option<Entry> {
+    let text = std::fs::read_to_string(store.dir().join(LOG)).unwrap_or_default();
+    let last = text
+        .lines()
+        .rev()
+        .filter_map(|l| serde_json::from_str::<Entry>(l).ok())
+        .find(|e| e.project == project && e.ok)?;
+    (last.action == "open").then_some(last)
+}
+
+/// What `plan` needs from a project's folder.
+pub struct Found {
+    /// `owner/name` of its GitHub.com origin.
+    pub repo: Option<String>,
+    /// Which of `MARKERS` it has.
+    pub files: Vec<String>,
+    pub package_json: Option<String>,
+}
+
+impl Found {
+    pub fn plan(&self) -> Result<Plan, String> {
+        plan(
+            self.repo.as_deref(),
+            &|f| self.files.iter().any(|x| x == f),
+            self.package_json.as_deref(),
+        )
+    }
+}
+
+/// Reads the project's marker files, `package.json` and GitHub origin through the bridge, so a
+/// project on another Mac works the same way.
+pub fn read_project(
+    bridge: &crate::bridge::KitchenBridge,
+    project: &crate::store::Project,
+) -> Result<Found, String> {
+    use crate::quote::sh_quote;
+    let cwd = sh_quote(&project.folder);
+    let list = MARKERS.map(sh_quote).join(" ");
+    // Links are skipped: a linked package.json could point anywhere on that Mac.
+    let script = format!(
+        "cd {cwd} || exit 1; git remote get-url origin 2>/dev/null; echo '--yoke--'; for f in {list}; do [ -f \"$f\" ] && [ ! -L \"$f\" ] && echo \"$f\"; done; echo '--yoke--'; [ -f package.json ] && [ ! -L package.json ] && head -c 65536 package.json; exit 0"
+    );
+    let out = bridge
+        .run_script(&project.kitchen.host, &script)
+        .map_err(|_| "Couldn't read the project's folder.".to_string())?;
+    if !out.success() {
+        return Err("Couldn't read the project's folder.".into());
+    }
+    Ok(found(&out.stdout))
+}
+
+/// Parses `read_project`'s script output: origin, then marker files, then `package.json`,
+/// separated by `--yoke--` lines.
+fn found(stdout: &str) -> Found {
+    let mut parts = stdout.splitn(3, "--yoke--\n");
+    let remote = parts.next().unwrap_or("").trim();
+    let files = parts
+        .next()
+        .unwrap_or("")
+        .lines()
+        .map(str::to_string)
+        .collect();
+    let package_json = parts
+        .next()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string);
+    Found {
+        repo: crate::deploy::github_repo(remote),
+        files,
+        package_json,
+    }
+}
+
+/// `gh` on the project's Mac, in its folder, always against github.com.
+pub fn gh_on<'a>(
+    bridge: &'a crate::bridge::KitchenBridge,
+    project: &'a crate::store::Project,
+) -> impl Fn(&[&str]) -> Result<String, String> + 'a {
+    move |args: &[&str]| {
+        let mut argv = vec!["gh"];
+        if args.first() == Some(&"api") {
+            argv.extend(["api", "--hostname", "github.com"]);
+            argv.extend(&args[1..]);
+        } else {
+            argv.extend(args);
+        }
+        let script = format!(
+            "cd {} && {}",
+            crate::quote::sh_quote(&project.folder),
+            crate::quote::sh_join(&argv)
+        );
+        match bridge.run_script(&project.kitchen.host, &script) {
+            Ok(o) if o.success() => Ok(o.stdout),
+            Ok(o) => Err(format!("{}\n{}", o.stderr, o.stdout)),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    fn files(list: &'static [&'static str]) -> impl Fn(&str) -> bool {
+        move |f| list.contains(&f)
+    }
+    const PKG: &str = r#"{"scripts":{"test":"vitest run","build":"vite build"}}"#;
+
+    #[test]
+    fn a_tauri_app_runs_on_macos_with_its_node_and_rust_tests() {
+        let has = files(&[
+            "package.json",
+            "package-lock.json",
+            "src-tauri/tauri.conf.json",
+            "src-tauri/Cargo.toml",
+        ]);
+        let p = plan(Some("o/r"), &has, Some(PKG)).unwrap();
+        assert_eq!(p.kind, Kind::Tauri);
+        assert!(p.content.contains("runs-on: macos-latest"));
+        for step in [
+            "npm ci",
+            "npm run test",
+            "npm run build",
+            "cargo test --manifest-path src-tauri/Cargo.toml",
+        ] {
+            assert!(p.content.contains(step), "{step} in\n{}", p.content);
+        }
+    }
+
+    #[test]
+    fn each_kind_gets_its_runner_and_commands() {
+        type Case = (
+            &'static [&'static str],
+            Option<&'static str>,
+            Kind,
+            &'static str,
+            &'static str,
+        );
+        let cases: [Case; 6] = [
+            (
+                &["Package.swift"],
+                None,
+                Kind::Swift,
+                "macos-latest",
+                "swift test",
+            ),
+            (
+                &["package.json", "pnpm-lock.yaml"],
+                Some(PKG),
+                Kind::Node,
+                "ubuntu-latest",
+                "pnpm install --frozen-lockfile",
+            ),
+            (
+                &["package.json", "yarn.lock"],
+                Some(PKG),
+                Kind::Node,
+                "ubuntu-latest",
+                "yarn test",
+            ),
+            (
+                &["Cargo.toml"],
+                None,
+                Kind::Rust,
+                "ubuntu-latest",
+                "cargo test",
+            ),
+            (
+                &["go.mod"],
+                None,
+                Kind::Go,
+                "ubuntu-latest",
+                "go test ./...",
+            ),
+            (
+                &["requirements.txt"],
+                None,
+                Kind::Python,
+                "ubuntu-latest",
+                "pip install -r requirements.txt pytest",
+            ),
+        ];
+        for (list, pkg, kind, runner, step) in cases {
+            let p = plan(Some("o/r"), &files(list), pkg).unwrap();
+            assert_eq!((p.kind, p.runner.as_str()), (kind, runner), "{list:?}");
+            assert!(
+                p.content.contains(step),
+                "{step} for {list:?} in\n{}",
+                p.content
+            );
+        }
+    }
+
+    #[test]
+    fn pnpm_and_yarn_get_no_setup_node_cache_since_corepack_installs_them_later() {
+        for lock in ["pnpm-lock.yaml", "yarn.lock"] {
+            let list: &'static [&'static str] = if lock == "yarn.lock" {
+                &["package.json", "yarn.lock"]
+            } else {
+                &["package.json", "pnpm-lock.yaml"]
+            };
+            let p = plan(Some("o/r"), &files(list), Some(PKG)).unwrap();
+            assert!(!p.content.contains("cache:"), "{lock}:\n{}", p.content);
+            assert!(p.content.contains("--frozen-lockfile"), "{lock}");
+        }
+    }
+
+    #[test]
+    fn npms_placeholder_test_is_not_a_test_suite() {
+        let pkg = r#"{"scripts":{"test":"echo \"Error: no test specified\" && exit 1"}}"#;
+        let has = files(&["package.json"]);
+        assert_eq!(detect(&has, Some(pkg)), None);
+        let has = files(&["package.json", "Cargo.toml"]);
+        let p = plan(Some("o/r"), &has, Some(pkg)).unwrap();
+        assert_eq!(p.kind, Kind::Rust);
+        assert!(!p.content.contains("npm"));
+    }
+
+    #[test]
+    fn no_plan_without_a_github_repo_a_known_build_or_when_the_file_exists() {
+        assert!(plan(None, &files(&["Cargo.toml"]), None).is_err());
+        assert!(plan(Some("o/r"), &files(&["README.md"]), None).is_err());
+        let err = plan(Some("o/r"), &files(&["Cargo.toml", PATH]), None).unwrap_err();
+        assert!(err.contains("already has"), "{err}");
+    }
+
+    #[test]
+    fn reads_the_origin_marker_files_and_package_json_from_the_script_output() {
+        let f = found("git@github.com:hooli/search.git\n--yoke--\npackage.json\nCargo.toml\n--yoke--\n{\"scripts\":{\"test\":\"vitest\"}}");
+        assert_eq!(f.repo.as_deref(), Some("hooli/search"));
+        assert_eq!(f.files, vec!["package.json", "Cargo.toml"]);
+        assert_eq!(f.plan().unwrap().kind, Kind::Node);
+        let none = found("\n--yoke--\nCargo.toml\n--yoke--\n");
+        assert_eq!((none.repo, none.package_json), (None, None));
+    }
+
+    #[test]
+    fn the_workflow_only_reads_the_repo() {
+        let p = plan(Some("o/r"), &files(&["go.mod"]), None).unwrap();
+        assert!(p.content.contains("permissions:\n  contents: read\n"));
+        assert!(
+            p.content.contains("group: ci-${{ github.ref }}"),
+            "{}",
+            p.content
+        );
+    }
+
+    /// A fake gh: answers by the endpoint in the call, records every call.
+    type Answer = Box<dyn Fn(&[&str]) -> Result<String, String>>;
+    struct Fake {
+        calls: RefCell<Vec<Vec<String>>>,
+        answer: Answer,
+    }
+    impl Fake {
+        fn new(answer: impl Fn(&[&str]) -> Result<String, String> + 'static) -> Self {
+            Fake {
+                calls: RefCell::new(Vec::new()),
+                answer: Box::new(answer),
+            }
+        }
+        fn gh(&self, a: &[&str]) -> Result<String, String> {
+            self.calls
+                .borrow_mut()
+                .push(a.iter().map(|s| s.to_string()).collect());
+            (self.answer)(a)
+        }
+        fn wrote(&self, method: &str) -> Vec<String> {
+            self.calls
+                .borrow()
+                .iter()
+                .filter(|c| c.get(1).map(String::as_str) == Some("-X") && c[2] == method)
+                .map(|c| c[3].clone())
+                .collect()
+        }
+    }
+    fn github(a: &[&str]) -> Result<String, String> {
+        let ep = a
+            .iter()
+            .find(|s| s.starts_with("repos/"))
+            .copied()
+            .unwrap_or("");
+        Ok(match ep {
+            "repos/o/r" => "main\n".into(),
+            "repos/o/r/git/ref/heads/main" => "abc123\n".into(),
+            "repos/o/r/pulls" => {
+                r#"{"number":7,"html_url":"https://github.com/o/r/pull/7"}"#.into()
+            }
+            _ => "{}".into(),
+        })
+    }
+    fn sample() -> Plan {
+        plan(Some("o/r"), &files(&["Cargo.toml"]), None).unwrap()
+    }
+
+    #[test]
+    fn open_writes_the_shown_file_to_a_new_branch_and_opens_a_pull_request() {
+        let p = sample();
+        let fake = Fake::new(github);
+        let out = open(&|a| fake.gh(a), &p, &p.digest);
+        assert_eq!(
+            out,
+            Outcome::Opened {
+                repo: "o/r".into(),
+                pr: 7,
+                url: "https://github.com/o/r/pull/7".into()
+            }
+        );
+        let calls = fake.calls.borrow();
+        let put = calls
+            .iter()
+            .find(|c| c.contains(&"PUT".to_string()))
+            .unwrap();
+        let sent = put.iter().find_map(|s| s.strip_prefix("content=")).unwrap();
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(sent)
+            .unwrap();
+        assert_eq!(String::from_utf8(decoded).unwrap(), p.content);
+        assert!(put.contains(&format!("branch={BRANCH}")));
+        assert!(calls.iter().any(|c| c.contains(&"base=main".to_string())));
+        assert!(fake
+            .wrote("POST")
+            .contains(&"repos/o/r/git/refs".to_string()));
+        assert!(fake.wrote("DELETE").is_empty());
+    }
+
+    #[test]
+    fn open_refuses_a_file_other_than_the_one_shown_before_touching_github() {
+        let p = sample();
+        let fake = Fake::new(github);
+        let out = open(&|a| fake.gh(a), &p, &digest("something else"));
+        assert!(matches!(out, Outcome::Refused { .. }));
+        assert!(fake.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_refused_workflow_file_deletes_the_branch_and_says_how_to_grant_the_permission() {
+        let p = sample();
+        let fake = Fake::new(|a| {
+            if a.contains(&"PUT") {
+                Err("gh: refusing to allow an OAuth App to create or update workflow `.github/workflows/yoke-ci.yml` without `workflow` scope (HTTP 404)".into())
+            } else {
+                github(a)
+            }
+        });
+        let Outcome::Refused { reason } = open(&|a| fake.gh(a), &p, &p.digest) else {
+            panic!("opened")
+        };
+        assert!(reason.contains("gh auth refresh -s workflow"), "{reason}");
+        assert!(!reason.contains("OAuth App"), "no raw gh output: {reason}");
+        assert_eq!(
+            fake.wrote("DELETE"),
+            vec![format!("repos/o/r/git/refs/heads/{BRANCH}")]
+        );
+    }
+
+    #[test]
+    fn an_existing_branch_is_left_alone() {
+        let p = sample();
+        let fake = Fake::new(|a| {
+            if a.contains(&"repos/o/r/git/refs") {
+                Err("gh: Reference already exists (HTTP 422)".into())
+            } else {
+                github(a)
+            }
+        });
+        let Outcome::Refused { reason } = open(&|a| fake.gh(a), &p, &p.digest) else {
+            panic!("opened")
+        };
+        assert!(reason.contains(BRANCH), "{reason}");
+        assert!(
+            fake.wrote("DELETE").is_empty(),
+            "someone else's branch is never deleted"
+        );
+        assert!(fake.wrote("PUT").is_empty());
+    }
+
+    #[test]
+    fn close_closes_an_open_pull_request_and_deletes_its_branch() {
+        let fake = Fake::new(|a| {
+            Ok(if a.contains(&"--jq") {
+                "open\tfalse\n".into()
+            } else {
+                "{}".into()
+            })
+        });
+        assert_eq!(
+            close(&|a| fake.gh(a), "o/r", 7),
+            Outcome::Closed {
+                repo: "o/r".into(),
+                pr: 7
+            }
+        );
+        assert_eq!(fake.wrote("PATCH"), vec!["repos/o/r/pulls/7".to_string()]);
+        assert_eq!(
+            fake.wrote("DELETE"),
+            vec![format!("repos/o/r/git/refs/heads/{BRANCH}")]
+        );
+    }
+
+    #[test]
+    fn close_leaves_a_merged_pull_request_and_its_branch() {
+        let fake = Fake::new(|_| Ok("closed\ttrue\n".into()));
+        let Outcome::Refused { reason } = close(&|a| fake.gh(a), "o/r", 7) else {
+            panic!("closed")
+        };
+        assert!(reason.contains("already merged"), "{reason}");
+        assert!(fake.wrote("PATCH").is_empty() && fake.wrote("DELETE").is_empty());
+    }
+
+    #[test]
+    fn the_log_tracks_the_pending_pull_request_until_it_is_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let opened = Outcome::Opened {
+            repo: "o/r".into(),
+            pr: 7,
+            url: "https://github.com/o/r/pull/7".into(),
+        };
+        let e = log(&store, "p1", "open", &opened, 1);
+        assert_eq!(e.undo.as_deref(), Some("close the pull request"));
+        log(
+            &store,
+            "p1",
+            "close",
+            &Outcome::Refused {
+                reason: "offline".into(),
+            },
+            2,
+        );
+        assert_eq!(
+            pending(&store, "p1").and_then(|e| e.pr),
+            Some(7),
+            "a failed close keeps it pending"
+        );
+        assert!(pending(&store, "p2").is_none());
+        log(
+            &store,
+            "p1",
+            "close",
+            &Outcome::Closed {
+                repo: "o/r".into(),
+                pr: 7,
+            },
+            3,
+        );
+        assert!(pending(&store, "p1").is_none());
+    }
+}
