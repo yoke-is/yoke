@@ -151,6 +151,13 @@ input, select { font: inherit; color: inherit; }
 .bar-icon { display: inline-flex; align-items: center; padding: 6px; border-radius: var(--radius-control); color: var(--muted); }
 .bar-icon:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
 .bar-icon[aria-pressed="true"] { background: rgba(21, 20, 15, 0.08); color: var(--ink); }
+/* Read aloud: a dot pulses on the switch while it is reading a reply; its notice hangs below. */
+.read-aloud { position: relative; display: inline-flex; }
+.read-aloud-toggle { position: relative; }
+.read-aloud-toggle.speaking::after { content: ""; position: absolute; top: 3px; right: 3px; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); animation: read-aloud-pulse 1.2s ease-in-out infinite; }
+@keyframes read-aloud-pulse { 50% { opacity: 0.3; } }
+@media (prefers-reduced-motion: reduce) { .read-aloud-toggle.speaking::after { animation: none; } }
+.read-aloud-notice { position: absolute; top: calc(100% + 6px); right: 0; z-index: 20; display: flex; align-items: center; gap: 8px; width: max-content; max-width: 320px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--paper); color: var(--ink); font-size: 12px; box-shadow: 0 4px 12px rgba(21, 20, 15, 0.12); }
 .dialog .room > div { margin: 0 0 6px; }
 .dialog .bots .row { display: flex; gap: 6px; margin: 8px 0 0; }
 .dialog .bots input { flex: 1; min-width: 0; font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; }
