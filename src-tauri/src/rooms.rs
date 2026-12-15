@@ -14,6 +14,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 type Notify = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// Every secret link the host made or revoked, one JSON line each, with its undo. Never the link itself.
+pub const LINK_LOG: &str = "room-links.jsonl";
+
 /// Saved rooms to connect (their project exists) and to close (it was
 /// removed). If the project list can't be read, neither: nothing is closed on
 /// a bad read. A live project's room on a relay other than `relay` and Yoke's
@@ -52,10 +55,10 @@ fn saved(
 }
 
 /// The error `create` gives when a saved room exists but can't be read.
-pub const UNREADABLE: &str = "this project's saved room couldn't be read";
+pub const UNREADABLE: &str = "this project's saved sharing couldn't be read";
 /// The error `create` gives when a saved room is on a relay this app no longer uses.
 pub const UNTRUSTED: &str =
-    "this project's saved room is on a server Yoke no longer uses, so it can't reopen";
+    "this project's sharing is on a server Yoke no longer uses, so it can't reopen";
 
 /// A live room's state, outbox and online flag.
 type LiveHandles = (Arc<Mutex<HostRoom>>, Sender<Frame>, Arc<AtomicBool>);
@@ -432,6 +435,54 @@ impl Rooms {
             });
             (link, Vec::new())
         })
+    }
+
+    /// The project room's reusable secret link for `role`, made now if it has none (the
+    /// link carries the room key: show it, never log it). A new link is logged.
+    pub fn link(&self, project: &str, role: room::RoomRole) -> Result<room::LinkView, String> {
+        let (view, made) = self.with(project, |h, _, api| (h.link(role, api), Vec::new()))?;
+        if made {
+            self.log_link(project, "create", &view.id, role, "revoke the link");
+        }
+        Ok(view)
+    }
+
+    /// The project room's reusable secret links, with how many joined through each.
+    pub fn links(&self, project: &str) -> Result<Vec<room::LinkView>, String> {
+        self.with(project, |h, _, api| (h.links(api), Vec::new()))
+    }
+
+    /// Revoke one of the project room's secret links, and log it.
+    pub fn revoke_link(&self, project: &str, id: &str) -> Result<(), String> {
+        let gone = self.with(project, |h, _, api| (h.revoke_link(id, api), Vec::new()))?;
+        if let Some(l) = gone {
+            self.log_link(
+                project,
+                "revoke",
+                &l.id,
+                l.role,
+                "create a new link for this role",
+            );
+        }
+        Ok(())
+    }
+
+    fn log_link(&self, project: &str, action: &str, id: &str, role: room::RoomRole, undo: &str) {
+        use std::io::Write;
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        let line = serde_json::json!({
+            "at": at, "project": project, "action": action, "link": id, "role": role, "undo": undo,
+        });
+        let written = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join(LINK_LOG))
+            .and_then(|mut f| writeln!(f, "{line}"));
+        if let Err(e) = written {
+            eprintln!("yoke: logging a secret link for {project}: {e}");
+        }
     }
 
     /// Close the room: remove every member and unused invite on the relay

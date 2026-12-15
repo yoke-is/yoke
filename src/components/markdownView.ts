@@ -4,6 +4,8 @@ import { call, state } from "../app";
 import { connectionsRunning } from "../stopSignal";
 import { pageMedia, pageSummary } from "../pageMediaLogic";
 import { pagePreview } from "./pagePreview";
+import { prPill, prText } from "./prPill";
+import { prReferences } from "../prReferenceLogic";
 import { h, type Child } from "../dom";
 import { parseMarkdown, type Inline } from "../markdown";
 import { markdownTable } from "./markdownTable";
@@ -16,8 +18,12 @@ export type Decorate = (text: string) => Child[];
 /** A button to show after a code block's copy button, or null for none. */
 export type CodeAction = (text: string, lang: string | undefined) => HTMLElement | null;
 
-export function markdown(text: string, decorate: Decorate = (t) => [t], codeAction?: CodeAction, scope = "", imageTools?: ImageTools): HTMLElement[] {
-  const inl = (xs: Inline[]): Child[] => xs.flatMap((x) => inline(x, decorate));
+export function markdown(text: string, decorate: Decorate = (t) => [t], codeAction?: CodeAction, scope = "", imageTools?: ImageTools, project: string | null = null): HTMLElement[] {
+  const prose = (xs: Inline[]): string => xs.map(x => x.kind === "text" ? x.text : x.kind === "strong" || x.kind === "em" ? prose(x.children) : "").join(" ");
+  const inl = (xs: Inline[]): Child[] => {
+    const context = /\b(?:PRs?|pull requests?)\b/i.test(prose(xs));
+    return xs.flatMap(x => inline(x, t => prText(t, project, decorate, call, context)));
+  };
   let images = 0;
   const rendered = parseMarkdown(text).map((b, index) => {
     if (b.kind === "table") return markdownTable(b, inl);
@@ -58,6 +64,11 @@ function inline(x: Inline, decorate: Decorate, inLink = false): Child[] {
 
 /** A link that opens `href` (already checked http(s)) in the default browser, never in this window. */
 export function link(href: string, children: Child[]): HTMLElement {
+  const ref = prReferences(href);
+  if (ref.length === 1 && ref[0].kind === "pr" && ref[0].url === href) {
+    return prPill({ ...ref[0], text: children.map(c => typeof c === "string" ? c : c instanceof Node ? c.textContent : "").join("") }, null, call);
+  }
+
   // No href: the webview then has no URL to open in this window (context menu, drag).
   const a = h("a", { role: "link", tabindex: "0", "data-href": href, title: href }, ...children);
   const open = () => void call("open_url", { url: href }).catch((err) => console.error("open link", err));

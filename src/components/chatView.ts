@@ -132,6 +132,7 @@ export function chatView(p: Project): HTMLElement {
     } else if (s.fromBottom !== null) {
       s.el.scrollTop = s.el.scrollHeight - s.fromBottom;
       s.pinned = null;
+      keepFromBottom(s.el, s.fromBottom);
     } else if (s.win.atBottom) pin(s);
     else {
       s.el.scrollTop = s.top;
@@ -197,6 +198,22 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
   row.ontoggle = () => { if (row!.open) draw(); else body.replaceChildren(); };
   if (row.open) draw(); else body.replaceChildren();
   return withContext(row, context);
+}
+
+/** A picture's stand-in takes its height only once decoded, and WebKit decodes even a data-URL
+ *  SVG after the render, so the turns can still grow (the whole window is drawn anew, so below the
+ *  reader too). As each one does, put the reader back the same distance from the bottom, unless
+ *  they have scrolled since. */
+function keepFromBottom(el: HTMLElement, fromBottom: number) {
+  let placed = el.scrollTop;
+  const again = () => {
+    if (!el.isConnected || Math.abs(el.scrollTop - placed) >= 1) return;
+    el.scrollTop = el.scrollHeight - fromBottom;
+    placed = el.scrollTop;
+  };
+  for (const img of el.querySelectorAll<HTMLImageElement>(".message-image.sized img")) {
+    if (typeof img.decode === "function") img.decode().then(again, again);
+  }
 }
 
 /** Draw a page of older turns above, keeping the reader's place. */
@@ -274,7 +291,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
     h(
       "div",
       { class: "bubble" },
-      ...markdown(t.text, (run) => splitMentions(run, known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : agentRuns(p, unwrapPills(beadRuns(p, r.text))))), undefined, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id)),
+      ...markdown(t.text, (run) => splitMentions(run, known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : agentRuns(p, unwrapPills(beadRuns(p, r.text))))), undefined, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id), p.id),
       mine ? copyButton(() => withImages(p.id, t.text), "Copy message") : null,
       ...(mine ? replyActions(t.id, () => withImages(p.id, t.text), replies) : []),
     ),
@@ -409,6 +426,7 @@ function paragraphs(p: Project, text: string, scope: string, images?: ImageTools
     runAction(p),
     scope,
     images,
+    p.id,
   );
 }
 
