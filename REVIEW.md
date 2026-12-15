@@ -46,6 +46,7 @@ command per block; flag such a step where an in-app button would do.
    problem. When the status is unknown, unreadable, or the check itself fails, the real
    action runs and its own error is what the person sees. Test the signed-in, signed-out,
    unreadable and failing-check cases with stub commands, never the person's machine.
+   A check that guards access or safety still fails closed.
 
 ## Checks
 
