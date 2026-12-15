@@ -30,6 +30,38 @@ export interface AccountView {
   spend?: { used_percent: number | null; as_of: number } | null;
   /** The label of an earlier account that looks like the same login. */
   duplicate_of?: string | null;
+  /** The person's answer to "Let agents on this account work in your projects?"; absent until asked. */
+  trust_projects?: boolean | null;
+}
+
+/** Whether to ask about project trust for this account: only a Claude login in its own folder keeps
+ * its own folder trust; this Mac's login and Keychain accounts share Claude's usual config. Asked
+ * once it is signed in, since trust written before Claude's own sign-in would start its config;
+ * a yes can be taken back signed in or not. */
+export function asksTrust(a: AccountView): boolean {
+  return a.provider === "claude" && a.dir !== "" && !a.keychain && (a.logged_in || a.trust_projects === true);
+}
+
+/** The project-trust part of an account's card: the question until it's answered, then the answer
+ * and a way to change it. Null when the account shares Claude's usual config. */
+function trustRow(a: AccountView, act: (cmd: string, args: Record<string, unknown>, done: string) => void): HTMLElement | null {
+  if (!asksTrust(a)) return null;
+  const allow = (label: string) => btn(label, () => act("account_trust", { id: a.id, allow: true }, `Agents on ${a.label} can now work in your projects.`));
+  const deny = (label: string) => btn(label, () => act("account_trust", { id: a.id, allow: false }, `Agents on ${a.label} will stop at Claude's folder-trust question in each new project.`));
+  if (a.trust_projects == null) {
+    return h(
+      "div",
+      { class: "trust-ask" },
+      h("p", {}, "Let agents on this account work in your projects? Allow answers Claude's “Do you trust this folder?” with yes for your projects, so each project's own Claude settings, hooks and MCP servers can run. Otherwise Claude stops each new project's first agent on this account at that question in its terminal."),
+      h("div", { class: "row" }, allow("Allow"), deny("Not now")),
+    );
+  }
+  return h(
+    "div",
+    { class: "row trust" },
+    h("span", { class: "muted" }, a.trust_projects ? "Agents on this account can work in your projects." : "Agents on this account stop at Claude's folder-trust question in each new project."),
+    a.trust_projects ? deny("Stop trusting projects") : allow("Let agents work in your projects"),
+  );
 }
 
 export const MONTHLY_SPEND = "monthly spend";
@@ -161,6 +193,7 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
     a.duplicate_of ? h("p", { class: "warn" }, `Looks like a duplicate of ${a.duplicate_of}.`) : null,
     meters,
     spend ? h("p", { class: "muted spend" }, spend) : null,
+    trustRow(a, act),
     a.provider === "claude" && a.logged_in && !a.tap
       ? h("p", { class: "muted" }, `Swarm agents report this account's usage on their own. To also count Claude sessions you start yourself, Yoke can add a status line to ${settingsPath(a)}.`)
       : null,

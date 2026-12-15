@@ -726,6 +726,8 @@ mod tests {
                 expected_email: None,
                 keychain: false,
                 keep_duplicate: false,
+                trust_projects: None,
+                trusted: Vec::new(),
             },
             logged_in: true,
             email: None,
