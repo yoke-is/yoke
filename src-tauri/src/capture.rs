@@ -31,10 +31,10 @@ pub fn forward_first(stopped: bool, access: &str) -> bool {
     stopped || access == "not_granted"
 }
 
-/// Whether Yoke comes forward after a capture: always when it stepped aside for it, and
-/// otherwise unless the person cancelled.
-pub fn forward_after(stepped_aside: bool, shot: &Result<Shot>) -> bool {
-    stepped_aside || !matches!(shot, Ok(Shot::Cancelled))
+/// Whether Yoke, left where it was for a capture, comes forward once it's done: unless the
+/// person cancelled. A window that stepped aside always comes back (`Comeback`).
+pub fn forward_unless_cancelled(shot: &Result<Shot>) -> bool {
+    !matches!(shot, Ok(Shot::Cancelled))
 }
 
 /// Brings a window that stepped aside back when dropped, however the capture ends: with a
@@ -565,16 +565,12 @@ mod tests {
     #[test]
     fn yoke_comes_forward_after_a_capture_unless_cancelled_from_another_app() {
         let taken = || Ok(Shot::Taken(PathBuf::from("/t/a.png")));
-        assert!(forward_after(false, &taken()));
-        assert!(forward_after(false, &Ok(Shot::Blank)));
-        assert!(forward_after(
-            false,
-            &Err(BridgeError::Failed("screencapture: x".into()))
-        ));
-        assert!(!forward_after(false, &Ok(Shot::Cancelled)));
-        // Yoke stepped aside for its own button: it comes back however the capture ended.
-        assert!(forward_after(true, &Ok(Shot::Cancelled)));
-        assert!(forward_after(true, &taken()));
+        assert!(forward_unless_cancelled(&taken()));
+        assert!(forward_unless_cancelled(&Ok(Shot::Blank)));
+        assert!(forward_unless_cancelled(&Err(BridgeError::Failed(
+            "screencapture: x".into()
+        ))));
+        assert!(!forward_unless_cancelled(&Ok(Shot::Cancelled)));
     }
 
     #[test]

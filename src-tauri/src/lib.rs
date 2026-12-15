@@ -575,7 +575,8 @@ fn capture_anywhere_key(app: &tauri::App, stop: &Arc<stop::Stop>) {
                 return;
             }
             // A guest's window attaches nothing.
-            if app.state::<Arc<guest::Guest>>().mode() == guest::Mode::Guest {
+            let guest = app.try_state::<Arc<guest::Guest>>();
+            if guest.is_some_and(|g| g.mode() == guest::Mode::Guest) {
                 return;
             }
             let Some(window) = app.get_webview_window("main") else {
@@ -3875,12 +3876,13 @@ async fn screenshot_request_access() -> &'static str {
 #[tauri::command]
 async fn screenshot_take(window: tauri::WebviewWindow) -> R<Option<String>> {
     let stepped_aside = window.is_focused().unwrap_or(false) && window.hide().is_ok();
-    let _back = capture::Comeback::new(stepped_aside, || bring_forward(&window));
+    let back = capture::Comeback::new(stepped_aside, || bring_forward(&window));
     // one-shot: takes one screenshot
     let shot = tauri::async_runtime::spawn_blocking(capture::take_screenshot)
         .await
         .unwrap_or_else(|e| Err(BridgeError::Failed(e.to_string())));
-    if !stepped_aside && capture::forward_after(false, &shot) {
+    drop(back);
+    if !stepped_aside && capture::forward_unless_cancelled(&shot) {
         bring_forward(&window);
     }
     match shot? {

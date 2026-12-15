@@ -82,6 +82,7 @@ export async function attachFile(p: Project) {
 
 /** Take a screenshot of any app for `p`. Without Screen Recording, macOS is asked for it (which
  *  lists Yoke in System Settings) and nothing is captured: it would be only the desktop picture. */
+let capturing = false;
 export async function screenshot(p: Project) {
   // One crosshair at a time: ⌘⇧2 or the button pressed again while dragging does nothing.
   if (capturing) return;
@@ -97,7 +98,6 @@ export async function screenshot(p: Project) {
     capturing = false;
   }
 }
-let capturing = false;
 
 async function capture(p: Project) {
   notes.delete(p.id);
