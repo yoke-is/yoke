@@ -309,6 +309,29 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                     Some(who.to_string()),
                 ));
             }
+            // A line the host typed straight into a working agent: said in the chat like a
+            // sent one, though no reply answers it.
+            Event::Steered {
+                id,
+                at,
+                text,
+                author,
+                ..
+            } => {
+                let who = if author.name.is_empty() {
+                    host
+                } else {
+                    author.name.as_str()
+                };
+                said.push((
+                    format!("steered-{id}"),
+                    format!("person:{who}"),
+                    text.clone(),
+                    *at,
+                    id.clone(),
+                    Some(who.to_string()),
+                ));
+            }
             Event::Reply {
                 id,
                 at,
@@ -1161,6 +1184,50 @@ mod tests {
             is_final,
             text: text.into(),
         }
+    }
+
+    #[test]
+    fn a_steered_line_is_the_hosts_turn_like_a_sent_one() {
+        let steer = |id: &str, at: u64, text: &str, author: Author| Event::Steered {
+            id: id.into(),
+            at,
+            text: text.into(),
+            to: "p".into(),
+            label: "AD".into(),
+            cook: "eng1".into(),
+            entered: true,
+            author,
+        };
+        let events = vec![
+            sent(
+                "m1",
+                1000,
+                "Build the importer",
+                Author::default(),
+                Some("eng1"),
+            ),
+            steer("s1", 2000, "use the v2 API", Author::default()),
+        ];
+        let (out, origins) = turns(&events, "Pat");
+        let said: Vec<_> = out
+            .iter()
+            .map(|t| (t.id.as_str(), t.speaker.as_str(), t.text.as_str()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("sent-m1", "person:Pat", "Build the importer"),
+                ("steered-s1", "person:Pat", "use the v2 API"),
+            ]
+        );
+        assert_eq!(
+            origins["steered-s1"],
+            Origin {
+                at: 2000,
+                message: "s1".into(),
+                human: Some("Pat".into())
+            }
+        );
     }
 
     #[test]
