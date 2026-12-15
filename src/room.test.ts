@@ -198,6 +198,15 @@ it("someone waiting to join is a card in the host's chat with Admit and Remove, 
   expect(app.call).toHaveBeenCalledWith("room_act", { id: "waiting", act: "admit", member: "u2" });
 });
 
+it("a Viewer's card says only the role: a Viewer has no messages to wait", async () => {
+  const p = { id: "waiting-viewer", name: "Sparkle" } as Parameters<typeof waitingCards>[0];
+  app.call.mockReset();
+  app.call.mockResolvedValue({ online: true, hold: false, held: [], members: [{ id: "v", name: "Bo Chen", admitted: false, role: "viewer" }, { id: "c", name: "Ada", admitted: false, role: "collaborator" }] });
+  app.state.relayUp = true;
+  const cards = await vi.waitFor(() => { const c = waitingCards(p); if (!c.length) throw new Error("not read yet"); return c; });
+  expect(cards.map((c) => c.querySelector("p")?.textContent)).toEqual(["As Viewer.", "As Collaborator. Their messages wait until you admit them."]);
+});
+
 it("a guest sees no one else's request to join", async () => {
   const p = { id: "waiting-guest", name: "Sparkle" } as Parameters<typeof waitingCards>[0];
   app.call.mockReset();
