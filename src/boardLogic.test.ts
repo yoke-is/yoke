@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { NEEDS_YOU_COLOR, STATUS_COLOR, beadMark, blockedWhy, summarizeEpic, beadIdsIn, pillDot, pillWords, buildBoard, plainLabels, citedMessages, columnOf, epicLine, epicRankOrder, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, sizeOf, toggleFilter, undoRankWrites, unblockPlan, APPROVED, type Bead } from "./boardLogic";
+import { describe, expect, it, vi } from "vitest";
+import { NEEDS_YOU_COLOR, STATUS_COLOR, beadMark, blockedWhy, summarizeEpic, beadIdsIn, pillDot, pillWords, buildBoard, plainLabels, citedMessages, columnOf, sameBeads, epicLine, epicRankOrder, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, sizeOf, toggleFilter, undoRankWrites, unblockPlan, APPROVED, type Bead } from "./boardLogic";
 
 function bead(id: string, over: Partial<Bead> = {}): Bead {
   return {
@@ -444,5 +444,50 @@ describe("plainLabels", () => {
   it("leaves out the size label the Size row shows, and keeps the rest (a second size too) in order", () => {
     expect(plainLabels(bead("a", { labels: ["ui", "size:M", "size:S", "needs-you"] }))).toEqual(["ui", "size:S", "needs-you"]);
     expect(plainLabels(bead("a", { labels: ["size:huge"] }))).toEqual(["size:huge"]);
+  });
+});
+
+describe("sameBeads", () => {
+  const list = (): (Bead & { metadata?: { rank: number } })[] => [
+    { ...bead("yoke-1", { labels: ["risk:low"], dependencies: [{ depends_on_id: "yoke-2", type: "blocks" }] }), metadata: { rank: 3 } },
+    bead("yoke-2", { assignee: "moss" }),
+  ];
+
+  it("matches equal lists, field order and unset fields aside", () => {
+    expect(sameBeads(list(), list())).toBe(true);
+    const reordered = list().map((b) => Object.fromEntries(Object.entries(b).reverse()) as Bead);
+    expect(sameBeads(list(), reordered)).toBe(true);
+    expect(sameBeads(list(), list().map((b) => ({ ...b, rank: undefined })))).toBe(true);
+    expect(sameBeads(list().map((b) => ({ ...b, rank: undefined })), list())).toBe(true);
+  });
+
+  it("sees any change, however deep", () => {
+    const changes: ((l: ReturnType<typeof list>) => void)[] = [
+      (l) => { l[1].assignee = null; },
+      (l) => { l[0].labels.push("needs-you"); },
+      (l) => { l[0].dependencies[0].type = "parent-child"; },
+      (l) => { l[0].metadata!.rank = 4; },
+      (l) => { l[1].rank = 1; },
+      (l) => { l.pop(); },
+      (l) => { l.reverse(); },
+    ];
+    for (const change of changes) {
+      const after = list();
+      change(after);
+      expect(sameBeads(list(), after)).toBe(false);
+    }
+    expect(sameBeads(undefined, list())).toBe(false);
+  });
+
+  // A board polls every few seconds with a list of a thousand or more tasks: serializing both
+  // lists to compare them made megabytes of garbage a minute.
+  it("compares without serializing the lists", () => {
+    const stringify = vi.spyOn(JSON, "stringify");
+    try {
+      sameBeads(list(), list());
+      expect(stringify).not.toHaveBeenCalled();
+    } finally {
+      stringify.mockRestore();
+    }
   });
 });
