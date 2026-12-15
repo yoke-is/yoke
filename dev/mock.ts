@@ -13,6 +13,7 @@ import releasedNotes from "./whatsNewReleaseFixture.json";
 import { slugAlias } from "../src/addAgent";
 import { mockAgentAliases, registerMockAgent, agentMock, conciergeAtPrompt, defaultInstructions, instructionUpdates, setDefaultInstructions } from "./mockAgents";
 import { terminalMock } from "./mockTerminal";
+import { libraryMock } from "./mockLibrary";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
 import type { SavedMemory } from "../src/memoryLogic";
 import type { KitchenStatus, Project } from "../src/logic";
@@ -788,6 +789,7 @@ mockIPC(async (cmd, args) => {
   if (cmd === "agent_brief" && remoteSample(a.id)) return remoteBrief;
   if ((cmd.startsWith("agent_") && cmd !== "agent_hire") || cmd === "set_agent_alias") return agentMock(cmd, a);
   if (cmd.startsWith("terminal_")) return terminalMock(cmd, args as Record<string, unknown>);
+  if (cmd.startsWith("library_")) return libraryMock(cmd, a, { demo: params.get("library") === "demo", picture: () => mockThumb(320) });
   switch (cmd) {
     // Clerk sign-in: `?signedin=1` starts signed in; Sign in takes a second, as the browser would.
     // `?noteam`: the signed-in person is on no team (their sign-in carries no organization).

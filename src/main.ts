@@ -15,6 +15,7 @@ import { deployView } from "./components/deployView";
 import { shippedView } from "./components/shippedView";
 import { boardView } from "./components/boardView";
 import { leaveMemory, memoryView } from "./components/memoryView";
+import { leaveLibrary, libraryView } from "./components/libraryView";
 import { chatView, dropScrollers, tickClocks } from "./components/chatView";
 import { chatHidden } from "./components/readAloudSwitch";
 import { composerShown, dropComposers } from "./components/composer";
@@ -117,6 +118,7 @@ function draw(top: HTMLElement[]) {
   else if (state.view === "deploy" && state.role !== "guest") main = deployView(p);
   else if (state.view === "shipped" && state.role !== "guest") main = shippedView();
   else if (state.view === "board") main = boardView(p);
+  else if (state.view === "library" && state.role !== "guest") main = libraryView(p);
   else if (state.view === "memory" && state.role !== "guest") main = memoryView(p);
   else main = chatView(p);
   // Replies queued for reading aloud belong to the chat on screen; any other view drops them.
@@ -129,6 +131,7 @@ function draw(top: HTMLElement[]) {
   // The board polls bd only while it's on screen.
   if (!main.classList.contains("board") && !panel?.classList.contains("task-panel")) stopBoard();
   if (!main.classList.contains("memory")) leaveMemory();
+  if (!main.classList.contains("library")) leaveLibrary();
   if (state.mode.kind !== "kitchens") stopKitchens();
   const ids = new Set(state.projects.map((x) => x.id));
   dropComposers(ids);

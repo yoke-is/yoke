@@ -5,7 +5,7 @@ import { controlContext, projectContext, withContext } from "../context";
 import { button, h, img } from "../dom";
 import { isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
-import { Plus, Settings } from "lucide";
+import { Library, Plus, Settings } from "lucide";
 import { allocationBadge, syncAllocation } from "./allocation";
 import { cachedForm } from "./forms";
 import { icon, iconButton, MemoryIcon } from "./icons";
@@ -66,6 +66,7 @@ export function sidebar(): HTMLElement {
     list,
     h("div", { class: "grow" }),
     personChip(),
+    libraryRow(),
     memoryRow(),
     commandPaletteButton(),
     state.role === "guest"
@@ -76,6 +77,18 @@ export function sidebar(): HTMLElement {
       : withContext(withShortcut(button([icon(Settings), "Settings"], () => setMode({ kind: "settings" }), "add"), "settings"), controlContext("Open Settings: Plow, tool paths and updates")),
     versionLabel(),
   );
+}
+
+/** Opens the selected project's Library. It is kept on the host's Mac, so a guest has none yet. */
+function libraryRow(): HTMLElement | null {
+  const p = selectedProject();
+  if (!p || state.role === "guest") return null;
+  const row = button([icon(Library), "Library"], () => {
+    if (state.mode.kind !== "view") state.mode = { kind: "view" };
+    setView("library");
+  }, "add");
+  if (state.mode.kind === "view" && state.view === "library") row.setAttribute("aria-current", "page");
+  return withContext(row, controlContext("Show this project's files, pasted text, links and recordings", p));
 }
 
 /** Opens the selected project's Memory. Memory sends the chat to Sparkle, which only the host can turn on. */
