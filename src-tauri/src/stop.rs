@@ -757,6 +757,12 @@ impl Stop {
         Ok(self.state())
     }
 
+    /// Wait until no kitchen reopen or suspend pass is under way. A Resume takes the turn before
+    /// it tells anyone, so a piece that waits here in `settle` runs after that Resume's reopens.
+    pub fn wait_for_reopens(&self) {
+        drop(self.kitchen_turn.hold());
+    }
+
     #[cfg(test)]
     fn kitchen_turn_free(&self) -> bool {
         !*self.kitchen_turn.busy.lock().unwrap()
@@ -937,6 +943,8 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("voice_enroll", "use voice"),
     ("env_backup", "back up to 1Password"),
     ("memory_read", "update Memory"),
+    ("tts_charge", "read a reply aloud"),
+    ("tts_speak", "read a reply aloud"),
     ("update_check", "check for updates"),
     ("setup_install", "install setup tools"),
     ("account_add", "sign in an account"),
@@ -960,6 +968,9 @@ pub const REFUSED: &[(&str, &str)] = &[
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
 /// drawings, managing rooms (nothing is deleted on its own), and the stop itself.
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
+    // Read-aloud: listing the Mac's voices and stopping speech start nothing.
+    "tts_voices",
+    "tts_stop",
     // Cancel remains available; worker::act refuses every other action while stopped.
     "worker_setup",
     // A few seconds of Bonjour browsing on the local network; it connects to no Mac and starts nothing.

@@ -26,9 +26,13 @@ npm ci
 npm test               # vitest inside the Workers runtime (Miniflare)
 npm run typecheck
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
-npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/orgs/*, /api/memory/*, /api/account,
+npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
                                        # /api/credits*, /api/health and /join/* (see wrangler.toml)
 ```
+
+After a staging deploy, check the sign-in page the way the app reaches it, through Clerk's authorize
+URL, not the bare `/sign-in` (it can render while the real flow lands elsewhere). From the repo root:
+`YOKE_CLERK_ISSUER=… YOKE_CLERK_CLIENT_ID=… node scripts/clerk-sign-in-e2e.mjs probe <profileDir> <shotPrefix>`.
 
 The Clerk and APNs settings live in the Cloudflare dashboard. `keep_vars = true` in `wrangler.toml` keeps
 them through a deploy; without it a deploy would replace them with the file's (none) and switch room
@@ -231,6 +235,26 @@ closes it when the token expires.
   a limit.
 - Mail not acked within 7 days is deleted, and the sending Mac gets
   `{"type":"expired","seq","id","to"}` in its own mailbox, acked like mail.
+
+### Read-aloud charges
+
+Read-aloud speech is made on the Mac, so the relay never sees it. Before a reply
+starts playing, the app asks the relay to charge for it:
+
+- `POST /api/speech/charge` takes `{ "operation": "<ULID>", "chars": 603 }`, with a
+  Clerk OAuth bearer token whose subject selects the account. `chars` is the
+  reply's spoken length in Unicode code points, a whole number from 1 to 100,000.
+  No text is sent.
+- The price is one credit per started 1,000 characters, at least one credit per
+  playback: 1 and 1,000 characters cost 1 credit, 1,001 cost 2. The relay debits
+  `speech:<operation>` with feature `read_aloud`.
+- Answers, all no-store: 200 `{ ok, balance_units }`; 402
+  `insufficient_credits` (nothing is debited); 409 `operation_conflict` when the
+  operation was already charged a different amount (a retry with the same count
+  returns the first receipt); 400 for a bad operation or count; 401 without a
+  valid token; 429 past the `speech:<user>` limit on `ROOMS_RL`.
+- A modified app could skip the request. That is accepted: the speech costs Yoke
+  nothing, and the shipped app refuses to speak a reply it has not been charged for.
 
 ### Memory provisioning (routed, not configured)
 

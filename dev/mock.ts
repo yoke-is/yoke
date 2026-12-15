@@ -607,6 +607,49 @@ let voiceTimers: number[] = [];
 // The recording is one utterance: a mic reopened later hears silence.
 let replayed = false;
 
+// Read-aloud: the Mac's speech engine, simulated. Each word of an utterance is reported every
+// 250 ms, then it ends. `window.__tts` records what was spoken and charged.
+let ttsTimers: number[] = [];
+const ttsLog: unknown[][] = ((window as unknown as { __tts: unknown[][] }).__tts = []);
+function ttsMock(cmd: string, a: Record<string, unknown>) {
+  ttsLog.push([cmd, a]);
+  const stopAll = () => { ttsTimers.forEach(clearTimeout); ttsTimers = []; };
+  switch (cmd) {
+    // Read-aloud: one credit per started 1,000 spoken characters, debited from the mock balance.
+    case "tts_charge": {
+      if (localStorage.getItem("yoke-mock-ai") === "off") return { status: "ai_off" };
+      if (params.has("credits-unavailable")) return { status: "unavailable" };
+      if (Number(a.chars) > 100_000) return { status: "too_long" };
+      const balance = Number(localStorage.getItem("yoke-mock-credit-units") ?? (Number(params.get("credits") ?? 100) * 1_000_000));
+      const cost = Math.max(1, Math.ceil(Number(a.chars) / 1000)) * 1_000_000;
+      if (balance < cost) return { status: "no_credits" };
+      localStorage.setItem("yoke-mock-credit-units", String(balance - cost));
+      return { status: "ok", balance_units: balance - cost };
+    }
+    case "tts_speak": {
+      stopAll();
+      const id = String(a.id);
+      const words = [...String(a.text).matchAll(/\S+/g)];
+      ttsTimers = words.map((m, i) => window.setTimeout(() => void emit("tts_word", { id, start: m.index, len: m[0].length }), i * 250));
+      ttsTimers.push(window.setTimeout(() => void emit("tts_done", { id }), words.length * 250));
+      return null;
+    }
+    case "tts_stop":
+      stopAll();
+      return null;
+    case "tts_voices":
+      return [
+        { id: "com.apple.voice.compact.en-US.Samantha", name: "Samantha", language: "en-US", quality: "default", gender: "female" },
+        { id: "com.apple.voice.enhanced.en-US.Evan", name: "Evan", language: "en-US", quality: "enhanced", gender: "male" },
+        { id: "com.apple.siri.natural.en-US.Aaron", name: "Aaron", language: "en-US", quality: "premium", gender: "male" },
+        { id: "com.apple.voice.compact.en-GB.Daniel", name: "Daniel", language: "en-GB", quality: "default", gender: "male" },
+        { id: "com.apple.voice.compact.en-AU.Karen", name: "Karen", language: "en-AU", quality: "default", gender: "female" },
+        { id: "com.apple.voice.compact.fr-FR.Thomas", name: "Thomas", language: "fr-FR", quality: "default", gender: "male" },
+      ];
+  }
+  throw new Error(`mock: unknown ${cmd}`);
+}
+
 mockIPC(async (cmd, args) => {
   if (cmd === "worker_setup") {
     cmd = `worker_${(args as {action:string}).action}`;
@@ -618,6 +661,7 @@ mockIPC(async (cmd, args) => {
   const a = (args ?? {}) as Record<string, string>;
   const availability = availabilityMock(cmd, a);
   if (availability !== undefined) return availability;
+  if (cmd.startsWith("tts_")) return ttsMock(cmd, args as Record<string, unknown>);
   if (voice && cmd.startsWith("voice_")) {
     switch (cmd) {
       case "voice_status":
@@ -1125,15 +1169,6 @@ mockIPC(async (cmd, args) => {
     case "room_act":
       if (a.act === "close") rooms.delete(a.id);
       return rooms.get(a.id) ?? null;
-    case "tts_voices":
-      return [
-        { id: "com.apple.voice.compact.en-US.Samantha", name: "Samantha", language: "en-US", quality: "default", gender: "female" },
-        { id: "com.apple.voice.enhanced.en-US.Evan", name: "Evan", language: "en-US", quality: "enhanced", gender: "male" },
-        { id: "com.apple.siri.natural.en-US.Aaron", name: "Aaron", language: "en-US", quality: "premium", gender: "male" },
-        { id: "com.apple.voice.compact.en-GB.Daniel", name: "Daniel", language: "en-GB", quality: "default", gender: "male" },
-        { id: "com.apple.voice.compact.en-AU.Karen", name: "Karen", language: "en-AU", quality: "default", gender: "female" },
-        { id: "com.apple.voice.compact.fr-FR.Thomas", name: "Thomas", language: "fr-FR", quality: "default", gender: "male" },
-      ];
     case "voices_get":
       return mockVoices();
     case "voices_set": {
@@ -1159,6 +1194,17 @@ mockIPC(async (cmd, args) => {
     case "set_ai_enabled":
       localStorage.setItem("yoke-mock-ai", a.on ? "on" : "off");
       return a.on;
+    // Read-aloud: one credit per started 1,000 spoken characters, debited from the mock balance.
+    case "tts_charge": {
+      if (localStorage.getItem("yoke-mock-ai") === "off") return { status: "ai_off" };
+      if (params.has("credits-unavailable")) return { status: "unavailable" };
+      if (Number(a.chars) > 100_000) return { status: "too_long" };
+      const balance = Number(localStorage.getItem("yoke-mock-credit-units") ?? (Number(params.get("credits") ?? 100) * 1_000_000));
+      const cost = Math.max(1, Math.ceil(Number(a.chars) / 1000)) * 1_000_000;
+      if (balance < cost) return { status: "no_credits" };
+      localStorage.setItem("yoke-mock-credit-units", String(balance - cost));
+      return { status: "ok", balance_units: balance - cost };
+    }
     case "set_auto_update":
       localStorage.setItem(AUTO_KEY, a.on ? "on" : "off");
       return a.on;
