@@ -113,13 +113,13 @@ def compare(repo, command, base, **options):
     exported to a temporary folder that shares this checkout's node_modules. The after run's
     status is the result: a before run may fail where the change is missing."""
     found = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"],
-                           capture_output=True)
+                           capture_output=True, text=True)
     if found.returncode != 0:
         print(f"--base {base}: not a commit in {repo}", file=sys.stderr)
         return 1
     after = check(repo, command, env={"SHOT_TAG": "after"}, **options)
     with tempfile.TemporaryDirectory(prefix="check-ui-base-") as folder:
-        archive = subprocess.Popen(["git", "-C", str(repo), "archive", base], stdout=subprocess.PIPE)
+        archive = subprocess.Popen(["git", "-C", str(repo), "archive", found.stdout.strip()], stdout=subprocess.PIPE)
         untar = subprocess.run(["tar", "-x", "-C", folder], stdin=archive.stdout)
         archive.stdout.close()
         if archive.wait() != 0 or untar.returncode != 0:
