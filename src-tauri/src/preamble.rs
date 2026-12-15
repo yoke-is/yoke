@@ -98,8 +98,10 @@ const IMPROVING: &str = "- Keep improving is on for this project. End every tick
   each actionable lesson as a bead labeled retro (bd create -l retro), or
   comments on the open bead it matches. The improver cook works those beads, so
   the work order leaves them out. Keep a cook named improver in this project's
-  kitchen and a schedule that wakes it only when a retro bead is ready; skip
-  either if it exists. Add the schedule with exactly:
+  kitchen (skip it if it exists) and a schedule named improve that checks every
+  10 minutes and wakes the improver while a retro bead is ready and its last
+  ticket is finished. If kitchen schedule ls shows an improve schedule that isn't
+  every 10m, remove it first with kitchen schedule rm improve. Add it with exactly:
   {{schedule}}
 ";
 
@@ -115,7 +117,7 @@ bd ready --label retro --limit 0; exit 1";
 fn improve_schedule(folder: &str) -> String {
     use crate::quote::sh_quote;
     format!(
-        "kitchen schedule add improve --every 1h --to improver --cwd {} --run {}",
+        "kitchen schedule add improve --every 10m --to improver --cwd {} --run {}",
         sh_quote(folder),
         sh_quote(IMPROVE_CHECK)
     )
@@ -1039,8 +1041,10 @@ mod tests {
         let args: Vec<&str> = text.split('\0').collect();
         assert_eq!(
             args[..7],
-            ["schedule", "add", "improve", "--every", "1h", "--to", "improver"]
+            ["schedule", "add", "improve", "--every", "10m", "--to", "improver"]
         );
+        // An older schedule at another interval is replaced, not kept.
+        assert!(head.contains("kitchen schedule rm improve"));
         let after = |flag: &str| args[args.iter().position(|a| *a == flag).unwrap() + 1];
         assert_eq!(after("--cwd"), folder);
         assert_eq!(after("--run"), IMPROVE_CHECK);
