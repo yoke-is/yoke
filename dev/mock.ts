@@ -849,7 +849,7 @@ mockIPC(async (cmd, args) => {
     case "guest_join": {
       await new Promise((r) => setTimeout(r, 400));
       const code = params.get("joinerror");
-      if (code) throw { kind: "failed", message: JOIN_ERRORS[code] ?? `the relay answered ${code}` };
+      if (code) throw { kind: "failed", message: JOIN_ERRORS[code] ?? "Yoke couldn't join this project just now. Try again, or ask the host for a new link." };
       joined = true;
       // A first run that joins sees the host's projects.
       if (firstRun) firstRun = [...seed];
@@ -872,7 +872,7 @@ mockIPC(async (cmd, args) => {
       save(p);
       // A guest's window lists only the room, shaped as guest.rs GuestRoom::project draws it.
       // ?project=NAME names it. Other commands still find the first seeded project by this id.
-      if (params.get("mode") === "guest")
+      if (params.get("mode") === "guest" || joined)
         return [{ id: p[0].id, name: params.get("project") ?? "Shared project", folder: "", kitchen: { host: "the host's Mac", name: "kitchen" }, chief: p[0].chief ?? "", subtitle: "", improving: false }];
       return p;
     }
