@@ -375,9 +375,8 @@ export class CreditAccount extends DurableObject {
     else await this.ctx.storage.delete("deploys_blocked");
   }
 
-  /** Forgets everything kept for this person's deploys, once their previews are down. */
-  async clearDeploys(): Promise<void> {
-    await this.ctx.storage.delete(["deploys_today", "deploys_live", "deploys_blocked"]);
+  async deployBlocked(): Promise<boolean> {
+    return (await this.ctx.storage.get<boolean>("deploys_blocked")) === true;
   }
 
   /** Records whether `project`'s preview is live: false after a takedown or a failed first upload. */
