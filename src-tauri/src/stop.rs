@@ -1011,6 +1011,7 @@ impl Stop {
 /// "Everything is stopped. Resume to …". Every command is in this list or in
 /// `SAFE_WHILE_STOPPED`, so a new one can't slip past the stop unclassified.
 pub const REFUSED: &[(&str, &str)] = &[
+    ("pull_request", "read pull request state"),
     ("capacity_estimate", "estimate available room"),
     ("site_deploy", "deploy a preview"),
     ("site_take_down", "take a preview down"),
@@ -1034,12 +1035,11 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("ensure_project_swarms", "prepare project swarms"),
     ("set_improving", "change Keep improving"),
     ("give_own_team", "prepare a project swarm"),
-    ("room_create", "create a room"),
+    ("room_create", "share a project"),
     ("room_invite", "invite someone"),
     ("room_invite_email", "invite someone"),
     ("room_link", "invite someone"),
-    ("room_link_revoke", "manage a room"),
-    ("guest_join", "join a room"),
+    ("guest_join", "join a project"),
     ("voice_start", "use voice"),
     ("voice_prepare", "use voice"),
     ("voice_enroll", "use voice"),
@@ -1057,7 +1057,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("bd_init", "set up beads"),
     ("page_preview_open", "load a live page preview"),
     ("phone_pair", "pair a phone"),
-    ("room_act", "manage a room"),
+    ("room_act", "manage sharing"),
     // The host's window checks a shared canvas's file every few seconds: that pauses too.
     (
         "canvas_stamp",
@@ -1167,6 +1167,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "memory_restore",
     "memory_feedback",
     "memory_noise",
+    "memory_others",
+    "memory_trash_others",
     "remove_bot_alias",
     "rename_bot_alias",
     "list_plow_chats",
@@ -1178,6 +1180,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "account_meter_on",
     "account_accept",
     "account_keep_duplicate",
+    "account_trust",
     "account_signin_poll",
     "account_signin_cancel",
     "set_auto_update",
@@ -1238,9 +1241,11 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "voice_forget",
     "phone_devices",
     "phone_unpair",
-    // Listing rooms reads only; deleting one, like unpairing, only cuts people off.
+    // Listing rooms reads only; deleting one or revoking a link, like unpairing, only cuts
+    // people off.
     "room_owned",
     "room_delete",
+    "room_link_revoke",
     "env_undo_restore",
     "env_delete_replaced",
 ];
@@ -3047,7 +3052,7 @@ mod tests {
     fn starting_work_is_refused_and_reading_is_not() {
         assert_eq!(refused("chat_send"), Some("send to an agent"));
         assert_eq!(refused("agent_hire"), Some("hire an agent"));
-        assert_eq!(refused("guest_join"), Some("join a room"));
+        assert_eq!(refused("guest_join"), Some("join a project"));
         assert_eq!(refused("voice_start"), Some("use voice"));
         for cmd in [
             "chat_history",
