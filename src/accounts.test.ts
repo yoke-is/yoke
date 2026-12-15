@@ -142,13 +142,23 @@ describe("accountsSection", () => {
     await vi.waitFor(() => expect((call as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter(([c]) => c === "accounts_list").length).toBe(2));
     expect(field().value).toBe("Personal");
 
-    // Enter shows the new name at once, without a redraw that would replace the card's buttons.
+    // Enter shows the new name at once, without a redraw that would replace the card's buttons,
+    // and hands focus back to the card's Rename button.
     const remove = mine().querySelector("button");
     field().value = "  Personal Max ";
     key("Enter");
     expect(name()).toBe("Personal Max");
     expect(remove?.isConnected).toBe(true);
+    expect(document.activeElement?.textContent).toBe("Rename");
+    expect(mine().contains(document.activeElement)).toBe(true);
     await vi.waitFor(() => expect(calls()).toEqual([["account_rename", { id: "claude-default", label: "Personal Max" }]]));
+    // The refresh put off during the edit shows afterwards, and keeps the new name although it
+    // replaced the list the card was drawn from.
+    await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Added a status line to /a/w/settings.json."));
+    expect(name()).toBe("Personal Max");
+    [...el.querySelectorAll(".account")[1].querySelectorAll("button")].find((b) => b.textContent === "Rename")!.click();
+    expect(name()).toBe("Personal Max");
+    el.querySelector<HTMLInputElement>("input.rename")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
 
     // Leaving the field saves too.
     rename();
