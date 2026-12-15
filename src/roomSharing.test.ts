@@ -76,7 +76,7 @@ it("retries a throttled invite with its original card and copies the resulting l
   find("Retry")!.click();
   await vi.waitFor(() => expect(copy).toHaveBeenCalledWith("https://example.test/invite"));
   expect(app.call.mock.calls.filter(([cmd]) => cmd === "room_invite")).toEqual([
-    ["room_invite", { id: p.id, bead: "card-7", role: "collaborator" }], ["room_invite", { id: p.id, bead: "card-7", role: "collaborator" }],
+    ["room_invite", { id: p.id, name: p.name, bead: "card-7", role: "collaborator" }], ["room_invite", { id: p.id, name: p.name, bead: "card-7", role: "collaborator" }],
   ]);
   await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("Invite link copied"));
   expect(find("Retry")).toBeUndefined();
@@ -127,7 +127,7 @@ it("invites with the role the host picked, keeps that pick across redraws, and s
   expect(pick().value).toBe("viewer");
   find("Copy invite link")!.click();
   await vi.waitFor(() => expect(copy).toHaveBeenCalledWith("https://example.test/i"));
-  expect(app.call).toHaveBeenCalledWith("room_invite", { id: p.id, role: "viewer" });
+  expect(app.call).toHaveBeenCalledWith("room_invite", { id: p.id, name: p.name, role: "viewer" });
   await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("They join as Viewer."));
   const rows = document.body.textContent!;
   expect(rows).toContain("Ada · Viewer");

@@ -1412,6 +1412,16 @@ pub fn invite_link_on(room: &Room, secret: &str, bead: Option<&str>) -> Result<S
     }
 }
 
+/// `link` with the project's display name (`&n=`), for the join page to show.
+/// The name is percent-encoded, so it can't end or split the fragment.
+pub fn invite_link_named(link: String, project: &str) -> String {
+    let name = crate::chat::display_name(project);
+    if name.is_empty() {
+        return link;
+    }
+    format!("{link}&n={}", crate::control::percent_encode(&name))
+}
+
 /// The subject and body of an invite email: the project, the role, and the link.
 pub fn invite_mail(project: &str, role: RoomRole, link: &str) -> (String, String) {
     let project = crate::chat::display_name(project);
@@ -2067,6 +2077,21 @@ pub(crate) mod tests {
         ok.unwrap();
         assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]));
         assert_eq!(sous.sent.borrow()[0].0, "hi");
+    }
+
+    #[test]
+    fn an_invite_link_carries_the_project_display_name_encoded() {
+        let link = "https://yoke.is/join/r#k=a&i=b".to_string();
+        assert_eq!(
+            invite_link_named(link.clone(), "Site\n[host] & co #1"),
+            "https://yoke.is/join/r#k=a&i=b&n=Site%20host%20%26%20co%20%231"
+        );
+        assert_eq!(invite_link_named(link.clone(), " \n[]"), link);
+        // The guest's app reads a named link as the same invite.
+        let key = RoomKey::random().encode();
+        let plain = format!("https://yoke.is/join/{}#k={key}&i=abc", "0".repeat(32));
+        let invite = crate::guest::parse_link(&invite_link_named(plain, "Yoke"), "").unwrap();
+        assert_eq!((invite.key, invite.secret.as_str()), (key, "abc"));
     }
 
     #[test]

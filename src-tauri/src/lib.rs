@@ -2694,11 +2694,15 @@ async fn room_delete(r: RoomsState<'_>, room: String) -> R<()> {
 async fn room_invite(
     r: RoomsState<'_>,
     id: String,
+    name: Option<String>,
     bead: Option<String>,
     role: Option<String>,
 ) -> R<String> {
     let role = invite_role(role.as_deref())?;
-    on_rooms(r, move |r| r.invite(&id, bead.as_deref(), role)).await
+    on_rooms(r, move |r| {
+        r.invite(&id, bead.as_deref(), role, name.as_deref())
+    })
+    .await
 }
 
 /// The role the window asked an invite for, Collaborator when it named none.
@@ -2727,7 +2731,11 @@ async fn room_invite_email(
         return Err(BridgeError::Invalid("That isn't an email address.".into()).into());
     }
     let role = invite_role(role.as_deref())?;
-    let link = on_rooms(r, move |r| r.invite(&id, bead.as_deref(), role)).await?;
+    let shown = name.clone();
+    let link = on_rooms(r, move |r| {
+        r.invite(&id, bead.as_deref(), role, Some(&shown))
+    })
+    .await?;
     let (subject, body) = room::invite_mail(&name, role, &link);
     // one-shot: hands one message to the mail app
     tauri::async_runtime::spawn_blocking(move || links::open_mail(&email, &subject, &body))
