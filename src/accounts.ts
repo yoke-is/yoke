@@ -95,8 +95,10 @@ function btn(label: string, onClick: () => void, cls = ""): HTMLButtonElement {
 interface Rename {
   id: string | null;
   start: (a: AccountView) => void;
-  /** The new name, already trimmed and different from the old one. */
+  /** The new name, already trimmed and different from the old one. Ends the rename once settled. */
   save: (a: AccountView, label: string) => void;
+  /** The field is gone: catch up on any redraw put off while it was open. */
+  end: () => void;
 }
 
 function nameField(a: AccountView, r: Rename): HTMLElement {
@@ -110,14 +112,20 @@ function nameField(a: AccountView, r: Rename): HTMLElement {
     r.id = null;
     const name = input.value.trim();
     const changed = save && name !== "" && name !== a.label;
+    const head = input.parentElement;
     input.replaceWith(h("b", {}, changed ? name : a.label));
+    // From the keyboard, focus goes back to the card's own Rename button rather than the page.
+    if (keyboard) [...(head?.closest(".account")?.querySelectorAll("button") ?? [])].find((b) => b.textContent === "Rename")?.focus();
     if (changed) r.save(a, name);
+    else r.end();
   };
+  let keyboard = false;
   input.addEventListener("keydown", (e) => {
     if (e.key !== "Enter" && e.key !== "Escape") return;
     // Escape ends the rename, not Settings.
     e.stopPropagation();
     e.preventDefault();
+    keyboard = true;
     finish(e.key === "Enter");
   });
   input.addEventListener("blur", () => finish(true));
@@ -170,6 +178,21 @@ export function accountsSection(call: Call, now = () => Date.now()): HTMLElement
   const provider = h("select", { "aria-label": "Provider" }, h("option", { value: "claude" }, "Claude"), h("option", { value: "codex" }, "Codex"));
   let list: AccountView[] = [];
   let status = "";
+  // A redraw while a name is being typed would drop it, and one between a press and its release
+  // would replace the button being clicked; either way it waits.
+  let stale = false;
+  let held = false;
+  el.addEventListener("pointerdown", () => (held = true), true);
+  const redraw = () => {
+    if (rename.id || held) stale = true;
+    else draw();
+  };
+  const released = () => {
+    held = false;
+    // After this press's click.
+    if (stale) setTimeout(() => { stale = false; redraw(); }, 0);
+  };
+  window.addEventListener("pointerup", released, true);
   const rename: Rename = {
     id: null,
     start: (a) => {
@@ -182,11 +205,16 @@ export function accountsSection(call: Call, now = () => Date.now()): HTMLElement
     save: async (a, label) => {
       try {
         await call("account_rename", { id: a.id, label });
-        a.label = label;
+        // A refresh during the edit or the call may have replaced `list`, and `a` with it.
+        for (const x of [a, list.find((x) => x.id === a.id)]) if (x) x.label = label;
       } catch (e) {
         status = (e as { message?: string })?.message ?? String(e);
-        draw();
+        stale = true;
       }
+      rename.end();
+    },
+    end: () => {
+      if (stale && !held) setTimeout(() => { stale = false; redraw(); }, 0);
     },
   };
 
@@ -196,8 +224,7 @@ export function accountsSection(call: Call, now = () => Date.now()): HTMLElement
     } catch (e) {
       status = `Can't read accounts: ${(e as { message?: string })?.message ?? e}`;
     }
-    // A redraw would drop a name being typed; the next one picks this up.
-    if (!rename.id) draw();
+    redraw();
   };
   const act = async (cmd: string, args: Record<string, unknown>, done: string) => {
     try {
@@ -231,6 +258,10 @@ export function accountsSection(call: Call, now = () => Date.now()): HTMLElement
 
   draw();
   load();
-  const timer = setInterval(() => (el.isConnected ? load() : clearInterval(timer)), 30_000);
+  const timer = setInterval(() => {
+    if (el.isConnected) return load();
+    clearInterval(timer);
+    window.removeEventListener("pointerup", released, true);
+  }, 30_000);
   return el;
 }
