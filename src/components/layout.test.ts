@@ -59,6 +59,7 @@ const app = {
   render: vi.fn(),
   setMode: vi.fn(),
   setView: vi.fn(),
+  lastBuildView: vi.fn(() => "chat"),
   select: vi.fn(),
   loadProjects: vi.fn(),
   renameProject: vi.fn(),
@@ -313,7 +314,7 @@ describe("toolbar", () => {
     expect([...toggle.querySelectorAll("button")].map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["Build", "true"], ["Chat", "true"], ["Board", "false"], ["Deploy", "false"], ["Shipped", "false"]]);
     const [build, chat, board, deploy, shipped] = toggle.querySelectorAll("button");
     expect([await drawn(build, "Hammer"), await drawn(chat, "MessageSquare"), await drawn(board, "SquareKanban"), await drawn(deploy, "Rocket"), await drawn(shipped, "PackageCheck")]).toEqual([true, true, true, true, true]);
-    expect(chat.parentElement?.getAttribute("aria-label")).toBe("Build");
+    expect(chat.parentElement?.getAttribute("aria-label")).toBe("Build views");
     expect(toggle.textContent).not.toContain("Memory");
     board.click();
     shipped.click();
@@ -324,14 +325,17 @@ describe("toolbar", () => {
     app.state.role = "guest";
     const bar = (await import("./toolbar")).toolbar();
     expect([...bar.querySelectorAll(".view-toggle button")].map((b) => b.textContent)).toEqual(["Build", "Chat", "Board"]);
+    // A view of the host's saved from before shows a guest Chat, and the bar says so.
+    app.state.view = "deploy";
+    const tabs = [...(await import("./toolbar")).toolbar().querySelectorAll(".view-toggle button")];
+    expect(tabs.map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["Build", "true"], ["Chat", "true"], ["Board", "false"]]);
   });
 
   it("hides Chat and Board off Build, and Build goes back to the last of them shown", async () => {
     const { toolbar } = await import("./toolbar");
     try {
-      app.state.view = "board";
-      toolbar();
       app.state.view = "deploy";
+      app.lastBuildView.mockReturnValueOnce("board");
       const bar = toolbar();
       expect([...bar.querySelectorAll(".view-toggle button")].map((b) => b.textContent)).toEqual(["Build", "Deploy", "Shipped"]);
       bar.querySelector<HTMLElement>(".view-toggle button[aria-label=Build]")!.click();
