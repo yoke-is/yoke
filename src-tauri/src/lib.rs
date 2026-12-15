@@ -62,6 +62,8 @@ pub mod sparkle;
 pub mod sparkle_live;
 #[cfg(feature = "voice")]
 pub mod speech;
+#[cfg(feature = "voice")]
+mod speech_meter;
 pub mod spend;
 pub mod stop;
 pub mod store;
@@ -218,6 +220,11 @@ const HOST_ONLY: &[&str] = &[
     "allow_memory_agents",
     "ai_status",
     "set_ai_enabled",
+    // Read-aloud spends the signed-in person's credits.
+    "tts_charge",
+    "tts_voices",
+    "tts_speak",
+    "tts_stop",
     // Read-aloud voices are chosen in the host's agent menus.
     "voices_get",
     "voices_set",
@@ -3824,6 +3831,7 @@ mod tests {
     fn every_command_is_either_host_only_or_guest_safe() {
         let mut cmds = handled(include_str!("lib.rs"));
         cmds.extend(handled(include_str!("voice/mod.rs")));
+        cmds.extend(handled(include_str!("speech.rs")));
         for cmd in &cmds {
             assert!(
                 HOST_ONLY.contains(cmd) != GUEST_SAFE.contains(cmd),
@@ -3843,6 +3851,7 @@ mod tests {
         use crate::stop::{REFUSED, SAFE_WHILE_STOPPED};
         let mut cmds = handled(include_str!("lib.rs"));
         cmds.extend(handled(include_str!("voice/mod.rs")));
+        cmds.extend(handled(include_str!("speech.rs")));
         let refused: Vec<&str> = REFUSED.iter().map(|(c, _)| *c).collect();
         for cmd in &cmds {
             assert!(
@@ -3869,6 +3878,18 @@ mod tests {
         assert!(super::stopped_refusal(false, "chat_send").is_none());
         assert!(super::stopped_refusal(true, "chat_history").is_none());
         assert!(super::stopped_refusal(true, "resume_all").is_none());
+    }
+
+    #[test]
+    fn while_stopped_read_aloud_can_neither_charge_nor_speak_but_can_stop() {
+        for cmd in ["tts_charge", "tts_speak"] {
+            assert_eq!(
+                super::stopped_refusal(true, cmd).unwrap().message,
+                "Everything is stopped. Resume to read a reply aloud."
+            );
+        }
+        assert!(super::stopped_refusal(true, "tts_stop").is_none());
+        assert!(super::stopped_refusal(true, "tts_voices").is_none());
     }
 
     #[test]
