@@ -118,6 +118,8 @@ const HOST_ONLY: &[&str] = &[
     "set_knightwatch_mode",
     "knightwatch_setup",
     "install_knightwatch",
+    "knightwatch_pulls",
+    "knightwatch_review",
     "presence_state",
     "presence_set",
     "presence_configure",
@@ -1951,6 +1953,57 @@ async fn install_knightwatch(b: State<'_, Bridge>) -> R<knightwatch_setup::Setup
     blocking(&b, move |b| {
         knightwatch_setup::install(b.store().dir()).map_err(BridgeError::Failed)?;
         Ok(knightwatch_setup::check_this_mac(b.store().dir())?)
+    })
+    .await
+}
+
+/// The project's open PRs and what Knightwatch is doing with each; None when the project has
+/// no GitHub.com origin on this Mac.
+#[tauri::command]
+async fn knightwatch_pulls(
+    b: State<'_, Bridge>,
+    runner: State<'_, Arc<knightwatch_runner::Runner>>,
+    id: String,
+) -> R<Option<knightwatch_runner::Pulls>> {
+    let runner = Arc::clone(runner.inner());
+    blocking(&b, move |b| {
+        let live = knightwatch_runner::Live {
+            bridge: b,
+            paused: &|| false,
+        };
+        Ok(runner.pulls(&live, &id).map_err(BridgeError::Failed)?)
+    })
+    .await
+}
+
+/// Review one open PR because the person asked, on their own Claude Code and Codex plans.
+#[tauri::command]
+async fn knightwatch_review(
+    b: State<'_, Bridge>,
+    runner: State<'_, Arc<knightwatch_runner::Runner>>,
+    stop: State<'_, Arc<stop::Stop>>,
+    id: String,
+    pr: u64,
+) -> R<()> {
+    let (runner, stop) = (Arc::clone(runner.inner()), Arc::clone(stop.inner()));
+    let bridge = Arc::clone(b.inner());
+    blocking(&b, move |b| {
+        let paused = move || stop.is_stopped();
+        let live = knightwatch_runner::Live {
+            bridge: b,
+            paused: &paused,
+        };
+        runner
+            .request(&live, &id, pr)
+            .map_err(BridgeError::Failed)?;
+        // one-shot: starts it now instead of at the next minute's pass
+        std::thread::spawn(move || {
+            runner.tick(&knightwatch_runner::Live {
+                bridge: &bridge,
+                paused: &paused,
+            });
+        });
+        Ok(())
     })
     .await
 }
@@ -3827,6 +3880,7 @@ pub fn run() {
         .manage(updater::Staged::default())
         .manage(Arc::clone(&terminals))
         .manage(Arc::clone(&stop))
+        .manage(Arc::clone(&knightwatch_runner))
         .setup(move |app| {
             use tauri::{Emitter, Manager};
             use tauri_plugin_deep_link::DeepLinkExt;
@@ -4009,6 +4063,8 @@ pub fn run() {
             set_knightwatch_mode,
             knightwatch_setup,
             install_knightwatch,
+            knightwatch_pulls,
+            knightwatch_review,
             set_replacements,
             set_bot_alias,
             set_sparkle,
