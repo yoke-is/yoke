@@ -309,12 +309,12 @@ impl Api {
         }
     }
 
-    /// A single-use invite: its id, and its secret for the link's fragment.
-    pub fn invite(&self) -> Result<(String, String), String> {
+    /// A single-use invite for someone who will join as `role`: its id, and its secret for the link's fragment.
+    pub fn invite(&self, role: crate::room::RoomRole) -> Result<(String, String), String> {
         let r: serde_json::Value = agent()
             .post(&format!("{}/invites", self.url))
             .set("Authorization", &bearer(&self.token)?)
-            .send_json(serde_json::json!({}))
+            .send_json(serde_json::json!({ "role": role }))
             .map_err(identity)?
             .into_json()
             .map_err(|e| e.to_string())?;
@@ -1294,11 +1294,13 @@ mod tests {
                 id: "m1".into(),
                 name: "Sam".into(),
                 admitted: true,
+                ..Default::default()
             },
             Member {
                 id: "m5".into(),
                 name: "Lee".into(),
                 admitted: false,
+                ..Default::default()
             },
         ]);
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
