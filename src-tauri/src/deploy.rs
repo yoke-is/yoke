@@ -211,7 +211,7 @@ fn discover(
             ])
             .ok()
             .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .map(|v| crate::knightwatch::open_heads(&v));
+            .and_then(|v| crate::knightwatch::open_heads(&v));
             if heads.is_none() {
                 out.warnings.push(
                     "Could not read open pull requests, so Knightwatch verdicts are shown unchecked.".into(),
@@ -351,6 +351,42 @@ mod tests {
         assert!(
             !discover(&read, Ok("Ship using our internal build service.".into()))
                 .needs_instructions
+        );
+    }
+    #[test]
+    fn knightwatch_reviews_show_unchecked_when_open_prs_cant_be_read() {
+        let saved = "V\t/h/.knightwatch/repos/team/repo/pr-7/abc1/1/verdict.json\t{\"head_sha\":\"abc1\",\"verdict\":\"APPROVED\",\"at\":\"t\"}\n";
+        let read = |a: &[&str]| -> Result<String, String> {
+            match (a[0], a.last().copied().unwrap_or_default()) {
+                ("git", _) => Ok("git@github.com:team/repo.git".into()),
+                ("sh", _) => Ok(saved.into()),
+                (_, last) if last.contains("pulls") => {
+                    Ok(r#"{"message":"Bad credentials"}"#.into())
+                }
+                _ => Ok("[]".into()),
+            }
+        };
+        let out = discover(&read, Ok(String::new()));
+        assert!(out
+            .warnings
+            .iter()
+            .any(|w| w.contains("Knightwatch verdicts are shown unchecked")));
+        assert_eq!(out.knightwatch.len(), 1);
+        assert!(out.knightwatch[0].unchecked);
+    }
+    #[test]
+    fn a_failed_read_of_saved_reviews_is_a_warning_not_an_empty_section() {
+        let read = |a: &[&str]| -> Result<String, String> {
+            match a[0] {
+                "git" => Ok("git@github.com:team/repo.git".into()),
+                "sh" => Err("ssh: connection refused".into()),
+                _ => Ok("[]".into()),
+            }
+        };
+        let out = discover(&read, Ok(String::new()));
+        assert_eq!(
+            out.warnings,
+            ["Could not read saved Knightwatch reviews on this project's Mac."]
         );
     }
     #[test]

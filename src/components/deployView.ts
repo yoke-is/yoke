@@ -40,8 +40,8 @@ export function knightwatchSection(reviews: KnightwatchReview[]): HTMLElement | 
         : r.unchecked
           ? `${KW_LABEL[r.state]} at ${short(r.reviewed_sha)}. Couldn't check whether the pull request has moved on since.`
           : [`Reviewed ${short(r.reviewed_sha)}`, r.at].filter(Boolean).join(" · ")),
-      !r.stale && !r.unchecked && r.state !== "approved" && r.probes.length ? h("div", {}, h("p", {}, "Blocking probes"), h("ul", { class: "deploy-kw-probes" }, ...r.probes.map(p => h("li", {}, p)))) : null,
-      !r.stale && !r.unchecked && r.state !== "approved" && !r.probes.length ? h("p", {}, r.reasons.join(" ")) : null,
+      !r.stale && r.state !== "approved" && r.probes.length ? h("div", {}, h("p", {}, "Blocking probes"), h("ul", { class: "deploy-kw-probes" }, ...r.probes.map(p => h("li", {}, p)))) : null,
+      !r.stale && r.state !== "approved" && !r.probes.length ? h("p", {}, r.reasons.join(" ")) : null,
     ))));
 }
 type Loaded = { value?: DeployDiscovery; error?: string; loading: boolean; sending: boolean; sent: boolean; sendError?: string };
