@@ -8,6 +8,7 @@ import { button, h } from "./dom";
 import type { Project, UiError } from "./logic";
 import type { ChatEvent } from "./thread";
 import { signedIn } from "./signin";
+import { avatarRow, initials } from "./memberAvatarsLogic";
 
 /** A guest's role in the room, set by the invite they opened. */
 export type RoomRole = "owner" | "collaborator" | "viewer";
@@ -304,5 +305,50 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
       ),
     ),
     note ? h("div", noteAttrs, note, " ", retryControl) : null,
+  );
+}
+
+/** When each project's header last tried to read its room and failed. */
+const peekFailed = new Map<string, number>();
+/** How long the header waits before reading a room again after a failed read. */
+export const PEEK_RETRY_MS = 30_000;
+
+/** The header's read of a room: after a failure (a swarm still being prepared) the header is
+ *  drawn again, and so read again, PEEK_RETRY_MS later; the failure is never kept as the room's
+ *  error, which is Invite people's to show. */
+const peeking = new Set<string>();
+async function peek(id: string) {
+  if (peeking.has(id) || loading.has(id) || failedReads.has(id) || Date.now() - (peekFailed.get(id) ?? -Infinity) < PEEK_RETRY_MS) return;
+  // Its own in-flight set, so it never holds off Invite people's read or a room change's.
+  peeking.add(id);
+  try {
+    const view = await call<RoomView | null>("room_view", { id });
+    // A read that finished meanwhile is as new or newer: keep it.
+    if (!rooms.has(id)) rooms.set(id, view);
+    peekFailed.delete(id);
+  } catch {
+    peekFailed.set(id, Date.now());
+    setTimeout(render, PEEK_RETRY_MS);
+    return;
+  } finally {
+    peeking.delete(id);
+  }
+  render();
+}
+
+/** The project's members as small round avatars for its header, names on hover; nothing
+ *  when it has no room or no one has been admitted yet. */
+export function memberAvatars(p: Project): HTMLElement | null {
+  const r = rooms.get(p.id);
+  // Rooms need the relay: until it answers there is no one to show, and nothing to read yet.
+  if (r === undefined && state.relayUp) void peek(p.id);
+  const { shown, more } = avatarRow(r?.members ?? []);
+  if (!shown.length) return null;
+  const circle = (text: string, name: string, label = name) => h("span", { class: "member-avatar", title: name, role: "img", "aria-label": label }, text);
+  return h(
+    "span",
+    { class: "member-avatars", role: "group", "aria-label": "People in this project" },
+    ...shown.map((m) => circle(initials(m.name), m.name)),
+    more.length ? circle(`+${more.length}`, more.join(", "), `${more.length} more: ${more.join(", ")}`) : null,
   );
 }
