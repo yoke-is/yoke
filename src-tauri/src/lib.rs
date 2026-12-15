@@ -3335,7 +3335,10 @@ pub fn run() {
             presence_loop.start();
             // A split saved while stopped, or just before the last quit, is told on Resume or now.
             let split = Arc::clone(app.state::<Bridge>().inner());
-            stop.govern(Arc::new(bridge::SplitNotices(Arc::clone(&split))) as Arc<dyn stop::Halt>);
+            stop.govern(
+                Arc::new(bridge::SplitNotices(Arc::clone(&split), Arc::clone(&stop)))
+                    as Arc<dyn stop::Halt>,
+            );
             if !stop.is_stopped() {
                 // one-shot: tells each Concierge a split it hasn't heard yet
                 std::thread::spawn(move || split.announce_split());
