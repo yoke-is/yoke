@@ -831,7 +831,7 @@ mockIPC(async (cmd, args) => {
       });
     case "stop_retry_reopen":
       return (mockStop = { ...mockStop, not_reopened: [], not_reopened_at: undefined });
-    // ?mode=guest: a guest in a room on the first project, as Sam.
+    // ?mode=guest: a guest in a room on the first project, as Sam (?project=NAME names it).
     case "app_mode":
       if (params.get("mode") === "guest") return { mode: "guest", room: guestView() };
       return { mode: params.get("mode") === "fresh" ? "fresh" : "host", room: null };
@@ -852,6 +852,10 @@ mockIPC(async (cmd, args) => {
     case "list_projects": {
       const p = load();
       save(p);
+      // A guest's window lists only the room, shaped as guest.rs GuestRoom::project draws it.
+      // ?project=NAME names it. Other commands still find the first seeded project by this id.
+      if (params.get("mode") === "guest")
+        return [{ id: p[0].id, name: params.get("project") ?? "Shared project", folder: "", kitchen: { host: "the host's Mac", name: "kitchen" }, chief: p[0].chief ?? "", subtitle: "", improving: false }];
       return p;
     }
     case "add_project": {
