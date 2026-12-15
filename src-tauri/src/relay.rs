@@ -101,19 +101,35 @@ fn gone(r: Result<ureq::Response, ureq::Error>, codes: &[&str]) -> Result<bool, 
             if codes.contains(&code.as_str()) {
                 Ok(true)
             } else {
-                Err(format!("the relay answered 404 {code}"))
+                eprintln!("yoke: the relay answered 404 {code}");
+                Err(SHARING_FAILED.into())
             }
         }
         Err(e) => Err(identity(e)),
     }
 }
 
+/// Any other failure, in words; what the relay or the network said goes to the log.
 fn why(e: ureq::Error) -> String {
     match e {
-        ureq::Error::Status(code, r) => format!("the relay answered {code} {}", r.status_text()),
-        ureq::Error::Transport(t) => format!("couldn't reach the relay ({t})"),
+        ureq::Error::Status(code, r) => {
+            eprintln!("yoke: the relay answered {code} {}", r.status_text());
+            SHARING_FAILED.into()
+        }
+        ureq::Error::Transport(t) => {
+            eprintln!("yoke: couldn't reach the relay ({t})");
+            UNREACHABLE.into()
+        }
     }
 }
+
+/// The relay couldn't be reached at all.
+pub const UNREACHABLE: &str =
+    "Yoke can't reach the sharing service. Check your connection, then try again.";
+
+/// What a sharing request the relay refused or failed says, when nothing more specific is true.
+pub const SHARING_FAILED: &str =
+    "Sharing didn't work just now. Try again; if it keeps failing, use Report a problem.";
 
 /// Where a Clerk access token comes from: the signed-in session, or a stand-in in tests.
 pub type Token = std::sync::Arc<dyn Fn() -> Result<String, String> + Send + Sync>;
@@ -141,13 +157,16 @@ fn identity(e: ureq::Error) -> String {
             match body["error"].as_str() {
                 Some("not_member") => NOT_MEMBER.into(),
                 Some("host_only") => "Only the person who shared this project can do that.".into(),
-                Some("org_refused") => "Yoke couldn't set up your team for sharing. Use Report a problem so we can fix it.".into(),
+                Some("org_refused") => "Yoke couldn't set up sharing for your account. Use Report a problem so we can fix it.".into(),
                 // The relay words this one, so its limit and advice stay in step with what it enforces.
                 Some("room_quota") => match body["message"].as_str().map(str::trim) {
                     Some(m) if !m.is_empty() && m.len() <= 300 => m.into(),
                     _ => ROOM_QUOTA.into(),
                 },
-                other => format!("the relay refused this ({})", other.unwrap_or("403")),
+                other => {
+                    eprintln!("yoke: the relay refused this ({})", other.unwrap_or("403"));
+                    SHARING_FAILED.into()
+                }
             }
         }
         ureq::Error::Status(429, _) => SHARING_THROTTLED.into(),
@@ -224,9 +243,10 @@ pub fn create(base: &str, token: &Token, org: &str) -> Result<String, String> {
     Ok(made.room)
 }
 
-/// The relay's 403 `not_member`, in words.
+/// The relay's 403 `not_member`, in words: the signed-in account isn't the owner the relay has
+/// for this project's sharing (a room made under the old team rules, or another sign-in).
 pub const NOT_MEMBER: &str =
-    "You aren't on this team yet. Ask the team's owner to add the email you signed in with.";
+    "Yoke can't confirm this project's sharing is yours with the account you're signed in as. Check you're signed in as the person who shared it; if you are, use Report a problem.";
 
 /// The organization the signed-in person owns, which the relay makes (with them as its admin)
 /// when they own none.
@@ -1009,7 +1029,7 @@ mod tests {
             (json_reply("404 Not Found", "{}"), "needs updating"),
             (
                 json_reply("403 Forbidden", r#"{"error":"org_refused"}"#),
-                "couldn't set up your team",
+                "couldn't set up sharing for your account",
             ),
             (
                 json_reply("503 Service Unavailable", "{}"),
@@ -1232,7 +1252,15 @@ mod tests {
         assert!(gone(r(500, "{}"), &["no_member"]).is_err());
         // Identity problems read as sign-in messages, not a bare status.
         let said = |status, body| gone(r(status, body), &["no_member"]).unwrap_err();
-        assert!(said(403, r#"{"error":"not_member"}"#).contains("Ask the team's owner"));
+        assert_eq!(said(403, r#"{"error":"not_member"}"#), NOT_MEMBER);
+        assert!(!NOT_MEMBER.contains("team") && !NOT_MEMBER.contains("organization"));
+        // Codes and statuses the app has no words for go to the log, not the screen.
+        assert_eq!(said(403, r#"{"error":"something_new"}"#), SHARING_FAILED);
+        assert_eq!(said(500, "{}"), SHARING_FAILED);
+        assert_eq!(
+            gone(r(404, r#"{"error":"not_found"}"#), &["no_member"]),
+            Err(SHARING_FAILED.into())
+        );
         assert!(said(403, r#"{"error":"host_only"}"#).contains("shared this project"));
         assert!(said(401, "{}").contains("sign in again"));
         assert!(said(503, "{}").contains("sign-in service"));

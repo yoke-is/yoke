@@ -151,6 +151,13 @@ pub trait Redeem {
 
 pub struct RelayRedeem;
 
+/// The relay refused this guest's account for this room.
+pub const NOT_LET_IN: &str =
+    "This link can't let your Yoke account in. Ask the host to share the project again and send you the new link.";
+/// Any other answer the relay gave a redeem, in words; the code itself goes to the log.
+pub const JOIN_FAILED: &str =
+    "Yoke couldn't join this project just now. Try again, or ask the host for a new link.";
+
 impl Redeem for RelayRedeem {
     fn redeem(&self, i: &Invite, name: &str, token: &str) -> Result<(String, String), String> {
         let url = format!("{}/api/rooms/{}/redeem", i.relay, i.room);
@@ -163,7 +170,7 @@ impl Redeem for RelayRedeem {
             .set("Authorization", &format!("Bearer {token}"))
             .send_json(serde_json::json!({"invite": i.secret, "name": name}));
         let v: serde_json::Value = match r {
-            Ok(r) => r.into_json().map_err(|e| e.to_string())?,
+            Ok(r) => r.into_json().map_err(|_| JOIN_FAILED.to_string())?,
             Err(ureq::Error::Status(code, r)) => {
                 let err = r
                     .into_json::<serde_json::Value>()
@@ -173,20 +180,30 @@ impl Redeem for RelayRedeem {
                 return Err(match (code, err.as_str()) {
                     (400, "bad_name") => "That name can't be used. Use 1–40 characters, on one line, without brackets.".into(),
                     (401, _) => "Yoke's relay didn't accept your sign-in. Sign out and sign in again.".into(),
-                    (403, "not_member") => "You aren't on the host's team yet. Ask the host to add the email you signed in with to their team, then open the link again.".into(),
-                    (409, _) => "This is your own project: open it from your projects instead.".into(),
+                    // An older room that still checks the host's Clerk organization, or an
+                    // account Clerk has locked: either way, a new share is what the host can do.
+                    (403, "not_member") => NOT_LET_IN.into(),
+                    (403, "removed") => "The host removed you from this project. Ask them for a new invite.".into(),
+                    (409, "is_host") => "This is your own project: open it from your projects instead.".into(),
+                    (429, _) => "Too many tries just now. Wait a minute, then open the link again.".into(),
                     (503, _) => "Yoke's sign-in service can't be reached right now. Try again in a minute.".into(),
                     (403, _) => "This invite was already used, or isn't valid. Ask the host for a new link.".into(),
                     (410, _) => "This invite has expired. Ask the host for a new link.".into(),
                     (404, "no_room") => "This project is no longer shared. Ask the host for a new link.".into(),
-                    _ => format!("the relay answered {code} {err}"),
+                    _ => {
+                        eprintln!("yoke: redeeming an invite: the relay answered {code} {err}");
+                        JOIN_FAILED.into()
+                    }
                 });
             }
-            Err(e) => return Err(format!("couldn't reach Yoke's relay ({e})")),
+            Err(e) => {
+                eprintln!("yoke: redeeming an invite: {e}");
+                return Err(crate::relay::UNREACHABLE.into());
+            }
         };
         match (v["member"].as_str(), v["name"].as_str()) {
             (Some(m), Some(n)) => Ok((m.into(), n.into())),
-            _ => Err("the relay didn't let us in".into()),
+            _ => Err(JOIN_FAILED.into()),
         }
     }
 }
@@ -713,7 +730,7 @@ impl GuestRoom {
         if self.j.deleted {
             "The host stopped sharing this project."
         } else if self.j.left_org {
-            "You're no longer in the host's organization."
+            "This project no longer lets your Yoke account in."
         } else {
             "The host removed you from this project."
         }
@@ -2902,7 +2919,39 @@ mod tests {
             .redeem(&invite(&base), "typed", "tok-1")
             .unwrap_err();
         t.join().unwrap();
-        assert!(err.contains("email you signed in with"), "{err}");
+        assert_eq!(err, NOT_LET_IN);
+    }
+
+    /// A room shared before project-only guests checks the host's Clerk organization, so a guest
+    /// outside it gets `not_member`: the words name the fix the host has, never a team.
+    #[test]
+    fn a_legacy_rooms_refusal_and_the_relays_other_answers_read_as_plain_words() {
+        let invite = |relay: &str| Invite {
+            relay: relay.into(),
+            room: ROOM.into(),
+            key: String::new(),
+            secret: "inv".into(),
+        };
+        let said = |status, body| {
+            let (base, t) = http_once(status, body);
+            let err = RelayRedeem.redeem(&invite(&base), "", "tok").unwrap_err();
+            t.join().unwrap();
+            err
+        };
+        let legacy = said(403, r#"{"error":"not_member"}"#);
+        assert!(legacy.contains("share the project again"), "{legacy}");
+        assert!(!legacy.contains("team") && !legacy.contains("organization"), "{legacy}");
+        assert!(said(403, r#"{"error":"removed"}"#).contains("removed you"));
+        assert!(said(409, r#"{"error":"is_host"}"#).contains("your own project"));
+        assert!(said(429, r#"{"error":"rate_limited"}"#).contains("Wait a minute"));
+        for (status, body) in [(409, r#"{"error":"conflict"}"#), (500, "{}"), (502, "<html>")] {
+            let err = said(status, body);
+            assert_eq!(err, JOIN_FAILED, "{status}");
+        }
+        let err = RelayRedeem
+            .redeem(&invite("http://127.0.0.1:9"), "", "tok")
+            .unwrap_err();
+        assert!(err.contains("can't reach") && !err.contains("127.0.0.1"), "{err}");
     }
 
     #[test]
@@ -2921,7 +2970,8 @@ mod tests {
         let (base, t) = http_once(403, r#"{"error":"not_member"}"#);
         let err = crate::relay::create(&base, &tok, "org_1").unwrap_err();
         t.join().unwrap();
-        assert!(err.contains("email you signed in with"), "{err}");
+        assert_eq!(err, crate::relay::NOT_MEMBER);
+        assert!(!err.contains("team"), "{err}");
     }
 
     #[test]
