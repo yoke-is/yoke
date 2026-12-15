@@ -83,6 +83,18 @@ describe("join page", () => {
     expect(els.mark.textContent).toBe("👩‍💻");
   });
 
+  it("skips a leading joiner or selector for the icon, and caps by whole characters", () => {
+    for (const lead of ["%E2%80%8D", "%EF%B8%8F"]) {
+      const { w, els } = fakeWindow(`https://yoke.is/join/${ROOM}#k=KEY&i=INV&n=${lead}Sam`);
+      joinPage(w);
+      expect(els.mark.textContent).toBe("S");
+      expect(els.name.textContent).toBe("Sam");
+    }
+    const { w, els } = fakeWindow(`https://yoke.is/join/${ROOM}#k=KEY&i=INV&n=${encodeURIComponent("x".repeat(39) + "👩‍💻👩‍💻")}`);
+    joinPage(w);
+    expect(els.name.textContent).toBe("x".repeat(39) + "👩‍💻");
+  });
+
   it("caps a long name and keeps emoji whole in the icon", () => {
     const { w, els } = fakeWindow(`https://yoke.is/join/${ROOM}#k=KEY&i=INV&n=${encodeURIComponent("🚀" + "x".repeat(80))}`);
     joinPage(w);
