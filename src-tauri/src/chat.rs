@@ -858,8 +858,11 @@ impl Threads {
         // never read could be granted. A blocked agent isn't working to steer. Best effort: a
         // question drawn after this read and before the typing isn't seen.
         let screen = crate::agents::peek(bridge, to, cook, false).map_err(|e| {
-            eprintln!("yoke: couldn't read {cook}'s screen before a steer: {e}");
-            BridgeError::Failed(format!(
+            eprintln!(
+                "yoke: couldn't read {cook}'s screen in {} before a steer: {e}",
+                to.id
+            );
+            BridgeError::Refused(format!(
                 "Couldn't read {label}'s screen, so the steer wasn't sent. Try again, or press Enter to queue the message."
             ))
         })?;
@@ -1565,7 +1568,8 @@ fn check_name(thread: &str) -> io::Result<()> {
 }
 
 /// A `(y/n)`-style question among the screen's last lines, which a typed line would answer.
-/// Lines below the question, such as an input box and a footer, can take several.
+/// Lines below the question, such as an input box and a footer, can take several. Output that
+/// only mentions y/n also matches: refusing a steer is the safe side of that mistake.
 fn yes_no_question(lines: &[String]) -> bool {
     static YES_NO: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let re = YES_NO.get_or_init(|| regex::Regex::new(r"(?i)\b(y|yes)\s*/\s*(n|no)\b").unwrap());
@@ -1932,6 +1936,21 @@ mod tests {
             .iter()
             .any(|c| c[0] == "type" && c.last().unwrap() == "skip step 1"));
         assert!(typed.iter().any(|c| c[0] == "press"));
+        // A screen that can't be read refuses the steer in words for the person, typing nothing.
+        fs::write(rig.dir.path().join("peek.json"), "not json").unwrap();
+        let before = rig.calls().iter().filter(|c| c[0] == "type").count();
+        let e = t
+            .steer_cook(&rig.bridge, &p.id, &p, "eng1", "go")
+            .unwrap_err();
+        assert!(matches!(&e, BridgeError::Refused(_)), "{e:?}");
+        assert!(
+            e.to_string().starts_with("Couldn't read eng1's screen"),
+            "{e}"
+        );
+        assert_eq!(
+            rig.calls().iter().filter(|c| c[0] == "type").count(),
+            before
+        );
     }
 
     #[test]
