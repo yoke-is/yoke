@@ -34,6 +34,12 @@ try {
   await page.getByText('Steer goes to one agent').waitFor();
   assert.equal(await box.inputValue(), 'a note for the Concierge');
   await page.screenshot({ path: `${out}/4-refused.png` });
+  await box.fill('@ops yes');
+  await page.keyboard.press('Escape');
+  await box.press('Alt+Enter');
+  await page.getByText('ops is waiting on a question or is blocked').waitFor();
+  assert.equal(await box.inputValue(), '@ops yes');
+  await page.screenshot({ path: `${out}/5-blocked-refused.png` });
   assert.deepEqual(errors, []);
   console.log('steer check passed');
 } finally {

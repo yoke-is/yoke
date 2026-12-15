@@ -211,7 +211,7 @@ function withRef(id: string | undefined, text: string): string {
 
 /** Who the box writes to, by the Concierge's name as it is now. */
 function label(b: Built, p: Project) {
-  b.text.placeholder = `Message ${conciergeName(p)}${state.role === "guest" ? "" : " — @ to ask another, ⌥↩ to steer it mid-task"}`;
+  b.text.placeholder = `Message ${conciergeName(p)}${state.role === "guest" ? "" : ` — @ to ask another${state.role === "host" ? ", ⌥↩ to steer it mid-task" : ""}`}`;
   withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s ${conciergeName(p)}`, p));
 }
 
@@ -502,7 +502,10 @@ function build(): Built {
     showPastes(b);
     vc.refresh();
   });
-  text.addEventListener("blur", hide);
+  text.addEventListener("blur", () => {
+    hide();
+    steerNext = false;
+  });
   // The Send button queues, whatever ⌥↩ was pressed before it.
   vc.el.addEventListener("click", (e) => {
     if ((e.target as Element).closest(".vc-send")) steerNext = false;
