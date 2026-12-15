@@ -582,6 +582,33 @@ async function peek(id: string) {
   render();
 }
 
+/** People the host hasn't let in yet; read like the header's avatars, so a sidebar light needs no
+ *  open dialog. A guest's own Yoke has no say in who joins. */
+export function waitingToJoin(p: Project): Member[] {
+  if (state.role === "guest") return [];
+  const r = rooms.get(p.id);
+  if (r === undefined && state.relayUp) void peek(p.id);
+  return r?.members.filter((m) => !m.admitted) ?? [];
+}
+
+/** One card at the end of the host's chat for each person waiting to join, with the Share dialog's actions. */
+export function waitingCards(p: Project): HTMLElement[] {
+  return waitingToJoin(p).map((m) =>
+    h(
+      "section",
+      { class: "agent-prompt", "aria-label": `${m.name} is waiting to join` },
+      h("h3", {}, `${m.name} is waiting to join`),
+      h("p", { class: "question" }, `As ${roleLabel(m.role)}. Their messages wait until you admit them.`),
+      h(
+        "div",
+        { class: "options" },
+        withContext(button(`Admit ${m.name}`, () => act(p, "admit", { member: m.id }), "btn primary"), controlContext(`Let ${m.name} send messages to the Concierge`, p)),
+        withContext(button("Remove", () => act(p, "revoke", { member: m.id }), "btn"), controlContext(`Remove ${m.name} from ${p.name}`, p)),
+      ),
+    ),
+  );
+}
+
 /** The project's members as small round avatars for its header, names on hover; nothing
  *  when it has no room or no one has been admitted yet. */
 export function memberAvatars(p: Project): HTMLElement | null {
