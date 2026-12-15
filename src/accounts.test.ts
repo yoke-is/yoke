@@ -116,6 +116,44 @@ describe("accountsSection", () => {
     el.remove();
   });
 
+  it("holds a refresh back while a press is down, and shows it after the click", async () => {
+    const list: AccountView[] = [{ ...base, id: "w", label: "Work", dir: "/a/w", tap: false }];
+    const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
+    const el = accountsSection(call, () => 1_000_000);
+    document.body.append(el);
+    await vi.waitFor(() => expect(el.querySelector(".account")).not.toBeNull());
+    const meter = [...el.querySelectorAll("button")].find((b) => b.textContent === "Meter sessions outside swarms")!;
+    meter.click();
+    await vi.waitFor(() => expect(el.querySelector(".notice")).not.toBeNull());
+    const rename = [...el.querySelectorAll("button")].find((b) => b.textContent === "Rename")!;
+    el.dispatchEvent(new Event("pointerdown"));
+    [...el.querySelectorAll("button")].find((b) => b.textContent === "Meter sessions outside swarms")!.click();
+    const loads = () => (call as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter(([c]) => c === "accounts_list").length;
+    await vi.waitFor(() => expect(loads()).toBe(3));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(rename.isConnected).toBe(true);
+    window.dispatchEvent(new Event("pointerup"));
+    expect(rename.isConnected).toBe(true);
+    await vi.waitFor(() => expect(rename.isConnected).toBe(false));
+    el.remove();
+  });
+
+  it("keeps focus on the same button across a redraw", async () => {
+    const list: AccountView[] = [base, { ...base, id: "w", label: "Work", dir: "/a/w", tap: false }];
+    const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
+    const el = accountsSection(call, () => 1_000_000);
+    document.body.append(el);
+    await vi.waitFor(() => expect(el.querySelectorAll(".account").length).toBe(2));
+    const work = () => el.querySelectorAll(".account")[1];
+    const meter = [...work().querySelectorAll("button")].find((b) => b.textContent === "Meter sessions outside swarms")!;
+    meter.focus();
+    meter.click();
+    await vi.waitFor(() => expect(meter.isConnected).toBe(false));
+    expect(document.activeElement?.textContent).toBe("Meter sessions outside swarms");
+    expect(work().contains(document.activeElement)).toBe(true);
+    el.remove();
+  });
+
   it("a cancelled press doesn't hold back later redraws", async () => {
     const list: AccountView[] = [{ ...base, id: "w", label: "Work", dir: "/a/w", tap: false }];
     const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
@@ -132,8 +170,9 @@ describe("accountsSection", () => {
   it("renames any account in place: Enter or leaving saves, Escape and a blank or unchanged name don't", async () => {
     const list: AccountView[] = [base, { ...base, id: "w", label: "Work", dir: "/a/w", tap: false }];
     let fail = false;
-    const call = vi.fn(async (cmd: string) => {
+    const call = vi.fn(async (cmd: string, args: { id: string; label: string }) => {
       if (cmd === "account_rename" && fail) throw { message: "Name the account" };
+      if (cmd === "account_rename") list.find((x) => x.id === args.id)!.label = args.label;
       return cmd === "accounts_list" ? list.map((x) => ({ ...x })) : undefined;
     }) as never;
     const calls = () => (call as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter(([c]) => c === "account_rename");
@@ -185,6 +224,8 @@ describe("accountsSection", () => {
     // replaced the list the card was drawn from.
     await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Added a status line to /a/w/settings.json."));
     expect(name()).toBe("Personal Max");
+    expect(document.activeElement?.textContent).toBe("Rename");
+    expect(mine().contains(document.activeElement)).toBe(true);
     [...el.querySelectorAll(".account")[1].querySelectorAll("button")].find((b) => b.textContent === "Rename")!.click();
     expect(name()).toBe("Personal Max");
     el.querySelector<HTMLInputElement>("input.rename")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
