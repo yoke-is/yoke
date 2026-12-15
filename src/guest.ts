@@ -225,7 +225,7 @@ export function guestFacts(): HTMLElement {
         button("Leave project…", () => ((leaving = true), render()), "link"),
         controlContext("Leave this project"),
       );
-  return h("dl", { class: "facts" }, h("dt", {}, "You"), h("dd", {}, `${v.name}, a guest${v.access ? ` · ${v.access[0].toUpperCase()}${v.access.slice(1)}` : ""}`), h("dt", {}, "Room"), h("dd", {}, leave));
+  return h("dl", { class: "facts" }, h("dt", {}, "You"), h("dd", {}, `${v.name}, a guest${v.access ? ` · ${v.access[0].toUpperCase()}${v.access.slice(1)}` : ""}`), h("dt", {}, "Project"), h("dd", {}, leave));
 }
 
 async function leaveRoom() {
