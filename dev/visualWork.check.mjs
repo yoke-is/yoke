@@ -23,8 +23,12 @@ try{
   return route.fulfill({status:recorded.status,headers:recorded.headers,body:recorded.body});
  });
  await page.goto(process.env.PREVIEW_ORIGIN+'/dev/mock.html?visual-work=1&update=none');
+ // goto returns before the mock answers commands.
+ await page.locator('html[data-mock-ready]').waitFor({state:'attached'});
  const card=page.locator('.page-preview').first();
  try{await card.waitFor({timeout:30000});}catch(error){console.log('PAGE ERRORS',errors);console.log((await page.locator('body').innerText()).slice(0,7000));await page.screenshot({path:out+'/debug.png'});throw error;}
+ // The first visit seeds the thread and reloads; WebKit reports the mock poll that reload cancels as a page error.
+ errors.length=0;
  assert.equal(await page.locator('.image-choices .message-image').count(),3);
  assert.equal(await card.locator('iframe').count(),0);
  await page.screenshot({path:out+'/'+engine+'-conversation.png'});
@@ -67,7 +71,7 @@ try{
  await sketch.getByRole('button',{name:'Attach sketch',exact:true}).waitFor();
  await page.waitForFunction(()=>Object.keys(localStorage).some(k=>k.startsWith('yoke-mock-sketch-')&&JSON.parse(JSON.parse(localStorage.getItem(k)).scene).elements.some(e=>!e.isDeleted)));
  await sketch.getByRole('button',{name:'Keep draft',exact:true}).click();
- await page.reload();await page.getByRole('button',{name:'Draw on a canvas',exact:true}).click();
+ await page.reload();await page.locator('html[data-mock-ready]').waitFor({state:'attached'});await page.getByRole('button',{name:'Draw on a canvas',exact:true}).click();
  await sketch.getByLabel('Sketch note',{exact:true}).waitFor();
  await page.waitForFunction(()=>document.querySelector('.inline-sketch input')?.value==='Give the title more room');
  await page.waitForTimeout(300);
@@ -81,12 +85,12 @@ try{
  await sent.waitFor();assert.ok((await sent.innerText()).includes('.excalidraw'));
  await sent.locator('.message-image').waitFor();
  console.log(engine+': draft, matching attachments and normal Send passed; task media');
- await page.getByRole('button',{name:/^Board(?:, \d+ blocked)?$/}).click();
+ await page.getByRole('button',{name:/^Board(?:,|$)/}).click();
  await page.locator('[data-bead="yoke-7k2.6"] button.t').click();
  const media=page.locator('.task-media');await media.waitFor();
  assert.equal(await media.locator('.message-image').count(),4,'three seeded alternatives plus the sent sketch');assert.equal(await media.locator('.page-preview').count(),1);
  await page.screenshot({path:out+'/'+engine+'-task-media.png'});
- await media.getByRole('button',{name:'Show source message',exact:true}).click();await card.waitFor();
+ await media.getByRole('button',{name:/^msg-\w{7}\. Show Yoke message /}).first().click();await card.waitFor();
  await page.setViewportSize({width:800,height:900});await page.screenshot({path:out+'/'+engine+'-compact.png'});
  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
  console.log(engine+': PASS media, opaque frame, redraw/expand/reload, Stop/Resume, disk draft, editable attachment, task media/source and compact layout');
