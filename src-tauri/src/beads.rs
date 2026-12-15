@@ -127,7 +127,8 @@ pub fn list(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
 
 /// What changes whenever the project's embedded Dolt store does: each database's manifest
 /// bytes plus the name and length of every file beside it (a write appends to the journal),
-/// and bd's own config. Not mtimes: Dolt rewrites the manifest's mtime on plain reads.
+/// and bd's own config. Not mtimes: Dolt rewrites the manifest's mtime on plain reads. Nor
+/// `journal.idx`, an index of the journal that Dolt rewrites (shrinking it) without a write.
 /// None when the store isn't an embedded one in `<folder>/.beads` (server mode, a redirect),
 /// so bd always runs.
 fn store_key(folder: &std::path::Path) -> Option<Vec<u8>> {
@@ -160,7 +161,8 @@ fn store_key(folder: &std::path::Path) -> Option<Vec<u8>> {
             .filter_map(|e| {
                 let e = e.ok()?;
                 let meta = e.metadata().ok()?;
-                meta.is_file().then(|| (e.file_name(), meta.len()))
+                let derived = e.file_name() == "journal.idx" || e.file_name() == "LOCK";
+                (meta.is_file() && !derived).then(|| (e.file_name(), meta.len()))
             })
             .collect();
         files.sort();
