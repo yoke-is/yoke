@@ -8,6 +8,8 @@ export interface ReplyReference {
   source: string;
   from: string;
   text: string;
+  /** Which image of the message (from 1) the reply is about, when it is about one. */
+  image?: number;
 }
 
 export const MAX_QUOTE = 8000;
@@ -27,8 +29,11 @@ export function decodeReply(context: string | undefined): ReplyReference | null 
     const meta = JSON.parse(context.slice(HEADER.length, -END.length));
     if (!meta || Array.isArray(meta) || typeof meta.id !== "string" || !/^[A-Za-z0-9_.-]{1,128}$/.test(meta.id)
       || typeof meta.source !== "string" || !meta.source || meta.source.length > 4096
-      || typeof meta.from !== "string" || meta.from.length > 256 || typeof meta.text !== "string" || meta.text.length > MAX_QUOTE) return null;
-    return { id: meta.id, source: meta.source, from: meta.from, text: meta.text };
+      || typeof meta.from !== "string" || meta.from.length > 256 || typeof meta.text !== "string" || meta.text.length > MAX_QUOTE
+      || (meta.image !== undefined && !(Number.isInteger(meta.image) && meta.image >= 1 && meta.image <= 999))) return null;
+    const ref: ReplyReference = { id: meta.id, source: meta.source, from: meta.from, text: meta.text };
+    if (meta.image !== undefined) ref.image = meta.image;
+    return ref;
   } catch {
     return null;
   }
@@ -39,7 +44,8 @@ export function quoteText(text: string): string {
   const inline = (parts: Inline[]): string => parts.map((part) => {
     if ("text" in part) return part.text;
     const label = inline(part.children);
-    return part.kind === "link" && label !== part.href ? `${label} (${part.href})` : label;
+    if (part.kind !== "link" || label === part.href || `https://${label}` === part.href) return label;
+    return `${label} (${part.href})`;
   }).join("");
   return parseMarkdown(stripMarkers(text)).map((block) => {
     if (block.kind === "image") return `[Image: ${block.alt || "image"}]`;

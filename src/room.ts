@@ -8,11 +8,22 @@ import { button, h } from "./dom";
 import type { Project, UiError } from "./logic";
 import type { ChatEvent } from "./thread";
 import { signedIn } from "./signin";
+import { avatarRow, initials } from "./memberAvatarsLogic";
+
+/** A guest's role in the room, set by the invite they opened. */
+export type RoomRole = "owner" | "collaborator" | "viewer";
+export const ROLES: readonly { role: RoomRole; label: string }[] = [
+  { role: "owner", label: "Owner" },
+  { role: "collaborator", label: "Collaborator" },
+  { role: "viewer", label: "Viewer" },
+];
+const roleLabel = (r: RoomRole | undefined) => ROLES.find((x) => x.role === r)?.label ?? "Collaborator";
 
 export interface Member {
   id: string;
   name: string;
   admitted: boolean;
+  role?: RoomRole;
 }
 export interface Held {
   member: string;
@@ -103,12 +114,59 @@ const act = (p: Project, act: string, args: Record<string, unknown> = {}) =>
     return v;
   });
 
+/** The role the next invite for each project carries; Collaborator until the host picks another. */
+const inviteRoles = new Map<string, RoomRole>();
+
 async function invite(p: Project, bead?: string) {
+  const role = inviteRoles.get(p.id) ?? "collaborator";
   await run(p, async () => {
-    await navigator.clipboard.writeText(await call<string>("room_invite", bead ? { id: p.id, bead } : { id: p.id }));
+    await navigator.clipboard.writeText(await call<string>("room_invite", bead ? { id: p.id, bead, role } : { id: p.id, role }));
     const opens = bead ? ` It opens on ${bead} and its canvases.` : "";
-    notes.set(p.id, `Invite link copied.${opens} It works once, within 7 days; you admit whoever opens it.`);
+    notes.set(p.id, `Invite link copied. They join as ${roleLabel(role)}.${opens} Works once, within 7 days; you admit whoever opens it.`);
   });
+}
+
+/** What the host has typed in each address box (per project and card), so a redraw keeps it. */
+const emailDrafts = new Map<string, string>();
+
+/** An address box and Email invite: the invite opens as a new message in the host's own mail app. */
+function emailInvite(p: Project, bead?: string): HTMLElement {
+  const key = `${p.id}\n${bead ?? ""}`;
+  const to = h("input", { type: "email", class: "room-email", placeholder: "Email address", "aria-label": "Email address to invite" }) as HTMLInputElement;
+  to.dataset.draft = key;
+  to.value = emailDrafts.get(key) ?? "";
+  to.addEventListener("input", () => emailDrafts.set(key, to.value));
+  // The box this one replaces is still on screen while a redraw builds it: take its focus.
+  const old = document.activeElement;
+  if (old instanceof HTMLInputElement && old.dataset.draft === key) {
+    queueMicrotask(() => to.isConnected && to.focus());
+  }
+  const form = h("form", { class: "room-email-form" }, to, " ", h("button", { type: "submit", class: "link" }, "Email invite"));
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const email = to.value.trim();
+    if (!email) return to.focus();
+    const role = inviteRoles.get(p.id) ?? "collaborator";
+    signedIn(`share the ${p.name} project`, () =>
+      void run(p, async () => {
+        await call("room_invite_email", { id: p.id, name: p.name, email, role, ...(bead ? { bead } : {}) });
+        emailDrafts.delete(key);
+        notes.set(p.id, `Invite for ${email} is open in your mail app. They join as ${roleLabel(role)}.`);
+      }),
+    );
+  });
+  return form;
+}
+
+function rolePicker(p: Project): HTMLSelectElement {
+  const pick = h(
+    "select",
+    { class: "room-role", "aria-label": "Invite as" },
+    ...ROLES.map((r) => h("option", { value: r.role }, r.label)),
+  ) as HTMLSelectElement;
+  pick.value = inviteRoles.get(p.id) ?? "collaborator";
+  pick.addEventListener("change", () => inviteRoles.set(p.id, pick.value as RoomRole));
+  return pick;
 }
 
 /** Check the relay at launch and hourly, and redraw when that changes what shows. While it
@@ -161,7 +219,7 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
     if (!retry || retries.get(p.id) !== retry) return;
     retryButton!.disabled = true;
     void run(p, retry);
-  }), "link") : null;
+  }, true), "link") : null;
   const retryControl = retryButton ? tag(retryButton, "Retry sharing this project") : null;
   const noteAttrs: Record<string, string> = retry ? { class: "room-note", role: "alert" } : { class: "room-note" };
   if (!r) {
@@ -196,6 +254,8 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
         ? ["You're no longer in this room's organization, so guests can't reach it. Rejoin it, then reopen Yoke. · "]
         : [
             r.online ? "Open · " : "Connecting… · ",
+            rolePicker(p),
+            " ",
             tag(button("Copy invite link", () => signedIn(`share the ${p.name} project`, () => void invite(p, bead)), "link"), "Copy a single-use invite link to this room"),
             " · ",
             button("Check for guests", () => act(p, "refresh"), "link"),
@@ -212,12 +272,13 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
           )
         : tag(button("Close room…", () => (closing.add(p.id), render()), "link"), "Close this room: remove its guests and forget its key"),
     ),
+    r.cut_off ? null : emailInvite(p, bead),
     h("label", {}, hold, " Hold guest messages for my approval"),
     ...r.members.map((m) =>
       h(
         "div",
         {},
-        m.admitted ? m.name : `${m.name} is waiting · `,
+        m.admitted ? `${m.name} · ${roleLabel(m.role)}` : `${m.name} · ${roleLabel(m.role)} · waiting · `,
         m.admitted ? " · " : null,
         m.admitted ? null : tag(button(`Admit ${m.name}`, () => act(p, "admit", { member: m.id }), "link"), `Let ${m.name} send messages to the Concierge`),
         m.admitted ? null : " · ",
@@ -244,5 +305,50 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
       ),
     ),
     note ? h("div", noteAttrs, note, " ", retryControl) : null,
+  );
+}
+
+/** When each project's header last tried to read its room and failed. */
+const peekFailed = new Map<string, number>();
+/** How long the header waits before reading a room again after a failed read. */
+export const PEEK_RETRY_MS = 30_000;
+
+/** The header's read of a room: after a failure (a swarm still being prepared) the header is
+ *  drawn again, and so read again, PEEK_RETRY_MS later; the failure is never kept as the room's
+ *  error, which is Invite people's to show. */
+const peeking = new Set<string>();
+async function peek(id: string) {
+  if (peeking.has(id) || loading.has(id) || failedReads.has(id) || Date.now() - (peekFailed.get(id) ?? -Infinity) < PEEK_RETRY_MS) return;
+  // Its own in-flight set, so it never holds off Invite people's read or a room change's.
+  peeking.add(id);
+  try {
+    const view = await call<RoomView | null>("room_view", { id });
+    // A read that finished meanwhile is as new or newer: keep it.
+    if (!rooms.has(id)) rooms.set(id, view);
+    peekFailed.delete(id);
+  } catch {
+    peekFailed.set(id, Date.now());
+    setTimeout(render, PEEK_RETRY_MS);
+    return;
+  } finally {
+    peeking.delete(id);
+  }
+  render();
+}
+
+/** The project's members as small round avatars for its header, names on hover; nothing
+ *  when it has no room or no one has been admitted yet. */
+export function memberAvatars(p: Project): HTMLElement | null {
+  const r = rooms.get(p.id);
+  // Rooms need the relay: until it answers there is no one to show, and nothing to read yet.
+  if (r === undefined && state.relayUp) void peek(p.id);
+  const { shown, more } = avatarRow(r?.members ?? []);
+  if (!shown.length) return null;
+  const circle = (text: string, name: string, label = name) => h("span", { class: "member-avatar", title: name, role: "img", "aria-label": label }, text);
+  return h(
+    "span",
+    { class: "member-avatars", role: "group", "aria-label": "People in this project" },
+    ...shown.map((m) => circle(initials(m.name), m.name)),
+    more.length ? circle(`+${more.length}`, more.join(", "), `${more.length} more: ${more.join(", ")}`) : null,
   );
 }

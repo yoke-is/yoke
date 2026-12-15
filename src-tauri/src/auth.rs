@@ -743,13 +743,32 @@ pub fn configured() -> Result<(), AuthError> {
 }
 
 /// Sign in through the system browser; the lock is not held while the browser is open.
-pub fn sign_in() -> Result<Person, AuthError> {
+/// Browser sign-in. With `prepare_organization` it goes through the relay's sign-in page,
+/// which gives an account without a project organization its first one before OAuth consent
+/// fixes the token's grants; Clerk's own consent would return a token without one every time.
+pub fn sign_in(prepare_organization: bool) -> Result<Person, AuthError> {
+    let hosted = prepare_organization.then(crate::relay::base);
     let grant = browser_grant(
         || with(|a| Ok(a.cfg.clone())),
-        |u| crate::links::open(u).map_err(|e| e.to_string()),
+        |u| crate::links::open(&sign_in_page(hosted.as_deref(), u)).map_err(|e| e.to_string()),
         SIGN_IN_WAIT,
     )?;
     with(|a| a.exchange(grant))
+}
+
+/// Where the browser goes to authorize at `authorize_url`: straight there, or through
+/// `relay`'s sign-in page, which resumes it once the person is signed in with an organization.
+/// `resume`, not `redirect_url`: a development Clerk instance acts on a `redirect_url` naming its
+/// own authorize URL before the page renders, which skips the organization step.
+fn sign_in_page(relay: Option<&str>, authorize_url: &str) -> String {
+    match relay {
+        Some(relay) => format!(
+            "{}/sign-in?resume={}",
+            relay.trim_end_matches('/'),
+            enc(authorize_url)
+        ),
+        None => authorize_url.to_string(),
+    }
 }
 
 /// The browser half of `sign_in()`. Its cancel flag is registered before anything that
@@ -830,6 +849,18 @@ pub fn delete_account(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sign_in_for_project_access_resumes_through_the_relays_sign_in_page() {
+        let authorize = "https://clerk.example/oauth/authorize?response_type=code&client_id=c1&redirect_uri=http%3A%2F%2F127.0.0.1%3A9%2Fcallback&state=s";
+        assert_eq!(sign_in_page(None, authorize), authorize);
+        let page = sign_in_page(Some("https://relay-staging.yoke.is/"), authorize);
+        let (at, query) = page.split_once('?').unwrap();
+        assert_eq!(at, "https://relay-staging.yoke.is/sign-in");
+        let resume = query.strip_prefix("resume=").unwrap();
+        assert!(!resume.contains(['&', '?', '=']), "one parameter: {page}");
+        assert_eq!(dec(resume), authorize);
+    }
     use std::io::Read;
     use std::net::TcpStream;
     use std::sync::Arc;
@@ -1245,6 +1276,62 @@ mod tests {
         vault.set("rt-1").unwrap();
         let mut auth = Auth::new(cfg, Box::new(vault.clone()));
         auth.remove_mac("user_1", |_| Ok(())).unwrap();
+        assert_eq!(vault.get().unwrap(), None);
+    }
+
+    /// Clerk refuses every grant of an account deleted elsewhere (web, another Mac).
+    fn clerk_deleted_after_sign_in() -> (Config, Seen, Arc<AtomicBool>) {
+        let token = format!("h.{}.s", B64.encode(br#"{"sub":"user_1"}"#));
+        let deleted = Arc::new(AtomicBool::new(false));
+        let gone = deleted.clone();
+        let (cfg, seen) = fake_clerk(move |path, _| match path {
+            _ if gone.load(Ordering::SeqCst) => (400, r#"{"error":"invalid_grant"}"#.into()),
+            "/oauth/token" => (
+                200,
+                format!(r#"{{"access_token":"{token}","expires_in":3600}}"#),
+            ),
+            "/oauth/userinfo" => (200, r#"{"sub":"user_1"}"#.into()),
+            _ => (200, "{}".into()),
+        });
+        (cfg, seen, deleted)
+    }
+
+    #[test]
+    fn removing_this_mac_after_the_account_was_deleted_elsewhere_still_signs_out() {
+        let (cfg, seen, deleted) = clerk_deleted_after_sign_in();
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        auth.person().unwrap();
+        deleted.store(true, Ordering::SeqCst);
+        let cleared = std::cell::RefCell::new(Vec::new());
+        auth.remove_mac("user_1", |u| {
+            cleared.borrow_mut().push(u.to_string());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(*cleared.borrow(), ["user_1"]);
+        assert_eq!(vault.get().unwrap(), None);
+        assert_eq!(auth.local_user(), Ok(LocalUser::SignedOut));
+        assert_eq!(
+            seen.lock().unwrap().last().unwrap().0,
+            "/oauth/token/revoke",
+            "asked Clerk to revoke even though the account is gone"
+        );
+    }
+
+    #[test]
+    fn a_new_launch_for_an_account_deleted_elsewhere_is_signed_out_before_removal() {
+        let (cfg, _, deleted) = clerk_deleted_after_sign_in();
+        deleted.store(true, Ordering::SeqCst);
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        // The refused refresh already forgets the session, so there is no one to confirm.
+        assert_eq!(
+            auth.remove_mac("user_1", |_| panic!("cleared without a confirmed person")),
+            Err(AuthError::SignedOut)
+        );
         assert_eq!(vault.get().unwrap(), None);
     }
 

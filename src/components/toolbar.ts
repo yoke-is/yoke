@@ -9,10 +9,13 @@ import { openDialog } from "./dialogs";
 import { icon, iconButton, MemoryIcon } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
+import { needsYouReview, needsYouTasks } from "./needsYouReview";
 import { stopButton } from "../stop";
 import { withShortcut } from "../shortcuts";
 import { BotPlus, MessageSquare, Monitor, SquareKanban, UserPlus, Rocket } from "lucide";
+import { readAloudSwitch } from "./readAloudSwitch";
 import { AGENT_CHAT_LOG_TITLE, agentChatLogOpen, toggleAgentChatLog } from "./agentChatLogPanel";
+import { memberAvatars } from "../room";
 
 /** Shared by every view: the Concierge's mark + project, the Chat | Board | Memory icons, and the
  *  host's Invite people and Add agent. The Yoke logo stays in the sidebar. */
@@ -35,7 +38,9 @@ export function toolbar(): HTMLElement {
 
   const toggle = h("div", { class: "modes view-toggle", role: "group", "aria-label": "View" });
   const blocked = chat.blocked.get(p.id) ?? 0;
-  const boardLabel = blocked ? `Board, ${blocked} blocked` : "Board";
+  const needs = needsYouTasks(p.id).length;
+  const summary = [needs ? `${needs} task${needs === 1 ? " needs" : "s need"} you` : "", blocked ? `${blocked} blocked` : ""].filter(Boolean).join(", ");
+  const boardLabel = summary ? `Board, ${summary}` : "Board";
   // Memory sends the chat to Sparkle, which only the host can turn on.
   const views: View[] = state.role === "guest" ? ["chat", "board"] : ["chat", "board", "memory", "deploy"];
   for (const v of views) {
@@ -43,7 +48,7 @@ export function toolbar(): HTMLElement {
       v === "chat"
         ? [MessageSquare, "Chat", "Chat", `Show the chat with ${conciergeName(p)}`]
         : v === "board"
-          ? [SquareKanban, "Board", boardLabel, `Show this project's task board${blocked ? ` (${blocked} blocked)` : ""}`]
+          ? [SquareKanban, "Board", boardLabel, `Show this project's task board${summary ? ` (${summary})` : ""}`]
           : v === "memory" ? [MemoryIcon, "Memory", "Memory", "Show what this project's chat decided, remembered and assigned"]
           : [Rocket, "Deploy", "Deploy", "Show how this project ships"];
     // Each tab names itself: an icon alone left Memory easy to miss.
@@ -52,7 +57,9 @@ export function toolbar(): HTMLElement {
     tab.setAttribute("title", label);
     withShortcut(tab, v);
     const b = withContext(tab, controlContext(says, p));
-    if (v === "board" && blocked) b.append(h("span", { class: "badge", "aria-hidden": "true" }, blocked > 99 ? "99+" : String(blocked)));
+    // Red counts only the tasks a person must act on; otherwise amber counts tasks waiting on work.
+    const shown = needs || blocked;
+    if (v === "board" && shown) b.append(h("span", { class: needs ? "badge" : "badge waiting", "aria-hidden": "true" }, shown > 99 ? "99+" : String(shown)));
     b.setAttribute("aria-pressed", String(state.view === v));
     toggle.append(b);
   }
@@ -62,11 +69,14 @@ export function toolbar(): HTMLElement {
     { class: "app-bar" },
     conciergeMark(p),
     h("h1", {}, p.name),
+    state.role === "guest" ? null : memberAvatars(p),
     toggle,
-    h("span", { class: "meta" }, state.role === "guest" ? `The host's ${conciergeName(p)}${state.joined ? ` · you're ${state.joined.name}, a guest` : ""}` : `${conciergeName(p)} · ${kitchenLabel(p)}`),
+    h("span", { class: "meta", ...(state.role === "guest" ? {} : { title: `${conciergeName(p)} · ${kitchenLabel(p)}` }) }, state.role === "guest" ? `The host's ${conciergeName(p)}${state.joined ? ` · you're ${state.joined.name}, a guest` : ""}` : conciergeName(p)),
     h("span", { class: "spacer" }),
+    needsYouReview(p.id),
     availabilityControl(),
     agentChatLogButton(p),
+    readAloudSwitch(),
     // Rooms and bots are the host's (D9).
     state.role === "guest"
       ? null
@@ -74,8 +84,8 @@ export function toolbar(): HTMLElement {
           "span",
           { class: "bar-acts" },
           // Until the room relay answers, an invite could only fail.
-          state.relayUp ? withContext(withShortcut(button([icon(UserPlus), "Invite people"], () => openDialog("invite", p.id), "bar-act"), "invite"), controlContext(`Invite someone to ${p.name}'s chat`, p)) : null,
-          withContext(withShortcut(button([icon(BotPlus), "Add agent"], () => openDialog("bots", p.id), "bar-act"), "add-agent"), controlContext("Add a bot from a Plow chat, such as Grok or Codex", p)),
+          state.relayUp ? withContext(withShortcut(button([icon(UserPlus), h("span", { class: "bar-word" }, "Invite people")], () => openDialog("invite", p.id), "bar-act"), "invite"), controlContext(`Invite someone to ${p.name}'s chat`, p)) : null,
+          withContext(withShortcut(button([icon(BotPlus), h("span", { class: "bar-word" }, "Add agent")], () => openDialog("bots", p.id), "bar-act"), "add-agent"), controlContext("Add a bot from a Plow chat, such as Grok or Codex", p)),
         ),
     withStop(),
   );

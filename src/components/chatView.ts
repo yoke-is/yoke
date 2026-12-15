@@ -25,10 +25,15 @@ import { helpCard, helpName } from "./helpCard";
 import { HELP, isHelpTurn, pendingTicket, withoutTicket } from "../help";
 import { markdown } from "./markdownView";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
+import { imageTools } from "./imageFeedback";
+import { isReaction } from "../imageFeedbackLogic";
+import type { ImageTools } from "./messageImage";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { teamLine } from "./team";
 import { promptRail, type Rail, type RailPrompt } from "./promptRail";
 import { promptCards } from "./promptCard";
+import { listenButton } from "./listenButton";
+import { chatShown, readNewReply } from "./readAloudSwitch";
 import { copyButton, copyableReply } from "./copyButton";
 import { withImages } from "../chatImages";
 import { iconButton } from "./icons";
@@ -38,11 +43,12 @@ import { memoryPill } from "./memoryReference";
 import { unwrapPills } from "./pillParens";
 import { splitMemoryKeys } from "../memoryLogic";
 import { focusMemory, savedMemory, savedTrail } from "./memoryView";
+import { agentVoice } from "../voices";
 
 // The thread's scroll box and its prompt rail are kept per project: a render re-attaches
 // them, and the browser resets a detached box's scroll, so its position is put back after.
 // Only the newest turns are drawn (see `listWindow`): a redraw costs about as much as the rows it draws.
-interface Scroller { el: HTMLElement; rail: Rail; top: number; mine: number; win: ListWindow; fromBottom: number | null; earlier?: HTMLButtonElement }
+interface Scroller { el: HTMLElement; rail: Rail; top: number; mine: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; earlier?: HTMLButtonElement }
 const scrollers = new Map<string, Scroller>();
 
 /** Turns drawn at first, and added by each "Show earlier" press. */
@@ -63,11 +69,16 @@ export function showInChat(project: string, key: string) {
   setView("chat");
 }
 
+/** The @-names drawn as mentions in `p`'s chat: projects, its agents, Plow chats and help. */
+export function knownMentions(p: Project): Mentionable[] {
+  return [...mentionables(state.projects), ...cookMentionables(p.id, projectCooks(p)), ...Object.keys(chat.bots.aliases).map((a) => ({ handle: a, project: "", label: `@${a}` })), { handle: "help", project: "", label: HELP }];
+}
+
 /** Mockup A's centred column: the thread, then the composer. */
 export function chatView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
   const s = scroller(p.id);
-  const known = [...mentionables(state.projects), ...cookMentionables(p.id, projectCooks(p)), ...Object.keys(chat.bots.aliases).map((a) => ({ handle: a, project: "", label: `@${a}` })), { handle: "help", project: "", label: HELP }];
+  const known = knownMentions(p);
   const turns = threadTurns(p.id);
   // Jump to the end only for a new message of the human's own; replies arriving
   // while they read further up leave the view where it is.
@@ -87,6 +98,7 @@ export function chatView(p: Project): HTMLElement {
   const refocus = drewAllAfterPress(s.win, start);
   const guest = state.role === "guest";
   const prompts: RailPrompt[] = [];
+  chatShown(p.id, s.el.isConnected);
   s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts() : facts(p)), ...(start ? [s.earlier] : []), ...chatMessages(p, turns.slice(start), known, prompts), ...pendingTurns(p), ...promptCards(p), sendProblem(p)));
   const rail = s.rail;
   rail.update(prompts);
@@ -183,7 +195,7 @@ function scroller(id: string): Scroller {
   let s = scrollers.get(id);
   if (!s) {
     const el = h("div", { class: "thread" });
-    const made: Scroller = { el, rail: promptRail(el, []), top: 0, mine: 0, win: listWindow(CHAT_PAGE), fromBottom: null };
+    const made: Scroller = { el, rail: promptRail(el, []), top: 0, mine: 0, win: listWindow(CHAT_PAGE), fromBottom: null, factsOpen: false };
     el.addEventListener("scroll", () => {
       if (!el.isConnected) return;
       made.top = el.scrollTop;
@@ -220,12 +232,12 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
   const sent = h(
     "div",
     { class: mine ? "msg me" : "msg them", "data-msg": t.id },
-    mine ? null : h("div", { class: "who" }, h("b", {}, authorName(t.author)), h("span", {}, `${t.author.role}, ${time(t.at)}`), copyButton(() => withImages(p.id, t.text), "Copy message"), ...replyActions(t.id, () => withImages(p.id, t.text), replies)),
+    mine ? null : h("div", { class: "who" }, h("b", {}, authorName(t.author)), h("span", {}, `${t.author.role}, ${time(t.at)}`), listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), copyButton(() => withImages(p.id, t.text), "Copy message"), ...replyActions(t.id, () => withImages(p.id, t.text), replies)),
     t.context ? quotedContext(t.context, replies) : null,
     h(
       "div",
       { class: "bubble" },
-      ...markdown(t.text, (run) => splitMentions(run, known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : agentRuns(p, unwrapPills(beadRuns(p, r.text))))), undefined, `${p.id}:${t.id}`),
+      ...markdown(t.text, (run) => splitMentions(run, known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : agentRuns(p, unwrapPills(beadRuns(p, r.text))))), undefined, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id)),
       mine ? copyButton(() => withImages(p.id, t.text), "Copy message") : null,
       ...(mine ? replyActions(t.id, () => withImages(p.id, t.text), replies) : []),
     ),
@@ -248,11 +260,12 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
     const msg = h(
       "div",
       { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}`, "data-msg": `${t.id}#${n}` },
-      h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), copyButton(() => withImages(p.id, copyableReply(r.text)), "Copy message"), ...replyActions(`${t.id}#${n}`, () => withImages(p.id, copyableReply(r.text)), replies)),
-      ...paragraphs(p, withoutTicket(stripMarkers(r.text)), `${p.id}:${t.id}#${n}`),
+      h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), r.isFinal ? listenButton(`${p.id}:${t.id}#${n}`, (): Element | null => msg.querySelector(":scope > .reply-body"), () => agentVoice(p.id, who)) : null, copyButton(() => withImages(p.id, copyableReply(r.text)), "Copy message"), ...replyActions(`${t.id}#${n}`, () => withImages(p.id, copyableReply(r.text)), replies)),
+      h("div", { class: "reply-body" }, ...paragraphs(p, withoutTicket(stripMarkers(r.text)), `${p.id}:${t.id}#${n}`, imageTools(p, `${t.id}#${n}`))),
       state.role === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, `${t.id}#${n}`, summary)) : null,
     );
     f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: withoutTicket(stripMarkers(r.text)) }));
+    if (r.isFinal) readNewReply(`${p.id}:${t.id}@${r.at}`, r.at, `${p.id}:${t.id}#${n}`, () => msg.querySelector(":scope > .reply-body"), () => agentVoice(p.id, who));
   }
   const ticket = pendingTicket(t);
   if (ticket) f.append(helpCard(p, t, ticket));
@@ -272,7 +285,8 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
     if (chat.live.has(t.id) && !t.replies.some((r) => !r.note)) f.append(waitingLine(`Waiting for ${name}`, t.at, null));
     return f;
   }
-  const wait = waitState(t, Date.now());
+  // A reaction is feedback: an answer may come, but nobody waits on one.
+  const wait = isReaction(t) && !t.cancelled ? "answered" : waitState(t, Date.now());
   if (!target) {
     if (!t.answered && inWindow(t)) f.append(h("div", { class: "working slow" }, `${t.label}'s project was removed from Yoke, so no answer will show here.`));
   } else if (wait === "cancelled") f.append(h("div", { class: "working note cancelled" }, "Cancelled"));
@@ -346,7 +360,7 @@ function agentRuns(p: Project, runs: (Node | string)[]): (Node | string)[] {
 
 /** Reply text as Markdown, with the project's bead ids as chips that open the card and
  *  `mem:<key>` as memory pills that open it in the Memory view. */
-function paragraphs(p: Project, text: string, scope: string): HTMLElement[] {
+function paragraphs(p: Project, text: string, scope: string, images?: ImageTools): HTMLElement[] {
   return markdown(
     text,
     (t) =>
@@ -357,6 +371,7 @@ function paragraphs(p: Project, text: string, scope: string): HTMLElement[] {
       ))),
     runAction(p),
     scope,
+    images,
   );
 }
 
@@ -397,7 +412,7 @@ function facts(p: Project): HTMLElement {
   const beads = state.beads.get(p.id);
   const label = beadsLabel(p.folder, beads);
   const canInit = beads === false && !!p.folder;
-  return withContext(
+  const content = withContext(
     h(
       "dl",
       { class: "facts" },
@@ -416,4 +431,9 @@ function facts(p: Project): HTMLElement {
     ),
     factsContext(p, label),
   );
+  const saved = scroller(p.id);
+  const details = h("details", { class: "project-facts" }, h("summary", {}, "Project details"), content);
+  details.open = saved.factsOpen || beads === false || (beads !== undefined && typeof beads === "object");
+  details.addEventListener("toggle", () => { if (details.isConnected) saved.factsOpen = details.open; });
+  return details;
 }

@@ -13,4 +13,18 @@
 .deploy-note { border: 1px solid var(--rule); border-radius: 8px; padding: 18px; margin-top: 20px; }
 .deploy-note h3 { margin: 0 0 8px; }
 .deploy-note pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+.deploy-kw { margin-top: 20px; }
+.deploy-kw > ul { list-style: none; padding: 0; margin: 0; }
+.deploy-kw > ul > li { border-top: 1px solid var(--rule); padding: 14px 0; }
+.deploy-kw-head { display: flex; gap: 10px; align-items: center; }
+.deploy-kw-state { font-size: 11px; padding: 2px 6px; border: 1px solid var(--rule); border-radius: 5px; }
+.deploy-kw-state.approved { color: var(--ok); }
+.deploy-kw-state.changes_requested, .deploy-kw-state.failed { color: var(--danger); }
+.deploy-kw-probes { margin: 4px 0 0; padding-left: 18px; }
+.deploy-preview { margin: 20px 0 0; max-width: 720px; }
+.deploy-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.deploy-site, .deploy-take-down { border: 1px solid var(--rule); padding: 7px 12px; border-radius: 6px; }
+.deploy-site { background: var(--amber); border-color: transparent; color: #15140f; }
+.deploy-site:disabled, .deploy-take-down:disabled { opacity: 0.6; }
+.deploy-live { overflow-wrap: anywhere; }
 @media (max-width: 900px) { .deploy-view { padding: 20px; } }

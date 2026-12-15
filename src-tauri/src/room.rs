@@ -49,15 +49,65 @@ pub struct Frame {
     pub member: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// A relay `member` frame's role for the new member, from the invite they redeemed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<RoomRole>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Why a Viewer's message goes nowhere.
+pub const VIEWER_ONLY: &str = "Viewers can only look";
+
+/// A guest's role in the room, set by the invite they redeemed: Owner, Collaborator or Viewer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RoomRole {
+    Owner,
+    #[default]
+    Collaborator,
+    /// Also any role a newer relay names that this app doesn't know: the least it may do.
+    #[serde(other)]
+    Viewer,
+}
+
+impl RoomRole {
+    /// The role the UI asked for, strictly: an unknown name is an error, never a quiet Viewer.
+    pub fn parse(s: &str) -> Option<RoomRole> {
+        match s {
+            "owner" => Some(RoomRole::Owner),
+            "collaborator" => Some(RoomRole::Collaborator),
+            "viewer" => Some(RoomRole::Viewer),
+            _ => None,
+        }
+    }
+
+    /// Viewer < Collaborator < Owner.
+    fn rank(self) -> u8 {
+        match self {
+            RoomRole::Viewer => 0,
+            RoomRole::Collaborator => 1,
+            RoomRole::Owner => 2,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            RoomRole::Owner => "Owner",
+            RoomRole::Collaborator => "Collaborator",
+            RoomRole::Viewer => "Viewer",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Member {
     pub id: String,
     pub name: String,
     /// Set only by the host's own Admit (D13), whatever the relay says.
     #[serde(default)]
     pub admitted: bool,
+    /// What the relay says this member may do; a room saved before roles reads as Collaborator.
+    #[serde(default)]
+    pub role: RoomRole,
 }
 
 /// A guest message waiting for Admit or, with Hold on, for the host's approval.
@@ -407,7 +457,7 @@ impl HostRoom {
             }
             "member" if from == RELAY => {
                 if let (Some(id), Some(name)) = (&f.member, &f.name) {
-                    self.joined(id, name);
+                    self.joined(id, name, f.role.unwrap_or_default());
                 }
                 Vec::new()
             }
@@ -524,6 +574,15 @@ impl HostRoom {
             self.room.held.push(held);
             return vec![self.ack(&id, &Ack::Waiting)];
         };
+        if m.role == RoomRole::Viewer {
+            return vec![self.finish(
+                member,
+                &id,
+                Ack::Refused {
+                    error: VIEWER_ONLY.into(),
+                },
+            )];
+        }
         if !m.admitted || self.room.hold {
             self.room.held.push(held);
             return vec![self.ack(
@@ -544,11 +603,12 @@ impl HostRoom {
     /// A guest's canvas part: kept for the window if the guest is admitted and
     /// the canvas is a bead of this project.
     fn on_canvas(&mut self, member: &str, body: &str) {
-        if self.room.revoked.iter().any(|r| r == member)
-            || !self.member(member).is_some_and(|m| m.admitted)
-        {
+        if self.room.revoked.iter().any(|r| r == member) {
             return;
         }
+        let Some(role) = self.member(member).filter(|m| m.admitted).map(|m| m.role) else {
+            return;
+        };
         let part = match crate::canvas_room::open(&self.key, Sender::Guest, &self.room.room, body) {
             Ok(p) => p,
             Err(e) => {
@@ -560,10 +620,15 @@ impl HostRoom {
             eprintln!("yoke: a canvas change for a bead this project doesn't have was refused");
             return;
         }
+        // A Viewer may ask for a canvas (`sync1`) and its list, never change one.
+        if role == RoomRole::Viewer && !matches!(part.op.as_str(), "sync1" | "list") {
+            return;
+        }
         crate::canvas_room::push(
             &mut self.canvas,
             Incoming {
                 from: member.into(),
+                role,
                 part,
             },
         );
@@ -786,23 +851,32 @@ impl HostRoom {
     /// Take in a member list read from the relay.
     pub fn merge(&mut self, list: Vec<Member>) {
         for m in list {
-            self.joined(&m.id, &m.name);
+            self.joined(&m.id, &m.name, m.role);
         }
         self.persist();
     }
 
     /// A member the relay reports, unadmitted until the host admits them.
-    fn joined(&mut self, id: &str, name: &str) {
+    fn joined(&mut self, id: &str, name: &str, role: RoomRole) {
         if self.room.revoked.iter().any(|r| r == id) {
             return;
         }
         let name = crate::chat::display_name(name);
         match self.room.members.iter_mut().find(|x| x.id == id) {
-            Some(x) => x.name = name,
+            Some(x) => {
+                x.name = name;
+                // More power than the host admitted them with: a link meant for someone
+                // else, perhaps. They wait for Admit again.
+                if role.rank() > x.role.rank() {
+                    x.admitted = false;
+                }
+                x.role = role;
+            }
             None => self.room.members.push(Member {
                 id: id.into(),
                 name,
                 admitted: false,
+                role,
             }),
         }
     }
@@ -810,6 +884,10 @@ impl HostRoom {
     /// Ticket a message as its member; the `Sent` ack, or why it failed. A Send to agents
     /// goes to the window to snapshot instead, and is acked when it answers.
     fn deliver(&mut self, m: &Member, h: &Held, sous: &dyn Sous) -> Result<Option<Frame>, String> {
+        // Held before the host made them a Viewer.
+        if m.role == RoomRole::Viewer {
+            return Err(VIEWER_ONLY.into());
+        }
         if h.canvas.is_some() {
             if !self
                 .room
@@ -1334,6 +1412,18 @@ pub fn invite_link_on(room: &Room, secret: &str, bead: Option<&str>) -> Result<S
     }
 }
 
+/// The subject and body of an invite email: the project, the role, and the link.
+pub fn invite_mail(project: &str, role: RoomRole, link: &str) -> (String, String) {
+    let project = crate::chat::display_name(project);
+    (
+        format!("Join {project} on Yoke"),
+        format!(
+            "You're invited to {project} on Yoke as {}.\n\nOpen this on your Mac (works once, within 7 days):\n{link}\n",
+            role.label()
+        ),
+    )
+}
+
 /// A guest's message body, as the guest app seals it (and tests forge it).
 pub fn guest_body(key: &RoomKey, room: &str, id: &str, body: &serde_json::Value) -> String {
     assert!(valid_id(id));
@@ -1433,6 +1523,132 @@ pub(crate) mod tests {
         fn drop_invite(&self, id: &str) -> Result<(), String> {
             self.revoke(id)
         }
+    }
+
+    /// `part` as guest m1 seals it, at `seq`.
+    fn from_guest(h: &HostRoom, seq: u64, part: &Part) -> Frame {
+        let mut f = crate::canvas_room::seal(&h.key, Sender::Guest, &h.room.room, part).unwrap();
+        f.from = Some("m1".into());
+        f.seq = Some(seq);
+        f
+    }
+
+    #[test]
+    fn a_viewer_may_read_canvases_but_not_change_them_or_send_messages() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = with_board(d.path(), &sous);
+        h.room.members[0].role = RoomRole::Viewer;
+        let update = crate::canvas_room::tests::part("b-1", "AAEC");
+        let ask = Part {
+            op: "sync1".into(),
+            ..update.clone()
+        };
+        let answer = Part {
+            op: "sync2".into(),
+            ..update.clone()
+        };
+        let list = Part {
+            doc: "b-1".into(),
+            op: "list".into(),
+            ..update.clone()
+        };
+        for (seq, p) in [(1, &update), (2, &answer), (3, &ask), (4, &list)] {
+            h.on_frame(from_guest(&h, seq, p), &sous, &sam());
+        }
+        let took: Vec<_> = h
+            .take_canvas()
+            .parts
+            .into_iter()
+            .map(|p| (p.part.op, p.role))
+            .collect();
+        assert_eq!(
+            took,
+            [
+                ("sync1".to_string(), RoomRole::Viewer),
+                ("list".to_string(), RoomRole::Viewer)
+            ]
+        );
+        let out = h.on_frame(
+            send(&h, 5, "m1", "c1", serde_json::json!({"text": "hi"})),
+            &sous,
+            &sam(),
+        );
+        assert_eq!(
+            acks(&h, &out),
+            [Ack::Refused {
+                error: VIEWER_ONLY.into()
+            }]
+        );
+        assert!(sous.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_member_given_more_power_waits_for_admit_again_and_one_given_less_does_not() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let listed = |role| {
+            vec![Member {
+                id: "m1".into(),
+                name: "Sam".into(),
+                admitted: true,
+                role,
+            }]
+        };
+        h.merge(listed(RoomRole::Viewer));
+        assert!(h.room.members[0].admitted, "less power keeps Admit");
+        h.merge(listed(RoomRole::Owner));
+        assert_eq!(
+            (h.room.members[0].admitted, h.room.members[0].role),
+            (false, RoomRole::Owner)
+        );
+        let out = h.on_frame(
+            send(&h, 1, "m1", "c1", serde_json::json!({"text": "hi"})),
+            &sous,
+            &sam(),
+        );
+        assert_eq!(acks(&h, &out), [Ack::Waiting]);
+        assert!(sous.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_message_held_before_its_sender_became_a_viewer_is_not_sent() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.hold = true;
+        let out = h.on_frame(
+            send(&h, 1, "m1", "c1", serde_json::json!({"text": "hi"})),
+            &sous,
+            &sam(),
+        );
+        assert_eq!(acks(&h, &out), [Ack::Held]);
+        h.room.members[0].role = RoomRole::Viewer;
+        let (out, _) = h.approve("m1", "c1", &sous);
+        assert_eq!(
+            acks(&h, &out),
+            [Ack::Failed {
+                error: VIEWER_ONLY.into()
+            }]
+        );
+        assert!(sous.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_collaborators_canvas_change_reaches_the_window_with_their_role() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = with_board(d.path(), &sous);
+        h.on_frame(
+            from_guest(&h, 1, &crate::canvas_room::tests::part("b-1", "AAEC")),
+            &sous,
+            &sam(),
+        );
+        let took = h.take_canvas().parts;
+        assert_eq!((took.len(), took[0].role), (1, RoomRole::Collaborator));
+        let json = serde_json::to_value(&took[0]).unwrap();
+        assert_eq!(json["role"], "collaborator");
     }
 
     #[test]
@@ -1540,11 +1756,13 @@ pub(crate) mod tests {
                 id: "m1".into(),
                 name: "Sam".into(),
                 admitted: true,
+                ..Default::default()
             },
             Member {
                 id: "m2".into(),
                 name: "Alex".into(),
                 admitted: true,
+                ..Default::default()
             },
         ];
         let relay = Stuck {
@@ -1581,11 +1799,13 @@ pub(crate) mod tests {
                 id: "m1".into(),
                 name: "Sam".into(),
                 admitted: true,
+                ..Default::default()
             },
             Member {
                 id: "m2".into(),
                 name: "Alex".into(),
                 admitted: true,
+                ..Default::default()
             },
         ];
         let relay = Stuck {
@@ -1626,6 +1846,7 @@ pub(crate) mod tests {
             id: "m1".into(),
             name: "Sam".into(),
             admitted: true,
+            ..Default::default()
         });
         h.shut(&Lost, false).unwrap();
         assert!(h.is_closed() && h.room.members.is_empty());
@@ -1637,6 +1858,7 @@ pub(crate) mod tests {
             id: "m1".into(),
             name: "Sam".into(),
             admitted: true,
+            ..Default::default()
         }])
     }
 
@@ -1831,6 +2053,7 @@ pub(crate) mod tests {
                 id: "m0".into(),
                 name: "Old".into(),
                 admitted: true,
+                ..Default::default()
             }]),
         );
         assert_eq!(
@@ -1844,6 +2067,48 @@ pub(crate) mod tests {
         ok.unwrap();
         assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]));
         assert_eq!(sous.sent.borrow()[0].0, "hi");
+    }
+
+    #[test]
+    fn an_invite_email_names_the_project_and_role_and_carries_the_link() {
+        let (subject, body) = invite_mail(
+            "Site\n[host]",
+            RoomRole::Viewer,
+            "https://yoke.is/join/r#k=a&i=b",
+        );
+        assert_eq!(subject, "Join Site host on Yoke");
+        assert_eq!(
+            body,
+            "You're invited to Site host on Yoke as Viewer.\n\nOpen this on your Mac (works once, within 7 days):\nhttps://yoke.is/join/r#k=a&i=b\n"
+        );
+    }
+
+    #[test]
+    fn a_members_role_comes_from_the_relay_and_an_unknown_one_reads_as_viewer() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        let frame: Frame = serde_json::from_str(
+            r#"{"v":1,"seq":1,"from":"relay","type":"member","body":"","member":"m8","name":"Ada","role":"viewer"}"#,
+        )
+        .unwrap();
+        h.on_frame(frame, &sous, &FakeMembers(vec![]));
+        assert_eq!(h.room.members[0].role, RoomRole::Viewer);
+        // A later invite made them an owner; the relay's list says so.
+        let listed: Vec<Member> = serde_json::from_str(
+            r#"[{"id":"m8","name":"Ada","role":"owner"},{"id":"m9","name":"Bo"},{"id":"m10","name":"Cy","role":"admin"}]"#,
+        )
+        .unwrap();
+        h.merge(listed);
+        let roles: Vec<_> = h.room.members.iter().map(|m| m.role).collect();
+        assert_eq!(
+            roles,
+            [RoomRole::Owner, RoomRole::Collaborator, RoomRole::Viewer]
+        );
+        // A room saved before roles reads as Collaborator.
+        let old: Member =
+            serde_json::from_str(r#"{"id":"m1","name":"Sam","admitted":true}"#).unwrap();
+        assert_eq!(old.role, RoomRole::Collaborator);
     }
 
     #[test]
@@ -1873,7 +2138,8 @@ pub(crate) mod tests {
             vec![Member {
                 id: "m8".into(),
                 name: "Ada host".into(),
-                admitted: false
+                admitted: false,
+                ..Default::default()
             }]
         );
         h.room.revoked.push("m9".into());

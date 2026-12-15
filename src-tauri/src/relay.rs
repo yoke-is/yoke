@@ -139,8 +139,9 @@ fn identity(e: ureq::Error) -> String {
         ureq::Error::Status(403, r) => {
             let body = r.into_json::<serde_json::Value>().unwrap_or_default();
             match body["error"].as_str() {
-                Some("not_member") => "You aren't on this team yet. Ask the team's owner to add the email you signed in with.".into(),
+                Some("not_member") => NOT_MEMBER.into(),
                 Some("host_only") => "Only the person who opened this room can do that.".into(),
+                Some("org_refused") => "Yoke couldn't set up your team for sharing. Use Report a problem so we can fix it.".into(),
                 // The relay words this one, so its limit and advice stay in step with what it enforces.
                 Some("room_quota") => match body["message"].as_str().map(str::trim) {
                     Some(m) if !m.is_empty() && m.len() <= 300 => m.into(),
@@ -223,27 +224,95 @@ pub fn create(base: &str, token: &Token, org: &str) -> Result<String, String> {
     Ok(made.room)
 }
 
-/// A project room keeps its owner's organization and admits guests only to that room.
-pub fn create_project(base: &str, token: &Token, org: &str) -> Result<String, String> {
-    #[derive(serde::Deserialize)]
-    struct Made {
-        room: String,
-        org: String,
-        guest_scope: String,
+/// The relay's 403 `not_member`, in words.
+pub const NOT_MEMBER: &str =
+    "You aren't on this team yet. Ask the team's owner to add the email you signed in with.";
+
+/// The organization the signed-in person owns, which the relay makes (with them as its admin)
+/// when they own none.
+pub fn own_org(base: &str, token: &Token) -> Result<String, String> {
+    const OUTDATED: &str = "The sharing service needs updating before this project can be shared.";
+    let got: serde_json::Value = match agent()
+        .post(&format!("{base}/api/orgs/own"))
+        .set("Authorization", &bearer(token)?)
+        .send_json(serde_json::json!({}))
+    {
+        // A relay from before this route.
+        Err(ureq::Error::Status(404 | 405, _)) => return Err(OUTDATED.into()),
+        r => r
+            .map_err(identity)?
+            .into_json()
+            .map_err(|e| e.to_string())?,
+    };
+    match got["org"].as_str() {
+        Some(o) if o.starts_with("org_") => Ok(o.to_string()),
+        _ => Err(OUTDATED.into()),
     }
-    let made: Made = agent()
+}
+
+/// A project room under `org` when the person is still in it, else under an organization of their
+/// own, so sharing never stops at someone else's team. Yields the room and the org it is under.
+pub fn share_project(
+    base: &str,
+    token: &Token,
+    org: Option<&str>,
+) -> Result<(String, String), String> {
+    if let Some(o) = org.filter(|o| !o.is_empty()) {
+        match create_project(base, token, o) {
+            Ok(room) => return Ok((room, o.to_string())),
+            Err(e) if e == NOT_MEMBER => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let own = own_org(base, token)?;
+    Ok((create_project(base, token, &own)?, own))
+}
+
+/// A project room keeps its owner's organization and admits guests only to that room. A room
+/// the relay made without that access is deleted again, so it doesn't hold a quota slot.
+pub fn create_project(base: &str, token: &Token, org: &str) -> Result<String, String> {
+    const OUTDATED: &str = "The sharing service needs updating before this project can be shared.";
+    let made: serde_json::Value = agent()
         .post(&format!("{base}/api/rooms"))
         .set("Authorization", &bearer(token)?)
         .send_json(serde_json::json!({ "org": org, "guest_scope": "project" }))
         .map_err(identity)?
         .into_json()
-        .map_err(|_| {
-            "The sharing service needs updating before this project can be shared.".to_string()
-        })?;
-    if made.org != org || made.guest_scope != "project" {
-        return Err("The sharing service returned different project access.".into());
+        .map_err(|_| OUTDATED.to_string())?;
+    let room = made["room"].as_str().ok_or(OUTDATED)?;
+    let refused = match (made["org"].as_str(), made["guest_scope"].as_str()) {
+        (Some(o), Some("project")) if o == org => return Ok(room.to_string()),
+        (_, None) => OUTDATED,
+        _ => "The sharing service returned different project access.",
+    };
+    if let Err(e) = delete_room(base, token, room) {
+        eprintln!("yoke: a room made without project access could not be deleted: {e}");
     }
-    Ok(made.room)
+    Err(refused.into())
+}
+
+/// The relay's answer to an invite for `role`. A relay from before roles answers with no role and
+/// makes every invite Collaborator, so any other role it didn't confirm is refused.
+fn invite_answer(
+    r: &serde_json::Value,
+    role: crate::room::RoomRole,
+) -> Result<(String, String), String> {
+    match r.get("role") {
+        None if role != crate::room::RoomRole::Collaborator => {
+            return Err(format!(
+                "Sharing can't make {} invites yet. Try Collaborator.",
+                role.label()
+            ))
+        }
+        Some(v) if v.as_str().and_then(crate::room::RoomRole::parse) != Some(role) => {
+            return Err("Sharing made a different invite than asked. Try again.".into())
+        }
+        _ => {}
+    }
+    match (r["id"].as_str(), r["secret"].as_str()) {
+        (Some(id), Some(secret)) => Ok((id.into(), secret.into())),
+        _ => Err("the relay sent no invite".into()),
+    }
 }
 
 /// The host-only routes of one room, signed with the host's Clerk access token.
@@ -264,19 +333,21 @@ impl Api {
         }
     }
 
-    /// A single-use invite: its id, and its secret for the link's fragment.
-    pub fn invite(&self) -> Result<(String, String), String> {
+    /// A single-use invite for someone who will join as `role`: its id, and its secret for the link's fragment.
+    pub fn invite(&self, role: crate::room::RoomRole) -> Result<(String, String), String> {
         let r: serde_json::Value = agent()
             .post(&format!("{}/invites", self.url))
             .set("Authorization", &bearer(&self.token)?)
-            .send_json(serde_json::json!({}))
+            .send_json(serde_json::json!({ "role": role }))
             .map_err(identity)?
             .into_json()
             .map_err(|e| e.to_string())?;
-        match (r["id"].as_str(), r["secret"].as_str()) {
-            (Some(id), Some(secret)) => Ok((id.into(), secret.into())),
-            _ => Err("the relay sent no invite".into()),
-        }
+        invite_answer(&r, role).inspect_err(|_| {
+            // The relay made an invite nobody will hold the link to: withdraw it, best effort.
+            if let Some(id) = r["id"].as_str() {
+                let _ = self.drop_invite(id);
+            }
+        })
     }
 
     /// Withdraw an invite; one already gone is fine.
@@ -645,6 +716,29 @@ mod tests {
     use std::sync::mpsc;
 
     #[test]
+    fn an_invite_is_used_only_when_the_relay_made_the_role_asked_for() {
+        use crate::room::RoomRole::*;
+        let made = |v: serde_json::Value, role| invite_answer(&v, role);
+        let ok = serde_json::json!({"id": "i1", "secret": "s1", "role": "viewer"});
+        assert_eq!(made(ok, Viewer), Ok(("i1".into(), "s1".into())));
+        // A relay from before roles makes Collaborator invites only.
+        let old = serde_json::json!({"id": "i1", "secret": "s1"});
+        assert!(made(old.clone(), Collaborator).is_ok());
+        assert_eq!(
+            made(old, Viewer),
+            Err("Sharing can't make Viewer invites yet. Try Collaborator.".into())
+        );
+        for other in ["owner", "admin"] {
+            let v = serde_json::json!({"id": "i1", "secret": "s1", "role": other});
+            assert_eq!(
+                made(v, Viewer),
+                Err("Sharing made a different invite than asked. Try again.".into()),
+                "{other}"
+            );
+        }
+    }
+
+    #[test]
     fn sharing_throttle_is_explained_without_raw_http_details() {
         for body in [
             r#"{"error":"rate_limited"}"#,
@@ -682,6 +776,79 @@ mod tests {
         }
     }
 
+    /// Read one whole HTTP request (headers and a `content-length` body), so the reply never
+    /// races a body still on its way; its request line.
+    fn read_request(tcp: &mut std::net::TcpStream) -> String {
+        let mut got = Vec::new();
+        let mut buf = [0; 1024];
+        loop {
+            let n = std::io::Read::read(tcp, &mut buf).unwrap_or(0);
+            got.extend_from_slice(&buf[..n]);
+            let text = String::from_utf8_lossy(&got).to_string();
+            if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                let len = head
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())?
+                    })
+                    .unwrap_or(0);
+                if body.len() >= len {
+                    return head.lines().next().unwrap_or_default().to_string();
+                }
+            }
+            if n == 0 {
+                return text.lines().next().unwrap_or_default().to_string();
+            }
+        }
+    }
+
+    /// An HTTP stand-in that answers one request per entry of `replies`, in order; yields each
+    /// request line it got.
+    fn reply_each(replies: Vec<String>) -> (String, mpsc::Receiver<String>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for reply in replies {
+                let (mut tcp, _) = l.accept().unwrap();
+                let _ = tx.send(read_request(&mut tcp));
+                let _ = std::io::Write::write_all(&mut tcp, reply.as_bytes());
+            }
+        });
+        (base, rx)
+    }
+
+    #[test]
+    fn a_room_made_without_project_access_is_deleted_again() {
+        let room = "0123456789abcdef0123456789abcdef";
+        for (body, error) in [
+            (
+                format!(r#"{{"room":"{room}","org":"org_owner"}}"#),
+                "needs updating",
+            ),
+            (
+                format!(r#"{{"room":"{room}","org":"org_other","guest_scope":"project"}}"#),
+                "different project access",
+            ),
+        ] {
+            let (base, rx) = reply_each(vec![
+                json_reply("201 Created", &body),
+                json_reply("200 OK", "{}"),
+            ]);
+            let token: Token = std::sync::Arc::new(|| Ok("fake-clerk-token".into()));
+            let got = create_project(&base, &token, "org_owner").unwrap_err();
+            assert!(got.contains(error), "{got}");
+            assert_eq!(rx.recv().unwrap(), "POST /api/rooms HTTP/1.1");
+            assert_eq!(
+                rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(),
+                format!("DELETE /api/rooms/{room} HTTP/1.1"),
+                "the room it can't use doesn't keep a quota slot"
+            );
+        }
+    }
+
     /// A one-request HTTP stand-in that answers with `reply`; yields the request line it got.
     fn reply_once(reply: String) -> (String, mpsc::Receiver<String>) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -689,10 +856,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let (mut tcp, _) = l.accept().unwrap();
-            let mut buf = [0; 1024];
-            let n = std::io::Read::read(&mut tcp, &mut buf).unwrap();
-            let req = String::from_utf8_lossy(&buf[..n]);
-            let _ = tx.send(req.lines().next().unwrap_or_default().to_string());
+            let _ = tx.send(read_request(&mut tcp));
             let _ = std::io::Write::write_all(&mut tcp, reply.as_bytes());
         });
         (base, rx)
@@ -703,6 +867,70 @@ mod tests {
             "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
             body.len()
         )
+    }
+
+    #[test]
+    fn the_stand_in_reads_a_whole_post_before_it_answers() {
+        // A body the first read can't hold: replying and closing with it unread resets the
+        // connection on macOS, and the client then fails to read the reply.
+        let (base, rx) = reply_once(json_reply("200 OK", r#"{"ok":true}"#));
+        let reply: serde_json::Value = agent()
+            .post(&format!("{base}/api/rooms"))
+            .send_string(&"x".repeat(256 * 1024))
+            .unwrap()
+            .into_json()
+            .unwrap();
+        assert_eq!(reply["ok"], true);
+        assert_eq!(rx.recv().unwrap(), "POST /api/rooms HTTP/1.1");
+    }
+
+    #[test]
+    fn sharing_without_a_team_makes_the_person_owner_of_their_own() {
+        let room = "0123456789abcdef0123456789abcdef";
+        let made = format!(r#"{{"room":"{room}","org":"org_mine","guest_scope":"project"}}"#);
+        let token: Token = std::sync::Arc::new(|| Ok("fake-clerk-token".into()));
+        // No organization at sign-in: the relay's own-org answer, then the room under it.
+        let (base, rx) = reply_each(vec![
+            json_reply("200 OK", r#"{"org":"org_mine","name":"Yoke project"}"#),
+            json_reply("201 Created", &made),
+        ]);
+        let got = share_project(&base, &token, None).unwrap();
+        assert_eq!(got, (room.to_string(), "org_mine".to_string()));
+        assert_eq!(rx.recv().unwrap(), "POST /api/orgs/own HTTP/1.1");
+        assert_eq!(rx.recv().unwrap(), "POST /api/rooms HTTP/1.1");
+        // Signed in to a team they've since left: their own team instead, never "ask the owner".
+        let (base, rx) = reply_each(vec![
+            json_reply("403 Forbidden", r#"{"error":"not_member"}"#),
+            json_reply("200 OK", r#"{"org":"org_mine","name":null}"#),
+            json_reply("201 Created", &made),
+        ]);
+        let got = share_project(&base, &token, Some("org_gone")).unwrap();
+        assert_eq!(got.1, "org_mine");
+        assert_eq!(rx.recv().unwrap(), "POST /api/rooms HTTP/1.1");
+        assert_eq!(rx.recv().unwrap(), "POST /api/orgs/own HTTP/1.1");
+        // A relay from before the own-team route asks to be updated; one that can't make a team says so.
+        for (reply, said) in [
+            (json_reply("404 Not Found", "{}"), "needs updating"),
+            (
+                json_reply("403 Forbidden", r#"{"error":"org_refused"}"#),
+                "couldn't set up your team",
+            ),
+            (
+                json_reply("503 Service Unavailable", "{}"),
+                "can't be reached",
+            ),
+        ] {
+            let (base, _) = reply_each(vec![reply]);
+            let got = share_project(&base, &token, None).unwrap_err();
+            assert!(got.contains(said), "{got}");
+        }
+        // Any other refusal is said as it is, with no new team made.
+        let (base, rx) = reply_each(vec![json_reply("429 Too Many Requests", "{}")]);
+        assert_eq!(
+            share_project(&base, &token, Some("org_1")).unwrap_err(),
+            SHARING_THROTTLED
+        );
+        assert_eq!(rx.recv().unwrap(), "POST /api/rooms HTTP/1.1");
     }
 
     #[test]
@@ -1115,11 +1343,13 @@ mod tests {
                 id: "m1".into(),
                 name: "Sam".into(),
                 admitted: true,
+                ..Default::default()
             },
             Member {
                 id: "m5".into(),
                 name: "Lee".into(),
                 admitted: false,
+                ..Default::default()
             },
         ]);
         let l = TcpListener::bind("127.0.0.1:0").unwrap();

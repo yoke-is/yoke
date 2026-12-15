@@ -60,11 +60,12 @@ function checkAvailable() {
     .then(() => render());
 }
 
-/** Run `then` now if signed in, else once the Sign in step succeeds. `what` finishes "Sign in to …".
+/** Run `then` now if signed in, else once the Sign in step succeeds. `what`, capitalized, titles it.
  *  Before the saved session is read, it waits for that rather than asking. */
 export function signedIn(what: string, then: () => void, requireOrganization = false) {
   if (person === undefined && loading) return void loading.then(() => signedIn(what, then, requireOrganization));
-  if (person && (!requireOrganization || person.org)) return then();
+  // Signed in is enough: sharing makes a person with no organization the owner of one.
+  if (person) return then();
   pending = { what, then, requireOrganization };
   error = null;
   render();
@@ -77,11 +78,9 @@ async function signIn() {
   error = null;
   render();
   try {
-    person = await call<Person>("auth_sign_in");
-    if (pending?.requireOrganization && !person.org) {
-      error = "Project access is not ready yet. Try again in a moment.";
-      return;
-    }
+    // For sharing, the relay's sign-in page sets up a first team before Clerk's consent; a
+    // sign-in that still has none is fine, since sharing then makes the person one of their own.
+    person = await call<Person>("auth_sign_in", { prepareOrganization: !!pending?.requireOrganization });
     welcomeName = shownName(person).split(/\s+/)[0];
     const next = pending;
     pending = null;
@@ -187,6 +186,11 @@ function openAccount(action: "remove" | "delete", owner: string) {
   render();
 }
 
+/** The step's title: what signing in is for, as a sentence ("Share the Site project"). */
+function title(what: string): string {
+  return what.charAt(0).toUpperCase() + what.slice(1);
+}
+
 /** The Sign in step, over whatever asked for it, or an account confirmation. */
 export function signInOverlay(): HTMLElement | null {
   if (account) return accountDialog(account);
@@ -195,15 +199,17 @@ export function signInOverlay(): HTMLElement | null {
     h(
       "div",
       { class: "whats-new-scrim" },
-      h("div", { class: "whats-new dialog signin", role: "dialog", "aria-modal": "true", "aria-label": "Sign in" }, closeX(cancel), h("h2", {}, `Sign in to ${pending!.what}`), ...body),
+      h("div", { class: "whats-new dialog signin", role: "dialog", "aria-modal": "true", "aria-label": "Sign in" }, closeX(cancel), h("h2", {}, title(pending!.what)), ...body),
     );
   // Nothing to offer but closing: a Sign in button here couldn't work.
   if (available === false) return frame(h("p", { class: "help" }, UNAVAILABLE));
-  const go = button(waiting ? "Waiting for your browser…" : "Sign in", () => void signIn(), "btn primary");
+  // One browser page serves both: it signs in a known email and signs up a new one.
+  const go = button(waiting ? "Waiting for your browser…" : "Sign up", () => void signIn(), "btn primary");
   go.disabled = waiting;
+  const logIn = waiting ? null : button("Log in", () => void signIn(), "link");
   return frame(
     error ? h("p", { class: "error" }, error) : null,
-    h("div", { class: "actions" }, button("Cancel", cancel, "btn"), go),
+    h("div", { class: "actions" }, logIn, go),
   );
 }
 

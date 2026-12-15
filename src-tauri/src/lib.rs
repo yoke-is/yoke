@@ -30,6 +30,10 @@ pub mod instruction_scan;
 pub mod instruction_updates;
 pub mod instructions;
 pub mod kitchens;
+pub mod knightwatch;
+pub mod knightwatch_reviews;
+pub mod knightwatch_setup;
+pub mod limit_move;
 pub mod links;
 mod memory_credits;
 pub mod memory_store;
@@ -38,6 +42,7 @@ pub mod nearby;
 pub mod onepassword;
 pub mod owners;
 pub mod page_preview;
+pub mod pinned;
 pub mod preamble;
 pub mod presence;
 mod presence_media;
@@ -56,9 +61,15 @@ pub mod seal;
 mod secrets;
 pub mod setup;
 pub mod shortcuts;
+pub mod site_deploy;
 pub mod sketch;
 pub mod sparkle;
 pub mod sparkle_live;
+#[cfg(feature = "voice")]
+pub mod speech;
+#[cfg(feature = "voice")]
+mod speech_meter;
+pub mod spend;
 pub mod stop;
 pub mod store;
 pub mod team;
@@ -67,6 +78,7 @@ pub mod unblocker;
 pub mod updater;
 #[cfg(feature = "voice")]
 pub mod voice;
+pub mod voices;
 pub mod whatsnew;
 pub mod worker;
 pub mod yoke_account;
@@ -74,7 +86,9 @@ pub mod yoke_account;
 use bridge::{BridgeError, KitchenBridge, KitchenInfo};
 use chat::{Event, Polled, Threads};
 use serde::Serialize;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use store::{Project, Store};
 use tauri::State;
 
@@ -91,6 +105,13 @@ const HOST_ONLY: &[&str] = &[
     "nearby_macs",
     "worker_folders",
     "deploy_inspect",
+    "site_deploy_state",
+    "site_deploy",
+    "site_take_down",
+    "knightwatch_settings",
+    "set_knightwatch_mode",
+    "knightwatch_setup",
+    "install_knightwatch",
     "presence_state",
     "presence_set",
     "presence_configure",
@@ -138,11 +159,13 @@ const HOST_ONLY: &[&str] = &[
     "team_offer",
     "give_own_team",
     "last_project_action",
+    "team_shared_choice",
     "undo_project_action",
     "dismiss_project_action",
     "bead_show",
     "bead_set_priority",
     "bead_write",
+    "host_name",
     "canvas_load",
     "canvas_stamp",
     "canvas_save",
@@ -166,6 +189,9 @@ const HOST_ONLY: &[&str] = &[
     "agent_answer",
     "agent_retire",
     "agent_hire",
+    "agent_move_paused",
+    "agent_last_move",
+    "agent_move_back",
     "agent_instructions",
     "agent_instructions_set",
     "agent_instructions_reset",
@@ -180,6 +206,7 @@ const HOST_ONLY: &[&str] = &[
     "room_view",
     "room_create",
     "room_invite",
+    "room_invite_email",
     "room_owned",
     "room_delete",
     "room_act",
@@ -192,8 +219,10 @@ const HOST_ONLY: &[&str] = &[
     "accounts_list",
     "account_add",
     "account_remove",
+    "account_rename",
     "account_meter_on",
     "account_accept",
+    "account_keep_duplicate",
     // Sending a chat to Sparkle and its key are the host's choice.
     "memory_read",
     "memories_list",
@@ -207,6 +236,16 @@ const HOST_ONLY: &[&str] = &[
     "allow_memory_agents",
     "ai_status",
     "set_ai_enabled",
+    // Read-aloud spends the signed-in person's credits.
+    "tts_charge",
+    "tts_voices",
+    "tts_speak",
+    "tts_preview",
+    // Read-aloud voices are chosen in the host's agent menus.
+    "voices_get",
+    "voices_set",
+    // Opens the host Mac's own System Settings.
+    "open_spoken_content",
     // 1Password is the host's own account and vaults.
     "op_status",
     "op_vaults",
@@ -293,6 +332,8 @@ const GUEST_SAFE: &[&str] = &[
     "voice_voiceprint",
     "voice_enroll",
     "voice_forget",
+    // Silencing speech is always allowed; a guest can't start it.
+    "tts_stop",
 ];
 
 fn guest_may(cmd: &str) -> bool {
@@ -370,10 +411,11 @@ async fn list_projects(b: State<'_, Bridge>, g: GuestState<'_>) -> R<Vec<Project
 async fn ensure_project_swarms(
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
+    host: Option<String>,
 ) -> R<team::SwarmReport> {
     let s = Arc::clone(s.inner());
     blocking(&b, move |b| {
-        let report = team::prepare_swarms(b, &|| !s.is_stopped())?;
+        let report = team::prepare_host_swarms(b, &|| !s.is_stopped(), host.as_deref())?;
         // A pass cut short by Stop left the rest unchecked, not failed.
         match stopped_refusal(s.is_stopped(), "ensure_project_swarms") {
             Some(stopped) => Err(stopped),
@@ -589,8 +631,8 @@ async fn auth_available() -> bool {
 
 /// Sign in through the system browser; returns once the person is back, or fails.
 #[tauri::command]
-async fn auth_sign_in() -> R<auth::Person> {
-    on_auth(auth::sign_in).await
+async fn auth_sign_in(prepare_organization: Option<bool>) -> R<auth::Person> {
+    on_auth(move || auth::sign_in(prepare_organization.unwrap_or(false))).await
 }
 
 /// Stop waiting for the browser: a pending `auth_sign_in` fails as cancelled.
@@ -836,6 +878,88 @@ async fn deploy_inspect(b: State<'_, Bridge>, id: String) -> R<deploy::Discovery
     .await
 }
 
+/// What the Deploy tab shows for a project's preview: whether it has a site, and its live URL.
+#[derive(serde::Serialize)]
+struct SiteState {
+    local: bool,
+    site: Option<String>,
+    live: Option<String>,
+}
+
+#[tauri::command]
+async fn site_deploy_state(b: State<'_, Bridge>, id: String) -> R<SiteState> {
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        let local = p.kitchen.host == "local";
+        let site = local
+            .then(|| site_deploy::site_dir(std::path::Path::new(&p.folder)))
+            .flatten()
+            .map(|d| {
+                d.strip_prefix(&p.folder)
+                    .unwrap_or(&d)
+                    .display()
+                    .to_string()
+            });
+        Ok(SiteState {
+            local,
+            site,
+            live: site_deploy::live(b.store(), &id),
+        })
+    })
+    .await
+}
+
+/// Deploy a local project's static site to its preview URL, logged in `deploys.jsonl`.
+#[tauri::command]
+async fn site_deploy(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+) -> R<site_deploy::Entry> {
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        let outcome = if p.kitchen.host != "local" {
+            site_deploy::Outcome::Refused {
+                reason: "Deploy works for projects on this Mac for now.".into(),
+            }
+        } else {
+            site_deploy::deploy_at(
+                &relay::base(),
+                &relay::clerk_token(),
+                &id,
+                std::path::Path::new(&p.folder),
+                &|| stop.is_stopped(),
+            )
+        };
+        Ok(site_deploy::log(
+            b.store(),
+            &id,
+            "deploy",
+            &outcome,
+            limit_move::now_secs(),
+        ))
+    })
+    .await
+}
+
+/// Take a project's preview down: the undo for a deploy.
+#[tauri::command]
+async fn site_take_down(b: State<'_, Bridge>, id: String) -> R<site_deploy::Entry> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        let outcome = site_deploy::take_down_at(&relay::base(), &relay::clerk_token(), &id);
+        Ok(site_deploy::log(
+            b.store(),
+            &id,
+            "take_down",
+            &outcome,
+            limit_move::now_secs(),
+        ))
+    })
+    .await
+}
+
 #[tauri::command]
 async fn list_kitchens(b: State<'_, Bridge>, host: String) -> R<Vec<KitchenInfo>> {
     blocking(&b, move |b| Ok(b.list_kitchens(&host)?)).await
@@ -971,6 +1095,12 @@ async fn give_own_team(b: State<'_, Bridge>, id: String) -> R<store::ProjectActi
 #[tauri::command]
 async fn last_project_action(b: State<'_, Bridge>, id: String) -> R<Option<store::ProjectAction>> {
     blocking(&b, move |b| Ok(team::last_undoable(b, &id)?)).await
+}
+
+/// The undone separation that left project `id` sharing its previous swarm by choice.
+#[tauri::command]
+async fn team_shared_choice(b: State<'_, Bridge>, id: String) -> R<Option<store::ProjectAction>> {
+    blocking(&b, move |b| Ok(team::shared_choice(b, &id)?)).await
 }
 
 #[tauri::command]
@@ -1328,6 +1458,18 @@ async fn open_url(url: String) -> R<()> {
 }
 
 #[tauri::command]
+async fn open_spoken_content() -> R<()> {
+    // one-shot: opens System Settings at a fixed pane
+    tauri::async_runtime::spawn_blocking(links::open_spoken_content)
+        .await
+        .map_err(|e| UiError {
+            kind: "failed".into(),
+            message: e.to_string(),
+        })?
+        .map_err(UiError::from)
+}
+
+#[tauri::command]
 async fn bead_show(b: State<'_, Bridge>, id: String, bead: String) -> R<beads::BeadDetail> {
     blocking(&b, move |b| {
         Ok(beads::show(b, &b.store().get_project(&id)?, &bead)?)
@@ -1346,6 +1488,12 @@ async fn bead_set_priority(b: State<'_, Bridge>, id: String, bead: String, prior
         )?)
     })
     .await
+}
+
+/// The name the host's board writes are recorded under, so the board can offer the host as an assignee.
+#[tauri::command]
+fn host_name(b: State<'_, Bridge>) -> String {
+    b.host_author().name
 }
 
 /// Change a bead from the board as the host; returns the name it was recorded under.
@@ -1557,9 +1705,29 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
 
 /// Save the person's split of agents across projects, which every sous's preamble reads.
 #[tauri::command]
-async fn set_allocation(b: State<'_, Bridge>, allocation: store::Allocation) -> R<()> {
-    blocking(&b, move |b| Ok(b.store().set_allocation(&allocation)?)).await
+async fn set_allocation(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    allocation: store::Allocation,
+) -> R<()> {
+    blocking(&b, move |b| Ok(b.store().set_allocation(&allocation)?)).await?;
+    // Dragging a divider saves on every step; tell the Concierges once the split settles.
+    let mine = SPLIT_SAVES.fetch_add(1, Ordering::SeqCst) + 1;
+    let b = Arc::clone(b.inner());
+    let stop = Arc::clone(s.inner());
+    std::thread::spawn(move || {
+        std::thread::sleep(SPLIT_SETTLE);
+        // Stopped: nothing is told now; SplitNotices announces it on Resume.
+        if SPLIT_SAVES.load(Ordering::SeqCst) == mine && !stop.is_stopped() {
+            b.announce_split();
+        }
+    });
+    Ok(())
 }
+
+/// Saves of the split so far; only the last one in a burst announces it.
+static SPLIT_SAVES: AtomicU64 = AtomicU64::new(0);
+const SPLIT_SETTLE: Duration = Duration::from_secs(3);
 
 #[tauri::command]
 async fn set_guidelines(b: State<'_, Bridge>, text: String) -> R<()> {
@@ -1569,6 +1737,42 @@ async fn set_guidelines(b: State<'_, Bridge>, text: String) -> R<()> {
 #[tauri::command]
 async fn set_risk_levels(b: State<'_, Bridge>, definitions: risk::Definitions) -> R<()> {
     blocking(&b, move |b| Ok(risk::save(b.store().dir(), &definitions)?)).await
+}
+
+#[tauri::command]
+async fn knightwatch_settings(b: State<'_, Bridge>) -> R<knightwatch::Settings> {
+    blocking(&b, move |b| Ok(knightwatch::load(b.store().dir())?)).await
+}
+
+#[tauri::command]
+async fn set_knightwatch_mode(
+    b: State<'_, Bridge>,
+    project: String,
+    mode: knightwatch::Mode,
+) -> R<knightwatch::Settings> {
+    blocking(&b, move |b| {
+        Ok(knightwatch::set_mode(b.store().dir(), &project, mode)?)
+    })
+    .await
+}
+
+/// Whether Knightwatch reviews can run on this Mac, or what still needs setting up.
+#[tauri::command]
+async fn knightwatch_setup(b: State<'_, Bridge>) -> R<knightwatch_setup::Setup> {
+    blocking(&b, move |b| {
+        Ok(knightwatch_setup::check_this_mac(b.store().dir())?)
+    })
+    .await
+}
+
+/// Download the pinned Knightwatch CLI into Yoke's data folder, then check setup again.
+#[tauri::command]
+async fn install_knightwatch(b: State<'_, Bridge>) -> R<knightwatch_setup::Setup> {
+    blocking(&b, move |b| {
+        knightwatch_setup::install(b.store().dir()).map_err(BridgeError::Failed)?;
+        Ok(knightwatch_setup::check_this_mac(b.store().dir())?)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2221,8 +2425,16 @@ async fn set_plow_home(b: State<'_, Bridge>, path: Option<String>) -> R<bots::Bo
 }
 
 #[tauri::command]
-async fn accounts_list(b: State<'_, Bridge>) -> R<Vec<accounts::AccountView>> {
-    blocking(&b, |b| Ok(accounts::list(b.store(), &b.cook_usage())?)).await
+async fn accounts_list(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+) -> R<Vec<spend::Listed>> {
+    let stopped = s.is_stopped();
+    blocking(&b, move |b| {
+        let views = accounts::list(b.store(), &b.cook_usage())?;
+        Ok(spend::annotate(views, stopped))
+    })
+    .await
 }
 
 /// Make the account's folder and start its CLI login in Terminal.
@@ -2289,10 +2501,22 @@ async fn account_signin_cancel(b: State<'_, Bridge>) -> R<()> {
     .await
 }
 
+/// Give an account a new name.
+#[tauri::command]
+async fn account_rename(b: State<'_, Bridge>, id: String, label: String) -> R<()> {
+    blocking(&b, move |b| Ok(accounts::rename(b.store(), &id, &label)?)).await
+}
+
 /// Take the email an account's folder logs in as now as the expected one.
 #[tauri::command]
 async fn account_accept(b: State<'_, Bridge>, id: String) -> R<()> {
     blocking(&b, move |b| Ok(accounts::accept(b.store(), &id)?)).await
+}
+
+/// Keep an account that looks like a duplicate of another.
+#[tauri::command]
+async fn account_keep_duplicate(b: State<'_, Bridge>, id: String) -> R<()> {
+    blocking(&b, move |b| Ok(accounts::keep_duplicate(b.store(), &id)?)).await
 }
 
 #[tauri::command]
@@ -2324,6 +2548,17 @@ async fn bot_poll(
         Ok(plow.replies(&chat, &after)?)
     })
     .await
+}
+
+/// Each agent's read-aloud voice and speed, and the defaults (`voices.json`).
+#[tauri::command]
+async fn voices_get(b: State<'_, Bridge>) -> R<voices::Voices> {
+    blocking(&b, |b| Ok(voices::load(b.store())?)).await
+}
+
+#[tauri::command]
+async fn voices_set(b: State<'_, Bridge>, change: voices::Change) -> R<voices::Voices> {
+    blocking(&b, move |b| Ok(voices::set(b.store(), change)?)).await
 }
 
 #[tauri::command]
@@ -2555,10 +2790,59 @@ async fn room_delete(r: RoomsState<'_>, room: String) -> R<()> {
     on_rooms(r, move |r| r.delete(&room)).await
 }
 
-/// A single-use invite link (it carries the room key: show it, never log it).
+/// A single-use invite link for someone who joins as `role`, Collaborator when not given
+/// (it carries the room key: show it, never log it).
 #[tauri::command]
-async fn room_invite(r: RoomsState<'_>, id: String, bead: Option<String>) -> R<String> {
-    on_rooms(r, move |r| r.invite(&id, bead.as_deref())).await
+async fn room_invite(
+    r: RoomsState<'_>,
+    id: String,
+    bead: Option<String>,
+    role: Option<String>,
+) -> R<String> {
+    let role = invite_role(role.as_deref())?;
+    on_rooms(r, move |r| r.invite(&id, bead.as_deref(), role)).await
+}
+
+/// The role the window asked an invite for, Collaborator when it named none.
+fn invite_role(role: Option<&str>) -> Result<room::RoomRole, UiError> {
+    match role {
+        None => Ok(room::RoomRole::default()),
+        Some(r) => room::RoomRole::parse(r).ok_or_else(|| {
+            BridgeError::Invalid("pick Owner, Collaborator or Viewer".into()).into()
+        }),
+    }
+}
+
+/// Email a single-use invite for `role` to `email`: a new message opens in the host's own mail
+/// app, addressed and filled in, for them to send. Nothing goes to the relay but the invite.
+#[tauri::command]
+async fn room_invite_email(
+    r: RoomsState<'_>,
+    id: String,
+    name: String,
+    email: String,
+    bead: Option<String>,
+    role: Option<String>,
+) -> R<()> {
+    let email = email.trim().to_string();
+    if !links::is_email(&email) {
+        return Err(BridgeError::Invalid("That isn't an email address.".into()).into());
+    }
+    let role = invite_role(role.as_deref())?;
+    let link = on_rooms(r, move |r| r.invite(&id, bead.as_deref(), role)).await?;
+    let (subject, body) = room::invite_mail(&name, role, &link);
+    // one-shot: hands one message to the mail app
+    tauri::async_runtime::spawn_blocking(move || links::open_mail(&email, &subject, &body))
+        .await
+        .map_err(|e| UiError {
+            kind: "failed".into(),
+            message: e.to_string(),
+        })?
+        // The invite stays recorded, so Close room withdraws it; its link was never shown.
+        .map_err(|_| UiError {
+            kind: "failed".into(),
+            message: "Couldn't open your mail app. Use Copy invite link instead.".into(),
+        })
 }
 
 /// Export a canvas for someone outside Yoke: a picture (`png`, base64) or the
@@ -2731,6 +3015,47 @@ async fn agent_retire(b: State<'_, Bridge>, id: String, cook: String, warned: bo
             eprintln!("yoke: couldn't forget {cook}'s account: {e}");
         }
         Ok(())
+    })
+    .await
+}
+
+/// The red banner's button: move every agent paused on a usage limit to another signed-in
+/// account of the same person, one after another. Returns the moves made.
+#[tauri::command]
+async fn agent_move_paused(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+) -> R<Vec<limit_move::Move>> {
+    let s = Arc::clone(&s);
+    blocking(&b, move |b| {
+        let live = limit_move::Live { b, stop: &s };
+        Ok(limit_move::move_all(&live, limit_move::now_secs(), 50)?)
+    })
+    .await
+}
+
+/// The latest automatic or button move, for its Move back (none once it was moved back), and
+/// the agents the watcher leaves alone.
+#[tauri::command]
+async fn agent_last_move(b: State<'_, Bridge>) -> R<limit_move::MoveState> {
+    blocking(&b, |b| Ok(limit_move::move_state(b.store())?)).await
+}
+
+/// Move back: undo the latest move, if it is still the one the window showed.
+#[tauri::command]
+async fn agent_move_back(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    project: String,
+    cook: String,
+) -> R<limit_move::Outcome> {
+    let s = Arc::clone(&s);
+    blocking(&b, move |b| {
+        let last = limit_move::last_move(b.store())?
+            .filter(|l| l.moved.project == project && l.moved.cook == cook)
+            .ok_or_else(|| limit_move::failed("that move isn't the latest one any more"))?;
+        let live = limit_move::Live { b, stop: &s };
+        Ok(limit_move::move_back(&live, &last.moved)?)
     })
     .await
 }
@@ -3133,6 +3458,19 @@ pub fn run() {
     stop.set_kitchens(Arc::clone(&bridge) as Arc<dyn stop::Kitchens>);
     // Away copies and automatic Away tick here rather than on the window's timer, which a
     // hidden or napping window throttles. A failing tick is logged once until its error changes.
+    // Moves one agent paused on a usage limit per tick to another account of the same person.
+    let limit_watch = {
+        let (b, s, g) = (Arc::clone(&bridge), Arc::clone(&stop), Arc::clone(&guest));
+        presence::PresenceLoop::new(limit_move::WATCH_EVERY, move || {
+            if g.mode() != guest::Mode::Host {
+                return;
+            }
+            let live = limit_move::Live { b: &b, stop: &s };
+            if let Err(e) = limit_move::move_next(&live, limit_move::now_secs(), "auto") {
+                applog::write(&format!("Moving a limit-paused agent failed: {e}"));
+            }
+        })
+    };
     let presence_loop = {
         let (b, t, p) = (
             Arc::clone(&bridge),
@@ -3235,9 +3573,25 @@ pub fn run() {
             stop.govern(Arc::clone(&joined) as Arc<dyn stop::Halt>);
             stop.govern(Arc::clone(&presence_loop) as Arc<dyn stop::Halt>);
             presence_loop.start();
+            // A split saved while stopped, or just before the last quit, is told on Resume or now.
+            let split = Arc::clone(app.state::<Bridge>().inner());
+            stop.govern(
+                Arc::new(bridge::SplitNotices(Arc::clone(&split), Arc::clone(&stop)))
+                    as Arc<dyn stop::Halt>,
+            );
+            if !stop.is_stopped() {
+                // one-shot: tells each Concierge a split it hasn't heard yet
+                std::thread::spawn(move || split.announce_split());
+            }
+            stop.govern(Arc::clone(&limit_watch) as Arc<dyn stop::Halt>);
+            limit_watch.start();
             #[cfg(feature = "voice")]
             stop.govern(
                 Arc::clone(app.state::<Arc<voice::VoiceState>>().inner()) as Arc<dyn stop::Halt>
+            );
+            #[cfg(all(feature = "voice", target_os = "macos"))]
+            stop.govern(
+                Arc::clone(app.state::<Arc<speech::Speech>>().inner()) as Arc<dyn stop::Halt>
             );
             #[cfg(all(feature = "voice", target_os = "macos"))]
             voice::watch_lock_and_sleep(app.handle().clone());
@@ -3267,9 +3621,16 @@ pub fn run() {
         });
     #[cfg(feature = "voice")]
     let (builder, voice_handler) = (builder.manage(voice::state()), voice::handler());
+    #[cfg(all(feature = "voice", target_os = "macos"))]
+    let (builder, speech_handler) = (builder.manage(speech::state()), speech::handler());
+    // A new command here must also be listed in HOST_ONLY or GUEST_SAFE (above) and in
+    // stop::REFUSED or stop::SAFE_WHILE_STOPPED; tests fail until it is.
     let core_handler: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![
             deploy_inspect,
+            site_deploy_state,
+            site_deploy,
+            site_take_down,
             stop_state,
             stop_all,
             resume_all,
@@ -3307,6 +3668,7 @@ pub fn run() {
             team_offer,
             give_own_team,
             last_project_action,
+            team_shared_choice,
             undo_project_action,
             dismiss_project_action,
             chat_history,
@@ -3326,6 +3688,7 @@ pub fn run() {
             bead_show,
             bead_set_priority,
             bead_write,
+            host_name,
             canvas_load,
             canvas_stamp,
             canvas_save,
@@ -3333,14 +3696,21 @@ pub fn run() {
             canvas_send,
             canvas_export,
             open_url,
+            open_spoken_content,
             open_in_app,
             get_settings,
             capacity_estimate,
             set_allocation,
             ai_status,
             set_ai_enabled,
+            voices_get,
+            voices_set,
             set_guidelines,
             set_risk_levels,
+            knightwatch_settings,
+            set_knightwatch_mode,
+            knightwatch_setup,
+            install_knightwatch,
             set_replacements,
             set_bot_alias,
             set_sparkle,
@@ -3373,6 +3743,8 @@ pub fn run() {
             account_remove,
             account_meter_on,
             account_accept,
+            account_rename,
+            account_keep_duplicate,
             account_signin_start,
             account_signin_poll,
             account_signin_code,
@@ -3400,6 +3772,9 @@ pub fn run() {
             agent_answer,
             agent_retire,
             agent_hire,
+            agent_move_paused,
+            agent_last_move,
+            agent_move_back,
             agent_instructions,
             agent_instructions_set,
             agent_instructions_reset,
@@ -3421,6 +3796,7 @@ pub fn run() {
             room_owned,
             room_delete,
             room_invite,
+            room_invite_email,
             room_act,
             app_mode,
             choose_host,
@@ -3467,6 +3843,10 @@ pub fn run() {
             if invoke.message.command().starts_with("voice_") {
                 return voice_handler(invoke);
             }
+            #[cfg(all(feature = "voice", target_os = "macos"))]
+            if invoke.message.command().starts_with("tts_") {
+                return speech_handler(invoke);
+            }
             core_handler(invoke)
         })
         // A window's terminals end with it.
@@ -3482,6 +3862,20 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{guest_may, UiError, GUEST_SAFE, HOST_ONLY};
+
+    #[test]
+    fn an_invite_role_from_the_window_is_one_of_three_or_refused() {
+        use crate::room::RoomRole;
+        assert_eq!(super::invite_role(None).unwrap(), RoomRole::Collaborator);
+        assert_eq!(
+            super::invite_role(Some("viewer")).unwrap(),
+            RoomRole::Viewer
+        );
+        assert_eq!(super::invite_role(Some("owner")).unwrap(), RoomRole::Owner);
+        for bad in ["admin", "Viewer", ""] {
+            assert!(super::invite_role(Some(bad)).is_err(), "{bad}");
+        }
+    }
 
     /// A Sparkle that takes every line and finds nothing yet.
     struct QuietSparkle;
@@ -3708,10 +4102,99 @@ mod tests {
             .collect()
     }
 
+    /// Every source file with its own `generate_handler!` list, by its path under src/.
+    const HANDLER_SOURCES: [(&str, &str); 3] = [
+        ("lib.rs", include_str!("lib.rs")),
+        ("voice/mod.rs", include_str!("voice/mod.rs")),
+        ("speech.rs", include_str!("speech.rs")),
+    ];
+
+    /// The invoke handler's prefix routes: each prefix's commands go to that file's list alone.
+    const PREFIX_ROUTES: [(&str, &str); 2] = [("voice_", "voice/mod.rs"), ("tts_", "speech.rs")];
+
+    fn all_handled() -> Vec<&'static str> {
+        HANDLER_SOURCES
+            .iter()
+            .flat_map(|(_, src)| handled(src))
+            .collect()
+    }
+
+    fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                rust_files(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    #[test]
+    fn every_handler_list_is_scanned_by_the_classification_tests() {
+        // A module registering its own commands outside HANDLER_SOURCES would skip the guest and
+        // stop classification below, and its commands would ship unclassified.
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rust_files(&src, &mut files);
+        let marker = concat!("generate_handler", "![");
+        let mut found: Vec<String> = files
+            .iter()
+            .filter(|f| std::fs::read_to_string(f).unwrap().contains(marker))
+            .map(|f| {
+                let rel = f.strip_prefix(&src).unwrap();
+                rel.components()
+                    .map(|c| c.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            })
+            .collect();
+        found.sort();
+        let mut listed: Vec<&str> = HANDLER_SOURCES.iter().map(|(path, _)| *path).collect();
+        listed.sort();
+        assert_eq!(
+            found, listed,
+            "add each file with a handler list to HANDLER_SOURCES"
+        );
+    }
+
+    #[test]
+    fn prefix_routed_commands_are_only_in_their_routes_list() {
+        // The router sends a prefixed command to its route's list before the core list, so the
+        // same prefix in any other list can never be reached (tts_charge in lib.rs's list, #628).
+        let src = include_str!("lib.rs");
+        let router = &src[src
+            .find(".invoke_handler(move |invoke|")
+            .expect("invoke handler")..];
+        let router = &router[..router.find("core_handler(invoke)").expect("core fallback")];
+        let mut routed: Vec<&str> = router
+            .split("starts_with(\"")
+            .skip(1)
+            .map(|rest| &rest[..rest.find('"').unwrap()])
+            .collect();
+        routed.sort();
+        let mut listed: Vec<&str> = PREFIX_ROUTES.iter().map(|(prefix, _)| *prefix).collect();
+        listed.sort();
+        assert_eq!(
+            routed, listed,
+            "PREFIX_ROUTES must match the invoke handler's prefix routes"
+        );
+        for (prefix, home) in PREFIX_ROUTES {
+            for (path, src) in HANDLER_SOURCES {
+                for cmd in handled(src) {
+                    assert_eq!(
+                        cmd.starts_with(prefix),
+                        path == home,
+                        "{cmd} is in {path}, but {prefix} commands are routed to {home}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn every_command_is_either_host_only_or_guest_safe() {
-        let mut cmds = handled(include_str!("lib.rs"));
-        cmds.extend(handled(include_str!("voice/mod.rs")));
+        let cmds = all_handled();
         for cmd in &cmds {
             assert!(
                 HOST_ONLY.contains(cmd) != GUEST_SAFE.contains(cmd),
@@ -3729,8 +4212,7 @@ mod tests {
     #[test]
     fn every_command_is_either_refused_or_safe_while_stopped() {
         use crate::stop::{REFUSED, SAFE_WHILE_STOPPED};
-        let mut cmds = handled(include_str!("lib.rs"));
-        cmds.extend(handled(include_str!("voice/mod.rs")));
+        let cmds = all_handled();
         let refused: Vec<&str> = REFUSED.iter().map(|(c, _)| *c).collect();
         for cmd in &cmds {
             assert!(
@@ -3760,6 +4242,22 @@ mod tests {
     }
 
     #[test]
+    fn while_stopped_read_aloud_can_neither_charge_nor_speak_but_can_stop() {
+        for cmd in ["tts_charge", "tts_speak"] {
+            assert_eq!(
+                super::stopped_refusal(true, cmd).unwrap().message,
+                "Everything is stopped. Resume to read a reply aloud."
+            );
+        }
+        assert_eq!(
+            super::stopped_refusal(true, "tts_preview").unwrap().message,
+            "Everything is stopped. Resume to preview a voice."
+        );
+        assert!(super::stopped_refusal(true, "tts_stop").is_none());
+        assert!(super::stopped_refusal(true, "tts_voices").is_none());
+    }
+
+    #[test]
     fn a_guest_may_only_run_what_is_listed_guest_safe() {
         for cmd in ["bead_write", "bead_set_priority", "bead_show", "agent_type"] {
             assert!(!guest_may(cmd), "{cmd}");
@@ -3767,6 +4265,10 @@ mod tests {
         assert!(!guest_may("a_command_nobody_classified"));
         assert!(guest_may("chat_send"));
         assert!(guest_may("guest_join"));
+        assert!(!guest_may("tts_speak"));
+        assert!(!guest_may("tts_preview"));
+        assert!(guest_may("tts_stop"));
+        assert!(!guest_may("open_spoken_content"));
     }
 
     #[test]

@@ -92,7 +92,41 @@ pub struct BeadDetail {
 /// Every bead in the project, closed ones included.
 pub fn list(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
     let out = bd(b, project, &["list", "--json", "--all", "--limit", "0"])?;
-    parse_list(&out)
+    let beads = parse_list(&out)?;
+    b.note_idle(&project.id, is_idle(&beads));
+    Ok(beads)
+}
+
+/// Whether the project has nothing for its agents: no ready work and no task in progress.
+/// A project whose agents are all busy keeps its share, so lending never runs the Macs past
+/// the person's total.
+pub fn is_idle(beads: &[Bead]) -> bool {
+    !has_ready_work(beads)
+        && !beads
+            .iter()
+            .any(|b| b.status == "in_progress" && b.issue_type != "epic")
+}
+
+/// Whether an agent could pick up one of these beads now: an open, unassigned task (not an
+/// epic) that waits on no person (`needs-you`), isn't a retro lesson, and has no open
+/// blocker. This is the work order's `bd ready --unassigned --exclude-label retro`, minus
+/// tasks only a person can move.
+fn has_ready_work(beads: &[Bead]) -> bool {
+    let open: std::collections::HashSet<&str> = beads
+        .iter()
+        .filter(|b| b.status != "closed")
+        .map(|b| b.id.as_str())
+        .collect();
+    beads.iter().any(|b| {
+        b.status == "open"
+            && b.issue_type != "epic"
+            && b.assignee.as_deref().is_none_or(str::is_empty)
+            && !b.labels.iter().any(|l| l == "retro" || l == "needs-you")
+            && !b
+                .dependencies
+                .iter()
+                .any(|d| d.dep_type == "blocks" && open.contains(d.depends_on_id.as_str()))
+    })
 }
 
 /// One bead with its comments, for the card detail.
@@ -322,6 +356,10 @@ pub enum Write {
     Rank {
         rank: Option<u32>,
     },
+    /// Who the task is assigned to; empty takes the assignee off.
+    Assignee {
+        assignee: String,
+    },
 }
 
 /// Apply `w` to bead `id` as `actor`.
@@ -399,6 +437,15 @@ fn write_args(id: &str, w: &Write, actor: &str) -> Result<Vec<String>> {
             ]
         }
         Write::Rank { rank: None } => s(&["update", id, "--unset-metadata", "rank"]),
+        Write::Assignee { assignee } if assignee.contains(['\n', '\r']) => {
+            return Err(BridgeError::Invalid("an assignee is one line".into()))
+        }
+        // `=` keeps a name that starts with `-` the flag's value.
+        Write::Assignee { assignee } => vec![
+            "update".into(),
+            id.into(),
+            format!("--assignee={}", assignee.trim()),
+        ],
         _ => return Err(BridgeError::Invalid("nothing to write".into())),
     };
     // Flags go before `--`, which ends them for a comment's text.
@@ -528,6 +575,85 @@ fn is_label(l: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn task(id: &str, status: &str) -> Bead {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "status": status, "issue_type": "task"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn ready_work_is_an_open_unassigned_unblocked_task_an_agent_can_take() {
+        assert!(has_ready_work(&[task("a", "open")]));
+        assert!(!has_ready_work(&[]));
+        for not_ready in [
+            task("a", "in_progress"),
+            task("a", "closed"),
+            task("a", "blocked"),
+            Bead {
+                issue_type: "epic".into(),
+                ..task("a", "open")
+            },
+            Bead {
+                assignee: Some("cl-1".into()),
+                ..task("a", "open")
+            },
+            Bead {
+                labels: vec!["needs-you".into()],
+                ..task("a", "open")
+            },
+            Bead {
+                labels: vec!["retro".into()],
+                ..task("a", "open")
+            },
+        ] {
+            assert!(
+                !has_ready_work(std::slice::from_ref(&not_ready)),
+                "{not_ready:?}"
+            );
+        }
+        let waits = |on: &str| Bead {
+            dependencies: vec![Dep {
+                depends_on_id: on.into(),
+                dep_type: "blocks".into(),
+            }],
+            ..task("a", "open")
+        };
+        assert!(!has_ready_work(&[waits("b"), task("b", "in_progress")]));
+        assert!(has_ready_work(&[waits("b"), task("b", "closed")]));
+        let child = Bead {
+            dependencies: vec![Dep {
+                depends_on_id: "e".into(),
+                dep_type: "parent-child".into(),
+            }],
+            ..task("a", "open")
+        };
+        let epic = Bead {
+            issue_type: "epic".into(),
+            ..task("e", "open")
+        };
+        assert!(
+            has_ready_work(&[child, epic]),
+            "an open parent epic blocks nothing"
+        );
+    }
+
+    #[test]
+    fn a_project_is_idle_only_with_no_ready_work_and_nothing_in_progress() {
+        assert!(is_idle(&[]));
+        assert!(is_idle(&[task("a", "closed"), task("b", "blocked")]));
+        assert!(!is_idle(&[task("a", "open")]), "ready work");
+        assert!(
+            !is_idle(&[task("a", "in_progress")]),
+            "its agents are busy: lending their share would run past the total"
+        );
+        let epic = Bead {
+            issue_type: "epic".into(),
+            ..task("e", "in_progress")
+        };
+        assert!(is_idle(&[epic]), "an epic in progress is no agent's work");
+    }
 
     #[test]
     fn memories_read_with_their_priority_highest_first_and_skip_bds_own_fields() {
@@ -687,6 +813,33 @@ mod tests {
             (m[1].text.as_str(), m[1].said.clone()),
             ("No trailer", None)
         );
+    }
+
+    #[test]
+    fn an_assignee_is_set_as_one_argument_and_empty_takes_it_off() {
+        let assign = |who: &str| {
+            write_args(
+                "b-1",
+                &Write::Assignee {
+                    assignee: who.into(),
+                },
+                "Pat",
+            )
+        };
+        assert_eq!(
+            assign("  Sam Lee ").unwrap(),
+            ["update", "b-1", "--assignee=Sam Lee", "--actor", "Pat"]
+        );
+        // A name that looks like a flag stays the flag's value.
+        assert_eq!(
+            assign("--status").unwrap(),
+            ["update", "b-1", "--assignee=--status", "--actor", "Pat"]
+        );
+        assert_eq!(
+            assign(" ").unwrap(),
+            ["update", "b-1", "--assignee=", "--actor", "Pat"]
+        );
+        assert!(assign("Sam\nLee").is_err());
     }
 
     #[test]

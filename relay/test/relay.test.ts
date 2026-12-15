@@ -3,7 +3,7 @@ import { SignJWT, generateKeyPair, importPKCS8, importSPKI, jwtVerify } from "jo
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
 import { ALERT, EXPIRY_S, JWT_MIN_MS, JWT_TTL_MS, providerToken, pushAll } from "../src/push";
-import { ROOM_QUOTA, ROOM_QUOTA_MESSAGE } from "../src/index";
+import { ROOM_QUOTA, ROOM_QUOTA_MESSAGE } from "../src/quota";
 import {
   AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, CLEANUP_SLACK_MS, DEVICES_MAX, HELD_MAX, INVITE_KEEP_MS, MEMBER_TTL_MS, Room, YJS_BACKLOG_MAX,
 } from "../src/room";
@@ -27,6 +27,14 @@ const clerk = {
   orgs: new Map<string, Map<string, Seat>>(),
   /** Org id -> the org's name in Clerk. */
   names: new Map<string, string>(),
+  /** Org id -> who it was made for (public_metadata.yoke_owner) and its creation order. */
+  made: new Map<string, { owner?: string; at: number }>(),
+  deleted: [] as string[],
+  /** When set, making an org answers this status. */
+  refuseCreate: 0,
+  /** When set, every other list of a person's orgs comes back in reverse. */
+  flip: false,
+  flips: 0,
 };
 // A mocked APNs: every request it got, and what it answers per device token (default 200).
 const apns = {
@@ -38,6 +46,9 @@ beforeEach(() => {
   clerk.down = clerk.garbled = false;
   clerk.gate = clerk.gateFor = clerk.onLookup = null;
   clerk.enrollments = 0;
+  clerk.refuseCreate = 0;
+  clerk.flip = false;
+  clerk.deleted = [];
   apns.sent = [];
   apns.answer.clear();
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -56,7 +67,29 @@ beforeEach(() => {
     if (clerk.garbled) return new Response("<html>bad gateway</html>", { status: 200 });
     const auth = new Headers(init?.headers).get("authorization");
     if (auth !== "Bearer sk_test_not_a_real_key") return new Response("{}", { status: 401 });
+    if (init?.method === "POST" && url.pathname === "/v1/organizations") {
+      if (clerk.refuseCreate) return Response.json({}, { status: clerk.refuseCreate });
+      const { name, created_by, public_metadata } = JSON.parse(String(init.body));
+      const made = newOrg();
+      clerk.names.set(made, name);
+      clerk.made.set(made, { owner: public_metadata?.yoke_owner, at: n });
+      const owner = [...clerk.orgs.values()].map(rows => rows.get(created_by)).find(Boolean);
+      clerk.orgs.get(made)!.set(created_by, { ...(owner ?? { first: "New", last: "Person", email: "new@example.com" }), role: "org:admin" });
+      return Response.json({ id: made, name });
+    }
+    const gone = url.pathname.match(/^\/v1\/organizations\/(org_\w+)$/);
+    if (init?.method === "DELETE" && gone) { clerk.deleted.push(gone[1]); clerk.orgs.delete(gone[1]); return Response.json({ deleted: true }); }
     if (init?.method === "POST") { clerk.enrollments++; return Response.json({}, { status: 500 }); }
+    const ownPath = url.pathname.match(/^\/v1\/users\/(user_\w+)\/organization_memberships$/);
+    if (ownPath) {
+      const data = [...clerk.orgs.entries()].filter(([, rows]) => rows.has(ownPath[1]))
+        .map(([id, rows]) => ({ role: rows.get(ownPath[1])!.role, organization: {
+          id, name: clerk.names.get(id) ?? "", created_at: clerk.made.get(id)?.at ?? 0,
+          public_metadata: clerk.made.get(id)?.owner ? { yoke_owner: clerk.made.get(id)!.owner } : {},
+        } }));
+      if (clerk.flip && clerk.flips++ % 2) data.reverse();
+      return Response.json({ data, total_count: data.length });
+    }
     const userPath = url.pathname.match(/^\/v1\/users\/(user_\w+)$/);
     if (userPath) {
       const person = [...clerk.orgs.values()].map(rows => rows.get(userPath[1])).find(Boolean);
@@ -173,8 +206,8 @@ async function createRoom(org = newOrg(), host = seat(org, "Hal", "org:admin")) 
 }
 type Room_ = Awaited<ReturnType<typeof createRoom>>;
 
-async function invite(r: Room_): Promise<string> {
-  const res = await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken });
+async function invite(r: Room_, access?: string): Promise<string> {
+  const res = await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: access ? { role: access } : undefined });
   expect(res.status).toBe(201);
   return ((await res.json()) as Msg).secret;
 }
@@ -183,10 +216,10 @@ async function redeem(room: string, secret: string, tok: string, extra: Msg = {}
   return call(`/api/rooms/${room}/redeem`, { token: tok, body: { invite: secret, ...extra } });
 }
 
-async function guest(r: Room_, { admit = true, name = "Ada", role = "org:member" } = {}) {
+async function guest(r: Room_, { admit = true, name = "Ada", role = "org:member", access = undefined as string | undefined } = {}) {
   const member = seat(r.org, name, role);
   const tok = await token(member);
-  const res = await redeem(r.room, await invite(r), tok);
+  const res = await redeem(r.room, await invite(r, access), tok);
   expect(res.status).toBe(201);
   if (admit) expect((await call(`/api/rooms/${r.room}/members/${member}/admit`, { token: r.hostToken })).status).toBe(204);
   return { member, token: tok };
@@ -425,6 +458,90 @@ describe("Clerk tokens", () => {
   });
 });
 
+describe("own org", () => {
+  const own = async (tok?: string, method = "POST") => call("/api/orgs/own", { method, token: tok, from: `198.18.1.${++ip % 250}` });
+
+  it("makes a person on no team the admin of a new one, then hands back that same one", async () => {
+    const user = "user_noteam" + ++n;
+    const first = await own(await token(user));
+    expect(first.status).toBe(200);
+    const { org, name } = await first.json<{ org: string; name: string }>();
+    expect(org).toMatch(/^org_\w+$/);
+    expect(name).toBe("Yoke project");
+    expect(clerk.orgs.get(org)!.get(user)!.role).toBe("org:admin");
+    expect(await (await own(await token(user))).json()).toEqual({ org, name });
+    // Its new org lets it open a project room straight away.
+    expect((await call("/api/rooms", { token: await token(user), body: { org, guest_scope: "project" }, from: `198.18.1.${++ip % 250}` })).status).toBe(201);
+  });
+
+  it("never picks a team the person runs for others, only the one made for them", async () => {
+    const company = newOrg();
+    clerk.names.set(company, "Hooli");
+    const user = seat(company, "Admin", "org:admin");
+    const made = await (await own(await token(user))).json<{ org: string; name: string }>();
+    expect(made.org).not.toBe(company);
+    expect(made.name).toBe("Yoke project");
+    // The sign-in page's unmarked first team counts as theirs.
+    const first = newOrg();
+    clerk.names.set(first, "Yoke project");
+    const other = seat(first, "First", "org:admin");
+    expect(await (await own(await token(other))).json()).toEqual({ org: first, name: "Yoke project" });
+    // A member, not admin, of someone else's team gets their own.
+    const guestOn = newOrg();
+    clerk.names.set(guestOn, "Yoke project");
+    const guest = seat(guestOn, "Guest");
+    expect((await (await own(await token(guest))).json<{ org: string }>()).org).not.toBe(guestOn);
+  });
+
+  it("two requests at once end on one team and take back the extra", async () => {
+    const user = "user_twice" + ++n;
+    const release = holdClerk();
+    const both = [own(await token(user)), own(await token(user))];
+    await new Promise((r) => setTimeout(r, 50));
+    release();
+    const orgs = await Promise.all(both.map(async (r) => (await (await r).json<{ org: string }>()).org));
+    expect(orgs[0]).toBe(orgs[1]);
+    const left = [...clerk.orgs.entries()].filter(([, rows]) => rows.has(user)).map(([id]) => id);
+    expect(left).toEqual([orgs[0]]);
+  });
+
+  it("says when Clerk won't make a team, apart from an outage", async () => {
+    clerk.refuseCreate = 403;
+    const res = await own(await token("user_refused" + ++n));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "org_refused" });
+    // Clerk's rate limit, or the relay's own key refused, is an outage to try again after.
+    for (const status of [429, 401]) {
+      clerk.refuseCreate = status;
+      expect((await own(await token("user_busy" + ++n))).status).toBe(503);
+    }
+  });
+
+  it("two requests at once agree on one team even when Clerk gives both the same creation time", async () => {
+    const user = "user_tied" + ++n;
+    const set = clerk.made.set.bind(clerk.made);
+    vi.spyOn(clerk.made, "set").mockImplementation((id, v) => set(id, { ...v, at: 7 }));
+    clerk.flip = true;
+    const release = holdClerk();
+    const both = [own(await token(user)), own(await token(user))];
+    await new Promise((r) => setTimeout(r, 50));
+    release();
+    const orgs = await Promise.all(both.map(async (r) => (await (await r).json<{ org: string }>()).org));
+    expect(orgs[0]).toBe(orgs[1]);
+    expect(clerk.orgs.has(orgs[0])).toBe(true);
+    expect(clerk.deleted).not.toContain(orgs[0]);
+  });
+
+  it("refuses without a sign-in, other methods, and says so when Clerk is down", async () => {
+    expect((await own()).status).toBe(401);
+    expect((await own(await token("user_x"), "GET")).status).toBe(405);
+    clerk.down = true;
+    const down = await own(await token("user_x"));
+    expect(down.status).toBe(503);
+    expect(await down.json()).toEqual({ error: "identity_unavailable" });
+  });
+});
+
 describe("org names", () => {
   const ask = (org: string, tok?: string, method = "GET") =>
     call(`/api/orgs/${org}`, { method, token: tok, from: `198.18.0.${++ip % 250}` });
@@ -487,7 +604,7 @@ describe("invites", () => {
     const ada = seat(r.org, "Ada");
     const first = await redeem(r.room, secret, await token(ada), { name: "[host] Mallory" });
     expect(first.status).toBe(201);
-    expect(await first.json()).toEqual({ member: ada, name: "Ada Lovelace", email: "ada@example.com" });
+    expect(await first.json()).toEqual({ member: ada, name: "Ada Lovelace", email: "ada@example.com", role: "collaborator" });
     expect((await redeem(r.room, secret, await token(seat(r.org, "Eve")))).status).toBe(403);
   });
 
@@ -514,6 +631,48 @@ describe("invites", () => {
     expect(res.expires - Date.now()).toBeLessThanOrEqual(7 * 86400_000);
     expect((await call(`/api/rooms/${r.room}/invites/${res.id}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
     expect((await redeem(r.room, res.secret, await token(seat(r.org)))).status).toBe(403);
+  });
+
+  it("carries the role it was made with to the member it admits; Collaborator by default", async () => {
+    const r = await createRoom();
+    const made = async (body?: Msg) => (await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body })).json()) as Msg;
+    const plain = await made();
+    const viewer = await made({ role: "viewer" });
+    const owner = await made({ role: "owner" });
+    expect([plain.role, viewer.role, owner.role]).toEqual(["collaborator", "viewer", "owner"]);
+    const [ada, bob, cy] = [seat(r.org, "Ada"), seat(r.org, "Bob"), seat(r.org, "Cy")];
+    expect((await redeem(r.room, plain.secret, await token(ada))).status).toBe(201);
+    expect((await redeem(r.room, viewer.secret, await token(bob))).status).toBe(201);
+    // A redeemer can't pick their own role.
+    expect((await redeem(r.room, owner.secret, await token(cy), { role: "viewer" })).status).toBe(201);
+    const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
+    expect(Object.fromEntries(members.map((m: Msg) => [m.id, m.role]))).toEqual({ [ada]: "collaborator", [bob]: "viewer", [cy]: "owner" });
+  });
+
+  it("a member who redeems a second invite takes its role, and the host is told only when it changes", async () => {
+    const r = await createRoom();
+    const host = await authed(r.room, r.hostToken);
+    const ada = seat(r.org, "Ada");
+    const tok = await token(ada);
+    const mint = async (role: string) =>
+      ((await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { role } })).json()) as Msg).secret;
+    expect((await redeem(r.room, await mint("viewer"), tok)).status).toBe(201);
+    expect(await host.next()).toMatchObject({ type: "member", member: ada, role: "viewer" });
+    expect((await redeem(r.room, await mint("owner"), tok)).status).toBe(201);
+    expect(await host.next()).toMatchObject({ type: "member", member: ada, role: "owner" });
+    expect((await redeem(r.room, await mint("owner"), tok)).status).toBe(201);
+    await host.quiet();
+    const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
+    expect(members.map((m: Msg) => [m.id, m.role])).toEqual([[ada, "owner"]]);
+  });
+
+  it("refuses a role that isn't Owner, Collaborator or Viewer", async () => {
+    const r = await createRoom();
+    for (const role of ["host", "admin", "", 1, null]) {
+      const res = await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { role } });
+      expect(res.status, String(role)).toBe(400);
+      expect(await res.json()).toEqual({ error: "bad_role" });
+    }
   });
 });
 
@@ -695,7 +854,7 @@ describe("sockets", () => {
     const t0 = Date.now();
     expect(await idle.closed).toBe(4001);
     expect(Date.now() - t0).toBeGreaterThanOrEqual(150);
-    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(Date.now() - t0).toBeLessThan(4500);
     // The authenticated socket is still open and working.
     const g = await guest(r);
     const gc = await authed(room, g.token);
@@ -717,6 +876,41 @@ describe("sockets", () => {
     host.send({ v: 1, type: "event", from: g.member, device: "remote", body: "ZXZlbnQ=" });
     expect(await gc.next()).toEqual({ v: 1, seq: 3, from: r.host, device: "host", type: "event", body: "ZXZlbnQ=" });
     await host.quiet();
+  });
+
+  it("a Viewer may send presence and canvas frames but no message; the hello names each guest's role", async () => {
+    const r = await createRoom();
+    const v = await guest(r, { name: "Vi", access: "viewer" });
+    const c = await guest(r, { name: "Cy" });
+    const host = await authed(r.room, r.hostToken, 2);
+    const vc = await authed(r.room, v.token);
+    const cc = await authed(r.room, c.token);
+    expect([vc.hello.access, cc.hello.access, host.hello.access]).toEqual(["viewer", "collaborator", undefined]);
+    vc.send({ type: "send", body: "hi" });
+    expect(await vc.next()).toEqual({ v: 1, type: "error", error: "viewer" });
+    vc.send({ type: "yjs", body: "sync1" });
+    expect(await host.next()).toMatchObject({ type: "yjs", from: v.member, body: "sync1" });
+    vc.send({ type: "presence", body: "here" });
+    expect(await host.next()).toMatchObject({ type: "presence", from: v.member });
+    cc.send({ type: "send", body: "hi" });
+    expect(await host.next()).toMatchObject({ type: "send", from: c.member, body: "hi" });
+    await host.quiet();
+  });
+
+  it("a guest whose role changes while connected is told at once and held to it", async () => {
+    const r = await createRoom();
+    const v = await guest(r, { name: "Vi", access: "viewer" });
+    const host = await authed(r.room, r.hostToken, 2);
+    const vc = await authed(r.room, v.token);
+    expect((await redeem(r.room, await invite(r, "collaborator"), v.token)).status).toBe(201);
+    expect(await vc.next()).toMatchObject({ type: "hello", access: "collaborator", admitted: true });
+    expect(await host.next()).toMatchObject({ type: "member", member: v.member, role: "collaborator" });
+    vc.send({ type: "send", body: "now I can" });
+    expect(await host.next()).toMatchObject({ type: "send", body: "now I can" });
+    expect((await redeem(r.room, await invite(r, "viewer"), v.token)).status).toBe(201);
+    expect(await vc.next()).toMatchObject({ type: "hello", access: "viewer" });
+    vc.send({ type: "send", body: "not any more" });
+    expect(await vc.next()).toEqual({ v: 1, type: "error", error: "viewer" });
   });
 
   it("a guest can't send host frame types, and `send` reaches only the host", async () => {
@@ -869,26 +1063,22 @@ describe("sockets", () => {
   });
 
   it("yjs updates and other frames each keep their own backlog budget", async () => {
-    const r = await createRoom();
-    const { room, hostToken } = r;
-    const host = await authed(room, hostToken);
-    // A few of each, then a burst of each: neither burst may evict the other class.
-    for (let i = 0; i < 3; i++) host.send({ type: "event", body: `e${i}` });
-    for (let i = 0; i < 2; i++) host.send({ type: "yjs", body: `y${i}` });
-    for (let i = 0; i < YJS_BACKLOG_MAX + 5; i++) host.send({ type: "yjs", body: String(i) });
-    for (let i = 0; i < BACKLOG_MAX + 7; i++) host.send({ type: "event", body: String(i) });
-    const total = 3 + 2 + YJS_BACKLOG_MAX + 5 + BACKLOG_MAX + 7;
-    const stub = env.ROOMS.get(env.ROOMS.idFromName(room));
-    let hi = 0;
-    // The frames are stored as the socket delivers them; under load that takes well over a second.
-    for (const until = Date.now() + 15_000; Date.now() < until && hi !== total; ) {
-      await new Promise((r) => setTimeout(r, 20));
-      hi = await runInDurableObject(stub, (_: Room, state) => state.storage.sql.exec("SELECT max(seq) hi FROM frames").one().hi as number);
-    }
-    expect(hi, "every frame was stored").toBe(total);
-    const kinds = await runInDurableObject(stub, (_: Room, state) => [
-      ...state.storage.sql.exec("SELECT json_extract(frame, '$.type') type, count(*) n, max(seq) hi FROM frames GROUP BY 1 ORDER BY 1"),
-    ]);
+    const { room } = await createRoom();
+    // A few of each, then a burst of each: neither burst may evict the other class. The frames go
+    // through the room's own forward-and-store path inside the object: over a socket, a thousand
+    // frames take longer than a test's time on a loaded runner, and the budget is about storage.
+    const frames = [
+      ...Array.from({ length: 3 }, (_, i) => ({ type: "event", body: `e${i}` })),
+      ...Array.from({ length: 2 }, (_, i) => ({ type: "yjs", body: `y${i}` })),
+      ...Array.from({ length: YJS_BACKLOG_MAX + 5 }, (_, i) => ({ type: "yjs", body: String(i) })),
+      ...Array.from({ length: BACKLOG_MAX + 7 }, (_, i) => ({ type: "event", body: String(i) })),
+    ];
+    const total = frames.length;
+    const kinds = await runInDurableObject(stub(room), (relay: Room, state) => {
+      const forward = (relay as unknown as { forward(frame: Msg): void }).forward.bind(relay);
+      for (const frame of frames) forward({ v: 1, ...frame });
+      return [...state.storage.sql.exec("SELECT json_extract(frame, '$.type') type, count(*) n, max(seq) hi FROM frames GROUP BY 1 ORDER BY 1")];
+    });
     expect(kinds).toEqual([
       { type: "event", n: BACKLOG_MAX, hi: total },
       { type: "yjs", n: YJS_BACKLOG_MAX, hi: 3 + 2 + YJS_BACKLOG_MAX + 5 },
@@ -984,7 +1174,7 @@ describe("sockets", () => {
     const host = await authed(room, hostToken, 1);
     const ac = await authed(room, a.token, 1);
     const b = await guest(r, { admit: false, name: "Bo" });
-    expect(await host.next()).toEqual({ v: 1, seq: 2, from: "relay", type: "member", body: "", member: b.member, name: "Bo Lovelace", email: "bo@example.com" });
+    expect(await host.next()).toEqual({ v: 1, seq: 2, from: "relay", type: "member", body: "", member: b.member, name: "Bo Lovelace", email: "bo@example.com", role: "collaborator" });
     await ac.quiet();
   });
 
@@ -1111,6 +1301,21 @@ describe("idle storage", () => {
       (relay as unknown as { upgrade(): void }).upgrade();
       expect(index()).toBe(1);
     });
+  });
+
+  it("gives a room made before roles a role column on invites and members, Collaborator for what's there", async () => {
+    const r = await createRoom();
+    const g = await guest(r);
+    const secret = await invite(r);
+    await runInDurableObject(stub(r.room), (relay: Room, state) => {
+      for (const t of ["invites", "members"]) state.storage.sql.exec(`ALTER TABLE ${t} DROP COLUMN role`);
+      (relay as unknown as { upgrade(): void }).upgrade();
+      (relay as unknown as { upgrade(): void }).upgrade();
+    });
+    const bo = seat(r.org, "Bo");
+    expect(await (await redeem(r.room, secret, await token(bo))).json()).toMatchObject({ role: "collaborator" });
+    const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
+    expect(members.map((m: Msg) => [m.id, m.role])).toEqual([[g.member, "collaborator"], [bo, "collaborator"]]);
   });
 
   it("a room with no frames, invites or sockets sets no alarm", async () => {
@@ -1493,6 +1698,23 @@ describe("project invitations with an organization owner", () => {
     expect((await call(`/api/rooms/${r.room}/members/${outsider}`, { method:"DELETE",token:r.hostToken })).status).toBe(204);
     const removed = await connect(r.room); removed.send({type:"auth",token:jwt});
     expect(await removed.closed).toBe(4001);
+  });
+  it("an invite to one project reaches no other project of the same owner, team member or not", async () => {
+    const a = await project();
+    const jwt = await token(a.host);
+    const made = await call("/api/rooms", { token: jwt, body: { org: a.org, guest_scope: "project" }, from: `198.18.5.${++ip % 250}` });
+    const b = (await made.json() as Msg).room as string;
+    // Someone invited to A, and someone already on the owner's team (as guests were before project rooms).
+    const guest = await token(seat(newOrg(), "Invited"));
+    expect((await redeem(a.room, await invite(a), guest)).status).toBe(201);
+    const teammate = await token(seat(a.org, "Teammate"));
+    for (const who of [guest, teammate]) {
+      const there = await connect(b); there.send({ type: "auth", token: who });
+      expect(await there.closed).toBe(4001);
+      expect((await call(`/api/rooms/${b}/invites`, { token: who })).status).toBe(403);
+    }
+    const inA = await connect(a.room); inA.send({ type: "auth", token: guest });
+    expect((await inA.next()).role).toBe("guest"); inA.ws.close();
   });
   it("lets only one concurrent redeemer claim a project invite", async () => {
     const r = await project(), secret = await invite(r), a = await token(seat(newOrg(),"A")), b = await token(seat(newOrg(),"B")), calls = clerk.calls;

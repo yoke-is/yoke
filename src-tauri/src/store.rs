@@ -378,6 +378,18 @@ impl Store {
         write_json(&self.path("allocation.json"), a)
     }
 
+    /// The split each project's sous was last told about; empty before the first notice.
+    pub fn announced_allocation(&self) -> Allocation {
+        read_json(&self.path("allocation-announced.json"))
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    pub fn set_announced_allocation(&self, a: &Allocation) -> io::Result<()> {
+        write_json(&self.path("allocation-announced.json"), a)
+    }
+
     /// `None` until the first save: that is the first-run signal.
     pub fn load_projects(&self) -> io::Result<Option<Vec<Project>>> {
         Ok(read_json::<ProjectsFile>(&self.path("projects.json"))?.map(|f| f.projects))
