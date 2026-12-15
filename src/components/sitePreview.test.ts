@@ -97,3 +97,15 @@ it("shows a failed read, and reads again when Refresh asks", async () => {
   answer({ local: true, site: "dist", live: null });
   await vi.waitFor(() => expect(sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.disabled).toBe(false));
 });
+it("shows the Deploy pack's price before the first deploy, and why a preview is paused", () => {
+  const pack = { state: "none" as const, paid_until: null, price_credits: 5 };
+  const fresh = previewSection({ ...idle, value: { local: true, site: "dist", live: null, pack } }, vi.fn(), vi.fn())!;
+  expect(fresh.querySelector(".deploy-pack")!.textContent).toBe("Costs 5 credits for each 30 days it's up.");
+  expect(fresh.querySelector(".deploy-pack")!.nextElementSibling).not.toBeNull();
+  const paused = previewSection({ ...idle, value: { local: true, site: "dist", live: "https://ydp-1.yoke-is.workers.dev", pack: { ...pack, state: "paused" } } }, vi.fn(), vi.fn())!;
+  expect(paused.querySelector(".deploy-pack.paused")!.textContent).toContain("Paused: there weren't enough Yoke credits");
+  expect(paused.textContent).toContain("Paused at its public preview address.");
+  expect(paused.textContent).not.toContain("Live at");
+  expect(paused.querySelector<HTMLButtonElement>(".deploy-site")!.disabled).toBe(false);
+  expect(previewSection({ ...idle, value: { local: true, site: null, live: null, pack } }, vi.fn(), vi.fn())!.querySelector(".deploy-pack")).toBeNull();
+});

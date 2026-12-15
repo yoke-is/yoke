@@ -895,10 +895,18 @@ struct SiteState {
     site: Option<String>,
     live: Option<String>,
     skipped: Vec<String>,
+    /// The relay's billing for the preview: its price, and whether it is paused. None while
+    /// everything is stopped, for a project on another Mac, or when the relay can't say.
+    pack: Option<site_deploy::Pack>,
 }
 
 #[tauri::command]
-async fn site_deploy_state(b: State<'_, Bridge>, id: String) -> R<SiteState> {
+async fn site_deploy_state(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+) -> R<SiteState> {
+    let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
         let p = b.store().get_project(&id)?;
         let local = p.kitchen.host == "local";
@@ -912,11 +920,15 @@ async fn site_deploy_state(b: State<'_, Bridge>, id: String) -> R<SiteState> {
                     .to_string()
             });
         let live = site_deploy::live_deploy(b.store(), &id);
+        let pack = (local && !stop.is_stopped())
+            .then(|| site_deploy::pack_at(&relay::base(), &relay::clerk_token(), &id))
+            .flatten();
         Ok(SiteState {
             local,
             site,
             live: live.as_ref().and_then(|e| e.url.clone()),
             skipped: live.map(|e| e.skipped).unwrap_or_default(),
+            pack,
         })
     })
     .await
