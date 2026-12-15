@@ -160,6 +160,7 @@ export const SCENES = {
       await view(page, 'board');
       await page.locator('main.board .card').first().click();
       // The panel redraws once the task loads, so a marked row can be replaced; frame it by class.
+      await page.locator('.drawer .task-assignee select.assignee-pick').waitFor();
       return { selector: '.drawer .task-assignee', pad: 120 };
     },
   },
