@@ -69,6 +69,8 @@ interface Attachment {
   member?: string;
   role?: Role;
   admitted?: boolean;
+  /** A guest's role in the room, from the invite they redeemed. */
+  access?: RoomRole;
   since?: number;
   /** When the socket's access token expires (ms). */
   exp?: number;
@@ -330,6 +332,13 @@ export class Room extends DurableObject<RoomEnv> {
     // So the host can offer Admit, and show the role, without polling /members. It ages out of the
     // backlog like any frame, so a host back after longer than that reads /members once after its hello.
     if (!was || was.role !== role) {
+      // Their open sockets take the new role at once, and are told it.
+      for (const ws of this.sockets(member)) {
+        const att = ws.deserializeAttachment() as Attachment;
+        att.access = role;
+        ws.serializeAttachment(att);
+        if (att.admitted) this.hello(ws, att);
+      }
       this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name, email, role });
       await this.schedule();
     }
@@ -464,7 +473,7 @@ export class Room extends DurableObject<RoomEnv> {
 
   private hello(ws: WebSocket, att: Attachment) {
     // `host` names the room's creator, so a guest can tell the host's frames from another guest's.
-    post(ws, JSON.stringify({ v: 1, type: "hello", member: att.member, role: att.role, admitted: att.admitted, host: this.meta("owner"), seq: this.seq }));
+    post(ws, JSON.stringify({ v: 1, type: "hello", member: att.member, role: att.role, admitted: att.admitted, ...(att.access && { access: att.access }), host: this.meta("owner"), seq: this.seq }));
   }
 
   private replay(ws: WebSocket, att: Attachment) {
@@ -494,7 +503,7 @@ export class Room extends DurableObject<RoomEnv> {
       const token = msg.type === "auth" ? await verifyToken(msg.token, this.env) : null;
       const owner = token?.user === this.meta("owner");
       const row = () =>
-        this.sql.exec<{ admitted: number }>("SELECT admitted FROM members WHERE id = ?", token!.user).toArray()[0];
+        this.sql.exec<{ admitted: number; role: RoomRole }>("SELECT admitted, role FROM members WHERE id = ?", token!.user).toArray()[0];
       if (!token || (!owner && !row())) return shut(ws, 4001, "unauthorized");
       // Checked here too, not only by refusing invites: a control room is its creator's alone.
       if (!owner && this.meta("kind") === "control") return shut(ws, 4001, "unauthorized");
@@ -516,6 +525,7 @@ export class Room extends DurableObject<RoomEnv> {
         member: token.user,
         role: owner ? (msg.device === "remote" ? "remote" : "host") : "guest",
         admitted: owner || member!.admitted === 1,
+        ...(owner ? {} : { access: member!.role }),
         exp: token.exp,
         since: Number.isSafeInteger(since) && since > 0 ? since : 0,
       } satisfies Partial<Attachment>);
@@ -530,6 +540,8 @@ export class Room extends DurableObject<RoomEnv> {
     if (!FRAME_TYPES.includes(type)) return this.reject(ws, "bad_type");
     if (typeof msg.body !== "string" || msg.body.length > MAX_BODY) return this.reject(ws, "bad_body");
     if (att.role === "guest" && !GUEST_TYPES.has(type)) return this.reject(ws, "host_only");
+    // A Viewer may still send `yjs`, to ask for a canvas; the host, which can read it, refuses any change.
+    if (att.access === "viewer" && type === "send") return this.reject(ws, "viewer");
     if (att.role === "remote" && !REMOTE_TYPES.has(type)) return this.reject(ws, "host_only");
     if (att.role === "host" && type === "control") return this.reject(ws, "remote_only");
     if (att.role === "guest" && !att.admitted) {
