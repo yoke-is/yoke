@@ -1355,14 +1355,22 @@ impl Guest {
             .ok_or_else(|| "joined, but the room isn't open".into())
     }
 
-    /// Leave: stop the connection and forget the room (its key).
+    /// Leave: stop the connection, forget the room (its key), and tell the room, unless
+    /// everything is stopped. The room is forgotten here whether or not the relay hears.
     pub fn leave(&self) -> Result<(), String> {
         if let Some((room, stop)) = self.live.lock().unwrap().take() {
             stop.store(true, Ordering::Relaxed);
-            room.lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .close()
-                .map_err(|e| e.to_string())?;
+            let mut r = room.lock().unwrap_or_else(|e| e.into_inner());
+            r.close().map_err(|e| e.to_string())?;
+            if !self.halted.load(Ordering::SeqCst) {
+                let (relay, id) = (r.j.relay.clone(), r.j.room.clone());
+                let token = crate::relay::clerk_token();
+                std::thread::spawn(move || {
+                    if let Err(e) = crate::relay::leave_room(&relay, &token, &id) {
+                        eprintln!("yoke: telling the room we left: {e}");
+                    }
+                });
+            }
         }
         match std::fs::remove_file(self.dir.join(FILE)) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.to_string()),
@@ -2921,6 +2929,20 @@ mod tests {
             .unwrap_err();
         t.join().unwrap();
         assert!(err.contains("email you signed in with"), "{err}");
+    }
+
+    #[test]
+    fn leaving_tells_the_room_as_the_signed_in_guest() {
+        let (base, t) = http_once(204, "");
+        let tok: crate::relay::Token = Arc::new(|| Ok("guest-tok".into()));
+        let got = crate::relay::leave_room(&base, &tok, ROOM);
+        let req = t.join().unwrap();
+        assert_eq!(got, Ok(()));
+        assert!(
+            req.starts_with(&format!("POST /api/rooms/{ROOM}/leave ")),
+            "{req}"
+        );
+        assert!(req.contains("Authorization: Bearer guest-tok\r\n"), "{req}");
     }
 
     #[test]

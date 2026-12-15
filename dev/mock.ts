@@ -31,6 +31,14 @@ if (params.has("members")) {
   const n = Math.min(Number(params.get("members")) || 3, names.length);
   rooms.set("01SEEDLOCAL", { online: true, hold: false, held: [], members: [...names.slice(0, n).map((name, i) => ({ id: `m${i}`, name, admitted: true })), { id: "mw", name: "Wren Ito", admitted: false }] });
 }
+// `__guestLeft("mw")`: someone waiting to join leaves, as the relay tells the host's Yoke.
+(window as unknown as { __guestLeft: (member: string) => void }).__guestLeft = (member) => {
+  for (const [id, r] of rooms) {
+    const room = r as { members: { id: string; admitted: boolean }[] };
+    room.members = room.members.filter((m) => m.id !== member || m.admitted);
+    void emit("room-changed", id);
+  }
+};
 const unreachable = params.has("unreachable");
 // `?slow=1`: kitchen_status takes 1.5s, to exercise late refreshes.
 const slow = params.has("slow");
