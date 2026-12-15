@@ -270,6 +270,43 @@ export async function steerMessage(p: Project, text: string, context?: string): 
   return sendTo(p, why.project, why.body.trim(), undefined, why.cook, true);
 }
 
+/** Interrupt controls by the turn that offers them: asked once and awaiting the second press, or pressing. */
+const interrupting = new Map<string, "confirm" | "pressing">();
+export const interruptState = (key: string) => interrupting.get(key);
+
+/** The first press of Interrupt only asks: Escape can't be taken back. */
+export function askInterrupt(key: string, ask: boolean) {
+  if (interrupting.get(key) === "pressing") return;
+  if (ask) interrupting.set(key, "confirm");
+  else interrupting.delete(key);
+  render();
+}
+
+/** Press Escape on `cook` in project `to`'s swarm, ending its current turn; recorded in `p`'s thread. Host only. */
+export async function interruptCook(p: Project, to: string, cook: string, key: string): Promise<void> {
+  if (interrupting.get(key) === "pressing") return;
+  interrupting.set(key, "pressing");
+  chat.sendError.delete(p.id);
+  render();
+  try {
+    const e = await call<ChatEvent>("chat_interrupt", { id: p.id, to, cook });
+    chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
+  } catch (e) {
+    chat.sendError.set(p.id, (e as UiError).message);
+  } finally {
+    interrupting.delete(key);
+  }
+  render();
+}
+
+/** What "Tell it to go on" steers into an interrupted agent. */
+export const GO_ON = "Go on with what you were doing.";
+
+/** The way back from an interrupt: steer the agent to carry on where it stopped. */
+export function goOn(p: Project, to: string, cook: string): Promise<boolean> {
+  return sendTo(p, to, GO_ON, undefined, cook, true);
+}
+
 /**
  * "@help" in `p`'s thread, as the user, and Help's greeting. With no Concierge to answer (a fresh install,
  * a guest, a kitchen that's down), the "Report a problem" dialog opens instead.

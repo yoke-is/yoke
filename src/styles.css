@@ -392,6 +392,10 @@ input, select { font: inherit; color: inherit; }
 .msg .chip:hover, .filed .chip:hover, .ref-chip .chip:hover { background: var(--side-sel); }
 .msg .bead-pill, .filed .bead-pill, .ref-chip .bead-pill { display: inline-flex; align-items: center; gap: 5px; }
 .working.filed { gap: 6px; flex-wrap: wrap; }
+/* Interrupt's question takes a line of its own under the waiting line. */
+.working:has(.interrupt) { flex-wrap: wrap; row-gap: 4px; }
+.working .interrupt.confirm { flex-basis: 100%; }
+.working.interrupted { display: block; }
 .bead-pill .dot { width: 7px; height: 7px; border-radius: 2px; background: #cfccc4; }
 .mem-pill { display: inline-flex; align-items: center; gap: 4px; }
 /* The memory icon is green, the one mark of a saved memory; its key stays ink. */

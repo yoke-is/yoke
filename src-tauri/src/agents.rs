@@ -688,6 +688,36 @@ pub fn press_enter(b: &KitchenBridge, project: &Project, cook: &str, text: &str)
     Ok(())
 }
 
+/// The hint Claude Code and Codex both show on their working line while a turn runs.
+const INTERRUPT_HINT: &str = "esc to interrupt";
+
+/// Whether the screen shows an agent in the middle of a turn: its working line offers Escape.
+pub fn mid_turn(lines: &[String]) -> bool {
+    lines
+        .iter()
+        .any(|l| l.to_ascii_lowercase().contains(INTERRUPT_HINT))
+}
+
+/// Press Escape in `cook` to end the turn it is in the middle of. Kitchen presses only while
+/// the working line's interrupt hint is on screen, so an agent whose turn already ended gets
+/// no key.
+pub fn press_escape(b: &KitchenBridge, project: &Project, cook: &str) -> Result<()> {
+    check_cook(cook)?;
+    let k = b.kitchen_of(project)?;
+    b.kitchen_call(
+        &k.host,
+        &k.name,
+        &[
+            "press",
+            &format!("--expect={INTERRUPT_HINT}"),
+            "--",
+            cook,
+            "Escape",
+        ],
+    )?;
+    Ok(())
+}
+
 /// What runs `cook` (`claude`, `codex`), if its kitchen says.
 fn backend(agents: &[crate::bridge::AgentState], cook: &str) -> Option<String> {
     agents.iter().find(|a| a.name == cook)?.backend.clone()
