@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn() }));
 import { previewSection, reloadPreview, sitePreview } from "./sitePreview";
-import { call } from "../app";
+import { call, render } from "../app";
 import type { Project } from "../logic";
 afterEach(() => vi.clearAllMocks());
 const idle = { loading: false, busy: null } as const;
@@ -50,6 +50,7 @@ it("shows a failed read, and reads again when Refresh asks", async () => {
   sitePreview(p);
   await vi.waitFor(() => expect(sitePreview(p)?.querySelector("[role=alert]")?.textContent).toContain("Couldn't read this project's site"));
   reloadPreview(p);
+  expect(render).toHaveBeenCalled();
   expect(sitePreview(p)?.querySelector("[role=alert]")?.textContent, "the error stays while it rereads").toContain("Couldn't read");
   await vi.waitFor(() => expect(sitePreview(p)?.querySelector(".deploy-site")).toBeTruthy());
   expect(sitePreview(p)?.querySelector("[role=alert]")).toBeNull();

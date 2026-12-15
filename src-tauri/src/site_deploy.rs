@@ -62,7 +62,19 @@ fn secret(name: &str) -> bool {
         || ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"]
             .iter()
             .any(|k| lower.starts_with(k))
-        || (["secrets", "secret", "credentials", "env"].contains(&stem) && lower.contains('.'))
+        || (["secrets", "secret", "credentials", "env"].contains(&stem)
+            && [
+                ".json",
+                ".yaml",
+                ".yml",
+                ".toml",
+                ".ini",
+                ".txt",
+                ".production",
+                ".local",
+            ]
+            .iter()
+            .any(|e| lower.ends_with(e)))
 }
 
 /// A path the relay accepts: absolute, plain segments, no `.` or `..`.
@@ -464,6 +476,7 @@ mod tests {
             ("secrets.json", "{}"),
             ("env.production", "X=1"),
             ("environment.html", "kept"),
+            ("env.js", "kept"),
             ("node_modules/x/index.js", "x"),
         ]);
         #[cfg(unix)]
@@ -475,6 +488,7 @@ mod tests {
             [
                 "/.well-known/security.txt",
                 "/assets/app.js",
+                "/env.js",
                 "/environment.html",
                 "/index.html"
             ]
