@@ -14,7 +14,7 @@ The Deploy tab's Preview section publishes a static site from a project on this 
 
 When the project is a GitHub.com repository, opening the Deploy tab or pressing Refresh also reads, read-only, the GitHub check runs and commit statuses on the commit the project folder has checked out (its SHA goes to github.com through the Mac's `gh` login). The Preview section says above Deploy preview when any of them failed, when some are still running, when none ran on that commit, or when they couldn't all be read (a commit that was never pushed has none on GitHub). It is a warning only: Deploy preview still works, and it publishes the folder as it is, uncommitted changes included.
 
-Each project has one preview address; Deploy again replaces what it serves. Take down deletes it, and the address stops answering. Every deploy and takedown, and every refusal, is a line in `deploys.jsonl` in Yoke's data folder, with its time, project, address and how to undo it. Deploys are open to invited accounts only while the hosting is shared, and the relay can switch them off.
+Each project has one preview address; Deploy again replaces what it serves. A person can deploy 20 times a day (UTC) and keep 10 previews live at once; Take down frees a place. Take down deletes it, and the address stops answering. Every deploy and takedown, and every refusal, is a line in `deploys.jsonl` in Yoke's data folder, with its time, project, address and how to undo it. Deploys are open to invited accounts only while the hosting is shared, and the relay can switch them off.
 
 Yoke sends the files to its relay, which uploads them to Cloudflare (`relay/src/deploy.ts`); the Mac never holds a Cloudflare credential (`src-tauri/src/site_deploy.rs`).
 
