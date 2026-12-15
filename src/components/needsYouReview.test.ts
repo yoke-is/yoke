@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
 import { needsYouReview, needsYouTasks } from "./needsYouReview";
 const app = vi.hoisted(() => ({ render: vi.fn(), setView: vi.fn() }));
 const board = vi.hoisted(() => ({ landOn: vi.fn(), openBead: vi.fn() }));
@@ -58,4 +59,27 @@ it("keeps the full label as the name and tooltip when only the count shows", () 
   document.body.replaceChildren(needsYouReview("p")!);
   const one = document.querySelector<HTMLButtonElement>(".review-needs-you")!;
   expect([one.querySelector(".needs-count")?.textContent, one.getAttribute("aria-label"), one.title, one.textContent]).toEqual(["1", "1 task needs you", "1 task needs you", "1 task needs you"]);
+});
+
+it("marks the chip with a hand icon so its count doesn't read as the Board tab's badge", () => {
+  data.beadNeedsYou.set("p", new Set(["a"]));
+  data.beadMarks.set("p", new Map([["a", { epic: false }]]));
+  document.body.replaceChildren(needsYouReview("p")!);
+  const start = document.querySelector<HTMLButtonElement>(".review-needs-you")!;
+  expect(start.firstElementChild?.tagName.toLowerCase()).toBe("svg");
+  expect(start.firstElementChild?.getAttribute("aria-hidden")).toBe("true");
+  expect(start.querySelector(".needs-count")?.textContent).toBe("1");
+});
+
+it("puts the stepping controls in their own group, which styles.css lays under the chip, out of the bar's row", () => {
+  data.beadNeedsYou.set("p", new Set(["a", "b"]));
+  data.beadMarks.set("p", new Map([["a", { epic: false }], ["b", { epic: false }]]));
+  document.body.replaceChildren(needsYouReview("p")!);
+  document.querySelector<HTMLButtonElement>(".review-needs-you")!.click();
+  document.body.replaceChildren(needsYouReview("p")!);
+  const stepper = document.querySelector(".needs-you-review > .review-stepper")!;
+  expect([...stepper.children].map((c) => c.textContent || c.getAttribute("aria-label"))).toEqual(["1 of 2", "Previous task", "Next task", "Done"]);
+  const css = readFileSync("src/styles.css", "utf8");
+  expect(css).toMatch(/\.needs-you-review\s*\{[^}]*position:\s*relative/);
+  expect(css).toMatch(/\.needs-you-review \.review-stepper\s*\{[^}]*position:\s*absolute/);
 });
