@@ -94,14 +94,15 @@ try {
         const [a, b] = [await inner.boundingBox(), await outer.boundingBox()];
         assert.ok(a && b && a.x >= b.x - 0.5 && a.x + a.width <= b.x + b.width + 0.5, `${width}px: ${what} ${JSON.stringify(a)} inside ${JSON.stringify(b)}`);
       };
+      await narrow.locator('.composer-wrap').screenshot({ path: `${out}/5-composer-pill-${width}.png` });
       await within(inBox, narrow.locator('.composer-wrap'), 'pill');
       await within(inBox.locator('.attach-x'), narrow.locator('.composer-wrap'), 'its remove button');
-      await narrow.locator('.composer-wrap').screenshot({ path: `${out}/5-composer-pill-${width}.png` });
       await narrow.locator('.vc-send').click();
       const bubble = narrow.locator('.msg.me').last();
       const pillSent = bubble.locator('.paste-pill');
       await pillSent.waitFor();
       await pillSent.scrollIntoViewIfNeeded();
+      await bubble.screenshot({ path: `${out}/6-sent-pill-${width}.png` });
       await within(pillSent, bubble.locator('.bubble'), 'sent pill');
       // Its text, not only its box: a line that can't wrap is cut off with an ellipsis instead.
       for (const part of ['.paste-title', '.paste-start']) {
@@ -110,10 +111,11 @@ try {
           return [el.scrollWidth, el.clientWidth, css.overflow === 'hidden' && css.textOverflow === 'ellipsis'];
         });
         assert.ok(wide <= room + 1 || cut, `${width}px: sent pill's ${part} text is ${wide}px in ${room}px, not cut off with an ellipsis`);
+        // The long first line can't fit at either width: it is the case being checked.
+        if (part === '.paste-start') assert.ok(wide > room + 1, `${width}px: the first line was meant to be cut, ${wide}px in ${room}px`);
       }
-      await bubble.screenshot({ path: `${out}/6-sent-pill-${width}.png` });
     } finally {
-      await narrow.close();
+      await narrow.close().catch(() => {});
     }
   }
   console.log('ok');
