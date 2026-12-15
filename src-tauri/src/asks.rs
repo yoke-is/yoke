@@ -162,7 +162,14 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
     // closing dashes and the question: the prompt began above that one.
     let inside = |i: usize| {
         let above = screen[..i].iter().rev().find(|l| !l.trim().is_empty());
-        rule(&screen[i]) && above.is_some_and(|l| dashes(l))
+        let below = screen[i + 1..].iter().find(|l| !l.trim().is_empty());
+        // With the dashes off screen too, it's the rule with only the question under it: a real
+        // top has a header there.
+        rule(&screen[i])
+            && above.map_or_else(
+                || below.is_some_and(|l| inner(l) == question),
+                |l| dashes(l),
+            )
     };
     let top = (0..first)
         .rfind(|&i| {
@@ -469,9 +476,13 @@ Proceed with the deploy?
         let p = prompt(&whole).unwrap().answerable(claude);
         assert_eq!(p.options.len(), 3);
         assert!(p.subject.contains("1) step 1\n"), "{}", p.subject);
-        let cut = prompt(&whole[9..]).unwrap().answerable(claude);
-        assert!(cut.options.is_empty());
-        assert_eq!(cut.question, "Would you like to proceed?");
+        // Cut inside the plan, at its closing dashes, below them, and at the second rule.
+        let second = whole.iter().rposition(|l| super::rule(l)).unwrap();
+        for from in [9, second - 2, second - 1, second, second + 1] {
+            let cut = prompt(&whole[from..]).unwrap().answerable(claude);
+            assert!(cut.options.is_empty(), "cut at {from}");
+            assert_eq!(cut.question, "Would you like to proceed?");
+        }
     }
 
     #[test]
