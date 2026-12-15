@@ -239,6 +239,9 @@ pub struct KitchenBridge {
     recovery_locks: Mutex<RecoveryLocks>,
     /// Whether each project was idle (`beads::is_idle`) at its latest bead read, and when.
     idle: Mutex<HashMap<String, (bool, Instant)>>,
+    /// Each local project's latest bead list, under the key of the bd store it was read from
+    /// (`beads::store_key`).
+    pub(crate) bead_lists: Mutex<crate::beads::ListCache>,
 }
 
 /// How long a bead read may say a project is idle before its share stops being lent.
@@ -293,6 +296,7 @@ impl KitchenBridge {
             canvas_lock: Mutex::new(()),
             recovery_locks: Mutex::new(HashMap::new()),
             idle: Mutex::new(HashMap::new()),
+            bead_lists: Mutex::new(HashMap::new()),
         }
     }
 
@@ -4748,6 +4752,91 @@ esac
             crate::beads::list(&rig.bridge, &down),
             Err(BridgeError::Unreachable(_))
         ));
+    }
+
+    #[test]
+    fn a_local_bead_list_reruns_bd_only_when_the_store_changes() {
+        let rig = Rig::new();
+        let folder = rig.dir.path().join("proj");
+        let noms = folder.join(".beads/embeddeddolt/proj/.dolt/noms");
+        fs::create_dir_all(&noms).unwrap();
+        fs::write(noms.join("manifest"), "root-1").unwrap();
+        fs::write(noms.join("journal"), "a").unwrap();
+        let embedded = r#"{"backend":"dolt","dolt_mode":"embedded"}"#;
+        fs::write(folder.join(".beads/metadata.json"), embedded).unwrap();
+        let p = rig.project(LOCAL, "chef", folder.to_str().unwrap());
+        let lists = || {
+            rig.calls()
+                .iter()
+                .filter(|c| c.first().is_some_and(|a| a == "list"))
+                .count()
+        };
+        let first = crate::beads::list(&rig.bridge, &p).unwrap();
+        assert_eq!(crate::beads::list(&rig.bridge, &p).unwrap(), first);
+        assert_eq!(lists(), 1, "an unchanged store reuses the last list");
+        rig.bridge.idle.lock().unwrap().clear();
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        assert!(
+            rig.bridge.idle.lock().unwrap().contains_key(&p.id),
+            "a reused list still records whether the project is idle"
+        );
+        // Dolt touches the manifest's mtime on plain reads; that alone isn't a change.
+        let f = fs::File::options()
+            .write(true)
+            .open(noms.join("manifest"))
+            .unwrap();
+        f.set_modified(std::time::SystemTime::now() + Duration::from_secs(60))
+            .unwrap();
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        assert_eq!(lists(), 1, "a new mtime alone is not a change");
+        fs::write(noms.join("journal.idx"), "reindexed").unwrap();
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        assert_eq!(lists(), 1, "a rewritten journal index is not a change");
+        fs::write(noms.join("manifest"), "root-2").unwrap();
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        assert_eq!(lists(), 2, "a new manifest runs bd");
+        fs::write(noms.join("journal"), "ab").unwrap();
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        assert_eq!(lists(), 3, "a longer journal runs bd");
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        assert_eq!(lists(), 3);
+        fs::write(folder.join(".beads/config.yaml"), "issue-prefix: p").unwrap();
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        assert_eq!(lists(), 4, "a config change runs bd");
+
+        // Moved to a Dolt server: the embedded folder left behind isn't the data any more.
+        let server = r#"{"backend":"dolt","dolt_mode":"server"}"#;
+        fs::write(folder.join(".beads/metadata.json"), server).unwrap();
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        assert_eq!(lists(), 6, "a server-mode store runs bd every time");
+        fs::write(folder.join(".beads/metadata.json"), embedded).unwrap();
+
+        let plain = rig.dir.path().join("plain");
+        fs::create_dir_all(&plain).unwrap();
+        let q = rig.project(LOCAL, "chef", plain.to_str().unwrap());
+        crate::beads::list(&rig.bridge, &q).unwrap();
+        crate::beads::list(&rig.bridge, &q).unwrap();
+        assert_eq!(lists(), 8, "without an embedded store bd runs every time");
+
+        fs::write(folder.join(".beads/redirect"), "../elsewhere/.beads").unwrap();
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        assert_eq!(lists(), 10, "a redirected store isn't the one read here");
+    }
+
+    #[test]
+    fn a_remote_bead_list_always_runs_bd() {
+        let rig = Rig::new();
+        let folder = rig.dir.path().join("proj");
+        let noms = folder.join(".beads/embeddeddolt/proj/.dolt/noms");
+        fs::create_dir_all(&noms).unwrap();
+        fs::write(noms.join("manifest"), "root-1").unwrap();
+        let p = rig.project("box", "chef", folder.to_str().unwrap());
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        let lists = rig.calls().iter().filter(|c| c[0] == "list").count();
+        assert_eq!(lists, 2, "a remote store can't be checked from here");
     }
 
     #[test]

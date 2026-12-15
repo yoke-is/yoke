@@ -23,7 +23,7 @@ try {
   await page.getByText("Assigned to Me.").waitFor();
   await page.screenshot({ path: `${out}/2-assigned.png` });
   await pick.selectOption({ label: "+ Invite people" });
-  await page.locator('[role="dialog"][aria-label="Invite people"]').waitFor();
+  await page.locator('[role="dialog"][aria-label="Share this Project"]').waitFor();
   assert.equal(await pick.inputValue(), "Me", "the invite leaves the assignee as it was");
   await page.screenshot({ path: `${out}/3-invite.png` });
 } finally {

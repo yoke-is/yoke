@@ -49,6 +49,35 @@ it("deploys once, shows the new address, and shows the relay's reason when refus
   sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.click();
   await vi.waitFor(() => expect(sitePreview(p)!.querySelector("[role=alert]")?.textContent).toBe("Everything is stopped. Resume to deploy a preview."));
 });
+it("says how many files the deploy skipped, and which", () => {
+  const live = { local: true, site: "dist", live: "https://ydp-1.yoke-is.workers.dev" };
+  const one = previewSection({ ...idle, value: live, skipped: ["/credentials.js"] }, vi.fn(), vi.fn())!;
+  expect(one.querySelector(".deploy-skipped")!.textContent).toBe("1 file skipped because it looks private: /credentials.js");
+  const two = previewSection({ ...idle, value: live, skipped: ["/a.pem", "/secrets/t.txt"] }, vi.fn(), vi.fn())!;
+  expect(two.querySelector(".deploy-skipped")!.textContent).toBe("2 files skipped because they look private: /a.pem, /secrets/t.txt");
+  expect(previewSection({ ...idle, value: live, skipped: [] }, vi.fn(), vi.fn())!.querySelector(".deploy-skipped")).toBeNull();
+});
+it("keeps the skipped files from the deploy's answer, and drops them on take down", async () => {
+  const p = { id: "site-skipped" } as Project;
+  vi.mocked(call).mockImplementation(async (cmd: string) => cmd === "site_deploy_state"
+    ? { local: true, site: "dist", live: null }
+    : cmd === "site_deploy"
+      ? { at: 1, project: "site-skipped", action: "deploy", ok: true, url: "https://ydp-3.yoke-is.workers.dev", skipped: ["/credentials.js"] }
+      : { at: 2, project: "site-skipped", action: "take_down", ok: true });
+  sitePreview(p);
+  await vi.waitFor(() => expect(sitePreview(p)?.querySelector(".deploy-site")).toBeTruthy());
+  sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.click();
+  await vi.waitFor(() => expect(sitePreview(p)!.querySelector(".deploy-skipped")?.textContent).toContain("1 file skipped"));
+  sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-take-down")!.click();
+  await vi.waitFor(() => expect(sitePreview(p)!.querySelector(".deploy-live")).toBeNull());
+  expect(sitePreview(p)!.querySelector(".deploy-skipped")).toBeNull();
+});
+it("shows what a preview deployed earlier left out, on a fresh read", async () => {
+  const p = { id: "site-earlier" } as Project;
+  vi.mocked(call).mockResolvedValue({ local: true, site: "dist", live: "https://ydp-4.yoke-is.workers.dev", skipped: ["/secrets/t.txt"] });
+  sitePreview(p);
+  await vi.waitFor(() => expect(sitePreview(p)?.querySelector(".deploy-skipped")?.textContent).toBe("1 file skipped because it looks private: /secrets/t.txt"));
+});
 it("shows a failed read, and reads again when Refresh asks", async () => {
   const p = { id: "site-retry" } as Project;
   vi.mocked(call).mockRejectedValueOnce({ kind: "preparing" }).mockResolvedValue({ local: true, site: "dist", live: null });

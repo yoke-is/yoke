@@ -36,7 +36,7 @@ function backend(room: unknown = null, as: typeof ANA = ANA) {
     if (cmd === "auth_sign_out") return (who = null);
     if (cmd === "room_view") return room;
     if (cmd === "room_create") return { online: true, hold: false, members: [], held: [] };
-    if (cmd === "room_invite") return "https://yoke.is/join/r#k=x";
+    if (cmd === "room_link") return { id: "l1", role: "collaborator", url: "https://yoke.is/join/r#k=x&i=s", created: 1, joined: 0 };
     if (cmd === "guest_join") return { room: "r", member: "user_1", name: "Ana Lee", outbox: [] };
     return null;
   });
@@ -76,29 +76,33 @@ describe("sign-in", () => {
     expect(calls()).toContain("room_create");
   });
 
-  it("puts Sign in before Invite, then copies the link", async () => {
+  it("puts Sign in before a secret link, then copies it", async () => {
     const copy = vi.fn();
     vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
     await loadRoom({ online: true, hold: false, members: [], held: [] }, "p2");
-    click(roomFacts({ ...project, id: "p2" }), "Copy invite link");
-    expect(calls()).not.toContain("room_invite");
+    roomFacts({ ...project, id: "p2" });
+    await settle();
+    click(roomFacts({ ...project, id: "p2" }), "Create secret link");
+    expect(calls()).not.toContain("room_link");
     await signInFromStep("Share the Site project");
-    expect(copy).toHaveBeenCalledWith("https://yoke.is/join/r#k=x");
+    await settle();
+    expect(copy).toHaveBeenCalledWith("https://yoke.is/join/r#k=x&i=s");
   });
 
-  it("Share from a card's canvas: outside a room it offers Create room first; in one, the link opens on that card", async () => {
+  it("Share from a card's canvas: outside a room it offers Create room first; in one, the first card's link opens on that card", async () => {
     await loadRoom(null, "p8");
     const outside = roomFacts({ ...project, id: "p8" }, "t-1");
     expect([...outside.querySelectorAll("button")].map((x) => x.textContent)).toEqual(["Invite someone to this project"]);
     const copy = vi.fn();
     vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
     await loadRoom({ online: true, hold: false, members: [], held: [] }, "p9");
-    click(roomFacts({ ...project, id: "p9" }, "t-1"), "Copy invite link");
+    roomFacts({ ...project, id: "p9" }, "t-1");
+    await settle();
+    click(roomFacts({ ...project, id: "p9" }, "t-1"), "Create secret link");
     if (signInOverlay()) await signInFromStep("Share the Site project");
     await settle();
-    expect(app.call).toHaveBeenCalledWith("room_invite", { id: "p9", name: "Site", bead: "t-1", role: "collaborator" });
-    expect(copy).toHaveBeenCalled();
-    expect(roomFacts({ ...project, id: "p9" }, "t-1").querySelector(".room-note")!.textContent).toContain("It opens on t-1 and its canvases.");
+    expect(app.call).toHaveBeenCalledWith("room_link", { id: "p9", role: "owner", name: "Site" });
+    expect(copy).toHaveBeenCalledWith("https://yoke.is/join/r#k=x&i=s&b=t-1");
   });
 
   it("joins an invite naming a card and opens the board on it; a link without one stays in the chat", async () => {
