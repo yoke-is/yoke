@@ -1698,6 +1698,12 @@ fn share_notice(
         return None;
     }
     let now = match &after {
+        // Told without lending, so idle projects coming and going don't send notices; the
+        // preamble names any points lent.
+        Some(share) if share.percent > 0 => format!(
+            "{}- That is the base share, before any lending: while other projects have nothing for their agents to do, they may lend this project more, and your instructions say how much.\n",
+            share.preamble()
+        ),
         Some(share) => share.preamble(),
         None => "- No share of agents applies to this project any more: it is not paused or capped by a split.\n".into(),
     };
@@ -4066,6 +4072,11 @@ esac
         );
         assert_eq!(n[2].0, "chef");
         assert!(n[2].1.contains("100% of the 10 agents"), "{}", n[2].1);
+        assert!(
+            n[2].1.contains("base share, before any lending"),
+            "{}",
+            n[2].1
+        );
         assert_eq!(n[3].0, "site");
         assert!(n[3].1.contains("0%, which pauses it"), "{}", n[3].1);
 
