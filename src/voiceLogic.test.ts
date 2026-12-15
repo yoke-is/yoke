@@ -51,6 +51,11 @@ describe("voiceLogic", () => {
     expect(resolveSpeed(choices({ defSpeed: 1.5, speed: 0.75 }), key)).toBe(0.75);
   });
 
+  it("holds a hand-edited speed to 0.75x–2x", () => {
+    expect(resolveSpeed(choices({ speed: 99 }), key)).toBe(2);
+    expect(resolveSpeed(choices({ defSpeed: 0.1 }), key)).toBe(0.75);
+  });
+
   it("offers the speeds the menu shows", () => {
     expect(SPEEDS.map(speedLabel)).toEqual(["0.75x", "1x", "1.25x", "1.5x", "1.75x", "2x"]);
   });

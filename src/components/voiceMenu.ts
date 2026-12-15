@@ -4,7 +4,7 @@
 import { render, state } from "../app";
 import { button, h } from "../dom";
 import { agentKey, defaultVoiceLabel, groupVoices, readAloudOffered, resolveSpeed, resolveVoice, SOURCE, SPEEDS, speedLabel } from "../voiceLogic";
-import { ensureVoices, setAgentSpeed, setAgentVoice, voicePreview, voices } from "../voices";
+import { ensureVoices, refreshVoices, setAgentSpeed, setAgentVoice, voicePreview, voices } from "../voices";
 import { menuItem, menuNote } from "./rowMenu";
 
 /** The agent whose Voice submenu is open, by its key. */
@@ -26,12 +26,13 @@ function previewButton(label: string, voice: string | null, rate: number): HTMLE
   return b;
 }
 
-/** The menu entries for the agent `cook` (shown as `shown`), or none when read-aloud isn't on offer. */
+/** The menu entries for the agent `cook` (shown as `shown`), or none when read-aloud isn't on
+ *  offer: for a guest, with AI Enabled off, without Mac voices, or before a player can read. */
 export function readAloudItems(project: string, cook: string, shown: string): HTMLElement[] {
   if (state.role === "guest") return [];
   ensureVoices();
   const { choices, list, ai } = voices;
-  if (!choices || !list?.length || !readAloudOffered(ai)) return [];
+  if (!choices || !list?.length || !readAloudOffered(ai) || !voicePreview()) return [];
   const key = agentKey(project, cook);
   const own = choices.voices[SOURCE]?.agents[key];
   const ownSpeed = choices.speed.agents[key];
@@ -43,6 +44,7 @@ export function readAloudItems(project: string, cook: string, shown: string): HT
     [h("span", { class: "menu-label" }, "Voice"), h("span", { class: "voice-current" }, current?.name ?? "Mac voice"), h("span", { class: "chev", "aria-hidden": "true" }, open ? "▾" : "▸")],
     () => {
       openVoices = open ? null : key;
+      if (!open) void refreshVoices();
       render();
     },
     "voice-toggle",
@@ -54,12 +56,16 @@ export function readAloudItems(project: string, cook: string, shown: string): HT
   const items: HTMLElement[] = [menuNote("Read aloud"), toggle];
   if (open) {
     const sub = h("div", { class: "voice-sub", role: "menu", "aria-label": `Voice for ${shown}` });
-    const def = radio(menuItem(defaultVoiceLabel(choices, list), () => void setAgentVoice(project, cook, null, shown)), !own);
+    const pickVoice = (voice: string | null) => {
+      openVoices = null;
+      void setAgentVoice(project, cook, voice, shown);
+    };
+    const def = radio(menuItem(defaultVoiceLabel(choices, list), () => pickVoice(null)), !own);
     sub.append(h("div", { class: "voice-row" }, def, previewButton("Preview the default voice", null, rate)));
     for (const g of groupVoices(list)) {
       sub.append(h("span", { class: "menu-note voice-accent", role: "none" }, g.label));
       for (const v of g.voices) {
-        const pick = radio(menuItem(v.name, () => void setAgentVoice(project, cook, v.id, shown)), own === v.id);
+        const pick = radio(menuItem(v.name, () => pickVoice(v.id)), own === v.id);
         sub.append(h("div", { class: "voice-row" }, pick, previewButton(`Preview ${v.name}`, v.id, rate)));
       }
     }

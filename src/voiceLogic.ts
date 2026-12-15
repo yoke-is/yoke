@@ -67,8 +67,10 @@ export function resolveVoice(c: VoiceChoices, key: string, list: MacVoice[]): Ma
   return null;
 }
 
+/** Held to 0.75x–2x, since voices.json can be edited by hand. */
 export function resolveSpeed(c: VoiceChoices, key: string): number {
-  return c.speed.agents[key] ?? c.speed.default ?? 1;
+  const s = c.speed.agents[key] ?? c.speed.default ?? 1;
+  return Number.isFinite(s) ? Math.min(SPEEDS[SPEEDS.length - 1], Math.max(SPEEDS[0], s)) : 1;
 }
 
 export function speedLabel(speed: number): string {
