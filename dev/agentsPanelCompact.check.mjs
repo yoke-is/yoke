@@ -36,6 +36,19 @@ try {
   assert.equal(await open.locator('.name').first().textContent(), name);
   await open.locator('.peek, .task-pill').first().waitFor();
   await panel.screenshot({ path: `${out}/agents-one-open.png` });
+  // Beside an open name, the role and model give way: the name is never cut, and they stay on one line.
+  for (const width of [760, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 860 });
+    const fit = await open.locator('.who').evaluate((who) => {
+      const name = who.querySelector('.name .label') ?? who.querySelector('.name');
+      const role = who.querySelector('.role');
+      const tall = (e) => e.getBoundingClientRect().height;
+      return { nameCut: name.scrollWidth > name.clientWidth, oneLine: !role || tall(role) < tall(name) * 1.5, role: role?.textContent };
+    });
+    assert.ok(fit.role, `role shown at ${width}px`);
+    assert.equal(fit.nameCut, false, `name cut at ${width}px`);
+    assert.ok(fit.oneLine, `role wraps at ${width}px: ${fit.role}`);
+  }
   console.log(JSON.stringify({ agents: n, closedHeights: heights.map(Math.round), held, opened: name }));
   assert.deepEqual(errors, []);
 } finally {

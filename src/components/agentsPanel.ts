@@ -163,7 +163,7 @@ function row(p: Project, a: AgentState): HTMLElement {
     left !== null
       ? h("span", { class: "mark" }, mark, h("span", { class: "count", "aria-hidden": "true" }, countdownRing(left / autoRetire.delayMs), h("span", { class: "n", "data-retires-at": at, "data-show": "ring" }, retireText(left, true))))
       : mark,
-    h("span", { class: "who" }, caret(p.id, a.name, shown, opened), nameCell(p, a.name, shown, sous), opened && (r.role || model) ? h("span", { class: "role" }, [r.role, model].filter(Boolean).join(" · ")) : null),
+    h("span", { class: "who" }, caret(p.id, a.name, shown, opened), nameCell(p, a.name, shown, sous), opened && (r.role || model) ? roleText([r.role, model].filter(Boolean).join(" · ")) : null),
     h("span", { class: "acts" }, more?.button),
     pill,
     more?.menu,
@@ -241,6 +241,11 @@ let editing: { project: string; cook: string; form: HTMLFormElement } | null = n
  * The name, a button that renames it: a name kept in Yoke (the Concierge's is
  * the project's, any other agent's its own); kitchen's name stays in the tooltip.
  */
+/** The role and model beside an open agent's name; the whole text on hover when it's cut short. */
+function roleText(text: string): HTMLElement {
+  return h("span", { class: "role", title: text }, text);
+}
+
 function nameCell(p: Project, cook: string, shown: string, sous: boolean): HTMLElement {
   if (editing && editing.project === p.id && editing.cook === cook) return editing.form;
   const kitchen = shown === cook ? "" : `Agent name: ${cook}`;

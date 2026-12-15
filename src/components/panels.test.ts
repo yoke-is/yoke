@@ -129,6 +129,8 @@ describe("agents panel", () => {
   it("shows the model and effort kitchen started an agent with beside its role, and nothing for the runtime's own", async () => {
     const el = await panel();
     expect(row(el, "app").querySelector(".role")!.textContent).toBe("eng · Opus, high effort");
+    // A narrow panel cuts it short; the whole text is still there on hover.
+    expect(row(el, "app").querySelector(".role")!.getAttribute("title")).toBe("eng · Opus, high effort");
     expect(row(el, "rev").querySelector(".role")!.textContent).toBe("reviewer");
   });
 
