@@ -1522,7 +1522,12 @@ pub(crate) mod tests {
             op: "sync2".into(),
             ..update.clone()
         };
-        for (seq, p) in [(1, &update), (2, &answer), (3, &ask)] {
+        let list = Part {
+            doc: "b-1".into(),
+            op: "list".into(),
+            ..update.clone()
+        };
+        for (seq, p) in [(1, &update), (2, &answer), (3, &ask), (4, &list)] {
             h.on_frame(from_guest(&h, seq, p), &sous, &sam());
         }
         let took: Vec<_> = h
@@ -1531,9 +1536,15 @@ pub(crate) mod tests {
             .into_iter()
             .map(|p| (p.part.op, p.role))
             .collect();
-        assert_eq!(took, [("sync1".to_string(), RoomRole::Viewer)]);
+        assert_eq!(
+            took,
+            [
+                ("sync1".to_string(), RoomRole::Viewer),
+                ("list".to_string(), RoomRole::Viewer)
+            ]
+        );
         let out = h.on_frame(
-            send(&h, 4, "m1", "c1", serde_json::json!({"text": "hi"})),
+            send(&h, 5, "m1", "c1", serde_json::json!({"text": "hi"})),
             &sous,
             &sam(),
         );
