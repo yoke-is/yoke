@@ -10,11 +10,11 @@
 
 use crate::canvas_room::{Cursor, Part, Seen};
 use crate::chat::Event;
-use crate::room::{Ack, Answer, Frame, GuestAsk, OwnerAsk, HOST, NOT_A_MESSAGE};
+use crate::room::{Ack, Answer, Frame, GuestAsk, OwnerAsk, HOST, NOT_A_MESSAGE, VIEWER_ONLY};
 use crate::seal::{valid_id, RoomKey, Sender};
 use crate::store::{KitchenRef, Project};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -318,6 +318,14 @@ pub struct GuestRoom {
     /// An Owner's asks of the host, until the window takes each answer. Kept in memory only:
     /// the window waits on each, so after a quit nothing is waiting.
     asks: Vec<Asking>,
+    /// Library asks' parts, until the socket sends them.
+    library_out: Vec<Frame>,
+    /// The host's Library answers coming in, and each whole answer by request until taken.
+    library_in: crate::library_room::Assembler,
+    library_waiting: HashSet<String>,
+    library_done: HashMap<String, Result<crate::library_room::Message, String>>,
+    /// When the last part of a Library answer came in.
+    library_seen: Option<Instant>,
 }
 
 /// An Owner's ask on its way to the host, and the host's answer once it comes.
@@ -340,6 +348,13 @@ fn sentence(s: String) -> String {
 
 /// How long an Owner's ask waits for the host's app before giving up.
 pub const ASK_WAIT: Duration = Duration::from_secs(20);
+
+/// How long a Library ask waits with no part of the host's answer coming in.
+const LIBRARY_QUIET: Duration = Duration::from_secs(30);
+
+/// Why a guest's Library can't be shown or added to.
+const LIBRARY_OFFLINE: &str =
+    "The host's Yoke has to be open and online to show its Library; try again.";
 
 /// What the guest says when the host answers an ask with the wrong kind of answer.
 const OTHER_ANSWER: &str = "The host answered with something else; try again.";
@@ -434,6 +449,11 @@ impl GuestRoom {
             on_canvas: None,
             cursors_in: Vec::new(),
             cursor_out: None,
+            library_out: Vec::new(),
+            library_in: crate::library_room::Assembler::default(),
+            library_waiting: HashSet::new(),
+            library_done: HashMap::new(),
+            library_seen: None,
             asks: Vec::new(),
         })
     }
@@ -710,6 +730,11 @@ impl GuestRoom {
         // Not sent in bulk later: the sync after the reconnect brings what they carried.
         self.canvas_out.clear();
         self.cursor_out = None;
+        // The host's answer can't come on a socket that's gone: the window's wait ends now.
+        self.library_out.clear();
+        for req in std::mem::take(&mut self.library_waiting) {
+            self.library_done.insert(req, Err(LIBRARY_OFFLINE.into()));
+        }
     }
 
     pub fn removed(&mut self) {
@@ -795,6 +820,11 @@ impl GuestRoom {
             return;
         }
         match f.kind.as_str() {
+            "presence" if crate::library_room::is_library(&body) => {
+                self.host_seen = Some(now);
+                self.on_library(&body, now);
+                return;
+            }
             "presence" => {
                 if let Some((id, v)) = self.open_body::<serde_json::Value>("presence", &body) {
                     self.host_seen = Some(now);
@@ -934,7 +964,66 @@ impl GuestRoom {
     fn take_canvas_out(&mut self) -> Vec<Frame> {
         let mut out = std::mem::take(&mut self.canvas_out);
         out.extend(self.cursor_out.take());
+        out.append(&mut self.library_out);
         out
+    }
+
+    /// Seal a Library ask for the socket; its request id, to wait on. A Viewer adds nothing.
+    pub fn queue_library(
+        &mut self,
+        ask: &crate::library_room::Ask,
+        payload: &[u8],
+    ) -> Result<String, String> {
+        if self.j.removed {
+            return Err(self.ended().into());
+        }
+        if self.j.access == crate::room::RoomRole::Viewer
+            && matches!(ask, crate::library_room::Ask::Add { .. })
+        {
+            return Err(format!("{VIEWER_ONLY}."));
+        }
+        if !self.connected || !self.j.admitted || !self.host_online(Instant::now()) {
+            return Err(LIBRARY_OFFLINE.into());
+        }
+        let req = crate::library_room::new_req();
+        let frames =
+            crate::library_room::seal(&self.key, Sender::Guest, &self.j.room, &req, ask, payload)?;
+        self.library_out.extend(frames);
+        self.library_waiting.insert(req.clone());
+        Ok(req)
+    }
+
+    /// The host's whole answer to Library request `req`, once it is in.
+    pub fn library_answer(
+        &mut self,
+        req: &str,
+    ) -> Option<Result<crate::library_room::Message, String>> {
+        self.library_done.remove(req)
+    }
+
+    pub fn forget_library(&mut self, req: &str) {
+        self.library_waiting.remove(req);
+        self.library_done.remove(req);
+    }
+
+    /// A part of the host's Library answer: kept only for a request this window is waiting on.
+    fn on_library(&mut self, body: &str, now: Instant) {
+        let p = match crate::library_room::open(&self.key, Sender::Host, &self.j.room, body) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("yoke: a Library part from the host was refused: {e}");
+                return;
+            }
+        };
+        if !self.library_waiting.contains(&p.req) {
+            return;
+        }
+        let req = p.req.clone();
+        self.library_seen = Some(now);
+        if let Some(done) = self.library_in.take(&req, p, now) {
+            self.library_waiting.remove(&req);
+            self.library_done.insert(req, done);
+        }
     }
 
     /// What to send now, in order: canvas edits, then messages not yet sent (with their ids).
@@ -1440,6 +1529,35 @@ impl Guest {
         Ok(())
     }
 
+    /// Ask the host's app for its Library and wait for the answer: as long as its parts keep
+    /// coming, so a big item isn't cut off, and until the host has been quiet a while.
+    pub fn library(
+        &self,
+        id: &str,
+        ask: &crate::library_room::Ask,
+        payload: &[u8],
+    ) -> Result<(crate::library_room::Reply, Vec<u8>), String> {
+        use crate::library_room::Reply;
+        let req = self.with(id, |r| r.queue_library(ask, payload))??;
+        let start = Instant::now();
+        loop {
+            if let Some(a) = self.with(id, |r| r.library_answer(&req))? {
+                let (header, payload) = a.map_err(sentence)?;
+                return match serde_json::from_slice::<Reply>(&header) {
+                    Ok(Reply::Refused { error }) => Err(sentence(error)),
+                    Ok(reply) => Ok((reply, payload)),
+                    Err(_) => Err(OTHER_ANSWER.into()),
+                };
+            }
+            let heard = self.with(id, |r| r.library_seen)?.filter(|&t| t > start);
+            if heard.unwrap_or(start).elapsed() >= LIBRARY_QUIET {
+                let _ = self.with(id, |r| r.forget_library(&req));
+                return Err(LIBRARY_OFFLINE.into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
     /// Ask the host's app to do something for this Owner and wait up to `wait` for its answer.
     pub fn ask_host(&self, ask: OwnerAsk, wait: Duration) -> Result<Answer, String> {
         let id = self.with("", |r| r.ask(ask))??;
@@ -1542,7 +1660,7 @@ fn hello_access(v: &serde_json::Value) -> Option<crate::room::RoomRole> {
 mod tests {
     use super::*;
     use crate::room::tests::{host_room, sam, FakeSous};
-    use crate::room::{invite_link, HostRoom};
+    use crate::room::{invite_link, HostRoom, RoomRole};
 
     const ROOM: &str = "0123456789abcdef0123456789abcdef";
 
@@ -2040,6 +2158,130 @@ mod tests {
         assert_eq!(kinds, ["yjs", "send"]);
         let id = g.unacked()[0].0.clone();
         assert!(g.outgoing(&HashSet::from([id])).is_empty(), "nothing twice");
+    }
+
+    /// A guest's Library ask, through the relay to the host and its answer back.
+    fn library_round(
+        h: &mut HostRoom,
+        g: &mut GuestRoom,
+        relay: &dyn crate::room::Members,
+        ask: crate::library_room::Ask,
+        payload: &[u8],
+    ) -> Result<(crate::library_room::Reply, Vec<u8>), String> {
+        use crate::library_room::Reply;
+        let req = g.queue_library(&ask, payload)?;
+        let sous = FakeSous::default();
+        let mut back = Vec::new();
+        for f in relayed(g.take_canvas_out(), "m1", &mut 0) {
+            assert!(
+                !f.body.as_deref().unwrap().contains("meeting notes"),
+                "sealed"
+            );
+            back.extend(h.on_frame(f, &sous, relay));
+        }
+        for f in relayed(back, HOST, &mut 0) {
+            g.on_frame(f, Instant::now());
+        }
+        let (header, bytes) = g.library_answer(&req).expect("answered")?;
+        match serde_json::from_slice(&header).unwrap() {
+            Reply::Refused { error } => Err(error),
+            r => Ok((r, bytes)),
+        }
+    }
+
+    fn role(r: RoomRole) -> crate::room::tests::FakeMembers {
+        crate::room::tests::FakeMembers(vec![crate::room::Member {
+            id: "m1".into(),
+            name: "Sam".into(),
+            admitted: true,
+            role: r,
+        }])
+    }
+
+    #[test]
+    fn a_guest_sees_the_hosts_library_and_adds_to_it_only_as_their_role_allows() {
+        use crate::library::{Kind, Library, NewItem};
+        use crate::library_room::{Ask, Reply};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let sous = FakeSous::default();
+        let viewer = role(RoomRole::Viewer);
+        h.admit("m1", &sous, &viewer).1.unwrap();
+        let lib = Library::of(&d.path().join("host"), "P").unwrap();
+        let kept = lib
+            .add(
+                NewItem {
+                    kind: Some(Kind::Text),
+                    text: Some("meeting notes".into()),
+                    ..NewItem::default()
+                },
+                "DROdio",
+                1,
+            )
+            .unwrap();
+        g.hello(true, None, Some(RoomRole::Viewer));
+        // The host's Yoke has to be online first.
+        assert!(g.queue_library(&Ask::List {}, &[]).is_err());
+        for f in relayed(vec![h.presence()], HOST, &mut 0) {
+            g.on_frame(f, Instant::now());
+        }
+        // A Viewer lists and opens items.
+        let (r, _) = library_round(&mut h, &mut g, &viewer, Ask::List {}, &[]).unwrap();
+        assert!(matches!(r, Reply::Items { items } if items == [kept.clone()]));
+        let get = Ask::Get {
+            item: kept.id.clone(),
+        };
+        let (r, bytes) = library_round(&mut h, &mut g, &viewer, get, &[]).unwrap();
+        assert_eq!(
+            (r, bytes),
+            (
+                Reply::Content {
+                    mime: "text/plain".into()
+                },
+                b"meeting notes".to_vec()
+            )
+        );
+        // A Viewer adds nothing: its own Yoke won't ask, and the host refuses one that does.
+        let add = || Ask::Add {
+            kind: Kind::Text,
+            title: "Sam's".into(),
+            mime: String::new(),
+            url: None,
+        };
+        assert!(library_round(&mut h, &mut g, &viewer, add(), b"x").is_err());
+        g.j.access = RoomRole::Collaborator;
+        let err = library_round(&mut h, &mut g, &viewer, add(), b"x").unwrap_err();
+        assert_eq!(err, crate::room::VIEWER_ONLY);
+        // The host's record says Collaborator (a role raised needs the host's Admit again), but
+        // the relay says Viewer as of now: refused.
+        h.refresh(&role(RoomRole::Collaborator)).unwrap();
+        h.admit("m1", &sous, &role(RoomRole::Collaborator))
+            .1
+            .unwrap();
+        let err = library_round(&mut h, &mut g, &viewer, add(), b"x").unwrap_err();
+        assert_eq!(err, crate::room::VIEWER_ONLY);
+        assert_eq!(lib.list().unwrap().len(), 1);
+        // Made a Collaborator on the relay and let in again by the host: their add is kept
+        // under their name.
+        let collab = role(RoomRole::Collaborator);
+        h.refresh(&collab).unwrap();
+        h.admit("m1", &sous, &collab).1.unwrap();
+        let (r, _) = library_round(&mut h, &mut g, &collab, add(), b"their notes").unwrap();
+        let Reply::Added { item } = r else {
+            panic!("{r:?}")
+        };
+        assert_eq!(
+            (item.added_by.as_str(), item.title.as_str()),
+            ("Sam", "Sam's")
+        );
+        assert_eq!(lib.bytes(&item.id).unwrap().1, b"their notes");
+        // Removed by the host: their asks go unanswered.
+        h.room.revoked.push("m1".into());
+        let req = g.queue_library(&Ask::List {}, &[]).unwrap();
+        for f in relayed(g.take_canvas_out(), "m1", &mut 0) {
+            assert!(h.on_frame(f, &sous, &collab).is_empty());
+        }
+        assert!(g.library_answer(&req).is_none());
     }
 
     #[test]

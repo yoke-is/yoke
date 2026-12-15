@@ -79,10 +79,10 @@ export function sidebar(): HTMLElement {
   );
 }
 
-/** Opens the selected project's Library. It is kept on the host's Mac, so a guest has none yet. */
+/** Opens the selected project's Library. It is kept on the host's Mac; a guest's app asks it over the room. */
 function libraryRow(): HTMLElement | null {
   const p = selectedProject();
-  if (!p || state.role === "guest") return null;
+  if (!p) return null;
   const row = button([icon(Library), "Library"], () => {
     if (state.mode.kind !== "view") state.mode = { kind: "view" };
     setView("library");
