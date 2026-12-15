@@ -29,7 +29,7 @@ export function markdown(text: string, decorate: Decorate = (t) => [t], codeActi
   let images = 0;
   let pastes = 0;
   const rendered = parseMarkdown(text).map((b, index) => {
-    if (b.kind === "code" && b.lang === PASTED) return sentPaste(b.text, ++pastes, scope || `${state.selected ?? "window"}:${index}`);
+    if (b.kind === "code" && b.lang === PASTED) return sentPaste(b.text, ++pastes, scope);
     if (b.kind === "table") return markdownTable(b, inl);
     if (b.kind === "image") return messageImage(b.src, b.alt, imageTools, ++images);
     if (b.kind === "p") return h("p", {}, ...inl(b.inline));

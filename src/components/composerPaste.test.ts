@@ -1,8 +1,11 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+let sendFails = false;
+const q = { id: "q", name: "Site", folder: "/s", kitchen: { host: "local", name: "site" }, chief: "AD" };
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
+  if (cmd === "chat_send" && sendFails) throw { kind: "send", message: "offline" };
   if (cmd === "chat_send") return { type: "sent", id: "m1", at: Date.now(), text: a!.text, to: "p", label: "AD" };
   return null;
 });
@@ -16,7 +19,7 @@ const app = {
   showNotice: vi.fn(),
   statusWriter: vi.fn(),
   selectedProject: () => p,
-  state: { role: "host", projects: [p], selected: "p" as string | null, status: new Map<string, unknown>(), beads: new Map(), mode: { kind: "view" } },
+  state: { role: "host", projects: [p, q], selected: "p" as string | null, status: new Map<string, unknown>(), beads: new Map(), mode: { kind: "view" } },
 };
 vi.mock("../app", () => app);
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
@@ -51,6 +54,7 @@ async function setup() {
 describe("a long paste in the composer", () => {
   beforeEach(() => {
     vi.resetModules();
+    sendFails = false;
     call.mockClear();
     store.clear();
     document.body.replaceChildren();
@@ -112,6 +116,31 @@ describe("a long paste in the composer", () => {
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(document.activeElement?.classList.contains("paste-open")).toBe(true);
+  });
+
+  it("stays when the message couldn't be sent, and belongs to the project it was pasted in", async () => {
+    const { composer } = await import("./composer");
+    const { send } = await setup();
+    sendFails = true;
+    paste(LONG);
+    send().click();
+    await flush();
+    expect(call).toHaveBeenCalledWith("chat_send", expect.anything());
+    expect(document.querySelector(".paste-pill")).not.toBeNull();
+    // Another project's box has no pill; coming back shows it again.
+    document.body.replaceChildren(composer(q as never));
+    await flush();
+    expect(document.querySelector(".paste-pill")).toBeNull();
+    document.body.replaceChildren(composer(p as never));
+    await flush();
+    expect(document.querySelector(".paste-title")!.textContent).toBe("Pasted text #1 · 30 lines");
+  });
+
+  it("turns Windows line endings into plain ones", async () => {
+    await setup();
+    paste(LONG.replace(/\n/g, "\r\n"));
+    document.querySelector<HTMLButtonElement>(".paste-open")!.click();
+    expect(document.querySelector(".paste-body")!.textContent).toBe(LONG);
   });
 
   it("can be removed, and two pastes are numbered and sent in order", async () => {
