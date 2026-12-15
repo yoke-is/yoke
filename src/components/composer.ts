@@ -26,6 +26,8 @@ import { encodeReply, type ReplyReference } from "../replyLogic";
 import { sourceAnchor } from "../replySources";
 import { replyQuote } from "./replyQuote";
 import { knownMentions, showInChat } from "./chatView";
+import { isLongPaste, withPastes } from "../pasteLogic";
+import { pastedPill } from "./pastedPill";
 
 /** An autocomplete row; `insert` null means "open Settings" (an unset-up bot). */
 interface Choice {
@@ -72,6 +74,8 @@ interface Built {
   ref: HTMLElement;
   /** Holds what's attached to the shown project's next message, inside the message box. */
   strip: HTMLElement;
+  /** Holds the long pastes in the next message, as pills, inside the box. */
+  pasted: HTMLElement;
   /** Holds why attaching failed, or the Screen Recording card, above the box. */
   attachNote: HTMLElement;
   sketch: HTMLElement;
@@ -87,10 +91,13 @@ const drafts = new Map<string, string>();
 const refs = new Map<string, string>();
 /** Task mentions selected for each draft. */
 const taskMentions = new Map<string, string[]>();
+/** Long pastes in each project's next message, sent after the words. One object per paste, so
+ *  two identical pastes stay two. */
+const pastes = new Map<string, { text: string }[]>();
 export function hasComposerDrafts(): boolean {
   // A Viewer's composer shows no draft, so none holds anything up.
   if (state.role === "guest" && state.joined?.access === "viewer") return false;
-  return hasSketchDrafts() || hasReplies() || switching || !!built?.text.value.trim() || [...drafts].some(([id, text]) => (id !== current?.id || !built) && !!text.trim()) || [...taskMentions.values()].some(ids => ids.length > 0);
+  return hasSketchDrafts() || hasReplies() || switching || [...pastes.values()].some((list) => list.length > 0) || !!built?.text.value.trim() || [...drafts].some(([id, text]) => (id !== current?.id || !built) && !!text.trim()) || [...taskMentions.values()].some(ids => ids.length > 0);
 }
 
 /** A Viewer's composer: greyed, with nothing to type into or send. */
@@ -123,6 +130,44 @@ function take(b: Built, p: Project) {
   setDraft(b, drafts.get(p.id) ?? "");
   label(b, p);
   showRef(b);
+  showPastes(b);
+}
+
+/** The pills for the long pastes in the next message of the project the box writes to. */
+function showPastes(b: Built) {
+  const p = current;
+  const list = (p && pastes.get(p.id)) ?? [];
+  const without = (paste: { text: string }) => {
+    if (!p) return;
+    const left = (pastes.get(p.id) ?? []).filter((x) => x !== paste);
+    if (left.length) pastes.set(p.id, left);
+    else pastes.delete(p.id);
+    showPastes(b);
+    b.vc.refresh();
+  };
+  b.pasted.replaceChildren(
+    ...(list.length ? [h("div", { class: "paste-strip" }, ...list.map((paste, i) => pastedPill(paste.text, i + 1, {
+      asText: () => {
+        without(paste);
+        // The box may have moved to another project while the dialog was open.
+        if (current?.id === p?.id) insertAtCaret(b, paste.text);
+        else if (p && state.projects.some((x) => x.id === p.id)) drafts.set(p.id, [drafts.get(p.id) ?? "", paste.text].filter(Boolean).join("\n"));
+      },
+      remove: () => {
+        without(paste);
+        b.text.focus();
+      },
+    })))] : []),
+  );
+}
+
+/** Put `words` where the caret was last in the box (a textarea keeps it while unfocused), caret after them. */
+function insertAtCaret(b: Built, words: string) {
+  const from = b.text.selectionStart ?? b.text.value.length;
+  const to = b.text.selectionEnd ?? from;
+  setDraft(b, b.text.value.slice(0, from) + words + b.text.value.slice(to));
+  b.text.focus();
+  b.text.setSelectionRange(from + words.length, from + words.length);
 }
 
 /** The pill for the task the message is about, over the words of the project it writes to. */
@@ -231,6 +276,7 @@ export function dropComposers(keep: Set<string>) {
   for (const id of drafts.keys()) if (!keep.has(id)) drafts.delete(id);
   for (const id of refs.keys()) if (!keep.has(id)) refs.delete(id);
   for (const id of taskMentions.keys()) if (!keep.has(id)) taskMentions.delete(id);
+  for (const id of pastes.keys()) if (!keep.has(id)) pastes.delete(id);
   dropAttachments(keep);
   dropReplies(keep);
 }
@@ -308,11 +354,12 @@ function build(): Built {
   // What's attached sits in the box above the words.
   const strip = h("div", { class: "attach-slot" });
   const ref = h("div", { class: "ref-slot" });
+  const pasted = h("div", { class: "paste-slot" });
   const vc = createVoiceComposer({
     tools: [...attach, terminal],
-    above: h("div", { class: "above-slot" }, ref, strip),
+    above: h("div", { class: "above-slot" }, ref, pasted, strip),
     // A drawing or screenshot alone is a message.
-    canSendEmpty: () => !!current && (messageFor(current.id, "").sent.length > 0 || !!taskMentions.get(current.id)?.length),
+    canSendEmpty: () => !!current && (messageFor(current.id, "").sent.length > 0 || !!taskMentions.get(current.id)?.length || !!pastes.get(current.id)?.length),
     // Off the page (the Board, Settings), the chat it writes to can't be seen: no mic, no ⌘.
     onlyOnScreen: true,
     // A name the sent message will show as a mention shows as one while it's written.
@@ -328,9 +375,11 @@ function build(): Built {
       const about = refs.get(p.id);
       const reply = replyFor(p.id);
       const mentions = taskMentions.get(p.id);
+      const pasted = pastes.get(p.id) ?? [];
       // References are context, never leading @names that could route to an agent.
       const references = [...new Set([...(about ? [about] : []), ...(mentions ?? [])])];
-      const outgoing = messageFor(p.id, references.reduceRight((words, id) => withRef(id, words), text));
+      // Pastes go after the words, each fenced on lines of its own, so the agent reads all of it.
+      const outgoing = messageFor(p.id, withPastes(references.reduceRight((words, id) => withRef(id, words), text), pasted.map((x) => x.text)));
       if (reply && isBareHelp(outgoing.message)) throw { kind: "send", message: "Remove the quote to open Help, or write a message about the quoted text." };
       try {
         ok = await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined);
@@ -346,7 +395,15 @@ function build(): Built {
           if (remaining.length) taskMentions.set(p.id, remaining);
           else taskMentions.delete(p.id);
         }
-        if (current?.id === p.id && built) showRef(built);
+        if (pasted.length) {
+          const left = (pastes.get(p.id) ?? []).filter((x) => !pasted.includes(x));
+          if (left.length) pastes.set(p.id, left);
+          else pastes.delete(p.id);
+        }
+        if (current?.id === p.id && built) {
+          showRef(built);
+          showPastes(built);
+        }
         render();
         return;
       }
@@ -429,6 +486,16 @@ function build(): Built {
   }
 
   text.addEventListener("input", suggest);
+  // A long paste becomes a pill over the words instead of filling the box.
+  text.addEventListener("paste", (e) => {
+    // Windows and old Mac line endings, as a textarea would store them.
+    const words = (e.clipboardData?.getData("text/plain") ?? "").replace(/\r\n?/g, "\n");
+    if (!current || !isLongPaste(words)) return;
+    e.preventDefault();
+    pastes.set(current.id, [...(pastes.get(current.id) ?? []), { text: words }]);
+    showPastes(b);
+    vc.refresh();
+  });
   text.addEventListener("blur", hide);
   // Capture phase, so taking a suggestion runs before the composer's own Enter-to-send.
   vc.el.addEventListener(
@@ -459,6 +526,6 @@ function build(): Built {
   const note = h("p", { class: "handoff note", hidden: "" });
   const attachNote = h("div", { class: "attach-note-slot" });
   const sketch = h("div", { class: "sketch-slot" });
-  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, sketch, vc.el)), note, vc, text, terminal, attach, ref, strip, attachNote, sketch };
+  const b: Built = { wrap: h("div", { class: "composer-wrap" }, h("div", { class: "col" }, note, attachNote, sketch, vc.el)), note, vc, text, terminal, attach, ref, strip, pasted, attachNote, sketch };
   return b;
 }
