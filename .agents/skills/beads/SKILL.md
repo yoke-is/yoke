@@ -7,7 +7,7 @@ description: Use when working in a repository that uses bd or Beads for durable 
 
 Use Beads as the shared project task system. Local plans, scratch files, and personal memories are useful, but they are not the durable source of truth for project work.
 
-This repository's task tracker is private and not in this repository: run `bd` from the maintainers' agent folder that AGENTS.md names. Never run `bd init` or `bd setup` here (see AGENTS.md, Beads Issue Tracker).
+This repository's task tracker is private and not in this repository: run `bd` from your agent folder, the one that holds the private `.beads` tracker, outside this checkout. Never run `bd init` or `bd setup` here (see AGENTS.md, Beads Issue Tracker).
 
 ## First Step
 
