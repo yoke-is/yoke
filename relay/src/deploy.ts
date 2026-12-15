@@ -25,13 +25,28 @@ export const MAX_BODY_BYTES = Math.ceil(MAX_BUNDLE_BYTES / 3) * 4 + MAX_FILES * 
 const COMPATIBILITY_DATE = "2026-12-01";
 const SCRIPT = /^ydp-[0-9a-f]{20}$/;
 
-// Every hosted page is served through this Worker so it can carry headers Yoke chooses: previews
-// stay out of search engines.
-const WORKER = `export default {
+/** Where anyone can report a hosted page; Yoke's support form, read by a person. */
+export const REPORT_URL = "https://yoke.is/support/";
+
+// A small line at the end of every HTML page. Each declaration is !important so the site's own
+// stylesheet doesn't restyle or hide it by accident; a site's scripts could still remove it, which
+// is why every response also carries the Link header.
+const css = (rules: string) => rules.split(";").map((r) => `${r} !important`).join(";");
+const FOOTER = `<p style="${css("all:initial;display:block;visibility:visible;opacity:1;position:static;margin:24px auto 12px;padding:4px 8px;width:max-content;background:#fff;color:#15140f;font:12px/1.4 system-ui,sans-serif;border-radius:4px")}">Hosted with Yoke &middot; <a href="${REPORT_URL}" rel="nofollow" style="${css("all:initial;display:inline;color:#15140f;font:inherit;text-decoration:underline;cursor:pointer")}">Report abuse</a></p>`;
+
+// Every hosted page is served through this Worker so it can carry what Yoke chooses: previews stay
+// out of search engines, and every response says where to report it. The footer goes at the end of
+// the document, so a page without a <body> tag gets it too; a partial (206) answer is left alone.
+const WORKER = `const FOOTER = ${JSON.stringify(FOOTER)};
+export default {
   async fetch(request, env) {
     const res = await env.ASSETS.fetch(request);
-    const out = new Response(res.body, res);
+    let out = new Response(res.body, res);
     out.headers.set("x-robots-tag", "noindex");
+    out.headers.append("link", '<${REPORT_URL}>; rel="report"');
+    if (res.status !== 206 && (res.headers.get("content-type") || "").startsWith("text/html")) {
+      out = new HTMLRewriter().onDocument({ end(end) { end.append(FOOTER, { html: true }); } }).transform(out);
+    }
     return out;
   },
 };

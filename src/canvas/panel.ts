@@ -38,7 +38,7 @@ export interface LivePanel {
 }
 
 const SAVED = "Saved in the project folder.";
-const SHARED = "Shared live with the room. The host's Mac keeps the file.";
+const SHARED = "Shared live with the project. The host's Mac keeps the file.";
 /** A picture for agents: at most this many px on its longer side, which keeps it well under the backend's cap. */
 const PICTURE_PX = 2400;
 /** A picture that takes longer is skipped: the canvas is kept without one. */
@@ -74,7 +74,7 @@ export class CanvasPanel {
   private readonly status = h("p", { class: "canvas-status", role: "status" });
   private readonly add: HTMLButtonElement;
   private readonly send: HTMLButtonElement;
-  private readonly share = h("button", { type: "button", class: "share-canvas", title: "Invite someone to the room; the link opens on this card" }, "Share");
+  private readonly share = h("button", { type: "button", class: "share-canvas", title: "Invite someone to the project; the link opens on this card" }, "Share");
   private readonly exportMenu = h("div", { class: "export-menu", role: "menu", hidden: "" });
   private readonly exportBox: HTMLElement;
   /** While the Export menu is open, a click anywhere else or Escape closes it. */
