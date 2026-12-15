@@ -2954,6 +2954,7 @@ mod tests {
             room: ROOM.into(),
             key: String::new(),
             secret: "inv".into(),
+            name: String::new(),
         };
         let got = RelayRedeem.redeem(&invite, "typed", "tok-1");
         t.join().unwrap();
