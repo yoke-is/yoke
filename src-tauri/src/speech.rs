@@ -6,6 +6,7 @@
 //! utterance plays at a time: a new speak stops the old one, and a stopped or replaced
 //! utterance sends no further events.
 
+use crate::speech_meter::Charge;
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
 
@@ -362,7 +363,7 @@ pub fn state() -> Arc<Speech> {
 
 #[cfg(target_os = "macos")]
 mod commands {
-    use super::{Emit, SpeakRequest, Speech, Voice};
+    use super::{Charge, Emit, SpeakRequest, Speech, Voice};
     use crate::bridge::KitchenBridge;
     use crate::UiError;
     use std::sync::Arc;
@@ -413,6 +414,32 @@ mod commands {
         })
     }
 
+    /// Charge one start of playback of `reply_key`, `chars` spoken code points long, before its
+    /// first paragraph plays.
+    #[tauri::command]
+    pub async fn tts_charge(
+        speech: State<'_, Arc<Speech>>,
+        bridge: State<'_, Arc<KitchenBridge>>,
+        reply_key: String,
+        chars: u64,
+    ) -> Result<Charge, UiError> {
+        let enabled = !bridge.config().no_ai_enabled;
+        let speech = Arc::clone(&speech);
+        // one-shot: one relay request, retried once
+        tauri::async_runtime::spawn_blocking(move || {
+            super::record_if_paid(
+                &speech,
+                &reply_key,
+                crate::speech_meter::pay(enabled, chars),
+            )
+        })
+        .await
+        .map_err(|e| UiError {
+            kind: "failed".into(),
+            message: e.to_string(),
+        })
+    }
+
     #[tauri::command]
     pub async fn tts_stop(speech: State<'_, Arc<Speech>>) -> Result<(), UiError> {
         speech.stop();
@@ -420,11 +447,19 @@ mod commands {
     }
 }
 
+/// A paid charge lets `reply_key` play; any other answer records nothing.
+fn record_if_paid(speech: &Speech, reply_key: &str, charge: Charge) -> Charge {
+    if matches!(charge, Charge::Ok { .. }) {
+        speech.record_charge(reply_key);
+    }
+    charge
+}
+
 /// The read-aloud commands, for the app's invoke handler to route `tts_*` calls to.
 #[cfg(target_os = "macos")]
 pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     use commands::*;
-    tauri::generate_handler![tts_voices, tts_speak, tts_stop]
+    tauri::generate_handler![tts_voices, tts_charge, tts_speak, tts_stop]
 }
 
 #[cfg(test)]
@@ -852,5 +887,61 @@ mod tests {
         ]);
         let ids: Vec<&str> = got.iter().map(|v| v.name.as_str()).collect();
         assert_eq!(ids, vec!["Daniel", "Zoe", "Evan", "Samantha", "Thomas"]);
+    }
+
+    mod charging {
+        use super::*;
+        use crate::speech_meter::pay_at;
+        use crate::speech_meter::tests::{relay, token, PAID};
+
+        #[test]
+        fn a_reply_charged_through_the_relay_plays_and_an_uncharged_one_is_refused() {
+            let (speech, stub, _, emit) = setup();
+            let (base, _) = relay(vec![PAID]);
+            let paid = pay_at(true, 1489, &base, &token());
+            assert!(matches!(
+                record_if_paid(&speech, "r1", paid),
+                Charge::Ok { .. }
+            ));
+            speech
+                .speak(req("u1", "First.", "r1"), true, Arc::clone(&emit))
+                .unwrap();
+            speech
+                .speak(req("u2", "Second.", "r1"), true, Arc::clone(&emit))
+                .unwrap();
+            assert_eq!(
+                speech.speak(req("u3", "Other.", "r2"), true, emit),
+                Err(Refusal::NotCharged)
+            );
+            assert_eq!(stub.calls(), vec!["speak First.", "stop", "speak Second."]);
+        }
+
+        #[test]
+        fn a_reply_the_relay_refuses_is_not_spoken() {
+            let (speech, stub, _, emit) = setup();
+            let (base, _) = relay(vec![(
+                "402 Payment Required",
+                r#"{"error":"insufficient_credits"}"#,
+            )]);
+            let refused = pay_at(true, 10, &base, &token());
+            assert_eq!(record_if_paid(&speech, "r1", refused), Charge::NoCredits);
+            assert_eq!(
+                speech.speak(req("u1", "Hi.", "r1"), true, emit),
+                Err(Refusal::NotCharged)
+            );
+            assert!(stub.calls().is_empty());
+        }
+
+        #[test]
+        fn ai_enabled_off_is_refused_before_the_relay_and_at_speaking() {
+            let (speech, _, _, emit) = setup();
+            let off = pay_at(false, 10, "http://127.0.0.1:9", &token());
+            assert_eq!(record_if_paid(&speech, "r1", off), Charge::AiOff);
+            speech.record_charge("r1");
+            assert_eq!(
+                speech.speak(req("u1", "Hi.", "r1"), false, emit),
+                Err(Refusal::AiOff)
+            );
+        }
     }
 }
