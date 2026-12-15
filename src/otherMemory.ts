@@ -19,7 +19,7 @@ export function otherMemory(call: Call): HTMLElement {
     show(
       h("h3", {}, "Other accounts"),
       h("p", { class: "help" }, `Memory from ${accounts(users.length)} is still on this Mac.`),
-      settingsHelp("It belongs to accounts that aren't signed in here, such as one deleted from the web or another Mac. Yoke never removes it on its own. Moving it to the Trash takes it out of Yoke; to undo, drag its Yoke Memory folder back out of the Trash."),
+      settingsHelp("It belongs to accounts other than the one signed in here, such as one deleted from the web or another Mac. Yoke never removes it on its own. Moving it to the Trash takes it out of Yoke; to undo, drag its Yoke Memory folder from the Trash back into memory-accounts in Yoke's data folder, named as the account id."),
       h("div", { class: "row" }, ask),
     );
   };
@@ -31,10 +31,15 @@ export function otherMemory(call: Call): HTMLElement {
       go.disabled = cancel.disabled = true;
       void call<number>("memory_trash_others", { users })
         .then((moved) => {
-          show(h("h3", {}, "Other accounts"), h("p", { class: "help" }, `Moved Memory from ${accounts(moved)} to the Trash.`));
+          show(h("h3", {}, "Other accounts"), h("p", { class: "help" }, moved ? `Moved Memory from ${accounts(moved)} to the Trash.` : "Nothing to move: that Memory is no longer on this Mac."));
         })
         .catch((e: { message?: string }) => {
-          show(h("h3", {}, "Other accounts"), h("p", { class: "help" }, e?.message ?? "Yoke couldn't move it to the Trash. Reopen Settings to try again."));
+          // What's left is offered again under the reason, so the person can retry.
+          const why = h("p", { class: "help" }, e?.message ?? "Yoke couldn't move it to the Trash.");
+          void call<string[] | null>("memory_others").then((left) => {
+            offer(Array.isArray(left) ? left : []);
+            box.append(why);
+          }, () => show(why));
         });
     });
     show(h("h3", {}, "Other accounts"), h("p", {}, `Move Memory from ${accounts(users.length)} to the Trash?`), h("div", { class: "row" }, go, " ", cancel));

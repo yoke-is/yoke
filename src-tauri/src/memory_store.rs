@@ -136,9 +136,12 @@ pub fn forget_everywhere(store: &Path, project: &str) {
 /// Where moves to the Trash are recorded, one JSON line each, in the store folder.
 const REMOVALS: &str = "memory-removals.jsonl";
 
-/// The accounts whose Memory folders are on this Mac but aren't `me`'s: everyone's when
-/// nobody is signed in. Sorted, for a stable list.
+/// The accounts whose Memory folders are on this Mac but aren't `me`'s, sorted. None while
+/// nobody is signed in: then every folder may be the person's own, signed out for a while.
 pub fn others(store: &Path, me: Option<&str>) -> Vec<String> {
+    if me.is_none() {
+        return Vec::new();
+    }
     let Ok(people) = std::fs::read_dir(store.join(PEOPLE)) else {
         return Vec::new();
     };
@@ -152,8 +155,9 @@ pub fn others(store: &Path, me: Option<&str>) -> Vec<String> {
     found
 }
 
-/// Move the Memory folders of `users` to `trash`, each as `Yoke Memory <user id>`, and log
-/// each move. Only folders [`others`] lists for `me` move, so the signed-in person's own
+/// Move the Memory folders of `users` to `trash`, each as `Yoke Memory <user id> <at>`, and
+/// log each move. The name is new each time rather than checked first: macOS may refuse to
+/// look inside the Trash, and a move onto a folder that's there fails instead of merging. Only folders [`others`] lists for `me` move, so the signed-in person's own
 /// Memory never does, whatever the window sent. The Trash is the undo: Finder puts a folder
 /// back by dragging it to the path the log names. Returns how many moved.
 pub fn trash_others(
@@ -167,23 +171,21 @@ pub fn trash_others(
     let mut moved = 0;
     for user in users.iter().filter(|u| listed.contains(u)) {
         let from = store.join(PEOPLE).join(user);
-        let mut to = trash.join(format!("Yoke Memory {user}"));
-        let mut n = 2;
-        while to.exists() {
-            to = trash.join(format!("Yoke Memory {user} {n}"));
-            n += 1;
-        }
+        let to = trash.join(format!("Yoke Memory {user} {at}"));
         std::fs::rename(&from, &to).map_err(|e| {
             eprintln!("yoke: couldn't move {} to the Trash: {e}", from.display());
-            format!("Yoke couldn't move Memory for {user} to the Trash. Moved {moved} before it.")
+            format!(
+                "Yoke couldn't move Memory for {user} to the Trash. To remove it, choose Go > Go to Folder in Finder, enter {}, and delete that folder.",
+                from.display()
+            )
         })?;
         moved += 1;
         let line = serde_json::json!({
             "at": at,
             "action": "memory_to_trash",
             "user": user,
-            "from": from,
-            "to": to,
+            "from": from.display().to_string(),
+            "to": to.display().to_string(),
         });
         let logged = std::fs::OpenOptions::new()
             .create(true)
@@ -230,15 +232,18 @@ mod tests {
         std::fs::write(s.join(PEOPLE).join(LEGACY_REMOVED), "").unwrap();
         std::fs::create_dir_all(s.join(PEOPLE).join(".hidden")).unwrap();
         assert_eq!(others(s, Some("user_me")), ["user_gone", "user_old"]);
-        assert_eq!(
-            others(s, None).len(),
-            3,
-            "signed out, every account's is someone else's"
+        assert!(
+            others(s, None).is_empty(),
+            "signed out, every folder may be the person's own"
         );
         assert!(others(&s.join("nowhere"), None).is_empty());
 
-        // An existing Trash item of the same name is kept.
-        std::fs::create_dir_all(trash.path().join("Yoke Memory user_gone")).unwrap();
+        // A Trash item from an earlier move is kept.
+        keep(
+            &trash.path().join("Yoke Memory user_gone 41"),
+            "p1",
+            "earlier",
+        );
         let asked: Vec<String> = ["user_gone", "user_me", "../x", "user_none"]
             .map(String::from)
             .to_vec();
@@ -257,7 +262,14 @@ mod tests {
             "not asked, stays"
         );
         assert!(!root(s, Some("user_gone")).unwrap().exists());
-        assert_eq!(seen(&trash.path().join("Yoke Memory user_gone 2"), "p1"), 1);
+        assert_eq!(
+            seen(&trash.path().join("Yoke Memory user_gone 42"), "p1"),
+            1
+        );
+        assert_eq!(
+            seen(&trash.path().join("Yoke Memory user_gone 41"), "p1"),
+            1
+        );
         let log = std::fs::read_to_string(s.join(REMOVALS)).unwrap();
         let line: serde_json::Value = serde_json::from_str(log.trim()).unwrap();
         assert_eq!(line["user"], "user_gone");
@@ -265,8 +277,28 @@ mod tests {
         assert!(line["to"]
             .as_str()
             .unwrap()
-            .ends_with("Yoke Memory user_gone 2"));
+            .ends_with("Yoke Memory user_gone 42"));
         assert_eq!(others(s, Some("user_me")), ["user_old"]);
+        assert_eq!(
+            trash_others(s, None, &["user_old".into()], trash.path(), 43),
+            Ok(0),
+            "signed out, nothing moves"
+        );
+
+        // A move that fails says where the folder is, and it stays.
+        let err = trash_others(
+            s,
+            Some("user_me"),
+            &["user_old".into()],
+            &s.join("no/trash"),
+            44,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("Go to Folder") && err.contains("user_old"),
+            "{err}"
+        );
+        assert_eq!(seen(&root(s, Some("user_old")).unwrap(), "p1"), 1);
     }
 
     #[test]
