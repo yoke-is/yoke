@@ -27,6 +27,8 @@ export interface AccountView {
   /** Claude only: use of the monthly spend cap (`used_percent` null when the last ask failed); null or
    * absent with no cap or before Yoke has asked. */
   spend?: { used_percent: number | null; as_of: number } | null;
+  /** The label of an earlier account that looks like the same login. */
+  duplicate_of?: string | null;
 }
 
 export const MONTHLY_SPEND = "monthly spend";
@@ -113,6 +115,7 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
     { class: "account" },
     h("div", { class: "account-head" }, h("b", {}, a.label), h("span", { class: "tag" }, a.provider === "claude" ? "Claude" : "Codex"), who ? h("span", { class: "muted" }, who) : null),
     a.warning ? h("p", { class: "warn" }, a.warning) : null,
+    a.duplicate_of ? h("p", { class: "warn" }, `Looks like a duplicate of ${a.duplicate_of}.`) : null,
     meters,
     spend ? h("p", { class: "muted spend" }, spend) : null,
     a.provider === "claude" && a.logged_in && !a.tap
@@ -122,6 +125,7 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
       "div",
       { class: "row" },
       a.provider === "claude" && a.logged_in && !a.tap ? btn("Meter sessions outside swarms", () => act("account_meter_on", { id: a.id }, `Added a status line to ${settingsPath(a)}.`)) : null,
+      a.duplicate_of ? btn("Keep both", () => act("account_keep_duplicate", { id: a.id }, `Kept ${a.label}.`)) : null,
       a.warning && a.email ? btn(`Use ${a.email}`, () => act("account_accept", { id: a.id }, `${a.label} now expects ${a.email}.`)) : null,
       a.dir ? btn("Remove", () => act("account_remove", { id: a.id }, a.keychain ? `Removed ${a.label} and deleted its token from the Keychain. Agents already on it stop at their next restart.` : `Removed ${a.label}. Its login stays in ${a.dir}.${a.pending ? " Close its Terminal sign-in window first." : ""}`), "danger") : null,
     ),
