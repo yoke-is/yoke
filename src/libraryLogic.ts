@@ -109,3 +109,11 @@ export function clock(ms: number): string {
 export function recordingTitle(at: Date): string {
   return `Voice recording, ${at.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`;
 }
+
+/** The item that takes keyboard focus once `removed` leaves the list as shown: the next one, or
+ *  the one before when it was last; null when it was the only one (or isn't shown). */
+export function focusAfterRemove(shown: string[], removed: string): string | null {
+  const at = shown.indexOf(removed);
+  if (at < 0) return null;
+  return shown[at + 1] ?? shown[at - 1] ?? null;
+}
