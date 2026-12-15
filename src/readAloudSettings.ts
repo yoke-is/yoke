@@ -1,6 +1,6 @@
-import { settingsHelp } from "./settingsDetails";
 // Settings > Read aloud: the default voice and speed every agent follows unless its ⋯ menu
 // picks its own, and where to get better Mac voices. Shown only while AI Enabled is on.
+import { settingsHelp } from "./settingsDetails";
 import { AI_STATUS_EVENT, type AiStatus } from "./aiSettings";
 import type { Call } from "./settings";
 import { groupVoices, pickableVoices, resolveSpeed, SOURCE, SPEEDS, speedLabel, type MacVoice, type VoiceChoices } from "./voiceLogic";

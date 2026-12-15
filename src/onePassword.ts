@@ -1,7 +1,7 @@
-import { settingsHelp } from "./settingsDetails";
 // Settings > 1Password: set up where Yoke backs up a project's .env files. It walks the setup
 // chain (see onePasswordLogic.ts) and saves one account and vault for this Mac. The host's own
 // accounts and vaults, so a guest's window doesn't show it.
+import { settingsHelp } from "./settingsDetails";
 import { state } from "./app";
 import { accountLabel, CLI_URL, opStep, type OpChoice, type OpStatus, type OpStep, type OpVault } from "./onePasswordLogic";
 import type { Call } from "./settings";

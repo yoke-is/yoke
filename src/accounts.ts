@@ -1,7 +1,7 @@
-import { settingsHelp } from "./settingsDetails";
 // Settings > Accounts: the Claude and Codex subscriptions on this Mac, each with its plan usage as
 // the CLI last reported it: through kitchen for agents, or an opt-in status line for Claude
 // sessions outside kitchen. Yoke keeps folder paths only; the CLIs own every login.
+import { settingsHelp } from "./settingsDetails";
 import type { Call } from "./settings";
 
 export interface Window {

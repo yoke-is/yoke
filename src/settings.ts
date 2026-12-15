@@ -1,5 +1,5 @@
-import { settingsHelp, settingsDetails } from "./settingsDetails";
 // Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the toolbar's Add agent.
+import { settingsHelp, settingsDetails } from "./settingsDetails";
 import { capacitySection } from "./capacity";
 import { aiSettings } from "./aiSettings";
 import { readAloudSection } from "./readAloudSettings";
@@ -247,7 +247,7 @@ export function settingsView(call: Call): HTMLElement {
   const autonomySection = h("section", { class: "autonomy" },
     h("h2", {}, "Autonomy"), h("label", { class: "field" }, "Autonomy level", autonomyTitle, track),
     h("div", { class: "autonomy-levels", "aria-hidden": "true" }, ...AUTONOMY_LEVELS.map(p => h("span", {}, p.name))),
-    settingsDetails("Permissions", autonomyDescription), overrides,
+    autonomyDescription, overrides,
     h("details", {}, h("summary", {}, "Fine-tune this level"),
       h("label", { class: "field" }, "Ask before merging at", mergeThreshold),
       h("label", { class: "field" }, "Ask before other actions at", actionThreshold),
@@ -410,6 +410,7 @@ export function settingsView(call: Call): HTMLElement {
       });
       // Ticked before agents' conversations with each other were sent: its chat goes without them until the host allows them in Memory.
       const chatOnly = box.checked && !(d?.sparkle?.agent_projects ?? []).includes(p.id);
+      box.setAttribute("aria-label", chatOnly ? `Send ${p.name}'s chat to Sparkle; agents' conversations wait for approval in Memory` : `Send ${p.name}'s chat and agent conversations to Sparkle`);
       return h("label", { class: "check" }, box, chatOnly ? `${p.name}: chat (approve agents in Memory)` : `${p.name}: chat + agents`);
     });
     const keyControl = d?.sparkle?.has_key
@@ -511,7 +512,7 @@ export function settingsView(call: Call): HTMLElement {
             tryLog,
           )
         : null,
-      h("section", { class: "stop-note" }, h("h2", {}, "Stop everything"), h("p", { class: "help" }, "⌘. in Yoke; your terminals keep running."), settingsHelp(...stopNote(stop.state))),
+      h("section", { class: "stop-note" }, h("h2", {}, "Stop everything"), ...stopNote(stop.state).map((line) => h("p", { class: "help" }, line))),
       h(
         "section",
         {},

@@ -1,6 +1,6 @@
-import { settingsHelp } from "./settingsDetails";
 // Settings > Your voice: record a short sample once so Speak sends only what the owner says.
 // The voiceprint is made and kept on this Mac (see src-tauri/src/voice/speaker.rs).
+import { settingsHelp } from "./settingsDetails";
 import type { Call } from "./settings";
 
 interface VoiceprintInfo {

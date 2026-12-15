@@ -1,6 +1,6 @@
-import { settingsHelp } from "./settingsDetails";
 // Settings > Your phone: pair Yoke on an iPhone with this Mac by QR code, see the
 // phones that get its "waiting on you" alerts, and cut every paired phone off.
+import { settingsHelp } from "./settingsDetails";
 import { button, h } from "./dom";
 import type { Call } from "./settings";
 
@@ -158,6 +158,7 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
             paired
               ? settingsHelp("Every phone that scanned this Mac's code can see and act on your projects, including one with alerts turned off. Unpairing cuts them all off; pair again to use one.")
               : null,
+            paired ? h("p", { class: "help" }, "Unpair cuts off every phone.") : null,
             paired ? unpairButton() : null,
           )
         : null,
