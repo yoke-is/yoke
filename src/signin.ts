@@ -144,7 +144,7 @@ function accountDialog(a: NonNullable<typeof account>): HTMLElement {
         ? h(
             "p",
             { class: "help" },
-            "This permanently deletes your Yoke sign-in and its team memberships, and has Sparkle delete everything it keeps for your Memory. Credits left on the account can't be used after this. It also deletes what Memory kept for you on this Mac and signs you out. Your projects and chats stay on this Mac.",
+            "This permanently deletes your Yoke sign-in and its team memberships, has Sparkle delete everything it keeps for your Memory, and takes down any preview sites you published. Credits left on the account can't be used after this. It also deletes what Memory kept for you on this Mac and signs you out. Your projects and chats stay on this Mac.",
           )
         : h(
             "p",
