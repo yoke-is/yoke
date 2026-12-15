@@ -32,6 +32,9 @@ const clerk = {
   deleted: [] as string[],
   /** When set, making an org answers this status. */
   refuseCreate: 0,
+  /** When set, every other list of a person's orgs comes back in reverse. */
+  flip: false,
+  flips: 0,
 };
 // A mocked APNs: every request it got, and what it answers per device token (default 200).
 const apns = {
@@ -44,6 +47,7 @@ beforeEach(() => {
   clerk.gate = clerk.gateFor = clerk.onLookup = null;
   clerk.enrollments = 0;
   clerk.refuseCreate = 0;
+  clerk.flip = false;
   clerk.deleted = [];
   apns.sent = [];
   apns.answer.clear();
@@ -83,6 +87,7 @@ beforeEach(() => {
           id, name: clerk.names.get(id) ?? "", created_at: clerk.made.get(id)?.at ?? 0,
           public_metadata: clerk.made.get(id)?.owner ? { yoke_owner: clerk.made.get(id)!.owner } : {},
         } }));
+      if (clerk.flip && clerk.flips++ % 2) data.reverse();
       return Response.json({ data, total_count: data.length });
     }
     const userPath = url.pathname.match(/^\/v1\/users\/(user_\w+)$/);
@@ -505,6 +510,26 @@ describe("own org", () => {
     const res = await own(await token("user_refused" + ++n));
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({ error: "org_refused" });
+    // Clerk's rate limit, or the relay's own key refused, is an outage to try again after.
+    for (const status of [429, 401]) {
+      clerk.refuseCreate = status;
+      expect((await own(await token("user_busy" + ++n))).status).toBe(503);
+    }
+  });
+
+  it("two requests at once agree on one team even when Clerk gives both the same creation time", async () => {
+    const user = "user_tied" + ++n;
+    const set = clerk.made.set.bind(clerk.made);
+    vi.spyOn(clerk.made, "set").mockImplementation((id, v) => set(id, { ...v, at: 7 }));
+    clerk.flip = true;
+    const release = holdClerk();
+    const both = [own(await token(user)), own(await token(user))];
+    await new Promise((r) => setTimeout(r, 50));
+    release();
+    const orgs = await Promise.all(both.map(async (r) => (await (await r).json<{ org: string }>()).org));
+    expect(orgs[0]).toBe(orgs[1]);
+    expect(clerk.orgs.has(orgs[0])).toBe(true);
+    expect(clerk.deleted).not.toContain(orgs[0]);
   });
 
   it("refuses without a sign-in, other methods, and says so when Clerk is down", async () => {
