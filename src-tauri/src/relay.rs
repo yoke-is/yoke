@@ -693,7 +693,9 @@ fn session(
             let snap = snapped.elapsed() >= SNAPSHOT_EVERY;
             let mut found = crate::room::gather(sous, snap);
             let deadline = Instant::now() + SHRINK_FOR;
-            found.shrink(lock().shown(), &|| {
+            // Its own statement: a guard taken in `shrink`'s arguments would be held throughout.
+            let from = lock().shown();
+            found.shrink(from, &|| {
                 stop.load(Ordering::Relaxed) || Instant::now() >= deadline
             });
             if stop.load(Ordering::Relaxed) {
