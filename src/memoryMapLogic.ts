@@ -217,7 +217,8 @@ export function routeUpperLink(a: LinkBox, b: LinkBox, boxes: LinkBox[], base: {
   const wall = beside.length ? (laneBeforeColumn ? Math.max(...beside.map((box) => box.right)) : Math.min(...beside.map((box) => box.left))) : null;
   const gutter = wall === null ? null : Math.abs(columnEdge - wall);
   const clearance = gutter !== null && (aligned || gutter < Math.abs(sourceEdge - columnEdge))
-    ? Math.min(alignedClearance, Math.max(minClearance, gutter / 3))
+    // A gutter too narrow for thirds gets its middle: the run never reaches the far title.
+    ? gutter < minClearance * 2 ? gutter / 2 : Math.min(alignedClearance, Math.max(minClearance, gutter / 3))
     : aligned ? alignedClearance : Math.min(alignedClearance, Math.abs(sourceEdge - columnEdge) / 2);
   const lane = (laneBeforeColumn ? columnEdge - clearance : columnEdge + clearance) - base.x;
   const endX = (laneBeforeColumn ? b.left : b.right) - base.x;
