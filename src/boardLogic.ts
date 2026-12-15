@@ -126,8 +126,8 @@ export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[
   const how = blockers.length
     ? `Finish ${blockers.join(", ")}, or remove an obsolete dependency.`
     : commentsShown
-      ? "No unblock instructions yet. Ask the Concierge below."
-      : "Comments stay on the host’s Mac. Ask the host.";
+      ? "No unblock instructions yet. Ask the Concierge in Comments."
+      : "Comments stay on the host's Mac. Ask the host.";
   return { blocked, why, how, blockers, approve: false };
 }
 

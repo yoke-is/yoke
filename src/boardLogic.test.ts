@@ -368,8 +368,8 @@ describe("unblockPlan", () => {
     expect(unblockPlan(t, new Map([["t", t]]), [c("Unblock: approve the staging deploy.")])).toEqual({
       blocked: true, why: "Blocked", how: "approve the staging deploy.", blockers: [], approve: true,
     });
-    expect(unblockPlan(t, new Map([["t", t]]), [])!.how).toBe("No unblock instructions yet. Ask the Concierge below.");
-    expect(unblockPlan(t, new Map([["t", t]]), [], false)!.how).toBe("Comments stay on the host’s Mac. Ask the host.");
+    expect(unblockPlan(t, new Map([["t", t]]), [])!.how).toBe("No unblock instructions yet. Ask the Concierge in Comments.");
+    expect(unblockPlan(t, new Map([["t", t]]), [], false)!.how).toBe("Comments stay on the host's Mac. Ask the host.");
   });
   it("names open blockers and says to finish them first", () => {
     const a = bead("a", { status: "open" });
@@ -406,14 +406,14 @@ describe("unblockPlan", () => {
   });
   it("tells a guest, who sees no comments, to ask the host", () => {
     const t = bead("t", { status: "blocked" });
-    expect(unblockPlan(t, new Map([["t", t]]), [], false)!.how).toBe("Comments stay on the host’s Mac. Ask the host.");
+    expect(unblockPlan(t, new Map([["t", t]]), [], false)!.how).toBe("Comments stay on the host's Mac. Ask the host.");
     const a = bead("a");
     const waiting = bead("w", { dependencies: [blocks("a")] });
     expect(unblockPlan(waiting, new Map([["a", a], ["w", waiting]]), [], false)!.how).toBe("Finish a, or remove an obsolete dependency.");
   });
   it("says when no one has explained it yet, and reads a lower-case unblock: too", () => {
     const t = bead("t", { labels: ["stalled"] });
-    expect(unblockPlan(t, new Map([["t", t]]), [])!.how).toBe("No unblock instructions yet. Ask the Concierge below.");
+    expect(unblockPlan(t, new Map([["t", t]]), [])!.how).toBe("No unblock instructions yet. Ask the Concierge in Comments.");
     expect(unblockPlan(t, new Map([["t", t]]), [c("unblock: waiting on the vendor's reply")])).toEqual({ blocked: true, why: "Stalled", how: "waiting on the vendor's reply", blockers: [], approve: false });
   });
 });

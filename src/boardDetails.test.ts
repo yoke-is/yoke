@@ -275,7 +275,7 @@ it("folds secondary task text while keeping approval scope and actions outside d
   expect(description.textContent).toContain("Keep this exact description.");
   const approve = panel.querySelector(".approve")!;
   expect(approve.closest("details")).toBeNull();
-  expect(panel.querySelector(".how")!.textContent).toBe("approve only the staging deploy.");
+  expect(panel.querySelector(".how")!.textContent).toBe("Next: approve only the staging deploy.");
   expect(panel.querySelector(".how")!.closest("details")).toBeNull();
   expect(panel.querySelector(".comment-box")!.closest("details")?.open).toBe(false);
 });
@@ -293,4 +293,10 @@ it("keeps a task's expanded explanation and draft through a comment refresh", as
   await vi.waitFor(() => expect(drawer(el)!.textContent).toContain("New update."));
   expect(drawer(el)!.querySelector(".desc")!.closest("details")?.open).toBe(true);
   expect(drawer(el)!.querySelector<HTMLTextAreaElement>('[name="comment"]')!.value).toBe("Keep my draft");
+  const opened = drawer(el)!.querySelector(".desc")!.closest("details")!;
+  opened.open = false; opened.dispatchEvent(new Event("toggle"));
+  comments.push({ author: "ops", text: "Another update.", created_at: null });
+  window.dispatchEvent(new Event("focus"));
+  await vi.waitFor(() => expect(drawer(el)!.textContent).toContain("Another update."));
+  expect(drawer(el)!.querySelector(".desc")!.closest("details")?.open).toBe(false);
 });

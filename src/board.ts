@@ -287,6 +287,7 @@ class Board {
     if (this.detail?.id !== id) {
       this.mentionsOpen = false;
       this.expandedMentions.clear();
+      this.expandedDetails.clear();
     }
     // Another card opened by hand: the invite's canvas doesn't open over it later.
     if (this.landingCanvas !== id) this.landingCanvas = null;
@@ -1219,7 +1220,6 @@ class Board {
           h("dd", {}, this.pill(known)),
           size ? h("dt", {}, "Size") : null,
           size ? h("dd", {}, h("span", { class: "size-pill", title: `Size ${size.code}: ${size.meaning}` }, size.code)) : null,
-
           worked ? h("dt", {}, "Agent") : null,
           worked ? h("dd", { class: "worker" }, worked) : null,
           parent ? h("dt", {}, "Epic") : null,
@@ -1320,9 +1320,9 @@ class Board {
       { class: needsYou(b) ? "unblock needs-you" : "unblock", "aria-label": needsYou(b) ? "What it needs from you" : "Why it's blocked" },
       h("h3", {}, needsYou(b) ? "Needs you" : "Blocked"),
       // "Needs you" is already the whole reason; a blocked card says what blocks it.
-      plan.blockers.length || plan.why === "Stalled" ? h("div", { class: "why" }, ...this.references(plan.why)) : null,
+      plan.blockers.length || b.labels.includes("stalled") ? h("div", { class: "why" }, ...this.references(plan.why)) : null,
       plan.needsExplanation ? h("p", { class: "muted" }, "Ask the Concierge to explain these technical terms.") : null,
-      h("div", { class: "how" }, ...this.references(plan.how)),
+      h("div", { class: "how" }, h("b", {}, "Next: "), ...this.references(plan.how)),
       actions.length ? h("div", { class: "unblock-actions" }, ...actions) : null,
     );
   }
