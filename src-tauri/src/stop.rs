@@ -1016,6 +1016,8 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("site_deploy", "deploy a preview"),
     ("site_take_down", "take a preview down"),
     ("site_roll_back", "roll a preview back"),
+    ("starter_ci_open", "open a pull request"),
+    ("starter_ci_close", "close a pull request"),
     ("chat_send", "send to an agent"),
     ("agent_type", "send to an agent"),
     ("agent_press", "send to an agent"),
@@ -1081,6 +1083,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "nearby_macs",
     "deploy_inspect",
     "site_deploy_state",
+    "starter_ci_state",
     // Reads the latest move from the log; moving back is refused.
     "agent_last_move",
     // Preferences and local observation stay available; the send boundary checks Stop live.
