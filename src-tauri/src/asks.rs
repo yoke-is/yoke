@@ -186,19 +186,26 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
     while end + 1 < screen.len() && continues(&screen[end + 1], &screen[last]) {
         end += 1;
     }
-    let block = &screen[first..=end];
-    // Each option with its continuation lines, joined as one label.
-    let mut opts: Vec<(usize, String)> = Vec::new();
-    for l in block {
+    // Each option with its continuation lines, joined as one label, and the line it starts on.
+    let mut opts: Vec<(usize, String, usize)> = Vec::new();
+    for (at, l) in screen.iter().enumerate().take(end + 1).skip(first) {
         match (option(l), opts.last_mut()) {
-            (Some(o), _) => opts.push(o),
-            (None, Some((_, label))) => {
+            (Some((n, label)), _) => opts.push((n, label, at)),
+            (None, Some((_, label, _))) => {
                 label.push(' ');
                 label.push_str(inner(l));
             }
             (None, None) => return None,
         }
     }
+    // An older numbered list can be taken in above the prompt (its question indented under the
+    // list's labels): the prompt is the last run that starts at 1.
+    if let Some(k) = opts.iter().rposition(|(n, ..)| *n == 1).filter(|&k| k > 0) {
+        first = opts[k].2;
+        opts.drain(..k);
+    }
+    let block = &screen[first..=end];
+    let opts: Vec<(usize, String)> = opts.into_iter().map(|(n, l, _)| (n, l)).collect();
     if opts.len() < 2 || opts.iter().enumerate().any(|(i, (n, _))| *n != i + 1) {
         return None;
     }
@@ -638,6 +645,16 @@ Proceed with the deploy?
         // under its labels: the list stays out of the prompt.
         let screen = lines(
             " 1. Read the spec\n 2. Write tests\n Do you want to proceed?\n ❯ 1. Yes\n   2. No",
+        );
+        let p = prompt(&screen).unwrap();
+        assert_eq!(p.options, ["Yes", "No"]);
+        assert_eq!(p.question, "Do you want to proceed?");
+    }
+
+    #[test]
+    fn a_question_indented_under_an_older_list_keeps_the_prompt() {
+        let screen = lines(
+            " 1. Read the spec\n 2. Write tests\n     Do you want to proceed?\n ❯ 1. Yes\n   2. No",
         );
         let p = prompt(&screen).unwrap();
         assert_eq!(p.options, ["Yes", "No"]);
