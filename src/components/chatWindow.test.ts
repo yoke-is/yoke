@@ -193,5 +193,11 @@ describe("following the end", () => {
     // Nor does the next redraw take it away.
     await redraw();
     expect(box.scrollTop).toBe(1000);
+    // Back at the end, the view follows again.
+    box.scrollTop = 1300;
+    box.dispatchEvent(new Event("scroll"));
+    size.height = 1800;
+    grow();
+    expect(box.scrollTop).toBe(1800);
   });
 });
