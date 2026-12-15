@@ -690,6 +690,24 @@ describe("invites", () => {
     expect(await listed()).toEqual([]);
   });
 
+  it("someone the host removed can't come back through a reusable link, only through an invite made after", async () => {
+    const r = await createRoom();
+    const link = (await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { reusable: true } })).json()) as Msg;
+    const ada = seat(r.org, "Ada");
+    const tok = await token(ada);
+    expect((await redeem(r.room, link.secret, tok)).status).toBe(201);
+    expect((await call(`/api/rooms/${r.room}/members/${ada}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
+    const again = await redeem(r.room, link.secret, tok);
+    expect(again.status).toBe(403);
+    expect(await again.json()).toEqual({ error: "removed" });
+    // Others still get in through it.
+    expect((await redeem(r.room, link.secret, await token(seat(r.org, "Bo")))).status).toBe(201);
+    expect((await redeem(r.room, await invite(r), tok)).status).toBe(201);
+    expect((await redeem(r.room, link.secret, tok)).status).toBe(201);
+    const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
+    expect(members.find((m: Msg) => m.id === ada)).toMatchObject({ admitted: true });
+  });
+
   it("lists single-use invites beside reusable links, with what each has let in", async () => {
     const r = await createRoom();
     const mint = async (body: Msg) => (await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body })).json()) as Msg;
@@ -1398,6 +1416,8 @@ describe("idle storage", () => {
     const r = await createRoom();
     const secret = await invite(r);
     await runInDurableObject(stub(r.room), (relay: Room, state) => {
+      state.storage.sql.exec("DROP INDEX members_by_invite");
+      state.storage.sql.exec("DROP TABLE removed");
       for (const [t, c] of [["invites", "reusable"], ["invites", "created"], ["members", "invite"]]) {
         state.storage.sql.exec(`ALTER TABLE ${t} DROP COLUMN ${c}`);
       }
