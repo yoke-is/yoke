@@ -141,6 +141,7 @@ const HOST_ONLY: &[&str] = &[
     "room_canvas_cursor",
     // Attaching reads the host's files and screen.
     "chat_attach",
+    "pdf_pages",
     "screenshot_access",
     "screenshot_request_access",
     "screenshot_take",
@@ -3652,6 +3653,24 @@ async fn chat_attach(b: State<'_, Bridge>, id: String, path: String) -> R<captur
     .await
 }
 
+/// Pages `from`..`from + count` of the PDF at `path` on this Mac, drawn for the attachment viewer.
+#[tauri::command]
+async fn pdf_pages(
+    b: State<'_, Bridge>,
+    path: String,
+    from: u32,
+    count: u32,
+) -> R<capture::PdfPages> {
+    blocking(&b, move |_| {
+        Ok(capture::pdf_pages(
+            std::path::Path::new(&path),
+            from,
+            count,
+        )?)
+    })
+    .await
+}
+
 /// Whether Yoke may capture the screen: "granted", "not_granted" or "unavailable".
 #[tauri::command]
 fn screenshot_access() -> &'static str {
@@ -4311,6 +4330,7 @@ pub fn run() {
             terminal::terminal_resize,
             terminal::terminal_close,
             chat_attach,
+            pdf_pages,
             screenshot_access,
             screenshot_request_access,
             screenshot_take,
