@@ -146,5 +146,6 @@ describe("clerk sign-in e2e harness", () => {
     symlinkSync(join(dir, "nowhere"), join(dir, "dangling.json"));
     expect(() => checkTokenOut(join(dir, "dangling.json"))).toThrow(/already exists/);
     expect(() => checkTokenOut(join(dir, "missing", "host.json"))).toThrow(/missing or not writable/);
+    expect(() => checkTokenOut(join(dir, "taken.json", "host.json"))).toThrow(/missing or not writable/);
   });
 });
