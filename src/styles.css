@@ -704,3 +704,24 @@ button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--sid
 .project-facts[open] > summary { margin-bottom: 12px; }
 .agent-type-help { margin: 8px 0; }
 .agent-type-help dl { font-size: 12.5px; }
+/* Share this Project: a card per way to share, and a card per role's secret link. */
+.whats-new.dialog:has(.room.share) { width: min(680px, calc(100vw - 40px)); }
+.dialog .room.share { display: grid; gap: 12px; }
+.dialog .room.share > div { margin: 0; }
+.share-card { border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px; }
+.share-card h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font-size: 14px; font-weight: 600; }
+.share-lead { margin: 0 0 10px; color: var(--muted); }
+.share-roles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+.share-role { display: grid; gap: 4px; align-content: start; justify-items: center; text-align: center; padding: 12px 10px; border: 1px dashed var(--line); border-radius: 6px; }
+.share-role.has-link { border-style: solid; justify-items: stretch; }
+.share-role-name { font-weight: 600; }
+.share-role-can { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+.share-link { display: grid; gap: 6px; }
+.share-url { width: 100%; min-width: 0; padding: 3px 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--white); font-size: 12px; color: var(--muted); }
+.share-link-acts { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 4px 10px; }
+.share-joined { color: var(--muted); font-size: 12px; }
+.share-email { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.share-email .room-email-form { display: flex; gap: 6px; align-items: center; }
+.share-person { display: flex; align-items: center; gap: 10px; padding: 3px 0; }
+.share-person-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.share-person-role { color: var(--muted); font-size: 12px; }

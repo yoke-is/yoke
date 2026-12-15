@@ -345,7 +345,7 @@ describe("toolbar", () => {
     invite.click();
     const { dialogOverlay } = await import("./dialogs");
     const d = dialogOverlay()!;
-    expect(d.querySelector("[role=dialog]")!.getAttribute("aria-label")).toBe("Invite people");
+    expect(d.querySelector("[role=dialog]")!.getAttribute("aria-label")).toBe("Share this Project");
     expect(d.textContent).not.toContain("single-use link");
     // An X in the corner closes it; there is no Done footer.
     expect(withText(d, "Done")).toBeUndefined();
