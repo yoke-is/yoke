@@ -1034,17 +1034,25 @@ mod tests {
         );
         let (head, _) = on.split_once("[End of Yoke preamble.").unwrap();
         assert!(head.contains(&format!("  {}\n", improve_schedule(folder))));
-        // Each call the stub gets is one line of NUL-separated arguments; `ls` answers `existing`.
-        let calls = |existing: &str| -> Vec<Vec<String>> {
-            let out = std::process::Command::new("/bin/sh")
+        // Each call the stub gets is one line of NUL-separated arguments; `ls` answers `existing`,
+        // and `rm` fails when `rm_fails`.
+        let run = |existing: &str, rm_fails: bool| {
+            let rm = if rm_fails {
+                "[ \"$2\" = rm ] && return 1; "
+            } else {
+                ""
+            };
+            std::process::Command::new("/bin/sh")
                 .arg("-c")
                 .arg(format!(
-                    "kitchen() {{ if [ \"$2\" = ls ]; then printf '%s' '{existing}'; else printf '%s\\0' \"$@\"; echo; fi; }}; {}",
+                    "kitchen() {{ if [ \"$2\" = ls ]; then printf '%s' '{existing}'; else printf '%s\\0' \"$@\"; echo; {rm}fi; }}; {}",
                     improve_schedule(folder)
                 ))
                 .output()
-                .unwrap();
-            String::from_utf8(out.stdout)
+                .unwrap()
+        };
+        let calls = |existing: &str| -> Vec<Vec<String>> {
+            String::from_utf8(run(existing, false).stdout)
                 .unwrap()
                 .lines()
                 .map(|l| {
@@ -1073,6 +1081,13 @@ mod tests {
         assert_eq!(hourly[0], ["schedule", "rm", "improve"]);
         assert_eq!(hourly[1], *args);
         assert!(calls(r#"[{"name":"improve","when":"every 10m"}]"#).is_empty());
+        // A removal that fails stops there, so its own error shows and no duplicate is added.
+        let failed = run(r#"[{"name":"improve","when":"every 1h"}]"#, true);
+        assert!(!failed.status.success());
+        assert_eq!(
+            String::from_utf8(failed.stdout).unwrap(),
+            "schedule\0rm\0improve\0\n"
+        );
         let off = render("01J", "P", &host("Pat"), "x");
         assert!(!off.contains("schedule add"));
     }
