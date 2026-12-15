@@ -27,6 +27,9 @@ on:
         description: "Store entries as already emailed (history)"
         type: boolean
         default: false
+      only:
+        description: "Only these commits (full shas, space-separated), however old: rewrites entries deleted from yoke.is"
+        default: ""
 
 concurrency:
   group: changelog-sync
@@ -60,7 +63,7 @@ jobs:
       - uses: actions/checkout@v4
         if: steps.secrets.outputs.ready == 'true'
         with:
-          fetch-depth: 600
+          fetch-depth: ${{ inputs.only && '0' || '600' }}
       - uses: actions/setup-node@v4
         if: steps.secrets.outputs.ready == 'true'
         with:
@@ -75,7 +78,8 @@ jobs:
           CHANGELOG_TOKEN: ${{ secrets.CHANGELOG_TOKEN }}
           LIMIT: ${{ inputs.limit || '40' }}
           BACKFILL: ${{ inputs.backfill && '--backfill' || '' }}
-        run: node scripts/changelog/build-changelog.mjs --limit "$LIMIT" $BACKFILL
+          ONLY: ${{ inputs.only }}
+        run: node scripts/changelog/build-changelog.mjs --limit "$LIMIT" $BACKFILL ${ONLY:+--only "$ONLY"}
 
   releases:
     name: Send release dates to the changelog

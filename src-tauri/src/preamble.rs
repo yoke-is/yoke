@@ -99,32 +99,40 @@ const IMPROVING: &str = "- Keep improving is on for this project. End every tick
   comments on the open bead it matches. The improver cook works those beads, so
   the work order leaves them out. Keep a cook named improver in this project's
   kitchen (skip it if it exists) and a schedule named improve that checks every
-  10 minutes and wakes the improver while a retro bead is ready and its last
-  ticket is finished. Run exactly this: it does nothing when improve already runs
-  every 10 minutes, and replaces any other improve schedule:
+  10 minutes and tickets the improver while a retro bead is ready and the
+  improver holds no ticket. Run exactly this: it does nothing when improve already
+  runs this check every 10 minutes, and replaces any other improve schedule:
   {{schedule}}
 ";
 
-/// The improver schedule's check: quiet (exit 0) with no ready retro bead; otherwise it lists
-/// them and fails, which tickets the improver. A failing bd or jq exits 2, so a broken check
-/// isn't silent.
+/// The improver schedule's check. With a ready retro bead and an improver holding no ticket, it
+/// tickets the improver with the list itself and still exits 0: kitchen pauses a command schedule
+/// after three failures in a row, so ready lessons must not count as one. A failing bd, jq or
+/// kitchen, or a kitchen without the improver, exits 2, so a broken check isn't silent.
 const IMPROVE_CHECK: &str = "out=$(bd ready --label retro --limit 0 --json) || exit 2; \
 n=$(printf %s \"$out\" | jq length) || exit 2; \
 [ \"$n\" = 0 ] && exit 0; \
-bd ready --label retro --limit 0; exit 1";
+k=$(kitchen status) || exit 2; \
+s=$(printf %s \"$k\" | jq -r 'first(.agents[] | select(.name == \"improver\") | \
+if .active == null and .queued == 0 then \"idle\" else \"busy\" end) // \"missing\"') || exit 2; \
+[ \"$s\" = busy ] && exit 0; \
+[ \"$s\" = idle ] || { echo \"No cook named improver in this kitchen.\"; exit 2; }; \
+list=$(bd ready --label retro --limit 0) || exit 2; \
+kitchen ticket improver \"$(printf '%s\\n%s' 'Scheduled check: ready retro beads' \"$list\")\" || exit 2";
 
-/// The command that keeps one improver schedule, checking every 10 minutes, for the project in
-/// `folder`. With that schedule in place it does nothing, so running it again never resets the
-/// timer; an older one (the hourly check) is removed and the new one added.
+/// The command that keeps one improver schedule, running IMPROVE_CHECK every 10 minutes, for the
+/// project in `folder`. With that schedule in place it does nothing, so running it again never
+/// resets the timer; an older one (the hourly check, or an earlier check) is removed and the new
+/// one added.
 fn improve_schedule(folder: &str) -> String {
     use crate::quote::sh_quote;
     format!(
         "s=$(kitchen schedule ls) && \
-{{ printf %s \"$s\" | jq -e 'any(.[]; .name == \"improve\" and .when == \"every 10m\")' >/dev/null || \
+{{ printf %s \"$s\" | jq -e --arg run {check} 'any(.[]; .name == \"improve\" and .when == \"every 10m\" and .command.run == $run)' >/dev/null || \
 {{ {{ ! printf %s \"$s\" | jq -e 'any(.[]; .name == \"improve\")' >/dev/null || kitchen schedule rm improve; }} && \
-kitchen schedule add improve --every 10m --to improver --cwd {} --run {}; }}; }}",
-        sh_quote(folder),
-        sh_quote(IMPROVE_CHECK)
+kitchen schedule add improve --every 10m --to improver --cwd {folder} --run {check}; }}; }}",
+        folder = sh_quote(folder),
+        check = sh_quote(IMPROVE_CHECK)
     )
 }
 
@@ -1087,7 +1095,14 @@ mod tests {
         assert_eq!(hourly.len(), 2, "{hourly:?}");
         assert_eq!(hourly[0], ["schedule", "rm", "improve"]);
         assert_eq!(hourly[1], *args);
-        assert!(calls(r#"[{"name":"improve","when":"every 10m"}]"#).is_empty());
+        let current = serde_json::json!([
+            {"name": "improve", "when": "every 10m", "command": {"run": IMPROVE_CHECK}}
+        ]);
+        assert!(calls(&current.to_string().replace('\'', "'\\''")).is_empty());
+        // An older check every 10 minutes gives way too, so a changed check reaches kitchens.
+        let older = calls(r#"[{"name":"improve","when":"every 10m","command":{"run":"exit 1"}}]"#);
+        assert_eq!(older.len(), 2, "{older:?}");
+        assert_eq!(older[0], ["schedule", "rm", "improve"]);
         // A removal that fails stops there, so its own error shows and no duplicate is added.
         let failed = run(r#"[{"name":"improve","when":"every 1h"}]"#, true);
         assert!(!failed.status.success());
@@ -1099,19 +1114,32 @@ mod tests {
         assert!(!off.contains("schedule add"));
     }
 
-    /// Runs IMPROVE_CHECK with a stub bd printing `ready` for --json and "listed" otherwise.
-    fn improve_check(ready: &str, bd_fails: bool, no_jq: bool) -> (i32, String) {
-        let bd = if bd_fails {
+    /// Runs IMPROVE_CHECK with a stub bd printing `ready` for --json and "listed" otherwise, and a
+    /// stub kitchen answering status with `status` and printing each ticket's arguments.
+    fn improve_check(ready: &str, status: &str, broken: &str) -> (i32, String) {
+        let bd = if broken == "bd" {
             "bd() { echo boom >&2; return 1; }".to_string()
         } else {
             format!(
                 "bd() {{ case \" $* \" in *\" --json \"*) printf '%s' '{ready}';; *) echo listed;; esac; }}"
             )
         };
-        let jq = if no_jq { "jq() { return 127; }" } else { "" };
+        let jq = if broken == "jq" {
+            "jq() { return 127; }"
+        } else {
+            ":"
+        };
+        let ticket = if broken == "ticket" {
+            "return 1"
+        } else {
+            "printf '<%s>' \"$@\"; echo"
+        };
+        let kitchen = format!(
+            "kitchen() {{ if [ \"$1\" = status ]; then printf '%s' '{status}'; else {ticket}; fi; }}"
+        );
         let out = std::process::Command::new("/bin/sh")
             .arg("-c")
-            .arg(format!("{bd}; {jq}\n{IMPROVE_CHECK}"))
+            .arg(format!("{bd}; {jq}; {kitchen}\n{IMPROVE_CHECK}"))
             .output()
             .unwrap();
         (
@@ -1121,15 +1149,39 @@ mod tests {
     }
 
     #[test]
-    fn improve_check_wakes_the_improver_only_for_a_ready_retro_bead() {
-        assert_eq!(improve_check("[]", false, false), (0, String::new()));
+    fn improve_check_tickets_an_idle_improver_for_a_ready_retro_bead_and_never_fails_for_news() {
+        let idle = r#"{"agents":[{"name":"sous"},{"name":"improver","active":null,"queued":0}]}"#;
+        let busy = r#"{"agents":[{"name":"improver","active":"t1","queued":0}]}"#;
+        let queued = r#"{"agents":[{"name":"improver","active":null,"queued":1}]}"#;
+        let bead = r#"[{"id":"x-1"}]"#;
+        assert_eq!(improve_check("[]", idle, ""), (0, String::new()));
+        // Ready lessons are news, not a failure: kitchen pauses a command schedule after three failures.
         assert_eq!(
-            improve_check(r#"[{"id":"x-1"}]"#, false, false),
-            (1, "listed\n".into())
+            improve_check(bead, idle, ""),
+            (
+                0,
+                "<ticket><improver><Scheduled check: ready retro beads\nlisted>\n".into()
+            )
         );
-        assert_eq!(improve_check("", true, false).0, 2, "bd failing is loud");
         assert_eq!(
-            improve_check("[]", false, true).0,
+            improve_check(bead, busy, ""),
+            (0, String::new()),
+            "one ticket at a time"
+        );
+        assert_eq!(improve_check(bead, queued, ""), (0, String::new()));
+        assert_eq!(
+            improve_check(bead, r#"{"agents":[]}"#, "").0,
+            2,
+            "a kitchen without the improver is loud"
+        );
+        assert_eq!(
+            improve_check(bead, idle, "ticket").0,
+            2,
+            "a failed ticket is loud"
+        );
+        assert_eq!(improve_check("", idle, "bd").0, 2, "bd failing is loud");
+        assert_eq!(
+            improve_check("[]", idle, "jq").0,
             2,
             "unreadable output never wakes the improver"
         );
