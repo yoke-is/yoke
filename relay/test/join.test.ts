@@ -61,7 +61,7 @@ describe("join page", () => {
   });
 
   it("falls back to 'a Yoke project' when the link has no name or a broken one", () => {
-    for (const n of ["", "&n=", "&n=%E0%A4%A", "&n=%0A%20%09", "&n=%E2%80%8B%EF%BB%BF", "&n=%E2%80%AE"]) {
+    for (const n of ["", "&n=", "&n=%E0%A4%A", "&n=%0A%20%09", "&n=%E2%80%8B%EF%BB%BF", "&n=%E2%80%AE", "&n=%F3%A0%81%81", "&n=%E1%9E%B4", "&n=%E2%80%8D%EF%B8%8F"]) {
       const { w, els } = fakeWindow(`https://yoke.is/join/${ROOM}#k=KEY&i=INV${n}`);
       joinPage(w);
       expect(els.name.textContent).toBe("a Yoke project");
@@ -70,10 +70,17 @@ describe("join page", () => {
     }
   });
 
-  it("drops bidi overrides inside a name", () => {
-    const { w, els } = fakeWindow(`https://yoke.is/join/${ROOM}#k=KEY&i=INV&n=a%E2%80%AEb`);
+  it("drops bidi overrides and zero-width spaces inside a name, as the app does", () => {
+    const { w, els } = fakeWindow(`https://yoke.is/join/${ROOM}#k=KEY&i=INV&n=S%E2%80%8Ba%E2%80%AEm`);
     joinPage(w);
-    expect(els.name.textContent).toBe("a b");
+    expect(els.name.textContent).toBe("Sam");
+  });
+
+  it("keeps joiners, so an emoji sequence stays whole in the name and the icon", () => {
+    const { w, els } = fakeWindow(`https://yoke.is/join/${ROOM}#k=KEY&i=INV&n=${encodeURIComponent("👩‍💻 Sam")}`);
+    joinPage(w);
+    expect(els.name.textContent).toBe("👩‍💻 Sam");
+    expect(els.mark.textContent).toBe("👩‍💻");
   });
 
   it("caps a long name and keeps emoji whole in the icon", () => {
