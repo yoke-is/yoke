@@ -271,37 +271,24 @@ impl Speech {
                 inner.charged = None;
                 inner.playing = Some(req.reply_key.clone());
             }
-            let previous = inner.current.take();
-            inner.generation += 1;
-            let generation = inner.generation;
-            inner.current = Some(Current {
-                generation,
-                id: req.id,
-                text_len,
-                spoken_to: 0,
-                ends_playback: req.last,
-                emit,
-            });
-            (generation, previous.is_some())
+            make_current(&mut inner, req.id, text_len, req.last, emit)
         };
-        if replacing {
-            self.synth.stop();
-        }
-        let inner = Arc::clone(&self.inner);
-        let sink: Sink = Arc::new(move |ev| on_event(&inner, generation, ev));
-        self.synth.speak(
+        self.start(
+            generation,
+            replacing,
             Utterance {
                 text: req.text,
                 voice: req.voice,
                 av_rate: av_rate(req.rate),
             },
-            sink,
         );
         Ok(())
     }
 
-    /// Speak [`PREVIEW_TEXT`] in `voice` at `rate`, with no charge. It stops whatever was
-    /// speaking and ends that reply's playback. `now_ms` is the time in milliseconds.
+    /// Speak [`PREVIEW_TEXT`] in `voice` at `rate`, with no charge. Like [`Speech::stop`], it
+    /// ends the reply's playback and spends any charge not yet played. `now_ms` is a monotonic
+    /// time in milliseconds. A preview sends no events: there is nothing to highlight, and a
+    /// voice the Mac lacks falls back to the default rather than failing.
     pub fn preview(
         &self,
         voice: Option<String>,
@@ -328,33 +315,30 @@ impl Speech {
             inner.previews.push_back(now_ms);
             inner.charged = None;
             inner.playing = None;
-            let previous = inner.current.take();
-            inner.generation += 1;
-            let generation = inner.generation;
-            inner.current = Some(Current {
-                generation,
-                id: PREVIEW_ID.into(),
-                text_len: PREVIEW_TEXT.encode_utf16().count(),
-                spoken_to: 0,
-                ends_playback: true,
-                emit: Arc::new(|_| {}),
-            });
-            (generation, previous.is_some())
+            let len = PREVIEW_TEXT.encode_utf16().count();
+            make_current(&mut inner, PREVIEW_ID.into(), len, true, Arc::new(|_| {}))
         };
-        if replacing {
-            self.synth.stop();
-        }
-        let inner = Arc::clone(&self.inner);
-        let sink: Sink = Arc::new(move |ev| on_event(&inner, generation, ev));
-        self.synth.speak(
+        self.start(
+            generation,
+            replacing,
             Utterance {
                 text: PREVIEW_TEXT.into(),
                 voice,
                 av_rate: av_rate(rate),
             },
-            sink,
         );
         Ok(())
+    }
+
+    /// Hand the utterance that just became current to the synth, stopping the one it replaced.
+    /// Called with `order` held.
+    fn start(&self, generation: u64, replacing: bool, utterance: Utterance) {
+        if replacing {
+            self.synth.stop();
+        }
+        let inner = Arc::clone(&self.inner);
+        let sink: Sink = Arc::new(move |ev| on_event(&inner, generation, ev));
+        self.synth.speak(utterance, sink);
     }
 
     /// Stop the current utterance and end its playback: its charge, and any charge not yet
@@ -371,6 +355,27 @@ impl Speech {
             self.synth.stop();
         }
     }
+}
+
+/// Make a new utterance current; returns its generation and whether it replaced one.
+fn make_current(
+    inner: &mut Inner,
+    id: String,
+    text_len: usize,
+    ends_playback: bool,
+    emit: Emit,
+) -> (u64, bool) {
+    let previous = inner.current.take();
+    inner.generation += 1;
+    inner.current = Some(Current {
+        generation: inner.generation,
+        id,
+        text_len,
+        spoken_to: 0,
+        ends_playback,
+        emit,
+    });
+    (inner.generation, previous.is_some())
 }
 
 /// Route one synth event to the UI, if its utterance is still the current one.
@@ -522,10 +527,12 @@ mod commands {
         rate: f64,
     ) -> Result<(), UiError> {
         let ai_enabled = !bridge.config().no_ai_enabled;
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
+        // Monotonic, so a clock set back can't hold the limit shut.
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let now_ms = START
+            .get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_millis() as u64;
         speech
             .preview(voice, rate, ai_enabled, now_ms)
             .map_err(|r| UiError {
@@ -1000,6 +1007,47 @@ mod tests {
             );
             // The first preview has left the window.
             assert_eq!(speech.preview(None, 1.0, true, T0 + 60_000), Ok(()));
+        }
+
+        #[test]
+        fn a_preview_spends_a_charge_that_has_not_started_playing() {
+            let (speech, _stub, _seen, emit) = setup();
+            speech.record_charge("r1");
+            speech.preview(None, 1.0, true, T0).unwrap();
+            assert_eq!(
+                speech.speak(req("u1", "hi", "r1"), true, emit),
+                Err(Refusal::NotCharged)
+            );
+        }
+
+        #[test]
+        fn a_preview_replaces_a_preview() {
+            let (speech, stub, _seen, _emit) = setup();
+            speech.preview(None, 1.0, true, T0).unwrap();
+            speech.preview(None, 1.0, true, T0 + 1).unwrap();
+            let line = format!("speak {PREVIEW_TEXT}");
+            assert_eq!(stub.calls(), vec![line.clone(), "stop".into(), line]);
+        }
+
+        #[test]
+        fn a_preview_over_the_limit_leaves_a_playing_reply_alone() {
+            let (speech, stub, seen, emit) = setup();
+            for i in 0..PREVIEW_LIMIT as u64 {
+                speech.preview(None, 1.0, true, T0 + i).unwrap();
+            }
+            speech.record_charge("r1");
+            speech
+                .speak(req("u1", "one two", "r1"), true, Arc::clone(&emit))
+                .unwrap();
+            let calls = stub.calls().len();
+            assert_eq!(
+                speech.preview(None, 1.0, true, T0 + 100),
+                Err(Refusal::TooManyPreviews)
+            );
+            assert_eq!(stub.calls().len(), calls);
+            stub.sink(PREVIEW_LIMIT)(SynthEvent::Word { start: 0, len: 3 });
+            assert_eq!(*seen.lock().unwrap(), vec![word("u1", 0, 3)]);
+            assert!(speech.speak(req("u2", "three", "r1"), true, emit).is_ok());
         }
 
         #[test]
