@@ -50,6 +50,9 @@ pub enum BridgeError {
     Store(String),
     /// A refusal worded for the person; the UI may show it as is.
     Refused(String),
+    /// `kitchen ticket` ran but didn't confirm: it may have queued the message, so it must
+    /// not be sent again without checking.
+    Unconfirmed(String),
 }
 
 impl std::fmt::Display for BridgeError {
@@ -64,6 +67,7 @@ impl std::fmt::Display for BridgeError {
             BridgeError::NotDelivered(d) => write!(f, "{d}"),
             BridgeError::Store(d) => write!(f, "settings: {d}"),
             BridgeError::Refused(d) => write!(f, "{d}"),
+            BridgeError::Unconfirmed(d) => write!(f, "not confirmed: {d}"),
         }
     }
 }
@@ -1194,7 +1198,14 @@ impl KitchenBridge {
             crate::remote_recovery::running(self)
                 .map_err(|e| BridgeError::NotDelivered(e.to_string()))?;
         }
-        let out = self.kitchen_call(&k.host, &k.name, &["ticket", "--", agent, &body])?;
+        // Once kitchen ran, a failure or timeout may come after the supervisor queued the
+        // ticket (an unreadable reply, a lost connection), so delivery is unknown, not refused.
+        let out = self
+            .kitchen_call(&k.host, &k.name, &["ticket", "--", agent, &body])
+            .map_err(|e| match e {
+                BridgeError::Failed(d) | BridgeError::Timeout(d) => BridgeError::Unconfirmed(d),
+                e => e,
+            })?;
         if recovered {
             // Delivery already happened. A failed activity write must not invite a retry.
             if let Err(e) = crate::remote_recovery::note(
@@ -3013,7 +3024,8 @@ case "$1" in
       *--help*) if [ -e {dir}/kitchen-accounts ]; then echo '      --account <ACCOUNT>  Run a Claude cook under a kitchen.json account'; fi ;;
       *failhire*) echo "no running kitchen" >&2; exit 1 ;;
     esac ;;
-  ticket) echo '{{"status":"queued","ticket":"t1"}}' ;;
+  # A `ticket-reply-unreadable` file makes ticket queue the message, then fail reading the reply.
+  ticket) echo '{{"status":"queued","ticket":"t1"}}'; if [ -e {dir}/ticket-reply-unreadable ]; then echo 'ERR_KITCHEN UNSUPPORTED: supervisor response uses kitchen format version 8, but this kitchen reads up to version 7' >&2; exit 1; fi ;;
   # A `peek.json` file is the screen every peek shows.
   peek) [ -e {dir}/peek.json ] && exec cat {dir}/peek.json
     case "$*" in
