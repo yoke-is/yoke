@@ -1951,7 +1951,11 @@ printf 'credential remains remote' > "$HOME/signed-in"
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        // Only a hang guard: the loop ends as soon as the URL appears. macOS checks each newly
+        // written executable on its first run, about 1-1.5 s apiece on a loaded Mac, and this
+        // run starts two (the fake claude and the script's own browser stub), so a healthy
+        // run can take 3 s or more.
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
         let attempt = loop {
             let attempt = std::fs::read_to_string(root.join("claude-current"))
                 .ok()
