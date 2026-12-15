@@ -227,7 +227,8 @@ fn takedown_reason(status: u16) -> String {
 }
 
 /// The relay's refusal in words a person can act on; never its raw error. The quota numbers are
-/// the relay's `DEPLOYS_PER_DAY` and `LIVE_PREVIEWS` (`relay/src/deploy.ts`).
+/// the relay's `DEPLOYS_PER_DAY` and `LIVE_PREVIEWS` (`relay/src/deploy.ts`); the price is its
+/// `DEPLOY_CREDITS_PER_MONTH` and `DEPLOY_PERIOD_MS` (`relay/src/deployMeter.ts`).
 fn reason(status: u16, error: &str, path: Option<&str>) -> String {
     match (status, error) {
         (401, _) => "Sign in to Yoke to deploy.".into(),
@@ -240,6 +241,13 @@ fn reason(status: u16, error: &str, path: Option<&str>) -> String {
             "You have 10 previews live, the most for now. Take one down, then deploy.".into()
         }
         (429, _) => "Too many deploys at once. Wait a minute and try again.".into(),
+        (402, _) => {
+            "You're out of Yoke credits. A live preview costs 5 credits for each 30 days.".into()
+        }
+        (502, "credits_unavailable") => {
+            "Your Yoke credits couldn't be checked, so nothing was deployed. Try again in a minute."
+                .into()
+        }
         (413, _) => "The site is too big for a preview (10 MB, 2,000 files at most).".into(),
         (400, "no_index_html") => "The site needs an index.html.".into(),
         (400, _) if path.is_some() => format!("{} couldn't be published.", path.unwrap_or("")),
@@ -744,6 +752,17 @@ mod tests {
             (
                 ("502 Bad Gateway", r#"{"error":"cloudflare_failed"}"#),
                 "Cloudflare didn't take the site. Try again in a minute.",
+            ),
+            (
+                (
+                    "402 Payment Required",
+                    r#"{"error":"insufficient_credits","price_credits":5}"#,
+                ),
+                "You're out of Yoke credits. A live preview costs 5 credits for each 30 days.",
+            ),
+            (
+                ("502 Bad Gateway", r#"{"error":"credits_unavailable"}"#),
+                "Your Yoke credits couldn't be checked, so nothing was deployed. Try again in a minute.",
             ),
         ] {
             let (base, _) = relay(vec![answer]);

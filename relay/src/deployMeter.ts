@@ -1,0 +1,110 @@
+import { DurableObject } from "cloudflare:workers";
+import { UNITS_PER_CREDIT, type CreditEnv } from "./credits";
+import { pause, type DeployEnv } from "./deploy";
+
+/** The Deploy pack: each live preview costs this many credits for each period it is up. */
+export const DEPLOY_CREDITS_PER_MONTH = 5;
+/** A "month" of hosting is 30 days from the deploy that paid for it. */
+export const DEPLOY_PERIOD_MS = 30 * 24 * 60 * 60 * 1000;
+/** How soon a renewal that couldn't reach the ledger or Cloudflare tries again. */
+export const RENEW_RETRY_MS = 10 * 60 * 1000;
+
+/** live: up and paid for; paused: its credits ran out and it serves the paused page;
+ * down: taken down. none: this person never deployed the project. */
+export type MeterState = "none" | "live" | "paused" | "down";
+type Meter = { user: string; project: string; name: string; period: number; paid_until: number; state: MeterState };
+export type Status = { state: MeterState; paid_until: number | null; price_credits: number };
+
+export interface MeterEnv extends CreditEnv, DeployEnv {
+  DEPLOY_METERS: DurableObjectNamespace<DeployMeter>;
+}
+
+/** One object per hosted preview (its ydp- Worker name), with its own alarm for the monthly
+ * renewal. Each period is a separate ledger receipt, `deploy:<name>:<period>`, so a retried
+ * charge never debits twice. */
+export class DeployMeter extends DurableObject<MeterEnv> {
+  private meter() {
+    return this.ctx.storage.get<Meter>("meter");
+  }
+
+  private async charge(meter: Meter, now: number): Promise<boolean> {
+    const account = this.env.CREDITS.get(this.env.CREDITS.idFromName(meter.user));
+    const period = meter.period + 1;
+    const result = await account.debit({
+      operation: `deploy:${meter.name}:${period}`,
+      amount_units: DEPLOY_CREDITS_PER_MONTH * UNITS_PER_CREDIT,
+      feature: "deploy_pack",
+    });
+    if (!result.ok) {
+      if (result.error === "insufficient_credits") return false;
+      throw new Error(`deploy charge refused: ${result.error}`);
+    }
+    meter.period = period;
+    meter.paid_until = now + DEPLOY_PERIOD_MS;
+    return true;
+  }
+
+  /** Before an upload: a preview inside a paid period deploys again for free; otherwise the next
+   * period is charged now. Refuses at zero credits, before anything reaches Cloudflare. */
+  async beforeDeploy(user: string, project: string, name: string, now = Date.now()): Promise<{ ok: true } | { ok: false; error: "insufficient_credits" }> {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const meter = (await this.meter()) ?? { user, project, name, period: 0, paid_until: 0, state: "none" as MeterState };
+      if (meter.paid_until <= now && !(await this.charge(meter, now))) return { ok: false as const, error: "insufficient_credits" as const };
+      await this.ctx.storage.put("meter", meter);
+      return { ok: true as const };
+    });
+  }
+
+  /** After an upload: the preview is live until its paid period ends, when the alarm renews it. */
+  async deployed(): Promise<void> {
+    await this.ctx.blockConcurrencyWhile(async () => {
+      const meter = await this.meter();
+      if (!meter) return;
+      meter.state = "live";
+      await this.ctx.storage.put("meter", meter);
+      await this.ctx.storage.setAlarm(meter.paid_until);
+    });
+  }
+
+  /** Taken down: no more renewals. A redeploy inside the paid period is still free. */
+  async takenDown(): Promise<void> {
+    await this.ctx.blockConcurrencyWhile(async () => {
+      const meter = await this.meter();
+      if (meter) await this.ctx.storage.put("meter", { ...meter, state: "down" });
+      await this.ctx.storage.deleteAlarm();
+    });
+  }
+
+  async status(): Promise<Status> {
+    const meter = await this.meter();
+    return { state: meter?.state ?? "none", paid_until: meter?.paid_until || null, price_credits: DEPLOY_CREDITS_PER_MONTH };
+  }
+
+  /** At the end of a paid period: charge the next one, or put up the paused page. A preview taken
+   * down some other way (a takedown that didn't reach this object) is left down and never charged. */
+  override async alarm(): Promise<void> {
+    await this.ctx.blockConcurrencyWhile(async () => {
+      const meter = await this.meter();
+      if (!meter || meter.state !== "live") return;
+      const now = Date.now();
+      if (meter.paid_until > now) { await this.ctx.storage.setAlarm(meter.paid_until); return; }
+      try {
+        const account = this.env.CREDITS.get(this.env.CREDITS.idFromName(meter.user));
+        if (!(await account.isDeployLive(meter.project))) {
+          await this.ctx.storage.put("meter", { ...meter, state: "down" });
+          return;
+        }
+        if (await this.charge(meter, now)) {
+          await this.ctx.storage.put("meter", meter);
+          await this.ctx.storage.setAlarm(meter.paid_until);
+          return;
+        }
+        await pause(this.env, meter.name);
+        await this.ctx.storage.put("meter", { ...meter, state: "paused" });
+      } catch (e) {
+        console.error("deploy renewal failed", e instanceof Error ? e.message : e);
+        await this.ctx.storage.setAlarm(now + RENEW_RETRY_MS);
+      }
+    });
+  }
+}
