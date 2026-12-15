@@ -1,0 +1,351 @@
+//! Knightwatch's local CLI: one pinned release kept in Yoke's own data folder, and the
+//! sign-ins it needs before it can review. Upstream's install.sh is never run, and anything
+//! missing reads "Setup needed", never a passing review.
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use std::{fs, io};
+
+/// A release file Yoke installs only when its size and SHA-256 match.
+#[derive(Debug, Clone, Copy)]
+pub struct Pinned {
+    pub name: &'static str,
+    pub size: u64,
+    pub sha256: &'static str,
+}
+
+pub const TAG: &str = "v0.1.0-4";
+/// The release's macOS binary, as its SHA256SUMS lists it (checked 2026-12-15).
+pub const BINARY: Pinned = Pinned {
+    name: "knightwatch-darwin-arm64",
+    size: 3_536_336,
+    sha256: "4b6ee8759314409a70d408c0bcb775eaf75c02942c73f34d431135931419357e",
+};
+const RELEASES: &str = "https://github.com/plow-pbc/knightwatch-reviewer/releases/download";
+/// The oldest kitchen release the CLI runs its review kitchens on.
+pub const MIN_KITCHEN: u32 = 29;
+
+/// Where the pinned CLI lives: `<Yoke data>/tools/knightwatch/<tag>/knightwatch`.
+pub fn tool_path(dir: &Path) -> PathBuf {
+    dir.join("tools")
+        .join("knightwatch")
+        .join(TAG)
+        .join("knightwatch")
+}
+
+/// The pinned CLI, downloaded when it's missing or isn't the pinned file.
+pub fn install(dir: &Path) -> Result<PathBuf, String> {
+    let url = format!("{RELEASES}/{TAG}/{}", BINARY.name);
+    install_with(dir, &|dest| download(&url, dest, BINARY))
+}
+
+/// `install`, with `fetch` writing the download to the path it's given. A file that isn't the
+/// pinned one is deleted and never put in place.
+pub(crate) fn install_with(
+    dir: &Path,
+    fetch: &dyn Fn(&Path) -> Result<(), String>,
+) -> Result<PathBuf, String> {
+    let path = tool_path(dir);
+    if check_pinned(&path, BINARY).is_ok() {
+        return Ok(path);
+    }
+    let folder = path.parent().expect("tool folder");
+    fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let staged = folder.join(format!(".incomplete-{}", std::process::id()));
+    let placed = fetch(&staged)
+        .and_then(|()| check_pinned(&staged, BINARY))
+        .and_then(|()| {
+            fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))
+                .and_then(|()| fs::rename(&staged, &path))
+                .map_err(|e| format!("{}: {e}", path.display()))
+        });
+    if placed.is_err() {
+        let _ = fs::remove_file(&staged);
+    }
+    placed.map(|()| path)
+}
+
+fn sha256_of(reader: &mut dyn Read) -> io::Result<String> {
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 16];
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// `file` is exactly `pin`: its size, then its SHA-256.
+fn check_pinned(file: &Path, pin: Pinned) -> Result<(), String> {
+    let shown = |e: io::Error| format!("{}: {e}", file.display());
+    let size = fs::metadata(file).map_err(shown)?.len();
+    if size != pin.size {
+        return Err(format!(
+            "{} is {size} bytes, expected {}",
+            pin.name, pin.size
+        ));
+    }
+    let got = sha256_of(&mut fs::File::open(file).map_err(shown)?).map_err(shown)?;
+    if got != pin.sha256 {
+        return Err(format!(
+            "{} has SHA-256 {got}, expected {}",
+            pin.name, pin.sha256
+        ));
+    }
+    Ok(())
+}
+
+/// Download `url` to `dest`, stopping once it is larger than `pin` says.
+fn download(url: &str, dest: &Path, pin: Pinned) -> Result<(), String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(20))
+        .timeout_read(Duration::from_secs(60))
+        .build();
+    let resp = agent.get(url).call().map_err(|e| match e {
+        ureq::Error::Status(code, _) => format!("GitHub returned HTTP {code} for {}", pin.name),
+        ureq::Error::Transport(t) => {
+            format!("couldn't reach GitHub; check your internet connection ({t})")
+        }
+    })?;
+    let mut body = resp.into_reader().take(pin.size + 1);
+    let mut out = fs::File::create(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    io::copy(&mut body, &mut out).map_err(|e| format!("download interrupted: {e}"))?;
+    out.flush().map_err(|e| e.to_string())
+}
+
+/// Whether reviews can run, and what the person still has to do if not.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct Setup {
+    pub ready: bool,
+    pub missing: Vec<String>,
+}
+
+impl Setup {
+    pub fn label(&self) -> String {
+        if self.ready {
+            "Ready".into()
+        } else {
+            format!("Setup needed: {}", self.missing.join("; "))
+        }
+    }
+}
+
+/// The checks the CLI's README lists. `run` runs a shell command and returns whether it
+/// succeeded and its stdout (None when it couldn't start); `claude_json` is
+/// `~/.claude.json`, where Claude Code records which folders it trusts.
+pub(crate) fn check(
+    installed: bool,
+    run: &dyn Fn(&str) -> Option<(bool, String)>,
+    claude_json: Option<&str>,
+    home: &Path,
+) -> Setup {
+    let mut missing = Vec::new();
+    if !installed {
+        missing.push("Knightwatch's CLI isn't installed yet".to_string());
+    }
+    if !matches!(run("gh auth status"), Some((true, _))) {
+        missing.push("Sign in to GitHub: gh auth login".into());
+    }
+    let kitchen = run("kitchen --version").filter(|(ok, _)| *ok);
+    if !kitchen.is_some_and(|(_, out)| kitchen_new_enough(&out)) {
+        missing.push(format!("Update kitchen to release {MIN_KITCHEN} or newer"));
+    }
+    let claude = run("claude auth status --json")
+        .and_then(|(_, out)| serde_json::from_str::<serde_json::Value>(&out).ok());
+    if !claude.is_some_and(|v| v["loggedIn"] == true) {
+        missing.push("Sign in to Claude Code: claude auth login".into());
+    }
+    if !matches!(run("codex login status"), Some((true, _))) {
+        missing.push("Sign in to Codex: codex login".into());
+    }
+    let folder = home.join(".knightwatch");
+    let trusted = claude_json
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+        .is_some_and(|v| {
+            v["projects"][folder.to_string_lossy().as_ref()]["hasTrustDialogAccepted"] == true
+        });
+    if !trusted {
+        missing.push("Let Claude Code trust ~/.knightwatch once: mkdir -p ~/.knightwatch && cd ~/.knightwatch && claude, then answer yes".into());
+    }
+    Setup {
+        ready: missing.is_empty(),
+        missing,
+    }
+}
+
+/// `kitchen 0.1.0 (33)` is release 33. A local build doesn't say, so it is taken as current.
+fn kitchen_new_enough(version: &str) -> bool {
+    let Some(build) = version
+        .trim()
+        .rsplit_once('(')
+        .and_then(|(_, b)| b.strip_suffix(')'))
+    else {
+        return false;
+    };
+    build == "local" || build.parse::<u32>().is_ok_and(|n| n >= MIN_KITCHEN)
+}
+
+/// `check` on this Mac, running each command in the person's login shell so it finds the
+/// same tools their Terminal does.
+pub fn check_this_mac(dir: &Path) -> io::Result<Setup> {
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+    let path = std::env::var("PATH").unwrap_or_default();
+    let run = |cmd: &str| {
+        let args = vec!["-lc".to_string(), cmd.to_string()];
+        crate::exec::run(crate::exec::Spec {
+            program: &shell,
+            args: &args,
+            cwd: Path::new("/"),
+            path: &path,
+            stdin: None,
+            timeout: Duration::from_secs(20),
+        })
+        .ok()
+        .map(|out| (out.success(), out.stdout))
+    };
+    let home = crate::store::home();
+    let claude_json = fs::read_to_string(home.join(".claude.json")).ok();
+    let installed = check_pinned(&tool_path(dir), BINARY).is_ok();
+    Ok(check(installed, &run, claude_json.as_deref(), &home))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_download_with_the_wrong_checksum_is_refused_and_not_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let tampered = vec![0u8; BINARY.size as usize];
+        let err = install_with(dir.path(), &|dest| {
+            fs::write(dest, &tampered).map_err(|e| e.to_string())
+        })
+        .unwrap_err();
+        assert!(err.contains("expected"), "{err}");
+        let folder = tool_path(dir.path()).parent().unwrap().to_path_buf();
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_file_that_isnt_the_pinned_one_is_replaced_not_trusted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = tool_path(dir.path());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, b"not knightwatch").unwrap();
+        let fetched = std::cell::Cell::new(false);
+        let _ = install_with(dir.path(), &|_| {
+            fetched.set(true);
+            Err("offline".into())
+        });
+        assert!(fetched.get(), "a wrong file must be downloaded again");
+    }
+
+    const TRUSTED: &str = r#"{"projects":{"/h/.knightwatch":{"hasTrustDialogAccepted":true}}}"#;
+
+    fn all_signed_in(cmd: &str) -> Option<(bool, String)> {
+        Some(match cmd {
+            "kitchen --version" => (true, "kitchen 0.1.0 (33)\n".into()),
+            "claude auth status --json" => (true, r#"{"loggedIn":true}"#.into()),
+            _ => (true, String::new()),
+        })
+    }
+
+    #[test]
+    fn everything_signed_in_and_trusted_is_ready() {
+        let s = check(true, &all_signed_in, Some(TRUSTED), Path::new("/h"));
+        assert!(s.ready, "{s:?}");
+        assert_eq!(s.label(), "Ready");
+    }
+
+    #[test]
+    fn each_missing_prerequisite_reads_setup_needed() {
+        type Run<'a> = &'a dyn Fn(&str) -> Option<(bool, String)>;
+        let cases: [(&str, Run, &str); 5] = [
+            (
+                "gh",
+                &|c| {
+                    if c.starts_with("gh") {
+                        Some((false, String::new()))
+                    } else {
+                        all_signed_in(c)
+                    }
+                },
+                "GitHub",
+            ),
+            (
+                "kitchen",
+                &|c| {
+                    if c.starts_with("kitchen") {
+                        Some((true, "kitchen 0.1.0 (28)".into()))
+                    } else {
+                        all_signed_in(c)
+                    }
+                },
+                "kitchen to release 29",
+            ),
+            (
+                "claude",
+                &|c| {
+                    if c.starts_with("claude") {
+                        Some((false, r#"{"loggedIn":false}"#.into()))
+                    } else {
+                        all_signed_in(c)
+                    }
+                },
+                "Claude Code: claude auth login",
+            ),
+            (
+                "codex",
+                &|c| {
+                    if c.starts_with("codex") {
+                        None
+                    } else {
+                        all_signed_in(c)
+                    }
+                },
+                "Codex",
+            ),
+            ("trust", &all_signed_in, "trust ~/.knightwatch"),
+        ];
+        for (name, run, want) in cases {
+            let json = if name == "trust" { "{}" } else { TRUSTED };
+            let s = check(true, run, Some(json), Path::new("/h"));
+            assert!(!s.ready, "{name}");
+            assert_eq!(s.missing.len(), 1, "{name}: {s:?}");
+            assert!(s.label().starts_with("Setup needed: "), "{name}");
+            assert!(s.label().contains(want), "{name}: {}", s.label());
+        }
+        let s = check(false, &all_signed_in, Some(TRUSTED), Path::new("/h"));
+        assert_eq!(
+            s.label(),
+            "Setup needed: Knightwatch's CLI isn't installed yet"
+        );
+    }
+
+    #[test]
+    fn kitchen_versions() {
+        assert!(kitchen_new_enough("kitchen 0.1.0 (29)"));
+        assert!(kitchen_new_enough("kitchen 0.1.0 (local)\n"));
+        assert!(!kitchen_new_enough("kitchen 0.1.0 (28)"));
+        assert!(!kitchen_new_enough("kitchen 0.1.0"));
+    }
+
+    /// Downloads the real release: run with `cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn installs_the_published_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = install(dir.path()).expect("install");
+        assert!(check_pinned(&path, BINARY).is_ok());
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+    }
+}
