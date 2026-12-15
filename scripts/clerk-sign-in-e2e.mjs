@@ -20,13 +20,15 @@
 // CLERK_SECRET_KEY (the development instance's sk_test_ key; pass it through `op run`, never on
 // the command line) turns on Clerk Testing Tokens, which let automated Chrome past Clerk's bot
 // check. Without it, a sign-up from headless Chrome may be refused as suspicious.
-// YOKE_TOKEN_OUT=<new file> (app and join): on a pass, save {"org", "token"} there, readable only
-// by you, for relay/scripts/smoke.mjs (YOKE_ORG, YOKE_HOST_TOKEN, YOKE_GUEST_TOKEN). The token is
-// never printed; the file must not exist yet, and you delete it when done.
+// YOKE_TOKEN_OUT=<new file> (app and join): on a pass, save {"org", "token", "exp"} there, readable
+// only by you, for relay/scripts/smoke.mjs (YOKE_ORG, YOKE_HOST_TOKEN, YOKE_GUEST_TOKEN). The token is
+// never printed; the path is checked before the browser starts, the file must not exist yet, and
+// you delete it when done. Access tokens are short-lived: run the smoke before "exp".
 // Exit: 0 pass, 1 error, 2 no callback, 3 token refused, 4 signed in without an organization,
 // 5 probe did not reach the Yoke page.
 import http from "node:http";
-import { writeFileSync } from "node:fs";
+import { accessSync, constants, lstatSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import crypto from "node:crypto";
 import { pathToFileURL } from "node:url";
 
@@ -106,10 +108,18 @@ export function verdict(c) {
     : { pass: false, why: "no org_id: the app would show 'Project access is not ready yet'" };
 }
 
-/** Write {org, token} to a file that must not exist yet ("wx" never follows a link), mode 0600. */
-export function saveToken(path, { org, token }) {
+/** Refuse an output path that saveToken would refuse, before any sign-in work is spent on it. */
+export function checkTokenOut(path) {
+  let exists = true;
+  try { lstatSync(path); } catch (e) { if (e?.code === "ENOENT") exists = false; else throw e; }
+  if (exists) throw new Error(`${path} already exists: delete it first`);
+  try { accessSync(dirname(path), constants.W_OK); } catch { throw new Error(`cannot create ${path}: its folder is missing or not writable`); }
+}
+
+/** Write {org, token, exp} to a file that must not exist yet ("wx" never follows a link), mode 0600. */
+export function saveToken(path, { org, token, exp }) {
   try {
-    writeFileSync(path, JSON.stringify({ org, token }) + "\n", { flag: "wx", mode: 0o600 });
+    writeFileSync(path, JSON.stringify({ org, token, exp }) + "\n", { flag: "wx", mode: 0o600 });
   } catch (e) {
     if (e?.code === "EEXIST") throw new Error(`${path} already exists: delete it first`);
     throw e;
@@ -138,6 +148,8 @@ async function main([mode, ...rest]) {
   const relay = process.env.YOKE_RELAY ?? "https://relay-staging.yoke.is";
   checkTarget({ relay, issuer, email }, mode);
   if (!client) throw new Error("set YOKE_CLERK_CLIENT_ID");
+  const tokenOut = mode === "app" || mode === "join" ? process.env.YOKE_TOKEN_OUT : undefined;
+  if (tokenOut) checkTokenOut(tokenOut);
 
   const { chromium } = await import("playwright-core");
   const ctx = await chromium.launchPersistentContext(profile, {
@@ -331,9 +343,9 @@ async function main([mode, ...rest]) {
     log("PERSON", JSON.stringify({ sub: info.sub, email: info.email, org_id: c?.org_id ?? null, granted_orgs: c?.granted_orgs?.map((o) => o.id) ?? null }));
     const v = verdict(c);
     log(v.pass ? "RESULT PASS" : "RESULT FAIL", v.why);
-    if (v.pass && process.env.YOKE_TOKEN_OUT) {
-      saveToken(process.env.YOKE_TOKEN_OUT, { org: c.org_id, token: tok.access_token });
-      log("TOKEN saved to", process.env.YOKE_TOKEN_OUT);
+    if (v.pass && tokenOut) {
+      saveToken(tokenOut, { org: c.org_id, token: tok.access_token, exp: c.exp ?? null });
+      log("TOKEN saved to", tokenOut);
     }
     return v.pass ? 0 : 4;
   } finally {
