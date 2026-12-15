@@ -32,6 +32,7 @@ pub mod instructions;
 pub mod kitchens;
 pub mod knightwatch;
 pub mod knightwatch_reviews;
+pub mod knightwatch_runner;
 pub mod knightwatch_setup;
 pub mod limit_move;
 pub mod links;
@@ -3455,6 +3456,22 @@ pub fn run() {
             }
         })
     };
+    // Reviews new PR heads of Automatic projects with the local Knightwatch CLI.
+    let knightwatch_runner = Arc::new(knightwatch_runner::Runner::new(bridge.store().dir()));
+    let knightwatch_loop = {
+        let (b, s, g) = (Arc::clone(&bridge), Arc::clone(&stop), Arc::clone(&guest));
+        let runner = Arc::clone(&knightwatch_runner);
+        presence::PresenceLoop::new(knightwatch_runner::EVERY, move || {
+            if g.mode() != guest::Mode::Host {
+                return;
+            }
+            let paused = || s.is_stopped() || g.mode() != guest::Mode::Host;
+            runner.tick(&knightwatch_runner::Live {
+                bridge: &b,
+                paused: &paused,
+            });
+        })
+    };
     let presence_loop = {
         let (b, t, p) = (
             Arc::clone(&bridge),
@@ -3569,6 +3586,9 @@ pub fn run() {
             }
             stop.govern(Arc::clone(&limit_watch) as Arc<dyn stop::Halt>);
             limit_watch.start();
+            stop.govern(Arc::clone(&knightwatch_runner) as Arc<dyn stop::Halt>);
+            stop.govern(Arc::clone(&knightwatch_loop) as Arc<dyn stop::Halt>);
+            knightwatch_loop.start();
             #[cfg(feature = "voice")]
             stop.govern(
                 Arc::clone(app.state::<Arc<voice::VoiceState>>().inner()) as Arc<dyn stop::Halt>
