@@ -1,6 +1,7 @@
 // Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the toolbar's Add agent.
 import { capacitySection } from "./capacity";
 import { aiSettings } from "./aiSettings";
+import { readAloudSection } from "./readAloudSettings";
 import "./settings.css";
 import { AUTONOMY_LEVELS, autonomyState, autonomyOverrides, type RiskCode, type RiskSettings } from "./autonomyLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
@@ -185,7 +186,8 @@ export function settingsView(call: Call): HTMLElement {
   const trySelect = h("select", { "aria-label": "Bot" });
   const tryText = h("input", { placeholder: "Say hello", "aria-label": "Message to the bot" });
   const ai = aiSettings(call);
-  disposeAi = ai.dispose;
+  const readAloud = readAloudSection(call);
+  disposeAi = () => { ai.dispose(); readAloud.dispose(); };
   const accounts = accountsSection(call);
   const capacity = capacitySection(call);
   const phone = phoneSection(call);
@@ -417,6 +419,7 @@ export function settingsView(call: Call): HTMLElement {
       status ? h("p", { class: "notice" }, status) : null,
       autonomySection,
       ai.element,
+      readAloud.element,
       h(
         "section",
         {},
