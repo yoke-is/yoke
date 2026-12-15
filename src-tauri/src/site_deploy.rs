@@ -42,6 +42,12 @@ pub fn site_dir(folder: &Path) -> Option<PathBuf> {
         })
 }
 
+/// What a page loads; a secret-sounding name with one of these (`env.js`) is a site file.
+const WEB: [&str; 14] = [
+    ".js", ".mjs", ".html", ".htm", ".css", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp",
+    ".ico", ".woff", ".woff2",
+];
+
 /// Left out of every site, by name: private keys, certificates, keystores, password databases,
 /// SSH keys, files named as secrets or credentials, and source maps (which can carry the
 /// project's source). Anything else in the site folder is sent.
@@ -65,18 +71,8 @@ fn secret(name: &str) -> bool {
             .iter()
             .any(|k| lower.starts_with(k))
         || (["secrets", "secret", "credentials", "env"].contains(&stem)
-            && [
-                ".json",
-                ".yaml",
-                ".yml",
-                ".toml",
-                ".ini",
-                ".txt",
-                ".production",
-                ".local",
-            ]
-            .iter()
-            .any(|e| lower.ends_with(e)))
+            && lower.contains('.')
+            && !WEB.iter().any(|e| lower.ends_with(e)))
 }
 
 /// A path the relay accepts: absolute, plain segments, no `.` or `..`.
@@ -483,6 +479,10 @@ mod tests {
             ("env.production", "X=1"),
             ("environment.html", "kept"),
             ("env.js", "kept"),
+            ("env.development", "X=1"),
+            ("secrets.env", "X=1"),
+            ("credentials.csv", "a,b"),
+            ("secrets.json.bak", "{}"),
             ("assets/app.js.map", "{}"),
             ("node_modules/x/index.js", "x"),
         ]);
