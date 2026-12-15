@@ -37,6 +37,9 @@ interface Replacement {
   write: string;
 }
 
+/** The switch thresholds the backend accepts (`SWITCH_AT_CHOICES`); 0 is off. */
+const SWITCH_CHOICES = [0, 70, 80, 85, 90, 95];
+
 interface SettingsData {
   bots: BotSettings;
   tools: ToolPaths;
@@ -396,7 +399,7 @@ export function settingsView(call: Call): HTMLElement {
     });
 
     const switchAt = h("select", { name: "switch_at", "aria-label": "Move running agents at" },
-      ...switchChoices(d?.switch_at ?? 90).map((p) => h("option", { value: String(p) }, p ? `${p}%` : "Off")));
+      ...SWITCH_CHOICES.map((p) => h("option", { value: String(p) }, p ? `${p}%` : "Off")));
     switchAt.value = String(d?.switch_at ?? 90);
     switchAt.addEventListener("change", () => {
       const percent = Number(switchAt.value);
@@ -555,8 +558,8 @@ export function settingsView(call: Call): HTMLElement {
         "section",
         {},
         h("h2", {}, "Usage limits"),
-        h("label", {}, "Move a running agent to another of your accounts when its account reaches ", switchAt),
-        settingsHelp("Yoke moves one agent at a time, only to an account of yours that's below this, and lists each move with Move back. Agents already paused on a limit move either way."),
+        h("label", {}, "Move running agents to another of your accounts when theirs reaches ", switchAt),
+        settingsHelp("Yoke moves one agent at a time, to an account of yours that's under this or 80%, whichever is lower, and offers Move back for the latest move. It never cuts off an agent that's working: it waits until the agent is idle with nothing queued. A new agent may take its place under a new name, without the old one's conversation. Agents already paused on a limit move at any setting."),
       ),
       h(
         "section",
@@ -601,10 +604,4 @@ export function closeSettings() {
   removeScrollListener = null;
   view = null;
   bindSettingsDetails(null);
-}
-
-/** The thresholds Settings offers, plus a saved one that isn't among them, so it stays picked. */
-export function switchChoices(saved: number): number[] {
-  const offered = [0, 70, 80, 85, 90, 95];
-  return offered.includes(saved) ? offered : [...offered, saved].sort((a, b) => a - b);
 }

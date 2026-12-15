@@ -330,7 +330,7 @@ describe("Settings > Agents: an accepted update", () => {
 });
 
 describe("Settings switch threshold", () => {
-  it("shows the saved threshold, saves a new one or Off, and keeps an unlisted one picked", async () => {
+  it("shows the saved threshold, and saves a new one or Off", async () => {
     let saved = 90;
     const call = vi.fn(async (cmd: string, a?: Record<string, unknown>) => {
       if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, switch_at: saved, guidelines: "", instructions: "" };
@@ -338,7 +338,7 @@ describe("Settings switch threshold", () => {
       if (cmd === "accounts_list") return [];
       return null;
     }) as never;
-    const { closeSettings, settingsView, switchChoices } = await import("./settings");
+    const { closeSettings, settingsView } = await import("./settings");
     closeSettings();
     const el = settingsView(call);
     document.body.append(el);
@@ -357,7 +357,6 @@ describe("Settings switch threshold", () => {
       await flush();
       expect([saved, pick().value]).toEqual([0, "0"]);
       expect(el.textContent).toContain("Yoke will move only agents already paused on a limit.");
-      expect(switchChoices(60)).toEqual([0, 60, 70, 80, 85, 90, 95]);
     } finally {
       closeSettings();
       el.remove();
