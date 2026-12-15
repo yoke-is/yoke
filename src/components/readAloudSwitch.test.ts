@@ -47,6 +47,8 @@ async function load() {
     return null;
   });
   const mod = await import("./readAloudSwitch");
+  // Project p's chat is on screen.
+  mod.chatShown("p");
   const draw = () => {
     const el = mod.readAloudSwitch()!;
     document.body.replaceChildren(el);
@@ -144,20 +146,46 @@ describe("readAloudSwitch", () => {
     expect(shared().state.status).toBe("playing");
   });
 
-  it("doesn't read replies that finished before their chat was opened", async () => {
-    const { toggle, readNewReply } = await load();
+  it("reads replies that finish while their chat is open, not ones that finished before it opened", async () => {
+    const { toggle, readNewReply, chatShown } = await load();
     toggle().click();
     await flush();
-    const start = Date.now();
-    readNewReply("p:a@1", start + 1, "p:a#0", () => body("Here."));
+    await new Promise((r) => setTimeout(r, 5));
+    const before = Date.now() - 1;
+    // A fresh chat with no replies yet comes on screen; its first reply finishes a moment later.
+    chatShown("q");
+    await new Promise((r) => setTimeout(r, 5));
+    const first = Date.now() - 1;
+    await new Promise((r) => setTimeout(r, 5));
+    readNewReply("q:a@1", first, "q:a#0", () => body("First here."));
     await flush();
+    expect(spoken().map((x) => x.text)).toEqual(["First here."]);
     finish(spoken()[0].id);
     await flush();
-    // Another project's chat opens later: its reply finished while it wasn't on screen.
-    await new Promise((r) => setTimeout(r, 5));
-    readNewReply("q:b@1", start + 2, "q:b#0", () => body("Elsewhere."));
+    // Another chat opens later: its reply finished while it wasn't on screen.
+    chatShown("r");
+    readNewReply("r:b@1", before, "r:b#0", () => body("Elsewhere."));
     await flush();
-    expect(spoken().map((x) => x.text)).toEqual(["Here."]);
+    expect(spoken().map((x) => x.text)).toEqual(["First here."]);
+  });
+
+  it("the global Stop turns it off", async () => {
+    const { toggle } = await load();
+    toggle().click();
+    await flush();
+    const { stopped } = await import("../stopSignal");
+    stopped();
+    await flush();
+    expect(toggle().getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("a double press while the status is read turns it on once", async () => {
+    const { toggle } = await load();
+    toggle().click();
+    toggle().click();
+    await flush();
+    expect(toggle().getAttribute("aria-pressed")).toBe("true");
+    expect(cmds().filter((c) => c === "ai_status").length).toBeLessThanOrEqual(2);
   });
 
   it("reads nothing while off", async () => {
