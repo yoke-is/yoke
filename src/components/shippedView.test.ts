@@ -137,3 +137,32 @@ it("moves focus into a product's panel when it opens, and back to its tile when 
   expect(document.querySelector(".side-panel")).toBeNull();
   expect(document.activeElement).toBe(tile("Metrics dashboard"));
 });
+
+it("keeps focus on a tile, and on the panel's X, when a screenshot arrives and redraws the view", async () => {
+  const shots: ((v: string) => void)[] = [];
+  const late = (n: string) => product({ project: n, name: n, url: `https://ydp-${n}.yoke-is.workers.dev` });
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd === "products") return [late("late1"), late("late2")];
+    if (cmd === "product_thumbnail") return new Promise<string>((r) => shots.push(r));
+    return null;
+  });
+  const p = project();
+  const draw = () => { const m = shippedView(p); document.body.replaceChildren(m); return m; };
+  app.render.mockImplementation(draw);
+  draw();
+  await flush(); await flush();
+  expect(shots).toHaveLength(2);
+  const tile = () => document.querySelector<HTMLButtonElement>('.shipped-open[aria-label="late1 details"]')!;
+  const x = () => document.querySelector<HTMLButtonElement>(".side-panel .side-panel-close");
+  tile().focus();
+  shots[0]("data:image/png;base64,BBBB");
+  await flush();
+  expect(document.querySelectorAll('img.shipped-thumb[src="data:image/png;base64,BBBB"]')).toHaveLength(1);
+  expect(document.activeElement).toBe(tile());
+  tile().click();
+  expect(document.activeElement).toBe(x());
+  shots[1]("data:image/png;base64,CCCC");
+  await flush();
+  expect(document.querySelectorAll('img.shipped-thumb[src="data:image/png;base64,CCCC"]').length).toBeGreaterThan(0);
+  expect(document.activeElement).toBe(x());
+});

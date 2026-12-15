@@ -25,7 +25,7 @@ async function load(p: Project, s: Shelf) {
     // Kept tiles no longer vouch for their state.
     s.products = s.products?.map((pr) => ({ ...pr, state: "unknown" }));
   }
-  finally { s.loading = false; render(); }
+  finally { s.loading = false; redraw(); }
 }
 
 function thumbnail(pr: Product, big = false): HTMLElement {
@@ -34,7 +34,7 @@ function thumbnail(pr: Product, big = false): HTMLElement {
     thumbs.set(key, null);
     asking.add(key);
     void call<string | null>("product_thumbnail", { project: pr.project })
-      .then((url) => { if (url) { thumbs.set(key, url); render(); } }, () => {})
+      .then((url) => { if (url) { thumbs.set(key, url); redraw(); } }, () => {})
       .finally(() => asking.delete(key));
   }
   const url = thumbs.get(key);
@@ -65,6 +65,21 @@ function status(pr: Product, checking = false): HTMLElement {
   return h("span", { class: `shipped-state ${s.tone}` }, s.text);
 }
 
+/** The panel controls focus can be put back on after a redraw. */
+const PANEL_CONTROLS = [".side-panel-close", ".shipped-go", ".side-panel-resize"];
+
+/** Redraw, and put focus back on the tile or panel control that had it: the redraw replaces
+ *  them, which would leave a keyboard user on the page. */
+function redraw() {
+  const had = document.activeElement;
+  const key = had?.closest(".shipped-open")?.getAttribute("data-product");
+  const inPanel = had?.closest('.side-panel[data-panel="shipped"]') ? PANEL_CONTROLS.find((c) => had.matches(c)) : undefined;
+  render();
+  if (had?.isConnected) return;
+  if (key) focusTile(key);
+  else if (inPanel) document.querySelector<HTMLElement>(`.side-panel[data-panel="shipped"] ${inPanel}`)?.focus({ preventScroll: true });
+}
+
 /** Focus the tile of product `key` as now drawn, after a redraw replaced the one that had it. */
 function focusTile(key: string) {
   document.querySelector<HTMLElement>(`.shipped-open[data-product="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
@@ -75,7 +90,7 @@ function tile(pr: Product, s: Shelf, now: number): HTMLElement {
   const open = h("button", { type: "button", class: "shipped-open", "data-product": key, "aria-label": `${pr.name} details`, "aria-expanded": String(s.open === key) }, thumbnail(pr), h("strong", {}, pr.name));
   open.addEventListener("click", () => {
     s.open = s.open === key ? undefined : key;
-    render();
+    redraw();
     // The redraw replaced this button: focus goes into the panel it opened, or stays on the tile.
     if (s.open) document.querySelector<HTMLElement>('.side-panel[data-panel="shipped"] .side-panel-close')?.focus({ preventScroll: true });
     else focusTile(key);
@@ -90,7 +105,7 @@ function tile(pr: Product, s: Shelf, now: number): HTMLElement {
 function panel(pr: Product, s: Shelf, now: number): HTMLElement {
   const go = button([icon(ExternalLink, 14), "Go to"], () => void call("open_url", { url: pr.url }).catch(() => {}), "btn primary shipped-go");
   go.disabled = s.loading || !canGo(pr);
-  return sidePanel({ name: "shipped", label: `${pr.name} details`, title: pr.name, onClose: () => { s.open = undefined; render(); focusTile(productKey(pr)); } },
+  return sidePanel({ name: "shipped", label: `${pr.name} details`, title: pr.name, onClose: () => { s.open = undefined; redraw(); focusTile(productKey(pr)); } },
     thumbnail(pr, true),
     pr.description ? h("p", {}, pr.description) : null,
     h("dl", { class: "shipped-facts" },
