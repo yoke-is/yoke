@@ -29,10 +29,12 @@ try {
   await confirm.getByRole('button', { name: 'Interrupt' }).click();
   const note = page.locator('.working.interrupted').last();
   await note.waitFor();
-  assert.match(await note.textContent(), /^You interrupted mock at .+\. Escape ended its turn mid-step: what it was doing right then stopped unfinished, and it won't report on its task until it's told to go on\. Changes it had already made stay\. Tell it to go on$/);
-  await page.getByText("mock was interrupted, so no answer will come until it's told to go on.").waitFor();
+  assert.match(await note.textContent(), /^You interrupted mock at .+\. Escape ended its turn mid-step: what it was doing right then stopped unfinished, and it won't report on its task until it's told to go on\. Changes it had already made stay\.$/);
+  const waiting = page.locator('.working.interrupted-wait').last();
+  await waiting.waitFor();
+  assert.equal(await waiting.textContent(), "mock was interrupted, so no answer will come until it's told to go on. Tell it to go on");
   await page.screenshot({ path: `${out}/3-interrupted.png` });
-  await note.getByRole('button', { name: 'Tell it to go on' }).click();
+  await waiting.getByRole('button', { name: 'Tell it to go on' }).click();
   await page.locator('.working.steered').last().waitFor();
   assert.equal(await page.locator('.msg.me .bubble').last().innerText(), 'Go on with what you were doing.');
   await page.getByText(/^Waiting for mock to pick it up, /).waitFor();
