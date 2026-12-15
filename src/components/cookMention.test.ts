@@ -182,15 +182,18 @@ describe("@ a cook", () => {
     // Escape left it idle at its prompt; the message it was on waits for nothing now.
     app.state.status = new Map([["p", idle("codex-1")]]);
     el = m.draw();
-    expect(el.querySelector(".working:not(.interrupted)")!.textContent).toBe("Builder was interrupted, so no answer will come until it's told to go on.");
+    const waiting = el.querySelector(".interrupted-wait")!;
+    expect(waiting.textContent).toBe("Builder was interrupted, so no answer will come until it's told to go on. Tell it to go on");
+    // The record says what Escape cost and offers nothing to press: it's history.
     const note = el.querySelector(".interrupted")!;
-    expect(note.textContent).toMatch(/^You interrupted Builder at .+\. Escape ended its turn mid-step: what it was doing right then stopped unfinished, and it won't report on its task until it's told to go on\. Changes it had already made stay\. Tell it to go on$/);
-    note.querySelector("button")!.click();
+    expect(note.textContent).toMatch(/^You interrupted Builder at .+\. Escape ended its turn mid-step: what it was doing right then stopped unfinished, and it won't report on its task until it's told to go on\. Changes it had already made stay\.$/);
+    expect(note.querySelector("button")).toBeNull();
+    waiting.querySelector("button")!.click();
     await vi.waitFor(() => expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: m.GO_ON, cook: "codex-1", steer: true }));
     // A steer whose Enter failed told it nothing yet.
     const sent = m.chat.threads.get("p")!;
     m.chat.threads.set("p", [...sent.slice(0, -1), { ...(sent.at(-1) as object), entered: false }] as never);
-    expect(m.draw().querySelector(".working:not(.interrupted):not(.steered)")!.textContent).toBe("Builder was interrupted, so no answer will come until it's told to go on.");
+    expect(m.draw().querySelector(".interrupted-wait")!.textContent).toBe("Builder was interrupted, so no answer will come until it's told to go on. Tell it to go on");
     m.chat.threads.set("p", sent);
     // Told to go on, it owes the message an answer again.
     await vi.waitFor(() => expect(m.draw().querySelector(".working")!.textContent).toMatch(/^Waiting for Builder to pick it up, /));
@@ -224,27 +227,31 @@ describe("@ a cook", () => {
 
   it("offers Interrupt only to the host, and only while the cook is busy", async () => {
     const m = await load();
+    m.chat.threads.set("p", [{ type: "sent", id: "m1", at: Date.now(), text: "@claude-1 fix it", to: "p", label: "claude-1", cook: "claude-1" }]);
+    expect(m.draw().querySelector(".interrupt")).toBeNull();
     m.chat.threads.set("p", [
-      { type: "sent", id: "m1", at: Date.now(), text: "@claude-1 fix it", to: "p", label: "claude-1", cook: "claude-1" },
+      { type: "sent", id: "m1", at: Date.now() - 1000, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" },
       { type: "interrupted", id: "i1", at: Date.now(), to: "p", label: "Builder", cook: "codex-1" },
     ] as never);
+    // Busy again, it's on other work: a "go on" would be typed into that.
     let el = m.draw();
     expect(el.querySelector(".interrupt")).toBeNull();
-    // Busy again (told to go on, or on to other work), it needs no telling.
-    expect(el.querySelector(".interrupted button")).toBeNull();
+    expect(el.querySelector(".interrupted-wait button")).toBeNull();
     app.state.status = new Map([["p", idle("codex-1")]]);
     el = m.draw();
-    expect(el.querySelector(".interrupted button")!.textContent).toBe("Tell it to go on");
+    expect(el.querySelector(".interrupted-wait button")!.textContent).toBe("Tell it to go on");
+    expect(el.querySelector(".interrupted button")).toBeNull();
     app.state.role = "guest";
     m.chat.viewer = { id: "g", name: "Sam", role: "guest" } as never;
     m.chat.threads.set("p", [
-      { type: "sent", id: "m2", at: Date.now(), text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" },
+      { type: "sent", id: "m2", at: Date.now() - 1000, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" },
       { type: "interrupted", id: "i1", at: Date.now(), to: "p", label: "Builder", cook: "codex-1", author: { id: "h", name: "Dana", role: "host" } },
     ] as never);
     el = m.draw();
     expect(el.querySelector(".interrupt")).toBeNull();
     expect(el.querySelector(".interrupted")!.textContent).toMatch(/^Dana interrupted Builder/);
-    expect(el.querySelector(".interrupted button")).toBeNull();
+    expect(el.querySelector(".interrupted-wait")).not.toBeNull();
+    expect(el.querySelectorAll(".working button").length).toBe(0);
   });
 
   it("asks the same cook again", async () => {

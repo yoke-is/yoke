@@ -275,7 +275,7 @@ function time(at: number): string {
 function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]): DocumentFragment {
   const f = document.createDocumentFragment();
   if (t.interrupted) {
-    f.append(interruptedNote(p, t));
+    f.append(interruptedNote(t));
     return f;
   }
   const replies: ReplyThread = {
@@ -414,15 +414,12 @@ function stoppedSince(events: readonly ChatEvent[], t: Turn): boolean {
 }
 
 /** A recorded interrupt: what Escape cost, and the way back. */
-function interruptedNote(p: Project, t: Turn): HTMLElement {
+function interruptedNote(t: Turn): HTMLElement {
   const who = isMine(t, chat.viewer) ? "You" : authorName(t.author);
-  // A busy agent is at work again: told to go on, or on its next task.
-  const back = state.role === "host" && !busy(t) ? button("Tell it to go on", () => void goOn(p, t.to, t.cook!), "link") : null;
   return h(
     "div",
     { class: "working note interrupted", "data-msg": t.id },
-    `${who} interrupted ${t.label} at ${time(t.at)}. Escape ended its turn mid-step: what it was doing right then stopped unfinished, and it won't report on its task until it's told to go on. Changes it had already made stay. `,
-    back,
+    `${who} interrupted ${t.label} at ${time(t.at)}. Escape ended its turn mid-step: what it was doing right then stopped unfinished, and it won't report on its task until it's told to go on. Changes it had already made stay.`,
   );
 }
 
@@ -435,8 +432,11 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
   if (t.cook) {
     // A cook works its tickets in turn: busy may be on something else, so this says only that.
     // Escape ended the turn this waits on, so no answer comes until the agent is told to go on.
-    if (stoppedSince(chat.threads.get(p.id) ?? [], t))
-      return h("div", { class: "working note" }, `${name} was interrupted, so no answer will come until it's told to go on.`);
+    if (stoppedSince(chat.threads.get(p.id) ?? [], t)) {
+      // Busy again means it's on other work, which a "go on" would be typed into.
+      const back = state.role === "host" && !busy(t) ? button("Tell it to go on", () => void goOn(p, t.to, t.cook!), "link") : null;
+      return h("div", { class: "working note interrupted-wait" }, `${name} was interrupted, so no answer will come until it's told to go on. `, back);
+    }
     const cook = all?.find((a) => a.name === t.cook);
     const err = chat.pollError.get(t.id);
     const lead = !all ? `Waiting for ${name}` : !cook ? `${name} isn't in this project's swarm any more` : cook.state === "busy" ? `Waiting for ${name}, who is busy` : `Waiting for ${name} to pick it up`;
