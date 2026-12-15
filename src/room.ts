@@ -253,20 +253,25 @@ const peekFailed = new Map<string, number>();
 /** How long the header waits before reading a room again after a failed read. */
 export const PEEK_RETRY_MS = 30_000;
 
-/** The header's read of a room: a failure (a swarm still being prepared) is only tried again
- *  later, never kept as the room's error, which is Invite people's to show. */
+/** The header's read of a room: after a failure (a swarm still being prepared) the header is
+ *  drawn again, and so read again, PEEK_RETRY_MS later; the failure is never kept as the room's
+ *  error, which is Invite people's to show. */
+const peeking = new Set<string>();
 async function peek(id: string) {
-  if (loading.has(id) || failedReads.has(id) || Date.now() - (peekFailed.get(id) ?? -Infinity) < PEEK_RETRY_MS) return;
-  loading.add(id);
+  if (peeking.has(id) || loading.has(id) || failedReads.has(id) || Date.now() - (peekFailed.get(id) ?? -Infinity) < PEEK_RETRY_MS) return;
+  // Its own in-flight set, so it never holds off Invite people's read or a room change's.
+  peeking.add(id);
   try {
     const view = await call<RoomView | null>("room_view", { id });
+    // A read that finished meanwhile is as new or newer: keep it.
     if (!rooms.has(id)) rooms.set(id, view);
     peekFailed.delete(id);
   } catch {
     peekFailed.set(id, Date.now());
+    setTimeout(render, PEEK_RETRY_MS);
     return;
   } finally {
-    loading.delete(id);
+    peeking.delete(id);
   }
   render();
 }
@@ -279,11 +284,11 @@ export function memberAvatars(p: Project): HTMLElement | null {
   if (r === undefined && state.relayUp) void peek(p.id);
   const { shown, more } = avatarRow(r?.members ?? []);
   if (!shown.length) return null;
-  const circle = (text: string, name: string) => h("span", { class: "member-avatar", title: name, role: "img", "aria-label": name }, text);
+  const circle = (text: string, name: string, label = name) => h("span", { class: "member-avatar", title: name, role: "img", "aria-label": label }, text);
   return h(
     "span",
     { class: "member-avatars", role: "group", "aria-label": "People in this project" },
     ...shown.map((m) => circle(initials(m.name), m.name)),
-    more.length ? circle(`+${more.length}`, more.join(", ")) : null,
+    more.length ? circle(`+${more.length}`, more.join(", "), `${more.length} more: ${more.join(", ")}`) : null,
   );
 }
