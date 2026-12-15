@@ -49,7 +49,9 @@ async function load() {
   const mod = await import("./readAloudSwitch");
   const draw = () => {
     const el = mod.readAloudSwitch()!;
-    document.body.replaceChildren(el);
+    // Into its own root, as in the app, so a live region on the body survives each redraw.
+    const root = document.getElementById("root") ?? document.body.appendChild(Object.assign(document.createElement("div"), { id: "root" }));
+    root.replaceChildren(el);
     return el;
   };
   app.render.mockImplementation(draw);
@@ -61,6 +63,7 @@ async function load() {
 
 describe("readAloudSwitch", () => {
   beforeEach(() => {
+    document.body.replaceChildren();
     saved.clear();
     status = ON;
     charge = { status: "ok", balance_units: 1 };
@@ -187,5 +190,32 @@ describe("readAloudSwitch", () => {
     expect(toggle().getAttribute("aria-pressed")).toBe("false");
     expect(document.querySelector(".read-aloud-notice")?.textContent).toContain("no credits left");
     expect(cmds().filter((c) => c === "tts_charge")).toHaveLength(1);
+  });
+
+  it("announces why through the page's lasting live region, and keeps the notice until a click elsewhere", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      status = { ...ON, active: false, balance_units: 0 };
+      const { toggle, draw } = await load();
+      toggle().click();
+      await flush();
+      const live = [...document.querySelectorAll('[role="status"]')].filter((el) => !el.closest(".read-aloud"));
+      expect(live.map((el) => el.textContent)).toEqual(["Credit-based AI is paused: no credits left. It resumes when credits are added."]);
+      expect(document.querySelector(".read-aloud-notice")?.getAttribute("role")).toBeNull();
+      vi.advanceTimersByTime(60_000);
+      draw();
+      const notice = () => document.querySelector(".read-aloud-notice");
+      expect(notice()?.textContent).toContain("no credits left");
+      notice()!.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      draw();
+      expect(notice()).not.toBeNull();
+      const elsewhere = document.createElement("button");
+      document.body.append(elsewhere);
+      elsewhere.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      draw();
+      expect(notice()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

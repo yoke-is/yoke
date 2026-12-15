@@ -78,7 +78,8 @@ function announce(s: PlayerState) {
   if (s.notice) say(s.notice);
 }
 
-function say(text: string) {
+/** Says `text` through one live region that stays on the page, so screen readers announce it. */
+export function say(text: string) {
   if (!announcer?.isConnected) {
     announcer = document.createElement("div");
     announcer.className = "visually-hidden";

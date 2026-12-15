@@ -8,11 +8,10 @@ import { button, h } from "../dom";
 import { onStop } from "../stopSignal";
 import type { Voice } from "../speech/player";
 import { iconButton } from "./icons";
-import { aiStatusNow, onAiStatus, readStatus, shared } from "./listenButton";
+import { aiStatusNow, onAiStatus, readStatus, say as announce, shared } from "./listenButton";
 
 const KEY = "yoke.readAloud";
 export const READ_ALOUD_TIP = "Read new replies aloud";
-const NOTICE_MS = 8000;
 
 let on = globalThis.localStorage?.getItem(KEY) === "1";
 /** Replies that finished before this time are not new. */
@@ -24,7 +23,7 @@ const queue: Item[] = [];
 /** The reply this switch started, so only its refusal turns the switch off. */
 let mine: string | null = null;
 let notice: string | null = null;
-let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+let dismissing = false;
 let subscribed = false;
 let toggle: HTMLButtonElement | null = null;
 
@@ -37,10 +36,18 @@ function set(next: boolean) {
   if (next) since = Date.now();
 }
 
+/** Shows `text` under the switch until the next press or a click elsewhere, and announces it. */
 function say(text: string | null) {
   notice = text;
-  clearTimeout(noticeTimer);
-  if (text) noticeTimer = setTimeout(() => ((notice = null), render()), NOTICE_MS);
+  if (!text) return;
+  announce(text);
+  if (dismissing) return;
+  dismissing = true;
+  document.addEventListener("pointerdown", (e) => {
+    if (!notice || (e.target instanceof Element && e.target.closest(".read-aloud"))) return;
+    notice = null;
+    render();
+  }, true);
 }
 
 /** Why the switch can't turn on, or null when it can. */
@@ -137,5 +144,5 @@ export function readAloudSwitch(): HTMLElement | null {
   toggle ??= iconButton(Volume2, "Read aloud", () => void press(), "bar-icon read-aloud-toggle");
   paint();
   const settings = notice === AI_OFF_NOTICE || notice === NO_CREDITS_NOTICE ? button("Open Settings", () => setMode({ kind: "settings" }), "primary") : null;
-  return h("span", { class: "read-aloud" }, toggle, notice ? h("span", { class: "read-aloud-notice", role: "status" }, notice, settings) : null);
+  return h("span", { class: "read-aloud" }, toggle, notice ? h("span", { class: "read-aloud-notice" }, notice, settings) : null);
 }
