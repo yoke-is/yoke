@@ -4,7 +4,9 @@
 //! `~/.knightwatch/repos/<owner>/<repo>/pr-<N>/<head sha>/<review id>/verdict.json`, with the
 //! final editor's review in `accepted/aggregator.md` beside it, where each answered probe is a
 //! numbered line: `1. [blocking] [from: security] [bug] <outcome>. Files: <path:line>. Edit: …`.
-//! Open probes don't print a severity, so the `[blocking]` lines are the ones shown. Nothing here runs a review; an incomplete run is reported as failed, never approved.
+//! Open probes don't print a severity, so only the `[blocking]` lines are shown.
+//!
+//! Nothing here runs a review; an incomplete run is reported as failed, never approved.
 use crate::quote::sh_quote;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -62,11 +64,19 @@ pub fn script(repo: &str) -> String {
 fn probe_text(line: &str) -> String {
     let mut rest = line.trim().trim_start_matches(|c: char| c.is_ascii_digit());
     rest = rest.strip_prefix('.').unwrap_or(rest).trim_start();
-    while let Some(tag) = rest.strip_prefix('[') {
-        let Some(end) = tag.find(']') else { break };
-        rest = tag[end + 1..].trim_start();
+    // The template's three tags: severity, `from:` and class.
+    for _ in 0..3 {
+        let Some(end) = rest.strip_prefix('[').and_then(|t| t.find(']')) else {
+            break;
+        };
+        rest = rest[end + 2..].trim_start();
     }
-    let outcome = rest.split(" Files: ").next().unwrap_or(rest).trim();
+    let end = [" Files: ", " Edit: "]
+        .iter()
+        .filter_map(|m| rest.find(m))
+        .min()
+        .unwrap_or(rest.len());
+    let outcome = rest[..end].trim();
     let mut out: String = outcome.chars().take(MAX_PROBE_CHARS).collect();
     if outcome.chars().count() > MAX_PROBE_CHARS {
         out.push('…');
@@ -96,7 +106,10 @@ pub fn parse(listing: &str, open_heads: Option<&HashMap<u64, String>>) -> Vec<Re
             continue;
         };
         if kind == "P" {
-            probes.entry(path).or_default().push(probe_text(rest));
+            let text = probe_text(rest);
+            if !text.is_empty() {
+                probes.entry(path).or_default().push(text);
+            }
             continue;
         }
         let (Some((pr, sha, id)), Ok(saved)) = (key(path), serde_json::from_str::<Saved>(rest))
@@ -242,6 +255,31 @@ mod tests {
         ) + &line(6, A, "1", "{not json")
             + "garbage line\n";
         assert!(parse(&listing, None).is_empty());
+    }
+
+    #[test]
+    fn probe_text_keeps_only_the_outcome() {
+        for (line, want) in [
+            (
+                "1. [blocking] [from: security] [bug] Leaks. Files: a.rs:1. Edit: x.",
+                "Leaks.",
+            ),
+            (
+                "2. [blocking] [from: data] [bug] Drops rows. Edit: lock it.",
+                "Drops rows.",
+            ),
+            (
+                "3. [blocking] [from: x] [bug] [redacted] stays. Files: b.rs:2.",
+                "[redacted] stays.",
+            ),
+            ("4. [blocking] [from: x] [bug]", ""),
+        ] {
+            assert_eq!(probe_text(line), want, "{line}");
+        }
+        let long = format!("1. [blocking] [from: x] [bug] {}", "é".repeat(300));
+        let got = probe_text(&long);
+        assert_eq!(got.chars().count(), MAX_PROBE_CHARS + 1);
+        assert!(got.ends_with('…'));
     }
 
     #[test]
