@@ -72,7 +72,7 @@ already on your Mac; it holds no API keys.
 A dev build (`cargo tauri dev`, `target/debug/yoke`) uses `is.yoke.app.dev/` and its own
 Keychain sign-in instead, so it never touches the installed app's; `YOKE_DATA_DIR` overrides
 either. The command-line checks below still act on the installed app's folder.
-A dev build has no Clerk settings built in, so it can't sign in or join a room and says
+A dev build has no Clerk settings built in by default, so it can't sign in or join a room and says
 "Sign-in isn't available yet" until it finds them. Set `YOKE_CLERK_ISSUER` and `YOKE_CLERK_CLIENT_ID`
 (both public; the repo's Actions variables, `gh variable list`) when you start it, or write them
 as `{"issuer": …, "client_id": …}` to `clerk.json` in the installed app's folder (or in `YOKE_DATA_DIR`).
