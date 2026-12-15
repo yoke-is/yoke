@@ -1069,6 +1069,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "set_tool_path",
     "accounts_list",
     "account_remove",
+    "account_rename",
     "account_meter_on",
     "account_accept",
     "account_signin_poll",

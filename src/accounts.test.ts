@@ -69,6 +69,39 @@ describe("accountsSection", () => {
     await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Added a status line to /a/w/settings.json."));
   });
 
+  it("renames any account in place: Enter saves, Escape and an unchanged name don't", async () => {
+    const list: AccountView[] = [base];
+    const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
+    const calls = () => (call as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter(([c]) => c === "account_rename");
+    const el = accountsSection(call, () => 1_000_000);
+    document.body.append(el);
+    await vi.waitFor(() => expect(el.querySelector(".account")).not.toBeNull());
+    const rename = () => [...el.querySelectorAll("button")].find((b) => b.textContent === "Rename")!.click();
+    const field = () => el.querySelector<HTMLInputElement>(".account-head input.rename")!;
+    const key = (k: string) => field().dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
+
+    rename();
+    expect(field().value).toBe("This Mac's Claude login");
+    expect(document.activeElement).toBe(field());
+    field().value = "Changed my mind";
+    const outside = vi.fn();
+    el.addEventListener("keydown", outside);
+    key("Escape");
+    expect(outside).not.toHaveBeenCalled();
+    expect(el.querySelector(".account-head b")?.textContent).toBe("This Mac's Claude login");
+
+    rename();
+    key("Enter");
+    expect(calls()).toEqual([]);
+
+    rename();
+    field().value = "  Personal Max ";
+    key("Enter");
+    await vi.waitFor(() => expect(calls()).toEqual([["account_rename", { id: "claude-default", label: "Personal Max" }]]));
+    await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Renamed This Mac's Claude login to Personal Max."));
+    el.remove();
+  });
+
   it("accepts a folder's new login from its warning", async () => {
     const list: AccountView[] = [{ ...base, email: "x@y.z", warning: "This folder now logs in as x@y.z, not me@example.com." }];
     const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;

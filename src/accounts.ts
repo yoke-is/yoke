@@ -89,7 +89,37 @@ function btn(label: string, onClick: () => void, cls = ""): HTMLButtonElement {
   return b;
 }
 
-function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, done: string) => void, nowSec: number): HTMLElement {
+/** The account being renamed, if any, and what to do with its name field. */
+interface Rename {
+  id: string | null;
+  start: (a: AccountView) => void;
+  save: (a: AccountView, label: string) => void;
+  cancel: () => void;
+}
+
+function nameField(a: AccountView, r: Rename): HTMLElement {
+  if (r.id !== a.id) return h("b", {}, a.label);
+  const input = h("input", { class: "rename", "aria-label": "Account name", autocomplete: "off" });
+  input.value = a.label;
+  let done = false;
+  const finish = (save: boolean) => {
+    if (done) return;
+    done = true;
+    if (save) r.save(a, input.value);
+    else r.cancel();
+  };
+  input.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== "Escape") return;
+    // Escape ends the rename, not Settings.
+    e.stopPropagation();
+    e.preventDefault();
+    finish(e.key === "Enter");
+  });
+  input.addEventListener("blur", () => finish(true));
+  return input;
+}
+
+function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, done: string) => void, nowSec: number, r: Rename): HTMLElement {
   const who = a.email ?? (a.provider === "codex" && a.logged_in ? "Signed in with ChatGPT" : null);
   const meters = a.meter
     ? h(
@@ -106,7 +136,7 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
   return h(
     "li",
     { class: "account" },
-    h("div", { class: "account-head" }, h("b", {}, a.label), h("span", { class: "tag" }, a.provider === "claude" ? "Claude" : "Codex"), who ? h("span", { class: "muted" }, who) : null),
+    h("div", { class: "account-head" }, nameField(a, r), h("span", { class: "tag" }, a.provider === "claude" ? "Claude" : "Codex"), who ? h("span", { class: "muted" }, who) : null),
     a.warning ? h("p", { class: "warn" }, a.warning) : null,
     meters,
     spend ? h("p", { class: "muted spend" }, spend) : null,
@@ -118,6 +148,7 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
       { class: "row" },
       a.provider === "claude" && a.logged_in && !a.tap ? btn("Meter sessions outside swarms", () => act("account_meter_on", { id: a.id }, `Added a status line to ${settingsPath(a)}.`)) : null,
       a.warning && a.email ? btn(`Use ${a.email}`, () => act("account_accept", { id: a.id }, `${a.label} now expects ${a.email}.`)) : null,
+      r.id === a.id ? null : btn("Rename", () => r.start(a)),
       a.dir ? btn("Remove", () => act("account_remove", { id: a.id }, a.keychain ? `Removed ${a.label} and deleted its token from the Keychain. Agents already on it stop at their next restart.` : `Removed ${a.label}. Its login stays in ${a.dir}.${a.pending ? " Close its Terminal sign-in window first." : ""}`), "danger") : null,
     ),
   );
@@ -130,6 +161,26 @@ export function accountsSection(call: Call, now = () => Date.now()): HTMLElement
   const provider = h("select", { "aria-label": "Provider" }, h("option", { value: "claude" }, "Claude"), h("option", { value: "codex" }, "Codex"));
   let list: AccountView[] = [];
   let status = "";
+  const rename: Rename = {
+    id: null,
+    start: (a) => {
+      rename.id = a.id;
+      draw();
+      const input = el.querySelector<HTMLInputElement>("input.rename");
+      input?.focus();
+      input?.select();
+    },
+    save: (a, label) => {
+      rename.id = null;
+      const name = label.trim();
+      if (!name || name === a.label) return draw();
+      void act("account_rename", { id: a.id, label: name }, `Renamed ${a.label} to ${name}.`);
+    },
+    cancel: () => {
+      rename.id = null;
+      draw();
+    },
+  };
 
   const load = async () => {
     try {
@@ -162,7 +213,7 @@ export function accountsSection(call: Call, now = () => Date.now()): HTMLElement
       h("h2", {}, "Accounts"),
       h("p", { class: "help" }, "Your Claude and Codex subscriptions and how much of each is used. Each account signs in with its own CLI in its own folder; Yoke never reads a login. One sign-in at a time."),
       status ? h("p", { class: "notice" }, status) : null,
-      h("ul", { class: "account-list" }, ...list.map((a) => card(a, act, nowSec))),
+      h("ul", { class: "account-list" }, ...list.map((a) => card(a, act, nowSec, rename))),
       add,
     ];
     el.replaceChildren(...kids.filter((k): k is HTMLElement => k !== null));
@@ -170,6 +221,7 @@ export function accountsSection(call: Call, now = () => Date.now()): HTMLElement
 
   draw();
   load();
-  const timer = setInterval(() => (el.isConnected ? load() : clearInterval(timer)), 30_000);
+  // A refresh would redraw a name being typed, so it waits for the rename to finish.
+  const timer = setInterval(() => (!el.isConnected ? clearInterval(timer) : rename.id ? undefined : load()), 30_000);
   return el;
 }
