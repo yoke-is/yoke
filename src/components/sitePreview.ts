@@ -60,6 +60,7 @@ export function previewSection(s: Preview, deploy: () => void, takeDown: () => v
   if (!v) return s.error ? h("section", { class: "deploy-note deploy-preview", "aria-label": "Preview" }, h("h3", {}, "Preview"), h("p", { role: "alert" }, `${s.error} Refresh reads it again.`)) : null;
   if (!v.local) return null;
   const live = v.live;
+  const paused = v.pack?.state === "paused";
   const deployBtn = button(s.busy === "deploying" ? "Deploying…" : live ? "Deploy again" : "Deploy preview", deploy, "deploy-site");
   deployBtn.disabled = !!s.busy || s.loading || v.site === null;
   const downBtn = live ? button(s.busy === "taking_down" ? "Taking down…" : "Take down", takeDown, "deploy-take-down") : null;
@@ -70,9 +71,9 @@ export function previewSection(s: Preview, deploy: () => void, takeDown: () => v
     h("h3", {}, "Preview"),
     v.site === null
       ? h("p", {}, "No site found. Add an index.html, or build into dist, build, out or public.")
-      : h("p", {}, live ? (v.pack?.state === "paused" ? "Paused at its public preview address." : "Live at a public preview address, hidden from search engines.") : `Publishes ${v.site ? `${v.site}/` : "the project folder"} to a public preview address.`),
+      : h("p", {}, paused ? "Paused at its public preview address." : live ? "Live at a public preview address, hidden from search engines." : `Publishes ${v.site ? `${v.site}/` : "the project folder"} to a public preview address.`),
     link ? h("p", {}, link) : null,
-    v.site !== null || live ? (({ text, paused }) => h("p", { class: paused ? "deploy-pack paused" : "deploy-pack", ...(paused ? { role: "status" } : {}) }, text))(packLine(v.pack, !!live)) : null,
+    v.site !== null || live || paused ? (({ text, paused }) => h("p", { class: paused ? "deploy-pack paused" : "deploy-pack", ...(paused ? { role: "status" } : {}) }, text))(packLine(v.pack, !!live)) : null,
     live && s.skipped?.length ? h("p", { class: "deploy-skipped" }, `${s.skipped.length} ${s.skipped.length === 1 ? "file" : "files"} skipped because ${s.skipped.length === 1 ? "it looks" : "they look"} private: ${s.skipped.join(", ")}`) : null,
     h("div", { class: "deploy-actions" }, deployBtn, downBtn),
     s.error ? h("p", { role: "alert" }, s.error) : null,

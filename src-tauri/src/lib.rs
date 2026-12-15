@@ -895,7 +895,8 @@ struct SiteState {
     site: Option<String>,
     live: Option<String>,
     skipped: Vec<String>,
-    /// The relay's billing for the preview: its price, and whether it is paused. None while
+    /// The relay's billing for the preview: its price, and whether it is paused (`pack_at`, 3 s
+    /// at most). None while
     /// everything is stopped, for a project on another Mac, or when the relay can't say.
     pack: Option<site_deploy::Pack>,
 }

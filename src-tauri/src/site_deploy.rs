@@ -341,12 +341,13 @@ pub struct Pack {
 }
 
 /// The relay's billing for project `id`'s preview; None when it can't say (signed out, offline,
-/// or an answer it doesn't recognize). Read-only, and quick: it is part of the Deploy tab's state.
+/// or an answer it doesn't recognize). Read-only, and capped at 3 s: the Deploy tab's local state
+/// waits for it, and a missing line costs less than a slow tab.
 pub fn pack_at(base: &str, token: &Token, id: &str) -> Option<Pack> {
     let url = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}")).ok()?;
     let token = token().ok()?;
     let response = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(3))
         .redirects(0)
         .build()
         .get(&url)

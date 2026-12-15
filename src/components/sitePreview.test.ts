@@ -106,6 +106,10 @@ it("shows the Deploy pack's price before the first deploy, and why a preview is 
   expect(paused.querySelector(".deploy-pack.paused")!.textContent).toContain("Paused: there weren't enough Yoke credits");
   expect(paused.textContent).toContain("Paused at its public preview address.");
   expect(paused.textContent).not.toContain("Live at");
+  // Paused by the relay's word even when this Mac's log has no live preview: the lines agree.
+  const pausedHere = previewSection({ ...idle, value: { local: true, site: "dist", live: null, pack: { ...pack, state: "paused" } } }, vi.fn(), vi.fn())!;
+  expect(pausedHere.textContent).toContain("Paused at its public preview address.");
+  expect(pausedHere.textContent).not.toContain("Publishes dist/");
   expect(paused.querySelector<HTMLButtonElement>(".deploy-site")!.disabled).toBe(false);
   expect(previewSection({ ...idle, value: { local: true, site: null, live: null, pack } }, vi.fn(), vi.fn())!.querySelector(".deploy-pack")).toBeNull();
 });
