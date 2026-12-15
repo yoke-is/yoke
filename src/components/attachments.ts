@@ -4,7 +4,7 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { Paperclip, SquareDashed, X } from "lucide";
 import { loadAdapter, type CanvasAdapter, type CanvasEditor } from "../canvas/adapter";
-import { openInlineSketch, dropSketches, hasDrawing, keepSketch, type SketchDraft } from "./inlineSketch";
+import { openInlineSketch, discardSketch, draftInProgress, dropSketches, sketchInProgress, type SketchDraft } from "./inlineSketch";
 import { connectionsRunning } from "../stopSignal";
 import { closeX } from "./closeX";
 import { call, render, state } from "../app";
@@ -129,7 +129,8 @@ export function useCanvasAdapter(a: () => Promise<CanvasAdapter>) {
 
 /** Draw on a canvas; Done attaches the drawing to `p`'s next message, Cancel (or Escape) drops it after asking.
  *  `start` is a scene to draw over (a picture to annotate) in place of a blank canvas; a sketch
- *  already under way is kept and shown instead. True when the canvas opened on `start`. */
+ *  already under way is kept and shown instead. True when the canvas is opening on `start` (the inline
+ *  sketch reports a later failure to load in its own status line). */
 export async function draw(p: Project, start?: string): Promise<boolean> {
   if(state.role !== "host") {
     notes.set(p.id,{kind:"error",text:"Only the host can attach sketches."});render();return false;
@@ -141,7 +142,8 @@ export async function draw(p: Project, start?: string): Promise<boolean> {
     let seed: SketchDraft | null = null;
     if (start !== undefined) {
       // A saved draft this window can't read is still someone's sketch: keep it.
-      const kept = keepSketch(p.id) || await load().then(hasDrawing).catch(() => true);
+      const kept = sketchInProgress(p.id) || await load().then(draftInProgress).catch(() => true);
+      if (!kept) discardSketch(p.id);
       if (kept) notes.set(p.id, { kind: "error", text: "Attach or clear the sketch you started first, then annotate the image." });
       else seed = { scene: start, note: "" };
     }

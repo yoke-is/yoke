@@ -40,7 +40,7 @@ export function imageTools(p: Project, key: string): ImageTools {
       buttons.forEach((b) => (b.disabled = true));
       let sent = false;
       try {
-        sent = await sendMessage(p, REACTION_TEXT[reaction], encodeReply(ref), false);
+        sent = (await sendMessage(p, REACTION_TEXT[reaction], encodeReply(ref), false)) === true;
       } catch (e) {
         console.error("reaction failed", e);
       } finally {
@@ -88,9 +88,10 @@ async function annotateImage(p: Project, ref: Parameters<typeof replyTo>[1], src
 
 /** The picture's own size, read by decoding it, so the canvas keeps its shape. */
 function naturalSize(data: string): Promise<{ width: number; height: number }> {
-  return new Promise((resolve, reject) => {
+  return new Promise<{ width: number; height: number }>((resolve, reject) => {
     const probe = new Image();
-    probe.onload = () => (probe.naturalWidth ? resolve({ width: probe.naturalWidth, height: probe.naturalHeight }) : reject(new Error("empty image")));
+    // A picture with no size of its own (some SVGs) still opens, at a default shape.
+    probe.onload = () => resolve(probe.naturalWidth ? { width: probe.naturalWidth, height: probe.naturalHeight } : { width: 800, height: 600 });
     probe.onerror = () => reject(new Error("unreadable image"));
     probe.src = data;
   });
