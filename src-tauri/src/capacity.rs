@@ -21,6 +21,38 @@ pub struct Estimate {
     pub hosts: Vec<Host>,
     pub agents: u32,
     pub complete: bool,
+    /// About how many agents this Mac can run at once in all ([`total`]), when it could be read.
+    pub total: Option<u32>,
+}
+
+const GIB: f64 = 1_073_741_824.0;
+
+/// About how many agents a Mac with `cores` logical cores and `bytes` of memory can run at once,
+/// from the hardware alone (what's free right now is [`estimate`]'s job), so it stays put while
+/// the load moves:
+///
+/// - Memory: keep the larger of 6 GiB and a fifth of it for macOS, Yoke and the person's own
+///   apps, then budget 2 GiB per agent: an agent CLI holds about 0.5–1 GiB, and the tools it
+///   runs (language servers, test runners, its shells) take about as much again.
+/// - CPU: keep 2 cores back for the same, and give each agent a quarter of a core: agents
+///   spend most of their time waiting on the model, and multi-core builds queue for their own
+///   build slots.
+///
+/// N = min(⌊(memory − reserve) / 2 GiB⌋, ⌊(cores − 2) × 4⌋), and at least 1. A Mac with 18
+/// cores and 128 GiB: min(⌊(128 − 25.6) / 2⌋, 16 × 4) = min(51, 64) = 51.
+fn total(cores: f64, bytes: f64) -> u32 {
+    let gib = bytes / GIB;
+    let memory = ((gib - (gib * 0.2).max(6.0)).max(0.0) / 2.0).floor();
+    let cpu = ((cores - 2.0).max(0.0) * 4.0).floor();
+    (memory.min(cpu) as u32).max(1)
+}
+
+/// [`total`] from a probe's output, whose first two values are the cores and the memory.
+fn total_from(text: &str) -> Option<u32> {
+    let mut values = text.split_whitespace().map(str::parse::<f64>);
+    let (cores, bytes) = (values.next()?.ok()?, values.next()?.ok()?);
+    ((1.0..=4096.0).contains(&cores) && bytes.is_finite() && bytes >= 1.0)
+        .then(|| total(cores, bytes))
 }
 
 fn estimate(text: &str) -> Option<u32> {
@@ -58,7 +90,7 @@ pub fn read(bridge: &KitchenBridge) -> std::io::Result<Estimate> {
             .into_iter()
             .map(|host| {
                 scope.spawn(move || {
-                    let agents = bridge
+                    let out = bridge
                         .run(
                             &host,
                             None,
@@ -66,9 +98,10 @@ pub fn read(bridge: &KitchenBridge) -> std::io::Result<Estimate> {
                             std::time::Duration::from_secs(10),
                         )
                         .ok()
-                        .filter(|out| out.success())
-                        .and_then(|out| estimate(&out.stdout));
-                    Host { host, agents }
+                        .filter(|out| out.success());
+                    let agents = out.as_ref().and_then(|out| estimate(&out.stdout));
+                    let total = out.as_ref().and_then(|out| total_from(&out.stdout));
+                    (Host { host, agents }, total)
                 })
             })
             .collect();
@@ -76,10 +109,16 @@ pub fn read(bridge: &KitchenBridge) -> std::io::Result<Estimate> {
             .map(|job| job.join().expect("capacity probe thread"))
             .collect::<Vec<_>>()
     });
+    let total = hosts
+        .iter()
+        .find(|(h, _)| h.host == LOCAL)
+        .and_then(|(_, t)| *t);
+    let hosts: Vec<Host> = hosts.into_iter().map(|(h, _)| h).collect();
     Ok(Estimate {
         agents: hosts.iter().filter_map(|h| h.agents).sum(),
         complete: hosts.iter().all(|h| h.agents.is_some()),
         hosts,
+        total,
     })
 }
 
@@ -144,6 +183,25 @@ mod tests {
                 estimate(&String::from_utf8(output.stdout).unwrap()),
                 expected
             );
+        }
+    }
+
+    #[test]
+    fn the_total_is_the_tighter_of_memory_and_cores_after_their_reserves() {
+        let gib = |n: f64| n * GIB;
+        // 18 cores, 128 GiB: memory binds, (128 − 25.6) / 2 = 51.2.
+        assert_eq!(total(18.0, gib(128.0)), 51);
+        // 8 cores, 16 GiB: the 6 GiB floor on the reserve binds, (16 − 6) / 2 = 5.
+        assert_eq!(total(8.0, gib(16.0)), 5);
+        // 4 cores, 256 GiB: cores bind, (4 − 2) × 4 = 8.
+        assert_eq!(total(4.0, gib(256.0)), 8);
+        // Too small for either reserve: still one agent.
+        assert_eq!(total(2.0, gib(4.0)), 1);
+        // It reads the probe's cores and memory, whatever the load samples say.
+        assert_eq!(total_from("18\n137438953472\n5\n0\n"), Some(51));
+        assert_eq!(total_from("18 137438953472 75 90"), Some(51));
+        for bad in ["", "18", "0 137438953472 75 90", "18 NaN 75 90", "x 1 2 3"] {
+            assert_eq!(total_from(bad), None, "{bad}");
         }
     }
 

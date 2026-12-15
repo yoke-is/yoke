@@ -3,7 +3,7 @@
 import { call, render, state } from "../app";
 import { button, h } from "../dom";
 import { isRemoteAgent } from "../logic";
-import { type Allocation, type Shares, badgeText, moveDivider, parseAgents, segmentNote, sharesFor } from "../allocationLogic";
+import { type Allocation, type Shares, badgeText, moveDivider, parseShare, placeLabels, segmentText, setShare, sharesFor } from "../allocationLogic";
 import { closeX } from "./closeX";
 
 const KEY = "yoke.allocation";
@@ -11,11 +11,13 @@ const KEY = "yoke.allocation";
 const FILLS = ["#FFB200", "#9FC5E8", "#B6D7A8", "#F4B6C2", "#C9B6E4", "#F9CB9C", "#A2D9D3", "#D9D2C5"];
 
 let open = false;
-/**
- * Room for MORE agents (free memory and idle CPU), so it is a hint, never the total. Null when no
- * Mac answered, undefined before the estimate arrives; `complete` is false when some Macs didn't answer.
- */
-let estimate: { agents: number; complete: boolean } | null | undefined;
+/** How many agents this Mac can run at once, as Yoke estimates it from its cores and memory:
+ * undefined before the estimate arrives, null when it couldn't be read. */
+let total: number | null | undefined;
+/** The project whose share is being typed in place of its percent, and what's typed so far
+ * (the window redraws while it's typed). */
+let typing: string | null = null;
+let draft = "";
 
 function projects() {
   return state.projects.filter((p) => !isRemoteAgent(p));
@@ -64,14 +66,13 @@ export function allocationBadge(id: string): HTMLElement | null {
 
 export function openAllocation() {
   open = true;
-  // Load changes, so ask again on every open; the last answer shows until this one arrives.
-  call<{ agents: number | null; complete?: boolean }>("capacity_estimate")
+  call<{ total?: number | null }>("capacity_estimate")
     .then((r) => {
-      const complete = r?.complete !== false;
-      const agents = typeof r?.agents === "number" ? r.agents : null;
-      estimate = agents === null || (agents === 0 && !complete) ? null : { agents, complete };
+      total = typeof r?.total === "number" && r.total > 0 ? r.total : null;
+      // The Concierges keep within their share of this total.
+      if (total !== null && load().agents !== total) save({ ...load(), agents: total });
     })
-    .catch(() => (estimate = null))
+    .catch(() => (total = null))
     .finally(render);
   render();
 }
@@ -79,13 +80,15 @@ export function openAllocation() {
 export function closeAllocation() {
   if (!open) return;
   open = false;
+  typing = null;
   render();
 }
 
 document.addEventListener(
   "keydown",
   (e) => {
-    if (e.key === "Escape" && open) {
+    // Escape in a typed share only stops the typing.
+    if (e.key === "Escape" && open && !(e.target as Element | null)?.closest?.(".alloc-type")) {
       e.preventDefault();
       closeAllocation();
     }
@@ -109,76 +112,101 @@ export function allocationOverlay(): HTMLElement | null {
   return scrim;
 }
 
+/** The bar's width: the dialog's (`.dialog.alloc`) less its side padding. */
+function barWidth(): number {
+  return Math.min(560, window.innerWidth - 48) - 44;
+}
+
+/** How wide `text` is in the segment's font, in px, measured off-screen in the page. */
+function textWidth(text: string, bold: boolean): number {
+  const m = h("span", { class: `alloc-measure${bold ? " alloc-name" : ""}` }, text);
+  document.body.append(m);
+  const width = m.getBoundingClientRect().width;
+  m.remove();
+  return width || text.length * 7;
+}
+
 function draw(body: HTMLElement) {
   const list = projects();
   const ids = list.map((p) => p.id);
-  const saved = load();
-  const shares = sharesFor(ids, saved.shares);
-  const total = saved.agents;
+  const shares = sharesFor(ids, load().shares);
+  const count = total ?? null;
   const set = (next: Shares) => {
     save({ ...load(), shares: next });
     draw(body);
   };
 
-  const bar = h("div", { class: "alloc-bar" });
-  list.forEach((p, i) => {
+  const label = (p: (typeof list)[number]) => {
     const share = shares[p.id];
-    const seg = h("div", { class: "alloc-seg", style: `flex-basis: ${share}%; background: ${FILLS[i % FILLS.length]}` }, share >= 8 ? `${share}%` : "");
-    seg.setAttribute("title", `${p.name}: ${share}%`);
+    const value =
+      typing === p.id
+        ? shareInput(p.name, share, (n) => {
+            typing = null;
+            draft = "";
+            if (n === null) draw(body);
+            else set(setShare(ids, shares, p.id, n));
+          })
+        : button(segmentText(share, count), () => {
+            typing = p.id;
+            draft = String(share);
+            draw(body);
+            (body.querySelector(".alloc-type") as HTMLInputElement | null)?.select();
+          }, "alloc-value");
+    if (value instanceof HTMLButtonElement) value.setAttribute("aria-label", `${p.name}: ${share}%. Type a share`);
+    return [h("span", { class: "alloc-name" }, p.name), value];
+  };
+
+  const bar = h("div", { class: "alloc-bar" });
+  const under = h("div", { class: "alloc-under" });
+  const width = barWidth();
+  // Room for the text (the value's button pads it 2px a side) and, under the bar, the dot and
+  // gap beside it (13px), with a few px to spare.
+  const places = placeLabels(
+    list.map((p) => {
+      const inner = Math.max(textWidth(p.name, true), textWidth(segmentText(shares[p.id], count), false) + 4) + 3;
+      return { share: shares[p.id], inner, need: inner + 13 };
+    }),
+    width,
+  );
+  list.forEach((p, i) => {
+    const fill = FILLS[i % FILLS.length];
+    const at = places[i];
+    const seg = h("div", { class: "alloc-seg", style: `flex-basis: ${shares[p.id]}%; background: ${fill}` }, ...(at.inside ? label(p) : []));
     bar.append(seg);
+    if (!at.inside) under.append(h("div", { class: "alloc-label", style: `left: ${at.left}px; top: ${at.row * 34}px` }, h("span", { class: "alloc-dot", style: `background: ${fill}` }), h("span", { class: "alloc-text" }, ...label(p))));
     if (i < list.length - 1) bar.append(divider(ids, shares, i, list[i].name, list[i + 1].name, set));
   });
+  const rows = places.reduce((n, at) => (at.inside ? n : Math.max(n, at.row + 1)), 0);
+  under.style.height = `${rows * 34}px`;
 
-  const legend = h(
-    "ul",
-    { class: "alloc-legend" },
-    ...list.map((p, i) =>
-      h(
-        "li",
-        {},
-        h("span", { class: "alloc-swatch", style: `background: ${FILLS[i % FILLS.length]}` }),
-        h("span", { class: "alloc-name" }, p.name),
-        h("b", {}, `${shares[p.id]}%`),
-        h("span", { class: "alloc-note" }, segmentNote(shares[p.id], total)),
-      ),
-    ),
-  );
-
-  const input = h("input", {
-    class: "alloc-total",
-    inputmode: "numeric",
-    "aria-label": "Agents your Macs can run at once",
-    value: saved.agents === null ? "" : String(saved.agents),
-  }) as HTMLInputElement;
-  const said = h("span", { class: "muted" }, totalHint(saved.agents, estimate));
-  input.addEventListener("change", () => {
-    const n = parseAgents(input.value);
-    if (n === "invalid") {
-      said.textContent = "A whole number from 1 to 500.";
-      return;
-    }
-    save({ ...load(), agents: n });
-    draw(body);
-  });
-
-  body.replaceChildren(
-    h("p", { class: "muted" }, "Drag a divider to give a project more or less of the agents. The bar is always 100%."),
-    bar,
-    legend,
-    h("label", { class: "alloc-total-row" }, "Agents your Macs can run at once ", input, " ", said),
-    h(
-      "p",
-      { class: "alloc-pending" },
-      "Once you type how many agents your Macs can run, Yoke tells each project's Concierge to keep within about its share of them. A project with nothing for its agents to do lends its share to the others until it has work again. 0% pauses a project.",
-    ),
-  );
+  body.replaceChildren(...(total === null ? [] : [h("p", { class: "alloc-capacity" }, `Your Mac can run ~${total ?? "…"} agents at once`)]), bar, under);
+  const typed = body.querySelector(".alloc-type") as HTMLInputElement | null;
+  if (typed && document.activeElement !== typed) {
+    typed.focus();
+    typed.setSelectionRange(typed.value.length, typed.value.length);
+  }
 }
 
-function totalHint(typed: number | null, est: typeof estimate): string {
-  if (est === undefined) return "Estimating…";
-  if (est === null) return typed !== null ? "Your number." : "Yoke couldn't estimate this; type a number.";
-  const room = `Yoke estimates room for about ${est.agents} more agent${est.agents === 1 ? "" : "s"}${est.complete ? "" : " on the Macs that answered"}.`;
-  return typed !== null ? `Your number. ${room}` : `${room} Type how many your Macs can run at once.`;
+/** A share typed in place of the percent: Enter or leaving it sets it, Escape keeps the old one. */
+function shareInput(name: string, share: number, done: (n: number | null) => void): HTMLInputElement {
+  const input = h("input", { class: "alloc-type", inputmode: "numeric", value: draft || String(share), "aria-label": `${name}'s share, in percent` }) as HTMLInputElement;
+  input.addEventListener("input", () => (draft = input.value));
+  let finished = false;
+  const finish = (n: number | null) => {
+    if (finished) return;
+    finished = true;
+    done(n);
+  };
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") finish(parseShare(input.value));
+    else if (e.key === "Escape") {
+      e.preventDefault();
+      finish(null);
+    }
+  });
+  // A redraw replaces the box while it's typed in; only leaving it on purpose sets the share.
+  input.addEventListener("blur", () => input.isConnected && finish(parseShare(input.value)));
+  return input;
 }
 
 function divider(ids: string[], shares: Shares, i: number, left: string, right: string, set: (s: Shares) => void): HTMLElement {
@@ -192,7 +220,7 @@ function divider(ids: string[], shares: Shares, i: number, left: string, right: 
     "aria-valuemax": "100",
     "aria-valuenow": String(at),
     "aria-label": `Between ${left} and ${right}`,
-  });
+  }, h("span", { class: "alloc-pull" }), h("span", { class: "alloc-tab" }));
   d.dataset.i = String(i);
   // Redraws replace the bar and this divider, so the drag listens on the window and measures
   // whichever bar is showing; every move starts from the split as it was when the drag began.
