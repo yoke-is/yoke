@@ -168,7 +168,7 @@ export function whatsNewModal(): HTMLElement | null {
       { class: "whats-new release-notes", role: "dialog", "aria-modal": "true", "aria-label": `What's new in Yoke v${w.version}` },
       closeX(closeWhatsNew),
       h("h2", {}, `What's new in Yoke v${w.version}`),
-      h("div", { class: "notes" }, ...releaseNotes(w.notes)),
+      h("div", { class: "notes" }, ...releaseNotes(w.notes, w.version)),
     ),
   );
   scrim.addEventListener("click", (e) => e.target === scrim && closeWhatsNew());
