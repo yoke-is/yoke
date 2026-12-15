@@ -10,8 +10,8 @@ import { KIND_ICON, libraryItem, openLibraryItem } from "./libraryView";
 export function libraryPill(project: string, id: string): HTMLElement {
   const item = libraryItem(project, id);
   if (item === null) {
-    const gone = h("span", { class: "chip lib-pill gone" }, icon(Library, 13), "Removed Library item");
-    gone.title = `${libraryRef(id)} was removed from the Library.`;
+    const gone = h("span", { class: "chip lib-pill gone" }, icon(Library, 13), "Not in this Library");
+    gone.title = `${libraryRef(id)} isn't in this Library: it was removed, or belongs to another project.`;
     gone.dataset.libraryItem = id;
     return gone;
   }
@@ -34,7 +34,7 @@ export function libraryTitles(project: string, text: string): (HTMLElement | str
   return splitLibraryRefs(text).map((r) => {
     if (!r.item) return r.text;
     const item = libraryItem(project, r.item);
-    return h("span", { class: "lib-ref", "data-library-item": r.item }, item === null ? "Removed Library item" : typeof item === "string" ? "Library item" : item.title);
+    return h("span", { class: "lib-ref", "data-library-item": r.item }, item === null ? "Not in this Library" : typeof item === "string" ? "Library item" : item.title);
   });
 }
 

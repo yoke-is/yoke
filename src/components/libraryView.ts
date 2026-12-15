@@ -511,7 +511,7 @@ export function libraryView(p: Project): HTMLElement {
     s.copied ? h("p", { class: "lib-status", role: "status" }, `Copied a reference to ${s.copied}. Paste it in a memory or a message to show it as a pill.`) : null,
   ];
   const missing = focused?.project === p.id && Array.isArray(s.items) && !s.items.some((i) => i.id === focused!.item);
-  if (missing) status.push(h("p", { class: "lib-status", role: "status" }, "That item was removed from the Library."));
+  if (missing) status.push(h("p", { class: "lib-status", role: "status" }, "That item isn't in this Library: it was removed, or belongs to another project."));
   const main = h(
     "main",
     { class: "library", "aria-label": "Library" },
