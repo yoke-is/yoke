@@ -1,6 +1,6 @@
 [package]
 name = "yoke"
-version = "0.1.16"
+version = "0.1.17"
 description = "Yoke: a desktop home for your agent team"
 license = "MIT"
 edition = "2021"
