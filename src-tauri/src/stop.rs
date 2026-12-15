@@ -1046,6 +1046,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "set_guidelines",
     "set_allocation",
     "set_risk_levels",
+    "knightwatch_settings",
+    "set_knightwatch_mode",
     "set_replacements",
     "set_bot_alias",
     "set_sparkle",

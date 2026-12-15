@@ -124,3 +124,13 @@ describe("Settings > Agents: recommended updates", () => {
     expect(el.querySelectorAll("li")[1].textContent).not.toContain("Source:");
   });
 });
+
+it("shows a proposal's text whenever its Accept control is revealed", async () => {
+  const el = instructionUpdatesSection(vi.fn(async () => [update(1)]) as never, () => {});
+  await flush();
+  const accept = button(el, "Accept update 1")!;
+  const disclosure = accept.closest("details")!;
+  expect(disclosure).not.toBeNull();
+  expect(disclosure.open).toBe(false);
+  expect(disclosure.querySelector("blockquote")?.textContent).toBe("Text 1.");
+});

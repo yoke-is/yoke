@@ -34,8 +34,9 @@ describe("meter captions", () => {
 
   it("says why there is no meter", () => {
     expect(meterHint({ ...base, logged_in: false, pending: true })).toMatch(/Terminal/);
-    expect(meterHint({ ...base, tap: false })).toBe("Usage shows once a swarm agent on this account has replied.");
-    expect(meterHint({ ...base, provider: "codex" })).toMatch(/Codex session/);
+    expect(meterHint({ ...base, logged_in: false })).toBe("Not signed in");
+    expect(meterHint({ ...base, tap: false })).toBe("No data yet");
+    expect(meterHint({ ...base, provider: "codex" })).toBe("No data yet");
   });
 
   it("says a kitchen reading comes from the agents, and how old a status-line reading is", () => {
@@ -100,6 +101,18 @@ describe("accountsSection", () => {
     await vi.waitFor(() => expect(calls()).toEqual([["account_rename", { id: "claude-default", label: "Personal Max" }]]));
     await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Renamed This Mac's Claude login to Personal Max."));
     el.remove();
+  });
+
+  it("draws an empty meter, not a sentence, for an account with no reading yet", async () => {
+    const list: AccountView[] = [{ ...base, id: "codex-default", provider: "codex", label: "This Mac's Codex login", meter: null }];
+    const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
+    const el = accountsSection(call, () => 1_000_000);
+    await vi.waitFor(() => expect(el.querySelector(".account")).not.toBeNull());
+    const bar = el.querySelector(".account [role=meter]");
+    expect(bar?.classList.contains("empty")).toBe(true);
+    expect(bar?.getAttribute("aria-valuenow")).toBe("0");
+    expect(bar?.getAttribute("aria-valuetext")).toBe("No data yet");
+    expect(el.querySelector(".account .meter")?.textContent).toBe("No data yet");
   });
 
   it("accepts a folder's new login from its warning", async () => {
