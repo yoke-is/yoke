@@ -2,7 +2,7 @@ import { env } from "cloudflare:test";
 import { importPKCS8, SignJWT } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
-import { DEPLOYS_PER_DAY, LIVE_PREVIEWS, MAX_BODY_BYTES, MAX_BUNDLE_BYTES, MAX_FILES, extension, parseBundle, scriptName, typeOf } from "../src/deploy";
+import { DEPLOYS_PER_DAY, LIVE_PREVIEWS, REPORT_URL, MAX_BODY_BYTES, MAX_BUNDLE_BYTES, MAX_FILES, extension, parseBundle, scriptName, typeOf } from "../src/deploy";
 
 const API = "https://cf.test/client/v4";
 const ACCOUNT = "acct123";
@@ -51,7 +51,7 @@ beforeEach(async () => {
       const form = body;
       body = Object.fromEntries([...form.keys()].map((k) => {
         const v = form.get(k);
-        return [k, k === "metadata" ? JSON.parse(String(v)) : path.includes("/workers/assets/upload") ? (v as unknown as Blob).type : true];
+        return [k, k === "metadata" ? JSON.parse(String(v)) : path.includes("/workers/assets/upload") ? (v as unknown as Blob).type : k === "index.js" ? v : true];
       }));
     }
     calls.push({ method, path, auth, body });
@@ -112,6 +112,16 @@ describe("POST /api/deploys/<project>", () => {
       // The Worker runs before assets are served, so every page carries Yoke's headers.
       assets: { jwt: "completion-jwt", config: { run_worker_first: true } },
     });
+    // The hosting Worker keeps pages out of search and says where to report them.
+    const put = calls.find((c) => c.method === "PUT")!;
+    const module = await ((put.body as Record<string, Blob>)["index.js"]!).text();
+    expect(module).toContain('out.headers.set("x-robots-tag", "noindex")');
+    expect(module).toContain(`out.headers.append("link", '<${REPORT_URL}>; rel="report"')`);
+    expect(module).toContain("new HTMLRewriter().onDocument({ end(end) { end.append(FOOTER");
+    expect(module).toContain("res.status !== 206");
+    expect(module).toContain("display:block !important");
+    expect(module).toContain(`href=\\"${REPORT_URL}\\"`);
+    expect(module).toContain("Report abuse");
   });
 
   it("gives each person and project its own Worker, never one named by the request", async () => {
@@ -306,6 +316,18 @@ describe("POST /api/deploys/<project>", () => {
     const late = await call("POST", "p", site());
     expect(late.status).toBe(403);
     expect(await late.json()).toEqual({ error: "blocked" });
+    const script = await scriptName(subject, "p");
+    expect(calls.some((c) => c.method === "DELETE" && c.path.includes(script))).toBe(true);
+    expect(await account.liveDeploys()).toEqual([]);
+  });
+
+  it("takes down a redeploy whose upload failed after its person was blocked", async () => {
+    expect((await call("POST", "p", site())).status).toBe(200);
+    const account = env.CREDITS.get(env.CREDITS.idFromName(subject));
+    during = async (path) => { if (path.endsWith("/subdomain")) await account.setDeployBlocked(true); };
+    fail = (path, method) => (path.endsWith("/subdomain") && method === "POST" ? 500 : null);
+    calls = [];
+    expect((await call("POST", "p", site())).status).toBe(502);
     const script = await scriptName(subject, "p");
     expect(calls.some((c) => c.method === "DELETE" && c.path.includes(script))).toBe(true);
     expect(await account.liveDeploys()).toEqual([]);
