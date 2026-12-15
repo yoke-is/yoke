@@ -71,3 +71,10 @@ it("gives every scene two or more steps, so any of them can be demoed in a relea
   const short = Object.entries(SCENES).filter(([, s]) => (s.steps?.length ?? 0) < 2).map(([id]) => id);
   expect(short).toEqual([]);
 });
+
+it("keeps --all, the check of every scene, away from the bundled release pictures", () => {
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  for (const args of [["--all"], ["--all", "--out", "src/assets/whats-new/release"], ["--all", "--out", "x", "--version", "1.2.3"]]) {
+    expect(() => execFileSync("node", ["scripts/screenshots/release-features.mjs", ...args], { cwd: root, stdio: "pipe", env: { ...process.env, YOKE_MOCK_URL: "" } })).toThrow(/Pass only --out DIR with --all/);
+  }
+}, 30_000);

@@ -134,7 +134,8 @@ function fakeScreen(cook: string, full: boolean) {
   };
 }
 
-/** `?prompt=1`: the Concierge sits at a permission prompt until it is answered. */
+/** `?prompt=1`: the Concierge sits at a permission prompt until it is answered. `?prompt=cut`:
+ *  the prompt's first lines are off its screen, so it has no options. */
 let promptAnswered = false;
 export const conciergeAtPrompt = () => params.has("prompt") && !promptAnswered;
 const PROMPT = {
@@ -193,7 +194,7 @@ export async function agentMock(cmd: string, a: Record<string, string>): Promise
       return a.text.includes("FAILPRESS") ? { sent: false, detail: "can't reach imac: ssh: connection closed", kind: "unreachable" } : { sent: true, detail: null, kind: null };
     case "agent_prompts": {
       const cooks = a.cooks as unknown as string[];
-      return conciergeAtPrompt() && cooks.includes("sous") ? [{ ...PROMPT, id: "pmock1", project: a.id }] : [];
+      return conciergeAtPrompt() && cooks.includes("sous") ? [{ ...PROMPT, id: "pmock1", project: a.id, ...(params.get("prompt") === "cut" ? { options: undefined } : {}) }] : [];
     }
     case "agent_answer":
       if (!conciergeAtPrompt() || a.ask !== "pmock1") return "gone";
