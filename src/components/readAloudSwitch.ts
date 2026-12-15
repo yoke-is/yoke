@@ -21,7 +21,8 @@ let since = Date.now();
 const heard = new Set<string>();
 type Item = { key: string; body: () => Element | null; voice?: () => Voice };
 const queue: Item[] = [];
-/** The reply this switch started, and whether its reading is still the player's. */
+/** The reply this switch started (only its refusal turns the switch off), and whether its
+ *  reading is still the player's. */
 let mine: string | null = null;
 let reading = false;
 /** The project whose chat is on screen, and when it came on: replies that finished before it
@@ -83,7 +84,7 @@ function watch() {
       render();
       return;
     }
-    if (was && s.status === "refused" && on) {
+    if (was && s.status === "refused" && s.key === mine && on) {
       // The charge refused (no credits, AI Enabled off): stop reading new replies until asked.
       set(false);
       say(s.notice);
@@ -109,12 +110,16 @@ function watch() {
   });
 }
 
+/** Called as `project`'s chat is drawn: replies that finished before it came on screen weren't
+ *  seen arriving, so they aren't read. */
+export function chatShown(project: string) {
+  if (shown?.project !== project) shown = { project, at: Date.now() };
+}
+
 /** Queues reply `id` (finished at `at`) when the switch is on and it finished after the switch
  *  was turned on. `key` is its Listen key, so its Listen button shows the reading. */
 export function readNewReply(id: string, at: number, key: string, body: () => Element | null, voice?: () => Voice) {
-  if (!on || state.role === "guest") return;
-  const project = id.slice(0, id.indexOf(":"));
-  if (shown?.project !== project) shown = { project, at: Date.now() };
+  if (!on || state.role === "guest" || !shown || !id.startsWith(`${shown.project}:`)) return;
   if (at < Math.max(since, shown.at) || heard.has(id)) return;
   heard.add(id);
   watch();
