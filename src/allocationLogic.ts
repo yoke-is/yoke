@@ -94,14 +94,17 @@ export function placeLabels(labels: readonly { center: number; width: number }[]
 }
 
 /** One capacity_estimate answer, as the dialog reads it. */
-export type CapacityAnswer = { capacity?: number; complete?: boolean; hosts?: { capacity?: number | null }[] } | null | undefined;
+export type CapacityAnswer = { capacity?: number; hosts?: { capacity?: number | null }[] } | null | undefined;
 
 /** The total and Mac count to keep after an estimate arrives, or null to keep what's saved:
- * when no Mac answered, the answer is malformed, or only some Macs answered and they add up
- * to less (a Mac that missed one probe shouldn't shrink every Concierge's budget). */
+ * when no Mac answered, the answer is malformed, or some Mac had no capacity and a total is
+ * already saved (a Mac that missed one probe shouldn't change every Concierge's budget, nor
+ * the Mac count). Partial is judged from the hosts' capacities, the numbers that are summed. */
 export function nextCapacity(last: { agents: number | null; macs?: number }, r: CapacityAnswer): { agents: number; macs: number } | null {
-  const macs = (r?.hosts ?? []).filter((h) => typeof h?.capacity === "number").length;
-  if (!macs || typeof r?.capacity !== "number" || !Number.isFinite(r.capacity) || r.capacity < 1) return null;
-  if (r.complete === false && last.agents !== null && r.capacity < last.agents) return null;
+  const whole = (n: unknown): n is number => Number.isInteger(n) && (n as number) >= 1;
+  const hosts = r?.hosts ?? [];
+  const macs = hosts.filter((h) => whole(h?.capacity)).length;
+  if (!macs || !whole(r?.capacity)) return null;
+  if (macs < hosts.length && last.agents !== null) return null;
   return last.agents === r.capacity && last.macs === macs ? null : { agents: r.capacity, macs };
 }

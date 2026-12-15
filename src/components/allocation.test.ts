@@ -93,7 +93,7 @@ describe("agent allocation", () => {
     openAllocation();
     await flush();
     expect(show().querySelector(".alloc-capacity")!.textContent).toBe("Your Macs can run ~48 agents at once");
-    capacity = macs(36, null);
+    capacity = macs(60, null);
     openAllocation();
     await flush();
     expect(show().querySelector(".alloc-capacity")!.textContent).toBe("Your Macs can run ~48 agents at once");
@@ -105,21 +105,26 @@ describe("agent allocation", () => {
 
   it("drops an answer to an older request that arrives after a newer one", async () => {
     const answers: ((v: unknown) => void)[] = [];
-    app.call.mockImplementation(((cmd: string) => (cmd === "capacity_estimate" ? new Promise((r) => answers.push(r)) : Promise.resolve(null))) as never);
-    try {
-      openAllocation();
-      openAllocation();
-      answers[1](macs(36));
-      await flush();
-      answers[0](macs(18));
-      await flush();
-      expect(show().querySelector(".alloc-capacity")!.textContent).toBe("Your Mac can run ~36 agents at once");
-    } finally {
-      app.call.mockImplementation((async () => {
-        if (capacity instanceof Error) throw { kind: "failed", message: capacity.message };
-        return capacity;
-      }) as never);
-    }
+    const later = () => new Promise((r) => answers.push(r)) as never;
+    app.call.mockImplementationOnce(later).mockImplementationOnce(later);
+    openAllocation();
+    openAllocation();
+    answers[1](macs(36));
+    await flush();
+    answers[0](macs(18));
+    await flush();
+    expect(show().querySelector(".alloc-capacity")!.textContent).toBe("Your Mac can run ~36 agents at once");
+  });
+
+  it("saves the typed share and opens the next one in a single press on another percent", async () => {
+    openAllocation();
+    await flush();
+    (show().querySelector(".alloc-pct") as HTMLElement).click();
+    (document.querySelector(".alloc-edit") as HTMLInputElement).value = "70";
+    const site = [...show().querySelectorAll<HTMLElement>(".alloc-pct")].find((b) => b.dataset.id === "b")!;
+    site.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }));
+    expect(allocationBadge("a")!.textContent).toBe("70%");
+    expect((document.querySelector(".alloc-edit") as HTMLInputElement).getAttribute("aria-label")).toBe("Site's share, 0 to 100");
   });
 
   it("commits a typed share on blur against the projects as they are then, and returns focus after Enter", async () => {

@@ -78,20 +78,21 @@ describe("allocation", () => {
     expect(odd.map((p) => p.row)).toEqual([0, 1, 2, 3, 4]);
   });
 
-  it("keeps the saved capacity unless an answer is complete, or partial but higher", () => {
+  it("keeps the saved capacity unless every Mac gave a whole-number capacity", () => {
     const mac = (c: number | null) => ({ capacity: c });
-    const none = { agents: null };
     const saved = { agents: 48, macs: 2 };
-    // Nothing saved yet (still in flight): the first answer is taken.
-    expect(nextCapacity(none, { capacity: 36, complete: true, hosts: [mac(36)] })).toEqual({ agents: 36, macs: 1 });
-    // Failed or empty reads keep what's saved.
-    for (const bad of [null, undefined, {}, { capacity: 0, complete: false, hosts: [mac(null)] }, { capacity: Number.NaN, hosts: [mac(1)] }, { capacity: 5, hosts: [] }])
+    // Nothing saved yet (still in flight): the first usable answer is taken, partial or not.
+    expect(nextCapacity({ agents: null }, { capacity: 36, hosts: [mac(36), mac(null)] })).toEqual({ agents: 36, macs: 1 });
+    // Failed, empty or malformed reads keep what's saved.
+    for (const bad of [null, undefined, {}, { capacity: 0, hosts: [mac(null)] }, { capacity: 36.5, hosts: [mac(36.5)] }, { capacity: Number.NaN, hosts: [mac(1)] }, { capacity: 5, hosts: [] }, { capacity: 5, hosts: [mac(-1)] }])
       expect(nextCapacity(saved, bad)).toBeNull();
-    // A partial answer that adds up to less keeps the total; partial and higher, or complete, replaces it.
-    expect(nextCapacity(saved, { capacity: 36, complete: false, hosts: [mac(36), mac(null)] })).toBeNull();
-    expect(nextCapacity(saved, { capacity: 60, complete: false, hosts: [mac(60), mac(null)] })).toEqual({ agents: 60, macs: 1 });
-    expect(nextCapacity(saved, { capacity: 36, complete: true, hosts: [mac(36)] })).toEqual({ agents: 36, macs: 1 });
+    // A Mac without a capacity keeps the saved total and count, lower or higher.
+    expect(nextCapacity(saved, { capacity: 36, hosts: [mac(36), mac(null)] })).toBeNull();
+    expect(nextCapacity(saved, { capacity: 60, hosts: [mac(60), mac(null)] })).toBeNull();
+    // Every Mac answering replaces it, lower included (a Mac lost memory or left the set).
+    expect(nextCapacity(saved, { capacity: 36, hosts: [mac(36)] })).toEqual({ agents: 36, macs: 1 });
+    expect(nextCapacity(saved, { capacity: 40, hosts: [mac(30), mac(10)] })).toEqual({ agents: 40, macs: 2 });
     // The same answer again changes nothing, so nothing is re-sent.
-    expect(nextCapacity(saved, { capacity: 48, complete: true, hosts: [mac(36), mac(12)] })).toBeNull();
+    expect(nextCapacity(saved, { capacity: 48, hosts: [mac(36), mac(12)] })).toBeNull();
   });
 });
