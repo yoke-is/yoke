@@ -47,6 +47,7 @@ pub mod pinned;
 pub mod preamble;
 pub mod presence;
 mod presence_media;
+pub mod pull_requests;
 pub mod quote;
 pub mod relay;
 mod remote_recovery;
@@ -121,6 +122,7 @@ const HOST_ONLY: &[&str] = &[
     "capacity_estimate",
     "set_allocation",
     "set_risk_levels",
+    "pull_request",
     // The host's own project kitchens.
     "stop_suspended_kitchens",
     "stop_retry_reopen",
@@ -1450,6 +1452,25 @@ async fn open_in_app(app: desktop::App, text: Option<String>) -> R<desktop::Open
         message: e.to_string(),
     })?
     .map_err(Into::into)
+}
+
+/// Read one PR through the host's GitHub login; shorthand uses the project's origin.
+#[tauri::command]
+async fn pull_request(
+    b: State<'_, Bridge>,
+    id: Option<String>,
+    repo: Option<String>,
+    number: u64,
+) -> R<pull_requests::PullRequest> {
+    blocking(&b, move |b| {
+        Ok(pull_requests::read(
+            b,
+            id.as_deref(),
+            repo.as_deref(),
+            number,
+        )?)
+    })
+    .await
 }
 
 /// Open an http(s) link from a reply in the default browser.
@@ -3783,6 +3804,7 @@ pub fn run() {
             canvas_send,
             canvas_export,
             open_url,
+            pull_request,
             open_spoken_content,
             open_in_app,
             get_settings,
