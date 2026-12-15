@@ -923,6 +923,8 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("start_plow_chat", "ask a bot"),
     ("agent_hire", "hire an agent"),
     ("agent_retire", "retire an agent"),
+    ("agent_move_paused", "move agents to another account"),
+    ("agent_move_back", "move an agent back"),
     ("add_project", "add a project"),
     ("ensure_project_swarms", "prepare project swarms"),
     ("set_improving", "change Keep improving"),
@@ -963,6 +965,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // A few seconds of Bonjour browsing on the local network; it connects to no Mac and starts nothing.
     "nearby_macs",
     "deploy_inspect",
+    // Reads the latest move from the log; moving back is refused.
+    "agent_last_move",
     // Preferences and local observation stay available; the send boundary checks Stop live.
     "presence_state",
     "presence_set",
@@ -1068,6 +1072,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "bot_poll",
     "agent_aliases",
     "set_agent_alias",
+    "voices_get",
+    "voices_set",
     "agent_peek",
     "agent_brief",
     "agent_prompts",

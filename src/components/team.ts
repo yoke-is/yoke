@@ -56,6 +56,7 @@ async function dismiss(p: Project, a: ProjectAction) {
 }
 
 async function undo(p: Project, a: ProjectAction) {
+  if (working === p.id) return;
   working = p.id;
   problem = null;
   render();
@@ -74,6 +75,7 @@ async function undo(p: Project, a: ProjectAction) {
 }
 
 async function separate(p: Project) {
+  if (working === p.id) return;
   working = p.id;
   problem = null;
   render();
@@ -91,6 +93,12 @@ async function separate(p: Project) {
   }
 }
 
+/** Disables `b` while an Undo or a separation on `p` is under way, so a double-click sends one. */
+function busy(b: HTMLButtonElement, p: Project): HTMLButtonElement {
+  b.disabled = working === p.id;
+  return b;
+}
+
 /** The project's own-team line: what was done, with Undo, or the swarm it shares by choice. */
 export function teamLine(p: Project): HTMLElement | null {
   if (state.role === "guest") return null;
@@ -106,7 +114,7 @@ export function teamLine(p: Project): HTMLElement | null {
       "div",
       { class: "team-line" },
       h("p", {}, a.summary, " ", h("span", { class: "muted" }, undoHint(a, state.projects))),
-      withContext(button(working === p.id ? "Undoing…" : "Undo", () => void undo(p, a), "btn"), controlContext(`Undo: ${a.summary}`, p)),
+      withContext(busy(button(working === p.id ? "Undoing…" : "Undo", () => void undo(p, a), "btn"), p), controlContext(`Undo: ${a.summary}`, p)),
       withContext(button("Done", () => void dismiss(p, a), "link"), controlContext(`Close this Undo: ${a.summary}`, p)),
       err,
     );
@@ -118,7 +126,7 @@ export function teamLine(p: Project): HTMLElement | null {
       "div",
       { class: "team-line" },
       h("p", {}, sharingNote(chose, state.projects)),
-      withContext(button(label, () => void separate(p), "btn"), controlContext(`Give ${p.name} its own swarm`, p)),
+      withContext(busy(button(label, () => void separate(p), "btn"), p), controlContext(`Give ${p.name} its own swarm`, p)),
       err,
     );
   }

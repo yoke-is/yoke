@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AccountView } from "./accounts";
-import { limitBanner, pauseBanner, worstWindow } from "./limitBannerLogic";
+import { limitBanner, movedLine, moveProblem, pauseBanner, worstWindow } from "./limitBannerLogic";
 
 const NOW = 1_000_000;
 const HOUR = 3600;
@@ -113,9 +113,19 @@ describe("pauseBanner", () => {
     const accounts = [acct("claude-default", "Main", [["5h", 6]]), acct("w", "Work", [["5h", 10]])];
     const b = pauseBanner(accounts, [{ paused: spend }, { paused: spend }, { paused: spend, account: "w" }, { paused: "waiting for login" }], NOW)!;
     expect(b.text).toBe("Agents paused: “Main” hit its limit. 2 agents on it are paused until someone resumes them. 1 more paused on other accounts. There's no other Claude account with room, so Yoke will stop working soon. Add one in Settings → Accounts.");
-    expect(pauseBanner(accounts, [{ paused: spend }], NOW)!.text).toContain("“Work” is also signed in and has room.");
+    expect(pauseBanner(accounts, [{ paused: spend }], NOW)!.text).toContain("Yoke is moving its agents to “Work”, one at a time.");
     expect(pauseBanner(accounts, [{ paused: "waiting for login" }], NOW)).toBeNull();
     expect(pauseBanner(accounts, [], NOW)).toBeNull();
+  });
+
+  it("offers the move button only when a Claude account has room to take the agents", () => {
+    const room = [acct("claude-default", "Main", [["5h", 6]]), acct("w", "Work", [["5h", 10]])];
+    expect(pauseBanner(room, [{ paused: spend }], NOW)!.moveTo).toBe("Work");
+    const unread = [acct("claude-default", "Main", [["5h", 6]]), acct("w", "Spare", null)];
+    expect(pauseBanner(unread, [{ paused: spend }], NOW)!.moveTo).toBe("Spare");
+    expect(pauseBanner([acct("claude-default", "Main", [["5h", 6]])], [{ paused: spend }], NOW)!.moveTo).toBeUndefined();
+    const codex = [acct("codex-default", "Codex", [["5h", 6]], { provider: "codex" }), acct("c2", "Codex 2", [["5h", 1]], { provider: "codex" })];
+    expect(pauseBanner(codex, [{ paused: spend, backend: "codex" }], NOW)!.moveTo).toBeUndefined();
   });
 
   it("counts only limit errors as limit pauses: a spend or billing limit, not another error that mentions a limit", () => {
@@ -141,5 +151,46 @@ describe("pauseBanner", () => {
 
   it("falls back to the login's name when Accounts hasn't been read", () => {
     expect(pauseBanner([], [{ paused: spend, backend: "codex" }], NOW)!.text).toBe("Agents paused: “This Mac's Codex login” hit its limit. 1 agent on it is paused until someone resumes it.");
+  });
+});
+
+describe("movedLine", () => {
+  const last = { at: NOW - 600, project: "p", cook: "eng", from: "claude-default", from_label: "Main", to: "w", to_label: "Work" };
+
+  it("names the agent and both accounts for a day after the move", () => {
+    expect(movedLine(last, NOW)).toBe("Yoke moved eng from “Main” to “Work” when “Main” hit its limit.");
+    expect(movedLine({ ...last, at: NOW - 24 * HOUR - 1 }, NOW)).toBeNull();
+    expect(movedLine(null, NOW)).toBeNull();
+    expect(movedLine({ ...last, renamed: "eng-moved" }, NOW)).toBe("Yoke moved eng from “Main” to “Work” when “Main” hit its limit. It continues there as eng-moved.");
+  });
+});
+
+describe("moveProblem", () => {
+  it("keeps the core's plain words and the stop's refusal, and never shows raw output", () => {
+    expect(moveProblem({ kind: "failed", message: "command failed: Yoke couldn't move the agent: eng isn't your agent." })).toBe("Yoke couldn't move the agent: eng isn't your agent.");
+    expect(moveProblem({ kind: "stopped", message: "Everything is stopped. Resume to move agents." })).toBe("Everything is stopped. Resume to move agents.");
+    expect(moveProblem({ kind: "failed", message: "command failed: ssh: connect refused" })).toBe("Yoke couldn't move the agent. Look at the agent in its project, then try again.");
+    expect(moveProblem(new Error("boom"))).toBe("Yoke couldn't move the agent. Look at the agent in its project, then try again.");
+  });
+});
+
+describe("pauseBanner with agents Yoke holds", () => {
+  const acct = (id: string, label: string, used: number): AccountView => ({
+    id, provider: "claude", label, dir: "", expected_email: null, logged_in: true, email: null, warning: null, tap: true, pending: false,
+    meter: { windows: [{ name: "5h", used_percent: used, resets_at: NOW + 3600 }], plan: null, as_of: NOW, source: "kitchen" },
+  });
+  const accounts = [acct("claude-default", "Main", 100), acct("w", "Work", 5)];
+  const cook = (name: string) => ({ paused: "rate_limit: monthly spend limit", project: "p1", name });
+
+  it("says Yoke is moving them only while one of them isn't held, and else to press the button", () => {
+    const both = [cook("eng"), cook("qa")];
+    expect(pauseBanner(accounts, both, NOW, [{ project: "p1", cook: "eng" }])!.text).toContain("Yoke is moving its agents to “Work”, one at a time.");
+    const held = [{ project: "p1", cook: "eng" }, { project: "p1", cook: "qa" }];
+    const b = pauseBanner(accounts, both, NOW, held)!;
+    expect(b.text).not.toContain("Yoke is moving");
+    expect(b.text).toContain("press Move paused agents to move them to “Work”.");
+    expect(b.moveTo).toBe("Work");
+    // The same name in another project isn't held.
+    expect(pauseBanner(accounts, [cook("eng")], NOW, [{ project: "p2", cook: "eng" }])!.text).toContain("Yoke is moving");
   });
 });
