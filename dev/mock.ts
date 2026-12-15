@@ -1194,6 +1194,17 @@ mockIPC(async (cmd, args) => {
     case "set_ai_enabled":
       localStorage.setItem("yoke-mock-ai", a.on ? "on" : "off");
       return a.on;
+    // Read-aloud: one credit per started 1,000 spoken characters, debited from the mock balance.
+    case "tts_charge": {
+      if (localStorage.getItem("yoke-mock-ai") === "off") return { status: "ai_off" };
+      if (params.has("credits-unavailable")) return { status: "unavailable" };
+      if (Number(a.chars) > 100_000) return { status: "too_long" };
+      const balance = Number(localStorage.getItem("yoke-mock-credit-units") ?? (Number(params.get("credits") ?? 100) * 1_000_000));
+      const cost = Math.max(1, Math.ceil(Number(a.chars) / 1000)) * 1_000_000;
+      if (balance < cost) return { status: "no_credits" };
+      localStorage.setItem("yoke-mock-credit-units", String(balance - cost));
+      return { status: "ok", balance_units: balance - cost };
+    }
     case "set_auto_update":
       localStorage.setItem(AUTO_KEY, a.on ? "on" : "off");
       return a.on;

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 // @ts-expect-error: plain .mjs script without type declarations
-import { authorizeUrl, checkSecret, checkTarget, claims, SCOPES, verdict, waiveCaptcha, withTestingToken } from "./clerk-sign-in-e2e.mjs";
+import { authorizeUrl, checkSecret, checkTarget, claims, CLERK_JS_MAJOR, probeVerdict, SCOPES, verdict, waiveCaptcha, withTestingToken } from "./clerk-sign-in-e2e.mjs";
 
 const jwt = (body: string) => ["h", Buffer.from(body).toString("base64url"), "s"].join(".");
 
@@ -43,6 +43,28 @@ describe("clerk sign-in e2e harness", () => {
     expect(() => checkTarget({ ...ok, issuer: "https://clerk.yoke.is" })).toThrow(/development instance/);
     for (const email of ["someone@example.com", "a@x+clerk_test.com", "foo@x.com+clerk_test"])
       expect(() => checkTarget({ ...ok, email })).toThrow(/test-mode/);
+  });
+
+  it("probes without a test address, since it signs no one in", () => {
+    expect(() => checkTarget({ ...ok, email: undefined }, "probe")).not.toThrow();
+    expect(() => checkTarget({ ...ok, email: undefined })).toThrow(/test-mode/);
+    expect(() => checkTarget({ ...ok, relay: "https://relay.yoke.is", email: undefined }, "probe")).toThrow(/refusing relay/);
+  });
+
+  it("passes a probe only on the relay's own sign-in page with the Clerk JS major the page asks for", () => {
+    const page = readFileSync(new URL("../relay/src/sign-in.ts", import.meta.url), "utf8");
+    const major = page.match(/@clerk\/clerk-js@(\d+)\//)?.[1];
+    expect(CLERK_JS_MAJOR).toBe(Number(major));
+    const relay = "https://relay-staging.yoke.is";
+    const good = { url: `${relay}/sign-in?redirect_url=x`, relay, title: "Sign up or log in · Yoke", clerk: `${major}.50.1` };
+    expect(probeVerdict(good)).toEqual({ pass: true, why: `Yoke sign-in page with clerk-js ${major}.50.1` });
+    for (const bad of [
+      { ...good, url: "https://accepted-rattler-8017.accounts.dev/sign-in?redirect_url=x" },
+      { ...good, url: `${relay}/join/abc` },
+      { ...good, title: "Sign in" },
+      { ...good, clerk: undefined },
+      { ...good, clerk: `${Number(major) - 1}.9.0` },
+    ]) expect(probeVerdict(bad).pass, JSON.stringify(bad)).toBe(false);
   });
 
   it("reads JWT claims and leaves opaque or broken tokens alone", () => {
