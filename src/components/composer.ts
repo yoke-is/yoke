@@ -330,7 +330,11 @@ function build(): Built {
       const mentions = taskMentions.get(p.id);
       // References are context, never leading @names that could route to an agent.
       const references = [...new Set([...(about ? [about] : []), ...(mentions ?? [])])];
-      const outgoing = messageFor(p.id, references.reduceRight((words, id) => withRef(id, words), text));
+      // A leading agent's name still says who it's for, so the references go after it.
+      const lead = references.length ? /^\s*@(\w(?:[\w.-]*\w)?)(?:\s+|$)/.exec(text) : null;
+      const agent = lead && projectCooks(p).some((c) => c.name.toLowerCase() === lead[1].toLowerCase()) ? lead : null;
+      const words = references.reduceRight((w, id) => withRef(id, w), agent ? text.slice(agent[0].length) : text);
+      const outgoing = messageFor(p.id, [agent?.[0].trim(), words].filter(Boolean).join(" "));
       if (reply && isBareHelp(outgoing.message)) throw { kind: "send", message: "Remove the quote to open Help, or write a message about the quoted text." };
       try {
         ok = await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined);
