@@ -3,7 +3,7 @@
 // the reply's charge succeeds.
 import { listen } from "@tauri-apps/api/event";
 import { Square, Volume2, type IconNode } from "lucide";
-import { call, render } from "../app";
+import { call, render, state } from "../app";
 import { AI_STATUS_CHANGED, type AiStatus } from "../aiSettings";
 import { chargeMeter, macSpeaker } from "../speech/macSpeaker";
 import { ensureVoices } from "../voices";
@@ -113,8 +113,10 @@ function redraw(s: PlayerState) {
 }
 
 /** A Listen button reading `body()` (the reply's own text, without its header), or null while
- *  AI Enabled is known to be off. `key` names the reply. */
+ *  AI Enabled is known to be off, and always for a guest (the host refuses a guest's credits
+ *  read and charge). `key` names the reply. */
 export function listenButton(key: string, body: () => Element | null, voice?: () => Voice): HTMLElement | null {
+  if (state.role === "guest") return null;
   if (status === undefined) void readStatus();
   if (!readAloudOffered(status)) return null;
   const button = document.createElement("button");
@@ -141,14 +143,14 @@ export function listenButton(key: string, body: () => Element | null, voice?: ()
       })
       .finally(() => pending.delete(key));
   });
-  const state = (): PlayerState => player?.state ?? IDLE;
-  draw(button, state());
+  const current = (): PlayerState => player?.state ?? IDLE;
+  draw(button, current());
   // The notice sits beside the button, which a render puts on the page only after this returns:
   // draw again once it is there, so a redraw keeps a refusal's notice.
-  if (state().key === key && state().notice) {
+  if (current().key === key && current().notice) {
     queueMicrotask(() => {
-      if (button.isConnected) draw(button, state());
-      else requestAnimationFrame(() => button.isConnected && draw(button, state()));
+      if (button.isConnected) draw(button, current());
+      else requestAnimationFrame(() => button.isConnected && draw(button, current()));
     });
   }
   return button;
