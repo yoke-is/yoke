@@ -25,6 +25,9 @@ interface Shelf {
   removed?: LibraryItem;
   /** The title of the item whose reference was copied last. */
   copied?: string;
+  /** Lists read so far, and reads under way. */
+  reads?: number;
+  reading?: number;
 }
 const shelves = new Map<string, Shelf>();
 const fields = new Map<string, { search: HTMLInputElement; paste: HTMLTextAreaElement; pasteTitle: HTMLInputElement; url: HTMLInputElement; file: HTMLInputElement }>();
@@ -66,10 +69,14 @@ function shelf(id: string): Shelf {
 
 async function load(p: Project) {
   const s = shelf(p.id);
+  s.reading = (s.reading ?? 0) + 1;
   try {
     s.items = await call<LibraryItem[]>("library_list", { id: p.id });
+    s.reads = (s.reads ?? 0) + 1;
   } catch (e) {
     s.items = e as UiError;
+  } finally {
+    s.reading = (s.reading ?? 1) - 1;
   }
   render();
 }
@@ -348,8 +355,8 @@ function meta(i: LibraryItem): HTMLElement {
   return h("span", { class: "lib-meta" }, bits.join(" · "));
 }
 
-/** Items read again after missing from the list, by project and id. */
-const rechecked = new Set<string>();
+/** How many lists the project had read when an item was first missing from one, by project/id. */
+const missingAt = new Map<string, number>();
 
 /** An item as its project's Library lists it: null once it's gone, "loading" until the list is
  *  read, "unknown" when the list couldn't be read. */
@@ -357,12 +364,16 @@ export function libraryItem(project: string, item: string): LibraryItem | null |
   const s = shelf(project);
   const p = state.projects.find((x) => x.id === project);
   const key = `${project}/${item}`;
-  const got = refState(Array.isArray(s.items) ? s.items : s.items === "loading" ? "loading" : "error", item, rechecked.has(key));
+  const since = missingAt.get(key);
+  // Rechecked only once a list read after the item went missing has come back.
+  const got = refState(Array.isArray(s.items) ? s.items : s.items === "loading" ? "loading" : "error", item, since !== undefined && (s.reads ?? 0) > since);
   if (got.kind === "loading" && p) loadOnce(p);
-  // Added since the list was read (on another device, or by the core): read it again once.
+  if (got.kind === "found") missingAt.delete(key);
+  // Added since the list was read (on another device, or by the core): read it again first.
   if (got.kind === "recheck") {
-    rechecked.add(key);
-    if (p) void load(p);
+    // A read already under way may have started before the item was added: count it too.
+    if (since === undefined) missingAt.set(key, (s.reads ?? 0) + (s.reading ?? 0));
+    if (p && !s.reading) void load(p);
     return "loading";
   }
   return got.kind === "found" ? got.item : got.kind === "removed" ? null : got.kind;

@@ -82,15 +82,27 @@ try {
     const app = await import('/src/app.ts');
     return (await app.call('library_add', { id: app.state.selected, item: { kind: 'text', title: 'Added elsewhere', text: 'hello' } })).id;
   });
+  // Not even for a moment while the list is read again.
+  await page.evaluate((id) => {
+    window.__goneSeen = 0;
+    new MutationObserver(() => { if (document.querySelector(`.lib-pill.gone[data-library-item="${id}"]`)) window.__goneSeen++; }).observe(document.body, { subtree: true, childList: true });
+  }, added);
   await box.fill(`see lib-${added}`);
   await box.press('Enter');
   await page.locator('.msg .lib-pill', { hasText: 'Added elsewhere' }).waitFor();
+  assert.equal(await page.evaluate(() => window.__goneSeen), 0);
 
   // Only the card's head starts a drag, so preview controls keep the pointer.
   await openLibrary();
   await page.locator('main.library .lib-item').first().waitFor();
   assert.equal(await page.locator('main.library .lib-item[draggable]').count(), 0);
   assert.ok(await page.locator('main.library .lib-item-head[draggable=true]').count() > 0);
+  const dragged = await page.locator('main.library .lib-item-head').first().evaluate((el) => {
+    const data = new DataTransfer();
+    el.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: data }));
+    return { ref: data.getData('text/plain'), id: el.closest('.lib-item').dataset.item };
+  });
+  assert.equal(dragged.ref, `lib-${dragged.id}`);
 
   assert.deepEqual(errors, []);
   console.log('ok');
