@@ -59,6 +59,7 @@ const app = {
   render: vi.fn(),
   setMode: vi.fn(),
   setView: vi.fn(),
+  lastBuildView: vi.fn(() => "chat"),
   select: vi.fn(),
   loadProjects: vi.fn(),
   renameProject: vi.fn(),
@@ -252,6 +253,22 @@ describe("sidebar", () => {
     esc(form.querySelector("input")!);
     expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
   });
+
+  it("opens Memory from its row just above Search, and leaves it out for a guest", async () => {
+    const { sidebar } = await import("./sidebar");
+    try {
+      app.state.mode = { kind: "settings" };
+      const memory = withText(sidebar(), "Memory")!;
+      expect([memory.nextElementSibling?.textContent, memory.getAttribute("aria-current")]).toEqual(["Search⌘K", null]);
+      expect(memory.querySelector("svg path")?.getAttribute("d")).toContain("M19.5 4.7832V7.6709");
+      memory.click();
+      expect([app.state.mode, app.setView.mock.lastCall?.[0]]).toEqual([{ kind: "view" }, "memory"]);
+      app.state.view = "memory";
+      expect(withText(sidebar(), "Memory")!.getAttribute("aria-current")).toBe("page");
+      app.state.role = "guest";
+      expect(withText(sidebar(), "Memory")).toBeUndefined();
+    } finally { app.state.view = "chat"; }
+  });
 });
 
 describe("toolbar", () => {
@@ -291,17 +308,63 @@ describe("toolbar", () => {
     stop.state = null;
   });
 
-  it("puts the Chat, Board and Memory tabs right after the project name, each an icon and its name", async () => {
+  it("puts Build, Deploy and Shipped right after the project name, with Chat and Board under Build", async () => {
     const bar = (await import("./toolbar")).toolbar();
     const toggle = bar.querySelector("h1 + .view-toggle")!;
-    const [chat, board, memory] = toggle.querySelectorAll("button");
-    expect([chat.title, await drawn(chat, "MessageSquare"), chat.textContent, chat.getAttribute("aria-pressed")]).toEqual(["Chat", true, "Chat", "true"]);
-    expect([board.title, await drawn(board, "SquareKanban"), board.textContent]).toEqual(["Board", true, "Board"]);
-    expect([memory.title, memory.textContent]).toEqual(["Memory", "Memory"]);
-    expect(memory.querySelector("svg path")?.getAttribute("d")).toContain("M19.5 4.7832V7.6709");
-    expect(memory.querySelector("svg")?.getAttribute("fill")).toBe("currentColor");
+    expect([...toggle.querySelectorAll("button")].map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["Build", "true"], ["Chat", "true"], ["Board", "false"], ["Deploy", "false"], ["Shipped", "false"]]);
+    const [build, chat, board, deploy, shipped] = toggle.querySelectorAll("button");
+    expect([await drawn(build, "Hammer"), await drawn(chat, "MessageSquare"), await drawn(board, "SquareKanban"), await drawn(deploy, "Rocket"), await drawn(shipped, "PackageCheck")]).toEqual([true, true, true, true, true]);
+    expect(chat.parentElement?.getAttribute("aria-label")).toBe("Build views");
+    expect(toggle.textContent).not.toContain("Memory");
     board.click();
-    expect(app.setView).toHaveBeenCalledWith("board");
+    shipped.click();
+    expect(app.setView.mock.calls.slice(-2)).toEqual([["board"], ["shipped"]]);
+  });
+
+  it("keeps the view switch right after the project name, ahead of the members' circles", async () => {
+    vi.doMock("../room", async (real) => ({ ...(await real<typeof import("../room")>()), memberAvatars: () => Object.assign(document.createElement("span"), { className: "member-avatars" }) }));
+    try {
+      const bar = (await import("./toolbar")).toolbar();
+      const toggle = bar.querySelector("h1")!.nextElementSibling!;
+      expect([toggle.className, toggle.nextElementSibling?.className]).toEqual(["modes view-toggle", "member-avatars"]);
+    } finally { vi.doUnmock("../room"); }
+  });
+
+  it("gives a guest Build alone: Deploy and Shipped are the host's", async () => {
+    app.state.role = "guest";
+    const bar = (await import("./toolbar")).toolbar();
+    expect([...bar.querySelectorAll(".view-toggle button")].map((b) => b.textContent)).toEqual(["Build", "Chat", "Board"]);
+    // A view of the host's saved from before shows a guest Chat, and the bar says so.
+    app.state.view = "deploy";
+    const tabs = [...(await import("./toolbar")).toolbar().querySelectorAll(".view-toggle button")];
+    expect(tabs.map((b) => [b.textContent, b.getAttribute("aria-pressed")])).toEqual([["Build", "true"], ["Chat", "true"], ["Board", "false"]]);
+  });
+
+  it("hides Chat and Board off Build, and Build goes back to the last of them shown", async () => {
+    const { toolbar } = await import("./toolbar");
+    try {
+      app.state.view = "deploy";
+      app.lastBuildView.mockReturnValueOnce("board");
+      const bar = toolbar();
+      expect([...bar.querySelectorAll(".view-toggle button")].map((b) => b.textContent)).toEqual(["Build", "Deploy", "Shipped"]);
+      bar.querySelector<HTMLElement>(".view-toggle button[aria-label=Build]")!.click();
+      expect(app.setView).toHaveBeenLastCalledWith("board");
+    } finally { app.state.view = "chat"; }
+  });
+
+  it("moves Board's counts onto Build while Board's tab is out of sight", async () => {
+    const { noteBeads } = await import("../chat");
+    const task = (id: string, over = {}) => ({ id, title: id, description: "", status: "blocked", issue_type: "task", priority: 2, assignee: null, labels: [] as string[], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...over });
+    const { toolbar } = await import("./toolbar");
+    try {
+      app.state.view = "deploy";
+      noteBeads("p", [task("a"), task("b")]);
+      let build = toolbar().querySelector(".view-toggle button")!;
+      expect([build.getAttribute("aria-label"), build.querySelector(".badge.waiting")?.textContent]).toEqual(["Build, 2 blocked", "2"]);
+      noteBeads("p", [task("a"), task("c", { status: "open", labels: ["needs-you"] })]);
+      build = toolbar().querySelector(".view-toggle button")!;
+      expect([build.getAttribute("aria-label"), build.nextElementSibling?.className, build.nextElementSibling?.textContent]).toEqual(["Build, 1 task needs you, 2 blocked", "badge needs-step", "1"]);
+    } finally { app.state.view = "chat"; }
   });
 
   it("puts a badge with the Blocked column's count on the Board icon, and none at zero", async () => {
@@ -311,7 +374,7 @@ describe("toolbar", () => {
     const blocked = (id: string, over = {}) => ({ id, title: id, description: "", status: "blocked", issue_type: "task", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...over });
     // Two blocked tasks; an epic and a closed task don't count, as on the board.
     noteBeads("p", [blocked("a"), blocked("b"), blocked("e", { issue_type: "epic" }), blocked("c", { status: "closed" }), blocked("d", { status: "open" })]);
-    const board = (await import("./toolbar")).toolbar().querySelectorAll(".view-toggle button")[1];
+    const board = (await import("./toolbar")).toolbar().querySelector(".build-views button[aria-label^=Board]")!;
     expect(board.querySelector(".badge")?.textContent).toBe("2");
     expect(board.getAttribute("aria-label")).toBe("Board, 2 blocked");
     // The count follows the tab's name, hidden from screen readers, which hear it in the label.
@@ -322,7 +385,7 @@ describe("toolbar", () => {
     expect((await import("./toolbar")).toolbar().querySelector(".view-toggle .badge")?.textContent).toBe("99+");
     expect(noteBeads("p", [blocked("d", { status: "open" })])).toBe(true);
     expect(chat.blocked.get("p")).toBe(0);
-    const none = (await import("./toolbar")).toolbar().querySelectorAll(".view-toggle button")[1];
+    const none = (await import("./toolbar")).toolbar().querySelector(".build-views button[aria-label^=Board]")!;
     expect([none.querySelector(".badge"), none.getAttribute("aria-label")]).toEqual([null, "Board"]);
   });
 
@@ -330,11 +393,11 @@ describe("toolbar", () => {
     const { noteBeads } = await import("../chat");
     const task = (id: string, over = {}) => ({ id, title: id, description: "", status: "blocked", issue_type: "task", priority: 2, assignee: null, labels: [] as string[], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...over });
     noteBeads("p", [task("a"), task("b"), task("e", { issue_type: "epic", status: "open", labels: ["needs-you"] })]);
-    let board = (await import("./toolbar")).toolbar().querySelectorAll(".view-toggle button")[1];
+    let board = (await import("./toolbar")).toolbar().querySelector(".build-views button[aria-label^=Board]")!;
     expect([board.querySelector(".badge")?.className, board.querySelector(".badge")?.textContent, board.getAttribute("aria-label")]).toEqual(["badge waiting", "2", "Board, 2 blocked"]);
     noteBeads("p", [task("a"), task("b"), task("c", { status: "open", labels: ["needs-you"] })]);
     const bar = (await import("./toolbar")).toolbar();
-    board = bar.querySelectorAll(".view-toggle button")[1];
+    board = bar.querySelector(".build-views button[aria-label^=Board]")!;
     // The red count is a button of its own right after the tab, which still says the count.
     const count = board.nextElementSibling!;
     expect([board.querySelector(".badge"), count.tagName, count.className, count.textContent, count.getAttribute("aria-label"), board.getAttribute("aria-label")]).toEqual([null, "BUTTON", "badge needs-step", "1", "Go through the task that needs you", "Board, 1 task needs you, 3 blocked"]);
