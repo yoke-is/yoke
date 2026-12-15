@@ -1,0 +1,196 @@
+import { verifyToken } from "./clerk";
+import type { Env } from "./index";
+
+/** Deploying a person's static site to a preview URL. Off unless DEPLOY_ENABLED is "1", and only
+ * for the Clerk user ids in DEPLOY_ALLOWED_USERS: until user sites have an account and domain of
+ * their own, they share Yoke's Cloudflare account, so who may deploy is named one by one. */
+export interface DeployEnv {
+  DEPLOY_ENABLED?: string;
+  /** Clerk user ids, separated by commas or spaces. */
+  DEPLOY_ALLOWED_USERS?: string;
+  CLOUDFLARE_ACCOUNT_ID?: string;
+  /** A Workers Scripts token for that account (a Worker secret). */
+  CLOUDFLARE_DEPLOY_TOKEN?: string;
+  /** Tests point this at a fake; production uses Cloudflare's API. */
+  CLOUDFLARE_API_URL?: string;
+}
+
+export const MAX_FILES = 2000;
+export const MAX_BUNDLE_BYTES = 10 * 1024 * 1024;
+/** The request body a full bundle needs: its bytes as base64 (4/3), plus each file's path and JSON around it. */
+export const MAX_BODY_BYTES = Math.ceil(MAX_BUNDLE_BYTES / 3) * 4 + MAX_FILES * (512 + 64) + 1024;
+const COMPATIBILITY_DATE = "2026-12-01";
+const SCRIPT = /^ydp-[0-9a-f]{20}$/;
+
+// Every hosted page is served through this Worker so it can carry headers Yoke chooses: previews
+// stay out of search engines.
+const WORKER = `export default {
+  async fetch(request, env) {
+    const res = await env.ASSETS.fetch(request);
+    const out = new Response(res.body, res);
+    out.headers.set("x-robots-tag", "noindex");
+    return out;
+  },
+};
+`;
+
+const json = (data: unknown, status: number) => new Response(JSON.stringify(data), {
+  status, headers: { "content-type": "application/json", "cache-control": "no-store" },
+});
+
+const hex = (buf: ArrayBuffer) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+const sha256 = async (text: string) => hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
+
+/** The Worker that hosts `project` for `user`. Derived, never taken from the request, and always
+ * `ydp-` plus hex, so no request can name or overwrite another Worker on the account. */
+export async function scriptName(user: string, project: string): Promise<string> {
+  return `ydp-${(await sha256(`${user}\n${project}`)).slice(0, 20)}`;
+}
+
+const allowed = (env: DeployEnv, user: string) =>
+  (env.DEPLOY_ALLOWED_USERS ?? "").split(/[\s,]+/).filter(Boolean).includes(user);
+
+interface File { path: string; size: number; base64: string; hash: string; type: string }
+
+// Cloudflare serves each asset with the type its upload part carried.
+const TYPES: Record<string, string> = {
+  html: "text/html", htm: "text/html", css: "text/css", js: "text/javascript", mjs: "text/javascript",
+  json: "application/json", map: "application/json", webmanifest: "application/manifest+json",
+  txt: "text/plain", xml: "application/xml", svg: "image/svg+xml", png: "image/png", jpg: "image/jpeg",
+  jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif", ico: "image/x-icon",
+  woff: "font/woff", woff2: "font/woff2", ttf: "font/ttf", otf: "font/otf", wasm: "application/wasm",
+  pdf: "application/pdf", mp4: "video/mp4", webm: "video/webm", mp3: "audio/mpeg",
+};
+
+/** A site path: absolute, plain segments, no `.`/`..`, nothing a URL would rewrite. */
+const PATH = /^(\/[A-Za-z0-9._~@+-]+)+$/;
+const pathOk = (p: string) => p.length <= 512 && PATH.test(p) && !p.split("/").some((s) => s === "." || s === "..");
+
+/** Canonical, padded base64: what Cloudflare hashes and decodes, so it's checked, never decoded here. */
+// A flat character class, not a repeated group: a group recurses per match and overflows the stack on a large file.
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+const base64Ok = (b64: string) => b64.length % 4 === 0 && BASE64.test(b64);
+const decodedSize = (b64: string) => (b64.length / 4) * 3 - (b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0);
+
+/** The extension of a path's last segment, without the dot; "" when it has none. */
+export const extension = (path: string) => {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  // As Node's extname: a name that only starts with a dot (".htaccess") has none.
+  const dot = name.lastIndexOf(".");
+  return dot > 0 ? name.slice(dot + 1) : "";
+};
+export const typeOf = (ext: string) => {
+  const key = ext.toLowerCase();
+  return Object.hasOwn(TYPES, key) ? TYPES[key]! : "application/octet-stream";
+};
+
+type Parsed = { files: File[] } | { error: string; status: number; path?: string };
+
+/** The bundle the app sends: `{ files: [{ path, data }] }` with `data` in base64. */
+export async function parseBundle(body: unknown): Promise<Parsed> {
+  const list = (body as { files?: unknown } | null)?.files;
+  if (!Array.isArray(list) || list.length === 0) return { error: "invalid_bundle", status: 400 };
+  if (list.length > MAX_FILES) return { error: "too_many_files", status: 413 };
+  const files: File[] = [];
+  const seen = new Set<string>();
+  let total = 0;
+  for (const f of list) {
+    const path = (f as { path?: unknown })?.path, data = (f as { data?: unknown })?.data;
+    if (typeof path !== "string") return { error: "invalid_bundle", status: 400 };
+    if (!pathOk(path) || seen.has(path)) return { error: "invalid_path", status: 400, path: path.slice(0, 512) };
+    if (typeof data !== "string" || !base64Ok(data)) return { error: "invalid_data", status: 400, path };
+    total += decodedSize(data);
+    if (total > MAX_BUNDLE_BYTES) return { error: "bundle_too_large", status: 413 };
+    seen.add(path);
+    const ext = extension(path);
+    files.push({ path, size: decodedSize(data), base64: data, hash: (await sha256(data + ext)).slice(0, 32), type: typeOf(ext) });
+  }
+  if (!seen.has("/index.html")) return { error: "no_index_html", status: 400 };
+  return { files };
+}
+
+class CloudflareError extends Error {}
+
+/** One Cloudflare API call; its errors carry only Cloudflare's codes, never the token. */
+async function cf<T>(env: DeployEnv, path: string, init: RequestInit & { auth?: string }): Promise<T> {
+  const base = env.CLOUDFLARE_API_URL ?? "https://api.cloudflare.com/client/v4";
+  const { auth, ...rest } = init;
+  const res = await fetch(`${base}${path}`, { ...rest, headers: { ...(rest.headers ?? {}), authorization: `Bearer ${auth ?? env.CLOUDFLARE_DEPLOY_TOKEN}` } });
+  const body = await res.json<{ success?: boolean; result?: T; errors?: { code?: number }[] }>().catch(() => null);
+  if (!res.ok || !body?.success) throw new CloudflareError(`${path.split("/").slice(3, 6).join("/")}: HTTP ${res.status} ${(body?.errors ?? []).map((e) => e.code).join(",")}`);
+  return body.result as T;
+}
+
+export async function upload(env: DeployEnv, name: string, files: File[]): Promise<string> {
+  if (!SCRIPT.test(name)) throw new Error("refusing a script name outside ydp-*");
+  const account = `/accounts/${env.CLOUDFLARE_ACCOUNT_ID}`;
+  const manifest = Object.fromEntries(files.map((f) => [f.path, { hash: f.hash, size: f.size }]));
+  const session = await cf<{ jwt: string; buckets?: string[][] }>(env, `${account}/workers/scripts/${name}/assets-upload-session`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ manifest }),
+  });
+  let completion = session.jwt;
+  const byHash = new Map(files.map((f) => [f.hash, f]));
+  for (const bucket of session.buckets ?? []) {
+    const form = new FormData();
+    for (const hash of bucket) {
+      const f = byHash.get(hash);
+      if (f) form.append(hash, new Blob([f.base64], { type: f.type }), hash);
+    }
+    const done = await cf<{ jwt?: string } | null>(env, `${account}/workers/assets/upload?base64=true`, { method: "POST", body: form, auth: session.jwt });
+    if (done?.jwt) completion = done.jwt;
+  }
+  const form = new FormData();
+  form.append("metadata", JSON.stringify({
+    main_module: "index.js",
+    compatibility_date: COMPATIBILITY_DATE,
+    bindings: [{ type: "assets", name: "ASSETS" }],
+    assets: { jwt: completion, config: { html_handling: "auto-trailing-slash", not_found_handling: "404-page", run_worker_first: true } },
+  }));
+  form.append("index.js", new Blob([WORKER], { type: "application/javascript+module" }), "index.js");
+  await cf(env, `${account}/workers/scripts/${name}`, { method: "PUT", body: form });
+  await cf(env, `${account}/workers/scripts/${name}/subdomain`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true, previews_enabled: false }),
+  });
+  const { subdomain } = await cf<{ subdomain: string }>(env, `${account}/workers/subdomain`, { method: "GET" });
+  return `https://${name}.${subdomain}.workers.dev`;
+}
+
+/** Deletes the Worker `name`; one already gone counts as taken down. */
+export async function takeDown(env: DeployEnv, name: string): Promise<void> {
+  if (!SCRIPT.test(name)) throw new Error("refusing a script name outside ydp-*");
+  await cf(env, `/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/scripts/${name}?force=true`, { method: "DELETE" }).catch((e) => {
+    if (!(e instanceof CloudflareError && / HTTP 404 /.test(`${e.message} `))) throw e;
+  });
+}
+
+/** POST /api/deploys/<project> deploys a static bundle; DELETE takes it down. */
+export async function deploys(request: Request, env: Env, path: string): Promise<Response> {
+  const project = path.match(/^\/([A-Za-z0-9_-]{1,64})$/)?.[1];
+  if (!project) return json({ error: "not_found" }, 404);
+  if (request.method !== "POST" && request.method !== "DELETE") return json({ error: "method_not_allowed" }, 405);
+  const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
+  const person = await verifyToken(bearer, env);
+  if (!person) return json({ error: "unauthorized" }, 401);
+  if (env.DEPLOY_ENABLED !== "1" || !env.CLOUDFLARE_ACCOUNT_ID || !env.CLOUDFLARE_DEPLOY_TOKEN) return json({ error: "deploys_off" }, 503);
+  if (!allowed(env, person.user)) return json({ error: "not_allowed" }, 403);
+  if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `deploy:${person.user}` })).success) return json({ error: "rate_limited" }, 429);
+
+  const name = await scriptName(person.user, project);
+  try {
+    if (request.method === "DELETE") {
+      await takeDown(env, name);
+      return json({ ok: true }, 200);
+    }
+    // Refused before the body is read, so an oversized upload never fills the Worker's memory.
+    const header = request.headers.get("content-length") ?? "";
+    if (!/^\d{1,12}$/.test(header)) return json({ error: "length_required" }, 411);
+    const length = Number(header);
+    if (length > MAX_BODY_BYTES) return json({ error: "bundle_too_large" }, 413);
+    const parsed = await parseBundle(await request.json().catch(() => null));
+    if ("error" in parsed) return json({ error: parsed.error, ...(parsed.path ? { path: parsed.path } : {}) }, parsed.status);
+    return json({ url: await upload(env, name, parsed.files) }, 200);
+  } catch (e) {
+    console.error("deploy failed", e instanceof CloudflareError ? e.message : e);
+    return json({ error: "cloudflare_failed" }, 502);
+  }
+}
