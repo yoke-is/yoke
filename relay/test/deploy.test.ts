@@ -2,7 +2,7 @@ import { env } from "cloudflare:test";
 import { importPKCS8, SignJWT } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
-import { MAX_BODY_BYTES, MAX_BUNDLE_BYTES, MAX_FILES, extension, parseBundle, scriptName, typeOf } from "../src/deploy";
+import { REPORT_URL, MAX_BODY_BYTES, MAX_BUNDLE_BYTES, MAX_FILES, extension, parseBundle, scriptName, typeOf } from "../src/deploy";
 
 const API = "https://cf.test/client/v4";
 const ACCOUNT = "acct123";
@@ -50,7 +50,7 @@ beforeEach(async () => {
       const form = body;
       body = Object.fromEntries([...form.keys()].map((k) => {
         const v = form.get(k);
-        return [k, k === "metadata" ? JSON.parse(String(v)) : path.includes("/workers/assets/upload") ? (v as unknown as Blob).type : true];
+        return [k, k === "metadata" ? JSON.parse(String(v)) : path.includes("/workers/assets/upload") ? (v as unknown as Blob).type : k === "index.js" ? v : true];
       }));
     }
     calls.push({ method, path, auth, body });
@@ -110,6 +110,16 @@ describe("POST /api/deploys/<project>", () => {
       // The Worker runs before assets are served, so every page carries Yoke's headers.
       assets: { jwt: "completion-jwt", config: { run_worker_first: true } },
     });
+    // The hosting Worker keeps pages out of search and says where to report them.
+    const put = calls.find((c) => c.method === "PUT")!;
+    const module = await ((put.body as Record<string, Blob>)["index.js"]!).text();
+    expect(module).toContain('out.headers.set("x-robots-tag", "noindex")');
+    expect(module).toContain(`out.headers.append("link", '<${REPORT_URL}>; rel="report"')`);
+    expect(module).toContain("new HTMLRewriter().onDocument({ end(end) { end.append(FOOTER");
+    expect(module).toContain("res.status !== 206");
+    expect(module).toContain("display:block !important");
+    expect(module).toContain(`href=\\"${REPORT_URL}\\"`);
+    expect(module).toContain("Report abuse");
   });
 
   it("gives each person and project its own Worker, never one named by the request", async () => {
