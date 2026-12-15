@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { KitchenCard } from "../kitchensLogic";
 const app = vi.hoisted(() => ({
   call: vi.fn(async () => []), render: vi.fn(), select: vi.fn(), setMode: vi.fn(),
-  loadProjects: vi.fn(), removeProject: vi.fn(), renameProject: vi.fn(),
+  loadProjects: vi.fn(), removeProject: vi.fn(), renameProject: vi.fn(), selectedProject: () => undefined, setView: vi.fn(),
   state: { role: "host", projects: [], mode: { kind: "kitchens" }, loadError: null },
 }));
 vi.mock("../app", () => app);
