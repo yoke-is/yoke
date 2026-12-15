@@ -545,31 +545,48 @@ impl Outgoing {
 }
 
 /// Library answers being sent, a part from each in turn, so one big open doesn't hold up
-/// another guest's small one.
+/// another guest's small one. Each is kept with the guest who asked.
 #[derive(Default)]
 struct Paced {
-    answers: VecDeque<VecDeque<Frame>>,
+    answers: VecDeque<(String, VecDeque<Frame>)>,
 }
 
 impl Paced {
-    fn add(&mut self, parts: Vec<Frame>) {
-        if !parts.is_empty() {
-            self.answers.push_back(parts.into());
+    /// `member`'s answer; with no parts to send it is done at once, and `member` comes back.
+    fn add(&mut self, member: String, parts: Vec<Frame>) -> Option<String> {
+        if parts.is_empty() {
+            return Some(member);
         }
+        self.answers.push_back((member, parts.into()));
+        None
     }
-    /// Up to `n` parts to send now.
-    fn pass(&mut self, n: usize) -> Vec<Frame> {
-        let mut out = Vec::new();
+    /// Up to `n` parts to send now, and the guests whose answer they finish.
+    fn pass(&mut self, n: usize) -> (Vec<Frame>, Vec<String>) {
+        let (mut out, mut done) = (Vec::new(), Vec::new());
         while out.len() < n {
-            let Some(mut answer) = self.answers.pop_front() else {
+            let Some((member, mut parts)) = self.answers.pop_front() else {
                 break;
             };
-            out.extend(answer.pop_front());
-            if !answer.is_empty() {
-                self.answers.push_back(answer);
+            out.extend(parts.pop_front());
+            if parts.is_empty() {
+                done.push(member);
+            } else {
+                self.answers.push_back((member, parts));
             }
         }
-        out
+        (out, done)
+    }
+    /// Drops the answers of guests `keep` refuses; returns whose they were.
+    fn keep_only(&mut self, keep: impl Fn(&str) -> bool) -> Vec<String> {
+        let mut dropped = Vec::new();
+        self.answers.retain(|(m, _)| {
+            let kept = keep(m);
+            if !kept {
+                dropped.push(m.clone());
+            }
+            kept
+        });
+        dropped
     }
 }
 
@@ -700,9 +717,21 @@ fn session(
     let presence = || Message::text(serde_json::to_string(&lock().presence()).unwrap_or_default());
     let mut resnapped = Instant::now() - RESNAPSHOT_EVERY;
     let end = |greeted: bool, r: Result<(), String>| (greeted, r);
-    // Library answers sealed by workers. Never stored by the relay, so not resent on another
+    // Library opens are read and sealed by one worker per connection, one at a time; it ends
+    // with the connection. Their parts are never stored by the relay, so not resent on another
     // connection: a guest's wait ends when the socket drops.
-    let (sealed_tx, sealed) = std::sync::mpsc::channel::<Vec<Frame>>();
+    lock().forget_library_opens();
+    let (work, to_seal) = std::sync::mpsc::channel::<crate::room::LibraryWork>();
+    let (sealed_tx, sealed) = std::sync::mpsc::channel::<(String, Vec<Frame>)>();
+    // Ends when this loop does, on a stop too: the sender goes, and the item in hand is the last.
+    crate::stop::spawn("room-library", move || {
+        for w in to_seal {
+            let member = w.member.clone();
+            if sealed_tx.send((member, w.run())).is_err() {
+                return;
+            }
+        }
+    });
     let mut paced = Paced::default();
     loop {
         if stop.load(Ordering::Relaxed) {
@@ -770,7 +799,7 @@ fn session(
                             changed();
                         }
                         Ok(f) => {
-                            let (replies, work) = {
+                            let (replies, opens) = {
                                 let mut h = lock();
                                 (h.on_frame(f, sous, members), h.take_library_work())
                             };
@@ -778,12 +807,9 @@ fn session(
                                 changed();
                             }
                             out.queue.extend(replies);
-                            for w in work {
-                                let tx = sealed_tx.clone();
-                                // one-shot: reads and seals one item, then ends
-                                std::thread::spawn(move || {
-                                    let _ = tx.send(w.run());
-                                });
+                            for w in opens {
+                                // The worker lives as long as this loop, so it is listening.
+                                let _ = work.send(w);
                             }
                         }
                         Err(e) => eprintln!("yoke: an unreadable relay frame: {e}"),
@@ -821,10 +847,25 @@ fn session(
                 }
                 out.sent();
             }
-            for parts in sealed.try_iter() {
-                paced.add(parts);
+            let mut done: Vec<String> = sealed
+                .try_iter()
+                .filter_map(|(member, parts)| paced.add(member, parts))
+                .collect();
+            if !paced.answers.is_empty() {
+                // A guest removed since they asked gets nothing more: every online member
+                // would receive the parts.
+                let h = lock();
+                done.extend(paced.keep_only(|m| h.lets_in(m)));
             }
-            for f in paced.pass(LIBRARY_PARTS_PER_PASS) {
+            let (parts, finished) = paced.pass(LIBRARY_PARTS_PER_PASS);
+            done.extend(finished);
+            if !done.is_empty() {
+                let mut h = lock();
+                for m in &done {
+                    h.library_sent(m);
+                }
+            }
+            for f in parts {
                 if let Err(e) = ws.send(Message::text(
                     serde_json::to_string(&f).expect("serializable"),
                 )) {
@@ -1548,13 +1589,40 @@ mod tests {
             ..Frame::default()
         };
         let mut p = Paced::default();
-        p.add((0..5).map(|i| part(&format!("a{i}"))).collect());
-        p.add(Vec::new());
-        p.add(vec![part("b0"), part("b1")]);
+        assert_eq!(
+            p.add(
+                "m1".into(),
+                (0..5).map(|i| part(&format!("a{i}"))).collect()
+            ),
+            None
+        );
+        assert_eq!(
+            p.add("m3".into(), Vec::new()),
+            Some("m3".into()),
+            "nothing to send"
+        );
+        assert_eq!(p.add("m2".into(), vec![part("b0"), part("b1")]), None);
         let bodies = |fs: Vec<Frame>| fs.into_iter().map(|f| f.body.unwrap()).collect::<Vec<_>>();
-        assert_eq!(bodies(p.pass(4)), ["a0", "b0", "a1", "b1"]);
-        assert_eq!(bodies(p.pass(4)), ["a2", "a3", "a4"]);
-        assert!(p.pass(4).is_empty());
+        let (sent, done) = p.pass(4);
+        assert_eq!(
+            (bodies(sent), done),
+            (
+                ["a0", "b0", "a1", "b1"].map(String::from).to_vec(),
+                vec!["m2".to_string()]
+            )
+        );
+        p.add("m2".into(), vec![part("c0"), part("c1")]);
+        // A guest no longer let in: their answer goes no further.
+        assert_eq!(p.keep_only(|m| m != "m2"), ["m2"]);
+        let (sent, done) = p.pass(4);
+        assert_eq!(
+            (bodies(sent), done),
+            (
+                vec!["a2".to_string(), "a3".into(), "a4".into()],
+                vec!["m1".to_string()]
+            )
+        );
+        assert!(p.pass(4).0.is_empty());
     }
 
     #[test]
@@ -1580,6 +1648,18 @@ mod tests {
                 1,
             )
             .unwrap();
+        // How many parts the answer takes, sealed the same way under any key.
+        let (mime, stored) = Library::of(d.path(), "P").unwrap().bytes(&item.id).unwrap();
+        let expected = crate::library_room::seal(
+            &crate::seal::RoomKey::random(),
+            crate::seal::Sender::Host,
+            "r1",
+            "q1",
+            &crate::library_room::Reply::Content { mime },
+            &stored,
+        )
+        .unwrap()
+        .len();
         let get = crate::library_room::Ask::Get { item: item.id };
         let mut frames = crate::room::tests::library_ask(&h, "m1", "q1", &get);
         frames.push(send(&h, 100, "m1", "c1", serde_json::json!({"text": "hi"})));
@@ -1593,7 +1673,7 @@ mod tests {
         let got = std::thread::scope(|s| {
             let relay = s.spawn(|| {
                 let (tcp, _) = l.accept().unwrap();
-                tcp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                tcp.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
                 let mut ws = tungstenite::accept(tcp).unwrap();
                 ws.read().unwrap();
                 let hello = serde_json::json!({"v": 1, "type": "hello", "member": "host", "role": "host", "admitted": true, "seq": 99});
@@ -1602,10 +1682,22 @@ mod tests {
                     ws.send(Message::text(serde_json::to_string(f).unwrap()))
                         .unwrap();
                 }
-                // Until the host goes quiet: every part and the ack are in.
+                // Until every part and the ack are in.
                 let mut got: Vec<Frame> = Vec::new();
-                while let Ok(m) = ws.read() {
-                    if let Message::Text(t) = m {
+                let in_full = |got: &[Frame]| {
+                    got.iter().any(|f| f.kind == "ack")
+                        && got
+                            .iter()
+                            .filter(|f| {
+                                f.body
+                                    .as_deref()
+                                    .is_some_and(crate::library_room::is_library)
+                            })
+                            .count()
+                            == expected
+                };
+                while !in_full(&got) {
+                    if let Message::Text(t) = ws.read().unwrap() {
                         got.push(serde_json::from_str(&t).unwrap());
                     }
                 }
@@ -1633,7 +1725,7 @@ mod tests {
         };
         let parts: Vec<usize> = (0..got.len()).filter(|&i| is_part(&got[i])).collect();
         let ack = got.iter().position(|f| f.kind == "ack").expect("acked");
-        assert!(parts.len() > 20, "{} parts", parts.len());
+        assert!(expected > 20, "{expected} parts");
         // The chat message was answered while the open was still going out.
         assert!(
             ack < *parts.last().unwrap(),

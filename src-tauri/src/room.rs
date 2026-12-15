@@ -432,11 +432,23 @@ pub struct HostRoom {
     library_budget: std::collections::HashMap<String, crate::library_room::Budget>,
     /// Items guests asked to open, read and sealed away from the frame handler.
     library_work: Vec<LibraryWork>,
+    /// Each guest's opens queued or still being sent, on this connection.
+    library_open: std::collections::HashMap<String, usize>,
 }
+
+/// Opens a guest may have queued or going out at once: what waits in the host's memory is
+/// a few items per guest, whatever their budget allows over time.
+const OPENS_AT_ONCE: usize = 2;
+/// Why an open beyond `OPENS_AT_ONCE` is refused.
+pub const OPENS_WAIT: &str = "Your other items are still opening; try again once they're in";
+/// Why an open of an item that isn't listed is refused.
+pub const NOT_IN_LIBRARY: &str = "That item isn't in the Library any more";
 
 /// A guest's open of a Library item, checked and charged: reading and sealing up to 25 MB
 /// waits for a worker, so the room's frame handler goes on with chat, canvas and cursors.
 pub struct LibraryWork {
+    /// The guest who asked.
+    pub member: String,
     key: RoomKey,
     room: String,
     store_dir: PathBuf,
@@ -471,7 +483,10 @@ impl LibraryWork {
                 &Reply::Refused { error },
                 &[],
             )
-            .unwrap_or_default()
+            .unwrap_or_else(|e| {
+                eprintln!("yoke: a Library refusal couldn't be sealed, so the guest's open goes unanswered: {e}");
+                Vec::new()
+            })
         })
     }
 }
@@ -526,12 +541,34 @@ impl HostRoom {
             library_in: crate::library_room::Assembler::default(),
             library_budget: std::collections::HashMap::new(),
             library_work: Vec::new(),
+            library_open: std::collections::HashMap::new(),
         })
     }
 
     /// Guests' item opens that are waiting to be read and sealed.
     pub fn take_library_work(&mut self) -> Vec<LibraryWork> {
         std::mem::take(&mut self.library_work)
+    }
+
+    /// One of `member`'s opens was sent, or dropped.
+    pub fn library_sent(&mut self, member: &str) {
+        if let Some(n) = self.library_open.get_mut(member) {
+            *n -= 1;
+            if *n == 0 {
+                self.library_open.remove(member);
+            }
+        }
+    }
+
+    /// A new connection: opens of the last one were never sent, and their guests stopped waiting.
+    pub fn forget_library_opens(&mut self) {
+        self.library_open.clear();
+    }
+
+    /// Whether `member` is let in and not removed: who may use the Library.
+    pub fn lets_in(&self, member: &str) -> bool {
+        self.member(member)
+            .is_some_and(|m| m.admitted && !self.room.revoked.iter().any(|r| r == member))
     }
 
     /// The saved room, read without writing anything.
@@ -1046,10 +1083,7 @@ impl HostRoom {
     /// or Collaborator may add, confirmed with the relay as Owner asks are.
     fn on_library(&mut self, member: &str, body: &str, members: &dyn Members) -> Vec<Frame> {
         use crate::library_room::{self as lr, Reply};
-        let let_in = self
-            .member(member)
-            .is_some_and(|m| m.admitted && !self.room.revoked.iter().any(|r| r == member));
-        if !let_in {
+        if !self.lets_in(member) {
             self.library_in.forget(member);
             self.library_budget.remove(member);
             return Vec::new();
@@ -1106,12 +1140,20 @@ impl HostRoom {
         // Charged before the work: what answering costs the host, not what the ask weighs.
         let cost = match &ask {
             Ask::List {} => crate::library_room::LIST_COST,
-            Ask::Get { item } => lib
-                .list()
-                .map_err(|e| e.to_string())?
-                .iter()
-                .find(|i| &i.id == item)
-                .map_or(0, |i| i.size),
+            Ask::Get { item } => {
+                // Refused here, never handed to a worker: what waits is bounded per guest.
+                let size = lib
+                    .list()
+                    .map_err(|e| e.to_string())?
+                    .iter()
+                    .find(|i| &i.id == item)
+                    .map(|i| i.size)
+                    .ok_or(NOT_IN_LIBRARY)?;
+                if self.library_open.get(member).copied().unwrap_or(0) >= OPENS_AT_ONCE {
+                    return Err(OPENS_WAIT.into());
+                }
+                size
+            }
             Ask::Add { .. } => payload.len() as u64,
         };
         if !self
@@ -1130,7 +1172,9 @@ impl HostRoom {
                 Vec::new(),
             ))),
             Ask::Get { item } => {
+                *self.library_open.entry(member.to_string()).or_default() += 1;
                 self.library_work.push(LibraryWork {
+                    member: member.to_string(),
                     key: self.key.clone(),
                     room: self.room.room.clone(),
                     store_dir: self.store_dir.clone(),
@@ -2571,30 +2615,37 @@ pub(crate) mod tests {
                 1,
             )
             .unwrap();
-        let get = Ask::Get { item: item.id };
+        let get = Ask::Get {
+            item: item.id.clone(),
+        };
         for f in library_ask(&h, "m1", "q1", &get) {
             assert!(h.on_frame(f, &sous, &sam()).is_empty(), "answered inline");
         }
         let work = h.take_library_work();
         assert_eq!(work.len(), 1);
         assert!(h.take_library_work().is_empty(), "taken once");
-        let parts = work.into_iter().next().unwrap().run();
-        let mut asm = crate::library_room::Assembler::default();
-        let mut answer = None;
-        for f in parts {
-            let p = crate::library_room::open(
-                &h.key,
-                Sender::Host,
-                &h.room.room,
-                f.body.as_deref().unwrap(),
-            )
-            .unwrap();
-            answer = asm.take("host", p, std::time::Instant::now());
-        }
-        let (header, bytes) = answer.expect("whole").unwrap();
-        let reply: Reply = serde_json::from_slice(&header).unwrap();
+        let key = h.key.clone();
+        let room = h.room.room.clone();
+        let answer = |parts: Vec<Frame>| {
+            let mut asm = crate::library_room::Assembler::default();
+            let mut whole = None;
+            for f in parts {
+                let p = crate::library_room::open(
+                    &key,
+                    Sender::Host,
+                    &room,
+                    f.body.as_deref().unwrap(),
+                )
+                .unwrap();
+                whole = asm.take("host", p, std::time::Instant::now());
+            }
+            let (header, bytes) = whole.expect("whole").unwrap();
+            (serde_json::from_slice::<Reply>(&header).unwrap(), bytes)
+        };
+        let first = work.into_iter().next().unwrap();
+        assert_eq!(first.member, "m1");
         assert_eq!(
-            (reply, bytes),
+            answer(first.run()),
             (
                 Reply::Content {
                     mime: "text/plain".into()
@@ -2602,6 +2653,43 @@ pub(crate) mod tests {
                 b"notes".to_vec()
             )
         );
+        // Not yet sent, it still counts: a guest has at most two opens waiting at once, and
+        // a third is refused without reading anything.
+        let mut ask = |req: &str, ask: &Ask| -> Vec<Frame> {
+            library_ask(&h, "m1", req, ask)
+                .into_iter()
+                .flat_map(|f| h.on_frame(f, &sous, &sam()))
+                .collect()
+        };
+        assert!(ask("q2", &get).is_empty());
+        let refused = |error: &str| {
+            (
+                Reply::Refused {
+                    error: error.into(),
+                },
+                Vec::new(),
+            )
+        };
+        assert_eq!(answer(ask("q3", &get)), refused(OPENS_WAIT));
+        // An item that isn't listed is refused at once, never handed to a worker.
+        let gone = Ask::Get {
+            item: "nope".into(),
+        };
+        assert_eq!(answer(ask("q4", &gone)), refused(NOT_IN_LIBRARY));
+        assert_eq!(h.take_library_work().len(), 1);
+        // Once one is sent, there's room for another.
+        h.library_sent("m1");
+        let mut ask = |req: &str| -> Vec<Frame> {
+            library_ask(&h, "m1", req, &get)
+                .into_iter()
+                .flat_map(|f| h.on_frame(f, &sous, &sam()))
+                .collect()
+        };
+        assert!(ask("q5").is_empty());
+        assert_eq!(h.take_library_work().len(), 1);
+        // A new connection: what the last one was sending is gone, and so is its count.
+        h.forget_library_opens();
+        assert!(h.library_open.is_empty());
     }
 
     pub(crate) fn send(
