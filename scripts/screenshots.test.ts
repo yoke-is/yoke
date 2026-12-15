@@ -32,3 +32,9 @@ it("points each step at the middle of what shows of its control, in percent of t
   expect(pointIn({ x: 480, y: 500, width: 40, height: 50 }, clip)).toBeNull();
   expect(pointIn({ x: 0, y: 250, width: 100, height: 50 }, clip)).toBeNull();
 });
+
+it("gives every scene two or more steps, so any of them can be demoed in a release", async () => {
+  const { SCENES } = await import("./screenshots/release-scenes.mjs");
+  const short = Object.entries(SCENES).filter(([, s]) => (s.steps?.length ?? 0) < 2).map(([id]) => id);
+  expect(short).toEqual([]);
+});
