@@ -103,6 +103,25 @@ describe("agent allocation", () => {
     expect(show().querySelector(".alloc-capacity")!.textContent).toBe("Your Mac can run ~36 agents at once");
   });
 
+  it("drops an answer to an older request that arrives after a newer one", async () => {
+    const answers: ((v: unknown) => void)[] = [];
+    app.call.mockImplementation(((cmd: string) => (cmd === "capacity_estimate" ? new Promise((r) => answers.push(r)) : Promise.resolve(null))) as never);
+    try {
+      openAllocation();
+      openAllocation();
+      answers[1](macs(36));
+      await flush();
+      answers[0](macs(18));
+      await flush();
+      expect(show().querySelector(".alloc-capacity")!.textContent).toBe("Your Mac can run ~36 agents at once");
+    } finally {
+      app.call.mockImplementation((async () => {
+        if (capacity instanceof Error) throw { kind: "failed", message: capacity.message };
+        return capacity;
+      }) as never);
+    }
+  });
+
   it("commits a typed share on blur against the projects as they are then, and returns focus after Enter", async () => {
     openAllocation();
     await flush();

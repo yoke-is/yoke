@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agentsFor, badgeText, equalShares, moveDivider, parseShare, placeLabels, setShare, shareText, sharesFor } from "./allocationLogic";
+import { agentsFor, badgeText, equalShares, moveDivider, nextCapacity, parseShare, placeLabels, setShare, shareText, sharesFor } from "./allocationLogic";
 
 const sum = (s: Record<string, number>) => Object.values(s).reduce((a, b) => a + b, 0);
 
@@ -76,5 +76,22 @@ describe("allocation", () => {
     // Fractional widths at the right edge still find a row.
     const odd = placeLabels(Array.from({ length: 5 }, () => ({ center: 99.9, width: 100 / 3 + 1e-12 })));
     expect(odd.map((p) => p.row)).toEqual([0, 1, 2, 3, 4]);
+  });
+
+  it("keeps the saved capacity unless an answer is complete, or partial but higher", () => {
+    const mac = (c: number | null) => ({ capacity: c });
+    const none = { agents: null };
+    const saved = { agents: 48, macs: 2 };
+    // Nothing saved yet (still in flight): the first answer is taken.
+    expect(nextCapacity(none, { capacity: 36, complete: true, hosts: [mac(36)] })).toEqual({ agents: 36, macs: 1 });
+    // Failed or empty reads keep what's saved.
+    for (const bad of [null, undefined, {}, { capacity: 0, complete: false, hosts: [mac(null)] }, { capacity: Number.NaN, hosts: [mac(1)] }, { capacity: 5, hosts: [] }])
+      expect(nextCapacity(saved, bad)).toBeNull();
+    // A partial answer that adds up to less keeps the total; partial and higher, or complete, replaces it.
+    expect(nextCapacity(saved, { capacity: 36, complete: false, hosts: [mac(36), mac(null)] })).toBeNull();
+    expect(nextCapacity(saved, { capacity: 60, complete: false, hosts: [mac(60), mac(null)] })).toEqual({ agents: 60, macs: 1 });
+    expect(nextCapacity(saved, { capacity: 36, complete: true, hosts: [mac(36)] })).toEqual({ agents: 36, macs: 1 });
+    // The same answer again changes nothing, so nothing is re-sent.
+    expect(nextCapacity(saved, { capacity: 48, complete: true, hosts: [mac(36), mac(12)] })).toBeNull();
   });
 });
