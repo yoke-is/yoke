@@ -142,6 +142,43 @@ describe('automatic first project organization', () => {
     expect(createOrganization).not.toHaveBeenCalled();
     expect(setActive).toHaveBeenCalledWith({ organization: 'org_existing' });
   });
+  // Two tabs can each find no membership and each make a first organization.
+  const own = (id: string, at: number, extra: Record<string, unknown> = {}) =>
+    ({ role: 'org:admin', organization: { id, name: 'Yoke project', createdAt: new Date(at), ...extra } });
+  const racing = (made: Record<string, unknown>, after: unknown[]) => {
+    const getOrganizationMemberships = vi.fn().mockResolvedValueOnce({ data: [] }).mockResolvedValueOnce({ data: after });
+    return { user: { getOrganizationMemberships }, createOrganization: vi.fn().mockResolvedValue(made), setActive: vi.fn() };
+  };
+  it('takes back its own new organization when another tab made one first, and uses the oldest', async () => {
+    const mine = { id: 'org_mine', destroy: vi.fn().mockResolvedValue(undefined) };
+    const clerk = racing(mine, [own('org_mine', 2000), own('org_other', 1000)]);
+    expect(await ensureOrganization(clerk)).toBe('org_other');
+    expect(mine.destroy).toHaveBeenCalledTimes(1);
+    expect(clerk.setActive).toHaveBeenCalledWith({ organization: 'org_other' });
+  });
+  it('keeps its own new organization when it is the oldest', async () => {
+    const mine = { id: 'org_mine', destroy: vi.fn() };
+    const clerk = racing(mine, [own('org_other', 2000), own('org_mine', 1000)]);
+    expect(await ensureOrganization(clerk)).toBe('org_mine');
+    expect(mine.destroy).not.toHaveBeenCalled();
+    expect(clerk.setActive).toHaveBeenCalledWith({ organization: 'org_mine' });
+  });
+  it('breaks a creation-time tie by id, so both tabs pick the same one', async () => {
+    const a = { id: 'org_a', destroy: vi.fn() }, b = { id: 'org_b', destroy: vi.fn().mockResolvedValue(undefined) };
+    const after = [own('org_b', 1000), own('org_a', 1000)];
+    expect(await ensureOrganization(racing(a, after))).toBe('org_a');
+    expect(await ensureOrganization(racing(b, after))).toBe('org_a');
+    expect(a.destroy).not.toHaveBeenCalled(); expect(b.destroy).toHaveBeenCalledTimes(1);
+  });
+  it('only weighs Yoke-made organizations the person runs, and still goes on if the take-back fails', async () => {
+    const mine = { id: 'org_mine', destroy: vi.fn().mockRejectedValue(new Error('forbidden')) };
+    const theirs = { role: 'org:member', organization: { id: 'org_company', name: 'Yoke project', createdAt: new Date(10) } };
+    const renamed = own('org_renamed', 20, { name: 'Acme' });
+    const clerk = racing(mine, [theirs, renamed, own('org_mine', 3000), own('org_other', 1000)]);
+    expect(await ensureOrganization(clerk)).toBe('org_other');
+    expect(mine.destroy).toHaveBeenCalledTimes(1);
+    expect(clerk.setActive).toHaveBeenCalledWith({ organization: 'org_other' });
+  });
   it('fails closed instead of returning to OAuth if organization preparation fails', async () => {
     const clerk = { user: { getOrganizationMemberships: vi.fn().mockRejectedValue(new Error('unavailable')) }, createOrganization: vi.fn(), setActive: vi.fn() };
     await expect(ensureOrganization(clerk)).rejects.toThrow('unavailable');
