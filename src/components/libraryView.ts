@@ -9,7 +9,7 @@ import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { clock, DENSITIES, kindWord, loadsContent, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, sizeLabel, webAddress, type Density, type LibraryItem } from "../libraryLogic";
 import { icon, iconButton, type Icon } from "./icons";
-import { libraryRef, refState } from "../libraryRefLogic";
+import { libraryRef, refState, type Reads } from "../libraryRefLogic";
 import { addLibraryRef } from "./composer";
 
 const DENSITY_KEY = "yoke.library.view";
@@ -25,11 +25,7 @@ interface Shelf {
   removed?: LibraryItem;
   /** The title of the item whose reference was copied last. */
   copied?: string;
-  /** List reads started, the latest one whose list is shown, lists shown, and reads under way. */
-  started: number;
-  applied: number;
-  reads: number;
-  reading: number;
+  reads: Reads;
 }
 const shelves = new Map<string, Shelf>();
 const fields = new Map<string, { search: HTMLInputElement; paste: HTMLTextAreaElement; pasteTitle: HTMLInputElement; url: HTMLInputElement; file: HTMLInputElement }>();
@@ -63,30 +59,35 @@ let take: { project: string; blob: Blob; url: string; length: number; at: Date }
 function shelf(id: string): Shelf {
   let s = shelves.get(id);
   if (!s) {
-    s = { items: "loading", adder: null, saving: [], started: 0, applied: 0, reads: 0, reading: 0 };
+    s = { items: "loading", adder: null, saving: [], reads: { started: 0, applied: 0, failed: false } };
     shelves.set(id, s);
   }
   return s;
 }
 
+const REFRESH_FAILED = "Couldn't refresh the Library:";
+
 async function load(p: Project) {
   const s = shelf(p.id);
-  const turn = ++s.started;
-  s.reading++;
+  const r = s.reads;
+  const turn = ++r.started;
   try {
     const items = await call<LibraryItem[]>("library_list", { id: p.id });
     // A read that began earlier but came back later has an older list.
-    if (turn > s.applied) {
-      s.applied = turn;
+    if (turn > r.applied) {
+      r.applied = turn;
+      r.failed = false;
       s.items = items;
-      s.reads++;
+      if (s.error?.startsWith(REFRESH_FAILED)) s.error = undefined;
     }
   } catch (e) {
-    // A failed refresh keeps the list already shown, and says why.
-    if (Array.isArray(s.items)) s.error = `Couldn't refresh the Library: ${(e as UiError).message}`;
-    else s.items = e as UiError;
-  } finally {
-    s.reading--;
+    // A failed refresh keeps the list already shown, and says why; one older than the list
+    // shown says nothing about it.
+    if (turn > r.applied) {
+      r.failed = true;
+      if (Array.isArray(s.items)) s.error = `${REFRESH_FAILED} ${(e as UiError).message}`;
+      else s.items = e as UiError;
+    }
   }
   render();
 }
@@ -375,15 +376,13 @@ export function libraryItem(project: string, item: string): LibraryItem | null |
   const p = state.projects.find((x) => x.id === project);
   const key = `${project}/${item}`;
   const since = missingAt.get(key);
-  // Rechecked only once a list read after the item went missing has come back.
-  const got = refState(Array.isArray(s.items) ? s.items : s.items === "loading" ? "loading" : "error", item, since !== undefined && s.reads > since);
+  const got = refState(Array.isArray(s.items) ? s.items : s.items === "loading" ? "loading" : "error", item, since, s.reads);
   if (got.kind === "loading" && p) loadOnce(p);
   if (got.kind === "found") missingAt.delete(key);
   // Added since the list was read (on another device, or by the core): read it again first.
   if (got.kind === "recheck") {
-    // A read already under way may have started before the item was added: count it too.
-    if (since === undefined) missingAt.set(key, s.reads + s.reading);
-    if (p && !s.reading) void load(p);
+    if (since === undefined) missingAt.set(key, s.reads.started);
+    if (p && got.read) void load(p);
     return "loading";
   }
   return got.kind === "found" ? got.item : got.kind === "removed" ? null : got.kind;

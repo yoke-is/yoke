@@ -41,17 +41,28 @@ describe("withLibraryRef", () => {
 
 describe("refState", () => {
   const items = [{ id: A }];
+  const reads = (started: number, applied: number, failed = false) => ({ started, applied, failed });
   it("finds a listed item", () => {
-    expect(refState(items, A, false)).toEqual({ kind: "found", item: items[0] });
+    expect(refState(items, A, undefined, reads(1, 1))).toEqual({ kind: "found", item: items[0] });
   });
   it("waits while the list is read", () => {
-    expect(refState("loading", A, false)).toEqual({ kind: "loading" });
+    expect(refState("loading", A, undefined, reads(1, 0))).toEqual({ kind: "loading" });
   });
   it("never calls an item removed when the list couldn't be read", () => {
-    expect(refState("error", A, true)).toEqual({ kind: "unknown" });
+    expect(refState("error", A, 1, reads(2, 0))).toEqual({ kind: "unknown" });
   });
   it("reads the list again before calling a missing item removed", () => {
-    expect(refState(items, B, false)).toEqual({ kind: "recheck" });
-    expect(refState(items, B, true)).toEqual({ kind: "removed" });
+    expect(refState(items, B, undefined, reads(1, 1))).toEqual({ kind: "recheck", read: true });
+    // The read it started (2) is under way: wait, don't start another.
+    expect(refState(items, B, 1, reads(2, 1))).toEqual({ kind: "recheck", read: false });
+    expect(refState(items, B, 1, reads(2, 2))).toEqual({ kind: "removed" });
+  });
+  it("doesn't trust a read that started before the item went missing", () => {
+    // Read 2 was under way when the item was found missing; its list can't prove it's gone.
+    expect(refState(items, B, 2, reads(2, 2))).toEqual({ kind: "recheck", read: true });
+    expect(refState(items, B, 2, reads(3, 3))).toEqual({ kind: "removed" });
+  });
+  it("stops asking, and says nothing either way, when the read again fails", () => {
+    expect(refState(items, B, 1, reads(2, 1, true))).toEqual({ kind: "unknown" });
   });
 });

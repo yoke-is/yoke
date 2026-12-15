@@ -40,16 +40,30 @@ export type RefState<T> =
   | { kind: "loading" }
   /** The list couldn't be read: the item may well be there. */
   | { kind: "unknown" }
-  /** Not in a list read before the item could have been added: read it again first. */
-  | { kind: "recheck" }
+  /** Missing from a list read before it could have been added: wait for one read since, and
+   *  start it when `read` is true. */
+  | { kind: "recheck"; read: boolean }
   | { kind: "removed" };
 
-/** `items` is the project's Library list, "loading", or "error"; `rechecked` says the list was
- *  read again since this item was last missing from it. */
-export function refState<T extends { id: string }>(items: T[] | "loading" | "error", id: string, rechecked: boolean): RefState<T> {
+/** A project's list reads, numbered as they start: how many started, the number of the newest
+ *  whose list is shown, and whether the newest read since then failed. */
+export interface Reads {
+  started: number;
+  applied: number;
+  failed: boolean;
+}
+
+/** `items` is the project's Library list, "loading", or "error"; `since` is `reads.started` when
+ *  the item was first found missing (undefined until then). */
+export function refState<T extends { id: string }>(items: T[] | "loading" | "error", id: string, since: number | undefined, reads: Reads): RefState<T> {
   if (items === "loading") return { kind: "loading" };
   if (items === "error") return { kind: "unknown" };
   const item = items.find((i) => i.id === id);
   if (item) return { kind: "found", item };
-  return rechecked ? { kind: "removed" } : { kind: "recheck" };
+  const at = since ?? reads.started;
+  // Only a list from a read that started after the item went missing can say it's gone.
+  if (reads.applied > at) return { kind: "removed" };
+  // That read failed: say nothing either way, and don't keep asking.
+  if (reads.failed) return { kind: "unknown" };
+  return { kind: "recheck", read: reads.started <= at };
 }
