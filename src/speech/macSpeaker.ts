@@ -12,8 +12,14 @@ type ErrorEvent = { id: string; message: string };
 
 const message = (err: unknown) => (err && typeof err === "object" && "message" in err ? String((err as { message: unknown }).message) : String(err));
 
-export function macSpeaker(call: Call, listen: Listen): Speaker {
+/** The Mac's speaker also previews a voice: it says a fixed line the core holds, uncharged. */
+export type MacSpeaker = Speaker & { preview(voice: string | null, rate: number): Promise<void> };
+
+export function macSpeaker(call: Call, listen: Listen): MacSpeaker {
   let current: { id: string; on: SpeakHandlers } | null = null;
+  // The latest tts_stop, which a preview waits for: the core may run two commands at once, and
+  // a stop answered after the preview started would silence it.
+  let stopping: Promise<unknown> = Promise.resolve();
   let n = 0;
   let subscribed: Promise<unknown> | null = null;
   const mine = (id: string) => (current?.id === id ? current.on : null);
@@ -59,7 +65,16 @@ export function macSpeaker(call: Call, listen: Listen): Speaker {
     },
     stop() {
       current = null;
-      void call("tts_stop").catch((err) => console.error("read aloud stop", err));
+      stopping = call("tts_stop").catch((err) => console.error("read aloud stop", err));
+    },
+    async preview(voice, rate) {
+      current = null;
+      await stopping;
+      try {
+        await call("tts_preview", { voice, rate });
+      } catch (err) {
+        throw new Error(message(err));
+      }
     },
   };
 }
