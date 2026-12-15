@@ -104,9 +104,11 @@ describe("the board's layout", () => {
     const board = panel().querySelector(".epic-board")!;
     expect([...board.querySelectorAll(".col-name")].map((n) => n.textContent)).toEqual(["Backlog 0", "Blocked 0", "In progress 1", "Done 2"]);
     // After the description, before the comments.
-    const order = [...panel().querySelector(".task-panel-content")!.children].map((c) => c.className || c.tagName);
-    expect(order.indexOf("desc")).toBeLessThan(order.indexOf("epic-board titled"));
-    expect(order.indexOf("epic-board titled")).toBeLessThan(order.indexOf("H3"));
+    const description = panel().querySelector('[data-task-section="description"]')!;
+    const comments = panel().querySelector('[data-task-section="comments"]')!;
+    expect(description).not.toBeNull(); expect(comments).not.toBeNull();
+    expect(description.compareDocumentPosition(board) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(board.compareDocumentPosition(comments) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const pill = board.querySelector<HTMLElement>(".col-done .task-id-pill")!;
     expect(board.querySelectorAll(".task-id-pill")).toHaveLength(3);
     expect(pill.textContent).toContain("task-1.1");

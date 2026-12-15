@@ -306,3 +306,8 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 }
 .board-view .drawer .comment-box { margin: 0 0 10px; }
 .board-view .bead-tabs button { display: inline-flex; align-items: center; gap: 5px; }
+
+.board-view .task-more { margin: 10px 0; }
+.board-view .task-more > summary { cursor: pointer; color: var(--b-muted); font-size: 12.5px; }
+.board-view .task-more[open] > summary { margin-bottom: 8px; }
+.board-view .task-assignee { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
