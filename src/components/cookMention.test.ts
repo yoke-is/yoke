@@ -45,6 +45,7 @@ describe("@ a cook", () => {
     call.mockClear();
     store.clear();
     app.state.role = "host";
+    Object.assign(app.state, { joined: null });
     app.state.status = new Map([["p", status]]);
     document.body.replaceChildren();
   });
@@ -153,7 +154,6 @@ describe("@ a cook", () => {
     m = await load();
     expect(await m.steerMessage(p as never, "@codex-1 stop that")).toBe(true);
     expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "stop that", cook: "codex-1", steer: true });
-    Object.assign(app.state, { joined: null });
   });
 
   it("shows a steer as steered, waiting on nothing, and an unfinished one with a way to finish it", async () => {
