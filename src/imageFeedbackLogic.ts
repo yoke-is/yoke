@@ -16,16 +16,26 @@ const who = (a: Author) => (a.role === "host" ? "host" : a.id ? `guest:${a.id}` 
 const reactionIn = (text: string): Reaction | null =>
   (Object.keys(REACTION_TEXT) as Reaction[]).find((r) => REACTION_TEXT[r] === text.trim()) ?? null;
 
+/** The reaction a turn is, and the image it quotes, when it is a bare thumbs up or down quoting one. */
+function reactionTo(t: Turn): { reaction: Reaction; source: string; image: number } | null {
+  const reaction = reactionIn(t.text);
+  const ref = reaction ? decodeReply(t.context) : null;
+  return reaction && ref?.image !== undefined ? { reaction, source: ref.source, image: ref.image } : null;
+}
+
+/** A bare thumbs up or down quoting an image: feedback that needs no answer. */
+export function isReaction(t: Turn): boolean {
+  return reactionTo(t) !== null;
+}
+
 /** Each person's latest reaction to image `image` of the message `source` names, counted. */
 export function imageReactions(all: Turn[], source: string, image: number, viewer: Author): { up: number; down: number; mine: Reaction | null } {
   const latest = new Map<string, Reaction>();
   for (const t of all) {
     if (t.cancelled || t.posted) continue;
-    const reaction = reactionIn(t.text);
-    if (!reaction) continue;
-    const ref = decodeReply(t.context);
-    if (ref?.source !== source || ref.image !== image) continue;
-    latest.set(who(t.author), reaction);
+    const r = reactionTo(t);
+    if (r?.source !== source || r.image !== image) continue;
+    latest.set(who(t.author), r.reaction);
   }
   const values = [...latest.values()];
   return { up: values.filter((r) => r === "up").length, down: values.filter((r) => r === "down").length, mine: latest.get(who(viewer)) ?? null };
