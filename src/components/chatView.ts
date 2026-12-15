@@ -30,6 +30,7 @@ import { teamLine } from "./team";
 import { promptRail, type Rail, type RailPrompt } from "./promptRail";
 import { promptCards } from "./promptCard";
 import { listenButton } from "./listenButton";
+import { readNewReply } from "./readAloudSwitch";
 import { copyButton, copyableReply } from "./copyButton";
 import { withImages } from "../chatImages";
 import { iconButton } from "./icons";
@@ -255,6 +256,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
       state.role === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, `${t.id}#${n}`, summary)) : null,
     );
     f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: withoutTicket(stripMarkers(r.text)) }));
+    if (r.isFinal) readNewReply(`${p.id}:${t.id}@${r.at}`, r.at, `${p.id}:${t.id}#${n}`, () => msg.querySelector(":scope > .reply-body"), () => agentVoice(p.id, who));
   }
   const ticket = pendingTicket(t);
   if (ticket) f.append(helpCard(p, t, ticket));
