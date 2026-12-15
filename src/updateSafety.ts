@@ -1,3 +1,4 @@
+import { isReaction } from "./imageFeedbackLogic";
 import { state } from "./app";
 import { chat } from "./chat";
 import { turns } from "./thread";
@@ -19,7 +20,7 @@ export function updateSafety(): UpdateSafety {
     recording: voiceBlocksRestart(),
     dialog: !!document.querySelector('[role="dialog"]:not(.update-prompt), dialog[open]'),
     replying: chat.live.size > 0 || chat.pollError.size > 0 || state.projects.some(p => !chat.threads.has(p.id)) ||
-      [...chat.threads.values()].some(events => turns(events).some(turn => !turn.answered && !turn.cancelled)),
+      [...chat.threads.values()].some(events => turns(events).some(turn => !turn.answered && !turn.cancelled && !isReaction(turn))),
     editing: !state.loaded || state.setup || state.role === "fresh" || state.mode.kind !== "view" || focusedWords ||
       !!document.querySelector('.canvas-host, .is-stopped'),
     focused: document.hasFocus() && !document.hidden,
