@@ -42,7 +42,8 @@ pub struct Ask {
     /// The screen around a prompt, verbatim.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub excerpt: String,
-    /// A prompt's options, in order; option `i` is answered with key `i + 1`.
+    /// A prompt's options, in order; option `i` is answered with key `i + 1`. Empty for a
+    /// prompt whose first lines may be off screen (see [`Prompt::answerable`]).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
 }
@@ -60,6 +61,21 @@ pub struct Prompt {
     /// The most specific line of the subject as it is on screen (the
     /// command, the file): what must still show for a key to be pressed.
     pub anchor: String,
+    /// The open corner or rule that starts the prompt is on screen.
+    pub topped: bool,
+}
+
+impl Prompt {
+    /// This prompt as it may be offered, with no options when what it asks about may start
+    /// above the screen. Claude Code draws a rule over every prompt, so one without it is cut
+    /// off; Codex draws none. `backend` (asked only when no top is on screen) is the agent's, as
+    /// kitchen names it; an unknown one counts as Claude Code.
+    pub fn answerable(mut self, backend: impl FnOnce() -> Option<String>) -> Self {
+        if !self.topped && backend().is_none_or(|b| b == "claude") {
+            self.options.clear();
+        }
+        self
+    }
 }
 
 /// A status line that changes while a prompt waits, by its shape: one ending
@@ -178,6 +194,7 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
         .to_string();
     Some(Prompt {
         anchor,
+        topped: top.is_some(),
         subject,
         question,
         options: opts.into_iter().map(|(_, l)| l).collect(),
@@ -357,6 +374,62 @@ Proceed with the deploy?
     fn a_box_whose_top_is_off_screen_offers_no_answer() {
         let s = long_box("rm -rf ~/work", "╭────────────────────╮", "│");
         assert_eq!(prompt(&s[2..]), None);
+    }
+
+    /// Claude Code 2.1.347's Bash prompt, captured 110 columns wide, for a command ending `end`.
+    fn claude_bash(end: &str) -> Vec<String> {
+        let (rule, dashes) = ("─".repeat(110), "╌".repeat(110));
+        lines(&format!(
+            "{rule}
+ Bash command
+ Print 70 part labels and write them to never-run.txt
+
+{dashes}
+ │ printf '%s '  'part 1' 'part 2' 'part 3' 'part 4' 'part 5' 'part 6' 'part 7' 'part 8' 'part 9' 'part 10'
+ │  'part 11' 'part 12' 'part 13' 'part 14' 'part 15' 'part 16' 'part 17' 'part 18' 'part 19' 'part 20' 'part
+ │  21' 'part 22' 'part 23' 'part 24' 'part 25' 'part 26' 'part 27' 'part 28' 'part 29' 'part 30' 'part 31'
+ │  'part 32' 'part 33' 'part 34' 'part 35' 'part 36' 'part 37' 'part 38' 'part 39' 'part 40' 'part 41' 'part
+ │  42' 'part 43' 'part 44' 'part 45' 'part 46' 'part 47' 'part 48' 'part 49' 'part 50' 'part 51' 'part 52'
+ │  'part 53' 'part 54' 'part 55' 'part 56' 'part 57' 'part 58' 'part 59' 'part 60' 'part 61' 'part 62' 'part
+ │  63' 'part 64' 'part 65' 'part 66' 'part 67' 'part 68' 'part 69' 'part 70' | {end}
+{dashes}
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and always allow access to /work/yoke from this project
+   3. Yes, and switch to auto mode · auto mode handles these prompts for you
+   4. No
+
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel"
+        ))
+    }
+
+    #[test]
+    fn a_claude_prompt_whose_top_rule_is_off_screen_shows_without_options() {
+        let whole = claude_bash("tee never-run.txt");
+        let claude = || Some("claude".to_string());
+        let p = prompt(&whole).unwrap().answerable(claude);
+        assert_eq!(p.options.len(), 4);
+        assert!(p.subject.contains("'part 1'"), "{}", p.subject);
+        // On a short screen the rule and the first lines are gone.
+        let cut = prompt(&whole[8..]).unwrap();
+        assert!(!cut.subject.contains("'part 1'"));
+        for backend in [claude(), None] {
+            let p = cut.clone().answerable(|| backend.clone());
+            assert!(p.options.is_empty(), "{backend:?}");
+            assert_eq!(p.question, "Do you want to proceed?");
+            assert!(p.subject.contains("tee never-run.txt"), "{}", p.subject);
+        }
+    }
+
+    #[test]
+    fn a_codex_prompt_has_no_rule_and_keeps_its_options() {
+        let codex = lines(
+            "  Would you like to run the following command?\n\n  $ git push origin main\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)",
+        );
+        let p = prompt(&codex).unwrap();
+        assert!(!p.topped);
+        let p = p.answerable(|| Some("codex".into()));
+        assert_eq!(p.options.len(), 2);
     }
 
     #[test]

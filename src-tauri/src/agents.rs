@@ -688,6 +688,12 @@ pub fn press_enter(b: &KitchenBridge, project: &Project, cook: &str, text: &str)
     Ok(())
 }
 
+/// What runs `cook` (`claude`, `codex`), if its kitchen says.
+fn backend(b: &KitchenBridge, project: &Project, cook: &str) -> Option<String> {
+    let agents = b.status(project).ok()?.agents;
+    agents.into_iter().find(|a| a.name == cook)?.backend
+}
+
 /// The numbered choice each of `cooks` is stopped at, if any. A cook whose
 /// screen can't be read is left out: the next read tries again.
 pub fn prompts(b: &KitchenBridge, project: &Project, cooks: &[String]) -> Result<Vec<Ask>> {
@@ -698,7 +704,8 @@ pub fn prompts(b: &KitchenBridge, project: &Project, cooks: &[String]) -> Result
         .iter()
         .filter_map(|c| {
             let screen = peek(b, project, c, false).ok()?;
-            asks::prompt(&screen.lines).map(|p| asks::prompt_ask(&project.id, c, &p))
+            let p = asks::prompt(&screen.lines)?.answerable(|| backend(b, project, c));
+            Some(asks::prompt_ask(&project.id, c, &p))
         })
         .collect())
 }
@@ -728,8 +735,9 @@ pub fn answer_prompt(
 ) -> Result<Answered> {
     check_cook(cook)?;
     let screen = peek(b, project, cook, false)?;
-    let Some(p) =
-        asks::prompt(&screen.lines).filter(|p| asks::prompt_ask(&project.id, cook, p).id == ask)
+    let Some(p) = asks::prompt(&screen.lines)
+        .map(|p| p.answerable(|| backend(b, project, cook)))
+        .filter(|p| asks::prompt_ask(&project.id, cook, p).id == ask)
     else {
         return Ok(Answered::Gone);
     };
@@ -1150,6 +1158,36 @@ mod tests {
             prompts(&rig.bridge, &p, &["../x".into()]),
             Err(BridgeError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn a_claude_prompt_with_its_top_off_screen_is_shown_but_never_pressed() {
+        // Claude Code's prompt without the rule that opens it, as on a short screen.
+        let cut = [
+            " │  && step 12 of a long command && git push origin main",
+            " Do you want to proceed?",
+            " ❯ 1. Yes",
+            "   2. No",
+        ];
+        for (backend, offered) in [("claude", false), ("codex", true)] {
+            let status = serde_json::json!({"kitchen_id": "k", "agents": [
+                {"name": "eng1", "role": "eng", "state": "busy", "backend": backend}]});
+            let rig = Rig::with_status(&status.to_string());
+            let p = rig.project("box", "chef", "/work/chef");
+            show(&rig, &cut);
+            let found = prompts(&rig.bridge, &p, &["eng1".into()]).unwrap();
+            assert_eq!(found[0].question, "Do you want to proceed?");
+            assert_eq!(!found[0].options.is_empty(), offered, "{backend}");
+            let answer = answer_prompt(&rig.bridge, &p, "eng1", &found[0].id, 1);
+            assert_eq!(answer.is_ok(), offered, "{backend}");
+            // An id from before the prompt was cut off doesn't get through either.
+            let whole = asks::prompt(&cut.map(String::from)).unwrap();
+            let id = asks::prompt_ask(&p.id, "eng1", &whole).id;
+            let answer = answer_prompt(&rig.bridge, &p, "eng1", &id, 1).unwrap();
+            assert_eq!(answer == Answered::Pressed, offered, "{backend}");
+            let presses = rig.calls().iter().filter(|c| c[0] == "press").count();
+            assert_eq!(presses > 0, offered, "{backend}");
+        }
     }
 
     #[test]
