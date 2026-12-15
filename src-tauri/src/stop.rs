@@ -1011,6 +1011,7 @@ impl Stop {
 /// "Everything is stopped. Resume to …". Every command is in this list or in
 /// `SAFE_WHILE_STOPPED`, so a new one can't slip past the stop unclassified.
 pub const REFUSED: &[(&str, &str)] = &[
+    ("pull_request", "read pull request state"),
     ("capacity_estimate", "estimate available room"),
     ("site_deploy", "deploy a preview"),
     ("site_take_down", "take a preview down"),
@@ -1039,6 +1040,8 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("room_create", "share a project"),
     ("room_invite", "invite someone"),
     ("room_invite_email", "invite someone"),
+    ("room_link", "invite someone"),
+    ("room_link_revoke", "manage sharing"),
     ("guest_join", "join a project"),
     ("voice_start", "use voice"),
     ("voice_prepare", "use voice"),
@@ -1212,6 +1215,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "instruction_update_undo",
     "agent_attach_command",
     "room_view",
+    "room_links",
     "app_mode",
     "choose_host",
     "setup_status",

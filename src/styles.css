@@ -133,8 +133,8 @@ input, select { font: inherit; color: inherit; }
 /* The action words need about 1053px with the relay up and a two-digit needs-you count. */
 @container app-bar (max-width: 1060px) { .app-bar .bar-act:not(.stop-act) .bar-word { display: none; } }
 @container app-bar (max-width: 930px) { .app-bar .view-toggle button { padding-inline: 7px; } }
-/* Under 800px the bar's controls tighten so the tabs and Stop keep their words beside the needs-you chip. */
-@container app-bar (max-width: 800px) { .app-bar .view-toggle button { gap: 3px; padding-inline: 4px; } .app-bar .bar-icon { padding: 6px 4px; } .app-bar .bar-act, .needs-you-review .review-needs-you { padding-inline: 6px; } }
+/* Under 800px the bar's controls tighten so the tabs and Stop keep their words. */
+@container app-bar (max-width: 800px) { .app-bar .view-toggle button { gap: 3px; padding-inline: 4px; } .app-bar .bar-icon { padding: 6px 4px; } .app-bar .bar-act { padding-inline: 6px; } }
 @container app-bar (max-width: 730px) { .app-bar .stop-act .bar-word { display: none; } }
 @container app-bar (max-width: 720px) { .view-toggle .view-word { display: none; } }
 .modes { display: inline-flex; padding: 2px; border-radius: var(--radius-control); background: rgba(21, 20, 15, 0.06); }
@@ -144,14 +144,16 @@ input, select { font: inherit; color: inherit; }
 .view-toggle .badge { min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 4px; background: var(--bad, #a61b1b); color: #fff; font: 600 10px/16px var(--text); text-align: center; pointer-events: none; }
 /* Amber is never text, so a waiting count is ink on amber. */
 .view-toggle .badge.waiting { background: var(--warn, #e07b00); color: var(--ink, #15140f); }
-.needs-you-review { position: relative; display: flex; align-items: center; }
-.needs-you-review .review-stepper { position: absolute; top: calc(100% + 6px); right: 0; z-index: 30; display: flex; align-items: center; gap: 6px; padding: 6px; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); box-shadow: 0 4px 12px rgba(21, 20, 15, 0.12); }
-.needs-you-review button { padding: 4px 9px; border: 1px solid var(--rule); border-radius: 6px; background: transparent; font-size: 12px; white-space: nowrap; }
-.needs-you-review .review-needs-you { display: inline-flex; align-items: center; gap: 4px; border-color: var(--bad, #a61b1b); color: var(--bad, #a61b1b); font-weight: 600; }
-@container app-bar (max-width: 1180px) { .needs-you-review .needs-words { display: none; } .needs-you-review .review-needs-you { min-width: 26px; } }
-.needs-you-review .review-step { display: inline-flex; padding: 3px 5px; }
-.needs-you-review button:disabled { opacity: .5; cursor: default; }
-.needs-you-review .review-position { font-size: 12px; color: var(--muted); white-space: nowrap; }
+/* The red count is its own button after the Board tab: it steps through the tasks that need you. */
+.app-bar .view-toggle button.badge.needs-step { align-self: center; margin: 0 4px 0 2px; padding: 0 4px; border-radius: 4px; background: var(--bad, #a61b1b); color: #fff; font: 600 10px/16px var(--text); pointer-events: auto; cursor: pointer; }
+.app-bar .view-toggle button.badge.needs-step:hover { background: #8a1616; color: #fff; }
+.view-toggle { position: relative; }
+/* Below the tabs, out of the bar's row, so stepping never widens the bar. */
+.needs-you-stepper { position: absolute; top: calc(100% + 6px); left: 0; z-index: 30; display: flex; align-items: center; gap: 6px; padding: 6px; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); box-shadow: 0 4px 12px rgba(21, 20, 15, 0.12); }
+.needs-you-stepper button { padding: 4px 9px; border: 1px solid var(--rule); border-radius: 6px; background: transparent; font-size: 12px; white-space: nowrap; color: var(--ink); }
+.needs-you-stepper .review-step { display: inline-flex; padding: 3px 5px; }
+.needs-you-stepper button[aria-disabled="true"], .needs-you-stepper button[aria-disabled="true"]:hover { opacity: .5; cursor: default; background: transparent; }
+.needs-you-stepper .review-position { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .bar-acts { display: inline-flex; gap: 4px; }
 .bar-act { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border-radius: var(--radius-control); color: var(--muted); font-weight: 500; white-space: nowrap; }
 .bar-act:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
