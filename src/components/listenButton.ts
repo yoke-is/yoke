@@ -4,7 +4,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { Square, Volume2, type IconNode } from "lucide";
 import { call, render } from "../app";
-import { AI_STATUS_CHANGED, type AiStatus } from "../aiSettings";
+import { AI_STATUS_EVENT, type AiStatus } from "../aiSettings";
 import { chargeMeter, macSpeaker } from "../speech/macSpeaker";
 import { ensureVoices } from "../voices";
 import { createPlayer, IDLE, type Player, type PlayerState, type Voice } from "../speech/player";
@@ -36,9 +36,10 @@ function shared(): Player {
   return (player = p);
 }
 
-export { AI_STATUS_CHANGED };
-// A change in Settings needs a read made after it, not one already under way.
-window.addEventListener(AI_STATUS_CHANGED, () => void readStatus(true));
+export { AI_STATUS_EVENT };
+// A change in Settings needs a read made after it, not one already under way. The event's own
+// status can be Settings' guess after a save, so read it again rather than take it.
+document.addEventListener(AI_STATUS_EVENT, () => void readStatus(true));
 
 /** Reads AI Enabled's status (joining a read under way unless `fresh`); turning it off stops any
  *  reading. */
