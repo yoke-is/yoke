@@ -1240,8 +1240,7 @@ fn fit_event(mut e: Event) -> Option<Event> {
     | Event::Posted { text, .. }
     | Event::Bot { text, .. } = &mut e
     {
-        *text =
-            crate::chat::text_with_image_notice(text, "[Image not shown: too large for this room]");
+        *text = crate::chat::text_with_image_notice(text, "[Image not shown: too large to share]");
     }
     if size(&e) <= MAX_PLAIN {
         return Some(e);
@@ -1253,7 +1252,7 @@ fn fit_event(mut e: Event) -> Option<Event> {
     } = &mut e
     {
         *context = None;
-        notes.push_str("\n\n[Its context was too long to share with the room.]");
+        notes.push_str("\n\n[Its context was too long to share.]");
     }
     let (Event::Sent { text, .. }
     | Event::Reply { text, .. }
@@ -1283,7 +1282,7 @@ fn fit_event(mut e: Event) -> Option<Event> {
     if size(&e) <= MAX_PLAIN {
         return Some(e);
     }
-    notes.insert_str(0, "\n\n[Cut here: too long to share with the room.]");
+    notes.insert_str(0, "\n\n[Cut here: too long to share.]");
     with_notes(&mut e, "", &notes);
     // What each character adds to the JSON, escaped.
     let mut room = MAX_PLAIN.checked_sub(size(&e))?;
@@ -1412,13 +1411,23 @@ pub fn invite_link_on(room: &Room, secret: &str, bead: Option<&str>) -> Result<S
     }
 }
 
+/// `link` with the project's display name (`&n=`), for the join page to show.
+/// The name is percent-encoded, so it can't end or split the fragment.
+pub fn invite_link_named(link: String, project: &str) -> String {
+    let name = crate::chat::display_name(project);
+    if name.is_empty() {
+        return link;
+    }
+    format!("{link}&n={}", crate::control::percent_encode(&name))
+}
+
 /// The subject and body of an invite email: the project, the role, and the link.
 pub fn invite_mail(project: &str, role: RoomRole, link: &str) -> (String, String) {
     let project = crate::chat::display_name(project);
     (
         format!("Join {project} on Yoke"),
         format!(
-            "You're invited to {project} on Yoke as {}.\n\nOpen this on your Mac (works once, within 7 days):\n{link}\n",
+            "You're invited to {project} on Yoke as {}.\n\nOpen this on your Mac (works once, within 7 days):\n{link}\n\nWhoever opens this first can join, so don't forward it.\n",
             role.label()
         ),
     )
@@ -2070,6 +2079,21 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_invite_link_carries_the_project_display_name_encoded() {
+        let link = "https://yoke.is/join/r#k=a&i=b".to_string();
+        assert_eq!(
+            invite_link_named(link.clone(), "Site\n[host] & co #1"),
+            "https://yoke.is/join/r#k=a&i=b&n=Site%20host%20%26%20co%20%231"
+        );
+        assert_eq!(invite_link_named(link.clone(), " \n[]"), link);
+        // The guest's app reads a named link as the same invite.
+        let key = RoomKey::random().encode();
+        let plain = format!("https://yoke.is/join/{}#k={key}&i=abc", "0".repeat(32));
+        let invite = crate::guest::parse_link(&invite_link_named(plain, "Yoke"), "").unwrap();
+        assert_eq!((invite.key, invite.secret.as_str()), (key, "abc"));
+    }
+
+    #[test]
     fn an_invite_email_names_the_project_and_role_and_carries_the_link() {
         let (subject, body) = invite_mail(
             "Site\n[host]",
@@ -2079,7 +2103,7 @@ pub(crate) mod tests {
         assert_eq!(subject, "Join Site host on Yoke");
         assert_eq!(
             body,
-            "You're invited to Site host on Yoke as Viewer.\n\nOpen this on your Mac (works once, within 7 days):\nhttps://yoke.is/join/r#k=a&i=b\n"
+            "You're invited to Site host on Yoke as Viewer.\n\nOpen this on your Mac (works once, within 7 days):\nhttps://yoke.is/join/r#k=a&i=b\n\nWhoever opens this first can join, so don't forward it.\n"
         );
     }
 
@@ -2219,7 +2243,7 @@ pub(crate) mod tests {
             .open(Sender::Host, "event", "r1", out[0].body.as_deref().unwrap())
             .unwrap();
         assert!(
-            matches!(serde_json::from_slice(&plain).unwrap(), Event::Reply { text, .. } if text.ends_with("[Cut here: too long to share with the room.]"))
+            matches!(serde_json::from_slice(&plain).unwrap(), Event::Reply { text, .. } if text.ends_with("[Cut here: too long to share.]"))
         );
     }
 
@@ -2280,9 +2304,7 @@ pub(crate) mod tests {
         // Cut by its escaped size: as much kept as fits, not emptied.
         assert!(
             texts[0].0.starts_with("\"\n\u{1}")
-                && texts[0]
-                    .0
-                    .ends_with("[Cut here: too long to share with the room.]")
+                && texts[0].0.ends_with("[Cut here: too long to share.]")
         );
         assert!(texts[0].2 > MAX_PLAIN - 20, "nearly full: {}", texts[0].2);
         // A whole text keeps itself; only the context goes, and says so.
@@ -2310,7 +2332,7 @@ pub(crate) mod tests {
         let Event::Posted { text, .. } = fit_event(event).unwrap() else {
             panic!("posted event");
         };
-        assert!(text.contains("[Image not shown: too large for this room]"));
+        assert!(text.contains("[Image not shown: too large to share]"));
         assert!(!text.contains("base64,"));
     }
 
