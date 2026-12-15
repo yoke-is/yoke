@@ -71,6 +71,7 @@ impl Prompt {
     /// off; Codex draws none. `backend` (asked only when no top is on screen) is the agent's, as
     /// kitchen names it; an unknown one counts as Claude Code.
     pub fn answerable(mut self, backend: impl FnOnce() -> Option<String>) -> Self {
+        // No options also changes the ask's id, so an id from before the cut doesn't match.
         if !self.topped && backend().is_none_or(|b| b == "claude") {
             self.options.clear();
         }
@@ -101,13 +102,19 @@ fn rule(line: &str) -> bool {
     t.chars().count() >= 8 && t.chars().all(|c| "─━".contains(c))
 }
 
+/// A dashed line around what a prompt asks about (the command, the plan), inside the prompt.
+fn dashes(line: &str) -> bool {
+    let t = line.trim();
+    t.chars().count() >= 8 && t.chars().all(|c| c == '╌')
+}
+
 /// A line inside a box's side bars.
 fn boxed(line: &str) -> bool {
     line.trim_start().starts_with(['│', '┃'])
 }
 
 fn border(line: &str) -> bool {
-    line.chars().all(|c| "─━═-_ ╭╮╰╯".contains(c))
+    line.chars().all(|c| "─━═╌-_ ╭╮╰╯".contains(c))
 }
 
 /// A screen line without the box drawn around a prompt.
@@ -151,10 +158,17 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
         .find(|l| !l.is_empty() && !border(l))?
         .to_string();
     // The prompt's own box: the nearest open corner or rule above the options. A closed box
-    // higher up is old output.
-    let top = screen[..first]
-        .iter()
-        .rposition(|l| l.trim_start().starts_with(['╭', '┌', '╰', '└']) || rule(l))
+    // higher up is old output. Claude Code's plan prompt draws a second rule between the plan's
+    // closing dashes and the question: the prompt began above that one.
+    let inside = |i: usize| {
+        let above = screen[..i].iter().rev().find(|l| !l.trim().is_empty());
+        rule(&screen[i]) && above.is_some_and(|l| dashes(l))
+    };
+    let top = (0..first)
+        .rfind(|&i| {
+            let l = &screen[i];
+            l.trim_start().starts_with(['╭', '┌', '╰', '└']) || (rule(l) && !inside(i))
+        })
         .filter(|&t| !screen[t].trim_start().starts_with(['╰', '└']));
     // Inside side bars with no top on screen, the box began above it: what it asks about
     // can't all be shown, so no answer is offered from here.
@@ -419,6 +433,45 @@ Proceed with the deploy?
             assert_eq!(p.question, "Do you want to proceed?");
             assert!(p.subject.contains("tee never-run.txt"), "{}", p.subject);
         }
+    }
+
+    #[test]
+    fn a_claude_prompt_is_anchored_on_its_command_not_a_dashed_line() {
+        let p = prompt(&claude_bash("tee never-run.txt")).unwrap();
+        assert!(p.anchor.contains("'part "), "{}", p.anchor);
+        assert!(!p.subject.contains('╌'), "{}", p.subject);
+    }
+
+    #[test]
+    fn a_plan_whose_start_is_off_screen_shows_without_options() {
+        // Claude Code 2.1.347's plan prompt, captured 110 columns wide, with a longer plan.
+        let (rule, dashes) = ("─".repeat(110), "╌".repeat(110));
+        let steps: String = (1..=12).map(|i| format!(" {i}) step {i}\n")).collect();
+        let whole = lines(&format!(
+            "{rule}
+ Ready to code?
+
+ Here is Claude's plan:
+{dashes}
+ Plan
+
+{steps}{dashes}
+
+{rule}
+ Would you like to proceed?
+
+ ❯ 1. Yes, and use auto mode
+   2. Yes, manually approve edits
+   3. Tell Claude what to change
+      shift+tab to approve with this feedback"
+        ));
+        let claude = || Some("claude".to_string());
+        let p = prompt(&whole).unwrap().answerable(claude);
+        assert_eq!(p.options.len(), 3);
+        assert!(p.subject.contains("1) step 1\n"), "{}", p.subject);
+        let cut = prompt(&whole[9..]).unwrap().answerable(claude);
+        assert!(cut.options.is_empty());
+        assert_eq!(cut.question, "Would you like to proceed?");
     }
 
     #[test]

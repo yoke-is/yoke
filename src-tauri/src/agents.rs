@@ -689,9 +689,12 @@ pub fn press_enter(b: &KitchenBridge, project: &Project, cook: &str, text: &str)
 }
 
 /// What runs `cook` (`claude`, `codex`), if its kitchen says.
-fn backend(b: &KitchenBridge, project: &Project, cook: &str) -> Option<String> {
-    let agents = b.status(project).ok()?.agents;
-    agents.into_iter().find(|a| a.name == cook)?.backend
+fn backend(agents: &[crate::bridge::AgentState], cook: &str) -> Option<String> {
+    agents.iter().find(|a| a.name == cook)?.backend.clone()
+}
+
+fn roster(b: &KitchenBridge, project: &Project) -> Vec<crate::bridge::AgentState> {
+    b.status(project).map(|s| s.agents).unwrap_or_default()
 }
 
 /// The numbered choice each of `cooks` is stopped at, if any. A cook whose
@@ -700,11 +703,13 @@ pub fn prompts(b: &KitchenBridge, project: &Project, cooks: &[String]) -> Result
     for c in cooks {
         check_cook(c)?;
     }
+    let agents = std::cell::OnceCell::new();
     Ok(cooks
         .iter()
         .filter_map(|c| {
             let screen = peek(b, project, c, false).ok()?;
-            let p = asks::prompt(&screen.lines)?.answerable(|| backend(b, project, c));
+            let p = asks::prompt(&screen.lines)?
+                .answerable(|| backend(agents.get_or_init(|| roster(b, project)), c));
             Some(asks::prompt_ask(&project.id, c, &p))
         })
         .collect())
@@ -736,7 +741,7 @@ pub fn answer_prompt(
     check_cook(cook)?;
     let screen = peek(b, project, cook, false)?;
     let Some(p) = asks::prompt(&screen.lines)
-        .map(|p| p.answerable(|| backend(b, project, cook)))
+        .map(|p| p.answerable(|| backend(&roster(b, project), cook)))
         .filter(|p| asks::prompt_ask(&project.id, cook, p).id == ask)
     else {
         return Ok(Answered::Gone);
