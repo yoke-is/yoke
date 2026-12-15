@@ -823,16 +823,7 @@ impl Threads {
             .map(|n| n.trim().to_string())
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| cook.to_string());
-        self.send_ticket(
-            bridge,
-            thread,
-            to,
-            Some(cook),
-            label,
-            text,
-            context,
-            author,
-        )
+        self.send_ticket(bridge, thread, to, Some(cook), label, text, context, author)
     }
 
     #[allow(clippy::too_many_arguments)]
