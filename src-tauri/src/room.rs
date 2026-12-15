@@ -49,15 +49,34 @@ pub struct Frame {
     pub member: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// A relay `member` frame's role for the new member, from the invite they redeemed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<RoomRole>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// What a guest may do in the room, set by the invite they redeemed: Owner everything,
+/// Collaborator add but not delete, Viewer only look. The relay enforces it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RoomRole {
+    Owner,
+    #[default]
+    Collaborator,
+    /// Also any role a newer relay names that this app doesn't know: the least it may do.
+    #[serde(other)]
+    Viewer,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Member {
     pub id: String,
     pub name: String,
     /// Set only by the host's own Admit (D13), whatever the relay says.
     #[serde(default)]
     pub admitted: bool,
+    /// What the relay says this member may do; a room saved before roles reads as Collaborator.
+    #[serde(default)]
+    pub role: RoomRole,
 }
 
 /// A guest message waiting for Admit or, with Hold on, for the host's approval.
@@ -407,7 +426,7 @@ impl HostRoom {
             }
             "member" if from == RELAY => {
                 if let (Some(id), Some(name)) = (&f.member, &f.name) {
-                    self.joined(id, name);
+                    self.joined(id, name, f.role.unwrap_or_default());
                 }
                 Vec::new()
             }
@@ -786,23 +805,27 @@ impl HostRoom {
     /// Take in a member list read from the relay.
     pub fn merge(&mut self, list: Vec<Member>) {
         for m in list {
-            self.joined(&m.id, &m.name);
+            self.joined(&m.id, &m.name, m.role);
         }
         self.persist();
     }
 
     /// A member the relay reports, unadmitted until the host admits them.
-    fn joined(&mut self, id: &str, name: &str) {
+    fn joined(&mut self, id: &str, name: &str, role: RoomRole) {
         if self.room.revoked.iter().any(|r| r == id) {
             return;
         }
         let name = crate::chat::display_name(name);
         match self.room.members.iter_mut().find(|x| x.id == id) {
-            Some(x) => x.name = name,
+            Some(x) => {
+                x.name = name;
+                x.role = role;
+            }
             None => self.room.members.push(Member {
                 id: id.into(),
                 name,
                 admitted: false,
+                role,
             }),
         }
     }
@@ -1540,11 +1563,13 @@ pub(crate) mod tests {
                 id: "m1".into(),
                 name: "Sam".into(),
                 admitted: true,
+                ..Default::default()
             },
             Member {
                 id: "m2".into(),
                 name: "Alex".into(),
                 admitted: true,
+                ..Default::default()
             },
         ];
         let relay = Stuck {
@@ -1581,11 +1606,13 @@ pub(crate) mod tests {
                 id: "m1".into(),
                 name: "Sam".into(),
                 admitted: true,
+                ..Default::default()
             },
             Member {
                 id: "m2".into(),
                 name: "Alex".into(),
                 admitted: true,
+                ..Default::default()
             },
         ];
         let relay = Stuck {
@@ -1626,6 +1653,7 @@ pub(crate) mod tests {
             id: "m1".into(),
             name: "Sam".into(),
             admitted: true,
+            ..Default::default()
         });
         h.shut(&Lost, false).unwrap();
         assert!(h.is_closed() && h.room.members.is_empty());
@@ -1637,6 +1665,7 @@ pub(crate) mod tests {
             id: "m1".into(),
             name: "Sam".into(),
             admitted: true,
+            ..Default::default()
         }])
     }
 
@@ -1831,6 +1860,7 @@ pub(crate) mod tests {
                 id: "m0".into(),
                 name: "Old".into(),
                 admitted: true,
+                ..Default::default()
             }]),
         );
         assert_eq!(
@@ -1844,6 +1874,34 @@ pub(crate) mod tests {
         ok.unwrap();
         assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]));
         assert_eq!(sous.sent.borrow()[0].0, "hi");
+    }
+
+    #[test]
+    fn a_members_role_comes_from_the_relay_and_an_unknown_one_reads_as_viewer() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        let frame: Frame = serde_json::from_str(
+            r#"{"v":1,"seq":1,"from":"relay","type":"member","body":"","member":"m8","name":"Ada","role":"viewer"}"#,
+        )
+        .unwrap();
+        h.on_frame(frame, &sous, &FakeMembers(vec![]));
+        assert_eq!(h.room.members[0].role, RoomRole::Viewer);
+        // A later invite made them an owner; the relay's list says so.
+        let listed: Vec<Member> = serde_json::from_str(
+            r#"[{"id":"m8","name":"Ada","role":"owner"},{"id":"m9","name":"Bo"},{"id":"m10","name":"Cy","role":"admin"}]"#,
+        )
+        .unwrap();
+        h.merge(listed);
+        let roles: Vec<_> = h.room.members.iter().map(|m| m.role).collect();
+        assert_eq!(
+            roles,
+            [RoomRole::Owner, RoomRole::Collaborator, RoomRole::Viewer]
+        );
+        // A room saved before roles reads as Collaborator.
+        let old: Member =
+            serde_json::from_str(r#"{"id":"m1","name":"Sam","admitted":true}"#).unwrap();
+        assert_eq!(old.role, RoomRole::Collaborator);
     }
 
     #[test]
@@ -1873,7 +1931,8 @@ pub(crate) mod tests {
             vec![Member {
                 id: "m8".into(),
                 name: "Ada host".into(),
-                admitted: false
+                admitted: false,
+                ..Default::default()
             }]
         );
         h.room.revoked.push("m9".into());

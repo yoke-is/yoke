@@ -2642,10 +2642,19 @@ async fn room_delete(r: RoomsState<'_>, room: String) -> R<()> {
     on_rooms(r, move |r| r.delete(&room)).await
 }
 
-/// A single-use invite link (it carries the room key: show it, never log it).
+/// A single-use invite link for someone who joins as `role`, Collaborator when not given
+/// (it carries the room key: show it, never log it).
 #[tauri::command]
-async fn room_invite(r: RoomsState<'_>, id: String, bead: Option<String>) -> R<String> {
-    on_rooms(r, move |r| r.invite(&id, bead.as_deref())).await
+async fn room_invite(
+    r: RoomsState<'_>,
+    id: String,
+    bead: Option<String>,
+    role: Option<room::RoomRole>,
+) -> R<String> {
+    on_rooms(r, move |r| {
+        r.invite(&id, bead.as_deref(), role.unwrap_or_default())
+    })
+    .await
 }
 
 /// Export a canvas for someone outside Yoke: a picture (`png`, base64) or the
