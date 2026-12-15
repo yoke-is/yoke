@@ -1703,6 +1703,9 @@ function saveSignin(label: string) {
 
 if (params.get("deploy") === "1") (await import("./deployMock")).mountDeployMock();
 else await import("../src/main");
+// page.goto resolves on load, before mock.html's dynamic import reaches mockIPC above.
+// Headless checks wait for this mark; a command sent earlier fails and the view shows its error state.
+document.documentElement.dataset.mockReady = "";
 
 /** A stand-in for sips' thumbnail: a little window-like picture. */
 function mockThumb(size = 160): string {

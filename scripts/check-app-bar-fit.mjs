@@ -18,6 +18,7 @@ try {
     for (const width of widths) {
       const page = await browser.newPage({ viewport: { width, height: 700 } });
       await page.goto(process.env.YOKE_MOCK_URL + `?silent=1&update=none${relay === 'up' ? '&relay=up' : ''}${variant ? '&needs=12' : ''}${variant === 'members' ? '&members=7' : ''}`);
+      await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
       await page.locator('.app-bar h1').waitFor({ state: 'attached' });
       await page.waitForTimeout(1500);
       if (variant === 'members') await page.locator('.member-avatar').first().waitFor({ state: 'attached' });
