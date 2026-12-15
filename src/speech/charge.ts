@@ -4,17 +4,20 @@ import { AI_OFF_NOTICE, CREDITS_UNREADABLE_NOTICE, NO_CREDITS_NOTICE } from "../
 type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
 /** What the core's tts_charge answers for one start of playback. */
-type Charge = { status: "ok"; balance_units: number } | { status: "ai_off" } | { status: "no_credits" } | { status: "unavailable" } | { status: "superseded" };
+type Charge = { status: "ok"; balance_units: number } | { status: "ai_off" } | { status: "no_credits" } | { status: "unavailable" } | { status: "too_long" };
 
 /** Shown when the speech engine fails on a reply that was already charged. */
 export const PLAY_FAILED_NOTICE = "Couldn't read this reply aloud.";
+
+/** Shown for a reply longer than one charge may cover. */
+export const TOO_LONG_NOTICE = "This reply is too long to read aloud.";
 
 /** Replies being charged or played, so a second press can't charge twice. */
 const starting = new Set<string>();
 
 /** A started reply either played, or didn't and says why; `settings` offers Open Settings. No
- * notice means there was nothing to do: an empty reply, a press while it was already starting or
- * playing, or a start that a stop overtook. */
+ * notice means there was nothing to do: an empty reply, or a press while it was already starting
+ * or playing. */
 export type Started = { played: true } | { played: false; notice?: string; settings?: boolean };
 
 /** The length the relay charges for: spoken characters as Unicode code points. */
@@ -25,6 +28,7 @@ export function spokenLength(paragraphs: string[]): number {
 function refusal(charge: Charge | null, error?: unknown): Started {
   if (charge?.status === "no_credits") return { played: false, notice: NO_CREDITS_NOTICE, settings: true };
   if (charge?.status === "ai_off") return { played: false, notice: AI_OFF_NOTICE, settings: true };
+  if (charge?.status === "too_long") return { played: false, notice: TOO_LONG_NOTICE, settings: false };
   const stopped = error as { kind?: unknown; message?: unknown } | undefined;
   if (stopped?.kind === "stopped" && typeof stopped.message === "string") return { played: false, notice: stopped.message, settings: false };
   return { played: false, notice: CREDITS_UNREADABLE_NOTICE, settings: false };
@@ -48,8 +52,6 @@ export async function startReply(
     } catch (error) {
       return refusal(null, error);
     }
-    // A stop or a newer start came while this one was being charged.
-    if (charge?.status === "superseded") return { played: false };
     if (charge?.status !== "ok") return refusal(charge);
     try {
       await speak(paragraphs);

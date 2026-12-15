@@ -204,9 +204,6 @@ struct Inner {
     current: Option<Current>,
     /// The latest charge, for a reply that hasn't started playing yet.
     charged: Option<String>,
-    /// Moves on every charge start and every stop, so a charge answered after either is spent
-    /// without making its reply playable.
-    charge_epoch: u64,
     /// The reply whose playback is under way, paragraph after paragraph. It stays set after an
     /// utterance finishes, until a stop or another reply's start ends the playback.
     playing: Option<String>,
@@ -237,27 +234,6 @@ impl Speech {
     /// it pays for ends when it is stopped or another reply starts.
     pub fn record_charge(&self, reply_key: &str) {
         self.lock().charged = Some(reply_key.to_string());
-    }
-
-    /// Charge one start of `reply_key` with `pay`, which asks the relay. The charge is recorded
-    /// only if no stop or newer start came while `pay` ran; otherwise it reports Superseded.
-    pub fn charge(&self, reply_key: &str, pay: impl FnOnce() -> Charge) -> Charge {
-        let epoch = {
-            let mut inner = self.lock();
-            inner.charged = None;
-            inner.charge_epoch += 1;
-            inner.charge_epoch
-        };
-        let outcome = pay();
-        if !matches!(outcome, Charge::Ok { .. }) {
-            return outcome;
-        }
-        let mut inner = self.lock();
-        if inner.charge_epoch != epoch {
-            return Charge::Superseded;
-        }
-        inner.charged = Some(reply_key.to_string());
-        outcome
     }
 
     pub fn speak(&self, req: SpeakRequest, ai_enabled: bool, emit: Emit) -> Result<(), Refusal> {
@@ -315,7 +291,6 @@ impl Speech {
         let stopped = {
             let mut inner = self.lock();
             inner.charged = None;
-            inner.charge_epoch += 1;
             inner.playing = None;
             inner.current.take().is_some()
         };
@@ -439,7 +414,11 @@ mod commands {
         let speech = Arc::clone(&speech);
         // one-shot: one relay request, retried once
         tauri::async_runtime::spawn_blocking(move || {
-            speech.charge(&reply_key, || crate::speech_meter::pay(enabled, chars))
+            super::record_if_paid(
+                &speech,
+                &reply_key,
+                crate::speech_meter::pay(enabled, chars),
+            )
         })
         .await
         .map_err(|e| UiError {
@@ -453,6 +432,14 @@ mod commands {
         speech.stop();
         Ok(())
     }
+}
+
+/// A paid charge lets `reply_key` play; any other answer records nothing.
+fn record_if_paid(speech: &Speech, reply_key: &str, charge: Charge) -> Charge {
+    if matches!(charge, Charge::Ok { .. }) {
+        speech.record_charge(reply_key);
+    }
+    charge
 }
 
 /// The read-aloud commands, for the app's invoke handler to route `tts_*` calls to.
@@ -872,14 +859,15 @@ mod tests {
     mod charging {
         use super::*;
         use crate::speech_meter::pay_at;
-        use crate::speech_meter::tests::{relay, relay_held, token, PAID};
+        use crate::speech_meter::tests::{relay, token, PAID};
 
         #[test]
         fn a_reply_charged_through_the_relay_plays_and_an_uncharged_one_is_refused() {
             let (speech, stub, _, emit) = setup();
             let (base, _) = relay(vec![PAID]);
+            let paid = pay_at(true, 1489, &base, &token());
             assert!(matches!(
-                speech.charge("r1", || pay_at(true, 1489, &base, &token())),
+                record_if_paid(&speech, "r1", paid),
                 Charge::Ok { .. }
             ));
             speech
@@ -902,10 +890,8 @@ mod tests {
                 "402 Payment Required",
                 r#"{"error":"insufficient_credits"}"#,
             )]);
-            assert_eq!(
-                speech.charge("r1", || pay_at(true, 10, &base, &token())),
-                Charge::NoCredits
-            );
+            let refused = pay_at(true, 10, &base, &token());
+            assert_eq!(record_if_paid(&speech, "r1", refused), Charge::NoCredits);
             assert_eq!(
                 speech.speak(req("u1", "Hi.", "r1"), true, emit),
                 Err(Refusal::NotCharged)
@@ -916,52 +902,12 @@ mod tests {
         #[test]
         fn ai_enabled_off_is_refused_before_the_relay_and_at_speaking() {
             let (speech, _, _, emit) = setup();
-            assert_eq!(
-                speech.charge("r1", || pay_at(false, 10, "http://127.0.0.1:9", &token())),
-                Charge::AiOff
-            );
+            let off = pay_at(false, 10, "http://127.0.0.1:9", &token());
+            assert_eq!(record_if_paid(&speech, "r1", off), Charge::AiOff);
             speech.record_charge("r1");
             assert_eq!(
                 speech.speak(req("u1", "Hi.", "r1"), false, emit),
                 Err(Refusal::AiOff)
-            );
-        }
-
-        #[test]
-        fn a_stop_while_the_charge_is_in_flight_leaves_the_reply_unplayable() {
-            let (speech, _, _, emit) = setup();
-            let speech = Arc::new(speech);
-            let (release, hold) = std::sync::mpsc::channel();
-            let (base, seen) = relay_held(vec![PAID], Some(hold));
-            let charging = {
-                let speech = Arc::clone(&speech);
-                std::thread::spawn(move || {
-                    speech.charge("r1", || pay_at(true, 10, &base, &token()))
-                })
-            };
-            while seen.lock().unwrap().is_empty() {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            speech.stop();
-            release.send(()).unwrap();
-            assert_eq!(charging.join().unwrap(), Charge::Superseded);
-            assert_eq!(
-                speech.speak(req("u1", "Hi.", "r1"), true, emit),
-                Err(Refusal::NotCharged)
-            );
-        }
-
-        #[test]
-        fn a_newer_start_spends_an_unplayed_charge() {
-            let (speech, _, _, emit) = setup();
-            speech.charge("r1", || Charge::Ok { balance_units: 1 });
-            assert_eq!(
-                speech.charge("r2", || Charge::Unavailable),
-                Charge::Unavailable
-            );
-            assert_eq!(
-                speech.speak(req("u1", "Hi.", "r1"), true, emit),
-                Err(Refusal::NotCharged)
             );
         }
     }

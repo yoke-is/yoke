@@ -3809,6 +3809,7 @@ mod tests {
             );
         }
         assert!(super::stopped_refusal(true, "tts_stop").is_none());
+        assert!(super::stopped_refusal(true, "tts_voices").is_none());
     }
 
     #[test]
