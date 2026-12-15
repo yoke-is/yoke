@@ -11,7 +11,7 @@ import { version } from "../package.json";
 import { WHATS_NEW_NOTES } from "./whatsNewFixture";
 import releasedNotes from "./whatsNewReleaseFixture.json";
 import { slugAlias } from "../src/addAgent";
-import { mockAgentAliases, registerMockAgent, agentMock, conciergeAtPrompt, defaultInstructions, instructionUpdates, setDefaultInstructions } from "./mockAgents";
+import { MOCK_TICKETS, mockAgentAliases, registerMockAgent, agentMock, conciergeAtPrompt, defaultInstructions, instructionUpdates, setDefaultInstructions } from "./mockAgents";
 import { terminalMock } from "./mockTerminal";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
 import type { SavedMemory } from "../src/memoryLogic";
@@ -32,7 +32,7 @@ if (params.has("members")) {
   rooms.set("01SEEDLOCAL", { online: true, hold: false, held: [], members: [...names.slice(0, n).map((name, i) => ({ id: `m${i}`, name, admitted: true })), { id: "mw", name: "Wren Ito", admitted: false }] });
 }
 const unreachable = params.has("unreachable");
-// `?slow=1`: kitchen_status takes 1.5s, to exercise late refreshes.
+// `?slow=1`: kitchen_status takes 1.5s, to exercise late refreshes, and add_project 4s.
 const slow = params.has("slow");
 const remoteLastSeen = Date.now() - 30 * 60_000;
 // Chat: a progress note after 2 s and the answer after 5 s; `?silent=1` never answers.
@@ -864,6 +864,7 @@ mockIPC(async (cmd, args) => {
       return p;
     }
     case "add_project": {
+      if (slow) await new Promise((r) => setTimeout(r, 4000));
       // On this Mac the project gets its own kitchen, named after its folder.
       const kitchen = a.folder.split("/").filter(Boolean).pop() ?? "project";
       const p: Project = { id: `01MOCK${Date.now()}`, name: a.name, folder: a.folder, kitchen: { host: a.host, name: kitchen } };
@@ -985,7 +986,13 @@ mockIPC(async (cmd, args) => {
       const limitPaused = (x: KitchenStatus["agents"][number]) => (params.has("limitpause") && !limitMoved && x.role !== "sous" ? { ...x, state: "paused", paused: "rate_limit: You've hit your monthly spend limit · your weekly limit resets 3pm" } : x);
       const own = added(a.id) ? status.agents.filter((x) => x.role === "sous") : status.agents;
       const listed = remoteSample(a.id) ? remoteStatus.agents : [...own, ...joined];
-      return { ...(remoteSample(a.id) ? remoteStatus : status), agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(atPrompt).map(resting).map(limitPaused) };
+      // A guest's agents come from the host's room, which names each ticket's task by its bead (room.rs task_beads).
+      const shared = (x: KitchenStatus["agents"][number]) => {
+        if (params.get("mode") !== "guest") return x;
+        const task = /^\s*([A-Za-z0-9_.-]+)/.exec(MOCK_TICKETS[x.active ?? ""] ?? "")?.[1].replace(/\.+$/, "");
+        return task && SAMPLE_BEADS.some((b) => b.id === task) ? { ...x, task } : x;
+      };
+      return { ...(remoteSample(a.id) ? remoteStatus : status), agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(atPrompt).map(resting).map(limitPaused).map(shared) };
     }
     case "has_beads":
       return remoteSample(a.id) || find(a.id)?.kitchen.host === "local";
@@ -1248,7 +1255,8 @@ mockIPC(async (cmd, args) => {
     // As an Owner guest (?mode=guest&access=owner), the mock host's app answers: Kim waits for Admit.
     case "guest_invite":
       await new Promise((r) => setTimeout(r, 300));
-      return `https://yoke.is/join#mock-invite&r=${a.role}`;
+      // Shaped like the real single-use invite: the role is the host's record, not in the link.
+      return `https://yoke.is/join/mock#k=mock&i=invite-${a.role}&n=${encodeURIComponent(a.name)}`;
     case "guest_members": {
       await new Promise((r) => setTimeout(r, 300));
       if (a.act === "admit") ownerGuests = ownerGuests.map((m) => (m.id === a.member ? { ...m, admitted: true } : m));
@@ -1733,6 +1741,17 @@ mockIPC(async (cmd, args) => {
       ] : [];
       return { local: true, site: params.get("site") === "none" ? null : "dist", live: live ? url : null, skipped: live ? ["/credentials.js"] : [], history, can_roll_back: live, pack };
     }
+    // Shipped: three sample products; `?shipped=none` ships nothing, `?shipped=slow` answers after 3 s.
+    case "products": {
+      if (params.get("shipped") === "none") return [];
+      if (params.get("shipped") === "slow") await new Promise((r) => setTimeout(r, 3000));
+      const now = Date.now() / 1000;
+      return SHIPPED.map(([project, name, description, state, built_by, ago]) => ({ project, name, url: `https://ydp-${project}.yoke-is.workers.dev`, visibility: "public", state, description, built_by, deployed_at: now - ago }));
+    }
+    case "product_thumbnail": {
+      const kind = SHIPPED.findIndex(([project]) => project === a.project);
+      return kind < 0 ? null : `data:image/svg+xml;utf8,${encodeURIComponent(shippedThumb(kind))}`;
+    }
     case "site_deploy":
       return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "deploy", ok: true, url: "https://ydp-3f2a9c41d07be5a1c8e2.yoke-is.workers.dev", undo: "take the preview down", skipped: ["/credentials.js"] };
     case "site_roll_back":
@@ -1793,6 +1812,21 @@ mockIPC(async (cmd, args) => {
       throw { kind: "failed", message: `mock: no handler for ${cmd}` };
   }
 }, { shouldMockEvents: true });
+
+/** Sample products: project, name, description, the relay's state, who deployed it, seconds ago. */
+const SHIPPED: [string, string, string, string, string, number][] = [
+  ["metrics", "Metrics dashboard", "Internal: signups, revenue and uptime at a glance.", "live", "Wren Ito", 2 * 3600],
+  ["signup", "Beta signup form", "Public form for the beta waitlist.", "live", "Ada Park", 26 * 3600],
+  ["logs", "Log viewer", "Internal: search the swarm's logs.", "paused", "Wren Ito", 5 * 86400],
+];
+
+/** A small drawing of each sample's page: a chart, a form, a log. */
+function shippedThumb(kind: number): string {
+  const frame = (body: string) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200"><rect width="320" height="200" fill="#fff"/><rect width="320" height="22" fill="#f1f0ec"/><circle cx="12" cy="11" r="4" fill="#d6d3cb"/><circle cx="24" cy="11" r="4" fill="#d6d3cb"/>${body}</svg>`;
+  if (kind === 0) return frame([40, 70, 55, 95, 80, 120, 105].map((v, i) => `<rect x="${30 + i * 38}" y="${180 - v}" width="24" height="${v}" rx="3" fill="${i === 6 ? "#ffb200" : "#cfccc4"}"/>`).join("") + `<rect x="30" y="34" width="120" height="10" rx="3" fill="#15140f"/>`);
+  if (kind === 1) return frame(`<rect x="90" y="36" width="140" height="12" rx="3" fill="#15140f"/>` + [64, 96, 128].map((y) => `<rect x="90" y="${y}" width="140" height="20" rx="4" fill="none" stroke="#cfccc4"/>`).join("") + `<rect x="90" y="160" width="140" height="22" rx="4" fill="#15140f"/>`);
+  return frame(Array.from({ length: 10 }, (_, i) => `<rect x="16" y="${32 + i * 16}" width="46" height="8" rx="2" fill="#d6d3cb"/><rect x="70" y="${32 + i * 16}" width="${120 + ((i * 53) % 110)}" height="8" rx="2" fill="${i === 6 ? "#ffb200" : "#e5e3dd"}"/>`).join(""));
+}
 
 function saveSignin(label: string) {
   const provider = signin?.provider ?? "claude";

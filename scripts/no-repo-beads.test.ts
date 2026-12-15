@@ -43,5 +43,7 @@ it("tells agents the tracker lives outside this repository", () => {
     const text = read(path);
     expect(text, path).toMatch(/not in this repository/);
     expect(text, path).toMatch(/never run `bd init`/i);
+    // A public file names no one's home folder.
+    expect(text, path).not.toMatch(/\/(Users|home)\/[^/\s`]+/);
   }
 });

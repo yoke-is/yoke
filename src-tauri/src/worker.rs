@@ -2339,10 +2339,13 @@ printf '%s\n' "$!" > "$1/helper""#,
         let claude = dir.path().join("claude");
         std::fs::write(
             &claude,
-            "#!/bin/sh\nprintf '%s\\n' \"$$\" > \"$TEST_PID_FILE\"\nsleep 20\n",
+            "#!/bin/sh\n[ -n \"$TEST_PID_FILE\" ] || exit 0\nprintf '%s\\n' \"$$\" > \"$TEST_PID_FILE\"\nsleep 20\n",
         )
         .unwrap();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // macOS checks a newly written script the first time it runs, which can take over a
+        // second under load; run it once (it exits at once without TEST_PID_FILE) before timing.
+        warm_scripts(&[&claude]);
         // Arm the fixture deadline only after its fake CLI reports starting, independent of scheduling delay.
         let shell = include_str!("worker/supervisor-login.sh");
         let js = shell
@@ -2660,6 +2663,21 @@ printf '%s\n' "$!" > "$1/helper""#,
             .unwrap_or_default()
             .is_empty());
     }
+    /// Run each newly written fake script once, with no arguments or input, so macOS's
+    /// first-run check of a new file isn't counted against a test's deadline. Each fake must
+    /// exit 0 in that case; the caller clears anything it logged.
+    fn warm_scripts(scripts: &[&std::path::Path]) {
+        for script in scripts {
+            let status = std::process::Command::new(script)
+                .env_remove("TEST_PID_FILE")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "{script:?} warm-up: {status}");
+        }
+    }
     #[test]
     fn fake_mac_starts_its_own_supervisor_and_undo_or_failed_start_suspends_only_that_engine() {
         use std::os::unix::fs::PermissionsExt;
@@ -2725,17 +2743,31 @@ esac
                 std::fs::Permissions::from_mode(0o755),
             )
             .unwrap();
+            warm_scripts(&[
+                &dir.path().join("ssh"),
+                &dir.path().join("kitchen"),
+                &bin.join("node"),
+            ]);
+            assert!(
+                !engine.exists() && !registered.exists() && !cook.exists(),
+                "the warm-up left an engine, registration or cook marker"
+            );
+            // The fake kitchen logged its no-argument warm-up run.
+            std::fs::remove_file(&log).unwrap();
             let b = Arc::new(bridge);
             let stop = Arc::new(crate::stop::Stop::load(dir.path()));
             let stopper = if mode == "stopped" {
                 let stop = Arc::clone(&stop);
                 let marker = engine.clone();
                 Some(std::thread::spawn(move || {
-                    let until = std::time::Instant::now() + Duration::from_secs(3);
+                    // Only a hang guard: Stop must land while the new engine is starting.
+                    let until = std::time::Instant::now() + Duration::from_secs(30);
                     while !marker.exists() && std::time::Instant::now() < until {
                         std::thread::sleep(Duration::from_millis(10));
                     }
+                    let started = marker.exists();
                     stop.stop("fake worker regression");
+                    started
                 }))
             } else {
                 None
@@ -2747,7 +2779,10 @@ esac
                 Action::Start,
             );
             if let Some(stopper) = stopper {
-                stopper.join().unwrap();
+                assert!(
+                    stopper.join().unwrap(),
+                    "Stop was pressed before the fake engine started"
+                );
             }
             if blocked || mode == "stopped" {
                 assert!(result.is_err());
