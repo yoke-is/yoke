@@ -270,7 +270,7 @@ it("folds project facts without dropping them and keeps them open across redraw"
   const { chatView } = await import("./chatView");
   const { chat } = await import("../chat");
   const project = { ...p, id: "facts-copy" };
-  app.state.projects = [project]; app.state.role = "host"; app.state.beads.set(project.id, []);
+  app.state.projects = [project]; app.state.role = "host"; app.state.beads.set(project.id, true);
   chat.threads.set(project.id, []);
   const view = chatView(project as never); document.body.append(view);
   let next: HTMLElement | undefined;
@@ -293,4 +293,16 @@ it("keeps missing task-database setup visible in project facts", async () => {
   const view = chatView(project as never);
   expect(view.querySelector<HTMLDetailsElement>(".project-facts")!.open).toBe(true);
   expect(view.querySelector(".facts button")?.textContent).toBe("Run bd init");
+});
+
+it("keeps task-tracking errors visible instead of folding them", async () => {
+  const { chatView } = await import("./chatView");
+  const { chat } = await import("../chat");
+  const project = { ...p, id: "facts-error" };
+  app.state.projects = [project]; app.state.role = "host";
+  app.state.beads.set(project.id, { kind: "failed", message: "Permission refused" });
+  chat.threads.set(project.id, []);
+  const view = chatView(project as never);
+  expect(view.querySelector<HTMLDetailsElement>(".project-facts")!.open).toBe(true);
+  expect(view.querySelector(".facts")!.textContent).toContain("can't check: Permission refused");
 });
