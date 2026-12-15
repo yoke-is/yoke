@@ -1,8 +1,10 @@
-import { env } from "cloudflare:test";
+import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { importPKCS8, SignJWT } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
-import { DEPLOYS_PER_DAY, LIVE_PREVIEWS, REPORT_URL, MAX_BODY_BYTES, MAX_BUNDLE_BYTES, MAX_FILES, extension, parseBundle, scriptName, typeOf } from "../src/deploy";
+import { DEPLOY_CREDITS_PER_MONTH, DEPLOY_PERIOD_MS, RENEW_RETRY_MS } from "../src/deployMeter";
+import { UNITS_PER_CREDIT } from "../src/credits";
+import { DEPLOYS_PER_DAY, LIVE_PREVIEWS, REPORT_URL, MAX_BODY_BYTES, MAX_BUNDLE_BYTES, MAX_FILES, extension, parseBundle, scriptName, takeDownAll, typeOf } from "../src/deploy";
 
 const API = "https://cf.test/client/v4";
 const ACCOUNT = "acct123";
@@ -215,7 +217,7 @@ describe("POST /api/deploys/<project>", () => {
     settings.CLOUDFLARE_DEPLOY_TOKEN = undefined;
     expect((await call("POST", "p", site())).status).toBe(503);
     expect(calls).toEqual([]);
-    expect((await call("GET", "p")).status).toBe(405);
+    expect((await call("PUT", "p")).status).toBe(405);
   });
 
   it("refuses bad bundles before calling Cloudflare, naming the file it couldn't take", async () => {
@@ -426,6 +428,240 @@ describe("DELETE /api/deploys/<project>", () => {
   });
 });
 
+describe("the Deploy pack: 5 credits per live preview per month", () => {
+  const ledger = () => env.CREDITS.get(env.CREDITS.idFromName(subject));
+  const meter = async (project: string) => env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(await scriptName(subject, project)));
+  const charges = async () => (await ledger().account()).entries.filter((e) => e.feature === "deploy_pack");
+  const balance = async () => (await ledger().account()).balance_units;
+  const drain = async (leave = 0) => {
+    const units = (await balance()) - leave;
+    if (units > 0) await ledger().debit({ operation: `test:drain:${Date.now()}:${Math.random()}`, amount_units: units, feature: "test" });
+  };
+  // Moves the paid period's end into the past, as if a month had gone by.
+  const expire = async (project: string) => runInDurableObject(await meter(project), async (_o, state) => {
+    const m = await state.storage.get<{ paid_until: number }>("meter");
+    await state.storage.put("meter", { ...m, paid_until: Date.now() - 1000 });
+  });
+  const status = async (project: string) => (await call("GET", project)).json<{ state: string; paid_until: number | null; price_credits: number }>();
+  const alarmAt = async (project: string) => runInDurableObject(await meter(project), (_o, state) => state.storage.getAlarm());
+  // Credits can't be bought yet, so an entry written straight to the ledger stands in for a top-up.
+  const topUp = async (credits = 10) => runInDurableObject(ledger(), async (_o, state) => {
+    const last = state.storage.sql.exec<{ balance_units: number }>("SELECT balance_units FROM entries ORDER BY sequence DESC LIMIT 1").one();
+    state.storage.sql.exec("INSERT INTO entries (operation, delta_units, balance_units, feature, created_at) VALUES (?, ?, ?, ?, ?)",
+      `test:topup:${Math.random()}`, credits * UNITS_PER_CREDIT, last.balance_units + credits * UNITS_PER_CREDIT, "test", new Date().toISOString());
+  });
+
+  it("shows the price before the first deploy, charges it once per period, and says until when", async () => {
+    expect(await status("p")).toEqual({ state: "none", paid_until: null, price_credits: DEPLOY_CREDITS_PER_MONTH });
+    const before = await balance();
+    expect((await call("POST", "p", site())).status).toBe(200);
+    const name = await scriptName(subject, "p");
+    expect((await charges()).map((e) => [e.operation, e.delta_units])).toEqual([[`deploy:${name}:1`, -DEPLOY_CREDITS_PER_MONTH * UNITS_PER_CREDIT]]);
+    expect(await balance()).toBe(before - DEPLOY_CREDITS_PER_MONTH * UNITS_PER_CREDIT);
+    const live = await status("p");
+    expect(live.state).toBe("live");
+    expect(live.paid_until! - Date.now()).toBeGreaterThan(DEPLOY_PERIOD_MS - 60_000);
+    // Deploying again, or taking down and deploying again, inside the paid month costs nothing.
+    expect((await call("POST", "p", site())).status).toBe(200);
+    expect((await call("DELETE", "p")).status).toBe(200);
+    expect((await status("p")).state).toBe("down");
+    expect((await call("POST", "p", site())).status).toBe(200);
+    expect(await charges()).toHaveLength(1);
+    // Another project is another pack.
+    expect((await call("POST", "q", site())).status).toBe(200);
+    expect(await charges()).toHaveLength(2);
+  });
+
+  it("refuses a deploy it can't charge, before Cloudflare, and gives the live place back", async () => {
+    await drain(DEPLOY_CREDITS_PER_MONTH * UNITS_PER_CREDIT - 1);
+    const res = await call("POST", "p", site());
+    expect(res.status).toBe(402);
+    expect(await res.json()).toEqual({ error: "insufficient_credits", price_credits: DEPLOY_CREDITS_PER_MONTH });
+    expect(calls).toEqual([]);
+    expect(await ledger().isDeployLive("p")).toBe(false);
+    expect((await status("p")).state).toBe("none");
+  });
+
+  it("renews a live preview when its month ends", async () => {
+    expect((await call("POST", "p", site())).status).toBe(200);
+    await expire("p");
+    calls = [];
+    expect(await runDurableObjectAlarm(await meter("p"))).toBe(true);
+    const name = await scriptName(subject, "p");
+    expect((await charges()).map((e) => e.operation)).toEqual([`deploy:${name}:2`, `deploy:${name}:1`]);
+    expect(calls).toEqual([]);
+    const renewed = await status("p");
+    expect(renewed.state).toBe("live");
+    expect(renewed.paid_until! - Date.now()).toBeGreaterThan(DEPLOY_PERIOD_MS - 60_000);
+  });
+
+  it("puts up the paused page at zero credits, and a paid redeploy brings the site back", async () => {
+    expect((await call("POST", "p", site())).status).toBe(200);
+    await drain();
+    await expire("p");
+    calls = [];
+    await runDurableObjectAlarm(await meter("p"));
+    const name = await scriptName(subject, "p");
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([`PUT /accounts/${ACCOUNT}/workers/scripts/${name}`]);
+    const body = calls[0]!.body as { metadata: Record<string, unknown>; "index.js": Blob };
+    // No assets binding: the site's files are gone, only the page is served.
+    expect(body.metadata).toMatchObject({ main_module: "index.js", bindings: [] });
+    const module = await body["index.js"].text();
+    expect(module).toContain("This site is paused");
+    expect(module).toContain("status: 503");
+    expect(module).toContain('"x-robots-tag": "noindex"');
+    expect(module).toContain("Report abuse");
+    expect(await charges()).toHaveLength(1);
+    expect((await status("p")).state).toBe("paused");
+    // Still paused at zero: redeploying is refused.
+    expect((await call("POST", "p", site())).status).toBe(402);
+    await topUp();
+    expect((await call("POST", "p", site())).status).toBe(200);
+    expect(await charges()).toHaveLength(2);
+    expect((await status("p")).state).toBe("live");
+  });
+
+  it("never charges for a preview that was taken down, by Take down or any other way", async () => {
+    expect((await call("POST", "p", site())).status).toBe(200);
+    expect((await call("DELETE", "p")).status).toBe(200);
+    expect(await runDurableObjectAlarm(await meter("p"))).toBe(false);
+    // A takedown that only reached the person's live list (account deletion, the kill switch).
+    expect((await call("POST", "q", site())).status).toBe(200);
+    await ledger().setDeployLive("q", false);
+    await expire("q");
+    calls = [];
+    await runDurableObjectAlarm(await meter("q"));
+    expect(await charges()).toHaveLength(2);
+    expect(calls).toEqual([]);
+    expect((await status("q")).state).toBe("down");
+  });
+
+  it("says the ledger couldn't be reached when the charge can't be made, and uploads nothing", async () => {
+    // A receipt already holding this period's id with other facts makes the ledger refuse the charge.
+    await ledger().debit({ operation: `deploy:${await scriptName(subject, "p")}:1`, amount_units: 1, feature: "deploy_pack" });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const res = await call("POST", "p", site());
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: "credits_unavailable" });
+    expect(calls).toEqual([]);
+    expect(await ledger().isDeployLive("p")).toBe(false);
+  });
+
+  it("arms the renewal before uploading, and puts the state back when the upload fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    fail = (path) => (path.endsWith("/assets-upload-session") ? 500 : null);
+    expect((await call("POST", "p", site())).status).toBe(502);
+    expect((await status("p")).state).toBe("none");
+    expect(await runInDurableObject(await meter("p"), (_o, state) => state.storage.getAlarm())).toBeNull();
+    // The period stays paid: the retry is free, and live with its renewal armed.
+    fail = null;
+    expect((await call("POST", "p", site())).status).toBe(200);
+    expect(await charges()).toHaveLength(1);
+    const paid = (await status("p")).paid_until!;
+    expect(await runInDurableObject(await meter("p"), (_o, state) => state.storage.getAlarm())).toBe(paid);
+    // A paused site whose paid redeploy fails stays paused, not live.
+    await drain();
+    await expire("p");
+    await runDurableObjectAlarm(await meter("p"));
+    expect((await status("p")).state).toBe("paused");
+    await topUp();
+    fail = (path) => (path.endsWith("/assets-upload-session") ? 500 : null);
+    expect((await call("POST", "p", site())).status).toBe(502);
+    expect((await status("p")).state).toBe("paused");
+    // Failing after the Worker was written, the new site may be up: it stays live and renewed.
+    fail = (path) => (path.endsWith("/subdomain") ? 500 : null);
+    expect((await call("POST", "p", site())).status).toBe(502);
+    const after = await status("p");
+    expect(after.state).toBe("live");
+    expect(await runInDurableObject(await meter("p"), (_o, state) => state.storage.getAlarm())).toBe(after.paid_until);
+  });
+
+  it("leaves a paused preview down, not paused, when a block takes down its failed redeploy", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect((await call("POST", "p", site())).status).toBe(200);
+    await drain();
+    await expire("p");
+    await runDurableObjectAlarm(await meter("p"));
+    expect((await status("p")).state).toBe("paused");
+    await topUp();
+    during = async (path) => { if (path.endsWith("/subdomain")) await ledger().setDeployBlocked(true); };
+    fail = (path, method) => (path.endsWith("/subdomain") && method === "POST" ? 500 : null);
+    calls = [];
+    expect((await call("POST", "p", site())).status).toBe(502);
+    expect(calls.some((c) => c.method === "DELETE")).toBe(true);
+    expect(await ledger().isDeployLive("p")).toBe(false);
+    // The Worker is gone: the meter says so at once and won't renew.
+    expect((await status("p")).state).toBe("down");
+    expect(await alarmAt("p")).toBeNull();
+    expect(await charges()).toHaveLength(2);
+  });
+
+  it("marks the meter down when a block lands during a deploy that then finishes", async () => {
+    during = async (path) => { if (path.endsWith("/subdomain")) await ledger().setDeployBlocked(true); };
+    expect((await call("POST", "p", site())).status).toBe(403);
+    expect((await status("p")).state).toBe("down");
+    expect(await alarmAt("p")).toBeNull();
+  });
+
+  it("marks each meter down when a block takes down every live preview", async () => {
+    expect((await call("POST", "p1", site())).status).toBe(200);
+    expect((await call("POST", "p2", site())).status).toBe(200);
+    expect(await takeDownAll(settings, subject, ledger())).toBe(2);
+    for (const p of ["p1", "p2"]) {
+      expect((await status(p)).state).toBe("down");
+      expect(await alarmAt(p)).toBeNull();
+    }
+  });
+
+  it("takes down a live preview and drops its renewal when a block lands before its redeploy's Worker is written", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect((await call("POST", "p", site())).status).toBe(200);
+    const name = await scriptName(subject, "p");
+    during = async (path) => { if (path.endsWith("/assets-upload-session")) await ledger().setDeployBlocked(true); };
+    fail = (path) => (path.endsWith("/assets-upload-session") ? 500 : null);
+    calls = [];
+    expect((await call("POST", "p", site())).status).toBe(502);
+    expect(calls.some((c) => c.method === "DELETE" && c.path.includes(name))).toBe(true);
+    expect(await ledger().isDeployLive("p")).toBe(false);
+    expect((await status("p")).state).toBe("down");
+    expect(await alarmAt("p")).toBeNull();
+  });
+
+  it("puts a new project's meter back when a block lands during its failed first upload", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    during = async (path) => { if (path.endsWith("/subdomain")) await ledger().setDeployBlocked(true); };
+    fail = (path, method) => (path.endsWith("/subdomain") && method === "POST" ? 500 : null);
+    expect((await call("POST", "p", site())).status).toBe(502);
+    expect(await ledger().isDeployLive("p")).toBe(false);
+    expect((await status("p")).state).toBe("none");
+    expect(await alarmAt("p")).toBeNull();
+  });
+
+  it("puts a new project's meter back once its half-made Worker is taken down", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    fail = (path, method) => (path.endsWith("/subdomain") && method === "POST" ? 500 : null);
+    expect((await call("POST", "p", site())).status).toBe(502);
+    expect(calls.some((c) => c.method === "DELETE")).toBe(true);
+    expect((await status("p")).state).toBe("none");
+    expect(await ledger().isDeployLive("p")).toBe(false);
+  });
+
+  it("tries a renewal again later when Cloudflare can't put up the paused page", async () => {
+    expect((await call("POST", "p", site())).status).toBe(200);
+    await drain();
+    await expire("p");
+    fail = () => 500;
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await runDurableObjectAlarm(await meter("p"));
+    expect((await status("p")).state).toBe("live");
+    const next = await runInDurableObject(await meter("p"), (_o, state) => state.storage.getAlarm());
+    expect(next! - Date.now()).toBeGreaterThan(RENEW_RETRY_MS - 60_000);
+    fail = null;
+    await runDurableObjectAlarm(await meter("p"));
+    expect((await status("p")).state).toBe("paused");
+  });
+});
+
 describe("POST /api/deploys/<project>/rollback", () => {
   const at = (v: string, created_on: string) => ({ id: `d-${v}-${created_on}`, created_on, versions: [{ version_id: v, percentage: 100 }] });
   const live = async (project = "p") => {
@@ -484,5 +720,24 @@ describe("POST /api/deploys/<project>/rollback", () => {
     fail = (path, method) => (path.endsWith("/deployments") && method === "POST" ? 500 : null);
     const res = await call("POST", "p/rollback");
     expect([res.status, await res.json()]).toEqual([502, { error: "cloudflare_failed" }]);
+  });
+
+  it("refuses a preview paused at zero credits, before Cloudflare, so its unpaid site stays down", async () => {
+    await live();
+    deployments = [at("v1", "2026-12-15T01:00:00Z"), at("v2", "2026-12-15T02:00:00Z")];
+    const ledger = env.CREDITS.get(env.CREDITS.idFromName(subject));
+    const units = (await ledger.account()).balance_units;
+    await ledger.debit({ operation: "test:drain", amount_units: units, feature: "test" });
+    const meter = env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(await scriptName(subject, "p")));
+    await runInDurableObject(meter, async (_o, state) => {
+      const m = await state.storage.get<{ paid_until: number }>("meter");
+      await state.storage.put("meter", { ...m, paid_until: Date.now() - 1000 });
+    });
+    await runDurableObjectAlarm(meter);
+    expect((await (await call("GET", "p")).json<{ state: string }>()).state).toBe("paused");
+    calls = [];
+    const res = await call("POST", "p/rollback");
+    expect([res.status, await res.json()]).toEqual([402, { error: "paused", price_credits: DEPLOY_CREDITS_PER_MONTH }]);
+    expect(calls).toEqual([]);
   });
 });

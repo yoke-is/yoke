@@ -29,6 +29,10 @@ export default defineConfig({
           APNS_KEY_ID: "KEYID12345",
           APNS_TEAM_ID: "TEAMID1234",
           APNS_TOPIC: "is.yoke.ios",
+          // What a deploy meter's alarm uses to put up a paused page; tests answer these with a fake.
+          CLOUDFLARE_ACCOUNT_ID: "acct123",
+          CLOUDFLARE_DEPLOY_TOKEN: "cf_test_token",
+          CLOUDFLARE_API_URL: "https://cf.test/client/v4",
           TEST_APNS_PUBLIC: apns.publicKey.export({ type: "spki", format: "pem" }).toString(),
         },
       },

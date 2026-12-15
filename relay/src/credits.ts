@@ -364,6 +364,10 @@ export class CreditAccount extends DurableObject {
     return { ok: true, was_live: wasLive };
   }
 
+  async isDeployLive(project: string): Promise<boolean> {
+    return ((await this.ctx.storage.get<string[]>("deploys_live")) ?? []).includes(project);
+  }
+
   /** The ids of this person's live projects. */
   async liveDeploys(): Promise<string[]> {
     return (await this.ctx.storage.get<string[]>("deploys_live")) ?? [];
