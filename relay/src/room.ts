@@ -322,7 +322,7 @@ export class Room extends DurableObject<RoomEnv> {
     this.remember(member, caller.person);
     const role = invite.role;
     const was = this.sql.exec<{ role: RoomRole }>("SELECT role FROM members WHERE id = ?", member).toArray()[0];
-    // A member redeeming a newer invite takes the role the host gave that one.
+    // A member redeeming another invite takes the role the host gave that one, up or down.
     this.sql.exec(
       "INSERT INTO members (id, created, role) VALUES (?1, ?2, ?3) ON CONFLICT (id) DO UPDATE SET role = ?3", member, Date.now(), role,
     );
