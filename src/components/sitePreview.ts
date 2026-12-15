@@ -1,7 +1,7 @@
 import { call, render } from "../app";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
-import { historyLine, type DeployEntry } from "./deployHistoryLogic";
+import { historyLines, undoesRollBack, type DeployEntry } from "./deployHistoryLogic";
 
 export type { DeployEntry };
 /** `history`: the project's deploys, rollbacks and takedowns, newest first. */
@@ -80,12 +80,12 @@ export function previewSection(s: Preview, deploy: () => void, takeDown: () => v
   const downBtn = live ? button(s.busy === "taking_down" ? "Taking down…" : "Take down", takeDown, "deploy-take-down") : null;
   if (downBtn) downBtn.disabled = !!s.busy || s.loading;
   // Rolling back again returns to the newer upload, so after a rollback the button says so.
-  const undoing = v.history?.[0]?.action === "roll_back";
+  const undoing = undoesRollBack(v.history ?? []);
   const backBtn = live && v.can_roll_back ? button(s.busy === "rolling_back" ? "Rolling back…" : undoing ? "Undo roll back" : "Roll back", rollBack, "deploy-roll-back") : null;
   if (backBtn) backBtn.disabled = !!s.busy || s.loading;
   const now = Date.now();
   const history = v.history?.length
-    ? h("ol", { class: "deploy-history", "aria-label": "Deploy history" }, ...v.history.map(e => h("li", {}, historyLine(e, now))))
+    ? h("ol", { class: "deploy-history", "aria-label": "Deploy history" }, ...historyLines(v.history, now).map(line => h("li", {}, line)))
     : null;
   const link = live ? h("a", { href: live, class: "deploy-live" }, live.replace(/^https:\/\//, "")) : null;
   link?.addEventListener("click", e => { e.preventDefault(); void call("open_url", { url: live }).catch(() => {}); });
