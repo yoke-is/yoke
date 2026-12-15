@@ -141,6 +141,7 @@ fn identity(e: ureq::Error) -> String {
             match body["error"].as_str() {
                 Some("not_member") => NOT_MEMBER.into(),
                 Some("host_only") => "Only the person who opened this room can do that.".into(),
+                Some("org_refused") => "Yoke couldn't set up your team for sharing. Use Report a problem so we can fix it.".into(),
                 // The relay words this one, so its limit and advice stay in step with what it enforces.
                 Some("room_quota") => match body["message"].as_str().map(str::trim) {
                     Some(m) if !m.is_empty() && m.len() <= 300 => m.into(),
@@ -230,16 +231,22 @@ pub const NOT_MEMBER: &str =
 /// The organization the signed-in person owns, which the relay makes (with them as its admin)
 /// when they own none.
 pub fn own_org(base: &str, token: &Token) -> Result<String, String> {
-    let got: serde_json::Value = agent()
+    const OUTDATED: &str = "The sharing service needs updating before this project can be shared.";
+    let got: serde_json::Value = match agent()
         .post(&format!("{base}/api/orgs/own"))
         .set("Authorization", &bearer(token)?)
         .send_json(serde_json::json!({}))
-        .map_err(identity)?
-        .into_json()
-        .map_err(|e| e.to_string())?;
+    {
+        // A relay from before this route.
+        Err(ureq::Error::Status(404 | 405, _)) => return Err(OUTDATED.into()),
+        r => r
+            .map_err(identity)?
+            .into_json()
+            .map_err(|e| e.to_string())?,
+    };
     match got["org"].as_str() {
         Some(o) if o.starts_with("org_") => Ok(o.to_string()),
-        _ => Err("The sharing service needs updating before this project can be shared.".into()),
+        _ => Err(OUTDATED.into()),
     }
 }
 
@@ -852,6 +859,22 @@ mod tests {
         assert_eq!(got.1, "org_mine");
         assert_eq!(rx.recv().unwrap(), "POST /api/rooms HTTP/1.1");
         assert_eq!(rx.recv().unwrap(), "POST /api/orgs/own HTTP/1.1");
+        // A relay from before the own-team route asks to be updated; one that can't make a team says so.
+        for (reply, said) in [
+            (json_reply("404 Not Found", "{}"), "needs updating"),
+            (
+                json_reply("403 Forbidden", r#"{"error":"org_refused"}"#),
+                "couldn't set up your team",
+            ),
+            (
+                json_reply("503 Service Unavailable", "{}"),
+                "can't be reached",
+            ),
+        ] {
+            let (base, _) = reply_each(vec![reply]);
+            let got = share_project(&base, &token, None).unwrap_err();
+            assert!(got.contains(said), "{got}");
+        }
         // Any other refusal is said as it is, with no new team made.
         let (base, rx) = reply_each(vec![json_reply("429 Too Many Requests", "{}")]);
         assert_eq!(

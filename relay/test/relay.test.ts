@@ -27,6 +27,11 @@ const clerk = {
   orgs: new Map<string, Map<string, Seat>>(),
   /** Org id -> the org's name in Clerk. */
   names: new Map<string, string>(),
+  /** Org id -> who it was made for (public_metadata.yoke_owner) and its creation order. */
+  made: new Map<string, { owner?: string; at: number }>(),
+  deleted: [] as string[],
+  /** When set, making an org answers this status. */
+  refuseCreate: 0,
 };
 // A mocked APNs: every request it got, and what it answers per device token (default 200).
 const apns = {
@@ -38,6 +43,8 @@ beforeEach(() => {
   clerk.down = clerk.garbled = false;
   clerk.gate = clerk.gateFor = clerk.onLookup = null;
   clerk.enrollments = 0;
+  clerk.refuseCreate = 0;
+  clerk.deleted = [];
   apns.sent = [];
   apns.answer.clear();
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -57,18 +64,25 @@ beforeEach(() => {
     const auth = new Headers(init?.headers).get("authorization");
     if (auth !== "Bearer sk_test_not_a_real_key") return new Response("{}", { status: 401 });
     if (init?.method === "POST" && url.pathname === "/v1/organizations") {
-      const { name, created_by } = JSON.parse(String(init.body));
+      if (clerk.refuseCreate) return Response.json({}, { status: clerk.refuseCreate });
+      const { name, created_by, public_metadata } = JSON.parse(String(init.body));
       const made = newOrg();
       clerk.names.set(made, name);
+      clerk.made.set(made, { owner: public_metadata?.yoke_owner, at: n });
       const owner = [...clerk.orgs.values()].map(rows => rows.get(created_by)).find(Boolean);
       clerk.orgs.get(made)!.set(created_by, { ...(owner ?? { first: "New", last: "Person", email: "new@example.com" }), role: "org:admin" });
       return Response.json({ id: made, name });
     }
+    const gone = url.pathname.match(/^\/v1\/organizations\/(org_\w+)$/);
+    if (init?.method === "DELETE" && gone) { clerk.deleted.push(gone[1]); clerk.orgs.delete(gone[1]); return Response.json({ deleted: true }); }
     if (init?.method === "POST") { clerk.enrollments++; return Response.json({}, { status: 500 }); }
     const ownPath = url.pathname.match(/^\/v1\/users\/(user_\w+)\/organization_memberships$/);
     if (ownPath) {
       const data = [...clerk.orgs.entries()].filter(([, rows]) => rows.has(ownPath[1]))
-        .map(([id, rows]) => ({ role: rows.get(ownPath[1])!.role, organization: { id, name: clerk.names.get(id) ?? "" } }));
+        .map(([id, rows]) => ({ role: rows.get(ownPath[1])!.role, organization: {
+          id, name: clerk.names.get(id) ?? "", created_at: clerk.made.get(id)?.at ?? 0,
+          public_metadata: clerk.made.get(id)?.owner ? { yoke_owner: clerk.made.get(id)!.owner } : {},
+        } }));
       return Response.json({ data, total_count: data.length });
     }
     const userPath = url.pathname.match(/^\/v1\/users\/(user_\w+)$/);
@@ -455,16 +469,42 @@ describe("own org", () => {
     expect((await call("/api/rooms", { token: await token(user), body: { org, guest_scope: "project" }, from: `198.18.1.${++ip % 250}` })).status).toBe(201);
   });
 
-  it("uses an org the person already owns, and doesn't count someone else's team as theirs", async () => {
-    const theirs = newOrg();
-    clerk.names.set(theirs, "Mine");
-    const user = seat(theirs, "Owner", "org:admin");
-    expect(await (await own(await token(user))).json()).toEqual({ org: theirs, name: "Mine" });
+  it("never picks a team the person runs for others, only the one made for them", async () => {
+    const company = newOrg();
+    clerk.names.set(company, "Hooli");
+    const user = seat(company, "Admin", "org:admin");
+    const made = await (await own(await token(user))).json<{ org: string; name: string }>();
+    expect(made.org).not.toBe(company);
+    expect(made.name).toBe("Yoke project");
+    // The sign-in page's unmarked first team counts as theirs.
+    const first = newOrg();
+    clerk.names.set(first, "Yoke project");
+    const other = seat(first, "First", "org:admin");
+    expect(await (await own(await token(other))).json()).toEqual({ org: first, name: "Yoke project" });
+    // A member, not admin, of someone else's team gets their own.
     const guestOn = newOrg();
+    clerk.names.set(guestOn, "Yoke project");
     const guest = seat(guestOn, "Guest");
-    const made = await (await own(await token(guest))).json<{ org: string }>();
-    expect(made.org).not.toBe(guestOn);
-    expect(clerk.orgs.get(made.org)!.get(guest)!.role).toBe("org:admin");
+    expect((await (await own(await token(guest))).json<{ org: string }>()).org).not.toBe(guestOn);
+  });
+
+  it("two requests at once end on one team and take back the extra", async () => {
+    const user = "user_twice" + ++n;
+    const release = holdClerk();
+    const both = [own(await token(user)), own(await token(user))];
+    await new Promise((r) => setTimeout(r, 50));
+    release();
+    const orgs = await Promise.all(both.map(async (r) => (await (await r).json<{ org: string }>()).org));
+    expect(orgs[0]).toBe(orgs[1]);
+    const left = [...clerk.orgs.entries()].filter(([, rows]) => rows.has(user)).map(([id]) => id);
+    expect(left).toEqual([orgs[0]]);
+  });
+
+  it("says when Clerk won't make a team, apart from an outage", async () => {
+    clerk.refuseCreate = 403;
+    const res = await own(await token("user_refused" + ++n));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "org_refused" });
   });
 
   it("refuses without a sign-in, other methods, and says so when Clerk is down", async () => {

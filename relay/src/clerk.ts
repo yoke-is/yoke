@@ -152,9 +152,15 @@ export async function profile(env: ClerkEnv, user: string): Promise<Person | nul
 /** What a new team is called; the hosted sign-in page names the one it makes the same way. */
 export const OWN_ORG_NAME = "Yoke project";
 
+/** Clerk refused to make an org (organizations off, a per-person limit): asking again won't help. */
+export class OrgRefused extends Error {}
+
+type Org = { id: string; name: string | null; created: number; mine: boolean };
+
 /**
- * An org `user` owns (is admin of), making one with them as its admin when they own none, so a
- * signed-in person can always share a project without being added to anyone's team first.
+ * The org Yoke made for `user` (they are its admin), making one now when there is none, so a
+ * signed-in person can always share a project without being added to anyone's team first. Only an
+ * org made for them counts: one they administer for others (a company's) is never picked.
  */
 export async function ownOrg(env: ClerkEnv, user: string): Promise<{ id: string; name: string | null }> {
   if (!env.CLERK_SECRET_KEY) throw new ClerkUnavailable("no secret key");
@@ -167,23 +173,41 @@ export async function ownOrg(env: ClerkEnv, user: string): Promise<{ id: string;
     } catch {
       throw new ClerkUnavailable("unreachable");
     }
+    if (init.method === "POST" && res.status >= 400 && res.status < 500) throw new OrgRefused(`status ${res.status}`);
     if (!res.ok) throw new ClerkUnavailable(`status ${res.status}`);
     return res.json<any>().catch(() => {
       throw new ClerkUnavailable("unreadable answer");
     });
   };
-  const list = new URL(`/v1/users/${user}/organization_memberships`, api);
-  list.searchParams.set("limit", "100");
-  const memberships: { role?: string; organization?: { id?: unknown; name?: unknown } }[] = (await ask(list)).data ?? [];
-  const named = (o: { id?: unknown; name?: unknown } | undefined) =>
-    typeof o?.id === "string" && /^org_\w+$/.test(o.id)
-      ? { id: o.id, name: typeof o.name === "string" && o.name.trim() ? o.name.trim() : null }
-      : null;
-  for (const m of memberships) {
-    const org = m.role === "org:admin" ? named(m.organization) : null;
-    if (org) return org;
+  // Oldest first, so every caller settles on the same one.
+  const owned = async (): Promise<Org[]> => {
+    const list = new URL(`/v1/users/${user}/organization_memberships`, api);
+    list.searchParams.set("limit", "500");
+    const rows: { role?: string; organization?: Record<string, unknown> }[] = (await ask(list)).data ?? [];
+    return rows
+      .flatMap((m) => {
+        const o = m.organization;
+        if (m.role !== "org:admin" || typeof o?.id !== "string" || !/^org_\w+$/.test(o.id)) return [];
+        const name = typeof o.name === "string" && o.name.trim() ? o.name.trim() : null;
+        const meta = o.public_metadata as { yoke_owner?: unknown } | undefined;
+        const mine = meta?.yoke_owner === user;
+        // The sign-in page's first team carries no mark, only its name.
+        return mine || name === OWN_ORG_NAME ? [{ id: o.id, name, created: Number(o.created_at) || 0, mine }] : [];
+      })
+      .sort((a, b) => a.created - b.created);
+  };
+  const found = (await owned())[0];
+  if (found) return { id: found.id, name: found.name };
+  const made = await ask(new URL("/v1/organizations", api), {
+    method: "POST",
+    body: JSON.stringify({ name: OWN_ORG_NAME, created_by: user, public_metadata: { yoke_owner: user } }),
+  });
+  if (typeof made?.id !== "string" || !/^org_\w+$/.test(made.id)) throw new ClerkUnavailable("unreadable new org");
+  // Two requests at once can each make one: keep the oldest and take back ours if it isn't.
+  const first = (await owned())[0];
+  if (first && first.id !== made.id) {
+    await fetch(new URL(`/v1/organizations/${made.id}`, api), { method: "DELETE", headers, signal: AbortSignal.timeout(5_000) }).catch(() => {});
+    return { id: first.id, name: first.name };
   }
-  const made = named(await ask(new URL("/v1/organizations", api), { method: "POST", body: JSON.stringify({ name: OWN_ORG_NAME, created_by: user }) }));
-  if (!made) throw new ClerkUnavailable("unreadable new org");
-  return made;
+  return { id: made.id, name: OWN_ORG_NAME };
 }

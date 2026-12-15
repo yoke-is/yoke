@@ -5,7 +5,7 @@ import { speech } from "./speech";
 import { deleteAccount } from "./account";
 import { joinResponse } from "./join";
 import { Directory, Mailbox, mail, type MailEnv } from "./mail";
-import { ClerkUnavailable, membership, ownOrg, verifyToken, type ClerkEnv } from "./clerk";
+import { ClerkUnavailable, OrgRefused, membership, ownOrg, verifyToken, type ClerkEnv } from "./clerk";
 import { Room, randomHex } from "./room";
 import { ROOM_QUOTA, ROOM_QUOTA_MESSAGE } from "./quota";
 
@@ -107,6 +107,7 @@ async function ownOrgFor(request: Request, env: Env): Promise<Response> {
     const org = await ownOrg(env, token.user);
     return json({ org: org.id, name: org.name });
   } catch (e) {
+    if (e instanceof OrgRefused) return json({ error: "org_refused" }, 403);
     if (e instanceof ClerkUnavailable) return json({ error: "identity_unavailable" }, 503);
     throw e;
   }
