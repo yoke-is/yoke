@@ -555,6 +555,40 @@ fn stop_key_and_menu(app: &tauri::App, stop: &Arc<stop::Stop>) {
     });
 }
 
+fn bring_forward<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+}
+
+/// ⌘⇧2 from any app: the window takes a screenshot into the message box on screen. While
+/// stopped, or without Screen Recording, Yoke comes forward to say why it can't. A key macOS
+/// refuses (another app holds it) leaves the composer's own screenshot button.
+fn capture_anywhere_key(app: &tauri::App, stop: &Arc<stop::Stop>) {
+    use tauri::{Emitter, Manager};
+    use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+    let s = Arc::clone(stop);
+    let key = app
+        .global_shortcut()
+        .on_shortcut(capture::ANYWHERE_KEY, move |app, _, e| {
+            if e.state != ShortcutState::Pressed {
+                return;
+            }
+            let Some(window) = app.get_webview_window("main") else {
+                return;
+            };
+            if capture::forward_first(s.is_stopped(), capture::screen_access()) {
+                bring_forward(&window);
+            }
+            if let Err(e) = window.emit(capture::ANYWHERE_EVENT, ()) {
+                eprintln!("couldn't start a screenshot from ⌘⇧2: {e}");
+            }
+        });
+    if let Err(e) = key {
+        eprintln!("capture: macOS refused ⌘⇧2 ({e}); the screenshot button still works");
+    }
+}
+
 /// While stopped, nothing new starts; reading, settings and Resume still work.
 fn stopped_refusal(stopped: bool, cmd: &str) -> Option<UiError> {
     let what = stop::refused(cmd).filter(|_| stopped)?;
@@ -3832,16 +3866,22 @@ async fn screenshot_request_access() -> &'static str {
 
 /// Let the person pick a region of the screen; its picture's path, or null if they cancelled.
 /// Fails with kind "screen-denied" when macOS blanked it for want of Screen Recording.
+/// A window in front steps aside first, so the region can be in any app, and Yoke comes
+/// forward again with the picture.
 #[tauri::command]
-async fn screenshot_take() -> R<Option<String>> {
+async fn screenshot_take(window: tauri::WebviewWindow) -> R<Option<String>> {
+    let stepped_aside = window.is_focused().unwrap_or(false) && window.hide().is_ok();
     // one-shot: takes one screenshot
     let shot = tauri::async_runtime::spawn_blocking(capture::take_screenshot)
         .await
         .map_err(|e| UiError {
             kind: "failed".into(),
             message: e.to_string(),
-        })??;
-    match shot {
+        })?;
+    if capture::forward_after(stepped_aside, &shot) {
+        bring_forward(&window);
+    }
+    match shot? {
         capture::Shot::Taken(p) => Ok(Some(p.to_string_lossy().into_owned())),
         capture::Shot::Cancelled => Ok(None),
         capture::Shot::Blank => Err(UiError {
@@ -4189,6 +4229,7 @@ pub fn run() {
                 move || held.is_stopped(),
             );
             stop_key_and_menu(app, &stop);
+            capture_anywhere_key(app, &stop);
             match unblocker::Controller::new(
                 Arc::clone(app.state::<Bridge>().inner()),
                 Arc::clone(app.state::<Arc<Threads>>().inner()),
@@ -4953,6 +4994,24 @@ mod tests {
         assert!(super::stopped_refusal(false, "chat_send").is_none());
         assert!(super::stopped_refusal(true, "chat_history").is_none());
         assert!(super::stopped_refusal(true, "resume_all").is_none());
+    }
+
+    #[test]
+    fn while_stopped_no_screenshot_is_taken_but_screen_recording_can_still_be_set_up() {
+        assert_eq!(
+            super::stopped_refusal(true, "screenshot_take")
+                .unwrap()
+                .message,
+            "Everything is stopped. Resume to take a screenshot."
+        );
+        assert!(super::stopped_refusal(false, "screenshot_take").is_none());
+        for cmd in [
+            "screenshot_access",
+            "screenshot_open_settings",
+            "chat_attach",
+        ] {
+            assert!(super::stopped_refusal(true, cmd).is_none(), "{cmd}");
+        }
     }
 
     #[test]
