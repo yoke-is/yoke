@@ -1,6 +1,13 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+// These tests read an open row's detail; closed rows have tests of their own in panels.test.ts.
+const rows = vi.hoisted(() => ({ allOpen: true }));
+vi.mock("../agentOpen", async () => {
+  const real = await vi.importActual<typeof import("../agentOpen")>("../agentOpen");
+  return { ...real, isOpen: (p: string, c: string) => rows.allOpen || real.isOpen(p, c) };
+});
+
 const call = vi.fn(async (..._a: unknown[]) => null as unknown);
 const app = {
   call,
@@ -42,6 +49,49 @@ describe("agents panel", () => {
     return agentsPanel(p as never);
   }
   const row = (el: HTMLElement, name: string) => [...el.querySelectorAll<HTMLElement>(".agent")].find((r) => r.querySelector(".name")?.textContent === name)!;
+  it("closes each agent to its mark, caret and name; the caret opens today's detail and the choice is kept", async () => {
+    rows.allOpen = false;
+    const saved = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) });
+    try {
+      // app works on a task, so open it would show the task's pill.
+      const { agents } = await import("../agents");
+      agents.briefs.set("p", { tickets: { t1: "yoke-131: Build the panel" }, last_reports: {} });
+      const { chat } = await import("../chat");
+      chat.beadIds.set("p", new Set(["yoke-131"]));
+      let el = await panel();
+      const app1 = row(el, "app");
+      const caret = app1.querySelector<HTMLElement>(".who > .caret")!;
+      expect(caret.getAttribute("aria-expanded")).toBe("false");
+      expect(caret.getAttribute("aria-label")).toBe("app");
+      // Closed: nothing below the name, and no role beside it.
+      expect(app1.querySelector(".task-pill, .now, .peek, .preview, .role, .owner, .voice-line")).toBeNull();
+      app.render.mockClear();
+      click(caret);
+      expect(app.render).toHaveBeenCalled();
+      expect(JSON.parse(saved.get("yoke.agents-open")!)).toEqual(["p:app"]);
+      el = await panel();
+      expect(row(el, "app").querySelector(".caret")!.getAttribute("aria-expanded")).toBe("true");
+      expect(row(el, "app").querySelector(".role")!.textContent).toBe("eng");
+      expect(row(el, "app").querySelector(".task-pill .pill-id")!.textContent).toContain("131");
+      expect(row(el, "app").querySelector(".peek")).not.toBeNull();
+      // Only that agent opened; a new module (as after a restart) reads it back.
+      expect(row(el, "rev").querySelector(".caret")!.getAttribute("aria-expanded")).toBe("false");
+      vi.resetModules();
+      el = await panel();
+      expect(row(el, "app").querySelector(".caret")!.getAttribute("aria-expanded")).toBe("true");
+      click(row(el, "app").querySelector(".caret"));
+      el = await panel();
+      expect(row(el, "app").querySelector(".peek")).toBeNull();
+      // No lines between agents, open or closed.
+      const css = (await import("node:fs")).readFileSync("src/agents.css", "utf8");
+      expect(css).toMatch(/^\.agent \{[^}]*border-bottom: none/m);
+    } finally {
+      rows.allOpen = true;
+      vi.unstubAllGlobals();
+    }
+  });
+
   /** The items in `name`'s ⋯ menu, opened. */
   async function menuOf(name: string) {
     const more = row(await panel(), name).querySelector(".more-btn")!;
