@@ -77,8 +77,10 @@ export function showInChat(project: string, key: string) {
   setView("chat");
 }
 
-/** The @-names drawn as mentions in `p`'s chat: projects, its agents, Plow chats and help. */
-export function knownMentions(p: Project): Mentionable[] {
+/** The @-names drawn as mentions in what `by` writes in `p`'s chat: projects, its agents, Plow
+ *  chats and help. A guest's messages all go to `p`'s Concierge, so only that one is. */
+export function knownMentions(p: Project, by: "host" | "guest" = state.role === "guest" ? "guest" : "host"): Mentionable[] {
+  if (by === "guest") return mentionables([p]);
   return [...mentionables(state.projects), ...cookMentionables(p.id, projectCooks(p)), ...Object.keys(chat.bots.aliases).map((a) => ({ handle: a, project: "", label: `@${a}` })), { handle: "help", project: "", label: HELP }];
 }
 
@@ -86,7 +88,7 @@ export function knownMentions(p: Project): Mentionable[] {
 export function chatView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
   const s = scroller(p.id);
-  const known = knownMentions(p);
+  const known = knownMentions(p, "host");
   const turns = threadTurns(p.id);
   // Jump to the end only for a new message of the human's own; replies arriving
   // while they read further up leave the view where it is.
@@ -296,7 +298,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
     h(
       "div",
       { class: "bubble" },
-      ...markdown(files ? files.body : t.text, (run) => splitMentions(run, known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : agentRuns(p, unwrapPills(beadRuns(p, r.text))))), undefined, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id), p.id),
+      ...markdown(files ? files.body : t.text, (run) => splitMentions(run, t.author.role === "guest" ? knownMentions(p, "guest") : known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : agentRuns(p, unwrapPills(beadRuns(p, r.text))))), undefined, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id), p.id),
       files ? sentAttachmentStrip(files.files) : null,
       mine ? copyButton(() => withImages(p.id, t.text), "Copy message") : null,
       ...(mine ? replyActions(t.id, () => withImages(p.id, t.text), replies) : []),

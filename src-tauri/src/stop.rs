@@ -1097,6 +1097,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "nearby_macs",
     "deploy_inspect",
     "site_deploy_state",
+    // Reads deploys.jsonl and the thumbnails beside it.
+    "products",
     "starter_ci_state",
     // Reads the latest move from the log; moving back is refused.
     "agent_last_move",
