@@ -148,8 +148,10 @@ jobs:
       - run: npm ci
       - name: Install Chromium for layout checks
         run: npx playwright-core install --with-deps chromium
+      # Its 60 cases take about 110-170 s, and a slow runner needs about 260 s; 420 s leaves room
+      # for that inside the job's 10 minutes (setup before this step takes up to 90 s).
       - name: App bar fits with the relay down and up
-        run: python3 scripts/check-ui.py --timeout 180 -- node scripts/check-app-bar-fit.mjs
+        run: python3 scripts/check-ui.py --timeout 420 -- node scripts/check-app-bar-fit.mjs
 
   build-and-test:
     name: build-and-test (${{ matrix.name }})
