@@ -77,9 +77,10 @@ async function signIn() {
   error = null;
   render();
   try {
-    person = await call<Person>("auth_sign_in");
+    // Sharing needs an organization: the relay's sign-in page sets one up before Clerk's consent.
+    person = await call<Person>("auth_sign_in", { prepareOrganization: !!pending?.requireOrganization });
     if (pending?.requireOrganization && !person.org) {
-      error = "Project access is not ready yet. Try again in a moment.";
+      error = "This sign-in didn't include project access. Sign in again and choose an organization if Clerk asks.";
       return;
     }
     welcomeName = shownName(person).split(/\s+/)[0];
