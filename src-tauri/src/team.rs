@@ -1166,6 +1166,32 @@ mod stop_lock_tests {
         assert!(rig.bridge.project_kitchens().unwrap().contains(&p.kitchen));
     }
     #[test]
+    fn stop_targets_say_why_a_running_swarm_may_be_missing() {
+        let rig = Rig::new();
+        let p = rig.project("local", "chef", "/work/chef");
+        let (targets, warning) = rig.bridge.stop_targets().unwrap();
+        assert!(targets.contains(&p.kitchen));
+        assert_eq!(warning, None);
+        std::fs::write(
+            rig.bridge.store().dir().join("project-actions.json"),
+            "broken",
+        )
+        .unwrap();
+        // A project on a host that can't be asked which swarms it runs.
+        rig.project("down", "", "/work/far");
+        let (targets, warning) = rig.bridge.stop_targets().unwrap();
+        assert!(targets.contains(&p.kitchen));
+        let warning = warning.expect("a warning");
+        assert!(
+            warning.contains("Couldn't read Yoke's swarm repair history"),
+            "{warning}"
+        );
+        assert!(
+            warning.contains("Couldn't ask down which swarms it runs"),
+            "{warning}"
+        );
+    }
+    #[test]
     fn emergency_target_lookup_does_not_wait_for_the_provisioning_lock() {
         let rig = Rig::new();
         rig.project("local", "", "/work/chef");
