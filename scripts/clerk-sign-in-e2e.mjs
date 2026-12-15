@@ -68,7 +68,7 @@ export function checkSecret(key) {
 }
 
 /** Must match the clerk-js@N the relay's sign-in page loads (the test checks). */
-const CLERK_JS_MAJOR = 6;
+export const CLERK_JS_MAJOR = 6;
 
 /** Whether a probe ended on the relay's own sign-in page, titled for Yoke, with the Clerk JS major
  *  relay/src/sign-in.ts loads. */
@@ -80,6 +80,7 @@ export function probeVerdict({ url, relay, title, clerk }) {
   if (Number(String(clerk ?? "").split(".")[0]) !== CLERK_JS_MAJOR) return { pass: false, why: `clerk-js ${clerk ?? "never loaded"}, expected ${CLERK_JS_MAJOR}.x` };
   return { pass: true, why: `Yoke sign-in page with clerk-js ${clerk}` };
 }
+
 /** The JWT's claims, or null for an opaque or unreadable token. */
 export function claims(token) {
   const parts = token.split(".");
@@ -105,8 +106,8 @@ const getJson = async (url, init) => {
   try { return JSON.parse(text); } catch { return { error: `HTTP ${r.status}`, error_description: "non-JSON answer" }; }
 };
 
-async function main([mode, email, profile, prefix]) {
-  if (mode === "probe") [email, profile, prefix] = [undefined, email, profile];
+async function main([mode, ...rest]) {
+  const [email, profile, prefix] = mode === "probe" ? [undefined, ...rest] : rest;
   if (!["app", "orgless", "probe"].includes(mode) || !profile || !prefix) {
     console.error("usage: node scripts/clerk-sign-in-e2e.mjs app|orgless <email> <profileDir> <shotPrefix>\n       node scripts/clerk-sign-in-e2e.mjs probe <profileDir> <shotPrefix>");
     return 64;
@@ -217,6 +218,8 @@ async function main([mode, email, profile, prefix]) {
       // A port nothing listens on: the probe never gets as far as the callback.
       const url = authorizeUrl(issuer, client, "http://127.0.0.1:9/callback", b64(crypto.randomBytes(32)), b64(crypto.randomBytes(16)));
       await page.goto(url).catch((e) => log("goto:", e.message));
+      // Read the page only once the browser has settled on the relay; one that never gets there fails.
+      await page.waitForURL((u) => u.origin === new URL(relay).origin, { timeout: 30000 }).catch(() => {});
       await page.waitForFunction(() => window.Clerk?.loaded, null, { timeout: 30000 }).catch(() => {});
       const seen = { url: page.url(), relay, title: await page.title().catch(() => ""), clerk: await page.evaluate(() => window.Clerk?.version).catch(() => undefined) };
       await shot("probe");

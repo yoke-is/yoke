@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 // @ts-expect-error: plain .mjs script without type declarations
-import { authorizeUrl, checkSecret, checkTarget, claims, probeVerdict, SCOPES, verdict, waiveCaptcha, withTestingToken } from "./clerk-sign-in-e2e.mjs";
+import { authorizeUrl, checkSecret, checkTarget, claims, CLERK_JS_MAJOR, probeVerdict, SCOPES, verdict, waiveCaptcha, withTestingToken } from "./clerk-sign-in-e2e.mjs";
 
 const jwt = (body: string) => ["h", Buffer.from(body).toString("base64url"), "s"].join(".");
 
@@ -54,6 +54,7 @@ describe("clerk sign-in e2e harness", () => {
   it("passes a probe only on the relay's own sign-in page with the Clerk JS major the page asks for", () => {
     const page = readFileSync(new URL("../relay/src/sign-in.ts", import.meta.url), "utf8");
     const major = page.match(/@clerk\/clerk-js@(\d+)\//)?.[1];
+    expect(CLERK_JS_MAJOR).toBe(Number(major));
     const relay = "https://relay-staging.yoke.is";
     const good = { url: `${relay}/sign-in?redirect_url=x`, relay, title: "Sign up or log in · Yoke", clerk: `${major}.50.1` };
     expect(probeVerdict(good)).toEqual({ pass: true, why: `Yoke sign-in page with clerk-js ${major}.50.1` });
