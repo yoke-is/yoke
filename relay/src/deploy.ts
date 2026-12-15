@@ -15,6 +15,9 @@ export interface DeployEnv {
   CLOUDFLARE_API_URL?: string;
 }
 
+/** Per person: deploys in a UTC day, and previews live at once. */
+export const DEPLOYS_PER_DAY = 20;
+export const LIVE_PREVIEWS = 10;
 export const MAX_FILES = 2000;
 export const MAX_BUNDLE_BYTES = 10 * 1024 * 1024;
 /** The request body a full bundle needs: its bytes as base64 (4/3), plus each file's path and JSON around it. */
@@ -182,8 +185,10 @@ export async function deploys(request: Request, env: Env, path: string): Promise
 
   const name = await scriptName(person.user, project);
   try {
+    const account = env.CREDITS.get(env.CREDITS.idFromName(person.user));
     if (request.method === "DELETE") {
       await takeDown(env, name);
+      await account.setDeployLive(project, false);
       return json({ ok: true }, 200);
     }
     // Refused before the body is read, so an oversized upload never fills the Worker's memory.
@@ -193,7 +198,16 @@ export async function deploys(request: Request, env: Env, path: string): Promise
     if (length > MAX_BODY_BYTES) return json({ error: "bundle_too_large" }, 413);
     const parsed = await parseBundle(await request.json().catch(() => null));
     if ("error" in parsed) return json({ error: parsed.error, ...(parsed.path ? { path: parsed.path } : {}) }, parsed.status);
-    return json({ url: await upload(env, name, parsed.files) }, 200);
+    const quota = await account.reserveDeploy(project, new Date().toISOString().slice(0, 10));
+    if (!quota.ok) return json({ error: quota.error }, 429);
+    let url: string;
+    try {
+      url = await upload(env, name, parsed.files);
+    } catch (e) {
+      await account.setDeployLive(project, quota.was_live);
+      throw e;
+    }
+    return json({ url }, 200);
   } catch (e) {
     console.error("deploy failed", e instanceof CloudflareError ? e.message : e);
     return json({ error: "cloudflare_failed" }, 502);

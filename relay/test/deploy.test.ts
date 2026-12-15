@@ -2,7 +2,7 @@ import { env } from "cloudflare:test";
 import { importPKCS8, SignJWT } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
-import { MAX_BODY_BYTES, MAX_BUNDLE_BYTES, MAX_FILES, extension, parseBundle, scriptName, typeOf } from "../src/deploy";
+import { DEPLOYS_PER_DAY, LIVE_PREVIEWS, MAX_BODY_BYTES, MAX_BUNDLE_BYTES, MAX_FILES, extension, parseBundle, scriptName, typeOf } from "../src/deploy";
 
 const API = "https://cf.test/client/v4";
 const ACCOUNT = "acct123";
@@ -207,6 +207,40 @@ describe("POST /api/deploys/<project>", () => {
     expect((await call("POST", "p", site())).status).toBe(429);
     expect(limited).toEqual([`deploy:${subject}`]);
     expect(calls).toEqual([]);
+  });
+
+  it("allows DEPLOYS_PER_DAY deploys a day per person, then refuses before Cloudflare", async () => {
+    for (let i = 0; i < DEPLOYS_PER_DAY; i++) expect((await call("POST", "p", site())).status).toBe(200);
+    calls = [];
+    const refused = await call("POST", "p", site());
+    expect(refused.status).toBe(429);
+    expect(await refused.json()).toEqual({ error: "daily_quota" });
+    expect(calls).toEqual([]);
+  });
+
+  it("starts a new count each UTC day", async () => {
+    const account = env.CREDITS.get(env.CREDITS.idFromName(subject));
+    for (let i = 0; i < DEPLOYS_PER_DAY; i++) expect((await account.reserveDeploy("p", "2026-12-14")).ok).toBe(true);
+    expect(await account.reserveDeploy("p", "2026-12-14")).toEqual({ ok: false, error: "daily_quota" });
+    expect(await account.reserveDeploy("p", "2026-12-15")).toEqual({ ok: true, was_live: true });
+  });
+
+  it("keeps at most LIVE_PREVIEWS projects live per person; a takedown frees a place", async () => {
+    for (let i = 0; i < LIVE_PREVIEWS; i++) expect((await call("POST", `p${i}`, site())).status).toBe(200);
+    expect((await call("POST", "p0", site())).status, "a live project deploys again").toBe(200);
+    const refused = await call("POST", "extra", site());
+    expect(refused.status).toBe(429);
+    expect(await refused.json()).toEqual({ error: "live_quota" });
+    expect((await call("DELETE", "p3")).status).toBe(200);
+    expect((await call("POST", "extra", site())).status).toBe(200);
+  });
+
+  it("gives the place back when a new project's upload fails", async () => {
+    for (let i = 0; i < LIVE_PREVIEWS - 1; i++) expect((await call("POST", `p${i}`, site())).status).toBe(200);
+    fail = (path) => (path.endsWith("/assets-upload-session") ? 500 : null);
+    expect((await call("POST", "broken", site())).status).toBe(502);
+    fail = null;
+    expect((await call("POST", "last", site())).status).toBe(200);
   });
 
   it("answers 502 without Cloudflare's details when an upload fails", async () => {
