@@ -586,6 +586,9 @@ const asking = new Set<string>();
 export const PILL_MS = 30_000;
 
 /** Saved memory `key` of `project` for a chat pill: undefined until read (the read redraws). */
+/** The project's saved memories as its pills last read them; a new read is a new list. */
+export const savedMemoryList = (project: string): readonly SavedMemory[] | undefined => forPills.get(project)?.list;
+
 export function savedMemory(project: string, key: string): SavedMemory | undefined {
   const got = forPills.get(project);
   const hit = got?.list.find((m) => m.key === key) ?? got?.list.find((m) => memoryId({ project, source: "saved", storageId: m.key }) === `mem-${key}`);
