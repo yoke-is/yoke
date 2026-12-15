@@ -35,6 +35,9 @@ function macVoices(): Promise<MacVoice[]> {
   return call<MacVoice[]>("tts_voices").then((l) => pickableVoices(l ?? []));
 }
 
+// Numbers each read of the Mac's voices, so an older read never overwrites a newer one.
+let reads = 0;
+
 /** Load the choices and voices once (again a minute after a failure), and AI Enabled every
  *  half minute while menus draw. */
 export function ensureVoices(now = Date.now()) {
@@ -51,22 +54,21 @@ export function ensureVoices(now = Date.now()) {
   }
   if (voices.loading || (voices.choices && voices.list) || now - voices.failedAt < RETRY_MS) return;
   voices.loading = true;
-  Promise.all([call<VoiceChoices>("voices_get"), macVoices()]).then(
-    ([choices, list]) => {
-      voices.choices = choices ?? { voices: {}, speed: { agents: {} } };
-      voices.list = list;
-      voices.loading = false;
-      render();
-    },
-    (e) => {
-      voices.loading = false;
+  const n = ++reads;
+  // Each part applies on its own; only a part that failed is read again.
+  const choices = voices.choices ? Promise.resolve(voices.choices) : call<VoiceChoices>("voices_get");
+  Promise.allSettled([choices, macVoices()]).then(([c, l]) => {
+    voices.loading = false;
+    if (c.status === "fulfilled") voices.choices = c.value ?? { voices: {}, speed: { agents: {} } };
+    if (l.status === "fulfilled" && n === reads) voices.list = l.value;
+    const failed = [c, l].filter((r) => r.status === "rejected");
+    if (failed.length) {
       voices.failedAt = now;
-      console.warn("yoke: read-aloud voices", e);
-    },
-  );
+      console.warn("yoke: read-aloud voices", ...failed.map((r) => (r as PromiseRejectedResult).reason));
+    }
+    render();
+  });
 }
-
-let reads = 0;
 
 /** Read the Mac's voices again, so a voice added or removed since shows as it is. A failed or
  *  overtaken read keeps the list as it was. */

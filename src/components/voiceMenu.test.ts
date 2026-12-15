@@ -179,6 +179,53 @@ describe("read aloud in the agent ⋯ menu", () => {
     expect(document.querySelector(".voice-toggle")).not.toBeNull();
   });
 
+  it("reads with the saved speed while the Mac's voices can't be read", async () => {
+    saved.speed.agents["p/app"] = 1.5;
+    call.mockImplementation(async (...a: unknown[]) => {
+      if (a[0] === "tts_voices") throw { kind: "failed", message: "busy" };
+      if (a[0] === "voices_get") return saved;
+      return null;
+    });
+    const m = await import("../voices");
+    m.ensureVoices();
+    await vi.waitFor(() => expect(m.voices.loading).toBe(false));
+    expect(m.agentVoice("p", "app").rate).toBe(1.5);
+  });
+
+  it("keeps the voice list when a later read fails", async () => {
+    const m = await import("../voices");
+    await panel();
+    const shown = m.voices.list;
+    expect(shown?.length).toBeGreaterThan(0);
+    call.mockImplementation(async () => {
+      throw { kind: "failed", message: "busy" };
+    });
+    await m.refreshVoices();
+    expect(m.voices.list).toBe(shown);
+  });
+
+  it("never lets an older read of the voices overwrite a newer one", async () => {
+    let release!: (v: unknown) => void;
+    let first = true;
+    call.mockImplementation(async (...a: unknown[]) => {
+      if (a[0] === "tts_voices") {
+        if (first) {
+          first = false;
+          return new Promise((r) => (release = r));
+        }
+        return [mac[1]];
+      }
+      if (a[0] === "voices_get") return saved;
+      return null;
+    });
+    const m = await import("../voices");
+    m.ensureVoices();
+    await m.refreshVoices();
+    release(mac);
+    await vi.waitFor(() => expect(m.voices.loading).toBe(false));
+    expect(m.voices.list?.map((v) => v.id)).toEqual(["dan"]);
+  });
+
   it("keeps saving after a save that failed", async () => {
     const m = await import("../voices");
     await panel();
