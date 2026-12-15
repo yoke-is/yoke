@@ -213,9 +213,10 @@ function scroller(id: string): Scroller {
       // A jump to the end fires its scroll event later, by which time an image may have
       // loaded and grown the thread: the reader didn't leave the end, the end moved.
       if (el.scrollTop === made.pinned) return;
-      made.pinned = null;
       made.top = el.scrollTop;
       made.win.atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+      // Still at the end (the thread shrank and the browser moved the view): keep following.
+      made.pinned = made.win.atBottom ? el.scrollTop : null;
     });
     if (typeof ResizeObserver !== "undefined") made.grown = new ResizeObserver(() => {
       if (el.isConnected && made.pinned !== null) pin(made);
