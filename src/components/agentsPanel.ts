@@ -94,7 +94,8 @@ function row(p: Project, a: AgentState): HTMLElement {
   const preview = state.role === "guest" || !opened ? null : agentPreview(p.id, a.name);
   const previewing = !!preview && previewOf(p.id, a.name).length > 0;
   const doing = state.role === "guest" ? guestWorkingLine(a, bead ? beadTitle(p.id, bead) : undefined) : named ? ticketWords(first!, bead!) : workingLine(a, tickets);
-  const line = heldLine(a) || (previewing ? "" : doing);
+  const held = heldLine(a);
+  const line = held || (previewing ? "" : doing);
   const open = liveCook();
   const watching = open?.project === p.id && open.cook === a.name;
   const details = heldDetails(a);
@@ -103,7 +104,7 @@ function row(p: Project, a: AgentState): HTMLElement {
   const hint = preview && !now && !previewing ? h("span", { class: "hint" }, previewFailing(p.id, a.name) ? "Can't read the screen" : "Show the live screen") : null;
   // The line and the preview open the live view; its Take control acts with the host's own sign-ins (D9).
   // Closed, only why the agent is held stays: a person may have to act on it.
-  const peek = !opened ? (heldLine(a) ? now : null) : !preview ? now : withContext(
+  const peek = !opened ? (held ? now : null) : !preview ? now : withContext(
     button([now, hint, preview], () => openLive(p, a.name), "peek"),
     controlContext(`Show ${shown}'s live screen`, p),
   );
