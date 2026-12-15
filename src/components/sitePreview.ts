@@ -33,7 +33,7 @@ async function act(p: Project, s: Preview, busy: "deploying" | "taking_down") {
 /** Read the project's site again, keeping what's shown until the answer comes (the Deploy tab's Refresh). */
 export function reloadPreview(p: Project) {
   const s = previews.get(p.id);
-  if (s && !s.busy && !s.loading) void load(p, s);
+  if (s && !s.busy && !s.loading) { void load(p, s); render(); }
 }
 
 export function sitePreview(p: Project): HTMLElement | null {
