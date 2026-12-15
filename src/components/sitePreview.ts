@@ -2,7 +2,7 @@ import { call, render } from "../app";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
 
-export interface SiteState { local: boolean; site: string | null; live: string | null }
+export interface SiteState { local: boolean; site: string | null; live: string | null; skipped?: string[] }
 export interface DeployEntry { at: number; project: string; action: "deploy" | "take_down"; url?: string; ok: boolean; reason?: string; undo?: string; skipped?: string[] }
 type Busy = "deploying" | "taking_down" | null;
 /** `skipped`: the files the latest deploy left out because they look private. */
@@ -12,7 +12,7 @@ const previews = new Map<string, Preview>();
 async function load(p: Project, s: Preview) {
   s.loading = true;
   render();
-  try { s.value = await call<SiteState>("site_deploy_state", { id: p.id }); s.error = undefined; }
+  try { s.value = await call<SiteState>("site_deploy_state", { id: p.id }); s.skipped = s.value.skipped; s.error = undefined; }
   catch { s.error = "Couldn't read this project's site. Try again."; }
   finally { s.loading = false; render(); }
 }

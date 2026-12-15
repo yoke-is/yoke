@@ -72,6 +72,12 @@ it("keeps the skipped files from the deploy's answer, and drops them on take dow
   await vi.waitFor(() => expect(sitePreview(p)!.querySelector(".deploy-live")).toBeNull());
   expect(sitePreview(p)!.querySelector(".deploy-skipped")).toBeNull();
 });
+it("shows what a preview deployed earlier left out, on a fresh read", async () => {
+  const p = { id: "site-earlier" } as Project;
+  vi.mocked(call).mockResolvedValue({ local: true, site: "dist", live: "https://ydp-4.yoke-is.workers.dev", skipped: ["/secrets/t.txt"] });
+  sitePreview(p);
+  await vi.waitFor(() => expect(sitePreview(p)?.querySelector(".deploy-skipped")?.textContent).toBe("1 file skipped because it looks private: /secrets/t.txt"));
+});
 it("shows a failed read, and reads again when Refresh asks", async () => {
   const p = { id: "site-retry" } as Project;
   vi.mocked(call).mockRejectedValueOnce({ kind: "preparing" }).mockResolvedValue({ local: true, site: "dist", live: null });
