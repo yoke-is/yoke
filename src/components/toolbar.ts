@@ -66,7 +66,10 @@ export function toolbar(): HTMLElement {
     if (v === "board" && needs) toggle.append(needsYouCount(p.id, needs));
   }
   const stepper = needsYouStepper(p.id);
-  if (stepper) toggle.append(stepper);
+  if (stepper) {
+    toggle.append(stepper);
+    toggle.querySelector(".needs-step")?.setAttribute("aria-describedby", "needs-you-position");
+  }
 
   const bar = h(
     "header",

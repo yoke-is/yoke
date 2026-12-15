@@ -17,7 +17,7 @@ function show(project: string, id: string) {
   setView("board");
   openBead(id);
   render();
-  if (asked) document.querySelector<HTMLElement>(`.app-bar [data-step="${asked}"]`)?.focus();
+  if (asked && ["count", "previous", "next"].includes(asked)) document.querySelector<HTMLElement>(`.app-bar [data-step="${asked}"]`)?.focus();
 }
 
 /** What the red count does: opens the first task that needs the person, then each press opens

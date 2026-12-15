@@ -396,6 +396,7 @@ describe("toolbar", () => {
     count.focus();
     count.click();
     expect(document.activeElement?.className).toBe("badge needs-step");
+    expect(document.getElementById(document.activeElement!.getAttribute("aria-describedby")!)?.textContent).toBe("1 of 3");
     byLabel(document.body, "Next task").focus();
     byLabel(document.body, "Next task").click();
     expect([document.activeElement?.getAttribute("aria-label"), document.querySelector(".review-position")?.textContent]).toEqual(["Next task", "2 of 3"]);
