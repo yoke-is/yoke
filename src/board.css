@@ -14,9 +14,11 @@
 }
 
 .board-view .board-main { display: flex; flex: 1; min-height: 0; padding: 16px 22px 18px; gap: 18px; }
+/* The Epics column is shaded, so it reads apart from the task lanes. */
 .board-view .epics {
   flex: none; width: 236px; display: flex; flex-direction: column; gap: 10px;
-  overflow-y: auto; padding: 1px 4px 4px 1px; min-height: 0;
+  overflow-y: auto; padding: 4px 10px 10px; min-height: 0;
+  background: #f1f0ec; border-radius: var(--radius-control);
 }
 .board-view .epics h3, .board-view .lane h3 { margin: 6px 0; font: 600 12.5px/1 system-ui, sans-serif; color: var(--ink); }
 .board-view .epics h3 span, .board-view .lane h3 span { color: var(--ink); font-weight: 500; margin-left: 6px; }
