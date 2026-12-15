@@ -1,7 +1,7 @@
 import { agentRequestControls } from "./agentRequestControls";
 import { agentChatLog, agentChatMac, agentChatMacs, agentPreview, interleaveByTime, projectChatEvents, type AgentChat } from "../agentChatLogic";
 import { chatPreferencePerson } from "../agentChatPreference";
-import { agentReferences } from "./agentReference";
+import { agentReferences, repaintAgentPills } from "./agentReference";
 import { agents, autoRetire } from "../agents";
 import { openLive } from "./liveView";
 import { messageReferences } from "./messageReference";
@@ -42,7 +42,11 @@ import { Trash2 } from "lucide";
 import { memoryPill } from "./memoryReference";
 import { unwrapPills } from "./pillParens";
 import { splitMemoryKeys } from "../memoryLogic";
-import { focusMemory, savedMemory, savedTrail } from "./memoryView";
+import { focusMemory, savedMemory, savedMemoryList, savedTrail } from "./memoryView";
+import { connectionsRunning } from "../stopSignal";
+import { aiStatusNow } from "./listenButton";
+import { readAloudOffered } from "../speech/speaker";
+import type { AgentState } from "../logic";
 import { agentVoice } from "../voices";
 
 // The thread's scroll box and its prompt rail are kept per project: a render re-attaches
@@ -156,18 +160,90 @@ export function chatView(p: Project): HTMLElement {
 /** Keep human reply metadata beside its message while interleaving timestamped agent lines. */
 function chatMessages(p: Project, turns: Turn[], known: Mentionable[], prompts: RailPrompt[]): Node[] {
   const rows: { at: number; node: Node }[] = [];
+  const roster = rosterOf(p);
+  const world = worldKey(p, known, roster);
+  // Anything else changed: every turn is drawn anew.
+  const last = kept.get(p.id)?.world === world ? kept.get(p.id)!.turns : undefined;
+  const now = new Map<string, Kept>();
   for (const t of turns) {
     let at = t.at;
-    for (const node of turn(p, t, known, prompts).childNodes) {
-      const key = node instanceof HTMLElement ? node.dataset.msg : undefined;
-      if (key?.startsWith(`${t.id}#`)) at = t.replies[Number(key.slice(t.id.length + 1))]?.at ?? at;
+    const key = keepTurns.on && settled(t) ? JSON.stringify(t) : null;
+    let k = key === null ? undefined : last?.get(t.id);
+    if (k && k.key === key) repaintAgentPills(p, k.nodes, roster);
+    else {
+      const after: Replay[] = [];
+      k = { key, nodes: [...turn(p, t, known, after).childNodes], after };
+    }
+    if (key !== null) now.set(t.id, k);
+    for (const replay of k.after) replay(prompts);
+    for (const node of k.nodes) {
+      const msgKey = node instanceof HTMLElement ? node.dataset.msg : undefined;
+      if (msgKey?.startsWith(`${t.id}#`)) at = t.replies[Number(msgKey.slice(t.id.length + 1))]?.at ?? at;
       rows.push({ at, node });
     }
   }
   // Routine agent traffic lives in the agent-to-agent chat log; only lines waiting on this viewer stay here.
   const stored = chat.threads.get(p.id) ?? [];
   const asks = agentChatLog(projectChatEvents(stored, chat.viewer, writableAgents(p)));
+  kept.set(p.id, { world, turns: now });
+  for (const id of kept.keys()) if (!state.projects.some((x) => x.id === id)) kept.delete(id);
   return interleaveByTime(rows, asks.map((e) => ({ at: e.at, node: agentMessage(p, e, true) }))).map((r) => r.node);
+}
+
+/** Off rebuilds every turn on each draw, as before turns were kept: for benchmarks (dev/benchThread.mjs). */
+export const keepTurns = { on: true };
+
+/** What a turn's build did besides making nodes, done again each draw it is kept. */
+type Replay = (prompts: RailPrompt[]) => void;
+interface Kept { key: string | null; nodes: Node[]; after: Replay[] }
+/** Each project's settled turns from its last draw, by turn id, and the world they were drawn in.
+ *  A turn is kept only while it and its world are the same; agent pill colours are repainted. */
+const kept = new Map<string, { world: string; turns: Map<string, Kept> }>();
+
+const ids = new WeakMap<object, number>();
+let nextId = 0;
+/** A stand-in for an object's identity in a key: maps the backend sets anew on each change. */
+const identity = (o: object | undefined) => {
+  if (!o) return 0;
+  let n = ids.get(o);
+  if (n === undefined) ids.set(o, (n = ++nextId));
+  return n;
+};
+
+function rosterOf(p: Project): AgentState[] {
+  const status = state.status.get(p.id);
+  return status && typeof status === "object" && "agents" in status ? status.agents : [];
+}
+
+/** Everything outside a turn that its nodes are drawn from, other than agent colours. */
+function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): string {
+  const beadMaps = [chat.beadIds, chat.beadColumns, chat.beadNeedsYou, chat.beadMarks, chat.beadPriority, chat.beadSizes, chat.filedFor];
+  return JSON.stringify([
+    // Image reactions and replies are events elsewhere in the thread. Each change sets a new array.
+    identity(chat.threads.get(p.id)),
+    chat.viewer,
+    state.role,
+    state.projects,
+    Object.keys(chat.bots.aliases),
+    known.map((m) => m.handle),
+    roster.map((a) => [a.name, a.role, a.backend]),
+    agents.aliases[p.id] ?? null,
+    state.projects.map((x) => beadMaps.map((m) => identity(m.get(x.id)))),
+    [...chat.beadReadPending].sort(),
+    identity(savedMemoryList(p.id)),
+    readAloudOffered(aiStatusNow()),
+    connectionsRunning(),
+  ]);
+}
+
+/** A turn with nothing live in it: no clock, wait line or pending help ticket. */
+function settled(t: Turn): boolean {
+  if (pendingTicket(t)) return false;
+  if (t.bot) return !chat.live.has(t.id);
+  // A turn to a project since removed says so only while unanswered, and only in its window.
+  if (!t.posted && !state.projects.some((x) => x.id === t.to)) return t.answered;
+  const wait = isReaction(t) && !t.cancelled ? "answered" : waitState(t, Date.now());
+  return wait === "answered" || wait === "cancelled";
 }
 
 /** One agent line; `cache` keeps each collapsed row's element, so its open state and focus survive redraws. */
@@ -272,7 +348,7 @@ function time(at: number): string {
   return new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
 
-function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]): DocumentFragment {
+function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[]): DocumentFragment {
   const f = document.createDocumentFragment();
   const replies: ReplyThread = {
     events: () => chat.threads.get(p.id) ?? [],
@@ -300,7 +376,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
     ),
   );
   if (!t.posted) {
-    prompts.push({ el: sent, text: t.text, at: t.at, who: mine ? "You" : authorName(t.author) });
+    after.push((prompts) => prompts.push({ el: sent, text: t.text, at: t.at, who: mine ? "You" : authorName(t.author) }));
     f.append(withContext(sent, { kind: "chat-message", project: p.name, id: t.id, from: author, to: t.label, text: t.text }));
   }
   // Who answers: the bot, else that project's Concierge (the label, if its project is gone).
@@ -322,7 +398,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
       state.role === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, `${t.id}#${n}`, summary)) : null,
     );
     f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: withoutTicket(stripMarkers(r.text)) }));
-    if (r.isFinal) readNewReply(`${p.id}:${t.id}@${r.at}`, r.at, `${p.id}:${t.id}#${n}`, () => msg.querySelector(":scope > .reply-body"), () => agentVoice(p.id, who));
+    if (r.isFinal) after.push(() => readNewReply(`${p.id}:${t.id}@${r.at}`, r.at, `${p.id}:${t.id}#${n}`, () => msg.querySelector(":scope > .reply-body"), () => agentVoice(p.id, who)));
   }
   const ticket = pendingTicket(t);
   if (ticket) f.append(helpCard(p, t, ticket));
