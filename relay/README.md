@@ -138,9 +138,10 @@ refuses it. Alerts for one room replace each other on the phone
    not in this room; 4003 the host removed this member; 4004 not a member of the org; 4013 Clerk unreachable (retry); 4005 the host deleted the room (also sent at once, before auth, to a socket that connects after the delete).
    Final, so clients stop reconnecting and say why: 4003, 4004, 4005, and a 4001
    "unauthorized" (a removed member's token now names no member).
-2. The relay answers `{"v":1,"type":"hello","member","role","admitted","host","seq"}`
-   (`role` is `host`, `remote` or `guest`; `host` is the room creator's user id:
-   the `from` of the host's frames),
+2. The relay answers `{"v":1,"type":"hello","member","role","admitted","access"?,"host","seq"}`
+   (`role` is `host`, `remote` or `guest`; `access`, a guest's only, is `owner`,
+   `collaborator` or `viewer`, from the invite they redeemed; `host` is the room
+   creator's user id: the `from` of the host's frames),
    then replays every backlog frame after `since` that this socket may see.
 3. Then send frames `{"v":1,"type":…,"body":"<ciphertext>"}` (body ≤ 256 KiB).
    The relay sets `from` to the socket's Clerk user id (the host's too) and
@@ -150,7 +151,7 @@ refuses it. Alerts for one room replace each other on the phone
 
 | Type | Sent by | Delivered to | Stored |
 |---|---|---|---|
-| `send` | guest | host only | yes |
+| `send` | guest, not a Viewer | host only | yes |
 | `event`, `beads`, `agents`, `ack` | host only | admitted guests and the phone | yes |
 | `ask`, `notify` | host only | the phone, never a guest | yes |
 | `control` | the phone only | host only | yes |
@@ -166,17 +167,25 @@ the host reads `GET /members` once for anyone it missed. The relay has no
 room key, so this frame is plain, and the details sit beside an empty body:
 
 ```json
-{"v":1,"seq":7,"from":"relay","type":"member","body":"","member":"user_2abcDEF","name":"Ada Lovelace","email":"ada@example.com"}
+{"v":1,"seq":7,"from":"relay","type":"member","body":"","member":"user_2abcDEF","name":"Ada Lovelace","email":"ada@example.com","role":"collaborator"}
 ```
 
-`name` and `email` are Clerk's, from the membership lookup. A client can't send a `member` frame (`bad_type`), and `"relay"`
+`name` and `email` are Clerk's, from the membership lookup; `role` is the invite's.
+It is sent again when a member redeems another invite with a different role, and
+that member's open sockets get a new `hello` with the new `access` at once. A client can't send a `member` frame (`bad_type`), and `"relay"`
 is never a member id.
 
 A guest who has redeemed but not been admitted can send `send` frames (the host
 holds them) and receives nothing else; on admit it gets a second `hello` with
 `admitted: true` and the backlog. A refused frame gets
-`{"v":1,"type":"error","error":"bad_type"|"bad_body"|"host_only"|"remote_only"|"not_admitted"|"held_full"}`;
+`{"v":1,"type":"error","error":"bad_type"|"bad_body"|"host_only"|"remote_only"|"not_admitted"|"held_full"|"viewer"}`;
 a held member may have at most 20 `send` frames waiting.
+
+Roles: the relay can't read sealed frames, so it holds a Viewer to `presence` and
+`yjs` (a Viewer's app asks for canvases over `yjs`), and the host's app, which
+holds the room key, enforces the rest: it takes only a Viewer's canvas reads
+(`sync1`, `list`), refuses a Viewer's messages, and puts back any canvas element a
+Collaborator deletes. An Owner guest may do everything a guest can.
 
 The backlog keeps the last 500 frames or 24 hours, whichever is smaller, with
 `yjs` updates counted apart: the last 500 of them, so a burst of canvas edits
