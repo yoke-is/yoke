@@ -974,6 +974,9 @@ async fn remove_project(
         // Its chat stops going to Sparkle, and what was kept from it goes too.
         let _ = b.set_sparkle(&id, false);
         memory_store::forget_everywhere(b.store().dir(), &id);
+        if let Err(e) = library::forget_project(b.store().dir(), &id) {
+            eprintln!("yoke: couldn't delete the removed project's Library: {e}");
+        }
         // The project is gone either way; stale names only take a little space.
         let _ = agents::forget_project(b.store(), &id);
         if let Err(e) = owners::forget_project(b.store(), &id) {
