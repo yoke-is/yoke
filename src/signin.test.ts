@@ -96,7 +96,7 @@ describe("sign-in", () => {
     click(roomFacts({ ...project, id: "p9" }, "t-1"), "Copy invite link");
     if (signInOverlay()) await signInFromStep("Sign in to share the Site project");
     await settle();
-    expect(app.call).toHaveBeenCalledWith("room_invite", { id: "p9", bead: "t-1", role: "collaborator" });
+    expect(app.call).toHaveBeenCalledWith("room_invite", { id: "p9", name: "Site", bead: "t-1", role: "collaborator" });
     expect(copy).toHaveBeenCalled();
     expect(roomFacts({ ...project, id: "p9" }, "t-1").querySelector(".room-note")!.textContent).toContain("It opens on t-1 and its canvases.");
   });

@@ -8,7 +8,7 @@ export const DOWNLOAD_URL = "https://github.com/yoke-is/yoke/releases/latest/dow
 interface JoinWindow {
   location: { hash: string; pathname: string; origin: string };
   history: { replaceState(data: unknown, unused: string, url: string): void };
-  document: { getElementById(id: string): { hidden: boolean; href: string; value: string } | null };
+  document: { getElementById(id: string): { hidden: boolean; href: string; textContent: string | null } | null };
 }
 
 /** Runs in the browser; it is embedded in the page with Function.prototype.toString. */
@@ -24,7 +24,23 @@ export function joinPage(w: JoinWindow): void {
     return;
   }
   d.getElementById("open")!.href = "yoke://join/" + room + "#" + frag;
-  d.getElementById("link")!.value = w.location.origin + "/join/" + room + "#" + frag;
+  // The project's name, as the host's app put it in the link. It is shown as
+  // text only, so a hand-made link can't add markup.
+  var name = "";
+  var raw = (frag.match(/(?:^|&)n=([^&]*)/) || [])[1] || "";
+  try {
+    name = decodeURIComponent(raw);
+  } catch (e) {
+    name = "";
+  }
+  name = Array.from(name.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\s+/g, " ").trim())
+    .slice(0, 40)
+    .join("")
+    .trim();
+  var mark = d.getElementById("mark")!;
+  mark.textContent = name ? Array.from(name)[0].toUpperCase() : "";
+  mark.hidden = !name;
+  d.getElementById("name")!.textContent = name || "a Yoke project";
   d.getElementById("invite")!.hidden = false;
 }
 
@@ -36,33 +52,26 @@ const html = `<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>Join a Yoke room</title>
+<title>Join a Yoke project</title>
 <style>
   body { font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; margin: 0; background: #faf9f6; color: #1d1d1b; }
   main { max-width: 34rem; margin: 12vh auto; padding: 0 1.5rem; }
   h1 { font-size: 1.6rem; margin: 0 0 .5rem; }
   a.button { display: inline-block; padding: .65rem 1.1rem; border-radius: .5rem; background: #1d1d1b; color: #fff; text-decoration: none; margin: .5rem .5rem .5rem 0; }
   a.button.secondary { background: transparent; color: #1d1d1b; border: 1px solid #1d1d1b; }
-  input { width: 100%; box-sizing: border-box; font: 13px ui-monospace, Menlo, monospace; padding: .5rem; border: 1px solid #ccc; border-radius: .4rem; }
-  ol { padding-left: 1.2rem; }
-  .muted { color: #6b6b66; font-size: .9rem; }
+  .lede { font-size: 1.1rem; margin: 0 0 .6rem; color: #6b6b66; }
+  .project { display: flex; align-items: center; gap: .75rem; font-size: 1.8rem; font-weight: 600; margin: 0 0 1.5rem; overflow-wrap: anywhere; }
+  .mark { flex: none; display: grid; place-items: center; width: 2.6rem; height: 2.6rem; border-radius: .6rem; background: #1d1d1b; color: #faf9f6; font-size: 1.3rem; }
+  .mark[hidden] { display: none; }
 </style>
 </head>
 <body>
 <main>
   <section id="invite" hidden>
-    <h1>You're invited to a Yoke room</h1>
-    <p>Someone shared their Yoke project with you. You'll chat with their agents together.</p>
+    <p class="lede">You're invited to:</p>
+    <h1 class="project"><span class="mark" id="mark" aria-hidden="true" hidden></span><span id="name"></span></h1>
     <a class="button" id="open" href="#">Open in Yoke</a>
     <a class="button secondary" href="${DOWNLOAD_URL}">Download Yoke for Mac</a>
-    <h2>If Open in Yoke does nothing</h2>
-    <ol>
-      <li>Download and open Yoke.</li>
-      <li>Choose <b>Join with a link</b>.</li>
-      <li>Paste this link:</li>
-    </ol>
-    <input id="link" readonly aria-label="Invite link">
-    <p class="muted">This link works once. Keep it to yourself; whoever uses it first joins the room.</p>
   </section>
   <section id="missing" hidden>
     <h1>This invite link is incomplete</h1>

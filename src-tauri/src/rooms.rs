@@ -413,12 +413,13 @@ impl Rooms {
     }
 
     /// A single-use invite link for the room (it carries the room key), opening on
-    /// `bead`'s card when given.
+    /// `bead`'s card when given, and naming the project `name` for the join page.
     pub fn invite(
         &self,
         project: &str,
         bead: Option<&str>,
         role: crate::room::RoomRole,
+        name: Option<&str>,
     ) -> Result<String, String> {
         if let Some(b) = bead {
             crate::beads::check_bead_id(b).map_err(|e| e.to_string())?;
@@ -427,6 +428,7 @@ impl Rooms {
             let link = api.invite(role).and_then(|(id, secret)| {
                 h.add_invite(&id);
                 room::invite_link_on(&h.room, &secret, bead)
+                    .map(|l| room::invite_link_named(l, name.unwrap_or_default()))
             });
             (link, Vec::new())
         })
