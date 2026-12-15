@@ -3,6 +3,7 @@
 // sessions outside kitchen. Yoke keeps folder paths only; the CLIs own every login.
 import { settingsHelp } from "./settingsDetails";
 import type { Call } from "./settings";
+import { agentTypeIcon } from "./components/agentTypeIcon";
 
 export interface Window {
   name: string;
@@ -113,7 +114,7 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
   return h(
     "li",
     { class: "account" },
-    h("div", { class: "account-head" }, h("b", {}, a.label), h("span", { class: "tag" }, a.provider === "claude" ? "Claude" : "Codex"), who ? h("span", { class: "muted" }, who) : null),
+    h("div", { class: "account-head" }, agentTypeIcon(a.provider), h("b", {}, a.label), h("span", { class: "tag" }, a.provider === "claude" ? "Claude" : "Codex"), who ? h("span", { class: "muted" }, who) : null),
     a.warning ? h("p", { class: "warn" }, a.warning) : null,
     a.duplicate_of ? h("p", { class: "warn" }, `Looks like a duplicate of ${a.duplicate_of}.`) : null,
     meters,
