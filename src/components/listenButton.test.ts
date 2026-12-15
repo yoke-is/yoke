@@ -74,6 +74,28 @@ describe("listenButton", () => {
     expect(spoken()[0][1]).toMatchObject({ voice: "dan", rate: 1.5 });
   });
 
+  it("still reads, in the default voice, when the saved voices never load", async () => {
+    const { listenButton } = await load(ON);
+    const { agentVoice } = await import("../voices");
+    vi.useFakeTimers();
+    try {
+      app.call.mockImplementation(async (cmd: string) => {
+        if (cmd === "ai_status") return ON;
+        if (cmd === "tts_charge") return { status: "ok", balance_units: 1 };
+        if (cmd === "voices_get" || cmd === "tts_voices") return new Promise(() => {});
+        return null;
+      });
+      const button = listenButton("p:t#0", () => body("Hi."), () => agentVoice("p", "app"))!;
+      document.body.append(button);
+      button.click();
+      await vi.advanceTimersByTimeAsync(2000);
+      await vi.waitFor(() => expect(spoken()).toHaveLength(1));
+      expect(spoken()[0][1]).toMatchObject({ voice: null, rate: 1 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows Listen once AI Enabled is on with active credits", async () => {
     const { listenButton } = await load(ON);
     const button = listenButton("p:t#0", () => body("Hi."))!;
