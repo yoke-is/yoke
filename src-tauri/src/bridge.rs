@@ -21,6 +21,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long Stop waits for a host to say which swarms it runs. A host that misses it is named
+/// in Stop's warning, so a slow or sleeping Mac doesn't hold up the global stop.
+pub const STOP_LIST_TIMEOUT: Duration = Duration::from_secs(5);
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(20);
 const SSH_UNREACHABLE: i32 = 255;
 /// Exit code the remote wrapper uses when the project folder is missing.
@@ -465,6 +468,11 @@ impl KitchenBridge {
 
     /// Absolute tool paths on `host`, resolving and caching remote ones on first use.
     pub fn tools(&self, host: &str) -> Result<ToolPaths> {
+        self.tools_within(host, RESOLVE_TIMEOUT)
+    }
+
+    /// `tools`, looking them up within `timeout` when this host's aren't known yet.
+    fn tools_within(&self, host: &str, timeout: Duration) -> Result<ToolPaths> {
         self.no_guest()?;
         if host == LOCAL {
             return Ok(self.config.lock().unwrap().tools.clone());
@@ -474,7 +482,7 @@ impl KitchenBridge {
                 return Ok(t.clone());
             }
         }
-        let out = self.ssh(host, RESOLVE_SCRIPT, RESOLVE_TIMEOUT)?;
+        let out = self.ssh(host, RESOLVE_SCRIPT, timeout)?;
         if !out.success() {
             return Err(BridgeError::Failed(format!(
                 "resolving tools on {host}: {}",
@@ -946,6 +954,14 @@ impl KitchenBridge {
     /// `project_kitchens`, plus why that list may be missing a running swarm: a host that
     /// couldn't say which swarms it runs, or repair history that couldn't be read.
     pub fn stop_targets(&self) -> std::result::Result<(Vec<KitchenRef>, Option<String>), String> {
+        self.stop_targets_within(STOP_LIST_TIMEOUT)
+    }
+
+    /// `stop_targets`, giving each host `list_timeout` to list its swarms.
+    pub(crate) fn stop_targets_within(
+        &self,
+        list_timeout: Duration,
+    ) -> std::result::Result<(Vec<KitchenRef>, Option<String>), String> {
         let mut problems: Vec<String> = Vec::new();
         let mut unasked: Vec<String> = Vec::new();
         let projects = self
@@ -959,26 +975,46 @@ impl KitchenBridge {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        let needs_lookup = |p: &Project| p.kitchen.name.is_empty() || pending.contains(&p.id);
+        let mut to_ask: Vec<&str> = Vec::new();
+        for p in projects.iter().filter(|p| needs_lookup(p)) {
+            if !to_ask.contains(&p.kitchen.host.as_str()) {
+                to_ask.push(&p.kitchen.host);
+            }
+        }
+        // All at once, so several slow hosts cost one deadline, not one each.
+        // one-shot: one listing per host, each bounded by `list_timeout`.
+        let listed: Vec<Result<Vec<KitchenInfo>>> = std::thread::scope(|scope| {
+            let asks: Vec<_> = to_ask
+                .iter()
+                .map(|host| scope.spawn(move || self.list_kitchens_by(host, list_timeout)))
+                .collect();
+            asks.into_iter()
+                .map(|ask| {
+                    ask.join()
+                        .unwrap_or_else(|_| Err(BridgeError::Failed("listing panicked".into())))
+                })
+                .collect()
+        });
         let mut hosts = std::collections::BTreeMap::new();
+        for (host, kitchens) in to_ask.iter().zip(listed) {
+            let kitchens = kitchens.unwrap_or_else(|e| {
+                eprintln!("yoke: Stop couldn't list the swarms on {host}: {e}");
+                unasked.push(if *host == LOCAL {
+                    "this Mac".to_string()
+                } else {
+                    host.to_string()
+                });
+                Vec::new()
+            });
+            hosts.insert(host.to_string(), kitchens);
+        }
         for p in &projects {
             if !p.kitchen.name.is_empty() && !out.contains(&p.kitchen) {
                 out.push(p.kitchen.clone());
             }
-            if p.kitchen.name.is_empty() || pending.contains(&p.id) {
-                let kitchens = hosts.entry(p.kitchen.host.clone()).or_insert_with(|| {
-                    self.list_kitchens(&p.kitchen.host).unwrap_or_else(|e| {
-                        eprintln!(
-                            "yoke: Stop couldn't list the swarms on {}: {e}",
-                            p.kitchen.host
-                        );
-                        unasked.push(if p.kitchen.host == LOCAL {
-                            "this Mac".to_string()
-                        } else {
-                            p.kitchen.host.clone()
-                        });
-                        Vec::new()
-                    })
-                });
+            if needs_lookup(p) {
+                let kitchens = hosts.get(&p.kitchen.host).map(Vec::as_slice).unwrap_or(&[]);
                 let mut found = false;
                 for k in kitchens.iter().filter(|k| k.running) {
                     let matches = !p.folder.is_empty()
@@ -1040,7 +1076,30 @@ impl KitchenBridge {
     }
 
     pub fn list_kitchens(&self, host: &str) -> Result<Vec<KitchenInfo>> {
-        parse_kitchens(&self.kitchen_call(host, "", &["ls"])?)
+        self.list_kitchens_within(host, CALL_TIMEOUT)
+    }
+
+    fn list_kitchens_within(&self, host: &str, timeout: Duration) -> Result<Vec<KitchenInfo>> {
+        parse_kitchens(&self.kitchen_call_within(host, "", &["ls"], timeout)?)
+    }
+
+    /// `list_kitchens` with one deadline for all of it: finding the host's tools, if they
+    /// aren't known yet, and then the listing, in whatever time is left.
+    fn list_kitchens_by(&self, host: &str, budget: Duration) -> Result<Vec<KitchenInfo>> {
+        let deadline = Instant::now() + budget;
+        let left = || deadline.saturating_duration_since(Instant::now());
+        let tools = self.tools_within(host, left().min(RESOLVE_TIMEOUT))?;
+        // The listing would look again for a missing tool, with a deadline of its own.
+        if host != LOCAL && tools.kitchen.is_none() {
+            return Err(BridgeError::MissingTool(format!("kitchen on {host}")));
+        }
+        let remaining = left();
+        if remaining.is_zero() {
+            return Err(BridgeError::Timeout(format!(
+                "{host}: finding its tools used the time to list its swarms"
+            )));
+        }
+        self.list_kitchens_within(host, remaining)
     }
 
     /// Plan usage that the cooks of this Mac's running kitchens report, as `(account, rate_limits)`:
@@ -3156,6 +3215,13 @@ while [ "$1" != "--" ]; do shift; done
 shift
 host="$1"
 if [ "$host" = down ]; then echo "ssh: connect to host down: timed out" >&2; exit 255; fi
+# Hosts named slow… never answer, like a Mac that's asleep or on a bad link.
+case "$host" in slow*) exec sleep 60 ;; esac
+# Answers once, with no tools, and never again.
+if [ "$host" = bare ]; then
+  [ -e {home}/bare-asked ] && exec sleep 60
+  : >{home}/bare-asked; exit 0
+fi
 shift
 HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
 "#,
@@ -5023,5 +5089,69 @@ esac
     fn title_cases_kitchen_names() {
         assert_eq!(title_case("yoke"), "Yoke");
         assert_eq!(title_case(""), "");
+    }
+
+    #[test]
+    fn stop_names_hosts_too_slow_to_list_their_swarms_without_waiting_for_the_call_timeout() {
+        let rig = Rig::new();
+        let near = rig.project("local", "chef", "/work/chef");
+        // `slow`'s tools are known, so only its listing waits; `slow2`'s aren't, so finding
+        // them waits too, within the same deadline.
+        let tools = rig.bridge.config.lock().unwrap().remote_tools["box"].clone();
+        rig.bridge
+            .config
+            .lock()
+            .unwrap()
+            .remote_tools
+            .insert("slow".into(), tools);
+        let a = rig.project("slow", "", "/work/a");
+        let b = rig.project("slow2", "", "/work/b");
+        // A host that answers still has its swarm found by folder alongside the slow ones.
+        let fast = rig.project("box", "", "/work/chef");
+        let started = std::time::Instant::now();
+        let (targets, warning) = rig
+            .bridge
+            .stop_targets_within(Duration::from_millis(500))
+            .unwrap();
+        let took = started.elapsed();
+        // Both hosts are asked at once, each within the deadline: far short of CALL_TIMEOUT.
+        assert!(took < Duration::from_secs(10), "took {took:?}");
+        for k in [&near.kitchen, &a.kitchen, &b.kitchen] {
+            assert!(targets.contains(k), "{k:?} in {targets:?}");
+        }
+        let found = KitchenRef {
+            host: "box".into(),
+            name: "chef".into(),
+        };
+        assert!(targets.contains(&found), "{targets:?}");
+        assert!(
+            !targets.contains(&fast.kitchen),
+            "found, so not kept unresolved"
+        );
+        assert_eq!(
+            warning.as_deref(),
+            Some("Couldn't ask slow and slow2 which swarms they're running.")
+        );
+        assert!(STOP_LIST_TIMEOUT < CALL_TIMEOUT);
+    }
+
+    #[test]
+    fn stop_looks_once_for_the_tools_of_a_host_without_kitchen() {
+        let rig = Rig::new();
+        let bare = rig.project("bare", "", "/work/a");
+        let started = std::time::Instant::now();
+        let (targets, warning) = rig
+            .bridge
+            .stop_targets_within(Duration::from_secs(2))
+            .unwrap();
+        let took = started.elapsed();
+        assert!(rig.dir.path().join("bare-asked").exists());
+        // A second lookup would get RESOLVE_TIMEOUT, outside Stop's deadline.
+        assert!(took < Duration::from_secs(10), "took {took:?}");
+        assert!(targets.contains(&bare.kitchen), "{targets:?}");
+        assert_eq!(
+            warning.as_deref(),
+            Some("Couldn't ask bare which swarms it's running.")
+        );
     }
 }
