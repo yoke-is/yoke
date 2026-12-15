@@ -198,7 +198,7 @@ function addAgentForm(p: Project): HTMLElement {
       addClaudeAccount,
       "type-tile type-account",
     );
-    accountTile.setAttribute("aria-label", "Add a Claude account");
+    accountTile.setAttribute("aria-label", "Claude account: Sign in");
     accountTile.setAttribute("aria-description", "Sign in to another plan");
     kinds.push(h("li", {}, accountTile));
   }

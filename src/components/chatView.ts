@@ -428,7 +428,7 @@ function facts(p: Project): HTMLElement {
   );
   const saved = scroller(p.id);
   const details = h("details", { class: "project-facts" }, h("summary", {}, "Project details"), content);
-  details.open = saved.factsOpen || canInit;
+  details.open = saved.factsOpen || beads === false || (beads !== undefined && typeof beads === "object");
   details.addEventListener("toggle", () => { if (details.isConnected) saved.factsOpen = details.open; });
   return details;
 }

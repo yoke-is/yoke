@@ -1020,3 +1020,9 @@ describe("toolbar", () => {
     expect([withText(bar, "Invite people"), withText(bar, "Add agent")]).toEqual([undefined, undefined]);
   });
 });
+
+ it("does not expose host machine metadata in the guest toolbar tooltip", async () => {
+  app.state.role = "guest";
+  const bar = (await import("./toolbar")).toolbar();
+  expect(bar.querySelector(".meta")?.getAttribute("title")).toBeNull();
+ });
