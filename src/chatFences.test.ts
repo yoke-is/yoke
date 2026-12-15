@@ -11,6 +11,8 @@ const cases = JSON.parse(readFileSync(new URL("../test-fixtures/chat-fences.json
 }[];
 
 it.each(cases)("$name", ({ text, drawn }) => {
-  const alts = parseMarkdown(text).flatMap((b) => (b.kind === "image" ? [b.alt] : []));
-  expect(alts).toEqual(drawn);
+  const images = parseMarkdown(text).flatMap((b) => (b.kind === "image" ? [b] : []));
+  expect(images.map((b) => b.alt)).toEqual(drawn);
+  // The source is the line's own data URL, as chat.rs's data range must be.
+  for (const b of images) expect(text).toContain(`![${b.alt}](${b.src})`);
 });
