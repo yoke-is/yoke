@@ -1,13 +1,16 @@
 // The top-of-window warning when a Claude or Codex account nears a plan limit: which account,
 // which window, and what happens next in plain words. Readings come from Settings → Accounts'
 // meters, so this says nothing an account's meter doesn't show.
-import { span, type AccountView, type Window } from "./accounts";
+import { span, spendWindow, type AccountView, type Window } from "./accounts";
+import { toUiError } from "./logic";
 
 export type LimitLevel = "info" | "warn" | "danger";
 
 export interface LimitBanner {
   level: LimitLevel;
   text: string;
+  /** The account limit-paused agents are moving to; set only when Yoke can move them there. */
+  moveTo?: string;
 }
 
 /** Use at which the banner turns blue, yellow and red. */
@@ -20,10 +23,11 @@ export const LIMIT_LEVELS: [number, LimitLevel][] = [
 const WINDOW_NAMES: Record<string, string> = { "5h": "5-hour", "7d": "weekly" };
 const PROVIDER: Record<AccountView["provider"], string> = { claude: "Claude", codex: "Codex" };
 
-/** An account's most-used window that hasn't reset since it was read. */
+/** An account's most-used window that hasn't reset since it was read, its monthly spend included. */
 export function worstWindow(a: AccountView, nowSec: number): Window | null {
   let worst: Window | null = null;
-  for (const w of a.meter?.windows ?? []) if (w.resets_at > nowSec && (!worst || w.used_percent > worst.used_percent)) worst = w;
+  const spend = spendWindow(a);
+  for (const w of [...(a.meter?.windows ?? []), ...(spend ? [spend] : [])]) if (w.resets_at > nowSec && (!worst || w.used_percent > worst.used_percent)) worst = w;
   return worst;
 }
 
@@ -46,11 +50,12 @@ export function limitBanner(accounts: AccountView[], nowSec: number): LimitBanne
   const pct = Math.min(100, Math.round(w.used_percent));
   const head = `${kind} account “${a.label}” is at ${pct}% of its ${WINDOW_NAMES[w.name] ?? w.name} limit.`;
   // Kitchen un-pauses an agent only when someone releases or prompts it, not when the limit resets.
-  const resets = `${RESETS}${span(w.resets_at - nowSec)}.`;
+  // A spend cap's month has no reset time Yoke can read, so it gets no countdown.
+  const resets = Number.isFinite(w.resets_at) ? ` ${RESETS}${span(w.resets_at - nowSec)}.` : "";
   const next =
     level === "info"
-      ? `Agents keep working; at 100% they pause until someone resumes them. ${resets}`
-      : `Agents on it pause at 100% and stay paused until someone resumes them. ${resets}`;
+      ? `Agents keep working; at 100% they pause until someone resumes them.${resets}`
+      : `Agents on it pause at 100% and stay paused until someone resumes them.${resets}`;
   const other = otherAccount(accounts, a, nowSec, level === "info" ? "hint" : "stop");
   return { level, text: `${head} ${next} ${other}` };
 }
@@ -68,10 +73,7 @@ export function announcement(b: LimitBanner | null): string {
  * Accounts in `full` have cooks paused on a limit, so they have no room whatever they read. */
 function otherAccount(accounts: AccountView[], a: AccountView, nowSec: number, none: "hint" | "stop", full: Set<string> = new Set()): string {
   const kind = PROVIDER[a.provider];
-  // One with no reading yet is unknown, not empty.
-  const others = accounts.filter((o) => o.id !== a.id && o.provider === a.provider && o.logged_in && !full.has(o.id));
-  const roomy = others.find((o) => o.meter && (worstWindow(o, nowSec)?.used_percent ?? 0) < 80);
-  const unread = others.find((o) => !o.meter);
+  const { others, roomy, unread } = roomFor(accounts, a, nowSec, full);
   if (roomy) return `“${roomy.label}” is also signed in and has room.`;
   if (unread) return `“${unread.label}” is also signed in; its usage isn't known yet.`;
   if (none === "hint") {
@@ -82,6 +84,17 @@ function otherAccount(accounts: AccountView[], a: AccountView, nowSec: number, n
   return `There's no other ${kind} account with room, so Yoke will stop working soon. Add one in Settings → Accounts.`;
 }
 
+/** Other signed-in accounts of `a`'s kind, with one that has room and one whose usage isn't known yet. */
+function roomFor(accounts: AccountView[], a: AccountView, nowSec: number, full: Set<string>): { others: AccountView[]; roomy?: AccountView; unread?: AccountView } {
+  // One with no reading yet is unknown, not empty.
+  const others = accounts.filter((o) => o.id !== a.id && o.provider === a.provider && o.logged_in && !full.has(o.id));
+  return {
+    others,
+    roomy: others.find((o) => o.meter && (worstWindow(o, nowSec)?.used_percent ?? 0) < 80),
+    unread: others.find((o) => !o.meter),
+  };
+}
+
 /** A cook kitchen reports as paused: its pause reason and the account it runs on. */
 export interface PausedCook {
   paused: string;
@@ -90,6 +103,15 @@ export interface PausedCook {
   account?: string | null;
   /** The kitchen's host when it isn't this Mac; its usual login is that host's, not this Mac's. */
   host?: string | null;
+  /** Its project and name, to match the agents Yoke's watcher leaves alone. */
+  project?: string;
+  name?: string;
+}
+
+/** An agent Yoke's watcher won't move on its own: its last move failed, or a person moved it back. */
+export interface HeldCook {
+  project: string;
+  cook: string;
 }
 
 /** Kitchen's pause text starts with the CLI's error type ("rate_limit: You've hit…"), or is that
@@ -114,7 +136,7 @@ function loginName(c: PausedCook): string {
 
 /** The red banner when kitchen has paused cooks on a limit; it outranks the usage banner, since
  * a spend limit shows nowhere else. Null when no cook is paused on one. */
-export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec: number): LimitBanner | null {
+export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec: number, held: HeldCook[] = []): LimitBanner | null {
   const hit = cooks.filter(isLimit);
   if (!hit.length) return null;
   const c = hit[0];
@@ -126,5 +148,55 @@ export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec
   const waiting = same === 1 ? "1 agent on it is paused until someone resumes it" : `${same} agents on it are paused until someone resumes them`;
   const head = `Agents paused: “${label}” hit its limit. ${waiting}.`;
   const others = hit.length > same ? ` ${hit.length - same} more paused on other accounts.` : "";
-  return { level: "danger", text: `${head}${others}${a ? ` ${otherAccount(accounts, a, nowSec, "stop", new Set(hit.map(keyOf)))}` : ""}` };
+  if (!a) return { level: "danger", text: `${head}${others}` };
+  const full = new Set(hit.map(keyOf));
+  // Yoke moves only Claude agents; a Codex agent's conversation stays with its own login.
+  const room: { roomy?: AccountView; unread?: AccountView } = a.provider === "claude" ? roomFor(accounts, a, nowSec, full) : {};
+  const to = room.roomy ?? room.unread;
+  if (to) {
+    const isHeld = (x: PausedCook) => held.some((h) => h.project === x.project && h.cook === x.name);
+    // The watcher moves only Claude agents it isn't holding; when none is left, only the button moves them.
+    const waits = hit.filter((x) => providerOf(x) === "claude").every(isHeld);
+    const next = waits
+      ? `Yoke won't move them on its own after a failed move or a Move back: press Move paused agents to move them to “${to.label}”.`
+      : `Yoke is moving its agents to “${to.label}”, one at a time.`;
+    return { level: "danger", text: `${head}${others} ${next}`, moveTo: to.label };
+  }
+  return { level: "danger", text: `${head}${others} ${otherAccount(accounts, a, nowSec, "stop", full)}` };
+}
+
+/** The latest move of a limit-paused agent, as the core's `agent_last_move` gives it. */
+export interface LastMove {
+  at: number;
+  project: string;
+  cook: string;
+  from: string;
+  from_label: string;
+  to: string;
+  to_label: string;
+  /** The replacement's name, when one took over under a new name. */
+  renamed?: string;
+}
+
+/** How long after a move the banner offers Move back. */
+const MOVED_FOR_SEC = 24 * 3600;
+
+/** The line above Move back, for a day after the move; null when there is none to offer. */
+export function movedLine(last: LastMove | null, nowSec: number): string | null {
+  if (!last || nowSec - last.at > MOVED_FOR_SEC) return null;
+  const moved = `Yoke moved ${last.cook} from “${last.from_label}” to “${last.to_label}” when “${last.from_label}” hit its limit.`;
+  return last.renamed ? `${moved} It continues there as ${last.renamed}.` : moved;
+}
+
+const MOVE_FAILED = "Yoke couldn't move the agent";
+
+/**
+ * What a failed Move paused agents or Move back press says under its button: the core's own
+ * plain-words reason, or the stop's refusal; anything else is raw output, so it gets a plain line.
+ */
+export function moveProblem(e: unknown): string {
+  const { kind, message } = toUiError(e);
+  if (kind === "stopped") return message;
+  const text = message.replace(/^command failed: /, "");
+  return text.startsWith(MOVE_FAILED) ? text : `${MOVE_FAILED}. Look at the agent in its project, then try again.`;
 }

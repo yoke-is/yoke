@@ -1,13 +1,15 @@
-// A newly added project can be removed with Undo, and a project Yoke gave its own swarm
-// can be moved back to the swarm it shared.
+// A newly added project can be removed with Undo, a project Yoke gave its own swarm can be
+// moved back to the swarm it shared, and one moved back can be given its own swarm again.
 import { call, loadProjects, render, state } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { undoHint, type ProjectAction } from "../teamLogic";
+import { sharingNote, undoHint, type ProjectAction } from "../teamLogic";
 
 /** Latest undoable action on each project, read from disk. */
 const done = new Map<string, ProjectAction>();
+/** The undone separation for each project that shares its previous swarm by choice. */
+const shared = new Map<string, ProjectAction>();
 const read = new Set<string>();
 let working: string | null = null;
 let problem: { id: string; message: string } | null = null;
@@ -21,10 +23,15 @@ const touch = (id: string) => changed.set(id, (changed.get(id) ?? 0) + 1);
 export async function noteLatest(id: string) {
   const at = changed.get(id) ?? 0;
   try {
-    const a = await call<ProjectAction | null>("last_project_action", { id });
+    const [a, chose] = await Promise.all([
+      call<ProjectAction | null>("last_project_action", { id }),
+      call<ProjectAction | null>("team_shared_choice", { id }),
+    ]);
     if ((changed.get(id) ?? 0) !== at) return;
     if (a) done.set(id, a);
     else done.delete(id);
+    if (chose) shared.set(id, chose);
+    else shared.delete(id);
   } catch {
     // Read again later, as the offer is.
     setTimeout(() => {
@@ -49,12 +56,14 @@ async function dismiss(p: Project, a: ProjectAction) {
 }
 
 async function undo(p: Project, a: ProjectAction) {
+  if (working === p.id) return;
   working = p.id;
   problem = null;
   render();
   try {
-    await call("undo_project_action", { action: a.id });
+    const undone = await call<ProjectAction>("undo_project_action", { action: a.id });
     done.delete(p.id);
+    if (undone?.kind === "own_team") shared.set(p.id, undone);
     touch(p.id);
     await loadProjects();
   } catch (e) {
@@ -65,7 +74,32 @@ async function undo(p: Project, a: ProjectAction) {
   }
 }
 
-/** The project's own-team line: the offer, its confirm, or what was done with Undo. */
+async function separate(p: Project) {
+  if (working === p.id) return;
+  working = p.id;
+  problem = null;
+  render();
+  try {
+    const a = await call<ProjectAction>("give_own_team", { id: p.id });
+    shared.delete(p.id);
+    done.set(p.id, a);
+    touch(p.id);
+    await loadProjects();
+  } catch (e) {
+    problem = { id: p.id, message: (e as UiError).message };
+  } finally {
+    working = null;
+    render();
+  }
+}
+
+/** Disables `b` while an Undo or a separation on `p` is under way, so a double-click sends one. */
+function busy(b: HTMLButtonElement, p: Project): HTMLButtonElement {
+  b.disabled = working === p.id;
+  return b;
+}
+
+/** The project's own-team line: what was done, with Undo, or the swarm it shares by choice. */
 export function teamLine(p: Project): HTMLElement | null {
   if (state.role === "guest") return null;
   const err = problem?.id === p.id ? h("p", { class: "error" }, problem.message) : null;
@@ -80,8 +114,19 @@ export function teamLine(p: Project): HTMLElement | null {
       "div",
       { class: "team-line" },
       h("p", {}, a.summary, " ", h("span", { class: "muted" }, undoHint(a, state.projects))),
-      withContext(button(working === p.id ? "Undoing…" : "Undo", () => void undo(p, a), "btn"), controlContext(`Undo: ${a.summary}`, p)),
+      withContext(busy(button(working === p.id ? "Undoing…" : "Undo", () => void undo(p, a), "btn"), p), controlContext(`Undo: ${a.summary}`, p)),
       withContext(button("Done", () => void dismiss(p, a), "link"), controlContext(`Close this Undo: ${a.summary}`, p)),
+      err,
+    );
+  }
+  const chose = shared.get(p.id);
+  if (chose) {
+    const label = working === p.id ? "Preparing…" : "Give it its own swarm";
+    return h(
+      "div",
+      { class: "team-line" },
+      h("p", {}, sharingNote(chose, state.projects)),
+      withContext(busy(button(label, () => void separate(p), "btn"), p), controlContext(`Give ${p.name} its own swarm`, p)),
       err,
     );
   }

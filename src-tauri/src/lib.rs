@@ -30,6 +30,7 @@ pub mod instruction_scan;
 pub mod instruction_updates;
 pub mod instructions;
 pub mod kitchens;
+pub mod limit_move;
 pub mod links;
 mod memory_credits;
 pub mod memory_store;
@@ -59,6 +60,9 @@ pub mod shortcuts;
 pub mod sketch;
 pub mod sparkle;
 pub mod sparkle_live;
+#[cfg(feature = "voice")]
+pub mod speech;
+pub mod spend;
 pub mod stop;
 pub mod store;
 pub mod team;
@@ -67,6 +71,7 @@ pub mod unblocker;
 pub mod updater;
 #[cfg(feature = "voice")]
 pub mod voice;
+pub mod voices;
 pub mod whatsnew;
 pub mod worker;
 pub mod yoke_account;
@@ -74,7 +79,9 @@ pub mod yoke_account;
 use bridge::{BridgeError, KitchenBridge, KitchenInfo};
 use chat::{Event, Polled, Threads};
 use serde::Serialize;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use store::{Project, Store};
 use tauri::State;
 
@@ -138,6 +145,7 @@ const HOST_ONLY: &[&str] = &[
     "team_offer",
     "give_own_team",
     "last_project_action",
+    "team_shared_choice",
     "undo_project_action",
     "dismiss_project_action",
     "bead_show",
@@ -166,6 +174,9 @@ const HOST_ONLY: &[&str] = &[
     "agent_answer",
     "agent_retire",
     "agent_hire",
+    "agent_move_paused",
+    "agent_last_move",
+    "agent_move_back",
     "agent_instructions",
     "agent_instructions_set",
     "agent_instructions_reset",
@@ -207,6 +218,9 @@ const HOST_ONLY: &[&str] = &[
     "allow_memory_agents",
     "ai_status",
     "set_ai_enabled",
+    // Read-aloud voices are chosen in the host's agent menus.
+    "voices_get",
+    "voices_set",
     // 1Password is the host's own account and vaults.
     "op_status",
     "op_vaults",
@@ -590,8 +604,8 @@ async fn auth_available() -> bool {
 
 /// Sign in through the system browser; returns once the person is back, or fails.
 #[tauri::command]
-async fn auth_sign_in() -> R<auth::Person> {
-    on_auth(auth::sign_in).await
+async fn auth_sign_in(prepare_organization: Option<bool>) -> R<auth::Person> {
+    on_auth(move || auth::sign_in(prepare_organization.unwrap_or(false))).await
 }
 
 /// Stop waiting for the browser: a pending `auth_sign_in` fails as cancelled.
@@ -972,6 +986,12 @@ async fn give_own_team(b: State<'_, Bridge>, id: String) -> R<store::ProjectActi
 #[tauri::command]
 async fn last_project_action(b: State<'_, Bridge>, id: String) -> R<Option<store::ProjectAction>> {
     blocking(&b, move |b| Ok(team::last_undoable(b, &id)?)).await
+}
+
+/// The undone separation that left project `id` sharing its previous swarm by choice.
+#[tauri::command]
+async fn team_shared_choice(b: State<'_, Bridge>, id: String) -> R<Option<store::ProjectAction>> {
+    blocking(&b, move |b| Ok(team::shared_choice(b, &id)?)).await
 }
 
 #[tauri::command]
@@ -1556,9 +1576,29 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
 
 /// Save the person's split of agents across projects, which every sous's preamble reads.
 #[tauri::command]
-async fn set_allocation(b: State<'_, Bridge>, allocation: store::Allocation) -> R<()> {
-    blocking(&b, move |b| Ok(b.store().set_allocation(&allocation)?)).await
+async fn set_allocation(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    allocation: store::Allocation,
+) -> R<()> {
+    blocking(&b, move |b| Ok(b.store().set_allocation(&allocation)?)).await?;
+    // Dragging a divider saves on every step; tell the Concierges once the split settles.
+    let mine = SPLIT_SAVES.fetch_add(1, Ordering::SeqCst) + 1;
+    let b = Arc::clone(b.inner());
+    let stop = Arc::clone(s.inner());
+    std::thread::spawn(move || {
+        std::thread::sleep(SPLIT_SETTLE);
+        // Stopped: nothing is told, so the next change after Resume announces it all.
+        if SPLIT_SAVES.load(Ordering::SeqCst) == mine && !stop.is_stopped() {
+            b.announce_split();
+        }
+    });
+    Ok(())
 }
+
+/// Saves of the split so far; only the last one in a burst announces it.
+static SPLIT_SAVES: AtomicU64 = AtomicU64::new(0);
+const SPLIT_SETTLE: Duration = Duration::from_secs(3);
 
 #[tauri::command]
 async fn set_guidelines(b: State<'_, Bridge>, text: String) -> R<()> {
@@ -2206,8 +2246,16 @@ async fn set_plow_home(b: State<'_, Bridge>, path: Option<String>) -> R<bots::Bo
 }
 
 #[tauri::command]
-async fn accounts_list(b: State<'_, Bridge>) -> R<Vec<accounts::AccountView>> {
-    blocking(&b, |b| Ok(accounts::list(b.store(), &b.cook_usage())?)).await
+async fn accounts_list(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+) -> R<Vec<spend::Listed>> {
+    let stopped = s.is_stopped();
+    blocking(&b, move |b| {
+        let views = accounts::list(b.store(), &b.cook_usage())?;
+        Ok(spend::annotate(views, stopped))
+    })
+    .await
 }
 
 /// Make the account's folder and start its CLI login in Terminal.
@@ -2309,6 +2357,17 @@ async fn bot_poll(
         Ok(plow.replies(&chat, &after)?)
     })
     .await
+}
+
+/// Each agent's read-aloud voice and speed, and the defaults (`voices.json`).
+#[tauri::command]
+async fn voices_get(b: State<'_, Bridge>) -> R<voices::Voices> {
+    blocking(&b, |b| Ok(voices::load(b.store())?)).await
+}
+
+#[tauri::command]
+async fn voices_set(b: State<'_, Bridge>, change: voices::Change) -> R<voices::Voices> {
+    blocking(&b, move |b| Ok(voices::set(b.store(), change)?)).await
 }
 
 #[tauri::command]
@@ -2720,6 +2779,47 @@ async fn agent_retire(b: State<'_, Bridge>, id: String, cook: String, warned: bo
     .await
 }
 
+/// The red banner's button: move every agent paused on a usage limit to another signed-in
+/// account of the same person, one after another. Returns the moves made.
+#[tauri::command]
+async fn agent_move_paused(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+) -> R<Vec<limit_move::Move>> {
+    let s = Arc::clone(&s);
+    blocking(&b, move |b| {
+        let live = limit_move::Live { b, stop: &s };
+        Ok(limit_move::move_all(&live, limit_move::now_secs(), 50)?)
+    })
+    .await
+}
+
+/// The latest automatic or button move, for its Move back (none once it was moved back), and
+/// the agents the watcher leaves alone.
+#[tauri::command]
+async fn agent_last_move(b: State<'_, Bridge>) -> R<limit_move::MoveState> {
+    blocking(&b, |b| Ok(limit_move::move_state(b.store())?)).await
+}
+
+/// Move back: undo the latest move, if it is still the one the window showed.
+#[tauri::command]
+async fn agent_move_back(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    project: String,
+    cook: String,
+) -> R<limit_move::Outcome> {
+    let s = Arc::clone(&s);
+    blocking(&b, move |b| {
+        let last = limit_move::last_move(b.store())?
+            .filter(|l| l.moved.project == project && l.moved.cook == cook)
+            .ok_or_else(|| limit_move::failed("that move isn't the latest one any more"))?;
+        let live = limit_move::Live { b, stop: &s };
+        Ok(limit_move::move_back(&live, &last.moved)?)
+    })
+    .await
+}
+
 /// Add agent: start a new cook in the project's kitchen.
 #[tauri::command]
 async fn agent_hire(
@@ -3118,6 +3218,19 @@ pub fn run() {
     stop.set_kitchens(Arc::clone(&bridge) as Arc<dyn stop::Kitchens>);
     // Away copies and automatic Away tick here rather than on the window's timer, which a
     // hidden or napping window throttles. A failing tick is logged once until its error changes.
+    // Moves one agent paused on a usage limit per tick to another account of the same person.
+    let limit_watch = {
+        let (b, s, g) = (Arc::clone(&bridge), Arc::clone(&stop), Arc::clone(&guest));
+        presence::PresenceLoop::new(limit_move::WATCH_EVERY, move || {
+            if g.mode() != guest::Mode::Host {
+                return;
+            }
+            let live = limit_move::Live { b: &b, stop: &s };
+            if let Err(e) = limit_move::move_next(&live, limit_move::now_secs(), "auto") {
+                applog::write(&format!("Moving a limit-paused agent failed: {e}"));
+            }
+        })
+    };
     let presence_loop = {
         let (b, t, p) = (
             Arc::clone(&bridge),
@@ -3220,6 +3333,8 @@ pub fn run() {
             stop.govern(Arc::clone(&joined) as Arc<dyn stop::Halt>);
             stop.govern(Arc::clone(&presence_loop) as Arc<dyn stop::Halt>);
             presence_loop.start();
+            stop.govern(Arc::clone(&limit_watch) as Arc<dyn stop::Halt>);
+            limit_watch.start();
             #[cfg(feature = "voice")]
             stop.govern(
                 Arc::clone(app.state::<Arc<voice::VoiceState>>().inner()) as Arc<dyn stop::Halt>
@@ -3252,6 +3367,8 @@ pub fn run() {
         });
     #[cfg(feature = "voice")]
     let (builder, voice_handler) = (builder.manage(voice::state()), voice::handler());
+    #[cfg(all(feature = "voice", target_os = "macos"))]
+    let (builder, speech_handler) = (builder.manage(speech::state()), speech::handler());
     let core_handler: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![
             deploy_inspect,
@@ -3292,6 +3409,7 @@ pub fn run() {
             team_offer,
             give_own_team,
             last_project_action,
+            team_shared_choice,
             undo_project_action,
             dismiss_project_action,
             chat_history,
@@ -3324,6 +3442,8 @@ pub fn run() {
             set_allocation,
             ai_status,
             set_ai_enabled,
+            voices_get,
+            voices_set,
             set_guidelines,
             set_risk_levels,
             set_replacements,
@@ -3385,6 +3505,9 @@ pub fn run() {
             agent_answer,
             agent_retire,
             agent_hire,
+            agent_move_paused,
+            agent_last_move,
+            agent_move_back,
             agent_instructions,
             agent_instructions_set,
             agent_instructions_reset,
@@ -3451,6 +3574,10 @@ pub fn run() {
             #[cfg(feature = "voice")]
             if invoke.message.command().starts_with("voice_") {
                 return voice_handler(invoke);
+            }
+            #[cfg(all(feature = "voice", target_os = "macos"))]
+            if invoke.message.command().starts_with("tts_") {
+                return speech_handler(invoke);
             }
             core_handler(invoke)
         })

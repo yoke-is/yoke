@@ -73,16 +73,23 @@ const meterOf = (...used: number[]) => ({ windows: used.map((u, i) => ({ name: i
 // The plan-limit banner: `?accounts&limit=96` sets the first account's 5-hour use; `&solo` leaves
 // it the only Claude account, so the banner says Yoke will stop soon.
 const limitPct = Number(params.get("limit") ?? 62);
+// `?spend=92` gives this Mac's Claude login a monthly spend cap at 92% used; the work account's reads unknown.
+const spendOf = params.has("spend") ? { used_percent: Number(params.get("spend")) || 0, as_of: Math.floor(Date.now() / 1000) } : null;
 const savedAccounts: Record<string, unknown>[] = params.has("accounts")
   ? [
-      mockAccount("claude-default", "claude", "This Mac's Claude login", { email: "me@example.com", meter: meterOf(limitPct, 81) }),
-      ...(params.has("solo") ? [] : [mockAccount("01jwork", "claude", "work@example.com", { email: "work@example.com", meter: meterOf(12, 34) })]),
+      mockAccount("claude-default", "claude", "This Mac's Claude login", { email: "me@example.com", meter: meterOf(limitPct, 81), spend: spendOf }),
+      ...(params.has("solo") ? [] : [mockAccount("01jwork", "claude", "work@example.com", { email: "work@example.com", meter: meterOf(12, 34), spend: params.has("spend") ? { used_percent: null, as_of: Math.floor(Date.now() / 1000) } : null })]),
       mockAccount("codex-default", "codex", "This Mac's Codex login"),
     ]
   : [];
 // Updates: `?update=ready` (default), `?update=none` or `?update=error`; `?noauto=1` starts
 // with the launch check off. Checks take a second; "Restart to update" reloads at v0.2.0.
 const AUTO_KEY = "yoke-mock-auto-update";
+const VOICES_KEY = "yoke-mock-voices";
+type MockVoices = { voices: Record<string, { default?: string | null; agents: Record<string, string> }>; speed: { default?: number | null; agents: Record<string, number> } };
+function mockVoices(): MockVoices {
+  return JSON.parse(localStorage.getItem(VOICES_KEY) ?? "null") ?? { voices: { system: { default: "com.apple.voice.compact.en-US.Samantha", agents: {} } }, speed: { agents: {} } };
+}
 if (params.has("noauto") && !localStorage.getItem(AUTO_KEY)) localStorage.setItem(AUTO_KEY, "off");
 const autoUpdate = () => localStorage.getItem(AUTO_KEY) !== "off";
 const updated = params.has("updated");
@@ -314,6 +321,12 @@ if (params.has("remotecooks")) (window as unknown as { __remoteCookState: (name:
 const rooms = new Map<string, unknown>();
 let phones = [{ id: "0123456789abcdef", name: "iPhone 16 Pro", env: "production", created: 1 }];
 let phonePaired = true;
+/** Set by `agent_move_paused`: `?limitpause` agents have moved to another account. */
+let limitMoved = false;
+/** The move `agent_last_move` offers to undo, as the core logs it. */
+let lastMove: Record<string, unknown> | null = null;
+/** After Move back the watcher holds the moved-back agents, as the core's log says. */
+let movedBack = false;
 let ownedRooms = [
   { room: "0123456789abcdef0123456789abcdef", created: Date.UTC(2026, 10, 2), project: "p1", name: "Yoke" },
   { room: "fedcba9876543210fedcba9876543210", created: Date.UTC(2026, 8, 14), project: null, name: null },
@@ -674,6 +687,22 @@ mockIPC(async (cmd, args) => {
         return null;
     }
   }
+  if (cmd === "agent_move_paused") {
+    // `?movefail`: the core's plain-words refusal, as the banner shows it under the button.
+    if (params.has("movefail")) throw { kind: "failed", message: "command failed: Yoke couldn't move the agent: app stays paused on \"This Mac's Claude login\": its replacement couldn't start (There's no folder /work/app on this Mac: choose another.)." };
+    // The limit-paused agents resume on the other account, so they're no longer paused.
+    limitMoved = true;
+    lastMove = { at: Math.floor(Date.now() / 1000), project: "01SEEDLOCAL", cook: "app", from: "claude-default", from_label: "This Mac's Claude login", to: "01jwork", to_label: "work@example.com" };
+    return [lastMove];
+  }
+  if (cmd === "agent_last_move") return { last: lastMove, held: movedBack ? load().flatMap((p) => status.agents.filter((x) => x.role !== "sous").map((x) => ({ project: p.id, cook: x.name }))) : [] };
+  if (cmd === "agent_move_back") {
+    // Back on the full account, so they pause on its limit again; the move is no longer offered.
+    limitMoved = false;
+    lastMove = null;
+    movedBack = true;
+    return { state: "moved" };
+  }
   if (cmd === "agent_retire") {
     if (status.agents.find((x) => x.name === a.cook)?.role === "sous") throw { kind: "invalid", message: "The Concierge can't be retired." };
     retired.add(a.cook);
@@ -818,6 +847,12 @@ mockIPC(async (cmd, args) => {
     }
     case "last_project_action":
       return [...actions].reverse().find((x) => x.project === a.id && !x.undone && !x.dismissed) ?? null;
+    case "team_shared_choice": {
+      const p = load().find((x) => x.id === a.id);
+      const last = [...actions].reverse().find((x) => x.project === a.id);
+      const back = !!p && last?.kind === "own_team" && last.undone && last.before?.host === p.kitchen.host && last.before?.name === p.kitchen.name;
+      return back ? last : null;
+    }
     case "dismiss_project_action":
       actions.find((x) => x.id === a.action)!.dismissed = true;
       return null;
@@ -860,7 +895,7 @@ mockIPC(async (cmd, args) => {
       const suspended = mockStop.stopped && !!p && mockStop.kitchens.some((k) => k.host === p.kitchen.host && k.name === p.kitchen.name && k.result === "suspended");
       const resting = (x: KitchenStatus["agents"][number]) => (suspended ? { ...x, state: "stopped" } : x);
       // `?limitpause`: kitchen's pause on a spend limit, as the 2026-12 one read, for the red banner.
-      const limitPaused = (x: KitchenStatus["agents"][number]) => (params.has("limitpause") && x.role !== "sous" ? { ...x, state: "paused", paused: "rate_limit: You've hit your monthly spend limit · your weekly limit resets 3pm" } : x);
+      const limitPaused = (x: KitchenStatus["agents"][number]) => (params.has("limitpause") && !limitMoved && x.role !== "sous" ? { ...x, state: "paused", paused: "rate_limit: You've hit your monthly spend limit · your weekly limit resets 3pm" } : x);
       const listed = remoteSample(a.id) ? remoteStatus.agents : [...status.agents, ...joined];
       return { ...(remoteSample(a.id) ? remoteStatus : status), agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(atPrompt).map(resting).map(limitPaused) };
     }
@@ -1120,6 +1155,30 @@ mockIPC(async (cmd, args) => {
     case "room_act":
       if (a.act === "close") rooms.delete(a.id);
       return rooms.get(a.id) ?? null;
+    case "tts_voices":
+      return [
+        { id: "com.apple.voice.compact.en-US.Samantha", name: "Samantha", language: "en-US", quality: "default", gender: "female" },
+        { id: "com.apple.voice.enhanced.en-US.Evan", name: "Evan", language: "en-US", quality: "enhanced", gender: "male" },
+        { id: "com.apple.siri.natural.en-US.Aaron", name: "Aaron", language: "en-US", quality: "premium", gender: "male" },
+        { id: "com.apple.voice.compact.en-GB.Daniel", name: "Daniel", language: "en-GB", quality: "default", gender: "male" },
+        { id: "com.apple.voice.compact.en-AU.Karen", name: "Karen", language: "en-AU", quality: "default", gender: "female" },
+        { id: "com.apple.voice.compact.fr-FR.Thomas", name: "Thomas", language: "fr-FR", quality: "default", gender: "male" },
+      ];
+    case "voices_get":
+      return mockVoices();
+    case "voices_set": {
+      const v = mockVoices();
+      const c = a.change as unknown as { kind: string; source?: string; agent?: string | null; voice?: string | null; speed?: number | null };
+      const pick = <T,>(m: { default?: T | null; agents: Record<string, T> }, value: T | null | undefined) => {
+        if (!c.agent) m.default = value ?? null;
+        else if (value == null) delete m.agents[c.agent];
+        else m.agents[c.agent] = value;
+      };
+      if (c.kind === "voice") pick((v.voices[c.source!] ??= { agents: {} }), c.voice);
+      else pick(v.speed, c.speed);
+      localStorage.setItem(VOICES_KEY, JSON.stringify(v));
+      return v;
+    }
     case "ai_status": {
       const enabled = localStorage.getItem("yoke-mock-ai") !== "off";
       const unavailable = params.has("credits-unavailable");
