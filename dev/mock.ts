@@ -170,9 +170,9 @@ if (params.has("epics")) {
     { id: "yoke-q7d", title: "Docs site", status: "open", issue_type: "epic", priority: 3 } as never,
   );
 }
-// `?needs=N`: N more tasks labelled needs-you, for a wide count in the app bar.
+// `?needs=N`: N more tasks labelled needs-you, for a wide count in the app bar (Hooli's too).
 for (let i = 1; i <= Number(params.get("needs") ?? 0); i++) {
-  SAMPLE_BEADS.push({ id: `yoke-n${i}`, title: `Decide option ${i}`, status: "open", issue_type: "task", labels: ["needs-you"] });
+  (hooli ? (HOOLI_BEADS as Record<string, unknown>[]) : SAMPLE_BEADS).push({ id: `yoke-n${i}`, title: `Decide option ${i}`, status: "open", issue_type: "task", labels: ["needs-you"] });
 }
 /** Priorities changed from a card's pill, over whatever the beads say. */
 const priorities = new Map<string, number>();

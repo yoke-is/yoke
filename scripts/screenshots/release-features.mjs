@@ -50,19 +50,23 @@ async function main() {
   const browser = await chromium.launch({ headless: true, ...(process.env.CHROME ? { executablePath: process.env.CHROME } : {}) });
   const images = [];
   try {
-    const page = await browser.newPage({ viewport: { width: 1200, height: 900 }, deviceScaleFactor: 2, reducedMotion: 'reduce', timezoneId: 'UTC' });
-    page.setDefaultTimeout(15000);
-    await page.route('**/dev/mock.html*', async (route) => {
-      const response = await route.fetch();
-      await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': csp } });
-    });
+    // Each scene starts from a new context, so what one scene turns on (the mock keeps its state in
+    // localStorage) never shows in the next.
     const fresh = async (query = '') => {
+      const context = await browser.newContext({ viewport: { width: 1200, height: 900 }, deviceScaleFactor: 2, reducedMotion: 'reduce', timezoneId: 'UTC' });
+      const page = await context.newPage();
+      page.setDefaultTimeout(15000);
+      await page.route('**/dev/mock.html*', async (route) => {
+        const response = await route.fetch();
+        await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': csp } });
+      });
       await page.goto(`${url.href}?hooli=1&signedin=1&silent=1&update=none&${query}`);
       await page.locator('.window').waitFor();
+      return page;
     };
     for (const id of ids) {
       const scene = SCENES[id];
-      await fresh(scene.query);
+      const page = await fresh(scene.query);
       const { selector, pad = 16 } = await scene.run({ page });
       const target = page.locator(selector).first();
       await target.waitFor();
@@ -80,6 +84,7 @@ async function main() {
       const file = `${id}.png`;
       await page.screenshot({ path: join(out, file), clip: { x, y, width, height } });
       images.push({ id, file, alt: scene.alt });
+      await page.context().close();
     }
   } finally {
     await browser.close();
