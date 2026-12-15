@@ -18,12 +18,14 @@ try {
   const n = await rows.count();
   assert.ok(n > 1, `${n} agents`);
   assert.equal(await panel.locator('.caret[aria-expanded="true"]').count(), 0, 'all closed by default');
-  assert.equal(await panel.locator('.agent .task-pill, .agent .peek').count(), 0, 'nothing under a closed name');
+  assert.equal(await rows.locator('.task-pill, .peek').count(), 0, 'nothing under a closed name');
+  // No lines between any agents in the panel, other Macs' included.
   const borders = await panel.locator('.agent').evaluateAll((els) => els.map((e) => getComputedStyle(e).borderBottomWidth));
   assert.ok(borders.every((b) => b === '0px'), `no separators: ${borders}`);
-  // Each closed row is one line: about the height of its name.
-  const heights = await rows.evaluateAll((els) => els.map((e) => e.getBoundingClientRect().height));
-  assert.ok(heights.every((h) => h < 32), `closed heights ${heights}`);
+  // Each closed row is one line, about the height of its name, unless it says why it's held.
+  const heights = await rows.evaluateAll((els) => els.filter((e) => !e.querySelector('.now')).map((e) => e.getBoundingClientRect().height));
+  assert.ok(heights.length > 1 && heights.every((h) => h < 32), `closed heights ${heights}`);
+  const held = await rows.locator('.now').allTextContents();
   await panel.screenshot({ path: `${out}/agents-closed.png` });
   // Open the first working agent's row.
   const target = panel.locator('.agent.busy').first();
@@ -34,7 +36,7 @@ try {
   assert.equal(await open.locator('.name').first().textContent(), name);
   await open.locator('.peek, .task-pill').first().waitFor();
   await panel.screenshot({ path: `${out}/agents-one-open.png` });
-  console.log(JSON.stringify({ agents: n, closedHeights: heights.map(Math.round), opened: name }));
+  console.log(JSON.stringify({ agents: n, closedHeights: heights.map(Math.round), held, opened: name }));
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

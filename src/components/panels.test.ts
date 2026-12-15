@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// These tests read an open row's detail; closed rows have tests of their own in panels.test.ts.
+// These tests read an open row's detail; the closed-row test sets rows.allOpen = false.
 const rows = vi.hoisted(() => ({ allOpen: true }));
 vi.mock("../agentOpen", async () => {
   const real = await vi.importActual<typeof import("../agentOpen")>("../agentOpen");
@@ -63,9 +63,12 @@ describe("agents panel", () => {
       const app1 = row(el, "app");
       const caret = app1.querySelector<HTMLElement>(".who > .caret")!;
       expect(caret.getAttribute("aria-expanded")).toBe("false");
-      expect(caret.getAttribute("aria-label")).toBe("app");
-      // Closed: nothing below the name, and no role beside it.
+      expect(caret.getAttribute("aria-label")).toBe("Details for app");
+      // Closed: nothing below the name, and no role beside it...
       expect(app1.querySelector(".task-pill, .now, .peek, .preview, .role, .owner, .voice-line")).toBeNull();
+      // ...except why an agent is held, which a person may have to act on.
+      expect(row(el, "ops").querySelector(".caret")!.getAttribute("aria-expanded")).toBe("false");
+      expect(row(el, "ops").querySelector(".now")!.textContent).toBe("Blocked: login");
       app.render.mockClear();
       click(caret);
       expect(app.render).toHaveBeenCalled();
