@@ -2,7 +2,7 @@
 
 Yoke is the open-source multiplayer harness: a team of people and a swarm of agents working together from a Mac. Swarm scale, human focus. The scarce resource is human attention, not compute. Every change should spend less of it.
 
-<!-- Maintainers: keep this file under 150 lines. Add a line only when an agent makes the same mistake twice; prune every 6 months. Claude Code reads it through CLAUDE.md's @AGENTS.md import; Codex and Gemini read it directly. Review rules live in REVIEW.md, build details in README.md. -->
+<!-- Maintainers: keep this file under 150 lines. Add a line only when an agent makes the same mistake twice; prune every 6 months. Claude Code reads it through CLAUDE.md's @AGENTS.md import; Codex and Gemini read it directly. Review rules live in REVIEW.md, build details in docs/development.md. -->
 
 ## Commands
 - Install: `npm ci` (needs Rust stable, Node 20+)
