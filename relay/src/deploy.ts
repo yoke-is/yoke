@@ -247,7 +247,7 @@ export async function upload(env: DeployEnv, name: string, files: File[], made: 
 
 // What a preview serves once its credits run out: the same Worker name and address, with the
 // site's files gone and a page that says why. Redeploying replaces it.
-const PAUSED_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Site paused</title></head><body style="font:16px/1.5 system-ui,sans-serif;color:#15140f;max-width:32em;margin:15vh auto;padding:0 24px"><h1 style="font-size:22px">This site is paused</h1><p>Its owner's Yoke credits ran out. It comes back when they deploy it again.</p>${FOOTER}</body></html>`;
+const PAUSED_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Site paused</title></head><body style="font:16px/1.5 system-ui,sans-serif;color:#15140f;max-width:32em;margin:15vh auto;padding:0 24px"><h1 style="font-size:22px">This site is paused</h1><p>Its owner's Yoke account didn't have enough credits to keep it up. It comes back when they deploy it again.</p>${FOOTER}</body></html>`;
 const PAUSED_WORKER = `const PAGE = ${JSON.stringify(PAUSED_PAGE)};
 export default {
   async fetch() {
