@@ -140,7 +140,7 @@ describe("readAloudSwitch", () => {
     ["unreadable credits", new Error("offline"), "Can't read your credits. Try again shortly.", false],
   ])("with %s, a press doesn't turn it on and says why", async (_, s, words, settings) => {
     status = s;
-    const { toggle, readNewReply, draw } = await load();
+    const { toggle, readNewReply } = await load();
     toggle().click();
     await flush();
     expect(toggle().getAttribute("aria-pressed")).toBe("false");
