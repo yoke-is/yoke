@@ -62,6 +62,8 @@ pub mod sparkle;
 pub mod sparkle_live;
 #[cfg(feature = "voice")]
 pub mod speech;
+#[cfg(feature = "voice")]
+mod speech_meter;
 pub mod spend;
 pub mod stop;
 pub mod store;
@@ -218,6 +220,10 @@ const HOST_ONLY: &[&str] = &[
     "allow_memory_agents",
     "ai_status",
     "set_ai_enabled",
+    // Read-aloud spends the signed-in person's credits.
+    "tts_charge",
+    "tts_voices",
+    "tts_speak",
     // Read-aloud voices are chosen in the host's agent menus.
     "voices_get",
     "voices_set",
@@ -307,6 +313,8 @@ const GUEST_SAFE: &[&str] = &[
     "voice_voiceprint",
     "voice_enroll",
     "voice_forget",
+    // Silencing speech is always allowed; a guest can't start it.
+    "tts_stop",
 ];
 
 fn guest_may(cmd: &str) -> bool {
@@ -1588,7 +1596,7 @@ async fn set_allocation(
     let stop = Arc::clone(s.inner());
     std::thread::spawn(move || {
         std::thread::sleep(SPLIT_SETTLE);
-        // Stopped: nothing is told, so the next change after Resume announces it all.
+        // Stopped: nothing is told now; SplitNotices announces it on Resume.
         if SPLIT_SAVES.load(Ordering::SeqCst) == mine && !stop.is_stopped() {
             b.announce_split();
         }
@@ -3333,11 +3341,25 @@ pub fn run() {
             stop.govern(Arc::clone(&joined) as Arc<dyn stop::Halt>);
             stop.govern(Arc::clone(&presence_loop) as Arc<dyn stop::Halt>);
             presence_loop.start();
+            // A split saved while stopped, or just before the last quit, is told on Resume or now.
+            let split = Arc::clone(app.state::<Bridge>().inner());
+            stop.govern(
+                Arc::new(bridge::SplitNotices(Arc::clone(&split), Arc::clone(&stop)))
+                    as Arc<dyn stop::Halt>,
+            );
+            if !stop.is_stopped() {
+                // one-shot: tells each Concierge a split it hasn't heard yet
+                std::thread::spawn(move || split.announce_split());
+            }
             stop.govern(Arc::clone(&limit_watch) as Arc<dyn stop::Halt>);
             limit_watch.start();
             #[cfg(feature = "voice")]
             stop.govern(
                 Arc::clone(app.state::<Arc<voice::VoiceState>>().inner()) as Arc<dyn stop::Halt>
+            );
+            #[cfg(all(feature = "voice", target_os = "macos"))]
+            stop.govern(
+                Arc::clone(app.state::<Arc<speech::Speech>>().inner()) as Arc<dyn stop::Halt>
             );
             #[cfg(all(feature = "voice", target_os = "macos"))]
             voice::watch_lock_and_sleep(app.handle().clone());
@@ -3824,6 +3846,7 @@ mod tests {
     fn every_command_is_either_host_only_or_guest_safe() {
         let mut cmds = handled(include_str!("lib.rs"));
         cmds.extend(handled(include_str!("voice/mod.rs")));
+        cmds.extend(handled(include_str!("speech.rs")));
         for cmd in &cmds {
             assert!(
                 HOST_ONLY.contains(cmd) != GUEST_SAFE.contains(cmd),
@@ -3843,6 +3866,7 @@ mod tests {
         use crate::stop::{REFUSED, SAFE_WHILE_STOPPED};
         let mut cmds = handled(include_str!("lib.rs"));
         cmds.extend(handled(include_str!("voice/mod.rs")));
+        cmds.extend(handled(include_str!("speech.rs")));
         let refused: Vec<&str> = REFUSED.iter().map(|(c, _)| *c).collect();
         for cmd in &cmds {
             assert!(
@@ -3872,6 +3896,18 @@ mod tests {
     }
 
     #[test]
+    fn while_stopped_read_aloud_can_neither_charge_nor_speak_but_can_stop() {
+        for cmd in ["tts_charge", "tts_speak"] {
+            assert_eq!(
+                super::stopped_refusal(true, cmd).unwrap().message,
+                "Everything is stopped. Resume to read a reply aloud."
+            );
+        }
+        assert!(super::stopped_refusal(true, "tts_stop").is_none());
+        assert!(super::stopped_refusal(true, "tts_voices").is_none());
+    }
+
+    #[test]
     fn a_guest_may_only_run_what_is_listed_guest_safe() {
         for cmd in ["bead_write", "bead_set_priority", "bead_show", "agent_type"] {
             assert!(!guest_may(cmd), "{cmd}");
@@ -3879,6 +3915,8 @@ mod tests {
         assert!(!guest_may("a_command_nobody_classified"));
         assert!(guest_may("chat_send"));
         assert!(guest_may("guest_join"));
+        assert!(!guest_may("tts_speak"));
+        assert!(guest_may("tts_stop"));
     }
 
     #[test]

@@ -118,6 +118,22 @@ describe("pauseBanner", () => {
     expect(pauseBanner(accounts, [], NOW)).toBeNull();
   });
 
+  it("names the account the mover picks: most room first, never one with a sign-in warning or a full spend cap", () => {
+    const main = acct("claude-default", "Main", [["5h", 6]]);
+    const busy = acct("b", "Busy", [["5h", 60]]), roomy = acct("r", "Roomy", [["5h", 10]]);
+    expect(pauseBanner([main, busy, roomy], [{ paused: spend }], NOW)!.moveTo).toBe("Roomy");
+    const warned = acct("x", "Warned", [["5h", 1]], { warning: "signed in as someone else" });
+    expect(pauseBanner([main, warned, busy], [{ paused: spend }], NOW)!.moveTo).toBe("Busy");
+    // The mover ranks by plan windows; a spend cap only rules an account out once it is as full as a window without room.
+    const capped = acct("c", "Capped", [["5h", 1]], { spend: { used_percent: 85, as_of: NOW } });
+    const spent = acct("s", "Spent", [["5h", 5]], { spend: { used_percent: 70, as_of: NOW } });
+    expect(pauseBanner([main, capped, busy, spent], [{ paused: spend }], NOW)!.moveTo).toBe("Spent");
+    // An unread account comes last, and only one the mover could use.
+    const unread = acct("u", "Unread", null), warnedUnread = acct("wu", "Warned unread", null, { warning: "signed in as someone else" });
+    expect(pauseBanner([main, unread, busy], [{ paused: spend }], NOW)!.moveTo).toBe("Busy");
+    expect(pauseBanner([main, warnedUnread, unread], [{ paused: spend }], NOW)!.moveTo).toBe("Unread");
+  });
+
   it("offers the move button only when a Claude account has room to take the agents", () => {
     const room = [acct("claude-default", "Main", [["5h", 6]]), acct("w", "Work", [["5h", 10]])];
     expect(pauseBanner(room, [{ paused: spend }], NOW)!.moveTo).toBe("Work");
