@@ -22,7 +22,7 @@ describe("guest banner", () => {
     app.state.joined = view({ removed: true });
     expect(guestBanner()?.textContent).toBe("The host removed you from this project. Leave it to join another.");
     app.state.joined = view({ removed: true, left_org: true });
-    expect(guestBanner()?.textContent).toBe("You're no longer in the host's organization, so this project is closed to you. Leave it to join another.");
+    expect(guestBanner()?.textContent).toBe("This project no longer lets your Yoke account in. Ask the host for a new link, or leave it to join another.");
   });
   it("tells a guest waiting for Admit so, not that the host is offline", () => {
     // Before Admit the relay forwards nothing from the host, presence included.

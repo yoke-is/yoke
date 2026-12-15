@@ -218,10 +218,10 @@ it("does not offer a sharing Retry for an identity refusal", async () => {
   expect(find("Retry")).toBeUndefined();
 });
 
-it("tells a host out of the room's organization that it is offline for good, with no invite to copy", async () => {
+it("tells a host the relay no longer counts as the owner that guests can't reach the project, with no invite to copy", async () => {
   app.call.mockImplementation(async (cmd: string) => (cmd === "room_view" ? { ...openRoom, online: false, cut_off: true } : null));
   mount(project("cut-off"));
-  await vi.waitFor(() => expect(document.body.textContent).toContain("You're no longer in this project's organization"));
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Yoke can't confirm this project's sharing is yours"));
   expect(document.body.textContent).not.toContain("Connecting");
   expect(find("Create secret link")).toBeUndefined();
 });
