@@ -47,8 +47,9 @@ async function load() {
     return null;
   });
   const mod = await import("./readAloudSwitch");
-  // Project p's chat is on screen.
-  mod.chatShown("p");
+  // Project p's chat came on screen, then was drawn again: replies new to a draw are live.
+  mod.chatShown("p", false);
+  mod.chatShown("p", true);
   const draw = () => {
     const el = mod.readAloudSwitch()!;
     document.body.replaceChildren(el);
@@ -146,27 +147,33 @@ describe("readAloudSwitch", () => {
     expect(shared().state.status).toBe("playing");
   });
 
-  it("reads replies that finish while their chat is open, not ones that finished before it opened", async () => {
+  it("reads only replies that appear while their chat stays on screen", async () => {
     const { toggle, readNewReply, chatShown } = await load();
     toggle().click();
     await flush();
-    await new Promise((r) => setTimeout(r, 5));
-    const before = Date.now() - 1;
-    // A fresh chat with no replies yet comes on screen; its first reply finishes a moment later.
-    chatShown("q");
-    await new Promise((r) => setTimeout(r, 5));
-    const first = Date.now() - 1;
-    await new Promise((r) => setTimeout(r, 5));
-    readNewReply("q:a@1", first, "q:a#0", () => body("First here."));
+    const at = Date.now() + 1;
+    // Another chat opens: what its first draw shows finished while it wasn't on screen.
+    chatShown("q", false);
+    readNewReply("q:old@1", at, "q:old#0", () => body("Already there."));
     await flush();
-    expect(spoken().map((x) => x.text)).toEqual(["First here."]);
+    expect(spoken()).toEqual([]);
+    // Drawn again with a reply that wasn't there before: that one arrived live.
+    chatShown("q", true);
+    readNewReply("q:old@1", at, "q:old#0", () => body("Already there."));
+    readNewReply("q:new@1", at, "q:new#0", () => body("Just arrived."));
+    await flush();
+    expect(spoken().map((x) => x.text)).toEqual(["Just arrived."]);
     finish(spoken()[0].id);
     await flush();
-    // Another chat opens later: its reply finished while it wasn't on screen.
-    chatShown("r");
-    readNewReply("r:b@1", before, "r:b#0", () => body("Elsewhere."));
+    // Away on the Board and back to the same chat: a reply that finished meanwhile isn't read,
+    // even when the poll brings it only after the chat came back.
+    const away = Date.now();
+    await new Promise((r) => setTimeout(r, 5));
+    chatShown("q", false);
+    chatShown("q", true);
+    readNewReply("q:away@1", away, "q:away#0", () => body("While away."));
     await flush();
-    expect(spoken().map((x) => x.text)).toEqual(["First here."]);
+    expect(spoken().map((x) => x.text)).toEqual(["Just arrived."]);
   });
 
   it("the global Stop turns it off", async () => {
@@ -181,11 +188,12 @@ describe("readAloudSwitch", () => {
 
   it("a double press while the status is read turns it on once", async () => {
     const { toggle } = await load();
+    app.call.mockClear();
     toggle().click();
     toggle().click();
     await flush();
     expect(toggle().getAttribute("aria-pressed")).toBe("true");
-    expect(cmds().filter((c) => c === "ai_status").length).toBeLessThanOrEqual(2);
+    expect(cmds().filter((c) => c === "ai_status")).toHaveLength(1);
   });
 
   it("hears each status read once", async () => {
