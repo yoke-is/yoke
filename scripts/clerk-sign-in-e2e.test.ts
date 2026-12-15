@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 // @ts-expect-error: plain .mjs script without type declarations
-import { authorizeUrl, checkSecret, checkTokenOut, checkTarget, claims, CLERK_JS_MAJOR, probeVerdict, saveToken, SCOPES, signInStart, verdict, waiveCaptcha, withTestingToken } from "./clerk-sign-in-e2e.mjs";
+import { authorizeUrl, callbackAnswer, checkSecret, checkTokenOut, checkTarget, claims, CLERK_JS_MAJOR, landingVerdict, probeVerdict, saveToken, SCOPES, SIGNED_IN_TEXT, signedInPage, signInStart, testingFetch, verdict, waiveCaptcha, withTestingToken } from "./clerk-sign-in-e2e.mjs";
 
 const jwt = (body: string) => ["h", Buffer.from(body).toString("base64url"), "s"].join(".");
 
@@ -91,6 +91,42 @@ describe("clerk sign-in e2e harness", () => {
     expect(signInStart("join", "https://relay-staging.yoke.is", authorize)).toBe(authorize);
     const rs = readFileSync(new URL("../src-tauri/src/auth.rs", import.meta.url), "utf8");
     expect(rs).toContain('"{}/sign-in?resume={}"');
+  });
+
+  it("answers the callback as auth.rs does: a 303 to the relay's signed-in page", () => {
+    expect(signedInPage("https://relay-staging.yoke.is/")).toBe("https://relay-staging.yoke.is/signed-in");
+    expect(callbackAnswer("https://relay-staging.yoke.is")).toEqual({
+      status: 303,
+      headers: { location: "https://relay-staging.yoke.is/signed-in", "content-length": "0", connection: "close" },
+    });
+    const rs = readFileSync(new URL("../src-tauri/src/auth.rs", import.meta.url), "utf8");
+    expect(rs).toContain('"{}/signed-in"');
+    expect(rs).toContain("HTTP/1.1 303 See Other\\r\\nLocation: {url}");
+    const relay = readFileSync(new URL("../relay/src/index.ts", import.meta.url), "utf8");
+    expect(relay).toContain('pathname === "/signed-in"');
+    const page = readFileSync(new URL("../relay/src/sign-in.ts", import.meta.url), "utf8");
+    expect(page).toContain(SIGNED_IN_TEXT);
+  });
+
+  it("passes the landing only when the browser itself is on the relay's signed-in page", () => {
+    const relay = "https://relay-staging.yoke.is";
+    const good = { url: `${relay}/signed-in`, relay, text: `${SIGNED_IN_TEXT}\n` };
+    expect(landingVerdict(good)).toEqual({ pass: true, why: `landed on ${relay}/signed-in` });
+    for (const bad of [
+      // The relay's page fetched behind the browser's back, shown under Clerk's address.
+      { ...good, url: "https://accepted-rattler-8017.clerk.accounts.dev/v1/me/oauth/consent/cid?x=1" },
+      { ...good, url: "http://127.0.0.1:5/callback?code=c&state=s" },
+      { ...good, url: `${relay}/sign-in` },
+      { ...good, text: "Signed in. Return to Yoke." },
+      { ...good, text: undefined },
+    ]) expect(landingVerdict(bad).pass, JSON.stringify(bad)).toBe(false);
+  });
+
+  it("leaves Clerk's redirects for the browser to follow", () => {
+    expect(testingFetch("https://x.clerk.accounts.dev/v1/me/oauth/consent/cid", "tok")).toEqual({
+      url: "https://x.clerk.accounts.dev/v1/me/oauth/consent/cid?__clerk_testing_token=tok",
+      maxRedirects: 0,
+    });
   });
 
   it("adds a testing token to Frontend API calls, keeping their own parameters", () => {
