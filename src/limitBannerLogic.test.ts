@@ -128,6 +128,10 @@ describe("pauseBanner", () => {
     const capped = acct("c", "Capped", [["5h", 1]], { spend: { used_percent: 85, as_of: NOW } });
     const spent = acct("s", "Spent", [["5h", 5]], { spend: { used_percent: 70, as_of: NOW } });
     expect(pauseBanner([main, capped, busy, spent], [{ paused: spend }], NOW)!.moveTo).toBe("Spent");
+    // An unread account comes last, and only one the mover could use.
+    const unread = acct("u", "Unread", null), warnedUnread = acct("wu", "Warned unread", null, { warning: "signed in as someone else" });
+    expect(pauseBanner([main, unread, busy], [{ paused: spend }], NOW)!.moveTo).toBe("Busy");
+    expect(pauseBanner([main, warnedUnread, unread], [{ paused: spend }], NOW)!.moveTo).toBe("Unread");
   });
 
   it("offers the move button only when a Claude account has room to take the agents", () => {
