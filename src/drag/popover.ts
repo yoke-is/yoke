@@ -130,7 +130,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
 }
 
 function turnEl(t: Turn): HTMLElement {
-  const parts: HTMLElement[] = t.posted ? [] : [h("div", { class: "msg me" }, h("div", { class: "bubble" }, ...markdown(t.text)))];
+  const parts: HTMLElement[] = t.posted ? [] : [h("div", { class: "msg me" }, h("div", { class: "bubble" }, ...markdown(t.text, undefined, undefined, `popover:${t.id}`)))];
   for (const r of t.replies) {
     if (r.note) continue;
     parts.push(
@@ -138,7 +138,7 @@ function turnEl(t: Turn): HTMLElement {
         "div",
         { class: `msg${r.isFinal ? "" : " progress"}` },
         h("div", { class: "who" }, h("b", {}, r.from || t.label), r.isFinal ? null : h("span", {}, "progress")),
-        ...markdown(withoutTicket(stripMarkers(r.text))),
+        ...markdown(withoutTicket(stripMarkers(r.text)), undefined, undefined, `popover:${t.id}#${t.replies.indexOf(r)}`),
       ),
     );
   }

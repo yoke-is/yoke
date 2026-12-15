@@ -127,6 +127,11 @@ impl KitchenStop {
 pub trait Kitchens: Send + Sync {
     /// Each kitchen a project uses, once; an empty name is a kitchen Yoke couldn't find yet.
     fn targets(&self) -> Result<Vec<KitchenRef>, String>;
+    /// The targets, plus why the list may be missing a running swarm. The list is still
+    /// stopped; the warning tells the person that something else may still run.
+    fn targets_and_warning(&self) -> Result<(Vec<KitchenRef>, Option<String>), String> {
+        self.targets().map(|t| (t, None))
+    }
     fn list(&self, host: &str) -> Result<Vec<KitchenInfo>, BridgeError>;
     /// `kitchen suspend` on kitchen `id` of `host`, within `SUSPEND_TIMEOUT`.
     fn suspend(&self, host: &str, id: &str) -> Result<(), BridgeError>;
@@ -574,7 +579,7 @@ impl Stop {
 
     /// Suspend every project kitchen not yet suspended, in parallel, recording each answer.
     fn suspend_pass(&self, k: &dyn Kitchens) {
-        let targets = match k.targets() {
+        let (targets, warning) = match k.targets_and_warning() {
             Ok(t) => t,
             Err(e) => {
                 eprintln!("stop: couldn't find the project kitchens: {e}");
@@ -591,7 +596,7 @@ impl Stop {
         let mut saved = self.saved();
         if let Some(s) = saved.as_mut() {
             s.checked = true;
-            s.kitchens_problem = None;
+            s.kitchens_problem = warning;
         }
         self.save(&saved);
     }
@@ -1090,6 +1095,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "nearby_macs",
     "deploy_inspect",
     "site_deploy_state",
+    // Reads deploys.jsonl and the thumbnails beside it.
+    "products",
     "starter_ci_state",
     // Reads the latest move from the log; moving back is refused.
     "agent_last_move",
@@ -1195,6 +1202,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "account_signin_poll",
     "account_signin_cancel",
     "set_auto_update",
+    "set_switch_at",
     "app_version",
     "report_preview",
     "report_send",
@@ -1659,6 +1667,8 @@ mod tests {
         targets_gate: Option<Arc<std::sync::Barrier>>,
         /// When set, the projects can't be read.
         no_projects: Mutex<Option<String>>,
+        /// When set, the targets come with this warning that some may be missing.
+        targets_warning: Mutex<Option<String>>,
         /// Kitchens whose reopen fails.
         refuse_reopen: Mutex<Vec<String>>,
         /// How many reopens in a row fail as if ssh couldn't find the Mac.
@@ -1723,6 +1733,10 @@ mod tests {
                 Some(e) => Err(e.clone()),
                 None => Ok(self.targets.clone()),
             }
+        }
+        fn targets_and_warning(&self) -> Result<(Vec<KitchenRef>, Option<String>), String> {
+            let warning = self.targets_warning.lock().unwrap().clone();
+            self.targets().map(|t| (t, warning))
         }
         fn list(&self, host: &str) -> Result<Vec<KitchenInfo>, BridgeError> {
             self.hosts
@@ -2207,6 +2221,28 @@ mod tests {
         // An older stopped.json has checked nothing.
         std::fs::write(d.path().join(FILE), r#"{"at":5,"by":"menu"}"#).unwrap();
         assert!(!Stop::load(d.path()).state().checked);
+    }
+
+    #[test]
+    fn a_target_list_that_may_be_incomplete_still_stops_the_known_kitchens_and_says_so() {
+        let fake = Arc::new(Fake::with(
+            &[("local", "yoke")],
+            &[("local", vec![info("k1", "yoke", true)])],
+        ));
+        let why = "Yoke couldn't read its swarm repair history, so a swarm a project used before a repair wasn't checked.";
+        *fake.targets_warning.lock().unwrap() = Some(why.into());
+        let d = tempfile::tempdir().unwrap();
+        let s = stop_with(d.path(), &fake);
+        s.stop("key");
+        until("the pass ended", || s.state().settled);
+        let st = s.state();
+        assert_eq!(result_of(&s, "yoke").1, Outcome::Suspended);
+        assert!(st.checked, "the known kitchens were checked");
+        assert_eq!(st.kitchens_problem.as_deref(), Some(why));
+        *fake.targets_warning.lock().unwrap() = None;
+        s.stop("button");
+        until("the retry ended", || s.state().settled);
+        assert!(s.state().kitchens_problem.is_none());
     }
 
     #[test]

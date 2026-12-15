@@ -532,6 +532,24 @@ describe("own org", () => {
     expect(clerk.deleted).not.toContain(orgs[0]);
   });
 
+  it("breaks a creation-time tie by plain code-point order, as the sign-in page does", async () => {
+    const cases: [string[], string][] = [[["org_2aB", "org_2Ab"], "org_2Ab"], [["org_b", "org_aa"], "org_aa"]];
+    for (const [ids, first] of cases) {
+      const user = "user_order" + ++n;
+      for (const id of ids) {
+        clerk.orgs.set(id, new Map([[user, { role: "org:admin", first: "Ada", last: "Lovelace", email: "ada@example.com" }]]));
+        clerk.names.set(id, "Yoke project");
+        clerk.made.set(id, { owner: undefined, at: 7 });
+      }
+      expect((await (await own(await token(user))).json<{ org: string }>()).org).toBe(first);
+      for (const id of ids) {
+        clerk.orgs.delete(id);
+        clerk.names.delete(id);
+        clerk.made.delete(id);
+      }
+    }
+  });
+
   it("refuses without a sign-in, other methods, and says so when Clerk is down", async () => {
     expect((await own()).status).toBe(401);
     expect((await own(await token("user_x"), "GET")).status).toBe(405);

@@ -168,3 +168,4 @@
 .remote-access-guide .code-block { min-width: 0; max-width: 100%; border-radius: 4px; }
 .remote-access-guide pre { min-width: 0; overflow-x: auto; white-space: pre; font-size: 11px; }
 .remote-access-guide .remote-reference { font-size: 11px; text-align: left; }
+.remote-access-guide .remote-reference-status:empty { margin: 0; }

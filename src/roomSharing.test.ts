@@ -7,7 +7,10 @@ vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 vi.mock("./chat", () => ({ replaceThread: vi.fn() }));
 vi.mock("./context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLElement) => el }));
-vi.mock("./signin", () => ({ signedIn: (_purpose: string, action: () => void) => action() }));
+vi.mock("./signin", () => ({
+  signedIn: (_purpose: string, action: () => void) => action(),
+  signInAgain: (e: unknown) => (e as { kind?: string })?.kind === "auth",
+}));
 const { roomFacts, prepareInvite } = await import("./room");
 
 const message = "Sharing is busy right now. Wait a minute, then try again.";
