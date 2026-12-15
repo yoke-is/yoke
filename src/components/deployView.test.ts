@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn(), setView: vi.fn() }));
 vi.mock("../chat", () => ({ sendMessage: vi.fn() }));
-import { discoveryView, deployView } from "./deployView";
+import { discoveryView, deployView, knightwatchSection } from "./deployView";
 import { call, render, setView } from "../app";
 import { sendMessage } from "../chat";
 import type { Project } from "../logic";
@@ -89,4 +89,40 @@ it("does not overlap a documentation request with an inspection", async () => {
  finishSend(true);
  await vi.waitFor(()=>expect(deployView(p).textContent).toContain("View request in Chat"));
  expect(sendMessage).toHaveBeenCalledTimes(1);
+});
+it("shows a saved Knightwatch verdict with its blocking probes, and a moved head as stale, never approved", () => {
+ const base = { repository: "hooli/search", methods: [], instructions: null, warnings: [], needs_instructions: false };
+ const view = discoveryView(project, { loading: false, sending: false, sent: false, value: { ...base, knightwatch: [
+  { pr: 131, state: "changes_requested", reviewed_sha: "c92d8104e1", at: "2026-12-14T09:12:00Z", current_head: "c92d8104e1", stale: false, unchecked: false, reasons: ["The final editor requested changes."], probes: ["The session token reaches the query log."] },
+  { pr: 129, state: "approved", reviewed_sha: "a18e490b77", at: "2026-12-13T17:40:00Z", current_head: "f03b2c19d4", stale: true, unchecked: false, reasons: [], probes: [] },
+  { pr: 127, state: "failed", reviewed_sha: "77d01e2a9c", at: "t", current_head: null, stale: false, unchecked: false, reasons: ["Missing accepted output for aggregator."], probes: [] },
+ ] } }, vi.fn());
+ const row = (pr: number) => view.querySelector(`[data-pr="${pr}"]`)!;
+ expect(row(131).querySelector(".deploy-kw-state")?.textContent).toBe("Changes requested");
+ expect(row(131).textContent).toContain("Reviewed c92d810");
+ expect(row(131).querySelector(".deploy-kw-probes")?.textContent).toBe("The session token reaches the query log.");
+ expect(row(131).querySelector(".deploy-kw-probes-label")?.textContent).toBe("Blocking probes");
+ expect(row(129).querySelector(".deploy-kw-probes-label")).toBeNull();
+ expect(row(129).querySelector(".deploy-kw-state")?.textContent).toBe("Stale");
+ expect(row(129).textContent).toContain("now at f03b2c1");
+ expect(row(127).querySelector(".deploy-kw-state")?.textContent).toBe("Review failed");
+ expect(row(127).textContent).toContain("Missing accepted output");
+ expect(view.textContent).not.toMatch(/Approved(?! at)/);
+});
+it("shows a verdict it couldn't check against the open pull requests as Unchecked, not Approved", () => {
+ const view = knightwatchSection([{ pr: 9, state: "approved", reviewed_sha: "a18e490b77", at: "", current_head: null, stale: false, unchecked: true, reasons: [], probes: [] }])!;
+ expect(view.querySelector(".deploy-kw-state")?.textContent).toBe("Unchecked");
+ expect(view.textContent).toContain("Couldn't check");
+});
+it("still shows what to fix on an unchecked verdict that asked for changes", () => {
+ const view = knightwatchSection([{ pr: 9, state: "changes_requested", reviewed_sha: "a18e490b77", at: "t", current_head: null, stale: false, unchecked: true, reasons: [], probes: ["Leaks."] }])!;
+ expect(view.querySelector(".deploy-kw-state")?.textContent).toBe("Unchecked");
+ expect(view.querySelector(".deploy-kw-probes")?.textContent).toBe("Leaks.");
+});
+it("leaves out a missing review time rather than a dangling separator", () => {
+ const view = knightwatchSection([{ pr: 9, state: "failed", reviewed_sha: "a18e490b77", at: "", current_head: "a18e490b77", stale: false, unchecked: false, reasons: ["x"], probes: [] }])!;
+ expect(view.querySelector("li > p")?.textContent).toBe("Reviewed a18e490");
+});
+it("draws no Knightwatch section when nothing is saved", () => {
+ expect(knightwatchSection([])).toBeNull();
 });

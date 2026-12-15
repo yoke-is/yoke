@@ -31,6 +31,7 @@ pub mod instruction_updates;
 pub mod instructions;
 pub mod kitchens;
 pub mod knightwatch;
+pub mod knightwatch_reviews;
 pub mod limit_move;
 pub mod links;
 mod memory_credits;
@@ -40,6 +41,7 @@ pub mod nearby;
 pub mod onepassword;
 pub mod owners;
 pub mod page_preview;
+pub mod pinned;
 pub mod preamble;
 pub mod presence;
 mod presence_media;
@@ -156,6 +158,7 @@ const HOST_ONLY: &[&str] = &[
     "bead_show",
     "bead_set_priority",
     "bead_write",
+    "host_name",
     "canvas_load",
     "canvas_stamp",
     "canvas_save",
@@ -208,8 +211,10 @@ const HOST_ONLY: &[&str] = &[
     "accounts_list",
     "account_add",
     "account_remove",
+    "account_rename",
     "account_meter_on",
     "account_accept",
+    "account_keep_duplicate",
     // Sending a chat to Sparkle and its key are the host's choice.
     "memory_read",
     "memories_list",
@@ -1395,6 +1400,12 @@ async fn bead_set_priority(b: State<'_, Bridge>, id: String, bead: String, prior
     .await
 }
 
+/// The name the host's board writes are recorded under, so the board can offer the host as an assignee.
+#[tauri::command]
+fn host_name(b: State<'_, Bridge>) -> String {
+    b.host_author().name
+}
+
 /// Change a bead from the board as the host; returns the name it was recorded under.
 #[tauri::command]
 async fn bead_write(
@@ -2365,10 +2376,22 @@ async fn account_signin_cancel(b: State<'_, Bridge>) -> R<()> {
     .await
 }
 
+/// Give an account a new name.
+#[tauri::command]
+async fn account_rename(b: State<'_, Bridge>, id: String, label: String) -> R<()> {
+    blocking(&b, move |b| Ok(accounts::rename(b.store(), &id, &label)?)).await
+}
+
 /// Take the email an account's folder logs in as now as the expected one.
 #[tauri::command]
 async fn account_accept(b: State<'_, Bridge>, id: String) -> R<()> {
     blocking(&b, move |b| Ok(accounts::accept(b.store(), &id)?)).await
+}
+
+/// Keep an account that looks like a duplicate of another.
+#[tauri::command]
+async fn account_keep_duplicate(b: State<'_, Bridge>, id: String) -> R<()> {
+    blocking(&b, move |b| Ok(accounts::keep_duplicate(b.store(), &id)?)).await
 }
 
 #[tauri::command]
@@ -3443,6 +3466,8 @@ pub fn run() {
     let (builder, voice_handler) = (builder.manage(voice::state()), voice::handler());
     #[cfg(all(feature = "voice", target_os = "macos"))]
     let (builder, speech_handler) = (builder.manage(speech::state()), speech::handler());
+    // A new command here must also be listed in HOST_ONLY or GUEST_SAFE (above) and in
+    // stop::REFUSED or stop::SAFE_WHILE_STOPPED; tests fail until it is.
     let core_handler: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![
             deploy_inspect,
@@ -3503,6 +3528,7 @@ pub fn run() {
             bead_show,
             bead_set_priority,
             bead_write,
+            host_name,
             canvas_load,
             canvas_stamp,
             canvas_save,
@@ -3555,6 +3581,8 @@ pub fn run() {
             account_remove,
             account_meter_on,
             account_accept,
+            account_rename,
+            account_keep_duplicate,
             account_signin_start,
             account_signin_poll,
             account_signin_code,
