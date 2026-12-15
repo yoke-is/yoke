@@ -55,11 +55,11 @@ struct Open {
     automatic: bool,
 }
 
-/// What a pass read. `allowed` is every repository whose project isn't Off.
+/// What a pass read. `off` is every repository whose projects are all Off.
 #[derive(Default)]
 struct Read {
     open: Vec<Open>,
-    allowed: BTreeSet<String>,
+    off: BTreeSet<String>,
 }
 
 /// The saved queue. A review left Running by a quit runs again; an unreadable file starts
@@ -176,12 +176,10 @@ impl Runner {
             }
             let (automatic, asked) = match read {
                 Ok(Some(read)) => {
-                    // Turned Off (or the project is gone) since it was asked for: forget it, so
-                    // turning reviews back on later doesn't start it.
+                    // Turned Off since it was asked for: forget it, so turning reviews back on
+                    // later doesn't start it.
                     entries.retain(|e| {
-                        !e.requested
-                            || e.state != State::Pending
-                            || read.allowed.contains(&e.job.repo)
+                        !e.requested || e.state != State::Pending || !read.off.contains(&e.job.repo)
                     });
                     merge(entries, read.open)
                 }
@@ -276,6 +274,7 @@ impl Runner {
         };
         let automatic = repos(&|m| m == Mode::Automatic);
         let allowed = repos(&|m| m != Mode::Off);
+        let off = &repos(&|m| m == Mode::Off) - &allowed;
         let waiting: BTreeSet<String> = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let entries = inner.entries.get_or_insert_with(|| load(&self.dir));
@@ -298,7 +297,7 @@ impl Runner {
                 })
             })
             .collect();
-        Ok(Some(Read { open, allowed }))
+        Ok(Some(Read { open, off }))
     }
 
     /// A project's repository and mode; None when it isn't a GitHub.com project on this Mac.
@@ -316,11 +315,16 @@ impl Runner {
         Ok(Some((repo, settings.mode(id))))
     }
 
-    /// The project's open PRs, newest first, with what each one's review here is doing.
+    /// The project's open PRs, newest first, with what each one's review here is doing. GitHub
+    /// isn't read for an Off project, so none are listed.
     pub fn pulls(&self, world: &dyn World, id: &str) -> Result<Option<Pulls>, String> {
         let Some((repo, mode)) = self.project(world, id)? else {
             return Ok(None);
         };
+        if mode == Mode::Off {
+            let pulls = Vec::new();
+            return Ok(Some(Pulls { mode, pulls }));
+        }
         let mut open = world.open_prs(&repo)?;
         open.sort_by_key(|pr| std::cmp::Reverse(pr.number));
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -338,7 +342,6 @@ impl Runner {
             let e = of_pr().find(|e| e.job == job(&repo, pr))?;
             match e.state {
                 // Queued while Automatic, then the mode changed: it won't start.
-                State::Pending if mode == Mode::Off => None,
                 State::Pending if mode == Mode::OnRequest && !e.requested => None,
                 State::Done => None,
                 state => Some(state),
@@ -902,11 +905,27 @@ mod tests {
         r.request(&m, "p", 1).unwrap();
         knightwatch::set_mode(dir.path(), "p", Mode::Off).unwrap();
         assert!(r.request(&m, "p", 1).unwrap_err().contains("off"));
-        assert_eq!(shown(&r, &m), [(1, None)]);
+        let reads = m.lists.load(Ordering::SeqCst);
+        assert!(shown(&r, &m).is_empty());
         r.tick(&m);
+        assert_eq!(m.lists.load(Ordering::SeqCst), reads, "Off reads nothing");
         on_request(dir.path());
         r.tick(&m);
         assert!(heads(&m).is_empty(), "turning it back on starts nothing");
+    }
+
+    #[test]
+    fn a_request_outlives_a_pass_that_couldnt_read_the_projects_origin() {
+        let dir = tempfile::tempdir().unwrap();
+        on_request(dir.path());
+        let m = mac(vec![pr(1, "a")]);
+        let r = Runner::new(dir.path());
+        r.request(&m, "p", 1).unwrap();
+        *m.projects.lock().unwrap() = vec![("p".into(), None)];
+        r.tick(&m);
+        *m.projects.lock().unwrap() = vec![("p".into(), Some("o/r".into()))];
+        r.tick(&m);
+        assert_eq!(heads(&m), ["#1 a"]);
     }
 
     #[test]
