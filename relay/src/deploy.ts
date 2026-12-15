@@ -24,11 +24,23 @@ const SCRIPT = /^ydp-[0-9a-f]{20}$/;
 
 // Every hosted page is served through this Worker so it can carry headers Yoke chooses: previews
 // stay out of search engines.
-const WORKER = `export default {
+/** Where anyone can report a hosted page; Yoke's support form, read by a person. */
+export const REPORT_URL = "https://yoke.is/support/";
+
+// Every hosted response says where to report it (a Link header), and every HTML page ends with a
+// small line saying so. `all: initial` keeps the site's own styles off it.
+const FOOTER = `<p style="all:initial;display:block;margin:24px auto 12px;padding:4px 8px;width:max-content;background:#fff;color:#15140f;font:12px/1.4 system-ui,sans-serif;border-radius:4px">Hosted with Yoke · <a href="${REPORT_URL}" rel="nofollow" style="color:#15140f;text-decoration:underline">Report abuse</a></p>`;
+
+const WORKER = `const FOOTER = ${JSON.stringify(FOOTER)};
+export default {
   async fetch(request, env) {
     const res = await env.ASSETS.fetch(request);
-    const out = new Response(res.body, res);
+    let out = new Response(res.body, res);
     out.headers.set("x-robots-tag", "noindex");
+    out.headers.append("link", '<${REPORT_URL}>; rel="report"');
+    if ((res.headers.get("content-type") || "").startsWith("text/html")) {
+      out = new HTMLRewriter().on("body", { element(e) { e.append(FOOTER, { html: true }); } }).transform(out);
+    }
     return out;
   },
 };
