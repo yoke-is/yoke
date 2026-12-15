@@ -229,13 +229,13 @@ export function hostPanel(id: string, call: Call, bead: string, canvas: string):
   return panel(hostRoom(id, call), hostPresence(id, call), `${bead}/${canvas}`, true);
 }
 
-/** A canvas tab on a guest's Mac. */
 /** Whether this guest is a Viewer: their canvases show the room's edits and take none. */
 let viewer = false;
 export function guestViewer(on: boolean) {
   viewer = on;
 }
 
+/** A canvas tab on a guest's Mac. */
 export function guestPanel(call: Call, bead: string, canvas: string): LivePanel {
   return panel(guestRoom(call), guestPresence(call), `${bead}/${canvas}`, false, viewer);
 }
