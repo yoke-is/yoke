@@ -17,7 +17,7 @@ try {
   assert.ok(options.includes("+ Invite people"), "one person: the picker offers + Invite people");
   // Draw the options as a list so the screenshot shows them (a closed select shows one).
   await pick.evaluate((s) => { s.size = s.options.length; });
-  await page.locator(".drawer dl").screenshot({ path: `${out}/1-assignee-choices.png` });
+  await page.locator(".drawer .task-assignee").screenshot({ path: `${out}/1-assignee-choices.png` });
   await pick.evaluate((s) => { s.size = 0; });
   await pick.selectOption({ label: "Me" });
   await page.getByText("Assigned to Me.").waitFor();

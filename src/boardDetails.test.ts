@@ -101,8 +101,8 @@ describe("the host's card panel and moves", () => {
     await vi.waitFor(() => expect(drawer(el)!.querySelector(".unblock")).not.toBeNull());
     const section = drawer(el)!.querySelector<HTMLElement>(".unblock")!;
     expect(drawer(el)!.querySelector<HTMLElement>(".drawer-head .chip")!.style.getPropertyValue("--dot")).toBe("var(--bad, #a61b1b)");
-    expect(section.textContent).toContain("Blocked; it needs you");
-    expect(section.textContent).toContain("To unblock: approve the staging deploy.");
+    expect(section.querySelector("h3")?.textContent).toBe("Needs you");
+    expect(section.textContent).toContain("approve the staging deploy.");
     // It sits above the description.
     expect(section.compareDocumentPosition(drawer(el)!.querySelector(".desc")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const box = drawer(el)!.querySelector<HTMLTextAreaElement>("textarea[name=comment]")!;
@@ -123,8 +123,7 @@ describe("the host's card panel and moves", () => {
     const section = drawer(el)!.querySelector<HTMLElement>(".unblock")!;
     expect(section.classList.contains("needs-you")).toBe(true);
     expect(section.querySelector("h3")!.textContent).toBe("Needs you");
-    expect(section.textContent).toContain("Blocked; it needs you");
-    expect(section.querySelector(".why")).not.toBeNull();
+    expect(section.querySelector(".why")).toBeNull();
     expect(drawer(el)!.querySelector<HTMLElement>(".drawer-head .chip")!.style.getPropertyValue("--dot")).toBe("var(--bad, #a61b1b)");
     section.querySelector<HTMLButtonElement>("button.approve")!.click();
     await vi.waitFor(() => expect(writes).toEqual([{ kind: "comment", text: "Approved. Go ahead." }]));
@@ -154,7 +153,7 @@ describe("the host's card panel and moves", () => {
     await vi.waitFor(() => expect(card(el)).not.toBeNull());
     await openBead("yoke-5si.6");
     await vi.waitFor(() => expect(drawer(el)!.querySelector(".unblock")).not.toBeNull());
-    expect(drawer(el)!.querySelector(".unblock")!.textContent).toContain("Finish task-5si.7 P1 first");
+    expect(drawer(el)!.querySelector(".unblock")!.textContent).toContain("Finish task-5si.7 P1,");
     const open = [...drawer(el)!.querySelectorAll<HTMLButtonElement>(".unblock-actions button")].find((b) => b.textContent === "Open task-5si.7")!;
     open.click();
     await vi.waitFor(() => expect(drawer(el)!.querySelector(".drawer-head .chip")!.querySelector(".pill-id")?.textContent).toBe("task-5si.7"));
@@ -262,4 +261,42 @@ it("focuses the current loading or error status without re-fetching from the hea
   expect(document.activeElement).toBe(el.querySelector(".drawer .error"));
   expect(call.mock.calls.filter(([cmd]) => cmd === "bead_show")).toHaveLength(1);
   document.body.replaceChildren();
+});
+
+it("folds secondary task text while keeping approval scope and actions outside disclosures", async () => {
+  const { el, comments } = setup("blocked", { labels: ["needs-you"], description: "Keep this exact description." });
+  comments.push({ author: "ops", text: "Unblock: approve only the staging deploy.", created_at: null });
+  await vi.waitFor(() => expect(card(el)).not.toBeNull());
+  await openBead(task.id);
+  const panel = drawer(el)!;
+  const description = panel.querySelector(".desc")!.closest("details")!;
+  expect(description).not.toBeNull();
+  expect(description.open).toBe(false);
+  expect(description.textContent).toContain("Keep this exact description.");
+  const approve = panel.querySelector(".approve")!;
+  expect(approve.closest("details")).toBeNull();
+  expect(panel.querySelector(".how")!.textContent).toBe("Next: approve only the staging deploy.");
+  expect(panel.querySelector(".how")!.closest("details")).toBeNull();
+  expect(panel.querySelector(".comment-box")!.closest("details")?.open).toBe(false);
+});
+
+it("keeps a task's expanded explanation and draft through a comment refresh", async () => {
+  const { el, comments } = setup("open", { description: "Original description." });
+  await vi.waitFor(() => expect(card(el)).not.toBeNull());
+  await openBead(task.id);
+  const details = drawer(el)!.querySelector(".desc")!.closest("details")!;
+  details.open = true; details.dispatchEvent(new Event("toggle"));
+  const draft = drawer(el)!.querySelector<HTMLTextAreaElement>('[name="comment"]')!;
+  draft.value = "Keep my draft"; draft.dispatchEvent(new Event("input"));
+  comments.push({ author: "ops", text: "New update.", created_at: null });
+  window.dispatchEvent(new Event("focus"));
+  await vi.waitFor(() => expect(drawer(el)!.textContent).toContain("New update."));
+  expect(drawer(el)!.querySelector(".desc")!.closest("details")?.open).toBe(true);
+  expect(drawer(el)!.querySelector<HTMLTextAreaElement>('[name="comment"]')!.value).toBe("Keep my draft");
+  const opened = drawer(el)!.querySelector(".desc")!.closest("details")!;
+  opened.open = false; opened.dispatchEvent(new Event("toggle"));
+  comments.push({ author: "ops", text: "Another update.", created_at: null });
+  window.dispatchEvent(new Event("focus"));
+  await vi.waitFor(() => expect(drawer(el)!.textContent).toContain("Another update."));
+  expect(drawer(el)!.querySelector(".desc")!.closest("details")?.open).toBe(false);
 });

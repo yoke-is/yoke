@@ -1,5 +1,6 @@
 // Settings > Your phone: pair Yoke on an iPhone with this Mac by QR code, see the
 // phones that get its "waiting on you" alerts, and cut every paired phone off.
+import { settingsHelp } from "./settingsDetails";
 import { button, h } from "./dom";
 import type { Call } from "./settings";
 
@@ -130,11 +131,8 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
     pairButton.disabled = pairingNow || unpairing;
     const kids: (HTMLElement | null)[] = [
       h("h2", {}, "Your phone"),
-      h(
-        "p",
-        { class: "help" },
-        "Follow your projects from Yoke on your iPhone: chats, the board, and an alert when an agent is waiting on you. The phone talks to this Mac through Yoke's relay, sealed so the relay can't read it.",
-      ),
+      h("p", { class: "help" }, "Sealed relay; phones can act on your projects."),
+      settingsHelp("Follow your projects from Yoke on your iPhone: chats, the board, and an alert when an agent is waiting on you. The phone talks to this Mac through Yoke's relay, sealed so the relay can't read it."),
       status ? h("p", { class: "notice" }, status) : null,
       listError ? h("p", { class: "notice" }, listError) : null,
       pairing
@@ -158,12 +156,9 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
               ? h("ul", { class: "phone-list" }, ...devices.map((d) => h("li", {}, h("span", {}, d.name))))
               : null,
             paired
-              ? h(
-                  "p",
-                  { class: "help" },
-                  "Every phone that scanned this Mac's code can see and act on your projects, including one with alerts turned off. Unpairing cuts them all off; pair again to use one.",
-                )
+              ? settingsHelp("Every phone that scanned this Mac's code can see and act on your projects, including one with alerts turned off. Unpairing cuts them all off; pair again to use one.")
               : null,
+            paired ? h("p", { class: "help" }, "Unpair cuts off every phone.") : null,
             paired ? unpairButton() : null,
           )
         : null,
