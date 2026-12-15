@@ -211,6 +211,7 @@ jobs:
           bash scripts/tests/no-app-window.test.sh
           bash scripts/tests/stop-cargo-check.test.sh
           bash scripts/tests/slot.test.sh
+          bash scripts/tests/cargo-slot.test.sh
           bash scripts/tests/cancel-superseded.test.sh
       - name: Restore bundled tmux
         if: matrix.ui
