@@ -120,7 +120,7 @@ const inviteRoles = new Map<string, RoomRole>();
 async function invite(p: Project, bead?: string) {
   const role = inviteRoles.get(p.id) ?? "collaborator";
   await run(p, async () => {
-    await navigator.clipboard.writeText(await call<string>("room_invite", bead ? { id: p.id, bead, role } : { id: p.id, role }));
+    await navigator.clipboard.writeText(await call<string>("room_invite", bead ? { id: p.id, name: p.name, bead, role } : { id: p.id, name: p.name, role }));
     const opens = bead ? ` It opens on ${bead} and its canvases.` : "";
     notes.set(p.id, `Invite link copied. They join as ${roleLabel(role)}.${opens} Works once, within 7 days; you admit whoever opens it.`);
   });
