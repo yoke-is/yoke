@@ -26,6 +26,9 @@ const ROOM_BELOW: f64 = 80.0;
 /// host picked another or turned it off in Settings.
 pub const SWITCH_AT_DEFAULT: u8 = 90;
 
+/// The thresholds Settings offers; 0 is off.
+pub const SWITCH_AT_CHOICES: [u8; 6] = [0, 70, 80, 85, 90, 95];
+
 /// One agent as the planner sees it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cook {
@@ -38,6 +41,8 @@ pub struct Cook {
     pub paused: Option<String>,
     /// The ticket it was working on.
     pub active: Option<String>,
+    /// Whether moving it now cuts no work off ([`free_to_move`]).
+    pub free: bool,
     /// Whose agent it is; `None` when Yoke hasn't recorded one.
     pub owner: Option<Who>,
 }
@@ -122,8 +127,8 @@ pub fn pick(cooks: &[Cook], accts: &[Listed], me: Option<&Who>, now: i64) -> Opt
 
 /// The next agent to move and where, or `None`. A candidate is a Claude agent
 /// whose owner is `me` and that is paused on a limit or, with `switch_at` set, still
-/// running on an account at least that full (paused ones first, then the fullest
-/// account's). It goes to another signed-in Claude account with room (most room
+/// running on an account at least that full and [`Cook::free`] (paused ones first, then
+/// the fullest account's). It goes to another signed-in Claude account with room (most room
 /// first, an unread one last), never one whose monthly spend cap is as full as a
 /// window without room, nor one whose agents are paused on a limit too, and never
 /// one whose signed-in email changed from the one Yoke first saw there (someone
@@ -153,7 +158,7 @@ pub fn pick_at(
     let mut over: Vec<(&Cook, f64)> = match switch_at {
         Some(at) => cooks
             .iter()
-            .filter(|c| c.paused.is_none())
+            .filter(|c| c.paused.is_none() && c.free)
             .filter_map(|c| fullness_of(c).filter(|f| *f >= at).map(|f| (c, f)))
             .collect(),
         None => Vec::new(),
@@ -213,6 +218,13 @@ fn same_person(a: &Who, b: &Who) -> bool {
         (None, None) => a.name == b.name,
         _ => false,
     }
+}
+
+/// Whether moving `a` now cuts no work off. A replacement ends the old agent, so without an
+/// `in_place` move only an agent known to be idle with nothing queued may go; the kitchen's own
+/// move waits for the agent to be idle and keeps its queue.
+fn free_to_move(a: &crate::bridge::AgentState, in_place: impl FnOnce() -> bool) -> bool {
+    (a.state == "idle" && a.active.is_none() && a.queued == Some(0)) || in_place()
 }
 
 /// The steps a move takes, so tests can run [`move_next`] without a kitchen.
@@ -477,13 +489,15 @@ pub trait Hands {
     fn names(&self) -> Result<Vec<String>>;
     /// Hire `name` on the move's new account; `Some` is a problem in plain words.
     fn hire(&self, name: &str) -> Result<Option<String>>;
-    fn retire(&self, name: &str) -> Result<()>;
+    /// Retire the agent; unless `working_too`, refuse one that has work now.
+    fn retire(&self, name: &str, working_too: bool) -> Result<()>;
     fn hand_off(&self, name: &str, text: &str) -> Result<()>;
 }
 
 /// Move `m`'s agent by hiring a replacement on the new account, under a free name, and retiring
 /// the old agent only once the replacement is hired and has its hand-off ticket. A failed hire
-/// leaves the old agent paused where it is. Returns the replacement's name.
+/// leaves the old agent where it is, and an agent that wasn't paused is kept if it got work
+/// while the replacement started. Returns the replacement's name.
 pub fn rehire(h: &dyn Hands, m: &Move) -> Result<String> {
     let name = free_name(&m.cook, &h.names()?);
     let stays = |why: String| {
@@ -500,7 +514,7 @@ pub fn rehire(h: &dyn Hands, m: &Move) -> Result<String> {
         Err(e) => return Err(stays(e.to_string())),
     }
     h.hand_off(&name, &handoff_text(m))?;
-    h.retire(&m.cook).map_err(|e| {
+    h.retire(&m.cook, m.at_percent.is_none()).map_err(|e| {
         failed(&format!(
             "{name} took over, but {} couldn't be retired ({e}); retire it yourself",
             m.cook
@@ -578,12 +592,19 @@ impl Mover for Live<'_> {
             };
             crate::hired_on::stamp(store, &p.id, &mut st)?;
             crate::owners::stamp(store, &p.id, &mut st, || None)?;
+            // Asked once per swarm, and only when the answer matters: an agent there has work.
+            let in_place = std::cell::LazyCell::new(|| {
+                self.switch_at().is_some()
+                    && (self.b.kitchen_of(p))
+                        .is_ok_and(|k| has_kitchen_move(self.b, &k.host, &k.name))
+            });
             cooks.extend(
                 st.agents
                     .into_iter()
                     .filter(|a| a.role != "sous")
                     .map(|a| Cook {
                         project: p.id.clone(),
+                        free: free_to_move(&a, || *in_place),
                         name: a.name,
                         backend: a.backend,
                         account: a.account,
@@ -687,8 +708,8 @@ impl Hands for LiveHands<'_> {
         }
     }
 
-    fn retire(&self, name: &str) -> Result<()> {
-        crate::agents::clock_out(self.b, self.project, name, true)?;
+    fn retire(&self, name: &str, working_too: bool) -> Result<()> {
+        crate::agents::clock_out(self.b, self.project, name, working_too)?;
         let store = self.b.store();
         crate::owners::retired(store, &self.project.id, name)?;
         crate::hired_on::retired(store, &self.project.id, name)
@@ -844,6 +865,7 @@ mod tests {
             account: account.map(str::to_string),
             paused: paused.map(str::to_string),
             active: Some("t1".into()),
+            free: true,
             owner,
         }
     }
@@ -1086,6 +1108,46 @@ mod tests {
         };
         let sams = [cook("eng", None, None, Some(theirs))];
         assert_eq!(pick_at(&sams, &accts, Some(&me()), NOW, Some(90.0)), None);
+    }
+
+    #[test]
+    fn a_working_agent_waits_at_the_threshold_unless_it_can_move_in_place() {
+        let agent = |state: &str, active: Option<&str>, queued| crate::bridge::AgentState {
+            state: state.into(),
+            active: active.map(str::to_string),
+            queued,
+            ..Default::default()
+        };
+        assert!(free_to_move(&agent("idle", None, Some(0)), || false));
+        for working in [
+            agent("busy", Some("t1"), Some(0)),
+            agent("busy", None, Some(0)),
+            agent("idle", Some("t1"), Some(0)),
+            agent("idle", None, Some(2)),
+            // An older kitchen that doesn't say how many wait.
+            agent("idle", None, None),
+        ] {
+            assert!(!free_to_move(&working, || false), "{working:?}");
+            assert!(free_to_move(&working, || true), "{working:?}");
+        }
+        let accts = [
+            acct("claude-default", "Main", Some(92.0)),
+            acct("w", "Work", Some(40.0)),
+        ];
+        let busy = Cook {
+            free: false,
+            ..cook("busy", None, None, Some(me()))
+        };
+        let pick = |cooks: &[Cook]| pick_at(cooks, &accts, Some(&me()), NOW, Some(90.0));
+        assert_eq!(pick(std::slice::from_ref(&busy)), None);
+        let idle = cook("idle", None, None, Some(me()));
+        assert_eq!(pick(&[busy.clone(), idle]).unwrap().cook, "idle");
+        // Paused on the limit, its work has already stopped: it moves as before.
+        let paused = Cook {
+            paused: Some(SPEND.into()),
+            ..busy
+        };
+        assert_eq!(pick(&[paused]).unwrap().at_percent, None);
     }
 
     #[test]
@@ -1475,8 +1537,9 @@ mod tests {
             self.steps.borrow_mut().push(format!("hire {name}"));
             self.hire_says.clone().map_err(BridgeError::Failed)
         }
-        fn retire(&self, name: &str) -> Result<()> {
-            self.steps.borrow_mut().push(format!("retire {name}"));
+        fn retire(&self, name: &str, working_too: bool) -> Result<()> {
+            let only = if working_too { "" } else { " if free" };
+            self.steps.borrow_mut().push(format!("retire {name}{only}"));
             Ok(())
         }
         fn hand_off(&self, name: &str, _text: &str) -> Result<()> {
@@ -1501,6 +1564,14 @@ mod tests {
             *h.steps.borrow(),
             ["hire eng-moved", "ticket eng-moved", "retire eng"]
         );
+        // One that wasn't paused may have got work meanwhile: then it isn't retired.
+        let h = hands(Ok(None));
+        let running = Move {
+            at_percent: Some(91),
+            ..eng_to_work()
+        };
+        rehire(&h, &running).unwrap();
+        assert_eq!(h.steps.borrow()[2], "retire eng if free");
     }
 
     #[test]

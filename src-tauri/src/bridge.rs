@@ -492,12 +492,12 @@ impl KitchenBridge {
         Ok(on)
     }
 
-    /// Set the switch threshold (from Settings): a percent from 50 to 99, or 0 for off. The
-    /// choice takes effect only once it is saved.
+    /// Set the switch threshold (from Settings): one of the percents it offers, or 0 for off.
+    /// The choice takes effect only once it is saved.
     pub fn set_switch_at(&self, percent: u8) -> Result<u8> {
-        if percent != 0 && !(50..=99).contains(&percent) {
+        if !crate::limit_move::SWITCH_AT_CHOICES.contains(&percent) {
             return Err(BridgeError::Invalid(format!(
-                "the switch threshold is 50% to 99%, or off; not {percent}%"
+                "{percent}% isn't a switch threshold Settings offers"
             )));
         }
         if !self.persist {
@@ -4591,7 +4591,7 @@ esac
         assert_eq!(b.store().load_config().unwrap().switch_at(), Some(80));
         b.set_switch_at(0).unwrap();
         assert_eq!(b.store().load_config().unwrap().switch_at(), None);
-        for bad in [1, 49, 100, 200] {
+        for bad in [1, 60, 89, 100] {
             assert!(b.set_switch_at(bad).is_err(), "{bad}");
         }
         assert_eq!(b.config().switch_at(), None);
