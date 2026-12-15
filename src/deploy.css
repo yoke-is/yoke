@@ -26,5 +26,5 @@
 .deploy-site, .deploy-take-down { border: 1px solid var(--rule); padding: 7px 12px; border-radius: 6px; }
 .deploy-site { background: var(--amber); border-color: transparent; color: #15140f; }
 .deploy-site:disabled, .deploy-take-down:disabled { opacity: 0.6; }
-.deploy-live { overflow-wrap: anywhere; }
+.deploy-live, .deploy-skipped { overflow-wrap: anywhere; }
 @media (max-width: 900px) { .deploy-view { padding: 20px; } }
