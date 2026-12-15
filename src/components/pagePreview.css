@@ -27,7 +27,7 @@
 .page-live-layer:modal > .page-status { display: block; }
 .page-live-layer:modal .page-live-surface { height:auto; }
 .page-preview [hidden], .page-live-layer [hidden] { display: none !important; }
-.task-media-grid .page-preview { grid-column: 1 / -1; margin: 0; }
+.task-media-grid .page-preview { flex: 1 0 100%; margin: 0; }
 
 
 

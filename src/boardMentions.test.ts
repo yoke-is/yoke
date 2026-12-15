@@ -173,7 +173,7 @@ describe("a card's 'Mentioned in chat' list", () => {
     // Another card starts collapsed, and says when nothing names it.
     await openBead("demo-9");
     expect(el.querySelector(".drawer .mentions-toggle")).toBeNull();
-    expect(el.querySelector(".drawer .mentions-none")?.textContent).toBe("Not mentioned in chat.");
+    expect(el.querySelector(".drawer .mentions-none")?.textContent).toBe("Mentions: 0");
     await openBead("demo-1");
     expect(el.querySelector(".drawer .mentions-list")).toBeNull();
   });

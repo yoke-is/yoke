@@ -30,6 +30,7 @@ pub mod instruction_scan;
 pub mod instruction_updates;
 pub mod instructions;
 pub mod kitchens;
+pub mod knightwatch;
 pub mod limit_move;
 pub mod links;
 mod memory_credits;
@@ -100,6 +101,8 @@ const HOST_ONLY: &[&str] = &[
     "nearby_macs",
     "worker_folders",
     "deploy_inspect",
+    "knightwatch_settings",
+    "set_knightwatch_mode",
     "presence_state",
     "presence_set",
     "presence_configure",
@@ -1632,6 +1635,23 @@ async fn set_guidelines(b: State<'_, Bridge>, text: String) -> R<()> {
 #[tauri::command]
 async fn set_risk_levels(b: State<'_, Bridge>, definitions: risk::Definitions) -> R<()> {
     blocking(&b, move |b| Ok(risk::save(b.store().dir(), &definitions)?)).await
+}
+
+#[tauri::command]
+async fn knightwatch_settings(b: State<'_, Bridge>) -> R<knightwatch::Settings> {
+    blocking(&b, move |b| Ok(knightwatch::load(b.store().dir())?)).await
+}
+
+#[tauri::command]
+async fn set_knightwatch_mode(
+    b: State<'_, Bridge>,
+    project: String,
+    mode: knightwatch::Mode,
+) -> R<knightwatch::Settings> {
+    blocking(&b, move |b| {
+        Ok(knightwatch::set_mode(b.store().dir(), &project, mode)?)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -3491,6 +3511,8 @@ pub fn run() {
             voices_set,
             set_guidelines,
             set_risk_levels,
+            knightwatch_settings,
+            set_knightwatch_mode,
             set_replacements,
             set_bot_alias,
             set_sparkle,
