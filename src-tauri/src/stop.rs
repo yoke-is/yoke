@@ -22,6 +22,18 @@ pub const REOPEN_FILE: &str = "reopening.json";
 pub const STILL_RUNNING: &[&str] = &["Terminals"];
 
 /// How long one kitchen gets to suspend before it counts as unreachable.
+use std::time::Duration;
+
+/// How long Resume waits before each new try at reopening a kitchen whose Mac couldn't be
+/// reached: a Mac's name often fails to resolve for a moment after the network changes. The
+/// failure shows only once these are used up, a little over three minutes in all.
+const REOPEN_WAITS: [Duration; 4] = [
+    Duration::from_secs(5),
+    Duration::from_secs(15),
+    Duration::from_secs(60),
+    Duration::from_secs(120),
+];
+
 pub const SUSPEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// What saved the stop: a key (⌘. in the window or ⌃⌥⌘. anywhere), the button, the menu, or
@@ -225,6 +237,8 @@ pub struct Stop {
     /// the next stop.
     dropped: Mutex<Vec<String>>,
     watchers: Mutex<Vec<Watcher>>,
+    /// `REOPEN_WAITS`, shortened by tests.
+    reopen_waits: Mutex<Vec<Duration>>,
 }
 
 /// The key that stops everything from anywhere, as the global-shortcut plugin reads it: ⌃⌥⌘.
@@ -289,6 +303,58 @@ impl Stop {
             reopening: Mutex::new(reopening),
             dropped: Mutex::new(Vec::new()),
             watchers: Mutex::new(Vec::new()),
+            reopen_waits: Mutex::new(REOPEN_WAITS.to_vec()),
+        }
+    }
+
+    #[cfg(test)]
+    fn set_reopen_waits(&self, waits: &[Duration]) {
+        *self.reopen_waits.lock().unwrap() = waits.to_vec();
+    }
+
+    /// Sleep for `d`, or less when everything is stopped meanwhile. False when stopped.
+    fn wait_unless_stopped(&self, d: Duration) -> bool {
+        let end = std::time::Instant::now() + d;
+        loop {
+            if self.is_stopped() {
+                return false;
+            }
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return true;
+            }
+            std::thread::sleep(left.min(Duration::from_millis(100)));
+        }
+    }
+
+    /// `kitchen open --resume` on `e`. With `patient`, a Mac that couldn't be reached is tried
+    /// again after each of `reopen_waits`, until it answers or everything is stopped. Only
+    /// "couldn't reach" is retried: ssh never connected, so nothing ran on that Mac.
+    fn reopen_one(&self, k: &dyn Kitchens, e: &KitchenStop, patient: bool) -> Result<(), String> {
+        let waits = if patient {
+            self.reopen_waits.lock().unwrap().clone()
+        } else {
+            Vec::new()
+        };
+        let mut waits = waits.into_iter();
+        loop {
+            match k.reopen(&e.kitchen(), e.id.as_deref()) {
+                Err(err @ BridgeError::Unreachable(_)) => {
+                    let Some(wait) = waits.next() else {
+                        return Err(err.to_string());
+                    };
+                    eprintln!(
+                        "stop: couldn't reach {} to reopen kitchen {}, trying again in {}s: {err}",
+                        e.host,
+                        e.name,
+                        wait.as_secs()
+                    );
+                    if !self.wait_unless_stopped(wait) {
+                        return Err("everything was stopped again".into());
+                    }
+                }
+                r => return r.map_err(|e| e.to_string()),
+            }
         }
     }
 
@@ -745,7 +811,7 @@ impl Stop {
                 {
                     // Taken by `resume` before the stop cleared.
                     let _turn = Held(&me.kitchen_turn);
-                    me.reopen_all(&*k, &reopen, ticked_only(&*k, &reopen));
+                    me.reopen_all(&*k, &reopen, ticked_only(&*k, &reopen), true);
                 }
                 me.changed();
             });
@@ -768,7 +834,14 @@ impl Stop {
         !*self.kitchen_turn.busy.lock().unwrap()
     }
 
-    fn reopen_all(&self, k: &dyn Kitchens, reopen: &[KitchenStop], held: Vec<Option<String>>) {
+    /// `patient`: a Mac that can't be reached is tried again before its failure shows.
+    fn reopen_all(
+        &self,
+        k: &dyn Kitchens,
+        reopen: &[KitchenStop],
+        held: Vec<Option<String>>,
+        patient: bool,
+    ) {
         // A kitchen no project uses any more isn't kept to reopen: nothing would ever clear it.
         let used = k.targets().ok();
         let unused = |e: &KitchenStop| used.as_ref().is_some_and(|t| !t.iter().any(|t| e.names(t)));
@@ -800,7 +873,7 @@ impl Stop {
                 }
                 let fail = &fail;
                 // one-shot: reopens one kitchen
-                scope.spawn(move || match k.reopen(&e.kitchen(), e.id.as_deref()) {
+                scope.spawn(move || match self.reopen_one(k, e, patient) {
                     Ok(()) => {
                         eprintln!("stop: reopened kitchen {} on {}", e.name, e.host);
                         self.reopened(e, Ok(()));
@@ -810,7 +883,7 @@ impl Stop {
                             "stop: couldn't reopen kitchen {} on {}: {err}",
                             e.name, e.host
                         );
-                        fail(e, err.to_string());
+                        fail(e, err);
                     }
                 });
             }
@@ -894,7 +967,7 @@ impl Stop {
                         me.reopened(e, Err("everything was stopped again".into()));
                     }
                 } else {
-                    me.reopen_all(&*k, &retry, ticked_only(&*k, &retry));
+                    me.reopen_all(&*k, &retry, ticked_only(&*k, &retry), false);
                 }
             }
             me.changed();
@@ -1541,6 +1614,8 @@ mod tests {
         no_projects: Mutex<Option<String>>,
         /// Kitchens whose reopen fails.
         refuse_reopen: Mutex<Vec<String>>,
+        /// How many reopens in a row fail as if ssh couldn't find the Mac.
+        unresolved_reopens: Mutex<usize>,
         /// When set, suspend panics.
         panic: Mutex<bool>,
         /// When set, finding the project kitchens panics.
@@ -1641,6 +1716,16 @@ mod tests {
                     "kitchen open on {}: no such folder",
                     k.host
                 )));
+            }
+            {
+                let mut left = self.unresolved_reopens.lock().unwrap();
+                if *left > 0 {
+                    *left -= 1;
+                    return Err(BridgeError::Unreachable(format!(
+                        "{}: ssh: Could not resolve hostname {}.local",
+                        k.host, k.host
+                    )));
+                }
             }
             let mut hosts = self.hosts.lock().unwrap();
             for i in hosts.get_mut(&k.host).into_iter().flatten() {
@@ -2216,6 +2301,100 @@ mod tests {
         s.resume(&[]).unwrap();
         until("the reopen ran", || !s.state().not_reopened.is_empty());
         assert!(s.state().not_reopened[0].starts_with("yoke on local: "));
+    }
+
+    #[test]
+    fn a_mac_that_cant_be_found_for_a_moment_is_reopened_without_a_word() {
+        let fake = Arc::new(Fake::with(
+            &[("imac", "yoke")],
+            &[("imac", vec![info("k1", "yoke", true)])],
+        ));
+        *fake.unresolved_reopens.lock().unwrap() = 2;
+        let d = tempfile::tempdir().unwrap();
+        let s = stop_with(d.path(), &fake);
+        s.set_reopen_waits(&[Duration::from_millis(300), Duration::from_millis(300)]);
+        s.stop("key");
+        until("every kitchen answered", || s.state().settled);
+        fake.calls.lock().unwrap().clear();
+        s.resume(&[]).unwrap();
+        // Between attempts the bar has nothing to show.
+        until("the first attempt failed", || fake.calls().len() == 1);
+        assert!(s.state().not_reopened.is_empty());
+        assert!(!s.kitchen_turn_free(), "still retrying");
+        until("the reopen ran", || s.kitchen_turn_free());
+        assert!(s.state().not_reopened.is_empty());
+        assert_eq!(fake.calls().len(), 3, "two failed tries, then it opened");
+        assert!(!d.path().join(REOPEN_FILE).exists());
+    }
+
+    #[test]
+    fn a_mac_still_missing_after_every_retry_is_named() {
+        let fake = Arc::new(Fake::with(
+            &[("imac", "yoke")],
+            &[("imac", vec![info("k1", "yoke", true)])],
+        ));
+        *fake.unresolved_reopens.lock().unwrap() = 99;
+        let d = tempfile::tempdir().unwrap();
+        let s = stop_with(d.path(), &fake);
+        s.set_reopen_waits(&[Duration::from_millis(1), Duration::from_millis(1)]);
+        s.stop("key");
+        until("every kitchen answered", || s.state().settled);
+        fake.calls.lock().unwrap().clear();
+        s.resume(&[]).unwrap();
+        until("the reopen ran", || {
+            !s.state().not_reopened.is_empty() && s.kitchen_turn_free()
+        });
+        assert_eq!(fake.calls().len(), 3, "one try and two retries");
+        assert!(s.state().not_reopened[0].contains("Could not resolve hostname"));
+    }
+
+    #[test]
+    fn a_stop_while_waiting_to_retry_ends_the_wait_at_once() {
+        let fake = Arc::new(Fake::with(
+            &[("imac", "yoke")],
+            &[("imac", vec![info("k1", "yoke", true)])],
+        ));
+        *fake.unresolved_reopens.lock().unwrap() = 99;
+        let d = tempfile::tempdir().unwrap();
+        let s = stop_with(d.path(), &fake);
+        s.set_reopen_waits(&[Duration::from_secs(600)]);
+        s.stop("key");
+        until("every kitchen answered", || s.state().settled);
+        fake.calls.lock().unwrap().clear();
+        s.resume(&[]).unwrap();
+        until("the first attempt failed", || fake.calls().len() == 1);
+        let pressed = std::time::Instant::now();
+        s.stop("key");
+        until("the stop's pass ran", || {
+            s.state().settled && s.kitchen_turn_free()
+        });
+        assert!(pressed.elapsed() < Duration::from_secs(5));
+        assert_eq!(fake.calls().len(), 1, "no retry after the stop");
+    }
+
+    #[test]
+    fn retry_by_hand_asks_once() {
+        let fake = Arc::new(Fake::with(
+            &[("imac", "yoke")],
+            &[("imac", vec![info("k1", "yoke", true)])],
+        ));
+        *fake.unresolved_reopens.lock().unwrap() = 99;
+        let d = tempfile::tempdir().unwrap();
+        let s = stop_with(d.path(), &fake);
+        s.set_reopen_waits(&[Duration::from_millis(1)]);
+        s.stop("key");
+        until("every kitchen answered", || s.state().settled);
+        s.resume(&[]).unwrap();
+        until("the reopen ran", || {
+            !s.state().not_reopened.is_empty() && s.kitchen_turn_free()
+        });
+        fake.calls.lock().unwrap().clear();
+        s.set_reopen_waits(&[Duration::from_secs(600)]);
+        s.retry_reopen().unwrap();
+        until("the retry ran", || {
+            !s.state().not_reopened.is_empty() && s.kitchen_turn_free()
+        });
+        assert_eq!(fake.calls().len(), 1);
     }
 
     #[test]
