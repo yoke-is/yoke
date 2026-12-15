@@ -1,6 +1,6 @@
 import { commandPaletteButton } from "../commandPalette";
 import logoUrl from "../assets/yoke-logo.svg";
-import { loadProjects, removeProject, renameProject, select, setMode, state } from "../app";
+import { loadProjects, removeProject, renameProject, select, selectedProject, setMode, setView, state } from "../app";
 import { controlContext, projectContext, withContext } from "../context";
 import { button, h, img } from "../dom";
 import { isRemoteAgent, kitchenLabel, type Project } from "../logic";
@@ -8,7 +8,7 @@ import { ensureLights, lightOf } from "../statusLights";
 import { Plus, Settings } from "lucide";
 import { allocationBadge, syncAllocation } from "./allocation";
 import { cachedForm } from "./forms";
-import { icon, iconButton } from "./icons";
+import { icon, iconButton, MemoryIcon } from "./icons";
 import { SwarmIcon } from "./swarmIcon";
 import { trashButton } from "./trash";
 import { versionLabel } from "./versionLabel";
@@ -66,6 +66,7 @@ export function sidebar(): HTMLElement {
     list,
     h("div", { class: "grow" }),
     personChip(),
+    memoryRow(),
     commandPaletteButton(),
     state.role === "guest"
       ? null
@@ -75,6 +76,18 @@ export function sidebar(): HTMLElement {
       : withContext(withShortcut(button([icon(Settings), "Settings"], () => setMode({ kind: "settings" }), "add"), "settings"), controlContext("Open Settings: Plow, tool paths and updates")),
     versionLabel(),
   );
+}
+
+/** Opens the selected project's Memory. Memory sends the chat to Sparkle, which only the host can turn on. */
+function memoryRow(): HTMLElement | null {
+  const p = selectedProject();
+  if (!p || state.role === "guest") return null;
+  const row = button([icon(MemoryIcon), "Memory"], () => {
+    if (state.mode.kind !== "view") state.mode = { kind: "view" };
+    setView("memory");
+  }, "add");
+  if (state.mode.kind === "view" && state.view === "memory") row.setAttribute("aria-current", "page");
+  return withContext(withShortcut(row, "memory"), controlContext("Show what this project's chat decided, remembered and assigned", p));
 }
 
 function initial(name: string): string {

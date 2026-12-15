@@ -194,7 +194,8 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
   summary.replaceChildren(direction(), ...(e.activity === "ticket" || e.activity === "report" ? [h("span", { class: "agent-activity-label" }, e.activity === "ticket" ? "Ticket" : "Report")] : []),
     ...(where ? [h("span", { class: "agent-chat-mac", title: where }, where)] : []), h("span", { class: "agent-chat-preview" }, agentPreview(e)));
   const body = row.querySelector<HTMLElement>(".agent-chat-body")!;
-  const draw = () => body.replaceChildren(header(), ...paragraphs(p, text, `${p.id}:${e.id}`), ...[agentRequestControls(p,e)].filter((n): n is HTMLElement => n !== null));
+  const controls = row;
+  const draw = () => body.replaceChildren(header(), ...paragraphs(p, text, `${p.id}:${e.id}`), ...[agentRequestControls(p, e, controls)].filter((n): n is HTMLElement => n !== null));
   row.ontoggle = () => { if (row!.open) draw(); else body.replaceChildren(); };
   if (row.open) draw(); else body.replaceChildren();
   return withContext(row, context);

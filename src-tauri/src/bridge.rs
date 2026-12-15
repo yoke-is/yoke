@@ -3245,6 +3245,12 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
             Rig { dir, bridge }
         }
 
+        /// Run the fake ssh and kitchen once. macOS checks a newly written script the first time
+        /// it runs, which can take over a second: too long for a test with a short deadline.
+        pub(crate) fn start_scripts(&self) {
+            self.bridge.list_kitchens("box").unwrap();
+        }
+
         /// Each logged kitchen call as its argv (without argv[0]).
         pub(crate) fn calls(&self) -> Vec<Vec<String>> {
             fs::read_to_string(self.dir.path().join("kitchen.log"))
@@ -3443,6 +3449,13 @@ esac
     #[test]
     fn remote_resume_timeout_reports_uncertainty_and_cleans_its_own_job() {
         let rig = gui_rig();
+        rig.start_scripts();
+        for script in ["uname", "launchctl"] {
+            let _ = std::process::Command::new(rig.dir.path().join(script))
+                .args(["print", "gui/0"])
+                .output()
+                .unwrap();
+        }
         fs::write(rig.dir.path().join("no-result"), "").unwrap();
         let err = rig
             .bridge
@@ -3635,6 +3648,7 @@ esac
             stub.replacen("exec /bin/sh -c \"$1\"", "/bin/sh -c \"$1\" | /bin/cat", 1),
         )
         .unwrap();
+        rig.start_scripts();
         let fifo = rig.dir.path().join("profile-input");
         assert!(std::process::Command::new("/usr/bin/mkfifo")
             .arg(&fifo)
@@ -5108,10 +5122,11 @@ esac
         let b = rig.project("slow2", "", "/work/b");
         // A host that answers still has its swarm found by folder alongside the slow ones.
         let fast = rig.project("box", "", "/work/chef");
+        rig.start_scripts();
         let started = std::time::Instant::now();
         let (targets, warning) = rig
             .bridge
-            .stop_targets_within(Duration::from_millis(500))
+            .stop_targets_within(Duration::from_secs(2))
             .unwrap();
         let took = started.elapsed();
         // Both hosts are asked at once, each within the deadline: far short of CALL_TIMEOUT.
@@ -5139,10 +5154,11 @@ esac
     fn stop_looks_once_for_the_tools_of_a_host_without_kitchen() {
         let rig = Rig::new();
         let bare = rig.project("bare", "", "/work/a");
+        rig.start_scripts();
         let started = std::time::Instant::now();
         let (targets, warning) = rig
             .bridge
-            .stop_targets_within(Duration::from_secs(2))
+            .stop_targets_within(Duration::from_secs(5))
             .unwrap();
         let took = started.elapsed();
         assert!(rig.dir.path().join("bare-asked").exists());
