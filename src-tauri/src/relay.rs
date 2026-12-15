@@ -140,7 +140,7 @@ fn identity(e: ureq::Error) -> String {
             let body = r.into_json::<serde_json::Value>().unwrap_or_default();
             match body["error"].as_str() {
                 Some("not_member") => NOT_MEMBER.into(),
-                Some("host_only") => "Only the person who opened this room can do that.".into(),
+                Some("host_only") => "Only the person who shared this project can do that.".into(),
                 Some("org_refused") => "Yoke couldn't set up your team for sharing. Use Report a problem so we can fix it.".into(),
                 // The relay words this one, so its limit and advice stay in step with what it enforces.
                 Some("room_quota") => match body["message"].as_str().map(str::trim) {
@@ -160,7 +160,7 @@ fn identity(e: ureq::Error) -> String {
 
 /// Shown when the relay refuses a new room for the quota without saying why.
 pub const ROOM_QUOTA: &str =
-    "You've reached the most rooms you can have. Delete a room you no longer use to make a new one.";
+    "You've reached the most shared projects you can have. Stop sharing one you no longer use to share another.";
 
 /// A room the signed-in person created on the relay and hasn't deleted.
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -1210,7 +1210,7 @@ mod tests {
         // Identity problems read as sign-in messages, not a bare status.
         let said = |status, body| gone(r(status, body), &["no_member"]).unwrap_err();
         assert!(said(403, r#"{"error":"not_member"}"#).contains("Ask the team's owner"));
-        assert!(said(403, r#"{"error":"host_only"}"#).contains("opened this room"));
+        assert!(said(403, r#"{"error":"host_only"}"#).contains("shared this project"));
         assert!(said(401, "{}").contains("sign in again"));
         assert!(said(503, "{}").contains("sign-in service"));
         assert_eq!(

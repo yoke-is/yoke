@@ -60,8 +60,8 @@ function linkField(): HTMLTextAreaElement {
 export async function takeJoinLink() {
   const link = await call<string | null>("take_join_link").catch(() => null);
   if (!link) return;
-  if (state.role === "host") return toast("This Yoke hosts projects; join a room from another Mac or user.");
-  if (state.role === "guest") return toast("Leave this room before joining another.");
+  if (state.role === "host") return toast("This Yoke hosts projects; join a project from another Mac or user.");
+  if (state.role === "guest") return toast("Leave this project before joining another.");
   linkField().value = link;
   joinError = null;
   render();
@@ -113,7 +113,7 @@ export function welcome(start: () => void): HTMLElement {
     ev.preventDefault();
     // The invite on screen at the click: one that opens Yoke during sign-in waits for its own click.
     const invite = link.value;
-    signedIn("join this room", () => void joinRoom(invite));
+    signedIn("join this project", () => void joinRoom(invite));
   });
   const host = async () => {
     if (hosting) return;
@@ -143,7 +143,7 @@ export function welcome(start: () => void): HTMLElement {
     h(
       "div",
       { class: "add-form" },
-      h("h2", {}, state.relayUp ? "Host a room" : "Set up this Mac"),
+      h("h2", {}, state.relayUp ? "Host a project" : "Set up this Mac"),
       h("p", { class: "note" }, `Run your swarms on this Mac, with Claude Code and local tools${state.relayUp ? ", and invite others to your projects" : ""}.`),
       hostError ? h("p", { class: "error" }, hostError) : null,
       h("div", { class: "actions" }, Object.assign(button(hosting ? "Setting up…" : "Host on this Mac", () => void host(), "btn"), { disabled: hosting })),
@@ -189,15 +189,15 @@ export function guestBanner(): HTMLElement | null {
   const v = state.joined;
   if (!v) return null;
   const why = v.deleted
-    ? "The host deleted this room. Leave it to join another."
+    ? "The host stopped sharing this project. Leave it to join another."
     : v.left_org
-    ? "You're no longer in the host's organization, so this room is closed to you. Leave it to join another."
+    ? "You're no longer in the host's organization, so this project is closed to you. Leave it to join another."
     : v.removed
-      ? "The host removed you from this room. Leave it to join another."
+      ? "The host removed you from this project. Leave it to join another."
       : v.problem
       ? v.problem
       : !v.connected
-        ? "Can't reach the room right now. Messages you send wait here and go when it's back."
+        ? "Can't reach the project right now. Messages you send wait here and go when it's back."
         : // Until Admit the relay passes nothing from the host, its presence included.
           !v.admitted
           ? "Waiting for the host to let you in. Your messages wait until they do."
@@ -217,15 +217,15 @@ export function guestFacts(): HTMLElement {
         "span",
         {},
         "Leave for good? You'd need a new invite to come back. ",
-        button("Leave room", () => void leaveRoom(), "link"),
+        button("Leave project", () => void leaveRoom(), "link"),
         " · ",
         button("Stay", () => ((leaving = false), render()), "link"),
       )
     : withContext(
-        button("Leave room…", () => ((leaving = true), render()), "link"),
-        controlContext("Leave this room"),
+        button("Leave project…", () => ((leaving = true), render()), "link"),
+        controlContext("Leave this project"),
       );
-  return h("dl", { class: "facts" }, h("dt", {}, "You"), h("dd", {}, `${v.name}, a guest${v.access ? ` · ${v.access[0].toUpperCase()}${v.access.slice(1)}` : ""}`), h("dt", {}, "Room"), h("dd", {}, leave));
+  return h("dl", { class: "facts" }, h("dt", {}, "You"), h("dd", {}, `${v.name}, a guest${v.access ? ` · ${v.access[0].toUpperCase()}${v.access.slice(1)}` : ""}`), h("dt", {}, "Project"), h("dd", {}, leave));
 }
 
 async function leaveRoom() {
@@ -246,7 +246,7 @@ function ackLine(p: Pending, v: GuestView): string {
     case "sent":
       return "Sent";
     default:
-      if (!v.connected) return "Not sent yet: it goes when the room is reachable";
+      if (!v.connected) return "Not sent yet: it goes when the project is reachable";
       if (!v.admitted) return "Waiting for the host to let you in";
       return v.host_online ? "Sending…" : "Not sent yet: it goes when the host is back";
   }
