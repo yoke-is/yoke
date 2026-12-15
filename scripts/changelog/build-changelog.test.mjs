@@ -73,6 +73,8 @@ describe("partition", () => {
       const r = partition(JSON.stringify([{ commit: "aaaaaaaaaa", title: "Swarms", summary: text }]), batch);
       expect(r.held, text).toEqual([{ sha: "a".repeat(40), why: "the word kitchen" }]);
     }
+    const bullet = partition('[{"commit":"aaaaaaaaaa","title":"Swarms","summary":"Faster.","bullets":["A kitchen starts at once."]}]', batch);
+    expect(bullet.held).toEqual([{ sha: "a".repeat(40), why: "the word kitchen" }]);
     const ok = partition('[{"commit":"aaaaaaaaaa","title":"Swarms","summary":"Each project gets its own swarm."}]', batch);
     expect(ok.held).toEqual([]);
   });
