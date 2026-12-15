@@ -118,7 +118,7 @@ function draw(top: HTMLElement[]) {
   else if (state.view === "deploy" && state.role !== "guest") main = deployView(p);
   else if (state.view === "shipped" && state.role !== "guest") main = shippedView();
   else if (state.view === "board") main = boardView(p);
-  else if (state.view === "library" && state.role !== "guest") main = libraryView(p);
+  else if (state.view === "library") main = libraryView(p);
   else if (state.view === "memory" && state.role !== "guest") main = memoryView(p);
   else main = chatView(p);
   // Replies queued for reading aloud belong to the chat on screen; any other view drops them.

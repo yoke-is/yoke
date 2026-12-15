@@ -7,7 +7,7 @@ import { call, render, state } from "../app";
 import { blobToBase64, fromBase64 } from "../base64";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { clock, DENSITIES, kindWord, loadsContent, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, sizeLabel, webAddress, type Density, type LibraryItem } from "../libraryLogic";
+import { clock, DENSITIES, kindWord, libraryRights, loadsContent, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, sizeLabel, webAddress, type Density, type LibraryItem } from "../libraryLogic";
 import { icon, iconButton, type Icon } from "./icons";
 
 const DENSITY_KEY = "yoke.library.view";
@@ -342,8 +342,12 @@ function actions(p: Project, i: LibraryItem): HTMLElement {
     "span",
     { class: "lib-actions" },
     i.url ? iconButton(ExternalLink, `Open ${i.url}`, () => openLink(i.url!), "lib-icon") : null,
-    iconButton(Trash2, `Remove ${i.title}`, () => void remove(p, i), "lib-icon"),
+    rights().remove ? iconButton(Trash2, `Remove ${i.title}`, () => void remove(p, i), "lib-icon") : null,
   );
+}
+
+function rights() {
+  return libraryRights(state.role, state.joined?.access);
 }
 
 function readContent(p: Project, i: LibraryItem) {
@@ -412,10 +416,11 @@ export function libraryView(p: Project): HTMLElement {
   }
   const all = Array.isArray(s.items) ? s.items : [];
   const shown = matching(all, f.search.value);
+  const may = rights();
   let body: HTMLElement;
   if (s.items === "loading") body = h("p", { class: "lib-note" }, "Loading the Library…");
   else if (!Array.isArray(s.items)) body = h("div", { class: "lib-note" }, h("p", {}, `Couldn't read the Library: ${s.items.message}`), button("Try again", () => void load(p), "lib-btn"));
-  else if (!all.length) body = h("p", { class: "lib-note" }, "Nothing here yet. Upload files, paste text, add a link or record audio, or drop files here.");
+  else if (!all.length) body = h("p", { class: "lib-note" }, may.add ? "Nothing here yet. Upload files, paste text, add a link or record audio, or drop files here." : "Nothing here yet.");
   else if (!shown.length) body = h("p", { class: "lib-note" }, "Nothing matches that search.");
   else body = h("ul", { class: `lib-items ${density}`, "aria-label": "Library items" }, ...shown.map((i) => card(p, i)));
   const status = [
@@ -433,17 +438,18 @@ export function libraryView(p: Project): HTMLElement {
       Array.isArray(s.items) ? h("span", { class: "lib-count" }, `${all.length} ${all.length === 1 ? "item" : "items"}`) : null,
       h("label", { class: "lib-search-wrap" }, icon(Search), f.search),
     ),
-    adderBar(p, s),
-    adderPanel(p, s),
+    may.add ? adderBar(p, s) : null,
+    may.add ? adderPanel(p, s) : null,
+    state.role === "guest" ? h("p", { class: "lib-muted lib-guest" }, may.add ? "Kept on the host's Mac. What you add is saved there under your name." : "Kept on the host's Mac. As a Viewer you can look at and open items.") : null,
     ...status,
     h("div", { class: "lib-tools" }, h("span", { class: "lib-muted" }, "View"), views),
     body,
   );
   main.addEventListener("dragover", (ev) => {
-    if (ev.dataTransfer?.types.includes("Files")) ev.preventDefault();
+    if (may.add && ev.dataTransfer?.types.includes("Files")) ev.preventDefault();
   });
   main.addEventListener("drop", (ev) => {
-    if (!ev.dataTransfer?.files.length) return;
+    if (!may.add || !ev.dataTransfer?.files.length) return;
     ev.preventDefault();
     void addFiles(p, ev.dataTransfer.files);
   });
