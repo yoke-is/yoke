@@ -44,7 +44,7 @@ pub struct HeadChecks {
 /// counts as failing only once it completed without success. A failure or a running check is
 /// reported even when a page is missing; passing and none need both lists read in full.
 fn head_checks(sha: String, runs: Option<&Value>, statuses: Option<&Value>) -> HeadChecks {
-    // The rows read, and whether they are all there are.
+    // The rows read, and whether that is the whole list (no more than its total_count).
     fn list<'a>(v: Option<&'a Value>, key: &str) -> (&'a [Value], bool) {
         match v.and_then(|v| v[key].as_array().map(|rows| (v, rows))) {
             Some((v, rows)) => (
