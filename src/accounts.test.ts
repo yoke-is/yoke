@@ -99,6 +99,8 @@ describe("accountsSection", () => {
     expect(asksTrust(base)).toBe(false);
     expect(asksTrust({ ...base, dir: "/a/k", keychain: true })).toBe(false);
     expect(asksTrust({ ...base, dir: "/a/c", provider: "codex" })).toBe(false);
+    // Not signed in yet: asked once Claude's own sign-in is there.
+    expect(asksTrust({ ...base, dir: "/a/w", logged_in: false })).toBe(false);
   });
 
   it("warns about a likely duplicate and keeps it on request", async () => {

@@ -35,9 +35,10 @@ export interface AccountView {
 }
 
 /** Whether to ask about project trust for this account: only a Claude login in its own folder keeps
- * its own folder trust; this Mac's login and Keychain accounts share Claude's usual config. */
+ * its own folder trust; this Mac's login and Keychain accounts share Claude's usual config. Asked
+ * once it is signed in, since trust written before Claude's own sign-in would start its config. */
 export function asksTrust(a: AccountView): boolean {
-  return a.provider === "claude" && a.dir !== "" && !a.keychain;
+  return a.provider === "claude" && a.dir !== "" && !a.keychain && a.logged_in;
 }
 
 /** The project-trust part of an account's card: the question until it's answered, then the answer

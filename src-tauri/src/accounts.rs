@@ -18,6 +18,8 @@ use std::time::UNIX_EPOCH;
 
 const FILE: &str = "accounts.json";
 const USAGE: &str = "yoke-usage.json";
+/// Each change Yoke makes to an account's Claude folder trust, one JSON line each.
+const TRUST_LOG: &str = "account-trust.jsonl";
 /// A login still pending after this long was abandoned (or finished where Yoke can't see it).
 const PENDING_SECS: i64 = 15 * 60;
 
@@ -726,13 +728,25 @@ pub fn set_trust(store: &Store, id: &str, allow: bool, folders: &[String]) -> io
             format!("{} uses this Mac's own folder trust", acc.label),
         ));
     }
-    if allow {
-        trust_in(acc, folders)?;
-    } else {
-        untrust(acc)?;
+    // Before sign-in the config holds no login yet, and writing trust there would start one
+    // Claude hasn't made.
+    if claude_email(acc).is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("sign in to {} first", acc.label),
+        ));
     }
+    let keys = if allow {
+        trust_in(acc, folders)?
+    } else {
+        untrust(acc)?
+    };
     acc.trust_projects = Some(allow);
-    write_json(&store.dir().join(FILE), &a)
+    let entry = (acc.id.clone(), acc.label.clone());
+    write_json(&store.dir().join(FILE), &a)?;
+    let action = if allow { "allow" } else { "take back" };
+    log_trust(store, &entry.0, &entry.1, action, &keys);
+    Ok(())
 }
 
 /// Mark `folder` trusted for every account whose person said yes; for a project's swarm about
@@ -740,21 +754,48 @@ pub fn set_trust(store: &Store, id: &str, allow: bool, folders: &[String]) -> io
 pub fn trust_folder(store: &Store, folder: &str) {
     let _g = store.lock();
     let Ok(mut a) = load(store) else { return };
-    let mut changed = false;
+    let mut added = Vec::new();
     for acc in a.accounts.iter_mut() {
         if acc.trust_projects != Some(true) || !trust_asked(acc) {
             continue;
         }
-        let before = acc.trusted.len();
-        if let Err(e) = trust_in(acc, &[folder.to_string()]) {
-            eprintln!("accounts: trusting {folder} for {}: {e}", acc.id);
+        match trust_in(acc, &[folder.to_string()]) {
+            Ok(keys) if !keys.is_empty() => added.push((acc.id.clone(), acc.label.clone(), keys)),
+            Ok(_) => {}
+            Err(e) => eprintln!("accounts: trusting {folder} for {}: {e}", acc.id),
         }
-        changed |= acc.trusted.len() != before;
     }
-    if changed {
-        if let Err(e) = write_json(&store.dir().join(FILE), &a) {
-            eprintln!("accounts: saving trusted folders: {e}");
-        }
+    if added.is_empty() {
+        return;
+    }
+    if let Err(e) = write_json(&store.dir().join(FILE), &a) {
+        eprintln!("accounts: saving trusted folders: {e}");
+    }
+    for (id, label, keys) in added {
+        log_trust(store, &id, &label, "trust new project", &keys);
+    }
+}
+
+/// The trust log: one line per change Yoke made to an account's folder trust, in
+/// `account-trust.jsonl`. A failed write is reported, not fatal: the change itself was made.
+fn log_trust(store: &Store, id: &str, label: &str, action: &str, folders: &[String]) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let line = serde_json::json!({
+        "at": now_secs(),
+        "account": id,
+        "label": label,
+        "action": action,
+        "folders": folders,
+    });
+    let written = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(store.dir().join(TRUST_LOG))
+        .and_then(|mut f| writeln!(f, "{line}"));
+    if let Err(e) = written {
+        eprintln!("accounts: logging trust change for {id}: {e}");
     }
 }
 
@@ -766,43 +807,54 @@ fn claude_config(acc: &Account) -> io::Result<(PathBuf, Value)> {
     Ok((path, config))
 }
 
-/// Mark `folders` (with their repos' roots) trusted in `acc`'s config, recording the ones Yoke
-/// newly marked.
-fn trust_in(acc: &mut Account, folders: &[String]) -> io::Result<()> {
+/// Mark `folders` (with their repos' roots) trusted in `acc`'s config, recording and returning
+/// the keys Yoke newly marked. Recorded only once the config is written, so a failed write never
+/// leaves Yoke claiming trust it didn't set.
+fn trust_in(acc: &mut Account, folders: &[String]) -> io::Result<Vec<String>> {
+    let keys: Vec<String> = folders
+        .iter()
+        .flat_map(|f| crate::setup::trust_keys(Path::new(f)))
+        .map(|k| k.display().to_string())
+        .collect();
+    // Claude rewrites this file while its agents run: read it as late as possible, so the window
+    // in which one of its writes could be lost is only this edit. It can't be closed entirely.
     let (path, mut config) = claude_config(acc)?;
     let mut changed = false;
-    for folder in folders {
-        for key in crate::setup::trust_keys(Path::new(folder)) {
-            let key = key.display().to_string();
-            let had = config["projects"][&key]["hasTrustDialogAccepted"] == true;
-            changed |= crate::setup::trust(&mut config, &key);
-            if !had && !acc.trusted.contains(&key) {
-                acc.trusted.push(key);
-            }
+    let mut added = Vec::new();
+    for key in keys {
+        let had = config["projects"][&key]["hasTrustDialogAccepted"] == true;
+        changed |= crate::setup::trust(&mut config, &key);
+        if !had && !acc.trusted.contains(&key) && !added.contains(&key) {
+            added.push(key);
         }
     }
     if changed {
         crate::setup::write_private(&path, &config)?;
     }
-    Ok(())
+    acc.trusted.extend(added.iter().cloned());
+    Ok(added)
 }
 
-/// Take back the trust [`trust_in`] recorded.
-fn untrust(acc: &mut Account) -> io::Result<()> {
+/// Take back the trust [`trust_in`] recorded, returning the keys unmarked.
+fn untrust(acc: &mut Account) -> io::Result<Vec<String>> {
     if acc.trusted.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let (path, mut config) = claude_config(acc)?;
-    if let Some(projects) = config["projects"].as_object_mut() {
+    let mut removed = Vec::new();
+    if let Some(projects) = config.get_mut("projects").and_then(Value::as_object_mut) {
         for key in &acc.trusted {
-            if let Some(p) = projects.get_mut(key).and_then(Value::as_object_mut) {
-                p.remove("hasTrustDialogAccepted");
+            let p = projects.get_mut(key).and_then(Value::as_object_mut);
+            if p.is_some_and(|p| p.remove("hasTrustDialogAccepted").is_some()) {
+                removed.push(key.clone());
             }
         }
     }
-    crate::setup::write_private(&path, &config)?;
+    if !removed.is_empty() {
+        crate::setup::write_private(&path, &config)?;
+    }
     acc.trusted.clear();
-    Ok(())
+    Ok(removed)
 }
 
 /// Forget an added account. Its folder (and the CLI's login for it) is left alone; a token Yoke
@@ -954,6 +1006,15 @@ mod tests {
             Some("w@x.com")
         );
 
+        assert!(
+            !find(&s, "work")
+                .unwrap()
+                .trusted
+                .iter()
+                .any(|k| k.ends_with("/mine")),
+            "trust the person set is never recorded as Yoke's"
+        );
+
         set_trust(&s, "work", false, &both).unwrap();
         assert!(!trusts(&acc, &app), "Yoke's trust is taken back");
         assert!(trusts(&acc, &mine), "the person's own trust stays");
@@ -984,6 +1045,101 @@ mod tests {
         assert!(!trusts(&s.dir().join("no"), &app));
         assert!(!trusts(&s.dir().join("unasked"), &app));
         assert_eq!(find(&s, "yes").unwrap().trusted.len(), 1);
+    }
+
+    /// The trust log's lines, as (action, folder count).
+    fn trust_log(s: &Store) -> Vec<(String, usize)> {
+        std::fs::read_to_string(s.dir().join(TRUST_LOG))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| {
+                let v: Value = serde_json::from_str(l).unwrap();
+                assert_eq!(v["label"], "work");
+                let n = v["folders"].as_array().unwrap().len();
+                (v["action"].as_str().unwrap().to_string(), n)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn each_trust_change_is_logged_with_its_folders() {
+        let (d, s) = store();
+        logins(&s, &[("work", "w@x.com", None)]);
+        let (app, later) = (d.path().join("app"), d.path().join("later"));
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::create_dir_all(&later).unwrap();
+        set_trust(&s, "work", true, &[app.display().to_string()]).unwrap();
+        trust_folder(&s, later.to_str().unwrap());
+        // Already trusted: nothing changes, so nothing is logged.
+        trust_folder(&s, later.to_str().unwrap());
+        set_trust(&s, "work", false, &[]).unwrap();
+        assert_eq!(
+            trust_log(&s),
+            [
+                ("allow".to_string(), 1),
+                ("trust new project".to_string(), 1),
+                ("take back".to_string(), 2)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_config_write_records_no_trust() {
+        use std::os::unix::fs::PermissionsExt;
+        let (d, s) = store();
+        logins(&s, &[("ok", "o@x.com", None), ("ro", "r@x.com", None)]);
+        set_trust(&s, "ok", true, &[]).unwrap();
+        set_trust(&s, "ro", true, &[]).unwrap();
+        let app = d.path().join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        // One account's config can't be written; the other's change still saves the accounts.
+        let ro = s.dir().join("ro");
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o500)).unwrap();
+        trust_folder(&s, app.to_str().unwrap());
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(trusts(&s.dir().join("ok"), &app));
+        assert!(!trusts(&ro, &app));
+        assert_eq!(find(&s, "ok").unwrap().trusted.len(), 1);
+        // Recorded, a later "no" would unmark a folder the person may have trusted in Claude.
+        assert!(find(&s, "ro").unwrap().trusted.is_empty());
+    }
+
+    #[test]
+    fn taking_trust_back_leaves_a_config_without_projects_as_it_was() {
+        let (_d, s) = store();
+        logins(&s, &[("work", "w@x.com", None)]);
+        let mut a = load(&s).unwrap();
+        a.accounts[0].trusted = vec!["/gone".into()];
+        write_json(&s.dir().join(FILE), &a).unwrap();
+        let path = s.dir().join("work/.claude.json");
+        let before = std::fs::read_to_string(&path).unwrap();
+        set_trust(&s, "work", false, &[]).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        assert!(find(&s, "work").unwrap().trusted.is_empty());
+        // A root that isn't an object isn't touched either.
+        std::fs::write(&path, "[]").unwrap();
+        let mut a = load(&s).unwrap();
+        a.accounts[0].trusted = vec!["/gone".into()];
+        write_json(&s.dir().join(FILE), &a).unwrap();
+        assert!(
+            set_trust(&s, "work", false, &[]).is_err(),
+            "no login in a non-object config"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[]");
+    }
+
+    #[test]
+    fn an_account_not_signed_in_yet_is_not_asked_to_trust() {
+        let (_d, s) = store();
+        logins(&s, &[("work", "w@x.com", None)]);
+        let path = s.dir().join("work/.claude.json");
+        std::fs::remove_file(&path).unwrap();
+        assert!(set_trust(&s, "work", true, &[]).is_err());
+        assert!(
+            !path.exists(),
+            "no config is started before Claude's own sign-in"
+        );
+        assert_eq!(find(&s, "work").unwrap().trust_projects, None);
     }
 
     #[test]
