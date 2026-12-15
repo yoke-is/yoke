@@ -9,6 +9,10 @@ const { lastBuildView, setView } = await import("./app");
 
 it("sends Build back to the last of Chat and Board, across views and launches", () => {
   expect(lastBuildView()).toBe("chat");
+  saved.set("yoke.view", "board");
+  expect(lastBuildView()).toBe("board");
+  setView("chat");
+  expect(lastBuildView()).toBe("chat");
   setView("board");
   setView("deploy");
   setView("memory");

@@ -132,7 +132,9 @@ export function setView(view: View) {
 
 /** Where Build returns to: the last of Chat and Board shown, kept across launches. */
 export function lastBuildView(): "chat" | "board" {
-  return globalThis.localStorage?.getItem("yoke.build") === "board" ? "board" : "chat";
+  // Before Build existed only the view itself was saved.
+  const ls = globalThis.localStorage;
+  return (ls?.getItem("yoke.build") ?? ls?.getItem("yoke.view")) === "board" ? "board" : "chat";
 }
 
 export function showNotice(msg: string) {
