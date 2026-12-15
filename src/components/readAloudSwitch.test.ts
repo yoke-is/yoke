@@ -107,6 +107,59 @@ describe("readAloudSwitch", () => {
     expect(toggle().classList.contains("speaking")).toBe(false);
   });
 
+  it("stays on when the credits can't be read for a moment", async () => {
+    const { toggle } = await load();
+    toggle().click();
+    await flush();
+    status = new Error("offline");
+    window.dispatchEvent(new Event("yoke:ai-status"));
+    await flush();
+    expect(toggle().getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("Escape on its reading turns the switch off instead of starting the next reply", async () => {
+    const { toggle, readNewReply } = await load();
+    toggle().click();
+    await flush();
+    readNewReply("p:a@1", Date.now() + 1, "p:a#0", () => body("First."));
+    readNewReply("p:b@1", Date.now() + 2, "p:b#0", () => body("Second."));
+    await flush();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await flush();
+    expect(spoken()).toHaveLength(1);
+    expect(toggle().getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("a press leaves a reply the person chose with Listen playing", async () => {
+    const { toggle } = await load();
+    toggle().click();
+    await flush();
+    const { shared } = await import("./listenButton");
+    void shared().play("p:x#0", body("Chosen."));
+    await flush();
+    expect(toggle().classList.contains("speaking")).toBe(false);
+    toggle().click();
+    await flush();
+    expect(cmds()).not.toContain("tts_stop");
+    expect(shared().state.status).toBe("playing");
+  });
+
+  it("doesn't read replies that finished before their chat was opened", async () => {
+    const { toggle, readNewReply } = await load();
+    toggle().click();
+    await flush();
+    const start = Date.now();
+    readNewReply("p:a@1", start + 1, "p:a#0", () => body("Here."));
+    await flush();
+    finish(spoken()[0].id);
+    await flush();
+    // Another project's chat opens later: its reply finished while it wasn't on screen.
+    await new Promise((r) => setTimeout(r, 5));
+    readNewReply("q:b@1", start + 2, "q:b#0", () => body("Elsewhere."));
+    await flush();
+    expect(spoken().map((x) => x.text)).toEqual(["Here."]);
+  });
+
   it("reads nothing while off", async () => {
     const { readNewReply } = await load();
     readNewReply("p:a@1", Date.now() + 1, "p:a#0", () => body("First."));
