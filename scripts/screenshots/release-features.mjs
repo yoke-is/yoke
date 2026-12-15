@@ -85,7 +85,9 @@ async function measured(page, steps, clip) {
 
 async function main() {
   const { values } = parseArgs({ options: { version: { type: 'string' }, notes: { type: 'string' }, out: { type: 'string' }, all: { type: 'boolean' } } });
-  if (values.all && !values.out) throw Error('Pass --out DIR with --all: those captures are a check, not a release');
+  if (values.all && (!values.out || resolve(values.out) === bundled || values.version || values.notes)) {
+    throw Error('Pass only --out DIR with --all, and not the bundled release folder: those captures are a check, not a release');
+  }
   const version = values.all ? 'all' : values.version?.replace(/^v/, '');
   if (!version) throw Error('Pass --version X.Y.Z: the release these captures are for');
   const notesFile = resolve(values.notes ?? join(root, `docs/releases/v${version}.md`));
