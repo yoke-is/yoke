@@ -47,6 +47,8 @@ describe("library logic", () => {
     expect(webAddress("172.20.0.5:8080")).toBe("http://172.20.0.5:8080");
     expect(webAddress("172.40.0.5:8080")).toBe("https://172.40.0.5:8080");
     expect(webAddress("user:1234")).toBeNull();
+    expect(webAddress("10.0.0.1:80@evil.com")).toBeNull();
+    expect(webAddress("https://me:pw@example.com")).toBeNull();
     expect(webAddress("example.com:8080")).toBe("https://example.com:8080");
     expect(webAddress("javascript:alert(1)")).toBeNull();
     expect(webAddress("file:///etc/passwd")).toBeNull();

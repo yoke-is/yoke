@@ -187,20 +187,22 @@ async function startRecording(p: Project) {
   discardTake();
   const turn = micTurn;
   asking = p.id;
+  let stream: MediaStream | null = null;
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true }).finally(() => (asking = null));
+    const got = await navigator.mediaDevices.getUserMedia({ audio: true }).finally(() => (asking = null));
+    stream = got;
     // The Library or its project may have been left while macOS asked for the microphone.
     if (turn !== micTurn || state.view !== "library" || state.selected !== p.id) {
-      for (const t of stream.getTracks()) t.stop();
+      for (const t of got.getTracks()) t.stop();
       render();
       return;
     }
-    const recorder = new MediaRecorder(stream);
-    const r: Recording = { project: p.id, recorder, stream, chunks: [], started: Date.now(), timer: 0 };
+    const recorder = new MediaRecorder(got);
+    const r: Recording = { project: p.id, recorder, stream: got, chunks: [], started: Date.now(), timer: 0 };
     recorder.addEventListener("dataavailable", (ev) => ev.data.size && r.chunks.push(ev.data));
     recorder.addEventListener("stop", () => {
       clearInterval(r.timer);
-      for (const t of stream.getTracks()) t.stop();
+      for (const t of got.getTracks()) t.stop();
       const blob = new Blob(r.chunks, { type: recorder.mimeType || "audio/webm" });
       if (recording === r) recording = null;
       if (blob.size && !r.dropped) take = { project: r.project, blob, url: URL.createObjectURL(blob), length: Date.now() - r.started, at: new Date(r.started) };
@@ -212,6 +214,8 @@ async function startRecording(p: Project) {
     s.error = undefined;
   } catch {
     asking = null;
+    // Granted, but recording couldn't start: the microphone doesn't stay on.
+    if (stream && !recording) for (const t of stream.getTracks()) t.stop();
     s.error = "Yoke couldn't use the microphone. Allow it in System Settings → Privacy & Security → Microphone.";
   }
   render();
@@ -309,7 +313,7 @@ function adderPanel(p: Project, s: Shelf): HTMLElement | null {
         button("Discard", () => (discardTake(), render()), "lib-btn"),
       );
     }
-    if (asking === p.id) return h("div", { class: "lib-panel lib-panel-row" }, h("span", { class: "lib-muted", role: "status" }, "Waiting for the microphone…"), close);
+    if (asking) return h("div", { class: "lib-panel lib-panel-row" }, h("span", { class: "lib-muted", role: "status" }, "Waiting for the microphone…"), close);
     return h("div", { class: "lib-panel lib-panel-row" }, button([icon(Mic), "Start recording"], () => void startRecording(p), "lib-btn primary"), close);
   }
   return null;
