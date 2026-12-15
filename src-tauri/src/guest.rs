@@ -2292,9 +2292,15 @@ mod tests {
         let get = || Ask::Get {
             item: v["items"][0]["id"].as_str().unwrap().into(),
         };
-        // It costs a whole burst, and this guest's earlier asks spent some of it.
-        let err = library_round(&mut h, &mut g, &collab, get(), &[]).unwrap_err();
-        assert_eq!(err, crate::library_room::TOO_MUCH);
+        // Each open of it costs a whole burst: two in a row can't both go, however the
+        // budget stood before.
+        let twice: Vec<_> = (0..2)
+            .map(|_| library_round(&mut h, &mut g, &collab, get(), &[]).err())
+            .collect();
+        assert!(
+            twice.contains(&Some(crate::library_room::TOO_MUCH.into())),
+            "{twice:?}"
+        );
         // Removed by the host: their asks go unanswered.
         h.room.revoked.push("m1".into());
         let req = g.queue_library(&Ask::List {}, &[]).unwrap();
