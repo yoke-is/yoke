@@ -16,8 +16,9 @@ const LOG: &str = "starter-ci.jsonl";
 const TITLE: &str = "Add a starter CI workflow (test and build)";
 
 /// Files that tell what kind of project this is, as `detect` reads them.
-pub const MARKERS: [&str; 12] = [
+pub const MARKERS: [&str; 13] = [
     "package.json",
+    ".yarnrc.yml",
     "package-lock.json",
     "pnpm-lock.yaml",
     "yarn.lock",
@@ -56,9 +57,23 @@ pub struct Plan {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
-    Opened { repo: String, pr: u64, url: String },
-    Closed { repo: String, pr: u64 },
-    Refused { reason: String },
+    Opened {
+        repo: String,
+        pr: u64,
+        url: String,
+    },
+    Closed {
+        repo: String,
+        pr: u64,
+    },
+    /// The person merged it on GitHub.
+    Merged {
+        repo: String,
+        pr: u64,
+    },
+    Refused {
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -97,6 +112,9 @@ fn node_tool(has: &dyn Fn(&str) -> bool) -> (&'static str, &'static str, &'stati
             "corepack enable && pnpm install --frozen-lockfile",
             "pnpm",
         )
+    } else if has("yarn.lock") && has(".yarnrc.yml") {
+        // Yarn 2+ (it has a .yarnrc.yml) refuses Yarn 1's --frozen-lockfile.
+        ("", "corepack enable && yarn install --immutable", "yarn")
     } else if has("yarn.lock") {
         (
             "",
@@ -260,6 +278,47 @@ fn why(step: &str, err: &str) -> String {
     }
 }
 
+fn already(on: &str) -> String {
+    format!("This project already has {PATH} on {on}.")
+}
+
+/// Whether the workflow file is already in the repo on GitHub (`at` a branch, else the default
+/// branch). Unknown (GitHub didn't answer) counts as no: `open` checks again before writing.
+pub fn on_github(gh: Gh, repo: &str, at: Option<&str>) -> bool {
+    let path = match at {
+        Some(b) => format!("repos/{repo}/contents/{PATH}?ref={b}"),
+        None => format!("repos/{repo}/contents/{PATH}"),
+    };
+    gh(&["api", &path, "--jq", ".path"]).is_ok_and(|p| p.trim() == PATH)
+}
+
+/// The plan, unless the file is already on GitHub's default branch.
+pub fn plan_on_github(gh: Gh, found: &Found) -> Result<Plan, String> {
+    let plan = found.plan()?;
+    if on_github(gh, &plan.repo, None) {
+        return Err(already("GitHub"));
+    }
+    Ok(plan)
+}
+
+/// What happened on GitHub to the pull request Yoke opened: merged or closed there, or None
+/// while it is still open (or GitHub can't say).
+pub fn settled(gh: Gh, repo: &str, pr: u64) -> Option<Outcome> {
+    let state = gh(&[
+        "api",
+        &format!("repos/{repo}/pulls/{pr}"),
+        "--jq",
+        "[.state, .merged] | @tsv",
+    ])
+    .ok()?;
+    let (repo, pr) = (repo.to_string(), pr);
+    match state.trim() {
+        "closed\ttrue" => Some(Outcome::Merged { repo, pr }),
+        "closed\tfalse" => Some(Outcome::Closed { repo, pr }),
+        _ => None,
+    }
+}
+
 /// Open the pull request with exactly the file the person was shown (`seen` is its digest).
 pub fn open(gh: Gh, plan: &Plan, seen: &str) -> Outcome {
     let refused = |reason: String| Outcome::Refused { reason };
@@ -272,6 +331,9 @@ pub fn open(gh: Gh, plan: &Plan, seen: &str) -> Outcome {
         Ok(_) => return refused("Couldn't read the repo's default branch.".into()),
         Err(e) => return refused(why("read the repo", &e)),
     };
+    if on_github(gh, repo, Some(&base)) {
+        return refused(already(&base));
+    }
     let sha = match gh(&[
         "api",
         &format!("repos/{repo}/git/ref/heads/{base}"),
@@ -358,19 +420,14 @@ pub fn open(gh: Gh, plan: &Plan, seen: &str) -> Outcome {
 
 /// Undo `open`: close the pull request and delete its branch. A merged one isn't undone here.
 pub fn close(gh: Gh, repo: &str, pr: u64) -> Outcome {
-    let state = gh(&[
-        "api",
-        &format!("repos/{repo}/pulls/{pr}"),
-        "--jq",
-        "[.state, .merged] | @tsv",
-    ]);
-    match state.as_deref().map(str::trim) {
-        Ok("closed\ttrue") => {
+    match settled(gh, repo, pr) {
+        Some(Outcome::Merged { .. }) => {
             return Outcome::Refused {
                 reason: format!("Pull request #{pr} is already merged. Remove {PATH} in a new pull request to undo it."),
             }
         }
-        Ok("open\tfalse") => {
+        Some(_) => {}
+        None => {
             if let Err(e) = gh(&[
                 "api",
                 "-X",
@@ -382,12 +439,6 @@ pub fn close(gh: Gh, repo: &str, pr: u64) -> Outcome {
                 return Outcome::Refused {
                     reason: why("close the pull request", &e),
                 };
-            }
-        }
-        Ok(_) => {}
-        Err(e) => {
-            return Outcome::Refused {
-                reason: why("read the pull request", e),
             }
         }
     }
@@ -407,7 +458,9 @@ pub fn close(gh: Gh, repo: &str, pr: u64) -> Outcome {
 pub fn log(store: &Store, project: &str, action: &str, outcome: &Outcome, at: i64) -> Entry {
     let (repo, pr, url) = match outcome {
         Outcome::Opened { repo, pr, url } => (Some(repo.clone()), Some(*pr), Some(url.clone())),
-        Outcome::Closed { repo, pr } => (Some(repo.clone()), Some(*pr), None),
+        Outcome::Closed { repo, pr } | Outcome::Merged { repo, pr } => {
+            (Some(repo.clone()), Some(*pr), None)
+        }
         Outcome::Refused { .. } => (None, None, None),
     };
     let entry = Entry {
@@ -436,7 +489,7 @@ pub fn log(store: &Store, project: &str, action: &str, outcome: &Outcome, at: i6
 }
 
 /// The project's open starter-CI pull request, as Yoke last left it: its newest successful
-/// open, unless a close came after it.
+/// open, unless a close (Yoke's, or one `settled` found on GitHub) or a merge came after it.
 pub fn pending(store: &Store, project: &str) -> Option<Entry> {
     let text = std::fs::read_to_string(store.dir().join(LOG)).unwrap_or_default();
     let last = text
@@ -475,9 +528,10 @@ pub fn read_project(
     use crate::quote::sh_quote;
     let cwd = sh_quote(&project.folder);
     let list = MARKERS.map(sh_quote).join(" ");
-    // Links are skipped: a linked package.json could point anywhere on that Mac.
+    // Only files git tracks count (an ignored lockfile isn't in the repo CI checks out), and
+    // links (mode 120000) are skipped: a linked package.json could point anywhere on that Mac.
     let script = format!(
-        "cd {cwd} || exit 1; git remote get-url origin 2>/dev/null; echo '--yoke--'; for f in {list}; do [ -f \"$f\" ] && [ ! -L \"$f\" ] && echo \"$f\"; done; echo '--yoke--'; [ -f package.json ] && [ ! -L package.json ] && head -c 65536 package.json; exit 0"
+        "cd {cwd} || exit 1; git remote get-url origin 2>/dev/null; echo '--yoke--'; git ls-files -s -- {list} | awk '$1 != \"120000\" {{ print $4 }}'; echo '--yoke--'; [ -f package.json ] && [ ! -L package.json ] && head -c 1048576 package.json; exit 0"
     );
     let out = bridge
         .run_script(&project.kitchen.host, &script)
@@ -845,6 +899,125 @@ mod tests {
         };
         assert!(reason.contains("already merged"), "{reason}");
         assert!(fake.wrote("PATCH").is_empty() && fake.wrote("DELETE").is_empty());
+    }
+
+    #[test]
+    fn open_refuses_when_the_file_is_already_on_the_default_branch_without_making_a_branch() {
+        let p = sample();
+        let fake = Fake::new(|a| {
+            if a.iter().any(|s| s.starts_with("repos/o/r/contents/")) {
+                Ok(format!("{PATH}\n"))
+            } else {
+                github(a)
+            }
+        });
+        let Outcome::Refused { reason } = open(&|a| fake.gh(a), &p, &p.digest) else {
+            panic!("opened")
+        };
+        assert_eq!(reason, already("main"));
+        assert!(fake.wrote("POST").is_empty() && fake.wrote("PUT").is_empty());
+        let found = found("https://github.com/o/r\n--yoke--\nCargo.toml\n--yoke--\n");
+        assert_eq!(
+            plan_on_github(&|a| fake.gh(a), &found).unwrap_err(),
+            already("GitHub")
+        );
+    }
+
+    #[test]
+    fn a_refused_pull_request_deletes_the_branch_it_made() {
+        let p = sample();
+        let fake = Fake::new(|a| {
+            if a.contains(&"repos/o/r/pulls") {
+                Err("gh: Validation Failed (HTTP 422)".into())
+            } else {
+                github(a)
+            }
+        });
+        assert!(matches!(
+            open(&|a| fake.gh(a), &p, &p.digest),
+            Outcome::Refused { .. }
+        ));
+        assert_eq!(
+            fake.wrote("DELETE"),
+            vec![format!("repos/o/r/git/refs/heads/{BRANCH}")]
+        );
+    }
+
+    #[test]
+    fn settled_reads_merged_and_closed_on_github_and_nothing_while_open_or_unknown() {
+        let ask = |answer: Result<&'static str, &'static str>| {
+            settled(
+                &move |_| answer.map(String::from).map_err(String::from),
+                "o/r",
+                7,
+            )
+        };
+        assert_eq!(
+            ask(Ok("closed\ttrue\n")),
+            Some(Outcome::Merged {
+                repo: "o/r".into(),
+                pr: 7
+            })
+        );
+        assert_eq!(
+            ask(Ok("closed\tfalse\n")),
+            Some(Outcome::Closed {
+                repo: "o/r".into(),
+                pr: 7
+            })
+        );
+        assert_eq!(ask(Ok("open\tfalse\n")), None);
+        assert_eq!(ask(Err("gh: offline")), None);
+    }
+
+    #[test]
+    fn close_of_a_pull_request_closed_on_github_only_deletes_the_branch() {
+        let fake = Fake::new(|a| {
+            Ok(if a.contains(&"--jq") {
+                "closed\tfalse\n".into()
+            } else {
+                "{}".into()
+            })
+        });
+        assert_eq!(
+            close(&|a| fake.gh(a), "o/r", 7),
+            Outcome::Closed {
+                repo: "o/r".into(),
+                pr: 7
+            }
+        );
+        assert!(fake.wrote("PATCH").is_empty());
+        assert_eq!(fake.wrote("DELETE").len(), 1);
+    }
+
+    #[test]
+    fn a_merge_on_github_ends_the_pending_pull_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let opened = Outcome::Opened {
+            repo: "o/r".into(),
+            pr: 7,
+            url: "u".into(),
+        };
+        log(&store, "p1", "open", &opened, 1);
+        let merged = Outcome::Merged {
+            repo: "o/r".into(),
+            pr: 7,
+        };
+        let e = log(&store, "p1", "merged", &merged, 2);
+        assert!(e.ok && e.undo.is_none());
+        assert!(pending(&store, "p1").is_none());
+    }
+
+    #[test]
+    fn yarn_2_gets_immutable() {
+        let has = files(&["package.json", "yarn.lock", ".yarnrc.yml"]);
+        let p = plan(Some("o/r"), &has, Some(PKG)).unwrap();
+        assert!(
+            p.content.contains("yarn install --immutable"),
+            "{}",
+            p.content
+        );
     }
 
     #[test]
