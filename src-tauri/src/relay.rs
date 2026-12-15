@@ -15,6 +15,8 @@ use tungstenite::Message;
 /// Staging until the relay is reviewed for yoke.is; `YOKE_RELAY` overrides.
 pub const DEFAULT_RELAY: &str = "https://relay-staging.yoke.is";
 const TICK: Duration = Duration::from_secs(4);
+/// The most one round may spend making oversize images smaller for the room.
+const SHRINK_FOR: Duration = Duration::from_secs(2);
 const SNAPSHOT_EVERY: Duration = Duration::from_secs(20);
 /// Unchanged snapshots go again this often (and on each connection), well
 /// inside the relay's backlog, so a guest back from days away isn't left stale.
@@ -689,7 +691,14 @@ fn session(
         }
         if greeted && ticked.elapsed() >= TICK {
             let snap = snapped.elapsed() >= SNAPSHOT_EVERY;
-            let found = crate::room::gather(sous, snap);
+            let mut found = crate::room::gather(sous, snap);
+            let deadline = Instant::now() + SHRINK_FOR;
+            found.shrink(lock().shown(), &|| {
+                stop.load(Ordering::Relaxed) || Instant::now() >= deadline
+            });
+            if stop.load(Ordering::Relaxed) {
+                continue;
+            }
             out.queue.extend(lock().apply(found));
             ticked = Instant::now();
             if snap {

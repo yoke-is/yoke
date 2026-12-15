@@ -47,21 +47,22 @@ fn thumbnail(file: &Path) -> Option<String> {
 
 /// `thumbnail`, made in `dir` and deleted from it once read.
 fn thumbnail_in(file: &Path, dir: &Path) -> Option<String> {
-    image_in(file, dir, THUMB_PX, THUMB_MAX, "png")
+    image_in(file, dir, THUMB_PX, THUMB_MAX, "png", &|| false)
 }
 
 /// `file` as a `format` ("png" or "jpeg") data URL at most `pixels` on its longest side, if
-/// that is at most `max_bytes` before encoding.
+/// that is at most `max_bytes` before encoding. None, the run cut short, once `give_up` says so.
 fn image_in(
     file: &Path,
     dir: &Path,
     pixels: u32,
     max_bytes: usize,
     format: &str,
+    give_up: &dyn Fn() -> bool,
 ) -> Option<String> {
     use base64::Engine;
     let ext = file.extension()?.to_str()?.to_ascii_lowercase();
-    if !IMAGE_EXTS.contains(&ext.as_str()) {
+    if !IMAGE_EXTS.contains(&ext.as_str()) || give_up() {
         return None;
     }
     let out = dir.join(format!("{}.{format}", ulid::Ulid::new()));
@@ -80,18 +81,22 @@ fn image_in(
         "--out".into(),
         out.to_string_lossy().into_owned(),
     ]);
-    let ran = exec::run(Spec {
-        program: "/usr/bin/sips",
-        args: &args,
-        cwd: Path::new("/"),
-        path: "/usr/bin:/bin",
-        stdin: None,
-        timeout: Duration::from_secs(10),
-    });
+    let ran = exec::run_until(
+        Spec {
+            program: "/usr/bin/sips",
+            args: &args,
+            cwd: Path::new("/"),
+            path: "/usr/bin:/bin",
+            stdin: None,
+            timeout: Duration::from_secs(10),
+        },
+        give_up,
+    );
     let bytes = fs::read(&out).ok();
     let _ = fs::remove_file(&out);
-    let bytes = bytes
-        .filter(|b| ran.is_ok_and(|r| r.success()) && !b.is_empty() && b.len() <= max_bytes)?;
+    let bytes = bytes.filter(|b| {
+        ran.is_ok_and(|r| r.is_some_and(|r| r.success())) && !b.is_empty() && b.len() <= max_bytes
+    })?;
     Some(format!(
         "data:image/{format};base64,{}",
         base64::engine::general_purpose::STANDARD.encode(bytes)
@@ -99,20 +104,24 @@ fn image_in(
 }
 
 /// `data` (a `data:image/<kind>;base64,` URL) made smaller: the first of PNG, then JPEG, at
-/// each of `sides` (longest side in pixels) whose data URL is at most `max` bytes.
-pub fn shrink(data: &str, sides: &[u32], max: usize) -> Option<String> {
+/// each of `sides` (longest side in pixels) whose data URL is at most `max` bytes, tried until
+/// `give_up` says so.
+pub fn shrink(data: &str, sides: &[u32], max: usize, give_up: &dyn Fn() -> bool) -> Option<String> {
     use base64::Engine;
     let (kind, b64) = data.strip_prefix("data:image/")?.split_once(";base64,")?;
     let bytes = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
     let dir = private_dir("yoke-images").ok()?;
     let file = dir.join(format!("{}.{kind}", ulid::Ulid::new()));
-    fs::write(&file, bytes).ok()?;
+    if fs::write(&file, bytes).is_err() {
+        let _ = fs::remove_file(&file);
+        return None;
+    }
     // The data URL's prefix is at most 23 bytes; base64 spends 4 for every 3.
     let limit = max.saturating_sub(23) / 4 * 3;
     let small = sides.iter().find_map(|&px| {
         ["png", "jpeg"]
             .into_iter()
-            .find_map(|format| image_in(&file, &dir, px, limit, format))
+            .find_map(|format| image_in(&file, &dir, px, limit, format, give_up))
     });
     let _ = fs::remove_file(&file);
     small
@@ -159,7 +168,7 @@ fn message_preview(file: &Path) -> Option<String> {
     sizes.dedup();
     sizes
         .into_iter()
-        .find_map(|px| image_in(file, &dir, px, 4 << 20, "png"))
+        .find_map(|px| image_in(file, &dir, px, 4 << 20, "png", &|| false))
 }
 
 /// Keep a small preview even when the larger conversion cannot be produced.

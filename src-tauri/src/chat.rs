@@ -445,8 +445,9 @@ fn refer_images(e: &mut Event, thread: &str, at: u64) {
 
 /// `text` with its shown images re-encoded smaller (`capture::shrink`) so they take `excess`
 /// fewer bytes in all, each getting an equal share of what is left. An image already within its
-/// share, or one that won't get that small, stays as it was.
-pub fn shrink_images(text: &str, excess: usize) -> String {
+/// share, one that won't get that small, a GIF (it may be animated), or one reached after
+/// `give_up` says so, stays as it was.
+pub fn shrink_images(text: &str, excess: usize, give_up: &dyn Fn() -> bool) -> String {
     let images = shown_images(text);
     let total: usize = images.iter().map(|i| i.data.len()).sum();
     let Some(left) = total.checked_sub(excess).filter(|_| !images.is_empty()) else {
@@ -457,12 +458,13 @@ pub fn shrink_images(text: &str, excess: usize) -> String {
     let mut from = 0;
     for i in images {
         let data = &text[i.data.clone()];
-        let Some((w, h)) = image_size(data).filter(|_| data.len() > share) else {
+        let gif = data.starts_with("data:image/gif");
+        let Some((w, h)) = image_size(data).filter(|_| data.len() > share && !gif) else {
             continue;
         };
         let mut sides = [1600, 1280, 1024, 800].map(|px| px.min(w.max(h))).to_vec();
         sides.dedup();
-        if let Some(small) = crate::capture::shrink(data, &sides, share) {
+        if let Some(small) = crate::capture::shrink(data, &sides, share, give_up) {
             out.push_str(&text[from..i.data.start]);
             out.push_str(&small);
             from = i.data.end;
