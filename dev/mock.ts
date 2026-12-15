@@ -1255,7 +1255,8 @@ mockIPC(async (cmd, args) => {
     // As an Owner guest (?mode=guest&access=owner), the mock host's app answers: Kim waits for Admit.
     case "guest_invite":
       await new Promise((r) => setTimeout(r, 300));
-      return `https://yoke.is/join#mock-invite&r=${a.role}`;
+      // Shaped like the real single-use invite: the role is the host's record, not in the link.
+      return `https://yoke.is/join/mock#k=mock&i=invite-${a.role}&n=${encodeURIComponent(a.name)}`;
     case "guest_members": {
       await new Promise((r) => setTimeout(r, 300));
       if (a.act === "admit") ownerGuests = ownerGuests.map((m) => (m.id === a.member ? { ...m, admitted: true } : m));
