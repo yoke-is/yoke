@@ -439,6 +439,21 @@ describe("the Deploy pack: 5 credits per live preview per month", () => {
     fail = (path) => (path.endsWith("/assets-upload-session") ? 500 : null);
     expect((await call("POST", "p", site())).status).toBe(502);
     expect((await status("p")).state).toBe("paused");
+    // Failing after the Worker was written, the new site may be up: it stays live and renewed.
+    fail = (path) => (path.endsWith("/subdomain") ? 500 : null);
+    expect((await call("POST", "p", site())).status).toBe(502);
+    const after = await status("p");
+    expect(after.state).toBe("live");
+    expect(await runInDurableObject(await meter("p"), (_o, state) => state.storage.getAlarm())).toBe(after.paid_until);
+  });
+
+  it("puts a new project's meter back once its half-made Worker is taken down", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    fail = (path, method) => (path.endsWith("/subdomain") && method === "POST" ? 500 : null);
+    expect((await call("POST", "p", site())).status).toBe(502);
+    expect(calls.some((c) => c.method === "DELETE")).toBe(true);
+    expect((await status("p")).state).toBe("none");
+    expect(await ledger().isDeployLive("p")).toBe(false);
   });
 
   it("tries a renewal again later when Cloudflare can't put up the paused page", async () => {

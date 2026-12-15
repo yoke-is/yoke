@@ -274,19 +274,25 @@ export async function deploys(request: Request, env: Env, path: string): Promise
       // place back; if the takedown fails too, the place stays taken rather than uncounted. Two
       // overlapping deploys of one new project could take down the other's Worker: the Mac sends
       // one at a time, so that race is accepted.
-      try {
-        await meter.uploadFailed(paid.was);
-      } catch (revert) {
-        console.error("deploy meter revert failed", revert instanceof Error ? revert.message : revert);
-      }
+      // The meter goes back to its state before only when Cloudflare is known to serve what it
+      // did before: the upload stopped before the Worker was written, or the half-made one is gone.
+      // Otherwise it stays live with its renewal armed, so whatever is up is paid for or paused.
+      const revert = async () => {
+        try {
+          await meter.uploadFailed(paid.was);
+        } catch (failed) {
+          console.error("deploy meter revert failed", failed instanceof Error ? failed.message : failed);
+        }
+      };
       if (!quota.was_live) {
         try {
           if (made.worker) await takeDown(env, name);
           await account.setDeployLive(project, false);
+          await revert();
         } catch (cleanup) {
           console.error("deploy cleanup failed", cleanup instanceof CloudflareError ? cleanup.message : cleanup);
         }
-      }
+      } else if (!made.worker) await revert();
       throw e;
     }
     return json({ url }, 200);
