@@ -226,6 +226,12 @@ describe("bare URLs", () => {
       expect(parse(plain).some(n => n.kind === "link"), plain).toBe(false);
     expect(parse("yoke.is")).toEqual([site("yoke.is")]);
     expect(parse("yoke.is: live")).toEqual([site("yoke.is"), text(": live")]);
+    expect(parse("at foo.com:8080.")).toEqual([text("at "), site("foo.com:8080"), text(".")]);
+    expect(parse("foo.com:8080/a?b=1#c, then")).toEqual([site("foo.com:8080/a?b=1#c"), text(", then")]);
+    for (const plain of ["foo.com:80abc", "foo.com:123456", "info.me@gmail.com", "yoke.is(the site)"])
+      expect(parse(plain).some(n => n.kind === "link"), plain).toBe(false);
+    // Known limit: code with no call still looks like a domain.
+    expect(parse("Object.is")).toEqual([site("Object.is")]);
   });
 
   it("stay fast on long runs of dotted words", () => {
