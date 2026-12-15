@@ -147,7 +147,7 @@ describe("pauseBanner", () => {
 
   it("counts only limit errors as limit pauses: a spend or billing limit, not another error that mentions a limit", () => {
     const main = [acct("claude-default", "Main", [["5h", 6]])];
-    for (const paused of limitPauseCases.limit) expect(pauseBanner(main, [{ paused }], NOW)?.text, paused).toMatch(/^Agents paused: “Main” hit its limit\./);
+    for (const paused of limitPauseCases.limit) expect(pauseBanner(main, [{ paused, backend: "claude" }], NOW)?.text, paused).toMatch(/^Agents paused: “Main” hit its limit\./);
     for (const paused of limitPauseCases.notLimit) expect(pauseBanner(main, [{ paused, backend: "claude" }], NOW), paused).toBeNull();
     const codex = (said: string) => `${said}\nCodex error: {"message":"You've hit your usage limit. Try again at 3:00 PM."}`;
     expect(pauseBanner([], [{ paused: codex("Done."), backend: "codex" }], NOW)).not.toBeNull();

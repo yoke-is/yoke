@@ -1,5 +1,5 @@
 {
-  "_about": "Kitchen pause reasons for a Claude agent, and whether each is a plan, spend or rate limit. The Rust watcher (limit_move.rs is_limit_pause) and the banner (limitBannerLogic.ts pauseBanner) each test against this list, so the two copies of the rule can't drift apart.",
+  "_about": "Kitchen pause reasons for a Claude agent, and whether each is a plan, spend or rate limit. The Rust watcher (limit_move.rs is_limit_pause) and the banner (limitBannerLogic.ts pauseBanner) each test against this list, so the two copies of the rule can't drift apart. Claude only: the banner also reads a Codex agent's 'usage limit' error, which the watcher never moves, so Codex cases stay in limitBannerLogic.test.ts.",
   "limit": [
     "rate_limit: You've hit your monthly spend limit",
     "billing_error: Your credit balance is too low",
