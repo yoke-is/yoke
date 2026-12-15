@@ -151,7 +151,7 @@ function emailInvite(p: Project, bead?: string): HTMLElement {
       void run(p, async () => {
         await call("room_invite_email", { id: p.id, name: p.name, email, role, ...(bead ? { bead } : {}) });
         emailDrafts.delete(key);
-        notes.set(p.id, `Invite for ${email} is open in your mail app. They join as ${roleLabel(role)}.`);
+        notes.set(p.id, `Invite for ${email} is open in your mail app. They join as ${roleLabel(role)}. Whoever opens it first can join, so send it only to them.`);
       }),
     );
   });
