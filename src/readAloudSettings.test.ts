@@ -120,6 +120,15 @@ describe("Settings > Read aloud", () => {
     expect(s.element.hidden).toBe(true);
     setVoicePreview(vi.fn());
     expect(s.element.hidden).toBe(false);
+    const drawn = s.element.querySelector("select");
+    // Another preview doesn't rebuild the controls.
+    setVoicePreview(vi.fn());
+    expect(s.element.querySelector("select")).toBe(drawn);
+    setVoicePreview(null);
+    expect(s.element.hidden).toBe(true);
+    // Closed, it no longer follows the preview.
     s.dispose();
+    setVoicePreview(vi.fn());
+    expect(s.element.hidden).toBe(true);
   });
 });
