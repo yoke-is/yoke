@@ -224,6 +224,8 @@ class Board {
       ev.preventDefault();
       this.closeMenu();
     });
+    // bd takes a second or more to list; a board opened again shows its last list until it answers.
+    if (!room) this.beads = lastLists.get(listKey(project));
     this.render();
   }
 
@@ -255,6 +257,7 @@ class Board {
       // An agent moving between cards redraws them too, not only a change in bd.
       const changed = !sameBeads(this.beads, beads) || this.error !== null || workersKey(this.workers()) !== this.onCardsKey || (!!this.detail && this.startReason() !== this.drawnStartReason);
       this.beads = beads;
+      if (!this.room) lastLists.set(listKey(this.project), beads);
       for (const b of beads) if (b.status === "in_progress" || b.status === "closed" || b.assignee) this.starting.delete(b.id);
       this.error = null;
       if (changed) this.render();
@@ -1570,6 +1573,9 @@ function when(iso: string): string {
 }
 
 let current: Board | null = null;
+/** Each local project's last polled list, by folder too: a board made again starts from it. */
+const lastLists = new Map<string, Bead[]>();
+const listKey = (p: Project) => `${p.id}\n${p.folder}`;
 /** The card the next board to list its beads opens on: from an invite link's `b=`. */
 let landing: string | null = null;
 
