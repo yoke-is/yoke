@@ -192,7 +192,9 @@ export function accountsSection(call: Call, now = () => Date.now()): HTMLElement
     // After this press's click.
     if (stale) setTimeout(() => { stale = false; redraw(); }, 0);
   };
-  window.addEventListener("pointerup", released, true);
+  // A press the browser cancels (a scroll gesture, a lost pointer) ends without a pointerup.
+  const ends = ["pointerup", "pointercancel"];
+  for (const t of ends) window.addEventListener(t, released, true);
   const rename: Rename = {
     id: null,
     start: (a) => {
@@ -261,7 +263,7 @@ export function accountsSection(call: Call, now = () => Date.now()): HTMLElement
   const timer = setInterval(() => {
     if (el.isConnected) return load();
     clearInterval(timer);
-    window.removeEventListener("pointerup", released, true);
+    for (const t of ends) window.removeEventListener(t, released, true);
   }, 30_000);
   return el;
 }

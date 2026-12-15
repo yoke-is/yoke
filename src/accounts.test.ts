@@ -100,6 +100,35 @@ describe("accountsSection", () => {
     await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Removed Work. Its login stays in /a/p. Close its Terminal sign-in window first."));
   });
 
+  it("a rename cancelled with Escape isn't saved when its field then loses focus", async () => {
+    const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? [{ ...base }] : undefined)) as never;
+    const el = accountsSection(call, () => 1_000_000);
+    document.body.append(el);
+    await vi.waitFor(() => expect(el.querySelector(".account")).not.toBeNull());
+    [...el.querySelectorAll("button")].find((b) => b.textContent === "Rename")!.click();
+    const input = el.querySelector<HTMLInputElement>("input.rename")!;
+    input.value = "Not this";
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    input.dispatchEvent(new FocusEvent("blur"));
+    await new Promise((r) => setTimeout(r, 0));
+    expect((call as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter(([c]) => c === "account_rename")).toEqual([]);
+    expect(el.querySelector(".account-head b")?.textContent).toBe("This Mac's Claude login");
+    el.remove();
+  });
+
+  it("a cancelled press doesn't hold back later redraws", async () => {
+    const list: AccountView[] = [{ ...base, id: "w", label: "Work", dir: "/a/w", tap: false }];
+    const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
+    const el = accountsSection(call, () => 1_000_000);
+    document.body.append(el);
+    await vi.waitFor(() => expect(el.querySelector(".account")).not.toBeNull());
+    el.dispatchEvent(new Event("pointerdown"));
+    window.dispatchEvent(new Event("pointercancel"));
+    [...el.querySelectorAll("button")].find((b) => b.textContent === "Meter sessions outside swarms")!.click();
+    await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Added a status line to /a/w/settings.json."));
+    el.remove();
+  });
+
   it("renames any account in place: Enter or leaving saves, Escape and a blank or unchanged name don't", async () => {
     const list: AccountView[] = [base, { ...base, id: "w", label: "Work", dir: "/a/w", tap: false }];
     let fail = false;
