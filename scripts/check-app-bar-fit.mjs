@@ -15,14 +15,17 @@ const widths = process.env.APP_BAR_WIDTHS ? process.env.APP_BAR_WIDTHS.split(','
 // The bar is measured once it has stopped changing: its markup and width the same for 400ms, read
 // on each frame. A fixed sleep made the run's length grow with the runner's load until CI's
 // deadline cut it off; this waits only as long as the bar takes to settle, up to 10s a page.
-async function settled(page) {
+async function settled(page, at) {
+  await page.evaluate(() => delete window.__barSettle);
   await page.waitForFunction(() => {
     const bar = document.querySelector('.app-bar');
     const now = `${bar?.scrollWidth}|${bar?.clientWidth}|${bar?.innerHTML}`;
     const s = (window.__barSettle ??= { at: performance.now(), last: now });
     if (s.last !== now) Object.assign(s, { at: performance.now(), last: now });
     return performance.now() - s.at >= 400;
-  }, null, { polling: 'raf', timeout: 10_000 });
+  }, null, { polling: 'raf', timeout: 10_000 }).catch((e) => {
+    throw new Error(`${at}: the app bar kept changing for 10s, so it was never measured`, { cause: e });
+  });
 }
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME ? { executablePath: process.env.CHROME } : {}) });
 try {
@@ -32,8 +35,11 @@ try {
       await page.goto(process.env.YOKE_MOCK_URL + `?silent=1&update=none${relay === 'up' ? '&relay=up' : ''}${variant ? '&needs=12' : ''}${variant === 'members' ? '&members=7' : ''}`);
       await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
       await page.locator('.app-bar h1').waitFor({ state: 'attached' });
-      await settled(page);
+      // What each case adds arrives with the mock's data; the quiet window starts after it.
+      if (relay === 'up') await page.locator('.bar-act[aria-label="Invite people"]').waitFor({ state: 'attached' });
+      if (variant) await page.locator('.view-toggle .badge:not(.waiting)').first().waitFor({ state: 'attached' });
       if (variant === 'members') await page.locator('.member-avatar').first().waitFor({ state: 'attached' });
+      await settled(page, `${width}px, relay ${relay}${variant ? `, ${variant}` : ''}`);
       const m = await page.evaluate(() => {
         const bar = document.querySelector('.app-bar');
         const shown = (el) => (el?.getBoundingClientRect().width ?? 0) > 0;
