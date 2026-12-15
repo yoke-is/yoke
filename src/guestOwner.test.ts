@@ -60,4 +60,22 @@ describe("an Owner guest's people", () => {
     expect(el.textContent).toContain("didn't answer");
     expect(el.textContent).toContain("Kim · Viewer · waiting");
   });
+
+  it("removes someone only on a second click", async () => {
+    app.call.mockClear();
+    const click = (el: HTMLElement, text: string) => [...el.querySelectorAll("button")].find((b) => b.textContent === text)!.click();
+    click(ownerPeople("Yoke", "m1"), "Remove…");
+    let el = ownerPeople("Yoke", "m1");
+    expect(el.textContent).toContain("Remove Kim? They'd need a new invite to come back.");
+    expect(app.call).not.toHaveBeenCalled();
+    click(el, "Keep");
+    el = ownerPeople("Yoke", "m1");
+    expect(el.textContent).not.toContain("Remove Kim?");
+    click(el, "Remove…");
+    app.call.mockResolvedValueOnce([{ id: "m1", name: "Sam", admitted: true, role: "owner" }]);
+    click(ownerPeople("Yoke", "m1"), "Remove Kim");
+    await settle();
+    expect(app.call).toHaveBeenCalledWith("guest_members", { act: "remove", member: "m2" });
+    expect(ownerPeople("Yoke", "m1").textContent).not.toContain("Kim");
+  });
 });

@@ -13,6 +13,8 @@ let role: RoomRole = "collaborator";
 let people: Member[] | null = null;
 let note: string | null = null;
 let busy = false;
+/** The person whose Remove was clicked once and awaits the second click. */
+let removing: string | null = null;
 
 async function ask(f: () => Promise<void>) {
   if (busy) return;
@@ -61,7 +63,16 @@ export function ownerPeople(project: string, me: string): HTMLElement {
           `${m.name} · ${label(m.role)}${m.admitted ? "" : " · waiting"} · `,
           m.admitted ? null : button(`Admit ${m.name}`, () => void members("admit", m.id), "link"),
           m.admitted ? null : " · ",
-          button("Remove", () => void members("remove", m.id), "link"),
+          removing === m.id
+            ? h(
+                "span",
+                {},
+                `Remove ${m.name}? They'd need a new invite to come back. `,
+                button(`Remove ${m.name}`, () => ((removing = null), void members("remove", m.id)), "link"),
+                " · ",
+                button("Keep", () => ((removing = null), render()), "link"),
+              )
+            : button("Remove…", () => ((removing = m.id), render()), "link"),
         ),
       ),
     note ? h("div", { class: "room-note" }, note) : null,

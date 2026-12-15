@@ -1034,12 +1034,12 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("ensure_project_swarms", "prepare project swarms"),
     ("set_improving", "change Keep improving"),
     ("give_own_team", "prepare a project swarm"),
-    ("room_create", "create a room"),
+    ("room_create", "share a project"),
     ("room_invite", "invite someone"),
     ("room_invite_email", "invite someone"),
-    ("guest_join", "join a room"),
+    ("guest_join", "join a project"),
     ("guest_invite", "invite someone"),
-    ("guest_members", "manage a room"),
+    ("guest_members", "manage sharing"),
     ("voice_start", "use voice"),
     ("voice_prepare", "use voice"),
     ("voice_enroll", "use voice"),
@@ -1057,7 +1057,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("bd_init", "set up beads"),
     ("page_preview_open", "load a live page preview"),
     ("phone_pair", "pair a phone"),
-    ("room_act", "manage a room"),
+    ("room_act", "manage sharing"),
     // The host's window checks a shared canvas's file every few seconds: that pauses too.
     (
         "canvas_stamp",
@@ -1178,6 +1178,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "account_meter_on",
     "account_accept",
     "account_keep_duplicate",
+    "account_trust",
     "account_signin_poll",
     "account_signin_cancel",
     "set_auto_update",
@@ -3046,7 +3047,7 @@ mod tests {
     fn starting_work_is_refused_and_reading_is_not() {
         assert_eq!(refused("chat_send"), Some("send to an agent"));
         assert_eq!(refused("agent_hire"), Some("hire an agent"));
-        assert_eq!(refused("guest_join"), Some("join a room"));
+        assert_eq!(refused("guest_join"), Some("join a project"));
         assert_eq!(refused("voice_start"), Some("use voice"));
         for cmd in [
             "chat_history",

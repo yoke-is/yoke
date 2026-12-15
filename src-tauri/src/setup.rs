@@ -540,6 +540,7 @@ pub fn ensure_kitchen(b: &KitchenBridge, folder: &str) -> BResult<KitchenInfo> {
     if changed {
         write_private(&claude_json, &config)?;
     }
+    crate::accounts::trust_folder(b.store(), folder);
     // Everything kitchen's supervisor needs, on the PATH it keeps.
     let tools = kitchen_tools(&b.tools(LOCAL)?, &claude, &tmux);
     let out = run(
@@ -574,7 +575,7 @@ fn kitchen_in(kitchens: &[KitchenInfo], folder: &str, running: bool) -> Option<K
 }
 
 /// Replace `path` in one step with a file only the user can read: it holds account details.
-fn write_private(path: &Path, config: &serde_json::Value) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &Path, config: &serde_json::Value) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let tmp = path.with_extension(format!("yoke-{}", ulid::Ulid::new()));
     let done = std::fs::OpenOptions::new()
@@ -627,7 +628,7 @@ fn until_listed<T>(
 /// The folders to trust so Claude opens `folder` without asking: its real path, and the root of
 /// the repo it is in. A Claude in a linked worktree of that repo (a kitchen cook's) is trusted
 /// only through the main checkout's root, which this resolves to.
-fn trust_keys(folder: &Path) -> Vec<PathBuf> {
+pub(crate) fn trust_keys(folder: &Path) -> Vec<PathBuf> {
     trust_keys_in(folder, &store::home())
 }
 
@@ -663,7 +664,7 @@ fn trust_keys_in(folder: &Path, home: &Path) -> Vec<PathBuf> {
 }
 
 /// Mark Claude's onboarding done and `folder` trusted; whether anything changed.
-fn trust(config: &mut serde_json::Value, folder: &str) -> bool {
+pub(crate) fn trust(config: &mut serde_json::Value, folder: &str) -> bool {
     let Some(c) = config.as_object_mut() else {
         return false;
     };
