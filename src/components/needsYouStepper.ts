@@ -11,13 +11,13 @@ const reviewing = new Map<string, string>();
 /** Opens a task on the board and keeps focus on the control that asked: the bar is redrawn, so
  *  the same-named control in the new bar takes it back. */
 function show(project: string, id: string) {
-  const asked = document.activeElement?.getAttribute("aria-label");
+  const asked = (document.activeElement as HTMLElement | null)?.dataset?.step;
   reviewing.set(project, id);
   landOn(id);
   setView("board");
   openBead(id);
   render();
-  if (asked) document.querySelector<HTMLElement>(`.app-bar [data-step="${CSS.escape(asked)}"]`)?.focus();
+  if (asked) document.querySelector<HTMLElement>(`.app-bar [data-step="${asked}"]`)?.focus();
 }
 
 /** What the red count does: opens the first task that needs the person, then each press opens
@@ -35,7 +35,7 @@ export function needsYouCount(project: string, count: number): HTMLButtonElement
   const b = button(count > 99 ? "99+" : String(count), () => stepNeedsYou(project), "badge needs-step");
   b.setAttribute("aria-label", label);
   b.setAttribute("title", label);
-  b.dataset.step = label;
+  b.dataset.step = "count";
   return b;
 }
 
@@ -48,21 +48,25 @@ export function needsYouStepper(project: string): HTMLElement | null {
     reviewing.delete(project);
     return null;
   }
-  const step = (glyph: typeof ChevronLeft, label: string, by: number) => {
+  const step = (glyph: typeof ChevronLeft, label: string, key: string, by: number) => {
     const b = iconButton(glyph, label, () => {
       // The list may have changed since this bar was drawn.
       const now = needsYouTasks(project);
       const to = now.indexOf(reviewing.get(project) ?? "") + by;
       if (to >= 0 && to < now.length) show(project, now[to]);
     }, "review-step");
-    b.disabled = at + by < 0 || at + by >= ids.length;
-    b.dataset.step = label;
+    // aria-disabled, not disabled: a disabled button can't take focus back after the step that
+    // reached the end of the list, and the click handler already ignores a step past either end.
+    b.setAttribute("aria-disabled", String(at + by < 0 || at + by >= ids.length));
+    // Focus lands on a new button after each step, and is read with where the step went.
+    b.setAttribute("aria-describedby", "needs-you-position");
+    b.dataset.step = key;
     return b;
   };
   return h("div", { class: "needs-you-stepper", role: "group", "aria-label": "Tasks that need you" },
-    h("span", { class: "review-position", "aria-live": "polite" }, `${at + 1} of ${ids.length}`),
-    step(ChevronLeft, "Previous task", -1),
-    step(ChevronRight, "Next task", 1),
+    h("span", { class: "review-position", id: "needs-you-position" }, `${at + 1} of ${ids.length}`),
+    step(ChevronLeft, "Previous task", "previous", -1),
+    step(ChevronRight, "Next task", "next", 1),
     button("Done", () => { reviewing.delete(project); render(); }, ""),
   );
 }

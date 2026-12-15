@@ -87,7 +87,8 @@ beforeEach(() => {
   accounts = null;
   vi.resetModules();
   vi.clearAllMocks();
-  Object.assign(app.state, { role: "host", relayUp: true, mode: { kind: "view" } });
+  Object.assign(app.state, { role: "host", relayUp: true, view: "chat", mode: { kind: "view" } });
+  app.render.mockImplementation(() => {});
   bots = {};
   aliasFails = "";
   setupFails = "";
@@ -357,7 +358,7 @@ describe("toolbar", () => {
     expect([opened.mock.lastCall?.[0], app.setView.mock.lastCall?.[0]]).toEqual(["t-2", "board"]);
     let stepper = toolbar().querySelector(".needs-you-stepper")!;
     expect([...stepper.children].map((c) => c.textContent || c.getAttribute("aria-label"))).toEqual(["1 of 2", "Previous task", "Next task", "Done"]);
-    expect(byLabel(stepper, "Previous task").hasAttribute("disabled")).toBe(true);
+    expect(byLabel(stepper, "Previous task").getAttribute("aria-disabled")).toBe("true");
     count().click();
     expect(opened.mock.lastCall?.[0]).toBe("t-10");
     // After the last task the count starts again from the first.
@@ -398,8 +399,14 @@ describe("toolbar", () => {
     byLabel(document.body, "Next task").focus();
     byLabel(document.body, "Next task").click();
     expect([document.activeElement?.getAttribute("aria-label"), document.querySelector(".review-position")?.textContent]).toEqual(["Next task", "2 of 3"]);
-    app.render.mockImplementation(() => {});
-    app.state.view = "chat";
+    // At the last task Next can't go on, but keeps focus; a press there does nothing.
+    byLabel(document.body, "Next task").click();
+    const next = byLabel(document.body, "Next task");
+    expect([document.activeElement, next.getAttribute("aria-disabled"), document.querySelector(".review-position")?.textContent]).toEqual([next, "true", "3 of 3"]);
+    next.click();
+    expect(document.querySelector(".review-position")?.textContent).toBe("3 of 3");
+    // The focused control is read with where the step went.
+    expect(document.getElementById(next.getAttribute("aria-describedby")!)?.textContent).toBe("3 of 3");
   });
 
   it("steps from the list as it is now, not as it was when the bar was drawn", async () => {
