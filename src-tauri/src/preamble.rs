@@ -100,8 +100,7 @@ const IMPROVING: &str = "- Keep improving is on for this project. End every tick
   the work order leaves them out. Keep a cook named improver in this project's
   kitchen (skip it if it exists) and a schedule named improve that checks every
   10 minutes and wakes the improver while a retro bead is ready and its last
-  ticket is finished. If kitchen schedule ls shows an improve schedule that isn't
-  every 10m, remove it first with kitchen schedule rm improve. Add it with exactly:
+  ticket is finished. Run exactly this, which replaces an older improve schedule:
   {{schedule}}
 ";
 
@@ -113,11 +112,13 @@ n=$(printf %s \"$out\" | jq length) || exit 2; \
 [ \"$n\" = 0 ] && exit 0; \
 bd ready --label retro --limit 0; exit 1";
 
-/// The command that adds the improver's schedule for the project in `folder`.
+/// The command that (re)places the improver's schedule for the project in `folder`: an older
+/// one, such as the hourly check, is removed first; with none, the removal's error is dropped.
 fn improve_schedule(folder: &str) -> String {
     use crate::quote::sh_quote;
     format!(
-        "kitchen schedule add improve --every 10m --to improver --cwd {} --run {}",
+        "kitchen schedule rm improve >/dev/null 2>&1; \
+kitchen schedule add improve --every 10m --to improver --cwd {} --run {}",
         sh_quote(folder),
         sh_quote(IMPROVE_CHECK)
     )
@@ -1038,13 +1039,15 @@ mod tests {
             .output()
             .unwrap();
         let text = String::from_utf8(out.stdout).unwrap();
+        // The removal's output is dropped, so what the stub prints is the add.
         let args: Vec<&str> = text.split('\0').collect();
         assert_eq!(
             args[..7],
             ["schedule", "add", "improve", "--every", "10m", "--to", "improver"]
         );
-        // An older schedule at another interval is replaced, not kept.
-        assert!(head.contains("kitchen schedule rm improve"));
+        // An older schedule (the hourly one) is removed first, so the new one replaces it.
+        assert!(improve_schedule(folder)
+            .starts_with("kitchen schedule rm improve >/dev/null 2>&1; kitchen schedule add "));
         let after = |flag: &str| args[args.iter().position(|a| *a == flag).unwrap() + 1];
         assert_eq!(after("--cwd"), folder);
         assert_eq!(after("--run"), IMPROVE_CHECK);
