@@ -142,7 +142,8 @@ export async function draw(p: Project, start?: string): Promise<boolean> {
     let seed: SketchDraft | null = null;
     if (start !== undefined) {
       // A saved draft this window can't read is still someone's sketch: keep it.
-      const kept = sketchInProgress(p.id) || await load().then(draftInProgress).catch(() => true);
+      // Asked again after the read: the open sketch may have been drawn on meanwhile.
+      const kept = sketchInProgress(p.id) || await load().then(draftInProgress).catch(() => true) || sketchInProgress(p.id);
       if (!kept) discardSketch(p.id);
       if (kept) notes.set(p.id, { kind: "error", text: "Attach or clear the sketch you started first, then annotate the image." });
       else seed = { scene: start, note: "" };

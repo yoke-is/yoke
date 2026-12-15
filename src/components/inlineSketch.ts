@@ -25,8 +25,9 @@ class Sketch {
   disposed = false;
   busy = false;
   empty = true;
+  /** Opening: its saved draft hasn't been read yet. */
+  starting = false;
   private editor: CanvasEditor | null = null;
-  get ready(): boolean { return this.editor !== null; }
   private adapter: CanvasAdapter | null = null;
   private revision = 0;
   private attached: SketchDraft | null = null;
@@ -49,6 +50,7 @@ class Sketch {
 
   private async start() {
     this.status.textContent = "Opening your sketch…";
+    this.starting = true;
     try {
       const saved = await this.io.load();
       this.adapter = await this.io.adapter();
@@ -67,6 +69,8 @@ class Sketch {
     } catch {
       if (this.disposed) return;
       this.status.replaceChildren("Couldn't open the saved sketch. ", button("Retry", () => void this.start(), "btn"));
+    } finally {
+      this.starting = false;
     }
   }
 
@@ -148,14 +152,14 @@ export function hasDrawing(draft: SketchDraft | null): boolean {
 const sketches = new Map<string, Sketch>();
 /** Whether a saved draft holds work to keep: strokes or a note. */
 export function draftInProgress(draft: SketchDraft | null): boolean {
-  return hasDrawing(draft) || !!draft?.note.trim();
+  return hasDrawing(draft) || !!draft?.note?.trim();
 }
 
 /** Whether `id`'s sketch holds work to keep: strokes, a note, an attach under way, or a canvas
- *  still opening (or that failed to), whose saved draft it hasn't read yet. */
+ *  still opening, whose saved draft it hasn't read yet. */
 export function sketchInProgress(id: string): boolean {
   const sketch = sketches.get(id);
-  return !!sketch && (sketch.busy || !sketch.ready || !sketch.empty || !!sketch.note.value.trim());
+  return !!sketch && (sketch.busy || sketch.starting || !sketch.empty || !!sketch.note.value.trim());
 }
 
 /** Close and forget `id`'s sketch, so the next one can start from something else. */
