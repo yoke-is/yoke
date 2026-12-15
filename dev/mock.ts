@@ -33,7 +33,7 @@ if (params.has("members")) {
   rooms.set("01SEEDLOCAL", { online: true, hold: false, held: [], members: [...names.slice(0, n).map((name, i) => ({ id: `m${i}`, name, admitted: true })), { id: "mw", name: "Wren Ito", admitted: false }] });
 }
 const unreachable = params.has("unreachable");
-// `?slow=1`: kitchen_status takes 1.5s, to exercise late refreshes.
+// `?slow=1`: kitchen_status takes 1.5s, to exercise late refreshes, and add_project 4s.
 const slow = params.has("slow");
 const remoteLastSeen = Date.now() - 30 * 60_000;
 // Chat: a progress note after 2 s and the answer after 5 s; `?silent=1` never answers.
@@ -202,6 +202,10 @@ if (params.has("epics")) {
 const NEEDS_BEADS = Array.from({ length: Number(params.get("needs") ?? 0) }, (_, n) => (
   { id: `yoke-n${n + 1}`, title: `Decide option ${n + 1}`, status: "open", issue_type: "task", labels: ["needs-you"] }
 ));
+// `?merge=N`: one more needs-you task, whose agent asks to merge PR #N; left out, PR #49, which
+// the mock shows open (it draws N % 3 == 1 as open).
+const MERGE_PR = params.has("merge") ? params.get("merge") || "49" : null;
+if (MERGE_PR) NEEDS_BEADS.push({ id: "yoke-m1", title: "Land the voice composer", status: "open", issue_type: "task", labels: ["needs-you", "risk:medium"] });
 if (!hooli) SAMPLE_BEADS.push(...NEEDS_BEADS);
 /** Priorities changed from a card's pill, over whatever the beads say. */
 const priorities = new Map<string, number>();
@@ -242,6 +246,7 @@ const comments = new Map<string, { author: string; text: string; created_at: str
   ["yoke-7k2.7", [{ author: "mock", text: "Unblock: approve using the sample beads from the docs as the board's mock data.", created_at: "2026-12-12T09:20:00Z" }]],
   ["yoke-7k2.5", [{ author: "ops", text: "Unblock: approve asking for microphone access the first time someone presses Talk; I'll ship it right after.", created_at: "2026-12-12T09:10:00Z" }]],
 ]);
+if (MERGE_PR) comments.set("yoke-m1", [{ author: "app", text: `Unblock: approve merging PR #${MERGE_PR}. It ships the voice composer behind a flag, so nothing changes until someone turns the flag on; checks and review passed.`, created_at: "2026-12-12T09:30:00Z" }]);
 /** Canvas scenes by bead, kept in localStorage so a reload keeps the drawing. */
 const CANVAS_KEY = "yoke-mock-canvas:";
 const bead = (b: Record<string, unknown>) => ({
@@ -834,7 +839,7 @@ mockIPC(async (cmd, args) => {
       });
     case "stop_retry_reopen":
       return (mockStop = { ...mockStop, not_reopened: [], not_reopened_at: undefined });
-    // ?mode=guest: a guest in a room on the first project, as Sam.
+    // ?mode=guest: a guest in a room on the first project, as Sam (?project=NAME names it).
     case "app_mode":
       if (params.get("mode") === "guest" || joined) return { mode: "guest", room: guestView() };
       return { mode: params.get("mode") === "fresh" ? "fresh" : "host", room: null };
@@ -865,9 +870,14 @@ mockIPC(async (cmd, args) => {
     case "list_projects": {
       const p = load();
       save(p);
+      // A guest's window lists only the room, shaped as guest.rs GuestRoom::project draws it.
+      // ?project=NAME names it. Other commands still find the first seeded project by this id.
+      if (params.get("mode") === "guest")
+        return [{ id: p[0].id, name: params.get("project") ?? "Shared project", folder: "", kitchen: { host: "the host's Mac", name: "kitchen" }, chief: p[0].chief ?? "", subtitle: "", improving: false }];
       return p;
     }
     case "add_project": {
+      if (slow) await new Promise((r) => setTimeout(r, 4000));
       // On this Mac the project gets its own kitchen, named after its folder.
       const kitchen = a.folder.split("/").filter(Boolean).pop() ?? "project";
       const p: Project = { id: `01MOCK${Date.now()}`, name: a.name, folder: a.folder, kitchen: { host: a.host, name: kitchen } };
@@ -1737,6 +1747,17 @@ mockIPC(async (cmd, args) => {
       ] : [];
       return { local: true, site: params.get("site") === "none" ? null : "dist", live: live ? url : null, skipped: live ? ["/credentials.js"] : [], history, can_roll_back: live, pack };
     }
+    // Shipped: three sample products; `?shipped=none` ships nothing, `?shipped=slow` answers after 3 s.
+    case "products": {
+      if (params.get("shipped") === "none") return [];
+      if (params.get("shipped") === "slow") await new Promise((r) => setTimeout(r, 3000));
+      const now = Date.now() / 1000;
+      return SHIPPED.map(([project, name, description, state, built_by, ago]) => ({ project, name, url: `https://ydp-${project}.yoke-is.workers.dev`, visibility: "public", state, description, built_by, deployed_at: now - ago }));
+    }
+    case "product_thumbnail": {
+      const kind = SHIPPED.findIndex(([project]) => project === a.project);
+      return kind < 0 ? null : `data:image/svg+xml;utf8,${encodeURIComponent(shippedThumb(kind))}`;
+    }
     case "site_deploy":
       return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "deploy", ok: true, url: "https://ydp-3f2a9c41d07be5a1c8e2.yoke-is.workers.dev", undo: "take the preview down", skipped: ["/credentials.js"] };
     case "site_roll_back":
@@ -1797,6 +1818,21 @@ mockIPC(async (cmd, args) => {
       throw { kind: "failed", message: `mock: no handler for ${cmd}` };
   }
 }, { shouldMockEvents: true });
+
+/** Sample products: project, name, description, the relay's state, who deployed it, seconds ago. */
+const SHIPPED: [string, string, string, string, string, number][] = [
+  ["metrics", "Metrics dashboard", "Internal: signups, revenue and uptime at a glance.", "live", "Wren Ito", 2 * 3600],
+  ["signup", "Beta signup form", "Public form for the beta waitlist.", "live", "Ada Park", 26 * 3600],
+  ["logs", "Log viewer", "Internal: search the swarm's logs.", "paused", "Wren Ito", 5 * 86400],
+];
+
+/** A small drawing of each sample's page: a chart, a form, a log. */
+function shippedThumb(kind: number): string {
+  const frame = (body: string) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200"><rect width="320" height="200" fill="#fff"/><rect width="320" height="22" fill="#f1f0ec"/><circle cx="12" cy="11" r="4" fill="#d6d3cb"/><circle cx="24" cy="11" r="4" fill="#d6d3cb"/>${body}</svg>`;
+  if (kind === 0) return frame([40, 70, 55, 95, 80, 120, 105].map((v, i) => `<rect x="${30 + i * 38}" y="${180 - v}" width="24" height="${v}" rx="3" fill="${i === 6 ? "#ffb200" : "#cfccc4"}"/>`).join("") + `<rect x="30" y="34" width="120" height="10" rx="3" fill="#15140f"/>`);
+  if (kind === 1) return frame(`<rect x="90" y="36" width="140" height="12" rx="3" fill="#15140f"/>` + [64, 96, 128].map((y) => `<rect x="90" y="${y}" width="140" height="20" rx="4" fill="none" stroke="#cfccc4"/>`).join("") + `<rect x="90" y="160" width="140" height="22" rx="4" fill="#15140f"/>`);
+  return frame(Array.from({ length: 10 }, (_, i) => `<rect x="16" y="${32 + i * 16}" width="46" height="8" rx="2" fill="#d6d3cb"/><rect x="70" y="${32 + i * 16}" width="${120 + ((i * 53) % 110)}" height="8" rx="2" fill="${i === 6 ? "#ffb200" : "#e5e3dd"}"/>`).join(""));
+}
 
 function saveSignin(label: string) {
   const provider = signin?.provider ?? "claude";

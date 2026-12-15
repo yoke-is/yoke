@@ -55,6 +55,13 @@ describe("parseMarkdown blocks", () => {
     expect(parseMarkdown("```\nopen")).toEqual([{ kind: "code", text: "open" }]);
   });
 
+  it("closes a longer fence only on a fence at least as long, so it can hold a shorter one", () => {
+    expect(parseMarkdown("````md\nExample:\n```sh\nls\n```\n````\nafter")).toEqual([
+      { kind: "code", text: "Example:\n```sh\nls\n```", lang: "md" },
+      para(text("after")),
+    ]);
+  });
+
   it("shows a heading as a bold paragraph", () => {
     expect(parseMarkdown("## Summary\nbody")).toEqual([
       para({ kind: "strong", children: [text("Summary")] }),
