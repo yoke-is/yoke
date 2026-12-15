@@ -37,6 +37,8 @@ export interface GuestView {
   connected: boolean;
   host_online: boolean;
   admitted: boolean;
+  /** What the host let this guest do; a Viewer can't type or act. */
+  access?: "owner" | "collaborator" | "viewer";
   removed: boolean;
   /** The host deleted the room: it is gone for everyone. */
   deleted?: boolean;
