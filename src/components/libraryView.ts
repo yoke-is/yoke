@@ -43,7 +43,8 @@ interface Recording {
 let recording: Recording | null = null;
 /** Bumped whenever the Library is left, so a microphone granted afterwards isn't used. */
 let micTurn = 0;
-let asking = false;
+/** The project a microphone request is pending for. */
+let asking: string | null = null;
 /** A finished recording waiting for Save or Discard. */
 let take: { project: string; blob: Blob; url: string; length: number; at: Date } | null = null;
 
@@ -182,12 +183,12 @@ async function addUrl(p: Project) {
 
 async function startRecording(p: Project) {
   const s = shelf(p.id);
-  if (asking || recording) return;
+  if (asking || recording) return render();
   discardTake();
   const turn = micTurn;
-  asking = true;
+  asking = p.id;
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true }).finally(() => (asking = false));
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true }).finally(() => (asking = null));
     // The Library or its project may have been left while macOS asked for the microphone.
     if (turn !== micTurn || state.view !== "library" || state.selected !== p.id) {
       for (const t of stream.getTracks()) t.stop();
@@ -210,6 +211,7 @@ async function startRecording(p: Project) {
     recording = r;
     s.error = undefined;
   } catch {
+    asking = null;
     s.error = "Yoke couldn't use the microphone. Allow it in System Settings → Privacy & Security → Microphone.";
   }
   render();
@@ -307,6 +309,7 @@ function adderPanel(p: Project, s: Shelf): HTMLElement | null {
         button("Discard", () => (discardTake(), render()), "lib-btn"),
       );
     }
+    if (asking === p.id) return h("div", { class: "lib-panel lib-panel-row" }, h("span", { class: "lib-muted", role: "status" }, "Waiting for the microphone…"), close);
     return h("div", { class: "lib-panel lib-panel-row" }, button([icon(Mic), "Start recording"], () => void startRecording(p), "lib-btn primary"), close);
   }
   return null;
@@ -390,7 +393,7 @@ function card(p: Project, i: LibraryItem): HTMLElement {
 export function libraryView(p: Project): HTMLElement {
   const s = shelf(p.id);
   // Another project picked while recording: the microphone doesn't stay on for the first one.
-  if ((recording && recording.project !== p.id) || (take && take.project !== p.id)) leaveLibrary();
+  if ((recording && recording.project !== p.id) || (take && take.project !== p.id) || (asking && asking !== p.id)) leaveLibrary();
   if (s.items === "loading") loadOnce(p);
   const f = inputs(p);
   const views = h("div", { class: "lib-density", role: "group", "aria-label": "View" });

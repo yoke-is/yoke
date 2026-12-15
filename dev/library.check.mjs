@@ -91,6 +91,18 @@ try {
   await page.getByLabel('Search the Library').fill('checklist');
   await page.waitForFunction(() => document.querySelectorAll('.lib-item').length === 1);
   await page.screenshot({ path: `${out}/7-search.png` });
+  // Without a microphone API the error shows, and Record works again once there is one.
+  await page.getByLabel('Search the Library').fill('');
+  const devices = await page.evaluateHandle(() => navigator.mediaDevices);
+  await page.evaluate(() => Object.defineProperty(navigator, 'mediaDevices', { value: undefined, configurable: true }));
+  await recordPanel();
+  await page.getByRole('button', { name: 'Start recording' }).click();
+  await page.getByRole('alert').filter({ hasText: 'microphone' }).waitFor();
+  await page.evaluate((d) => Object.defineProperty(navigator, 'mediaDevices', { value: d, configurable: true }), devices);
+  await page.getByRole('button', { name: 'Start recording' }).click();
+  await page.getByRole('timer').waitFor({ timeout: 5000 });
+  await page.getByRole('button', { name: 'Stop recording' }).click();
+
   assert.deepEqual(errors, []);
   console.log('ok');
 } finally {
