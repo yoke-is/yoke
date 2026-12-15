@@ -17,12 +17,18 @@ const frame = () => {
   for (const cb of due) cb(0);
 };
 afterEach(() => {
+  vi.useRealTimers();
   frame();
+  // A draw on the real clock, so no test inherits another's batch window or pending read.
   onRender(() => {});
+  render();
 });
 
 it("draws a burst of background reads once, at the next frame", () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   const draws = vi.fn();
+  render();
+  vi.advanceTimersByTime(SOON_BATCH.ms + 1);
   onRender(draws);
   for (let i = 0; i < 10; i++) render(SOON);
   expect(draws).not.toHaveBeenCalled();
@@ -37,7 +43,6 @@ it("draws at once without SOON, and that draw stands in for a pending one", () =
   try {
     const draws = vi.fn();
     onRender(draws);
-    vi.advanceTimersByTime(SOON_BATCH.ms);
     render(SOON);
     render();
     expect(draws).toHaveBeenCalledTimes(1);

@@ -104,6 +104,8 @@ export function render(when?: unknown) {
   draw();
 }
 
+/** Clears what waits and stamps the time before drawing, so a draw that throws still counts
+ *  as one and no read stays stuck waiting. */
 function draw() {
   if (soonFrame) cancelAnimationFrame(soonFrame);
   if (soonTimer) clearTimeout(soonTimer);
