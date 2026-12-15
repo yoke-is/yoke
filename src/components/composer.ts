@@ -46,16 +46,16 @@ function choicesFor(query: string, leading: boolean): Choice[] {
       return { insert: "", bead: id, name: `@${beadLabel(id, epic)}`, detail: `${epic === undefined ? "Bead" : epic ? "Epic" : "Task"} · ${id}` };
     })
     .filter((c) => c.bead.toLowerCase().startsWith(q) || c.bead.slice(c.bead.lastIndexOf("-") + 1).toLowerCase().startsWith(q) || c.name.slice(1).toLowerCase().startsWith(q));
-  // Guests can reference the host's shared tasks; agent/bot routing stays host-only.
-  if (state.role === "guest") return tasks;
-  // Only this project's Concierge, by the one name it shows everywhere, and the remote agents.
-  const remote = state.projects.filter((x) => x.id !== current?.id && isRemoteAgent(x));
-  const here = [current, ...remote].flatMap((x) => (x ? mentionables([x]).slice(0, 1) : []));
-  const kitchens = completions(query, here).map((c) => ({ insert: `@${c.handle} `, name: `@${c.handle}`, detail: state.projects.find((x) => x.id === c.project)?.name ?? "" }));
   // This project's cooks, as its agents panel lists them.
   const cooks = current && leading
     ? completions(query, cookMentionables(current.id, projectCooks(current))).map((c) => ({ insert: `@${c.handle} `, name: `@${c.handle}`, detail: c.label === c.handle ? "Agent here" : `${c.label}, agent here` }))
     : [];
+  // Guests reach the room's own agents and tasks; other projects and Plow chats stay the host's.
+  if (state.role === "guest") return [...cooks, ...tasks];
+  // Only this project's Concierge, by the one name it shows everywhere, and the remote agents.
+  const remote = state.projects.filter((x) => x.id !== current?.id && isRemoteAgent(x));
+  const here = [current, ...remote].flatMap((x) => (x ? mentionables([x]).slice(0, 1) : []));
+  const kitchens = completions(query, here).map((c) => ({ insert: `@${c.handle} `, name: `@${c.handle}`, detail: state.projects.find((x) => x.id === c.project)?.name ?? "" }));
   const bots = botSuggestions(query, chat.bots).map((s) =>
     s.kind === "alias" ? { insert: s.insert, name: `@${s.alias}`, detail: "Plow chat" } : { insert: null, name: "@grok", detail: s.label },
   );

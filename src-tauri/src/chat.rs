@@ -788,6 +788,22 @@ impl Threads {
         text: &str,
         context: Option<&str>,
     ) -> Result<Event> {
+        let author = bridge.host_author();
+        self.send_to_cook_as(bridge, thread, to, cook, text, context, &author)
+    }
+
+    /// `send_to_cook` from `author`, such as a guest in the project's room.
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_to_cook_as(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        to: &Project,
+        cook: &str,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+    ) -> Result<Event> {
         crate::agents::check_cook(cook)?;
         let here = bridge.status(to)?;
         if !here
@@ -807,7 +823,6 @@ impl Threads {
             .map(|n| n.trim().to_string())
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| cook.to_string());
-        let author = bridge.host_author();
         self.send_ticket(
             bridge,
             thread,
@@ -816,7 +831,7 @@ impl Threads {
             label,
             text,
             context,
-            &author,
+            author,
         )
     }
 

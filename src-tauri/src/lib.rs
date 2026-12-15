@@ -1485,7 +1485,8 @@ async fn chat_image(
 
 /// Send `text` in project `id`'s thread to project `to`'s chief of staff, or
 /// to `cook` in its kitchen, with `context` (what was selected in the window)
-/// ahead of it if given. A guest's message always goes to the room's sous.
+/// ahead of it if given. A guest's message goes to the room's project: to `cook`
+/// there, which the host checks, or else to its Concierge.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn chat_send(
@@ -1502,7 +1503,8 @@ async fn chat_send(
     if g.mode() != guest::Mode::Host {
         let g = Arc::clone(g.inner());
         return blocking(&b, move |_| {
-            from_room(g.send(&id, &text, context.as_deref())).map(|()| None)
+            let cook = cook.as_deref().filter(|c| *c != "sous");
+            from_room(g.send(&id, &text, context.as_deref(), cook)).map(|()| None)
         })
         .await;
     }
