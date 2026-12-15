@@ -3,6 +3,7 @@
 // sessions outside kitchen. Yoke keeps folder paths only; the CLIs own every login.
 import { settingsHelp } from "./settingsDetails";
 import type { Call } from "./settings";
+import { agentTypeIcon } from "./components/agentTypeIcon";
 
 export interface Window {
   name: string;
@@ -27,6 +28,8 @@ export interface AccountView {
   /** Claude only: use of the monthly spend cap (`used_percent` null when the last ask failed); null or
    * absent with no cap or before Yoke has asked. */
   spend?: { used_percent: number | null; as_of: number } | null;
+  /** The label of an earlier account that looks like the same login. */
+  duplicate_of?: string | null;
 }
 
 export const MONTHLY_SPEND = "monthly spend";
@@ -90,7 +93,49 @@ function btn(label: string, onClick: () => void, cls = ""): HTMLButtonElement {
   return b;
 }
 
-function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, done: string) => void, nowSec: number): HTMLElement {
+/** The account being renamed, if any, and what to do with its name field. Ending a rename swaps the
+ * field back to the name in place: a redraw would replace the button whose click ended it. */
+interface Rename {
+  id: string | null;
+  start: (a: AccountView) => void;
+  /** The new name, already trimmed and different from the old one. Ends the rename once settled. */
+  save: (a: AccountView, label: string) => void;
+  /** The field is gone: catch up on any redraw put off while it was open. */
+  end: () => void;
+}
+
+function nameField(a: AccountView, r: Rename): HTMLElement {
+  if (r.id !== a.id) return h("b", {}, a.label);
+  const input = h("input", { class: "rename", "aria-label": "Account name", autocomplete: "off" });
+  input.value = a.label;
+  let done = false;
+  const finish = (save: boolean) => {
+    if (done) return;
+    done = true;
+    r.id = null;
+    const name = input.value.trim();
+    const changed = save && name !== "" && name !== a.label;
+    const head = input.parentElement;
+    input.replaceWith(h("b", {}, changed ? name : a.label));
+    // From the keyboard, focus goes back to the card's own Rename button rather than the page.
+    if (keyboard) [...(head?.closest(".account")?.querySelectorAll("button") ?? [])].find((b) => b.textContent === "Rename")?.focus();
+    if (changed) r.save(a, name);
+    else r.end();
+  };
+  let keyboard = false;
+  input.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== "Escape") return;
+    // Escape ends the rename, not Settings.
+    e.stopPropagation();
+    e.preventDefault();
+    keyboard = true;
+    finish(e.key === "Enter");
+  });
+  input.addEventListener("blur", () => finish(true));
+  return input;
+}
+
+function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, done: string) => void, nowSec: number, r: Rename): HTMLElement {
   const who = a.email ?? (a.provider === "codex" && a.logged_in ? "Signed in with ChatGPT" : null);
   const meters = a.meter
     ? h(
@@ -110,9 +155,10 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
   const spend = spendLine(a);
   return h(
     "li",
-    { class: "account" },
-    h("div", { class: "account-head" }, h("b", {}, a.label), h("span", { class: "tag" }, a.provider === "claude" ? "Claude" : "Codex"), who ? h("span", { class: "muted" }, who) : null),
+    { class: "account", "data-id": a.id },
+    h("div", { class: "account-head" }, agentTypeIcon(a.provider), nameField(a, r), h("span", { class: "tag" }, a.provider === "claude" ? "Claude" : "Codex"), who ? h("span", { class: "muted" }, who) : null),
     a.warning ? h("p", { class: "warn" }, a.warning) : null,
+    a.duplicate_of ? h("p", { class: "warn" }, `Looks like a duplicate of ${a.duplicate_of}.`) : null,
     meters,
     spend ? h("p", { class: "muted spend" }, spend) : null,
     a.provider === "claude" && a.logged_in && !a.tap
@@ -122,7 +168,9 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
       "div",
       { class: "row" },
       a.provider === "claude" && a.logged_in && !a.tap ? btn("Meter sessions outside swarms", () => act("account_meter_on", { id: a.id }, `Added a status line to ${settingsPath(a)}.`)) : null,
+      a.duplicate_of ? btn("Keep both", () => act("account_keep_duplicate", { id: a.id }, `Kept ${a.label}.`)) : null,
       a.warning && a.email ? btn(`Use ${a.email}`, () => act("account_accept", { id: a.id }, `${a.label} now expects ${a.email}.`)) : null,
+      btn("Rename", () => r.start(a)),
       a.dir ? btn("Remove", () => act("account_remove", { id: a.id }, a.keychain ? `Removed ${a.label} and deleted its token from the Keychain. Agents already on it stop at their next restart.` : `Removed ${a.label}. Its login stays in ${a.dir}.${a.pending ? " Close its Terminal sign-in window first." : ""}`), "danger") : null,
     ),
   );
@@ -135,6 +183,49 @@ export function accountsSection(call: Call, now = () => Date.now()): HTMLElement
   const provider = h("select", { "aria-label": "Provider" }, h("option", { value: "claude" }, "Claude"), h("option", { value: "codex" }, "Codex"));
   let list: AccountView[] = [];
   let status = "";
+  // A redraw while a name is being typed would drop it, and one between a press and its release
+  // would replace the button being clicked; either way it waits.
+  let stale = false;
+  let held = false;
+  el.addEventListener("pointerdown", () => (held = true), true);
+  const redraw = () => {
+    if (rename.id || held) stale = true;
+    else draw();
+  };
+  const released = () => {
+    held = false;
+    // After this press's click.
+    if (stale) setTimeout(() => { stale = false; redraw(); }, 0);
+  };
+  // A press the browser cancels (a scroll gesture, a lost pointer) ends without a pointerup.
+  const ends = ["pointerup", "pointercancel"];
+  for (const t of ends) window.addEventListener(t, released, true);
+  const rename: Rename = {
+    id: null,
+    start: (a) => {
+      rename.id = a.id;
+      draw();
+      const input = el.querySelector<HTMLInputElement>("input.rename");
+      input?.focus();
+      input?.select();
+    },
+    save: async (a, label) => {
+      try {
+        await call("account_rename", { id: a.id, label });
+        // A refresh during the edit or the call may have replaced `list`, and `a` with it.
+        for (const x of [a, list.find((x) => x.id === a.id)]) if (x) x.label = label;
+        // A refresh sent before the rename may still land with the old name; this one can't.
+        void load();
+      } catch (e) {
+        status = (e as { message?: string })?.message ?? String(e);
+        stale = true;
+      }
+      rename.end();
+    },
+    end: () => {
+      if (stale && !held) setTimeout(() => { stale = false; redraw(); }, 0);
+    },
+  };
 
   const load = async () => {
     try {
@@ -142,7 +233,7 @@ export function accountsSection(call: Call, now = () => Date.now()): HTMLElement
     } catch (e) {
       status = `Can't read accounts: ${(e as { message?: string })?.message ?? e}`;
     }
-    draw();
+    redraw();
   };
   const act = async (cmd: string, args: Record<string, unknown>, done: string) => {
     try {
@@ -162,20 +253,28 @@ export function accountsSection(call: Call, now = () => Date.now()): HTMLElement
   });
 
   function draw() {
+    // Rebuilding the cards would drop focus from a card's button; put it back on the same one.
+    const focused = document.activeElement;
+    const keep = el.contains(focused) && focused instanceof HTMLButtonElement ? { id: focused.closest<HTMLElement>(".account")?.dataset.id, text: focused.textContent } : null;
     const nowSec = Math.floor(now() / 1000);
     const kids: (HTMLElement | null)[] = [
       h("h2", {}, "Accounts"),
       h("p", { class: "help" }, "Sign in with each account’s CLI."),
       settingsHelp("Your Claude and Codex subscriptions and how much of each is used. Each account signs in with its own CLI in its own folder; Yoke never reads a login. One sign-in at a time."),
       status ? h("p", { class: "notice" }, status) : null,
-      h("ul", { class: "account-list" }, ...list.map((a) => card(a, act, nowSec))),
+      h("ul", { class: "account-list" }, ...list.map((a) => card(a, act, nowSec, rename))),
       add,
     ];
     el.replaceChildren(...kids.filter((k): k is HTMLElement => k !== null));
+    if (keep?.id) [...(el.querySelector(`.account[data-id="${CSS.escape(keep.id)}"]`)?.querySelectorAll("button") ?? [])].find((b) => b.textContent === keep.text)?.focus();
   }
 
   draw();
   load();
-  const timer = setInterval(() => (el.isConnected ? load() : clearInterval(timer)), 30_000);
+  const timer = setInterval(() => {
+    if (el.isConnected) return load();
+    clearInterval(timer);
+    for (const t of ends) window.removeEventListener(t, released, true);
+  }, 30_000);
   return el;
 }

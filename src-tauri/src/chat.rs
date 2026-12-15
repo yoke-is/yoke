@@ -833,18 +833,29 @@ impl Threads {
         author: &Author,
     ) -> Result<Event> {
         let context = context.map(str::trim).filter(|c| !c.is_empty());
-        let sent = bridge.send_ticket_in_thread(
+        let id = crate::store::new_id();
+        let unconfirmed = match bridge.send_ticket_in_thread(
             to,
             cook.unwrap_or("sous"),
             text,
             context,
             author,
-            &crate::store::new_id(),
+            &id,
             thread,
             self,
-        )?;
+        ) {
+            Ok(_) => None,
+            // The words stay in the thread, so nobody is invited to send them a second time.
+            Err(BridgeError::Unconfirmed(detail)) => Some(Event::Posted {
+                id: crate::store::new_id(),
+                at: now_ms(),
+                file: format!("send-unconfirmed-{id}.md"),
+                text: format!("Yoke couldn't confirm that {label} got this message ({detail}). It may have arrived: check before sending it again."),
+            }),
+            Err(e) => return Err(e),
+        };
         let e = Event::Sent {
-            id: sent.message_id,
+            id,
             at: now_ms(),
             text: text.to_string(),
             to: to.id.clone(),
@@ -857,7 +868,8 @@ impl Threads {
             },
         };
         let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        self.append(thread, std::slice::from_ref(&e))?;
+        let events: Vec<Event> = std::iter::once(e.clone()).chain(unconfirmed).collect();
+        self.append(thread, &events)?;
         Ok(e)
     }
 
@@ -1706,6 +1718,40 @@ mod tests {
             );
         }
         assert_eq!(rig.calls().iter().filter(|c| c[0] == "ticket").count(), 1);
+    }
+
+    #[test]
+    fn a_send_the_kitchen_may_have_queued_is_recorded_unconfirmed_not_handed_back() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let t = Threads::new(rig.bridge.store().dir());
+        fs::write(rig.dir.path().join("ticket-reply-unreadable"), "").unwrap();
+        let e = t
+            .send_with(&rig.bridge, &p.id, &p, "ship it", None, &Author::default())
+            .expect("an uncertain send is not an error the composer turns into a resend");
+        let Event::Sent { id, text, .. } = &e else {
+            panic!("{e:?}")
+        };
+        assert_eq!(text, "ship it");
+        let thread = t.load(&p.id).unwrap();
+        assert!(
+            matches!(&thread[..], [Event::Sent { id: sent, .. }, Event::Posted { file, text, .. }]
+                if sent == id && file == &format!("send-unconfirmed-{id}.md")
+                    && text.contains("couldn't confirm") && text.contains("before sending it again")),
+            "{thread:?}"
+        );
+        assert_eq!(rig.calls().iter().filter(|c| c[0] == "ticket").count(), 1);
+    }
+
+    #[test]
+    fn a_send_to_a_mac_yoke_cannot_reach_is_still_an_error() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("down", "chef", "/work/chef");
+        let t = Threads::new(rig.bridge.store().dir());
+        assert!(t
+            .send_with(&rig.bridge, &p.id, &p, "ship it", None, &Author::default())
+            .is_err());
+        assert!(t.load(&p.id).unwrap().is_empty());
     }
 
     #[test]

@@ -16,7 +16,7 @@ it("does not stop on the first click or Cancel, and focuses the safe choice", ()
   const trigger = show();
   expect(call).not.toHaveBeenCalled();
   expect(dialog().open).toBe(true);
-  expect(dialog().textContent).toContain("This stops all work all agents are doing.");
+  expect(dialog().textContent).toContain("Stop all agent work?");
   expect(document.activeElement).toBe(dialog().querySelector(".emergency-stop-cancel"));
   dialog().querySelector<HTMLButtonElement>(".emergency-stop-cancel")!.click();
   expect(dialog()).toBeNull();
