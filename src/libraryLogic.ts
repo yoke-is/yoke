@@ -85,7 +85,7 @@ export function webAddress(typed: string): string | null {
   if (!t || /\s/.test(t)) return null;
   // `localhost:3000` is a host and port, not a scheme; a local one is plain http.
   const hostPort = /^(?:localhost|[a-z0-9-]+(?:\.[a-z0-9-]+)+):\d+(?:[/?#]|$)/i.test(t);
-  const local = /^(?:localhost|[a-z0-9-]+\.local|127\.[\d.]+|10\.[\d.]+|192\.168\.[\d.]+|172\.(?:1[6-9]|2\d|3[01])\.[\d.]+)(?:[:/?#]|$)/i.test(t);
+  const local = /^(?:localhost|(?:[a-z0-9-]+\.)+local|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)(?:[:/?#]|$)/i.test(t);
   const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(t) && !hostPort ? t : hostPort || /^[^/]+\.[a-z]{2,}(?:[/:?#]|$)/i.test(t) ? `${local ? "http" : "https"}://${t}` : null;
   if (!withScheme) return null;
   try {
