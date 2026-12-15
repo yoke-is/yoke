@@ -110,10 +110,16 @@ const MAX_THUMBNAIL: u64 = 8 * 1024 * 1024;
 pub fn thumbnail_data(store: &Store, project: &str) -> Option<String> {
     let live = site_deploy::live_deploy(store, project)?;
     let path = thumbnail_path(store, &live)?;
-    let small = std::fs::metadata(&path).ok()?.len() <= MAX_THUMBNAIL;
-    let bytes = std::fs::read(&path)
-        .ok()
-        .filter(|_| small && is_png(&path))?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(std::fs::File::open(&path).ok()?, MAX_THUMBNAIL + 1),
+        &mut bytes,
+    )
+    .ok()?;
+    let png = bytes.len() as u64 <= MAX_THUMBNAIL && bytes.starts_with(b"\x89PNG\r\n\x1a\n");
+    if !png {
+        return None;
+    }
     let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
     Some(format!("data:image/png;base64,{b64}"))
 }

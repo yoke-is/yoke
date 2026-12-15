@@ -89,6 +89,28 @@ it("asks again each time the view is opened, not on every render", async () => {
   expect(app.call.mock.calls.filter(([c]) => c === "products")).toHaveLength(2);
 });
 
+it("asks again for a screenshot that wasn't there, and a failed reload vouches for no state", async () => {
+  const p = project();
+  let shot: string | null = null;
+  let fail = false;
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd === "products") { if (fail) throw new Error("offline"); return [product({ project: "shot" })]; }
+    if (cmd === "product_thumbnail") return shot;
+    return null;
+  });
+  const draw = () => { const m = shippedView(p); document.body.replaceChildren(m); return m; };
+  app.render.mockImplementation(draw);
+  draw(); await flush(); await flush();
+  expect(document.querySelector("img.shipped-thumb")).toBeNull();
+  shot = "data:image/png;base64,BBBB";
+  fail = true;
+  document.body.replaceChildren();
+  draw(); await flush(); await flush();
+  expect(document.querySelector<HTMLImageElement>("img.shipped-thumb")!.src).toBe("data:image/png;base64,BBBB");
+  expect(document.querySelector("[role=alert]")!.textContent).toBe("Couldn't list what this project shipped.");
+  expect(document.querySelector(".shipped-state")!.textContent).toBe("Status unknown");
+});
+
 it("words each state and never offers Go to for a page that's down", () => {
   expect(["live", "paused", "down", "unknown"].map((s) => stateLabel(s as Product["state"]))).toEqual([
     { text: "Live", tone: "plain" }, { text: "Paused", tone: "waiting" }, { text: "Down", tone: "idle" }, { text: "Status unknown", tone: "idle" }]);
