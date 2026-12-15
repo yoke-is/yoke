@@ -173,7 +173,7 @@ export async function parseBundle(body: unknown): Promise<Parsed> {
   return { files };
 }
 
-class CloudflareError extends Error {}
+export class CloudflareError extends Error {}
 
 /** One Cloudflare API call; its errors carry only Cloudflare's codes, never the token. */
 async function cf<T>(env: DeployEnv, path: string, init: RequestInit & { auth?: string }): Promise<T> {

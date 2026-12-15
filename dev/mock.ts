@@ -163,6 +163,14 @@ async function beads(): Promise<unknown[]> {
   if (r && r.ok && (r.headers.get("content-type") ?? "").includes("json")) return r.json();
   return hooli ? [...HOOLI_BEADS, ...NEEDS_BEADS] : SAMPLE_BEADS;
 }
+/** The local list's version, as the backend gives one when asked with `known`: the dump's
+ *  ETag (no read of the file), or the built-in set itself, plus the priorities set here. */
+async function beadsVersion(): Promise<string> {
+  const r = await fetch("/dev/beads.local.json", { method: "HEAD", cache: "no-store" }).catch(() => null);
+  const dump = r && r.ok && (r.headers.get("content-type") ?? "").includes("json");
+  const list = dump ? `${r.headers.get("etag") ?? Date.now()}` : JSON.stringify(hooli ? [...HOOLI_BEADS, ...NEEDS_BEADS] : SAMPLE_BEADS);
+  return `${list}|${JSON.stringify([...priorities])}`;
+}
 const SAMPLE_BEADS: Record<string, unknown>[] = [
   { id: "yoke-7k2", title: "Voice composer", status: "open", issue_type: "epic" },
   { id: "yoke-7k2.1", title: "Capture the mic at 16 kHz mono", status: "closed", issue_type: "task", parent: "yoke-7k2", assignee: "eng1" },
@@ -295,6 +303,11 @@ function mockHost() {
 // ?cutoff: the guest (mode=guest) or the host's first room is out of the host's organization.
 const cutOff = params.has("cutoff");
 // ?access=viewer (or owner): the guest's role in the room; Collaborator otherwise.
+let ownerGuests = [
+  { id: "user_sam", name: "Sam", admitted: true, role: "owner" },
+  { id: "user_kim", name: "Kim Lee", admitted: false, role: "viewer" },
+  { id: "user_ana", name: "Ana", admitted: true, role: "collaborator" },
+];
 const guestView = () => ({ room: load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff, left_org: cutOff, problem: null, omitted_beads: 0, outbox: [] });
 const SHARED = "01SEEDSHARED";
 const sharedBeads = (): unknown[] => {
@@ -1028,10 +1041,15 @@ mockIPC(async (cmd, args) => {
       if (remoteSample(a.id)) return remoteTasks;
       if (find(a.id)?.kitchen.host !== "local") throw { kind: "failed", message: "command failed: bd list: Error: no beads database found" };
       if (a.id === SHARED) return sharedBeads().map((b) => bead(b as Record<string, unknown>));
-      return (await beads()).map((b) => {
-        const x = b as Record<string, unknown>;
-        return bead(priorities.has(String(x.id)) ? { ...x, priority: priorities.get(String(x.id)) } : x);
-      });
+      {
+        const version = typeof a.known === "string" ? await beadsVersion() : null;
+        if (version !== null && version === a.known) return { version };
+        const list = (await beads()).map((b) => {
+          const x = b as Record<string, unknown>;
+          return bead(priorities.has(String(x.id)) ? { ...x, priority: priorities.get(String(x.id)) } : x);
+        });
+        return version === null ? list : { version, beads: list };
+      }
     case "bead_set_priority":
       priorities.set(a.bead, Number(a.priority));
       return null;
@@ -1204,6 +1222,16 @@ mockIPC(async (cmd, args) => {
     case "room_canvas_send_for":
     case "room_canvas_refuse":
       return null;
+    // As an Owner guest (?mode=guest&access=owner), the mock host's app answers: Kim waits for Admit.
+    case "guest_invite":
+      await new Promise((r) => setTimeout(r, 300));
+      return `https://yoke.is/join#mock-invite&r=${a.role}`;
+    case "guest_members": {
+      await new Promise((r) => setTimeout(r, 300));
+      if (a.act === "admit") ownerGuests = ownerGuests.map((m) => (m.id === a.member ? { ...m, admitted: true } : m));
+      if (a.act === "remove") ownerGuests = ownerGuests.filter((m) => m.id !== a.member);
+      return ownerGuests;
+    }
     // As a guest, a Send to agents: the mock host takes it like a message.
     case "guest_canvas_ask":
       await new Promise((r) => setTimeout(r, 300));
@@ -1669,6 +1697,13 @@ mockIPC(async (cmd, args) => {
           { name: "GitHub Actions", evidence: "Workflow candidate: Deploy search", candidate: true },
         ],
         instructions: null, warnings: [], needs_instructions: params.get("shipping") === "unknown",
+        // `?checks=failing|pending|none|unknown`: the head's GitHub checks (passing by default).
+        head_checks: params.get("shipping") === "unknown" ? null : {
+          sha: "c92d8104e1b7a3f5d60c4e9a8b21f37d5e0a6c11",
+          state: params.get("checks") ?? "passing",
+          failing: params.get("checks") === "failing" ? ["test", "build"] : [],
+          pending: params.get("checks") === "pending" ? ["build"] : params.get("checks") === "failing" ? ["lint"] : [],
+        },
         knightwatch: params.get("shipping") === "unknown" ? [] : [
           { pr: 131, state: "changes_requested", reviewed_sha: "c92d8104e1", at: "2026-12-14T09:12:00Z", current_head: "c92d8104e1", stale: false, unchecked: false, reasons: ["The final editor requested changes."], probes: ["The session token reaches the query log."] },
           { pr: 129, state: "approved", reviewed_sha: "a18e490b77", at: "2026-12-13T17:40:00Z", current_head: "f03b2c19d4", stale: true, unchecked: false, reasons: [], probes: [] },
@@ -1690,6 +1725,9 @@ function saveSignin(label: string) {
 
 if (params.get("deploy") === "1") (await import("./deployMock")).mountDeployMock();
 else await import("../src/main");
+// page.goto resolves on load, before mock.html's dynamic import reaches mockIPC above.
+// Headless checks wait for this mark; a command sent earlier fails and the view shows its error state.
+document.documentElement.dataset.mockReady = "";
 
 /** A stand-in for sips' thumbnail: a little window-like picture. */
 function mockThumb(size = 160): string {
