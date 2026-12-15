@@ -42,40 +42,46 @@ pub fn site_dir(folder: &Path) -> Option<PathBuf> {
         })
 }
 
-/// What a page loads; a secret-sounding name with one of these (`env.js`) is a site file.
-const WEB: [&str; 14] = [
-    ".js", ".mjs", ".html", ".htm", ".css", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp",
-    ".ico", ".woff", ".woff2",
+/// Media a page shows: a file named for secrets or credentials is sent only as one of these, or
+/// as a page (`html`, `htm`) or stylesheet (`css`).
+const MEDIA: [&str; 12] = [
+    "png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "ico", "woff", "woff2", "ttf", "otf",
 ];
+/// What a page loads: an `env` file with one of these (`env.js`) is a site file.
+const WEB: [&str; 6] = ["js", "mjs", "cjs", "html", "htm", "css"];
+const SECRET_WORDS: [&str; 4] = ["secret", "secrets", "credential", "credentials"];
 
-/// Left out of every site, by name: private keys, certificates, keystores, password databases,
-/// SSH keys, files named as secrets or credentials, and separate source-map files (which can
-/// carry the project's source). Anything else in the site folder is sent.
+/// Left out of every site, by file name: private keys, certificates, keystores, password
+/// databases, SSH keys; any file with the word secret(s) or credential(s) in its name (split on
+/// `-`, `_` and `.`: `client_secret.json`, `aws-credentials`, but not `secretary.json`) unless it
+/// is media, a page or a stylesheet; `env` files other than page assets; and separate source maps
+/// (`app.js.map`, `types.d.ts.map`), though a numbered data map (`level.1.map`) is sent. Folders
+/// are judged only by the files in them, so `credentials/index.html` is sent.
 fn secret(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    let stem = lower.split('.').next().unwrap_or("");
-    [
-        ".pem",
-        ".key",
-        ".p12",
-        ".pfx",
-        ".p8",
-        ".jks",
-        ".keystore",
-        ".kdbx",
-        ".js.map",
-        ".mjs.map",
-        ".cjs.map",
-        ".css.map",
-    ]
-    .iter()
-    .any(|e| lower.ends_with(e))
+    // "types.d.ts.map": stem "types", ext "map", inner "ts". "credentials": no ext, no inner.
+    let parts: Vec<&str> = lower.split('.').collect();
+    let stem = parts[0];
+    let ext = if parts.len() > 1 {
+        parts[parts.len() - 1]
+    } else {
+        ""
+    };
+    let inner = if parts.len() > 2 {
+        parts[parts.len() - 2]
+    } else {
+        ""
+    };
+    let worded = lower
+        .split(['-', '_', '.'])
+        .any(|w| SECRET_WORDS.contains(&w));
+    ["pem", "key", "p12", "pfx", "p8", "jks", "keystore", "kdbx"].contains(&ext)
         || ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"]
             .iter()
             .any(|k| lower.starts_with(k))
-        || (["secrets", "secret", "credentials", "env"].contains(&stem)
-            && lower.contains('.')
-            && !WEB.iter().any(|e| lower.ends_with(e)))
+        || (worded && !MEDIA.contains(&ext) && !["html", "htm", "css"].contains(&ext))
+        || (stem == "env" && !WEB.contains(&ext) && !MEDIA.contains(&ext))
+        || (ext == "map" && !inner.is_empty() && !inner.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// A path the relay accepts: absolute, plain segments, no `.` or `..`.
@@ -106,10 +112,7 @@ pub fn bundle(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
         entries.sort_by_key(|e| e.file_name());
         for e in entries {
             let name = e.file_name().to_string_lossy().to_string();
-            if (name.starts_with('.') && name != ".well-known")
-                || name == "node_modules"
-                || secret(&name)
-            {
+            if (name.starts_with('.') && name != ".well-known") || name == "node_modules" {
                 continue;
             }
             let path = e.path();
@@ -123,7 +126,7 @@ pub fn bundle(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
                 continue;
             }
             // Pipes, sockets and devices aren't site files, and reading a pipe would wait forever.
-            if !kind.is_file() {
+            if !kind.is_file() || secret(&name) {
                 continue;
             }
             let rel = path.strip_prefix(dir).unwrap_or(&path);
@@ -446,6 +449,67 @@ mod tests {
     }
 
     #[test]
+    fn knows_secret_names_from_site_files() {
+        for name in [
+            "credentials",
+            "secrets",
+            "secret",
+            "env",
+            "CREDENTIALS",
+            "secrets.json",
+            "Secrets.JSON",
+            "secrets.js",
+            "secrets.json.bak",
+            "env.development",
+            "env.cjs.bak",
+            "server.key",
+            "KEY.PEM",
+            "id_ed25519",
+            "id_rsa.pub",
+            "app.js.map",
+            "App.JS.MAP",
+            "app.mjs.map",
+            "app.css.map",
+            "types.d.ts.map",
+            "styles.scss.map",
+            "mod.wasm.map",
+            "page.vue.map",
+            "secrets.",
+            "client_secret.json",
+            "client_secret_123.json",
+            "credentials-prod.json",
+            "secrets_prod.yml",
+            "client_secret.txt",
+            "prod-credentials.csv",
+            "aws_credentials",
+            "secret.properties",
+            "app-secrets.cfg",
+        ] {
+            assert!(secret(name), "{name} should be left out");
+        }
+        for name in [
+            "env.js",
+            "ENV.JS",
+            "env.css",
+            "secrets.png",
+            "credentials.svg",
+            "environment.html",
+            "world.map",
+            "levels.map",
+            "index.html",
+            "keyboard.js",
+            "monkey.png",
+            "secretary.html",
+            "secretary.json",
+            "credentials-page.html",
+            "credentials.html",
+            "level.1.map",
+        ] {
+            assert!(!secret(name), "{name} should be sent");
+        }
+    }
+
+    #[test]
     fn checks_stop_again_before_sending() {
         let d = site(&[("index.html", "x")]);
         assert_eq!(
@@ -482,6 +546,8 @@ mod tests {
             ("env.production", "X=1"),
             ("environment.html", "kept"),
             ("env.js", "kept"),
+            ("credentials/index.html", "a page about credentials"),
+            ("env/app.js", "kept"),
             ("env.development", "X=1"),
             ("secrets.env", "X=1"),
             ("credentials.csv", "a,b"),
@@ -505,7 +571,9 @@ mod tests {
             [
                 "/.well-known/security.txt",
                 "/assets/app.js",
+                "/credentials/index.html",
                 "/env.js",
+                "/env/app.js",
                 "/environment.html",
                 "/index.html",
                 "/world.map"
