@@ -133,3 +133,13 @@ it("the host can pick an assignee for a task already in progress", async () => {
   const { pick } = await setup({ assignee: null, status: "in_progress" });
   await vi.waitFor(() => expect(options(pick())).toContain("DROdio"));
 });
+
+it("+ Invite people keeps showing an assignee whose name differs only in case", async () => {
+  const { pick } = await setup({ assignee: "drodio" });
+  await vi.waitFor(() => expect(options(pick())).toContain("+ Invite people"));
+  expect(pick()!.value).toBe("DROdio");
+  pick()!.value = [...pick()!.options].find((o) => o.textContent === "+ Invite people")!.value;
+  pick()!.dispatchEvent(new Event("change"));
+  await vi.waitFor(() => expect(openDialog).toHaveBeenCalled());
+  expect(pick()!.value).toBe("DROdio");
+});
