@@ -44,7 +44,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: release-scenes-${{ github.sha }}
+          name: release-scenes-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release-scenes
           retention-days: 7
           if-no-files-found: ignore
