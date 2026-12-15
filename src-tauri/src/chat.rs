@@ -857,8 +857,9 @@ impl Threads {
         // A line and Enter typed over a question would answer it: a permission the person
         // never read could be granted. A blocked agent isn't working to steer. Best effort: a
         // question drawn after this read and before the typing isn't seen.
-        let screen = crate::agents::peek(bridge, to, cook, false).map_err(|_| {
-            BridgeError::Invalid(format!(
+        let screen = crate::agents::peek(bridge, to, cook, false).map_err(|e| {
+            eprintln!("yoke: couldn't read {cook}'s screen before a steer: {e}");
+            BridgeError::Failed(format!(
                 "Couldn't read {label}'s screen, so the steer wasn't sent. Try again, or press Enter to queue the message."
             ))
         })?;
@@ -1564,18 +1565,16 @@ fn check_name(thread: &str) -> io::Result<()> {
 }
 
 /// A `(y/n)`-style question among the screen's last lines, which a typed line would answer.
+/// Lines below the question, such as an input box and a footer, can take several.
 fn yes_no_question(lines: &[String]) -> bool {
+    static YES_NO: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = YES_NO.get_or_init(|| regex::Regex::new(r"(?i)\b(y|yes)\s*/\s*(n|no)\b").unwrap());
     lines
         .iter()
         .rev()
         .filter(|l| !l.trim().is_empty())
-        .take(4)
-        .any(|l| {
-            let l = l.to_ascii_lowercase();
-            ["(y/n)", "[y/n]", "(yes/no)", "[yes/no]"]
-                .iter()
-                .any(|q| l.contains(q))
-        })
+        .take(10)
+        .any(|l| re.is_match(l))
 }
 
 /// How the thread names `cook` of `to`: the name the person gave it, else its kitchen name.
@@ -1923,9 +1922,48 @@ mod tests {
             r#"{"agent":"eng1","state":"busy","lines":["Plan:","1. Read the tests","2. Fix the bug","  k/eng1 | eng | t1"]}"#,
         )
         .unwrap();
-        assert!(t
+        let e = t
             .steer_cook(&rig.bridge, &p.id, &p, "eng1", "skip step 1")
-            .is_ok());
+            .unwrap();
+        assert!(matches!(&e, Event::Steered { entered: true, .. }), "{e:?}");
+        assert_eq!(t.load(&p.id).unwrap(), vec![e]);
+        let typed = rig.calls();
+        assert!(typed
+            .iter()
+            .any(|c| c[0] == "type" && c.last().unwrap() == "skip step 1"));
+        assert!(typed.iter().any(|c| c[0] == "press"));
+    }
+
+    #[test]
+    fn a_yes_no_question_is_seen_under_a_footer() {
+        let lines = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for q in [
+            "Overwrite? (y/n)",
+            "Continue [Y/n]",
+            "Trust host (yes/no/[fingerprint])?",
+            "Apply? [y/n/a]",
+            "ok y/n",
+        ] {
+            assert!(
+                yes_no_question(&lines(&[
+                    q,
+                    "",
+                    "╭────╮",
+                    "│ >  │",
+                    "╰────╯",
+                    "? for shortcuts"
+                ])),
+                "{q}"
+            );
+        }
+        for not in [
+            "Analyzing...",
+            "syncing/notes",
+            "why/no-op.rs",
+            "yesterday/now",
+        ] {
+            assert!(!yes_no_question(&lines(&[not])), "{not}");
+        }
     }
 
     #[test]

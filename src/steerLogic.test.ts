@@ -8,7 +8,9 @@ const cook = (body: string): Target => ({ kind: "cook", project: "p", cook: "eng
 describe("steerRefusal", () => {
   it("allows the same line length the swarm runtime types", () => {
     const rust = readFileSync(new URL("../src-tauri/src/agents.rs", import.meta.url), "utf8");
-    expect(Number(/const MAX_LINE: usize = (\d+);/.exec(rust)?.[1])).toBe(STEER_MAX);
+    const found = /const MAX_LINE: usize = (\d+);/.exec(rust);
+    expect(found, "MAX_LINE in agents.rs").not.toBeNull();
+    expect(Number(found![1])).toBe(STEER_MAX);
   });
 
   it("steers the host's one-line message to a cook, without the @name", () => {
