@@ -33,10 +33,8 @@ export function becomeGuest(v: GuestView) {
   state.role = "guest";
   state.joined = v;
   chat.viewer = viewerOf(v);
-  if (v.access === "viewer") {
-    wasViewer = true;
-    void import("./canvas/live").then((m) => m.guestViewer(true));
-  }
+  wasViewer = v.access === "viewer";
+  void import("./canvas/live").then((m) => m.guestViewer(wasViewer));
   try {
     if (localStorage.getItem(AUTO_KEY) === null) localStorage.setItem(AUTO_KEY, "false");
   } catch {

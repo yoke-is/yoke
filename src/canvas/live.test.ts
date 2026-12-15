@@ -8,7 +8,7 @@ vi.mock("./adapter", () => ({
   }),
 }));
 import { CanvasRoom, type El, type Incoming, type Part } from "./canvasSync";
-import { guestPanel, guestTake, hostClosed, hostPanel } from "./live";
+import { guestPanel, guestTake, guestViewer, hostClosed, hostPanel } from "./live";
 
 /** A bead whose comments name canvas `c1` as added to it. */
 const added = { comments: [{ text: "Canvas: .yoke/canvas/yoke-1/c1.excalidraw (drawn in Yoke)" }] };
@@ -39,6 +39,33 @@ describe("a guest's live canvas tab", () => {
     const drawn: unknown[] = [];
     tab.link.onRemote((elements) => drawn.push(...elements));
     expect(drawn).toEqual([box]);
+  });
+
+  it("as a Viewer, opens view-only and takes no edit, also one made after the tab opened as a Collaborator", async () => {
+    const call = (async (cmd: string) => (cmd === "guest_canvas_take" ? { parts: [], resync: false, cursors: [] } : null)) as never;
+    const box: El = { id: "box", version: 1, versionNonce: 1, type: "rectangle", x: 0, y: 0, width: 10, height: 10 };
+    const scene = (tab: ReturnType<typeof guestPanel>) => {
+      let els: unknown[] = [];
+      tab.link.onRemote((e) => (els = e))();
+      return els;
+    };
+    try {
+      guestViewer(true);
+      const viewing = guestPanel(call, "yoke-7", "c1");
+      expect(viewing.link.viewOnly).toBe(true);
+      await viewing.initial();
+      viewing.link.edit([box], {});
+      expect(scene(viewing)).toEqual([]);
+      guestViewer(false);
+      const editing = guestPanel(call, "yoke-8", "c1");
+      expect(editing.link.viewOnly).toBe(false);
+      await editing.initial();
+      guestViewer(true);
+      editing.link.edit([box], {});
+      expect(scene(editing)).toEqual([]);
+    } finally {
+      guestViewer(false);
+    }
   });
 
   it("on the host, a room closed and opened again starts from the file, not the old room's canvas", async () => {

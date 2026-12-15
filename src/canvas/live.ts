@@ -191,7 +191,8 @@ function panel(room: CanvasRoom, cursors: Presence, doc: string, saves: boolean,
     },
     link: {
       viewOnly,
-      edit: (elements, files) => (viewOnly ? undefined : canvas?.edit(elements as El[], files as Files)),
+      // Read at each edit: a guest made a Viewer while the canvas is open changes nothing from then on.
+      edit: (elements, files) => (viewOnly || (!saves && viewer) ? undefined : canvas?.edit(elements as El[], files as Files)),
       onRemote: (f) => {
         if (!canvas) return () => {};
         const stop = canvas.onRemote(f);
