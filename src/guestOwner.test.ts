@@ -1,12 +1,23 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { role: "guest", joined: null as unknown, status: new Map(), relayUp: true } }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 
-const { guestFacts } = await import("./guest");
-const { ownerLinks, ownerPeople } = await import("./guestOwner");
+// The panels keep their people, links, role and note in the module, so each test loads a fresh copy.
+let guestFacts: typeof import("./guest").guestFacts;
+let ownerLinks: typeof import("./guestOwner").ownerLinks;
+let ownerPeople: typeof import("./guestOwner").ownerPeople;
+beforeEach(async () => {
+  vi.resetModules();
+  app.call.mockReset();
+  app.render.mockReset();
+  Object.assign(app.state, { role: "guest", joined: null, status: new Map(), relayUp: true });
+  ({ guestFacts } = await import("./guest"));
+  ({ ownerLinks, ownerPeople } = await import("./guestOwner"));
+});
+afterEach(() => vi.unstubAllGlobals());
 
 const view = (over: object) => ({ room: "r", member: "m1", name: "Sam", connected: true, host_online: true, admitted: true, access: "collaborator", removed: false, problem: null, omitted_beads: 0, outbox: [], ...over });
 const project = { id: "r", name: "Yoke" } as never;
@@ -72,7 +83,7 @@ describe("an Owner guest's people", () => {
       { id: "m1", name: "Sam", admitted: true, role: "owner" },
       { id: "m2", name: "Kim", admitted: false, role: "viewer" },
     ]);
-    click(ownerPeople(yoke, "m1"), ownerPeople(yoke, "m1").textContent?.includes("Check again") ? "Check again" : "See who's here");
+    click(ownerPeople(yoke, "m1"), "See who's here");
     await settle();
     app.call.mockClear();
     click(ownerPeople(yoke, "m1"), "Remove…");
@@ -93,10 +104,16 @@ describe("an Owner guest's people", () => {
   describe("the host's secret links", () => {
     const click = (el: HTMLElement, text: string) => [...el.querySelectorAll("button")].find((b) => b.textContent === text)!.click();
     const viewer = { id: "l1", role: "viewer", url: "https://relay/join/r#k=K&i=S&n=Yoke", created: 1, joined: null };
+    const owner = { ...viewer, id: "l2", role: "owner", url: "https://relay/join/r#k=K&i=O&n=Yoke" };
+    const listed = async (links: object[]) => {
+      app.call.mockResolvedValueOnce(links);
+      click(ownerLinks(yoke), "See secret links");
+      await settle();
+    };
 
     it("lists them through the host's app, one row per role, with how many joined", async () => {
       app.call.mockResolvedValueOnce([{ ...viewer, joined: 2 }]);
-      click(ownerLinks(yoke), ownerLinks(yoke).textContent?.includes("Check again") ? "Check again" : "See secret links");
+      click(ownerLinks(yoke), "See secret links");
       await settle();
       expect(app.call).toHaveBeenLastCalledWith("guest_links", { name: "Yoke" });
       const text = ownerLinks(yoke).textContent ?? "";
@@ -108,7 +125,8 @@ describe("an Owner guest's people", () => {
     it("creates a role's link through the host's app and copies it", async () => {
       const writeText = vi.fn();
       vi.stubGlobal("navigator", { clipboard: { writeText } });
-      app.call.mockResolvedValueOnce([viewer, { ...viewer, id: "l2", role: "owner", url: "https://relay/join/r#k=K&i=O&n=Yoke" }]);
+      await listed([viewer]);
+      app.call.mockResolvedValueOnce([viewer, owner]);
       click(ownerLinks(yoke), "Create Owner link");
       await settle();
       expect(app.call).toHaveBeenLastCalledWith("guest_link", { name: "Yoke", role: "owner" });
@@ -117,6 +135,7 @@ describe("an Owner guest's people", () => {
     });
 
     it("revokes through the host's app, and says why when it couldn't", async () => {
+      await listed([viewer, owner]);
       app.call.mockRejectedValueOnce({ kind: "failed", message: "That isn't one of this project's secret links." });
       click(ownerLinks(yoke), "Revoke Owner link");
       await settle();
