@@ -9,6 +9,7 @@ vi.mock("./chat", () => ({ replaceThread: vi.fn() }));
 vi.mock("./context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLElement) => el }));
 vi.mock("./signin", () => ({ signedIn: (_purpose: string, action: () => void) => action() }));
 const { roomFacts, prepareInvite } = await import("./room");
+const { controlContext } = await import("./context");
 
 const message = "Sharing is busy right now. Wait a minute, then try again.";
 const throttle = { kind: "sharing_throttled", message };
@@ -255,6 +256,7 @@ it("keeps the email invite's role pick across redraws, and lists each person wit
     ["Bo", "Owner", "Admit Bo", "Remove"],
     ["Cy", "Collaborator", "Remove"],
   ]);
+  expect(controlContext).toHaveBeenCalledWith("Let Bo send messages to this project's agents", p);
 });
 
 it("emails an invite with the picked role through the host's mail app, and asks for an address first", async () => {
