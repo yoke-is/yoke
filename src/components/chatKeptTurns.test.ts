@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
 const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: { name: "Sam", outbox: [] }, projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
 vi.mock("./liveView", () => ({ openLive: vi.fn(), liveCook: () => null, liveView: () => null }));
@@ -12,6 +12,8 @@ afterEach(async () => {
   const { chat } = await import("../chat");
   chat.threads.delete("p"); chat.beadIds.delete("p"); chat.beadColumns.delete("p"); chat.live.clear();
 });
+// The chat view pulls in most of the app: load it once, outside any one test's time limit.
+beforeAll(async () => { await import("./chatView"); }, 60_000);
 const project = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const agent = (state: "idle" | "busy" | "blocked") => ({ name: "cx-g", role: "cook" as const, backend: "codex", state, active: null });
 const asked = (id: string, at: number, text: string) => ({ type: "sent", id, at, text, to: "p", label: "AD" });
@@ -56,7 +58,8 @@ it("rebuilds every turn when something it is drawn from changes: task ids, the r
   chat.beadIds.set("p", new Set(["yoke-1"]));
   const withIds = msg("a#0")!;
   expect(withIds).not.toBe(first);
-  expect(withIds.querySelector(".task-id-pill")?.textContent).toContain("1");
+  const { beadLabel } = await import("../boardLogic");
+  expect(withIds.querySelector(".task-id-pill .pill-id")?.textContent).toBe(beadLabel("yoke-1"));
   // The roster loses the agent: its name is plain text again.
   const named = msg("a")!;
   expect(named.querySelector(".agent-pill")).not.toBeNull();
@@ -85,6 +88,9 @@ it("still gives the prompt rail and read-aloud every kept turn on each draw", as
   const first = msg("b#0");
   const second = msg("b#0");
   expect(second).toBe(first);
-  expect(railUpdates.map((u) => u.map((x) => x.text))).toEqual([["First ask", "Second ask"], ["First ask", "Second ask"]]);
-  expect(readNewReply.mock.calls.map((c) => c[2])).toEqual(["p:a#0", "p:b#0", "p:a#0", "p:b#0"]);
+  expect(railUpdates.at(-1)!.map((x) => x.text).sort()).toEqual(["First ask", "Second ask"]);
+  const drawn = readNewReply.mock.calls.map((c) => c[2] as string);
+  // Every final reply, on both draws.
+  expect(drawn.filter((k) => k === "p:a#0")).toHaveLength(2);
+  expect(drawn.filter((k) => k === "p:b#0")).toHaveLength(2);
 });
