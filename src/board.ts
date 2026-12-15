@@ -323,7 +323,7 @@ class Board {
     } catch (e) {
       if (this.detail?.id === id) this.detail.data = asUiError(e);
     }
-    if (!this.stopped) this.render();
+    this.render();
   }
 
   /** Read again at each card: someone may have joined the room since. */
@@ -335,7 +335,7 @@ class Board {
     ]);
     const members = Array.isArray(room?.members) ? room.members.filter((m) => typeof m?.name === "string") : [];
     this.people = { host: typeof host === "string" ? host : "", members, canInvite: relayUp };
-    if (this.detail && !this.stopped) this.render();
+    if (this.detail) this.render();
   }
 
   /** Tasks whose assignee is being saved: their picker waits, so the one before is always what bd holds. */
@@ -605,7 +605,7 @@ class Board {
     if (this.canvas === c) this.canvas = null;
     // Its picture is redrawn from what was saved.
     this.forgetPreview(`${c.bead}/${c.canvas}`);
-    if (!this.stopped) this.render();
+    this.render();
     return true;
   }
 
@@ -742,6 +742,8 @@ class Board {
   }
 
   render() {
+    // A stopped board is gone: a read or canvas close that answers late must not draw it.
+    if (this.stopped) return;
     keepingScroll(this.el, () => this.renderContent());
   }
 
