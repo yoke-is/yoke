@@ -312,15 +312,11 @@ function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set
 function modelPicker(p: Project, backend: HireBackend): { el: HTMLElement; chosen: () => { model?: string; effort?: string } } {
   const model = h("select", { name: "model", "aria-label": "Model" }, h("option", { value: "" }, "Default"));
   const effort = h("select", { name: "effort", "aria-label": "Effort" }, h("option", { value: "" }, "Default"));
-  // A pick made before the list arrives stays picked.
-  let touched = false;
-  for (const s of [model, effort]) s.addEventListener("change", () => (touched = true));
   void call<ModelOffer | null>("agent_models", { id: p.id, backend })
     .then((o) => {
       if (!o || !Array.isArray(o.models) || !Array.isArray(o.efforts)) return;
       model.append(...o.models.map((m) => h("option", { value: m }, modelLabel(m))));
       effort.append(...o.efforts.map((e) => h("option", { value: e }, effortLabel(e))));
-      if (touched) return;
       if (o.saved.model && o.models.includes(o.saved.model)) model.value = o.saved.model;
       if (o.saved.effort && o.efforts.includes(o.saved.effort)) effort.value = o.saved.effort;
     })

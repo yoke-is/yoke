@@ -155,6 +155,9 @@ mod tests {
         );
         let p = profile("codex", &choice(Some(" sol "), Some(""))).unwrap();
         assert_eq!((p.model.as_deref(), p.effort), (Some("sol"), None));
+        // Every Codex model lists max among its reasoning levels, as Claude Code takes it.
+        let p = profile("codex", &choice(Some("astra"), Some("max"))).unwrap();
+        assert_eq!(p.effort.as_deref(), Some("max"));
         assert_eq!(
             profile("codex", &Choice::default()).unwrap(),
             Profile::default()
