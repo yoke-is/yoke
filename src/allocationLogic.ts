@@ -4,7 +4,7 @@
 export type Shares = Record<string, number>;
 
 /** What's kept between launches: the split, and the last estimate of how many agents the Macs can run. */
-export type Allocation = { shares: Shares; agents: number | null };
+export type Allocation = { shares: Shares; agents: number | null; macs?: number };
 
 /** An equal split; the first projects take the remainder, one point each. */
 export function equalShares(ids: readonly string[]): Shares {
@@ -84,7 +84,8 @@ export function placeLabels(labels: readonly { center: number; width: number }[]
     for (let row = 0; ; row++) {
       const from = row < ends.length ? ends[row] + gap : 0;
       const left = Math.max(ideal, from);
-      if (left - ideal <= slide && left + width <= 100) {
+      // A fresh row always takes it, so this ends however the widths round.
+      if (row >= ends.length || (left - ideal <= slide && left + width <= 100)) {
         ends[row] = left + width;
         return { left, row };
       }
