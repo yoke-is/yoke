@@ -22,3 +22,13 @@ it("finds each feature bullet's demo id in What's new, skips Fixes, and lists bu
   ].join("\n");
   expect(featureDemos(notes)).toEqual({ ids: ["task-pills"], missing: ["- **No picture:** yet."] });
 });
+
+it("points each step at the middle of what shows of its control, in percent of the picture", async () => {
+  const { pointIn } = await import("./screenshots/release-features.mjs");
+  const clip = { x: 100, y: 50, width: 800, height: 450 };
+  expect(pointIn({ x: 480, y: 250, width: 40, height: 50 }, clip)).toEqual({ x: 50, y: 50 });
+  // Half of it is cut off by the picture's left edge: the point is in the half that shows.
+  expect(pointIn({ x: 0, y: 50, width: 200, height: 45 }, clip)).toEqual({ x: 6.3, y: 5 });
+  expect(pointIn({ x: 480, y: 500, width: 40, height: 50 }, clip)).toBeNull();
+  expect(pointIn({ x: 0, y: 250, width: 100, height: 50 }, clip)).toBeNull();
+});
