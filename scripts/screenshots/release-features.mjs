@@ -55,19 +55,25 @@ async function main() {
     const fresh = async (query = '') => {
       const context = await browser.newContext({ viewport: { width: 1200, height: 900 }, deviceScaleFactor: 2, reducedMotion: 'reduce', timezoneId: 'UTC' });
       const page = await context.newPage();
-      page.setDefaultTimeout(15000);
-      await page.route('**/dev/mock.html*', async (route) => {
-        const response = await route.fetch();
-        await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': csp } });
-      });
-      await page.goto(`${url.href}?hooli=1&signedin=1&silent=1&update=none&${query}`);
-      await page.locator('.window').waitFor();
-      return page;
+      try {
+        page.setDefaultTimeout(15000);
+        await page.route('**/dev/mock.html*', async (route) => {
+          const response = await route.fetch();
+          await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': csp } });
+        });
+        await page.goto(`${url.href}?hooli=1&signedin=1&silent=1&update=none&${query}`);
+        await page.locator('.window').waitFor();
+        return page;
+      } catch (e) {
+        await context.close();
+        throw e;
+      }
     };
     for (const id of ids) {
       const scene = SCENES[id];
-      const page = await fresh(scene.query);
+      let page;
       try {
+        page = await fresh(scene.query);
         const { selector, pad = 16 } = await scene.run({ page });
         const target = page.locator(selector).first();
         await target.waitFor();
@@ -88,7 +94,7 @@ async function main() {
       } catch (e) {
         throw Error(`Scene ${id}: ${e.message}`, { cause: e });
       } finally {
-        await page.context().close();
+        await page?.context().close();
       }
     }
   } finally {
