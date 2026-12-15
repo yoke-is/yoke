@@ -79,11 +79,15 @@ pub trait World {
 struct Inner {
     entries: Option<Vec<Entry>>,
     running: Option<Box<dyn Review>>,
+    /// A cancelled review is still being ended: nothing starts beside it.
+    ending: bool,
 }
 
 pub struct Runner {
     dir: PathBuf,
     inner: Mutex<Inner>,
+    /// Yoke is quitting: nothing starts again.
+    quitting: std::sync::atomic::AtomicBool,
 }
 
 impl Runner {
@@ -91,7 +95,16 @@ impl Runner {
         Runner {
             dir: dir.to_path_buf(),
             inner: Mutex::default(),
+            quitting: Default::default(),
         }
+    }
+
+    /// Yoke is quitting: end the review in flight and start nothing more. It runs again at the
+    /// next launch.
+    pub fn quit(&self) {
+        self.quitting
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.cancel();
     }
 
     fn save(&self, entries: &[Entry]) {
@@ -144,7 +157,8 @@ impl Runner {
         }
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let inner = &mut *inner;
-        if inner.running.is_some() || world.paused() {
+        let quitting = self.quitting.load(std::sync::atomic::Ordering::SeqCst);
+        if inner.running.is_some() || inner.ending || quitting || world.paused() {
             return;
         }
         let entries = inner.entries.get_or_insert_with(|| load(&self.dir));
@@ -217,9 +231,11 @@ impl Runner {
                 let entries = entries.clone();
                 self.save(&entries);
             }
+            inner.ending = true;
             review
         };
         review.cancel();
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).ending = false;
     }
 }
 
@@ -288,7 +304,8 @@ impl Review for Cli {
         }
     }
 
-    /// SIGTERM lets the CLI stop its review; one that hasn't ended after `GRACE` is killed.
+    /// SIGTERM lets the CLI stop its review; whatever of its group is left after it ends, or
+    /// after `GRACE`, is killed.
     fn cancel(&mut self) {
         let group = self.0.id() as libc::pid_t;
         let running = |c: &mut std::process::Child| matches!(c.try_wait(), Ok(None));
@@ -299,10 +316,9 @@ impl Review for Cli {
             while running(&mut self.0) && std::time::Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(50));
             }
-            if running(&mut self.0) {
-                // SAFETY: as above, checked again just now.
-                unsafe { libc::killpg(group, libc::SIGKILL) };
-            }
+            // SAFETY: a process group's id isn't given to a new process while any member is
+            // left, so this reaches only what the review started; an empty group gets ESRCH.
+            unsafe { libc::killpg(group, libc::SIGKILL) };
         }
         let _ = self.0.wait();
     }
@@ -411,6 +427,8 @@ mod tests {
     struct Flags {
         ended: Mutex<Option<bool>>,
         cancelled: AtomicBool,
+        /// When set, `cancel` waits for it, as a review slow to end does.
+        slow: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     }
 
     struct Fake(Arc<Flags>);
@@ -420,6 +438,10 @@ mod tests {
         }
         fn cancel(&mut self) {
             self.0.cancelled.store(true, Ordering::SeqCst);
+            let slow = self.0.slow.lock().unwrap().take();
+            if let Some(slow) = slow {
+                let _ = slow.recv();
+            }
         }
     }
 
@@ -704,20 +726,65 @@ mod tests {
     #[test]
     fn a_review_that_ignores_sigterm_is_killed_after_the_grace() {
         use std::os::unix::process::CommandExt;
+        let dir = tempfile::tempdir().unwrap();
+        let trapped = dir.path().join("trapped");
         let child = std::process::Command::new("/bin/sh")
-            .args(["-c", "trap '' TERM; sleep 60"])
+            .args(["-c", "trap '' TERM; touch \"$0\"; sleep 60"])
+            .arg(&trapped)
             .process_group(0)
             .spawn()
             .unwrap();
         let mut review = Cli(child);
-        std::thread::sleep(Duration::from_millis(300));
+        while !trapped.exists() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let started = std::time::Instant::now();
         review.cancel();
+        let took = started.elapsed();
+        assert!(took >= GRACE, "SIGTERM ended it: the trap wasn't tested");
         assert!(
-            started.elapsed() < GRACE + Duration::from_secs(5),
-            "cancel waited {:?}",
-            started.elapsed()
+            took < GRACE + Duration::from_secs(5),
+            "cancel waited {took:?}"
         );
         assert_eq!(review.finished(), Some(false));
+    }
+    #[test]
+    fn nothing_starts_after_quit_or_while_a_cancelled_review_is_ending() {
+        use crate::stop::Halt;
+        use std::sync::mpsc::channel;
+        let dir = tempfile::tempdir().unwrap();
+        let m = mac(vec![pr(1, "a")]);
+        let r = Runner::new(dir.path());
+        r.tick(&m);
+        let (end, slow) = channel();
+        *m.review.lock().unwrap().slow.lock().unwrap() = Some(slow);
+        std::thread::scope(|s| {
+            let halting = s.spawn(|| r.halt());
+            while !m.review.lock().unwrap().cancelled.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            r.tick(&m);
+            end.send(()).unwrap();
+            halting.join().unwrap();
+        });
+        assert_eq!(
+            heads(&m),
+            ["#1 a"],
+            "nothing started while the old review was ending"
+        );
+        r.tick(&m);
+        assert_eq!(
+            heads(&m),
+            ["#1 a", "#1 a"],
+            "it runs again once it has ended"
+        );
+        r.quit();
+        r.tick(&m);
+        assert_eq!(heads(&m), ["#1 a", "#1 a"], "nothing starts after quit");
+        assert_eq!(
+            load(dir.path())[0].state,
+            State::Pending,
+            "it runs at the next launch"
+        );
     }
 }
