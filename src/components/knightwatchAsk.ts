@@ -10,7 +10,7 @@ export interface Setup { ready: boolean; installed: boolean; missing: string[] }
 /** What the section draws. `setup` is missing until it has been checked. */
 export interface Ask {
   project: string;
-  /** Null when they couldn't be read; `error` says why. */
+  /** Null when they weren't read: the project is Off, or `error` says why. */
   pulls: Pull[] | null;
   mode?: KnightwatchMode;
   setup?: Setup;
@@ -98,7 +98,7 @@ export function knightwatchAsk(p: Project, finished: () => void): Ask | null {
   follow(p, state, finished);
   if (!state.value && !state.error) return null;
   return {
-    project: p.id, pulls: state.value?.pulls ?? null, mode: state.value?.mode, setup: state.setup, installing: state.installing, asking: state.asking, error: state.error,
+    project: p.id, pulls: state.value && state.value.mode !== "off" ? state.value.pulls : null, mode: state.value?.mode, setup: state.setup, installing: state.installing, asking: state.asking, error: state.error,
     review: pr => void review(p, state, pr, finished),
     install: () => void install(state),
   };

@@ -36,8 +36,9 @@ it("offers a review only where the current commit has no finished verdict, and a
 });
 
 it("offers nothing while Off or not set up, and says which", () => {
-  const off = knightwatchSection([], ask([pull(1)], { mode: "off" }))!;
+  const off = knightwatchSection([saved(1)], ask(null, { mode: "off", setup: undefined }))!;
   expect(off.textContent).toContain("Knightwatch is off for this project");
+  expect(label(off, 1)).toBe("Approved");
   expect(go(off, 1)).toBeNull();
   const a = ask([pull(1), pull(2, { review: "pending" })], { setup: { ready: false, installed: false, missing: ["Sign in to Codex: codex login"] } });
   const el = knightwatchSection([], a)!;
@@ -46,7 +47,14 @@ it("offers nothing while Off or not set up, and says which", () => {
   expect(go(el, 1)).toBeNull();
   el.querySelector<HTMLButtonElement>(".deploy-kw-install")!.click();
   expect(a.install).toHaveBeenCalledTimes(1);
-  expect(go(knightwatchSection([], ask([pull(1)], { setup: undefined }))!, 1)).toBeNull();
+  const checking = knightwatchSection([], ask([pull(1)], { setup: undefined }))!;
+  expect(checking.textContent).toContain("Checking setup…");
+  expect(go(checking, 1)).toBeNull();
+});
+
+it("keeps a saved verdict whose pull request isn't in the list", () => {
+  const el = knightwatchSection([saved(2), saved(9)], ask([pull(2)]))!;
+  expect([...el.querySelectorAll("[data-pr]")].map(r => r.getAttribute("data-pr"))).toEqual(["2", "9"]);
 });
 
 it("keeps the saved verdicts and says why when the pull requests can't be read", () => {

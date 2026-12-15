@@ -36,13 +36,14 @@ const short = (sha: string) => sha.slice(0, 7);
 export function knightwatchSection(reviews: KnightwatchReview[], ask: Ask | null = null): HTMLElement | null {
   const pulls = ask?.pulls ?? null;
   if (!reviews.length && !ask) return null;
+  const savedRow = (r: KnightwatchReview) => h("li", { "data-pr": String(r.pr) }, rowHead(r.pr, savedState(r)), ...verdict(r));
   const rows = pulls
-    ? pulls.map(pull => {
+    ? [...pulls.map(pull => {
       const saved = reviews.find(r => r.pr === pull.number);
       // The pull request's head as just read decides whether the verdict is still about it.
       return pullRow(pull, saved && { ...saved, current_head: pull.head, stale: saved.reviewed_sha !== pull.head, unchecked: false }, ask!);
-    })
-    : reviews.map(r => h("li", { "data-pr": String(r.pr) }, rowHead(r.pr, savedState(r)), ...verdict(r)));
+    }), ...reviews.filter(r => !pulls.some(pull => pull.number === r.pr)).map(savedRow)]
+    : reviews.map(savedRow);
   return h("section", { class: "deploy-kw", "aria-label": "Knightwatch reviews", ...(ask ? { "data-project": ask.project } : {}) },
     h("h3", {}, "Knightwatch reviews"),
     h("p", {}, "Saved by the Knightwatch CLI on this project's Mac. The newest review of each pull request."),
@@ -89,14 +90,15 @@ function pullRow(pull: Pull, saved: KnightwatchReview | undefined, ask: Ask): HT
 
 function askNotes(ask: Ask): (HTMLElement | null)[] {
   const error = ask.error ? h("p", { role: "alert" }, ask.error) : null;
-  if (!ask.pulls) return [error];
   if (ask.mode === "off") return [h("p", {}, "Knightwatch is off for this project. Turn it on in Settings to ask for a review."), error];
+  if (!ask.pulls) return [error];
   const setup = ask.setup;
   const install = button(ask.installing ? "Installing…" : "Install Knightwatch", ask.install, "deploy-kw-install");
   install.disabled = ask.installing;
   return [
     h("p", {}, `${ask.mode === "automatic" ? "New commits are reviewed on their own." : "Reviews run only when you ask."} ${COST} Nothing is posted to GitHub.`),
     setup && !setup.ready ? h("div", { class: "deploy-warning" }, h("strong", {}, "Setup needed"), h("ul", {}, ...setup.missing.map(m => h("li", {}, m))), setup.installed ? null : install) : null,
+    !setup && !error ? h("p", { role: "status" }, "Checking setup…") : null,
     error,
     ask.pulls.length ? null : h("p", {}, "No open pull requests."),
   ];
