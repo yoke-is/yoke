@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { role: "guest", joined: null as unknown, status: new Map(), relayUp: true } }));
 vi.mock("./app", () => app);
@@ -12,9 +12,12 @@ let ownerPeople: typeof import("./guestOwner").ownerPeople;
 beforeEach(async () => {
   vi.resetModules();
   app.call.mockReset();
+  app.render.mockReset();
+  Object.assign(app.state, { role: "guest", joined: null, status: new Map(), relayUp: true });
   ({ guestFacts } = await import("./guest"));
   ({ ownerLinks, ownerPeople } = await import("./guestOwner"));
 });
+afterEach(() => vi.unstubAllGlobals());
 
 const view = (over: object) => ({ room: "r", member: "m1", name: "Sam", connected: true, host_online: true, admitted: true, access: "collaborator", removed: false, problem: null, omitted_beads: 0, outbox: [], ...over });
 const project = { id: "r", name: "Yoke" } as never;
