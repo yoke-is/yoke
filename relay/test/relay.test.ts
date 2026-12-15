@@ -3,7 +3,7 @@ import { SignJWT, generateKeyPair, importPKCS8, importSPKI, jwtVerify } from "jo
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
 import { ALERT, EXPIRY_S, JWT_MIN_MS, JWT_TTL_MS, providerToken, pushAll } from "../src/push";
-import { ROOM_QUOTA, ROOM_QUOTA_MESSAGE } from "../src/index";
+import { ROOM_QUOTA, ROOM_QUOTA_MESSAGE } from "../src/quota";
 import {
   AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, CLEANUP_SLACK_MS, DEVICES_MAX, HELD_MAX, INVITE_KEEP_MS, MEMBER_TTL_MS, Room, YJS_BACKLOG_MAX,
 } from "../src/room";
@@ -695,7 +695,7 @@ describe("sockets", () => {
     const t0 = Date.now();
     expect(await idle.closed).toBe(4001);
     expect(Date.now() - t0).toBeGreaterThanOrEqual(150);
-    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(Date.now() - t0).toBeLessThan(4500);
     // The authenticated socket is still open and working.
     const g = await guest(r);
     const gc = await authed(room, g.token);

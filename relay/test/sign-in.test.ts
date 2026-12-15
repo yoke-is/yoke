@@ -21,6 +21,17 @@ describe('hosted Yoke sign-in page', () => {
     const nonce = html.match(/<script nonce="([^"]+)"/)![1];
     expect(page.headers.get('content-security-policy')).toContain(`'nonce-${nonce}'`);
   });
+  it("loads Clerk's current SDK and lets its bot protection and worker run", async () => {
+    const page = signInPage(config);
+    const html = await page.text();
+    expect(html).toContain('src="https://clerk.yoke.test/npm/@clerk/clerk-js@6/dist/clerk.browser.js"');
+    const csp = Object.fromEntries(page.headers.get('content-security-policy')!.split(';').map((d) => { const [name, ...sources] = d.trim().split(/\s+/); return [name, sources]; }));
+    expect(csp['script-src']).toContain('https://*.protect.clerk.com');
+    expect(csp['connect-src']).toContain('https://*.protect.clerk.com:*');
+    expect(csp['frame-src']).toContain('https://*.protect.clerk.com');
+    expect(csp['worker-src']).toEqual(["'self'", 'blob:']);
+    expect(csp['script-src']).not.toContain("'unsafe-inline'");
+  });
   it('rejects incomplete or mismatched public configuration', () => {
     for (const value of [{}, { ...config, CLERK_ISSUER: 'http://evil.test' }, { ...config, CLERK_PUBLISHABLE_KEY: 'pk_test_' + btoa('other.test$').replace(/=+$/, '') }])
       expect(signInPage(value).status).toBe(503);
