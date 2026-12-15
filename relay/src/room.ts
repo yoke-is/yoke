@@ -18,6 +18,12 @@ export type RoomRole = (typeof ROOM_ROLES)[number];
 /** The role of an invite made without one, and of every guest admitted before roles existed. */
 export const DEFAULT_ROLE: RoomRole = "collaborator";
 
+/** Owner 3, Collaborator 2, Viewer 1; a role this relay doesn't know is below them all. */
+function power(role: string): number {
+  const i = ROOM_ROLES.indexOf(role as RoomRole);
+  return i < 0 ? 0 : ROOM_ROLES.length - i;
+}
+
 /** A project room is shared with guests; a control room is its creator's alone, for their phone. */
 export type RoomKind = "project" | "control";
 
@@ -326,10 +332,10 @@ export class Room extends DurableObject<RoomEnv> {
     const was = this.sql.exec<{ role: RoomRole }>("SELECT role FROM members WHERE id = ?", member).toArray()[0];
     // A member redeeming another invite takes the role the host gave that one, up or down. Going up
     // (a link meant for someone else, perhaps) waits for the host's Admit again; going down keeps it.
-    const raised = !!was && ROOM_ROLES.indexOf(role) < ROOM_ROLES.indexOf(was.role);
+    const raised = !!was && power(role) > power(was.role);
     this.sql.exec(
-      "INSERT INTO members (id, created, role) VALUES (?1, ?2, ?3) ON CONFLICT (id) DO UPDATE SET role = ?3, admitted = admitted * ?4",
-      member, Date.now(), role, raised ? 0 : 1,
+      "INSERT INTO members (id, created, role) VALUES (?1, ?2, ?3) ON CONFLICT (id) DO UPDATE SET role = ?3, admitted = CASE WHEN ?4 THEN 0 ELSE admitted END",
+      member, Date.now(), role, raised ? 1 : 0,
     );
     const { name, email } = caller.person;
     // So the host can offer Admit, and show the role, without polling /members. It ages out of the
@@ -340,7 +346,11 @@ export class Room extends DurableObject<RoomEnv> {
         const att = ws.deserializeAttachment() as Attachment;
         const told = att.admitted;
         att.access = role;
-        if (raised) att.admitted = false;
+        if (raised && att.admitted) {
+          att.admitted = false;
+          // On the next Admit, replay only what they didn't get while admitted.
+          att.since = this.seq;
+        }
         ws.serializeAttachment(att);
         if (told) this.hello(ws, att);
       }

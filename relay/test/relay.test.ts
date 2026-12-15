@@ -920,6 +920,8 @@ describe("sockets", () => {
     const c = await guest(r, { name: "Cy" });
     const host = await authed(r.room, r.hostToken, 2);
     const cc = await authed(r.room, c.token);
+    host.send({ type: "event", body: "seen before the raise" });
+    expect(await cc.next()).toMatchObject({ type: "event", body: "seen before the raise" });
     expect((await redeem(r.room, await invite(r, "owner"), c.token)).status).toBe(201);
     expect(await cc.next()).toMatchObject({ type: "hello", access: "owner", admitted: false });
     expect(await host.next()).toMatchObject({ type: "member", member: c.member, role: "owner" });
