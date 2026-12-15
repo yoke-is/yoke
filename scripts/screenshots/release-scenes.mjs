@@ -97,6 +97,26 @@ export const SCENES = {
       return { selector: '.mem-head', pad: 120 };
     },
   },
+  'invite-people': {
+    alt: 'Invite people: an email address, and the role the person joins as',
+    query: 'relay=up',
+    run: async ({ page }) => {
+      await page.locator('.bar-act').filter({ hasText: 'Invite people' }).click();
+      const dialog = page.locator('[role="dialog"][aria-label="Invite people"]');
+      await dialog.locator('select.room-role').selectOption('viewer');
+      return { selector: await frame(dialog) };
+    },
+  },
+  'task-assignee': {
+    alt: 'A task’s panel, with a picker for who it’s assigned to',
+    query: 'relay=up',
+    run: async ({ page }) => {
+      await view(page, 'board');
+      await page.locator('main.board .card').first().click();
+      const row = page.locator('.drawer select.assignee-pick').locator('xpath=ancestor::*[self::div or self::section][1]');
+      return { selector: await frame(row), pad: 120 };
+    },
+  },
   'account-usage': {
     alt: 'Settings → Accounts, with each account’s usage and monthly spend',
     query: 'accounts&spend=82',
