@@ -4,9 +4,12 @@
 //   python3 scripts/check-ui.py -- node dev/split.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
-const out = process.argv[2] ?? '.';
+// Screenshots go to OUT_DIR, or a new temporary folder: never into the checkout.
+const out = process.argv[2] ?? (await mkdtemp(join(tmpdir(), 'split-check-')));
 const csp = JSON.parse(await readFile('src-tauri/tauri.conf.json', 'utf8')).app.security.csp;
 const project = (id, name) => ({ id, name, folder: `/Users/me/agents/${id}`, kitchen: { host: 'local', name: id } });
 const projects = [project('yoke', 'Yoke'), project('drodio', 'DROdio'), project('arcanist', 'Arcanist'), project('sparkle', 'Sparkle')];
