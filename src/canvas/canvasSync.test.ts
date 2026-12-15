@@ -133,6 +133,19 @@ describe("live canvas", () => {
     for (const c of [host, cc, co]) expect(c.elements.get("gone")).toMatchObject({ isDeleted: true });
   });
 
+  it("treats a part that names no role as a Collaborator's: its delete is put back", async () => {
+    const r = room();
+    const [anon, owner] = [r.join("m1"), r.join("m2", true, "owner")];
+    const [ca, co] = [await anon.open("yoke-1"), await owner.open("yoke-1")];
+    await settle();
+    view(co).draw(el("keep", 1));
+    await settle();
+    view(ca).draw(el("keep", 2, { isDeleted: true }));
+    await settle();
+    const host = await r.host.open("yoke-1");
+    for (const c of [host, ca, co]) expect(c.elements.get("keep")).toMatchObject({ isDeleted: false });
+  });
+
   it("refuses a Collaborator's delete of something the host doesn't hold yet, so a later update can't land it", async () => {
     const owner = new Y.Doc();
     const els = owner.getMap<El>("elements");
