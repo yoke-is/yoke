@@ -280,7 +280,8 @@ function mockHost() {
 
 // ?cutoff: the guest (mode=guest) or the host's first room is out of the host's organization.
 const cutOff = params.has("cutoff");
-const guestView = () => ({ room: load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, removed: cutOff, left_org: cutOff, problem: null, omitted_beads: 0, outbox: [] });
+// ?access=viewer (or owner): the guest's role in the room; Collaborator otherwise.
+const guestView = () => ({ room: load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff, left_org: cutOff, problem: null, omitted_beads: 0, outbox: [] });
 const SHARED = "01SEEDSHARED";
 const sharedBeads = (): unknown[] => {
   const mode = params.get("drodio");

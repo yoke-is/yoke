@@ -33,6 +33,8 @@ export function becomeGuest(v: GuestView) {
   state.role = "guest";
   state.joined = v;
   chat.viewer = viewerOf(v);
+  wasViewer = v.access === "viewer";
+  void import("./canvas/live").then((m) => m.guestViewer(wasViewer));
   try {
     if (localStorage.getItem(AUTO_KEY) === null) localStorage.setItem(AUTO_KEY, "false");
   } catch {
@@ -160,11 +162,18 @@ export function watchGuest() {
 
 /** Whether the host was online at the last refresh: a canvas edited while it was away syncs when it's back. */
 let hostWasOnline = true;
+/** Whether the guest was a Viewer at the last refresh. */
+let wasViewer = false;
 
 async function refreshGuest() {
   const v = await call<GuestView | null>("guest_view").catch(() => null);
   if (!v) return;
   state.joined = v;
+  const viewer = v.access === "viewer";
+  if (viewer !== wasViewer) {
+    wasViewer = viewer;
+    void import("./canvas/live").then((m) => m.guestViewer(viewer));
+  }
   if (v.host_online !== hostWasOnline) {
     hostWasOnline = v.host_online;
     void import("./canvas/live").then((m) => m.guestHostOnline(v.host_online));
@@ -216,7 +225,7 @@ export function guestFacts(): HTMLElement {
         button("Leave project…", () => ((leaving = true), render()), "link"),
         controlContext("Leave this project"),
       );
-  return h("dl", { class: "facts" }, h("dt", {}, "You"), h("dd", {}, `${v.name}, a guest`), h("dt", {}, "Room"), h("dd", {}, leave));
+  return h("dl", { class: "facts" }, h("dt", {}, "You"), h("dd", {}, `${v.name}, a guest${v.access ? ` · ${v.access[0].toUpperCase()}${v.access.slice(1)}` : ""}`), h("dt", {}, "Room"), h("dd", {}, leave));
 }
 
 async function leaveRoom() {
