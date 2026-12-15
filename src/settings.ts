@@ -37,10 +37,15 @@ interface Replacement {
   write: string;
 }
 
+/** The switch thresholds the backend accepts (`SWITCH_AT_CHOICES`); 0 is off. */
+const SWITCH_CHOICES = [0, 70, 80, 85, 90, 95];
+
 interface SettingsData {
   bots: BotSettings;
   tools: ToolPaths;
   auto_update: boolean;
+  /** The percent of an account's limit at which running agents move to another; 0 is off. */
+  switch_at: number;
   guidelines: string;
   risk_levels_error?: string | null;
   risk_levels?: RiskSettings;
@@ -393,6 +398,14 @@ export function settingsView(call: Call): HTMLElement {
       save(() => call("set_auto_update", { on }), on ? "Yoke will check for updates automatically." : "Automatic update checks are off.");
     });
 
+    const switchAt = h("select", { name: "switch_at", "aria-label": "Move running agents at" },
+      ...SWITCH_CHOICES.map((p) => h("option", { value: String(p) }, p ? `${p}%` : "Off")));
+    switchAt.value = String(d?.switch_at ?? 90);
+    switchAt.addEventListener("change", () => {
+      const percent = Number(switchAt.value);
+      save(() => call("set_switch_at", { percent }), percent ? `Yoke will move running agents at ${percent}% of an account's limit.` : "Yoke will move only agents already paused on a limit.");
+    });
+
     const retireBox = h("input", { type: "checkbox", name: "auto_retire" });
     retireBox.checked = autoRetire.on;
     const delay = h("select", { name: "auto_retire_delay", "aria-label": "Retire after" }, ...[1, 2, 4, 8].map((n) => h("option", { value: String(n * 3600_000) }, shortTime(n * 3600_000))));
@@ -540,6 +553,13 @@ export function settingsView(call: Call): HTMLElement {
         h("h2", {}, "Idle agents"),
         h("label", { class: "check" }, retireBox, "Retire an agent idle with nothing queued after ", delay),
         settingsHelp("Its mark gets a thin ring that empties as the time runs out. Hover an agent and click Keep to pin it. The Concierge is never retired."),
+      ),
+      h(
+        "section",
+        {},
+        h("h2", {}, "Usage limits"),
+        h("label", {}, "Move running agents to another of your accounts when theirs reaches ", switchAt),
+        settingsHelp("Yoke moves one agent at a time, to an account of yours that's under this or 80%, whichever is lower, and offers Move back for the latest move. It never cuts off an agent that's working: it waits until the agent is idle with nothing queued. A new agent may take its place under a new name, without the old one's conversation. Agents already paused on a limit move at any setting."),
       ),
       h(
         "section",

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beadIds, callCli, CATEGORIES, choreReason, chunks, lateCommits, leak, partition, prompt, readCommits, MODEL, sync, SYSTEM } from "./build-changelog.mjs";
+import { beadIds, callCli, CATEGORIES, choreReason, chunks, lateCommits, leak, onlyShas, partition, prompt, readCommits, MODEL, sync, SYSTEM } from "./build-changelog.mjs";
 
 const c = (o = {}) => ({ sha: "a".repeat(40), date: "2026-12-12T10:40:00-08:00", subject: "Board: drag cards (#42)", body: "", pr: 42, files: ["src/board.ts"], ...o });
 
@@ -43,6 +43,23 @@ describe("readCommits", () => {
   });
 });
 
+describe("--only", () => {
+  const a = "a".repeat(40), b = "b".repeat(40);
+  it("reads just the named commits, however deep in history, instead of the newest ones", () => {
+    let args;
+    readCommits((x) => { args = x; return ""; }, 10, [a, b]);
+    expect(args).toEqual(expect.arrayContaining(["--no-walk=unsorted", a, b]));
+    expect(args.some((x) => /^-n/.test(x))).toBe(false);
+  });
+  it("takes full shas separated by spaces or commas, and nothing else", () => {
+    expect(onlyShas(["--only", `${a}, ${b}`])).toEqual([a, b]);
+    expect(onlyShas(["--limit", "3"])).toEqual([]);
+    expect(() => onlyShas(["--only", "abc123"])).toThrow(/full/);
+    expect(() => onlyShas(["--only", `${a} --backfill`])).toThrow(/full/);
+    expect(() => onlyShas(["--only"])).toThrow(/full/);
+  });
+});
+
 describe("partition", () => {
   const batch = [c(), c({ sha: "b".repeat(40), pr: null })];
   it("turns the reply into entries and skips, keeping only known areas and types", () => {
@@ -67,6 +84,16 @@ describe("partition", () => {
     const named = [c({ subject: "Board: drag", body: "Cards move between columns (yoke-dqq)." })];
     const r = partition('[{"commit":"aaaaaaaaaa","title":"Drag","summary":"Closes yoke-dqq."}]', named);
     expect(r.held).toEqual([{ sha: "a".repeat(40), why: "a bead id" }]);
+  });
+  it("holds an entry that calls the swarm a kitchen, in any form", () => {
+    for (const text of ["Each project gets its own kitchen", "Kitchens restart faster", "The KITCHEN view"]) {
+      const r = partition(JSON.stringify([{ commit: "aaaaaaaaaa", title: "Swarms", summary: text }]), batch);
+      expect(r.held, text).toEqual([{ sha: "a".repeat(40), why: "the word kitchen" }]);
+    }
+    const bullet = partition('[{"commit":"aaaaaaaaaa","title":"Swarms","summary":"Faster.","bullets":["A kitchen starts at once."]}]', batch);
+    expect(bullet.held).toEqual([{ sha: "a".repeat(40), why: "the word kitchen" }]);
+    const ok = partition('[{"commit":"aaaaaaaaaa","title":"Swarms","summary":"Each project gets its own swarm."}]', batch);
+    expect(ok.held).toEqual([]);
   });
   it("ignores a commit id under 7 characters rather than guess", () => {
     const { entries, skipped } = partition('[{"commit":"a","title":"x","summary":"y"},{"commit":"bbbbbb","skip":true}]', batch);
@@ -271,6 +298,7 @@ describe("prompt and chunks", () => {
     expect(p).toContain("1. commit aaaaaaaaaa\nsubject: Board: drag cards (#42)\nbody: x y\nfiles: src/board.ts");
     for (const slug of CATEGORIES) expect(SYSTEM).toContain(`"${slug}"`);
     expect(SYSTEM).toMatch(/NO PII/);
+    expect(SYSTEM).toMatch(/say "swarm", never "kitchen"/);
   });
   it("splits entries and skips into posts of at most 100 items", () => {
     const parts = chunks(Array.from({ length: 150 }, (_, i) => ({ sha: String(i) })), [{ sha: "s" }]);

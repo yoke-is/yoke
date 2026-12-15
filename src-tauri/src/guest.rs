@@ -149,7 +149,9 @@ pub trait Redeem {
     fn redeem(&self, i: &Invite, name: &str, token: &str) -> Result<(String, String), String>;
 }
 
-pub struct RelayRedeem;
+/// The relay refused the access token on redeem; the window asks the person to sign in again.
+pub const REDEEM_SIGN_IN_REFUSED: &str =
+    "Yoke's relay didn't accept your sign-in. Sign out and sign in again.";
 
 /// The relay refused this guest's account for this room.
 pub const NOT_LET_IN: &str =
@@ -157,6 +159,8 @@ pub const NOT_LET_IN: &str =
 /// Any other answer the relay gave a redeem, in words; the code itself goes to the log.
 pub const JOIN_FAILED: &str =
     "Yoke couldn't join this project just now. Try again, or ask the host for a new link.";
+
+pub struct RelayRedeem;
 
 impl Redeem for RelayRedeem {
     fn redeem(&self, i: &Invite, name: &str, token: &str) -> Result<(String, String), String> {
@@ -179,7 +183,7 @@ impl Redeem for RelayRedeem {
                     .unwrap_or_default();
                 return Err(match (code, err.as_str()) {
                     (400, "bad_name") => "That name can't be used. Use 1–40 characters, on one line, without brackets.".into(),
-                    (401, _) => "Yoke's relay didn't accept your sign-in. Sign out and sign in again.".into(),
+                    (401, _) => REDEEM_SIGN_IN_REFUSED.into(),
                     // An older room that still checks the host's Clerk organization, or an
                     // account Clerk has locked: either way, a new share is what the host can do.
                     (403, "not_member") => NOT_LET_IN.into(),
@@ -2891,6 +2895,20 @@ mod tests {
             head + &String::from_utf8(b).unwrap()
         });
         (base, t)
+    }
+
+    #[test]
+    fn a_refused_sign_in_on_redeem_reads_as_the_sign_in_again_message() {
+        let (base, t) = http_once(401, r#"{"error":"unauthorized"}"#);
+        let invite = Invite {
+            relay: base,
+            room: ROOM.into(),
+            key: String::new(),
+            secret: "inv".into(),
+        };
+        let got = RelayRedeem.redeem(&invite, "typed", "tok-1");
+        t.join().unwrap();
+        assert_eq!(got, Err(REDEEM_SIGN_IN_REFUSED.to_string()));
     }
 
     #[test]

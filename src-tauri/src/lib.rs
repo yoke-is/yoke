@@ -336,6 +336,7 @@ const GUEST_SAFE: &[&str] = &[
     "set_guidelines",
     "set_replacements",
     "set_auto_update",
+    "set_switch_at",
     "app_version",
     "report_preview",
     "report_send",
@@ -362,9 +363,19 @@ fn guest_may(cmd: &str) -> bool {
     GUEST_SAFE.contains(&cmd)
 }
 
+/// Errors that mean the saved session no longer works: the window shows the Sign in step for them.
+const SIGN_IN_AGAIN: [&str; 4] = [
+    auth::SIGNED_OUT,
+    relay::SIGN_IN_REFUSED,
+    guest::REDEEM_SIGN_IN_REFUSED,
+    rooms::SIGN_IN_FIRST,
+];
+
 fn sharing_error_kind(message: &str) -> &'static str {
     if message == relay::SHARING_THROTTLED {
         "sharing_throttled"
+    } else if SIGN_IN_AGAIN.contains(&message) {
+        "auth"
     } else {
         "failed"
     }
@@ -1941,6 +1952,8 @@ struct SettingsView {
     bots: bots::BotSettings,
     tools: store::ToolPaths,
     auto_update: bool,
+    /// The percent of an account's limit at which running agents move; 0 when off.
+    switch_at: u8,
     guidelines: String,
     risk_levels: risk::Definitions,
     risk_levels_error: Option<String>,
@@ -1970,12 +1983,14 @@ async fn capacity_estimate(b: State<'_, Bridge>) -> R<capacity::Estimate> {
 async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
     blocking(&b, |b| {
         let c = b.config();
+        let switch_at = c.switch_at().unwrap_or(0);
         let (table, moved) = replacements::load_or_move_aside(b.store().dir())?;
         let (risk_levels, risk_levels_error) = risk::for_settings(b.store().dir());
         Ok(SettingsView {
             bots: bots::load(b.store())?,
             tools: c.tools,
             auto_update: !c.no_auto_update,
+            switch_at,
             guidelines: b.store().guidelines_or_empty(),
             risk_levels,
             risk_levels_error,
@@ -2126,6 +2141,11 @@ async fn set_replacements(
 #[tauri::command]
 async fn set_auto_update(b: State<'_, Bridge>, on: bool) -> R<bool> {
     blocking(&b, move |b| Ok(b.set_auto_update(on)?)).await
+}
+
+#[tauri::command]
+async fn set_switch_at(b: State<'_, Bridge>, percent: u8) -> R<u8> {
+    blocking(&b, move |b| Ok(b.set_switch_at(percent)?)).await
 }
 
 #[tauri::command]
@@ -4216,6 +4236,7 @@ pub fn run() {
             account_signin_name,
             account_signin_cancel,
             set_auto_update,
+            set_switch_at,
             updater::app_version,
             report::report_preview,
             report::report_send,
@@ -4525,6 +4546,24 @@ mod tests {
         );
         let other = UiError::from(crate::auth::AuthError::Refused("no".into()));
         assert_eq!(other.kind, "auth");
+    }
+
+    #[test]
+    fn a_session_that_stopped_working_reaches_the_window_as_auth() {
+        for message in [
+            crate::auth::AuthError::SignedOut.to_string(),
+            crate::relay::SIGN_IN_REFUSED.to_string(),
+            crate::guest::REDEEM_SIGN_IN_REFUSED.to_string(),
+            crate::rooms::SIGN_IN_FIRST.to_string(),
+        ] {
+            let e = super::from_room::<()>(Err(message.clone())).unwrap_err();
+            assert_eq!(
+                (e.kind.as_str(), e.message.as_str()),
+                ("auth", message.as_str())
+            );
+        }
+        let other = super::from_room::<()>(Err("the relay answered 500 ".into())).unwrap_err();
+        assert_eq!(other.kind, "failed");
     }
 
     #[test]
