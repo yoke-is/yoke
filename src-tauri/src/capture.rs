@@ -47,26 +47,39 @@ fn thumbnail(file: &Path) -> Option<String> {
 
 /// `thumbnail`, made in `dir` and deleted from it once read.
 fn thumbnail_in(file: &Path, dir: &Path) -> Option<String> {
-    image_in(file, dir, THUMB_PX, THUMB_MAX)
+    image_in(file, dir, THUMB_PX, THUMB_MAX, "png")
 }
 
-fn image_in(file: &Path, dir: &Path, pixels: u32, max_bytes: usize) -> Option<String> {
+/// `file` as a `format` ("png" or "jpeg") data URL at most `pixels` on its longest side, if
+/// that is at most `max_bytes` before encoding.
+fn image_in(
+    file: &Path,
+    dir: &Path,
+    pixels: u32,
+    max_bytes: usize,
+    format: &str,
+) -> Option<String> {
     use base64::Engine;
     let ext = file.extension()?.to_str()?.to_ascii_lowercase();
     if !IMAGE_EXTS.contains(&ext.as_str()) {
         return None;
     }
-    let out = dir.join(format!("{}.png", ulid::Ulid::new()));
-    let args = [
+    let out = dir.join(format!("{}.{format}", ulid::Ulid::new()));
+    let mut args = vec![
         "-Z".to_string(),
         pixels.to_string(),
         "-s".into(),
         "format".into(),
-        "png".into(),
+        format.into(),
+    ];
+    if format == "jpeg" {
+        args.extend(["-s".into(), "formatOptions".into(), "70".into()]);
+    }
+    args.extend([
         file.to_string_lossy().into_owned(),
         "--out".into(),
         out.to_string_lossy().into_owned(),
-    ];
+    ]);
     let ran = exec::run(Spec {
         program: "/usr/bin/sips",
         args: &args,
@@ -80,9 +93,29 @@ fn image_in(file: &Path, dir: &Path, pixels: u32, max_bytes: usize) -> Option<St
     let bytes = bytes
         .filter(|b| ran.is_ok_and(|r| r.success()) && !b.is_empty() && b.len() <= max_bytes)?;
     Some(format!(
-        "data:image/png;base64,{}",
+        "data:image/{format};base64,{}",
         base64::engine::general_purpose::STANDARD.encode(bytes)
     ))
+}
+
+/// `data` (a `data:image/<kind>;base64,` URL) made smaller: the first of PNG, then JPEG, at
+/// each of `sides` (longest side in pixels) whose data URL is at most `max` bytes.
+pub fn shrink(data: &str, sides: &[u32], max: usize) -> Option<String> {
+    use base64::Engine;
+    let (kind, b64) = data.strip_prefix("data:image/")?.split_once(";base64,")?;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+    let dir = private_dir("yoke-images").ok()?;
+    let file = dir.join(format!("{}.{kind}", ulid::Ulid::new()));
+    fs::write(&file, bytes).ok()?;
+    // The data URL's prefix is at most 23 bytes; base64 spends 4 for every 3.
+    let limit = max.saturating_sub(23) / 4 * 3;
+    let small = sides.iter().find_map(|&px| {
+        ["png", "jpeg"]
+            .into_iter()
+            .find_map(|format| image_in(&file, &dir, px, limit, format))
+    });
+    let _ = fs::remove_file(&file);
+    small
 }
 
 /// A readable preview, reducing dimensions if a lossless PNG is too large.
@@ -126,7 +159,7 @@ fn message_preview(file: &Path) -> Option<String> {
     sizes.dedup();
     sizes
         .into_iter()
-        .find_map(|px| image_in(file, &dir, px, 4 << 20))
+        .find_map(|px| image_in(file, &dir, px, 4 << 20, "png"))
 }
 
 /// Keep a small preview even when the larger conversion cannot be produced.
