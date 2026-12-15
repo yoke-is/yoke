@@ -61,13 +61,19 @@ describe("join page", () => {
   });
 
   it("falls back to 'a Yoke project' when the link has no name or a broken one", () => {
-    for (const n of ["", "&n=", "&n=%E0%A4%A", "&n=%0A%20%09"]) {
+    for (const n of ["", "&n=", "&n=%E0%A4%A", "&n=%0A%20%09", "&n=%E2%80%8B%EF%BB%BF", "&n=%E2%80%AE"]) {
       const { w, els } = fakeWindow(`https://yoke.is/join/${ROOM}#k=KEY&i=INV${n}`);
       joinPage(w);
       expect(els.name.textContent).toBe("a Yoke project");
       expect(els.mark.hidden).toBe(true);
       expect(els.invite.hidden).toBe(false);
     }
+  });
+
+  it("drops bidi overrides inside a name", () => {
+    const { w, els } = fakeWindow(`https://yoke.is/join/${ROOM}#k=KEY&i=INV&n=a%E2%80%AEb`);
+    joinPage(w);
+    expect(els.name.textContent).toBe("a b");
   });
 
   it("caps a long name and keeps emoji whole in the icon", () => {
