@@ -1544,6 +1544,7 @@ impl Guest {
             if !self.halted.load(Ordering::SeqCst) {
                 let (relay, id) = (r.j.relay.clone(), r.j.room.clone());
                 let token = crate::relay::clerk_token();
+                // one-shot: one request to the relay, ended by its 15 s timeout.
                 std::thread::spawn(move || {
                     if let Err(e) = crate::relay::leave_room(&relay, &token, &id) {
                         eprintln!("yoke: telling the room we left: {e}");
