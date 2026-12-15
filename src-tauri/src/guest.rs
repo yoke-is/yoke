@@ -2940,18 +2940,28 @@ mod tests {
         };
         let legacy = said(403, r#"{"error":"not_member"}"#);
         assert!(legacy.contains("share the project again"), "{legacy}");
-        assert!(!legacy.contains("team") && !legacy.contains("organization"), "{legacy}");
+        assert!(
+            !legacy.contains("team") && !legacy.contains("organization"),
+            "{legacy}"
+        );
         assert!(said(403, r#"{"error":"removed"}"#).contains("removed you"));
         assert!(said(409, r#"{"error":"is_host"}"#).contains("your own project"));
         assert!(said(429, r#"{"error":"rate_limited"}"#).contains("Wait a minute"));
-        for (status, body) in [(409, r#"{"error":"conflict"}"#), (500, "{}"), (502, "<html>")] {
+        for (status, body) in [
+            (409, r#"{"error":"conflict"}"#),
+            (500, "{}"),
+            (502, "<html>"),
+        ] {
             let err = said(status, body);
             assert_eq!(err, JOIN_FAILED, "{status}");
         }
         let err = RelayRedeem
             .redeem(&invite("http://127.0.0.1:9"), "", "tok")
             .unwrap_err();
-        assert!(err.contains("can't reach") && !err.contains("127.0.0.1"), "{err}");
+        assert!(
+            err.contains("can't reach") && !err.contains("127.0.0.1"),
+            "{err}"
+        );
     }
 
     #[test]
