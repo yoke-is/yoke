@@ -82,6 +82,7 @@ input, select { font: inherit; color: inherit; }
 .side .add { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: var(--radius-control); color: var(--muted); font-weight: 500; }
 .side .add:hover { background: var(--side-hover); color: var(--ink); }
 .side .add .icon { width: 20px; color: var(--faint); }
+.side .add[aria-current="page"] { background: var(--side-sel); color: var(--ink); }
 .side .person { display: flex; flex-direction: column; gap: 2px; margin: 0 0 6px; }
 .side .person-chip { display: flex; flex-direction: column; align-items: flex-start; padding: 6px 10px; border-radius: var(--radius-control); text-align: left; }
 .side .person-chip:hover, .side .person-chip[aria-expanded="true"] { background: var(--side-hover); }
@@ -136,7 +137,7 @@ input, select { font: inherit; color: inherit; }
 /* Under 800px the bar's controls tighten so the tabs and Stop keep their words. */
 @container app-bar (max-width: 800px) { .app-bar .view-toggle button { gap: 3px; padding-inline: 4px; } .app-bar .bar-icon { padding: 6px 4px; } .app-bar .bar-act { padding-inline: 6px; } }
 @container app-bar (max-width: 730px) { .app-bar .stop-act .bar-word { display: none; } }
-@container app-bar (max-width: 720px) { .view-toggle .view-word { display: none; } }
+@container app-bar (max-width: 720px) { .view-toggle .view-word { display: none; } .app-bar .view-toggle .build-views svg { display: inline; } }
 .modes { display: inline-flex; padding: 2px; border-radius: var(--radius-control); background: rgba(21, 20, 15, 0.06); }
 .modes button { white-space: nowrap; padding: 4px 14px; border-radius: var(--radius-chip); font-weight: 500; color: var(--muted); }
 .view-toggle button { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; }
@@ -148,6 +149,11 @@ input, select { font: inherit; color: inherit; }
 .app-bar .view-toggle button.badge.needs-step { align-self: center; margin: 0 4px 0 2px; padding: 0 4px; border-radius: 4px; background: var(--bad, #a61b1b); color: #fff; font: 600 10px/16px var(--text); pointer-events: auto; cursor: pointer; }
 .app-bar .view-toggle button.badge.needs-step:hover { background: #8a1616; color: #fff; }
 .view-toggle { position: relative; }
+/* Chat and Board, Build's own smaller toggle beside it: words only, until the words give way to icons. */
+.view-toggle .build-views svg { display: none; }
+.view-toggle .build-views { display: inline-flex; align-items: center; margin: 0 4px 0 6px; }
+.view-toggle .build-views button { padding: 1px 8px; font-size: 12px; }
+.view-toggle .build-views button[aria-pressed="true"] { background: transparent; box-shadow: inset 0 -2px 0 var(--ink); font-weight: 600; }
 /* Below the tabs, out of the bar's row, so stepping never widens the bar. */
 .needs-you-stepper { position: absolute; top: calc(100% + 6px); left: 0; z-index: 30; display: flex; align-items: center; gap: 6px; padding: 6px; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); box-shadow: 0 4px 12px rgba(21, 20, 15, 0.12); }
 .needs-you-stepper button { padding: 4px 9px; border: 1px solid var(--rule); border-radius: 6px; background: transparent; font-size: 12px; white-space: nowrap; color: var(--ink); }
