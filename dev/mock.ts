@@ -40,6 +40,8 @@ const silent = params.has("silent");
 let shots = 0;
 // The starter-CI pull request the mock "opened", so Open pull request shows it.
 let mockCiOpen = false;
+let mockKwInstalled = false;
+const mockReviews = new Map<number, number>();
 /** The last drawing the Canvas saved, as base64 PNG. */
 let drawn: string | null = null;
 // `?grok=1`: a configured @grok alias. Bot replies are canned, like a stub plow.
@@ -1671,9 +1673,21 @@ mockIPC(async (cmd, args) => {
         : { agents: 12, complete: true, hosts: [{ host: "local", agents: 8 }, { host: "imac", agents: 4 }] };
     // `?site=none`: no built site; `?site=live`: a preview is up.
     case "site_deploy_state":
-      return { local: true, site: params.get("site") === "none" ? null : "dist", live: params.get("site") === "live" ? "https://ydp-3f2a9c41d07be5a1c8e2.yoke-is.workers.dev" : null, skipped: params.get("site") === "live" ? ["/credentials.js"] : [] };
+    {
+      const live = params.get("site") === "live";
+      const url = "https://ydp-3f2a9c41d07be5a1c8e2.yoke-is.workers.dev";
+      const now = Date.now() / 1000;
+      const history = live ? [
+        { at: now - 4 * 60, project: String(a.id ?? ""), action: "deploy", ok: true, url, by: "Wren Ito", commit: "3f2a9c4" },
+        { at: now - 3 * 3600, project: String(a.id ?? ""), action: "deploy", ok: true, url, by: "Wren Ito", commit: "a81d0e7" },
+        { at: now - 2 * 86400, project: String(a.id ?? ""), action: "take_down", ok: true, by: "Wren Ito" },
+      ] : [];
+      return { local: true, site: params.get("site") === "none" ? null : "dist", live: live ? url : null, skipped: live ? ["/credentials.js"] : [], history, can_roll_back: live };
+    }
     case "site_deploy":
       return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "deploy", ok: true, url: "https://ydp-3f2a9c41d07be5a1c8e2.yoke-is.workers.dev", undo: "take the preview down", skipped: ["/credentials.js"] };
+    case "site_roll_back":
+      return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "roll_back", ok: true, url: "https://ydp-3f2a9c41d07be5a1c8e2.yoke-is.workers.dev", undo: "roll back again", by: "Wren Ito" };
     case "site_take_down":
       return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "take_down", ok: true };
     // `?ci=none`: no GitHub origin; `?ci=pr`: Yoke's starter-CI pull request is open.
@@ -1688,6 +1702,22 @@ mockIPC(async (cmd, args) => {
     case "starter_ci_close":
       mockCiOpen = false;
       return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "close", ok: true, repo: "hooli/search", pr: 142 };
+    // `?kwsetup=1`: the CLI isn't installed yet; `?kwmode=off|on-request`. A review asked for runs for 20 s.
+    case "knightwatch_pulls":
+      return { mode: params.get("kwmode") ?? "automatic", pulls: [
+        { number: 133, title: "Rank results by freshness", head: "5be1c7d20a", review: null },
+        { number: 131, title: "Log slow queries", head: "c92d8104e1", review: null },
+        { number: 129, title: "Cache the index", head: "f03b2c19d4", review: null },
+        { number: 127, title: "Retry failed crawls", head: "77d01e2a9c", review: null },
+      ].map((p) => ({ ...p, review: Date.now() - (mockReviews.get(p.number) ?? 0) < 20_000 ? "running" : null })) };
+    case "knightwatch_review":
+      mockReviews.set(Number(a.pr), Date.now());
+      return null;
+    case "knightwatch_setup":
+      return mockKwInstalled || !params.has("kwsetup") ? { ready: true, installed: true, missing: [] } : { ready: false, installed: false, missing: ["Knightwatch's CLI isn't installed yet"] };
+    case "install_knightwatch":
+      mockKwInstalled = true;
+      return { ready: true, installed: true, missing: [] };
     case "deploy_inspect":
       if (params.get("shipping") === "error") throw { kind: "failed", message: "mock offline" };
       return {

@@ -111,6 +111,7 @@ const HOST_ONLY: &[&str] = &[
     "site_deploy_state",
     "site_deploy",
     "site_take_down",
+    "site_roll_back",
     "starter_ci_state",
     "starter_ci_open",
     "starter_ci_close",
@@ -118,6 +119,8 @@ const HOST_ONLY: &[&str] = &[
     "set_knightwatch_mode",
     "knightwatch_setup",
     "install_knightwatch",
+    "knightwatch_pulls",
+    "knightwatch_review",
     "presence_state",
     "presence_set",
     "presence_configure",
@@ -930,14 +933,17 @@ async fn deploy_inspect(b: State<'_, Bridge>, id: String) -> R<deploy::Discovery
     .await
 }
 
-/// What the Deploy tab shows for a project's preview: whether it has a site, its live URL, and
-/// the files that preview left out because they look private.
+/// What the Deploy tab shows for a project's preview: whether it has a site, its live URL, the
+/// files that preview left out because they look private, its history, and whether Roll back
+/// has an earlier upload to go to.
 #[derive(serde::Serialize)]
 struct SiteState {
     local: bool,
     site: Option<String>,
     live: Option<String>,
     skipped: Vec<String>,
+    history: Vec<site_deploy::Entry>,
+    can_roll_back: bool,
 }
 
 #[tauri::command]
@@ -960,6 +966,8 @@ async fn site_deploy_state(b: State<'_, Bridge>, id: String) -> R<SiteState> {
             site,
             live: live.as_ref().and_then(|e| e.url.clone()),
             skipped: live.map(|e| e.skipped).unwrap_or_default(),
+            history: site_deploy::history(b.store(), &id),
+            can_roll_back: site_deploy::can_roll_back(b.store(), &id),
         })
     })
     .await
@@ -988,12 +996,50 @@ async fn site_deploy(
                 &|| stop.is_stopped(),
             )
         };
-        Ok(site_deploy::log(
+        let who = site_deploy::Who {
+            by: deployer(),
+            commit: site_deploy::commit_of(std::path::Path::new(&p.folder)),
+        };
+        Ok(site_deploy::log_by(
             b.store(),
             &id,
             "deploy",
             &outcome,
             limit_move::now_secs(),
+            &who,
+        ))
+    })
+    .await
+}
+
+/// The signed-in person's name (or email) for the deploy history; `None` when it can't be read.
+fn deployer() -> Option<String> {
+    let p = auth::person().ok().flatten()?;
+    Some(if p.name.trim().is_empty() {
+        p.email
+    } else {
+        p.name
+    })
+    .filter(|n| !n.is_empty())
+}
+
+/// Re-point a project's preview to the upload before the live one. Rolling back again undoes it.
+#[tauri::command]
+async fn site_roll_back(b: State<'_, Bridge>, id: String) -> R<site_deploy::Entry> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        let outcome = site_deploy::roll_back_at(&relay::base(), &relay::clerk_token(), &id);
+        let who = site_deploy::Who {
+            by: deployer(),
+            commit: None,
+        };
+        Ok(site_deploy::log_by(
+            b.store(),
+            &id,
+            "roll_back",
+            &outcome,
+            limit_move::now_secs(),
+            &who,
         ))
     })
     .await
@@ -1951,6 +1997,57 @@ async fn install_knightwatch(b: State<'_, Bridge>) -> R<knightwatch_setup::Setup
     blocking(&b, move |b| {
         knightwatch_setup::install(b.store().dir()).map_err(BridgeError::Failed)?;
         Ok(knightwatch_setup::check_this_mac(b.store().dir())?)
+    })
+    .await
+}
+
+/// The project's open PRs and what Knightwatch is doing with each; None when the project has
+/// no GitHub.com origin on this Mac.
+#[tauri::command]
+async fn knightwatch_pulls(
+    b: State<'_, Bridge>,
+    runner: State<'_, Arc<knightwatch_runner::Runner>>,
+    id: String,
+) -> R<Option<knightwatch_runner::Pulls>> {
+    let runner = Arc::clone(runner.inner());
+    blocking(&b, move |b| {
+        let live = knightwatch_runner::Live {
+            bridge: b,
+            paused: &|| false,
+        };
+        Ok(runner.pulls(&live, &id).map_err(BridgeError::Failed)?)
+    })
+    .await
+}
+
+/// Review one open PR because the person asked, on their own Claude Code and Codex plans.
+#[tauri::command]
+async fn knightwatch_review(
+    b: State<'_, Bridge>,
+    runner: State<'_, Arc<knightwatch_runner::Runner>>,
+    stop: State<'_, Arc<stop::Stop>>,
+    id: String,
+    pr: u64,
+) -> R<()> {
+    let (runner, stop) = (Arc::clone(runner.inner()), Arc::clone(stop.inner()));
+    let bridge = Arc::clone(b.inner());
+    blocking(&b, move |b| {
+        let paused = move || stop.is_stopped();
+        let live = knightwatch_runner::Live {
+            bridge: b,
+            paused: &paused,
+        };
+        runner
+            .request(&live, &id, pr)
+            .map_err(BridgeError::Failed)?;
+        // one-shot: starts it now instead of at the next minute's pass
+        std::thread::spawn(move || {
+            runner.tick(&knightwatch_runner::Live {
+                bridge: &bridge,
+                paused: &paused,
+            });
+        });
+        Ok(())
     })
     .await
 }
@@ -3827,6 +3924,7 @@ pub fn run() {
         .manage(updater::Staged::default())
         .manage(Arc::clone(&terminals))
         .manage(Arc::clone(&stop))
+        .manage(Arc::clone(&knightwatch_runner))
         .setup(move |app| {
             use tauri::{Emitter, Manager};
             use tauri_plugin_deep_link::DeepLinkExt;
@@ -3925,6 +4023,7 @@ pub fn run() {
             site_deploy_state,
             site_deploy,
             site_take_down,
+            site_roll_back,
             starter_ci_state,
             starter_ci_open,
             starter_ci_close,
@@ -4009,6 +4108,8 @@ pub fn run() {
             set_knightwatch_mode,
             knightwatch_setup,
             install_knightwatch,
+            knightwatch_pulls,
+            knightwatch_review,
             set_replacements,
             set_bot_alias,
             set_sparkle,
