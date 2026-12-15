@@ -1,6 +1,7 @@
 // Chat state and actions: each project's thread, sending, and polling for replies.
 
 import { call, refreshProject, render, state, type GuestView } from "./app";
+import { SOON } from "./renderSoon";
 import type { AgentRequestState } from "./agentRequestLogic";
 import { agentActionError, requestActions } from "./agentRequestLogic";
 import type { Project, UiError } from "./logic";
@@ -110,7 +111,7 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
     const changed = noteBeads(projectId, beads);
     // Only this read can settle a reply's verdict; a queued successor may be fresher.
     const verdictReady = !beadsAgain.has(projectId) && chat.beadReadPending.delete(projectId);
-    if (changed || verdictReady) render();
+    if (changed || verdictReady) render(SOON);
   } catch {
     const where = state.projects.find((p) => p.id === projectId);
     if (where) forgetList(where);
@@ -207,7 +208,7 @@ export async function loadThreads(projects: Project[]) {
         }
       }),
   );
-  render();
+  render(SOON);
 }
 
 /**
