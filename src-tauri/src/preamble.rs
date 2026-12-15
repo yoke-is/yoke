@@ -1158,16 +1158,27 @@ mod tests {
         // Ready lessons are news, not a failure: kitchen pauses a command schedule after three failures.
         assert_eq!(
             improve_check(bead, idle, ""),
-            (0, "<ticket><improver><Scheduled check: ready retro beads\nlisted>\n".into())
+            (
+                0,
+                "<ticket><improver><Scheduled check: ready retro beads\nlisted>\n".into()
+            )
         );
-        assert_eq!(improve_check(bead, busy, ""), (0, String::new()), "one ticket at a time");
+        assert_eq!(
+            improve_check(bead, busy, ""),
+            (0, String::new()),
+            "one ticket at a time"
+        );
         assert_eq!(improve_check(bead, queued, ""), (0, String::new()));
         assert_eq!(
             improve_check(bead, r#"{"agents":[]}"#, "").0,
             2,
             "a kitchen without the improver is loud"
         );
-        assert_eq!(improve_check(bead, idle, "ticket").0, 2, "a failed ticket is loud");
+        assert_eq!(
+            improve_check(bead, idle, "ticket").0,
+            2,
+            "a failed ticket is loud"
+        );
         assert_eq!(improve_check("", idle, "bd").0, 2, "bd failing is loud");
         assert_eq!(
             improve_check("[]", idle, "jq").0,
