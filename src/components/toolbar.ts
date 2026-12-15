@@ -1,5 +1,5 @@
 import { availabilityControl } from "./availability";
-import { selectedProject, setMode, setView, state } from "../app";
+import { lastBuildView, selectedProject, setMode, setView, state } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { chat } from "../chat";
@@ -17,10 +17,6 @@ import { BotPlus, Hammer, MessageSquare, Monitor, PackageCheck, SquareKanban, Us
 import { readAloudSwitch } from "./readAloudSwitch";
 import { AGENT_CHAT_LOG_TITLE, agentChatLogOpen, toggleAgentChatLog } from "./agentChatLogPanel";
 import { memberAvatars } from "../room";
-
-type BuildView = "chat" | "board";
-/** Where Build returns to: the last of Chat and Board shown. */
-let lastBuild: BuildView = "chat";
 
 /** Shared by every view: the Concierge's mark + project, the Build | Deploy | Shipped tabs (Build
  *  holding Chat and Board), and the host's Invite people and Add agent. The Yoke logo stays in the sidebar. */
@@ -45,8 +41,9 @@ export function toolbar(): HTMLElement {
   const blocked = chat.blocked.get(p.id) ?? 0;
   const needs = needsYouTasks(p.id).length;
   const summary = [needs ? `${needs} task${needs === 1 ? " needs" : "s need"} you` : "", blocked ? `${blocked} blocked` : ""].filter(Boolean).join(", ");
-  const building = state.view === "chat" || state.view === "board";
-  if (building) lastBuild = state.view as BuildView;
+  // A guest is always on Build: main.ts shows them Chat for any view of the host's.
+  const view = state.role === "guest" && state.view !== "board" ? "chat" : state.view;
+  const building = view === "chat" || view === "board";
   const tab = (glyph: Icon, word: string, label: string, says: string, pressed: boolean, go: () => void, key?: string) => {
     // Each tab names itself: an icon alone is easy to miss.
     const b = button([icon(glyph), h("span", { class: "view-word" }, word)], go, "");
@@ -63,12 +60,12 @@ export function toolbar(): HTMLElement {
     if (blocked && !needs) b.append(h("span", { class: "badge waiting", "aria-hidden": "true" }, blocked > 99 ? "99+" : String(blocked)));
     return needs ? [b, needsYouCount(p.id, needs)] : [b];
   };
-  const build = tab(Hammer, "Build", building || !summary ? "Build" : `Build, ${summary}`, "Show Chat or Board", building, () => setView(lastBuild));
+  const build = tab(Hammer, "Build", building || !summary ? "Build" : `Build, ${summary}`, "Show Chat or Board", building, () => setView(lastBuildView()));
   toggle.append(...(building ? [build] : counted(build)));
   if (building) {
-    const sub = h("span", { class: "build-views", role: "group", "aria-label": "Build" });
-    sub.append(tab(MessageSquare, "Chat", "Chat", `Show the chat with ${conciergeName(p)}`, state.view === "chat", () => setView("chat"), "chat"));
-    sub.append(...counted(tab(SquareKanban, "Board", summary ? `Board, ${summary}` : "Board", `Show this project's task board${summary ? ` (${summary})` : ""}`, state.view === "board", () => setView("board"), "board")));
+    const sub = h("span", { class: "build-views", role: "group", "aria-label": "Build views" });
+    sub.append(tab(MessageSquare, "Chat", "Chat", `Show the chat with ${conciergeName(p)}`, view === "chat", () => setView("chat"), "chat"));
+    sub.append(...counted(tab(SquareKanban, "Board", summary ? `Board, ${summary}` : "Board", `Show this project's task board${summary ? ` (${summary})` : ""}`, view === "board", () => setView("board"), "board")));
     toggle.append(sub);
   }
   // Deploy and the products it shipped are the host's (D9).

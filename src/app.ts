@@ -126,7 +126,13 @@ export function setMode(mode: Mode) {
 export function setView(view: View) {
   state.view = view;
   localStorage.setItem("yoke.view", view);
+  if (view === "chat" || view === "board") localStorage.setItem("yoke.build", view);
   render();
+}
+
+/** Where Build returns to: the last of Chat and Board shown, kept across launches. */
+export function lastBuildView(): "chat" | "board" {
+  return globalThis.localStorage?.getItem("yoke.build") === "board" ? "board" : "chat";
 }
 
 export function showNotice(msg: string) {
