@@ -7,7 +7,8 @@ it("shows the price before the first deploy", () => {
   expect(packLine({ state: "down", paid_until: 9, price_credits: 1 }, false, date).text).toBe("Costs 1 credit for each 30 days it's up.");
 });
 it("says until when a live preview is paid for", () => {
-  expect(packLine({ state: "live", paid_until: 42, price_credits: 5 }, true, date).text).toBe("Paid through day 42, then 5 credits for each 30 days.");
+  // The relay's answer decides, even when this Mac's log has no deploy (another Mac deployed it).
+  for (const live of [true, false]) expect(packLine({ state: "live", paid_until: 42, price_credits: 5 }, live, date).text).toBe("Paid through day 42, then 5 credits for each 30 days.");
 });
 it("says why a preview is paused, whatever this Mac's log says", () => {
   for (const live of [true, false]) expect(packLine({ state: "paused", paid_until: 1, price_credits: 5 }, live, date)).toEqual({ text: "Paused: there weren't enough Yoke credits for its next 30 days, so its address shows a paused page. Deploy again once you have enough.", paused: true });
