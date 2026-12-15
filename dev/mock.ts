@@ -80,6 +80,8 @@ const savedAccounts: Record<string, unknown>[] = params.has("accounts")
       mockAccount("claude-default", "claude", "This Mac's Claude login", { email: "me@example.com", meter: meterOf(limitPct, 81), spend: spendOf }),
       ...(params.has("solo") ? [] : [mockAccount("01jwork", "claude", "work@example.com", { email: "work@example.com", meter: meterOf(12, 34), spend: params.has("spend") ? { used_percent: null, as_of: Math.floor(Date.now() / 1000) } : null })]),
       mockAccount("codex-default", "codex", "This Mac's Codex login"),
+      // `&dup`: a second sign-in to this Mac's login, flagged as a likely duplicate.
+      ...(params.has("dup") ? [mockAccount("01jdup", "claude", "Personal Max", { email: "me@example.com", duplicate_of: "This Mac's Claude login" })] : []),
     ]
   : [];
 // Updates: `?update=ready` (default), `?update=none` or `?update=error`; `?noauto=1` starts
@@ -1220,6 +1222,11 @@ mockIPC(async (cmd, args) => {
     case "set_auto_update":
       localStorage.setItem(AUTO_KEY, a.on ? "on" : "off");
       return a.on;
+    case "account_keep_duplicate": {
+      const acc = savedAccounts.find((x) => x.id === a.id);
+      if (acc) acc.duplicate_of = null;
+      return null;
+    }
     // Accounts: `dev/accounts.local.json` (a real `yoke-live accounts`, not in git), else none.
     case "accounts_list": {
       const r = await fetch(`/dev/accounts.local.json?t=${Date.now()}`).catch(() => null);
@@ -1569,6 +1576,11 @@ mockIPC(async (cmd, args) => {
           { name: "GitHub Actions", evidence: "Workflow candidate: Deploy search", candidate: true },
         ],
         instructions: null, warnings: [], needs_instructions: params.get("shipping") === "unknown",
+        knightwatch: params.get("shipping") === "unknown" ? [] : [
+          { pr: 131, state: "changes_requested", reviewed_sha: "c92d8104e1", at: "2026-12-14T09:12:00Z", current_head: "c92d8104e1", stale: false, unchecked: false, reasons: ["The final editor requested changes."], probes: ["The session token reaches the query log."] },
+          { pr: 129, state: "approved", reviewed_sha: "a18e490b77", at: "2026-12-13T17:40:00Z", current_head: "f03b2c19d4", stale: true, unchecked: false, reasons: [], probes: [] },
+          { pr: 127, state: "failed", reviewed_sha: "77d01e2a9c", at: "2026-12-13T11:05:00Z", current_head: null, stale: false, unchecked: false, reasons: ["Missing accepted output for aggregator."], probes: [] },
+        ],
       };
     default:
       throw { kind: "failed", message: `mock: no handler for ${cmd}` };

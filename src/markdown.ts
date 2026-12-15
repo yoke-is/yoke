@@ -1,6 +1,6 @@
 // A small, safe Markdown subset for chat messages: paragraphs, bullet and
 // numbered lists, tables, fenced code, headings (shown bold), bold, italic, inline
-// code and http(s) links. It produces a tree of plain strings, never HTML, so
+// code, http(s) links and bare domains such as yoke.is. It produces a tree of plain strings, never HTML, so
 // the renderer only ever creates text nodes: markup in a message shows as text.
 
 export type Inline =
@@ -43,10 +43,31 @@ type Bare = { href: string | null; length: number } | null;
 function bareUrlAt(scan: Scan, at: number): Bare {
   let r = scan.urls.get(at);
   if (r === undefined) {
-    r = findUrl(scan, at);
+    const c = scan.s[at] ?? "";
+    r = (c === "h" || c === "H" ? findUrl(scan, at) : null) ?? findDomain(scan, at);
     scan.urls.set(at, r);
   }
   return r;
+}
+
+/** Whether a bare URL or domain could start at `at`: cheap enough to ask at every character. */
+const mayStartBare = (s: string, at: number) => /[a-z0-9]/i.test(s[at] ?? "") && !DOMAIN_AFTER.test(s[at - 1] ?? " ");
+
+/**
+ * A bare domain such as `yoke.is` or `github.com/yoke-is/yoke` starting at `at`, linked to its
+ * https address. It must start a word that doesn't follow ".", "@", "/", "-" or "_" (so file
+ * paths, emails and parts of longer names stay text), and end in one of DOMAIN's endings.
+ */
+function findDomain(scan: Scan, at: number): Bare {
+  DOMAIN.lastIndex = at;
+  const host = DOMAIN.exec(scan.s);
+  if (!host) return null;
+  let end = at + host[0].length;
+  if (/[/?#]/.test(scan.s[end] ?? "")) end = scan.urlEnd[end] ?? end;
+  if (end - at > MAX_URL) return { href: null, length: end - at };
+  const shown = trimUrl(scan.s.slice(at, end));
+  const href = safeHref(`https://${shown}`);
+  return href ? { href, length: shown.length } : null;
 }
 
 function findUrl(scan: Scan, at: number): Bare {
@@ -63,18 +84,22 @@ function findUrl(scan: Scan, at: number): Bare {
     const bracket = s.indexOf("[", at + 8);
     return { href: null, length: Math.min(bracket === -1 ? end : bracket, Math.max(at + 8, trimEnd(scan, end))) - at };
   }
-  let url = s.slice(at, end);
+  const url = trimUrl(s.slice(at, end));
+  const href = /^https?:\/\/[^/?#]/i.test(url) ? safeHref(url) : null;
+  return href ? { href, length: url.length } : null;
+}
+
+/** `url` without trailing sentence punctuation or a closing bracket that has no opener inside. */
+function trimUrl(url: string): string {
   const n = { "(": 0, ")": 0, "[": 0, "]": 0 } as Record<string, number>;
   for (const c of url) if (c in n) n[c]++;
   for (;;) {
     const last = url.at(-1) ?? "";
     const unbalanced = (last === ")" && n["("] < n[")"]) || (last === "]" && n["["] < n["]"]);
-    if (!(TRAILING.test(last) || unbalanced)) break;
+    if (!(TRAILING.test(last) || unbalanced)) return url;
     if (last in n) n[last]--;
     url = url.slice(0, -1);
   }
-  const href = /^https?:\/\/[^/?#]/i.test(url) ? safeHref(url) : null;
-  return href ? { href, length: url.length } : null;
 }
 
 /** Where a run ending at `end` ends once trailing sentence punctuation is left off. */
@@ -92,6 +117,11 @@ const MAX_URL = 4096;
 const TRAILING = /[.,;:!?'*_~]/;
 // Typographic quotes, dashes and the ellipsis end a URL: in a real one they'd be percent-encoded.
 const URL_STOP = /[\s<>"`“”‘’«»…–—]/;
+// Common site endings. Ones that are also file extensions agents name (.app, .sh, .md, .rs, .py,
+// .so, .zip) are left out, so "Yoke.app" or "install.sh" stays text.
+const DOMAIN_ENDINGS = "com|org|net|io|is|ai|dev|co|me|bot|xyz|tech|cloud|info|biz|us|uk|ca|de|fr|eu|gg|tv|fm|ly|to|page|site|blog|news|edu|gov";
+const DOMAIN = new RegExp(`(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:${DOMAIN_ENDINGS})(?!\\.?[\\p{L}\\p{N}_-])`, "iuy");
+const DOMAIN_AFTER = /[\p{L}\p{N}.@/_\\-]/u;
 
 const FENCE = /^\s*(```|~~~)\s*([^\s`]*)/;
 const HEADING = /^\s{0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$/;
@@ -337,7 +367,7 @@ function closer(scan: Scan, start: number, delim: string): number {
       if (link) j += link.length - 1;
       continue;
     }
-    const bare = c === "h" || c === "H" ? bareUrlAt(scan, j) : null;
+    const bare = mayStartBare(s, j) ? bareUrlAt(scan, j) : null;
     if (bare) {
       j += bare.length - 1;
       continue;
@@ -404,7 +434,7 @@ export function parseInline(s: string, failed = new Map<string, number>(), autol
         continue;
       }
     }
-    const bare = autolink && (c === "h" || c === "H") ? bareUrlAt(scan, i) : null;
+    const bare = autolink && mayStartBare(s, i) ? bareUrlAt(scan, i) : null;
     if (bare) {
       const run = s.slice(i, i + bare.length);
       if (bare.href) {
