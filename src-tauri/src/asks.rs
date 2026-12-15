@@ -161,19 +161,23 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
     // higher up is old output. Claude Code's plan prompt draws a second rule between the plan's
     // closing dashes and the question: the prompt began above that one.
     let inside = |i: usize| {
+        if !rule(&screen[i]) {
+            return false;
+        }
+        // A rule with an odd number of dashed lines under it is between the dashes, in what the
+        // prompt asks about (a plan can hold one): it never starts the prompt. This counts on the
+        // plan holding no dashed line of its own; one under such a rule evens the count.
+        if screen[i + 1..first].iter().filter(|l| dashes(l)).count() % 2 == 1 {
+            return true;
+        }
         let above = screen[..i].iter().rev().find(|l| !l.trim().is_empty());
         let below = screen[i + 1..].iter().find(|l| !l.trim().is_empty());
         // With the dashes off screen too, it's the rule with only the question under it: a real
         // top has a header there.
-        // A rule with an odd number of dashed lines under it is between the dashes, in what the
-        // prompt asks about (a plan can hold one): it never starts the prompt.
-        let enclosed = screen[i + 1..first].iter().filter(|l| dashes(l)).count() % 2 == 1;
-        rule(&screen[i])
-            && (enclosed
-                || above.map_or_else(
-                    || below.is_some_and(|l| inner(l) == question),
-                    |l| dashes(l),
-                ))
+        above.map_or_else(
+            || below.is_some_and(|l| inner(l) == question),
+            |l| dashes(l),
+        )
     };
     let top = (0..first)
         .rfind(|&i| {
@@ -492,15 +496,16 @@ Proceed with the deploy?
     #[test]
     fn a_rule_inside_a_plan_is_not_the_prompts_top() {
         // Claude Code 2.1.347's plan prompt, captured 110 columns wide with the person's own
-        // settings (a ▔ top), for a plan that holds a line of 40 ─.
-        let (top, dashes, rule) = (
-            "▔".repeat(110),
-            format!("  {}", "╌".repeat(106)),
-            format!("  {}", "─".repeat(106)),
-        );
-        let steps: String = (1..=12).map(|i| format!("   {i}. step {i}\n")).collect();
-        let whole = lines(&format!(
-            "{top}
+        // settings (a ▔ top), for a plan that holds a line of 40 ─. With other settings the top
+        // is a ─ rule, which is known as a top: that screen, whole, keeps its options.
+        let plan = |top: &str| {
+            let (dashes, rule) = (
+                format!("  {}", "╌".repeat(106)),
+                format!("  {}", "─".repeat(106)),
+            );
+            let steps: String = (1..=12).map(|i| format!("   {i}. step {i}\n")).collect();
+            lines(&format!(
+                "{top}
    Ready to code?
    Here is Claude's plan:
 
@@ -523,15 +528,22 @@ Proceed with the deploy?
      2. Yes, manually approve edits
      3. Tell Claude what to change
         shift+tab to approve with this feedback",
-            body = "─".repeat(40),
-        ));
+                body = "─".repeat(40),
+            ))
+        };
         let claude = || Some("claude".to_string());
-        // Once the top is off screen, whatever is left of the plan can't be answered from here,
-        // above the plan's own rule or below it.
-        for from in 1..whole.len() - 6 {
-            let cut = prompt(&whole[from..]).unwrap().answerable(claude);
-            assert!(cut.options.is_empty(), "cut at {from}");
-            assert_eq!(cut.question, "Would you like to proceed?");
+        let whole = plan(&"─".repeat(110));
+        assert_eq!(prompt(&whole).unwrap().answerable(claude).options.len(), 3);
+        for whole in [whole, plan(&"▔".repeat(110))] {
+            // Every cut from just under the top down to the second rule (the question and its
+            // options stay on screen): whatever is left of the plan, above its own rule or below
+            // it, can't be answered from here.
+            let second = whole.iter().rposition(|l| super::rule(l)).unwrap();
+            for from in 1..=second {
+                let cut = prompt(&whole[from..]).unwrap().answerable(claude);
+                assert!(cut.options.is_empty(), "cut at {from}");
+                assert_eq!(cut.question, "Would you like to proceed?");
+            }
         }
     }
 
