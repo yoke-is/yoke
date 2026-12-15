@@ -32,7 +32,7 @@ if (params.has("members")) {
   rooms.set("01SEEDLOCAL", { online: true, hold: false, held: [], members: [...names.slice(0, n).map((name, i) => ({ id: `m${i}`, name, admitted: true })), { id: "mw", name: "Wren Ito", admitted: false }] });
 }
 const unreachable = params.has("unreachable");
-// `?slow=1`: kitchen_status takes 1.5s, to exercise late refreshes.
+// `?slow=1`: kitchen_status takes 1.5s, to exercise late refreshes, and add_project 4s.
 const slow = params.has("slow");
 const remoteLastSeen = Date.now() - 30 * 60_000;
 // Chat: a progress note after 2 s and the answer after 5 s; `?silent=1` never answers.
@@ -864,6 +864,7 @@ mockIPC(async (cmd, args) => {
       return p;
     }
     case "add_project": {
+      if (slow) await new Promise((r) => setTimeout(r, 4000));
       // On this Mac the project gets its own kitchen, named after its folder.
       const kitchen = a.folder.split("/").filter(Boolean).pop() ?? "project";
       const p: Project = { id: `01MOCK${Date.now()}`, name: a.name, folder: a.folder, kitchen: { host: a.host, name: kitchen } };
