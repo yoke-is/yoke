@@ -5,6 +5,7 @@
 // alone leaves Memory easy to miss, and an emergency control keeps its word. With the relay up it
 // also checks a two-digit needs-you count (?needs=12 adds tasks) and stepping through them,
 // whose controls drop below the chip and must stay inside the window.
+// With seven members (?members=7) their circles drop out whole, so they never push a control out.
 // Run: python3 scripts/check-ui.py -- node scripts/check-app-bar-fit.mjs [screenshot-prefix]
 // APP_BAR_WIDTHS=700,720,... overrides the window widths for a sweep. 1293 is the narrowest window
 // whose bar (1061px) shows the action buttons' words, the tightest fit.
@@ -13,12 +14,13 @@ import assert from 'node:assert/strict';
 const widths = process.env.APP_BAR_WIDTHS ? process.env.APP_BAR_WIDTHS.split(',').filter(Boolean).map(Number) : [760, 800, 900, 980, 1000, 1100, 1200, 1250, 1260, 1270, 1280, 1293, 1300, 1400, 1500];
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME ? { executablePath: process.env.CHROME } : {}) });
 try {
-  for (const [relay, variant] of [['down', ''], ['up', ''], ['up', 'ten'], ['up', 'stepping']]) {
+  for (const [relay, variant] of [['down', ''], ['up', ''], ['up', 'ten'], ['up', 'stepping'], ['up', 'members']]) {
     for (const width of widths) {
       const page = await browser.newPage({ viewport: { width, height: 700 } });
-      await page.goto(process.env.YOKE_MOCK_URL + `?silent=1&update=none${relay === 'up' ? '&relay=up' : ''}${variant ? '&needs=12' : ''}`);
+      await page.goto(process.env.YOKE_MOCK_URL + `?silent=1&update=none${relay === 'up' ? '&relay=up' : ''}${variant ? '&needs=12' : ''}${variant === 'members' ? '&members=7' : ''}`);
       await page.locator('.app-bar h1').waitFor({ state: 'attached' });
       await page.waitForTimeout(1500);
+      if (variant === 'members') await page.locator('.member-avatar').first().waitFor({ state: 'attached' });
       if (variant === 'stepping') {
         await page.click('.review-needs-you');
         await page.locator('.review-stepper').waitFor();
@@ -29,6 +31,8 @@ try {
         return {
           scroll: bar.scrollWidth,
           client: bar.clientWidth,
+          // How many member circles the row shows, and whether it cuts one part-way.
+          circles: ((row) => { const r = row?.getBoundingClientRect(); const on = [...(row?.querySelectorAll('.member-avatar') ?? [])].map((c) => c.getBoundingClientRect()).filter((c) => c.top < r.bottom - 1); return { shown: on.length, cut: on.some((c) => c.right > r.right + 0.5 || c.bottom > r.bottom + 0.5) }; })(bar.querySelector('.member-avatars')),
           name: bar.querySelector('h1').getBoundingClientRect().width,
           tabs: [...bar.querySelectorAll('.view-toggle button')].map((b) => b.getAttribute('aria-label')),
           words: [...bar.querySelectorAll('.view-toggle .view-word')].every(shown),
@@ -51,6 +55,10 @@ try {
         assert.ok(m.stepper.left >= 0 && m.stepper.right <= width, `${at}: the stepping controls run off the window (${Math.round(m.stepper.left)}–${Math.round(m.stepper.right)})`);
         assert.ok(m.stepper.top >= m.stepper.controlsBottom, `${at}: the stepping controls cover the bar's buttons`);
       }
+      if (variant === 'members') {
+        assert.ok(!m.circles.cut, `${at}: a member circle is cut off part-way`);
+        if (width >= 1200) assert.ok(m.circles.shown >= 3, `${at}: only ${m.circles.shown} member circles show`);
+      }
       assert.equal(m.invite, relay === 'up', `${at}: Invite people should show only with the relay up`);
       assert.ok(m.scroll <= m.client, `${at}: app bar content is ${m.scroll}px in ${m.client}px`);
       assert.ok(m.name > 0, `${at}: the project name is squeezed out`);
@@ -64,7 +72,7 @@ try {
       if (expectWords) assert.deepEqual(shownWords, expectWords, `${at}: words shown`);
       if (width >= 1000) assert.ok(m.words, `${at}: the view tabs lost their words`);
       if (width >= 1000) assert.ok(m.stopWord, `${at}: the emergency Stop lost its word`);
-      console.log(`${at}: app bar fits (${m.scroll}/${m.client}px), name ${Math.round(m.name)}px`);
+      console.log(`${at}: app bar fits (${m.scroll}/${m.client}px), name ${Math.round(m.name)}px${variant === 'members' ? `, ${m.circles.shown} member circles` : ''}`);
       await page.close();
     }
   }
