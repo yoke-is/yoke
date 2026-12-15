@@ -430,6 +430,27 @@ describe("messages that wait on the person's answer", () => {
     expect(askersWaiting([reply("gone", 3, ask)], HOST, new Set()).size).toBe(0);
   });
 
+  it("reads a thread once for every agent asked about it, until the thread, viewer or roster changes", () => {
+    // Each agent pill in the chat asks about the same thread; a long one is thousands of events.
+    let reads = 0;
+    const track = (events: ChatEvent[]) => new Proxy(events, { get: (t, k, r) => (typeof k === "string" && /^\d+$/.test(k) && reads++, Reflect.get(t, k, r)) });
+    const toCook: ChatEvent = { type: "sent", id: "c", at: 1, text: "q", to: "p", label: "app", cook: "app" };
+    const thread = track([toCook, reply("c", 2, ask)]);
+    expect([...askersWaiting(thread, HOST, new Set(["app"]))]).toEqual(["app"]);
+    const first = reads;
+    expect(first).toBeGreaterThan(0);
+    for (let i = 0; i < 5; i++) expect([...askersWaiting(thread, HOST, new Set(["app"]))]).toEqual(["app"]);
+    expect(reads).toBe(first);
+    // A changed thread (polls set a new array), viewer or roster is read again.
+    const answered = track([toCook, reply("c", 2, ask), sent("n", 3)]);
+    expect(askersWaiting(answered, HOST, new Set(["app"])).size).toBe(0);
+    const guest: Author = { id: "g", name: "Guest", role: "guest" };
+    expect([...askersWaiting(answered, guest, new Set(["app"]))]).toEqual(["app"]);
+    const before = reads;
+    expect([...askersWaiting(thread, HOST, new Set())]).toEqual(["app"]);
+    expect(reads).toBeGreaterThan(before);
+  });
+
   it("counts marked answers, posts and bot replies newer than the viewer's last message", () => {
     const posted: ChatEvent = { type: "posted", id: "o1", at: 5, file: "o1.md", text: ask };
     const bot: ChatEvent = { type: "bot", id: "b", at: 6, alias: "grok", role: "bot", from: "Grok", text: ask };

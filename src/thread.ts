@@ -362,8 +362,21 @@ export const CONCIERGE = "";
  * reply isn't an agent's in the panel, and an answer whose message isn't in the thread can't be
  * placed, so neither names anyone.
  */
-export function askersWaiting(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): Set<string> {
-  const to = new Map(events.flatMap((e) => (e.type === "sent" ? [[e.id, e.cook ?? CONCIERGE] as const] : [])));
+export function askersWaiting(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ReadonlySet<string> {
+  // Asked once per agent pill on every redraw. A thread is never changed in place (each poll
+  // sets a new array), so its last answer stands while the viewer and roster are the same.
+  const asked = JSON.stringify([viewer.id, viewer.name, viewer.role, [...reachable].sort()]);
+  const last = askedOf.get(events);
+  if (last?.asked === asked && last.length === events.length) return last.who;
+  const who = scanAskers(events, viewer, reachable);
+  askedOf.set(events, { asked, length: events.length, who });
+  return who;
+}
+
+const askedOf = new WeakMap<ChatEvent[], { asked: string; length: number; who: ReadonlySet<string> }>();
+
+function scanAskers(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): Set<string> {
+  const to =new Map(events.flatMap((e) => (e.type === "sent" ? [[e.id, e.cook ?? CONCIERGE] as const] : [])));
   const who = new Set<string>();
   for (const e of waitingAsks(events, viewer, reachable)) {
     if (e.type === "posted") who.add(CONCIERGE);
