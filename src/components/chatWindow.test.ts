@@ -98,3 +98,46 @@ it("keeps an old Concierge question that still needs the person on screen", asyn
   expect(view.querySelector('[data-msg^="old-question"]')).not.toBeNull();
   expect(view.querySelector(".chat-earlier")?.textContent).toBe("Show 10 earlier (10 more)");
 });
+
+it("keeps the reader's place after Show earlier once pictures above finish decoding (WebKit decodes them late)", async () => {
+  const { chat } = await import("../chat");
+  const { chatView, dropScrollers } = await import("./chatView");
+  dropScrollers(new Set());
+  const turns = thread(250);
+  turns[300] = { ...turns[300], text: "![pic](yoke-image:01T.0.0.100.1320.744)" } as (typeof turns)[number];
+  chat.threads.set("w", turns);
+  const decode = vi.spyOn(HTMLImageElement.prototype, "decode");
+  const check = async (scrolledMeanwhile: boolean) => {
+    let decoded!: () => void;
+    const decoding = new Promise<void>((resolve) => { decoded = resolve; });
+    decode.mockImplementation(() => decoding);
+    dropScrollers(new Set());
+    const first = chatView(p as never);
+    document.body.replaceChildren(first);
+    const el = first.querySelector<HTMLElement>(".thread")!;
+    let height = 1000;
+    let top = 0;
+    Object.defineProperty(el, "scrollHeight", { configurable: true, get: () => height });
+    Object.defineProperty(el, "scrollTop", { configurable: true, get: () => top, set: (v: number) => (top = v) });
+    await Promise.resolve();
+    el.scrollTop = 0;
+    el.querySelector<HTMLButtonElement>(".chat-earlier")!.click();
+    height = 2000;
+    document.body.replaceChildren(chatView(p as never));
+    expect(el.querySelector(".message-image.sized img")).not.toBeNull();
+    await Promise.resolve();
+    expect(el.scrollTop).toBe(1000);
+    // The stand-ins above take their height only now.
+    height = 2900;
+    if (scrolledMeanwhile) el.scrollTop = 400;
+    decoded();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    return el.scrollTop;
+  };
+  try {
+    expect(await check(false)).toBe(1900);
+    expect(await check(true)).toBe(400);
+  } finally {
+    decode.mockRestore();
+  }
+});
