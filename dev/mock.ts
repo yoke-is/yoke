@@ -163,6 +163,14 @@ async function beads(): Promise<unknown[]> {
   if (r && r.ok && (r.headers.get("content-type") ?? "").includes("json")) return r.json();
   return hooli ? [...HOOLI_BEADS, ...NEEDS_BEADS] : SAMPLE_BEADS;
 }
+/** The local list's version, as the backend gives one when asked with `known`: the dump's
+ *  ETag (no read of the file), or the built-in set itself, plus the priorities set here. */
+async function beadsVersion(): Promise<string> {
+  const r = await fetch("/dev/beads.local.json", { method: "HEAD", cache: "no-store" }).catch(() => null);
+  const dump = r && r.ok && (r.headers.get("content-type") ?? "").includes("json");
+  const list = dump ? `${r.headers.get("etag") ?? Date.now()}` : JSON.stringify(hooli ? [...HOOLI_BEADS, ...NEEDS_BEADS] : SAMPLE_BEADS);
+  return `${list}|${JSON.stringify([...priorities])}`;
+}
 const SAMPLE_BEADS: Record<string, unknown>[] = [
   { id: "yoke-7k2", title: "Voice composer", status: "open", issue_type: "epic" },
   { id: "yoke-7k2.1", title: "Capture the mic at 16 kHz mono", status: "closed", issue_type: "task", parent: "yoke-7k2", assignee: "eng1" },
@@ -1028,10 +1036,15 @@ mockIPC(async (cmd, args) => {
       if (remoteSample(a.id)) return remoteTasks;
       if (find(a.id)?.kitchen.host !== "local") throw { kind: "failed", message: "command failed: bd list: Error: no beads database found" };
       if (a.id === SHARED) return sharedBeads().map((b) => bead(b as Record<string, unknown>));
-      return (await beads()).map((b) => {
-        const x = b as Record<string, unknown>;
-        return bead(priorities.has(String(x.id)) ? { ...x, priority: priorities.get(String(x.id)) } : x);
-      });
+      {
+        const version = typeof a.known === "string" ? await beadsVersion() : null;
+        if (version !== null && version === a.known) return { version };
+        const list = (await beads()).map((b) => {
+          const x = b as Record<string, unknown>;
+          return bead(priorities.has(String(x.id)) ? { ...x, priority: priorities.get(String(x.id)) } : x);
+        });
+        return version === null ? list : { version, beads: list };
+      }
     case "bead_set_priority":
       priorities.set(a.bead, Number(a.priority));
       return null;

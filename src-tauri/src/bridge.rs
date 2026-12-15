@@ -3069,7 +3069,8 @@ case "$1" in
   fail255) echo boom >&2; exit 255 ;;
   eatstdin) cat >/dev/null; exit 255 ;;
   exit96) exit 96 ;;
-  list) pwd; echo '[{{"id":"r-1","title":"Remote bead","status":"in_progress","issue_type":"task"}}]' ;;
+  list) [ -e {dir}/list.json ] && exec cat {dir}/list.json
+    pwd; echo '[{{"id":"r-1","title":"Remote bead","status":"in_progress","issue_type":"task"}}]' ;;
 esac
 "#,
                     log = sh_quote(log.to_str().unwrap()),
@@ -4823,6 +4824,56 @@ esac
         crate::beads::list(&rig.bridge, &p).unwrap();
         crate::beads::list(&rig.bridge, &p).unwrap();
         assert_eq!(lists(), 10, "a redirected store isn't the one read here");
+    }
+
+    #[test]
+    fn a_caller_holding_the_current_list_is_told_it_is_unchanged() {
+        let rig = Rig::new();
+        let folder = rig.dir.path().join("proj");
+        let noms = folder.join(".beads/embeddeddolt/proj/.dolt/noms");
+        fs::create_dir_all(&noms).unwrap();
+        fs::write(noms.join("manifest"), "root-1").unwrap();
+        let embedded = r#"{"backend":"dolt","dolt_mode":"embedded"}"#;
+        fs::write(folder.join(".beads/metadata.json"), embedded).unwrap();
+        let p = rig.project(LOCAL, "chef", folder.to_str().unwrap());
+        let since = |known: Option<&str>| crate::beads::list_since(&rig.bridge, &p, known).unwrap();
+
+        let (version, beads) = since(None);
+        assert_eq!(beads.unwrap().len(), 1, "no version held: the list");
+        let (again, beads) = since(Some(&version));
+        assert_eq!(
+            (again.as_str(), beads),
+            (version.as_str(), None),
+            "unchanged: no list"
+        );
+        let (_, beads) = since(Some("an older version"));
+        assert_eq!(beads.unwrap().len(), 1, "an older version gets the list");
+
+        // A write: the store changes, bd runs, and its new answer is a new version.
+        fs::write(
+            rig.dir.path().join("list.json"),
+            r#"[{"id":"r-1","title":"Renamed","status":"open","issue_type":"task"}]"#,
+        )
+        .unwrap();
+        fs::write(noms.join("manifest"), "root-2").unwrap();
+        let (next, beads) = since(Some(&version));
+        assert_ne!(next, version);
+        assert_eq!(
+            beads.unwrap()[0].title,
+            "Renamed",
+            "a change reaches the caller at once"
+        );
+        assert_eq!(since(Some(&next)).1, None);
+
+        // The store changed but bd's answer didn't: still the same list.
+        fs::write(noms.join("manifest"), "root-3").unwrap();
+        assert_eq!(since(Some(&next)), (next.clone(), None));
+
+        // A remote project runs bd every time, and the same answer is still 'unchanged'.
+        let remote = rig.project("box", "chef", folder.to_str().unwrap());
+        let (v, _) = crate::beads::list_since(&rig.bridge, &remote, None).unwrap();
+        let (_, beads) = crate::beads::list_since(&rig.bridge, &remote, Some(&v)).unwrap();
+        assert_eq!(beads, None);
     }
 
     #[test]
