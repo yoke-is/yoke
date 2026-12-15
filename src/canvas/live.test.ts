@@ -60,9 +60,12 @@ describe("a guest's live canvas tab", () => {
       const editing = guestPanel(call, "yoke-8", "c1");
       expect(editing.link.viewOnly).toBe(false);
       await editing.initial();
+      const box2: El = { ...box, id: "box2" };
+      editing.link.edit([box2], {});
+      expect(scene(editing)).toEqual([box2]);
       guestViewer(true);
       editing.link.edit([box], {});
-      expect(scene(editing)).toEqual([]);
+      expect(scene(editing)).toEqual([box2]);
     } finally {
       guestViewer(false);
     }
