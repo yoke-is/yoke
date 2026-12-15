@@ -1,0 +1,146 @@
+// The one read-aloud player: one reply at a time, its paragraphs in order. Starting another
+// reply, Stop or Escape ends the current one. Its state (which reply, which paragraph, which
+// word) drives the Listen buttons and the follow-along highlight.
+import { prepareSpeech, type SpokenParagraph } from "./prepare";
+import type { MeterReason, SpeakHandlers, Speaker, SpeechMeter } from "./speaker";
+import { AI_OFF_NOTICE, CREDITS_UNREADABLE_NOTICE, NO_CREDITS_NOTICE } from "../aiSettings";
+import { PLAY_FAILED_NOTICE, TOO_LONG_NOTICE } from "./charge";
+
+export type PlayerStatus = "idle" | "charging" | "playing" | "refused" | "error";
+
+export type PlayerState = {
+  /** The reply being read, or the one a refusal or error is about. */
+  key: string | null;
+  status: PlayerStatus;
+  paragraphs: SpokenParagraph[];
+  paragraph: number;
+  word: { start: number; len: number } | null;
+  /** What to tell the person when a reading couldn't start or broke off. */
+  notice: string | null;
+};
+
+export const NOTICES: Record<MeterReason | "failed", string> = {
+  ai_off: AI_OFF_NOTICE,
+  no_credits: NO_CREDITS_NOTICE,
+  unavailable: CREDITS_UNREADABLE_NOTICE,
+  too_long: TOO_LONG_NOTICE,
+  // The charge is spent when speech fails partway, so the failure is always said.
+  failed: PLAY_FAILED_NOTICE,
+};
+
+export type Voice = { voice: string | null; rate: number };
+/** `voice` is read before each paragraph, so a voice or speed changed mid-reply applies from the
+ *  next one. Without it, the speaker's default voice at normal speed. */
+export type PlayOptions = { voice?: () => Voice };
+const DEFAULT_VOICE = (): Voice => ({ voice: null, rate: 1 });
+
+export type Player = {
+  readonly state: PlayerState;
+  play(key: string, body: Element, options?: PlayOptions): Promise<void>;
+  stop(): void;
+  subscribe(fn: (s: PlayerState) => void): () => void;
+  /** Escape stops a reading; returns the unbind. */
+  bindKeys(target: Document): () => void;
+};
+
+export const IDLE: PlayerState = { key: null, status: "idle", paragraphs: [], paragraph: 0, word: null, notice: null };
+
+/** Spoken length in characters (code points), as the meter charges it. */
+const chars = (ps: SpokenParagraph[]) => ps.reduce((n, p) => n + [...p.text].length, 0);
+
+export function createPlayer({ speaker, meter }: { speaker: Speaker; meter: SpeechMeter }): Player {
+  let state: PlayerState = IDLE;
+  // Each play or stop starts a new generation; events and answers from an older one are dropped.
+  let generation = 0;
+  const listeners = new Set<(s: PlayerState) => void>();
+  const set = (next: PlayerState) => {
+    state = next;
+    for (const fn of [...listeners]) fn(state);
+  };
+
+  const halt = () => {
+    generation++;
+    if (state.status === "playing" || state.status === "charging") speaker.stop();
+  };
+
+  function speakFrom(gen: number, index: number, voiceOf: () => Voice) {
+    if (gen !== generation) return;
+    if (index >= state.paragraphs.length) {
+      set(IDLE);
+      return;
+    }
+    set({ ...state, status: "playing", paragraph: index, word: null });
+    const fail = () => {
+      if (gen !== generation) return;
+      generation++;
+      speaker.stop();
+      set({ ...state, status: "error", word: null, notice: NOTICES.failed });
+    };
+    const on: SpeakHandlers = {
+      word: (start, len) => {
+        if (gen === generation && state.paragraph === index) set({ ...state, word: { start, len } });
+      },
+      done: () => {
+        if (gen === generation && state.paragraph === index) speakFrom(gen, index + 1, voiceOf);
+      },
+      error: (message) => {
+        console.error("read aloud", message);
+        fail();
+      },
+    };
+    try {
+      const last = index === state.paragraphs.length - 1;
+      const { voice, rate } = voiceOf();
+      speaker.speak({ text: state.paragraphs[index].text, voice, rate, reply: state.key ?? "", last }, on);
+    } catch (err) {
+      console.error("read aloud", err);
+      fail();
+    }
+  }
+
+  const api: Player = {
+    get state() {
+      return state;
+    },
+    async play(key, body, options = {}) {
+      halt();
+      const gen = generation;
+      const paragraphs = prepareSpeech(body);
+      if (!paragraphs.length) {
+        set(IDLE);
+        return;
+      }
+      set({ ...IDLE, key, status: "charging", paragraphs });
+      let reply;
+      try {
+        reply = await meter.authorize({ speaker: speaker.id, operation: "read_reply", chars: chars(paragraphs), reply: key });
+      } catch (err) {
+        console.error("read aloud charge", err);
+        reply = { ok: false, reason: "unavailable" } as const;
+      }
+      if (gen !== generation) return;
+      if (!reply.ok) {
+        set({ ...state, status: "refused", notice: reply.reason === "stopped" ? reply.notice : NOTICES[reply.reason] });
+        return;
+      }
+      speakFrom(gen, 0, options.voice ?? DEFAULT_VOICE);
+    },
+    stop() {
+      halt();
+      set(IDLE);
+    },
+    subscribe(fn) {
+      listeners.add(fn);
+      return () => void listeners.delete(fn);
+    },
+    bindKeys(target) {
+      // Only while reading, and not when something else already handled this Escape.
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key === "Escape" && !e.defaultPrevented && (state.status === "playing" || state.status === "charging")) api.stop();
+      };
+      target.addEventListener("keydown", onKey);
+      return () => target.removeEventListener("keydown", onKey);
+    },
+  };
+  return api;
+}

@@ -1,0 +1,99 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+// @ts-expect-error: plain .mjs script without type declarations
+import { authorizeUrl, checkSecret, checkTarget, claims, CLERK_JS_MAJOR, probeVerdict, SCOPES, verdict, waiveCaptcha, withTestingToken } from "./clerk-sign-in-e2e.mjs";
+
+const jwt = (body: string) => ["h", Buffer.from(body).toString("base64url"), "s"].join(".");
+
+describe("clerk sign-in e2e harness", () => {
+  it("builds the authorize URL the way auth.rs does", () => {
+    const url = new URL(authorizeUrl("https://x.clerk.accounts.dev", "cid", "http://127.0.0.1:5/callback", "ch", "st"));
+    expect(url.origin + url.pathname).toBe("https://x.clerk.accounts.dev/oauth/authorize");
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      response_type: "code",
+      client_id: "cid",
+      redirect_uri: "http://127.0.0.1:5/callback",
+      scope: SCOPES,
+      code_challenge: "ch",
+      code_challenge_method: "S256",
+      state: "st",
+    });
+  });
+
+  it("asks for the scopes auth.rs asks for", () => {
+    const rs = readFileSync(new URL("../src-tauri/src/auth.rs", import.meta.url), "utf8");
+    expect(rs).toMatch(/const SCOPES: &str = "([^"]*)";/);
+    expect(rs.match(/const SCOPES: &str = "([^"]*)";/)?.[1]).toBe(SCOPES);
+  });
+
+  const ok = { relay: "https://relay-staging.yoke.is", issuer: "https://x.clerk.accounts.dev", email: "a+clerk_test@example.com" };
+
+  it("accepts staging, a dev Clerk instance and a test-mode address", () => {
+    expect(() => checkTarget(ok)).not.toThrow();
+    expect(() => checkTarget({ ...ok, relay: "http://127.0.0.1:8787" })).not.toThrow();
+    expect(() => checkTarget({ ...ok, email: "qa1+clerk_test_s1@example.com" })).not.toThrow();
+  });
+
+  it("refuses any other relay, including lookalikes", () => {
+    for (const relay of ["https://relay.yoke.is", "https://relay-staging.yoke.is.evil.com", "http://relay-staging.yoke.is", "http://localhost:8787"])
+      expect(() => checkTarget({ ...ok, relay })).toThrow(/refusing relay/);
+  });
+
+  it("refuses a production Clerk issuer and addresses that are not test-mode", () => {
+    expect(() => checkTarget({ ...ok, issuer: "https://clerk.yoke.is" })).toThrow(/development instance/);
+    for (const email of ["someone@example.com", "a@x+clerk_test.com", "foo@x.com+clerk_test"])
+      expect(() => checkTarget({ ...ok, email })).toThrow(/test-mode/);
+  });
+
+  it("probes without a test address, since it signs no one in", () => {
+    expect(() => checkTarget({ ...ok, email: undefined }, "probe")).not.toThrow();
+    expect(() => checkTarget({ ...ok, email: undefined })).toThrow(/test-mode/);
+    expect(() => checkTarget({ ...ok, relay: "https://relay.yoke.is", email: undefined }, "probe")).toThrow(/refusing relay/);
+  });
+
+  it("passes a probe only on the relay's own sign-in page with the Clerk JS major the page asks for", () => {
+    const page = readFileSync(new URL("../relay/src/sign-in.ts", import.meta.url), "utf8");
+    const major = page.match(/@clerk\/clerk-js@(\d+)\//)?.[1];
+    expect(CLERK_JS_MAJOR).toBe(Number(major));
+    const relay = "https://relay-staging.yoke.is";
+    const good = { url: `${relay}/sign-in?redirect_url=x`, relay, title: "Sign up or log in · Yoke", clerk: `${major}.50.1` };
+    expect(probeVerdict(good)).toEqual({ pass: true, why: `Yoke sign-in page with clerk-js ${major}.50.1` });
+    for (const bad of [
+      { ...good, url: "https://accepted-rattler-8017.accounts.dev/sign-in?redirect_url=x" },
+      { ...good, url: `${relay}/join/abc` },
+      { ...good, title: "Sign in" },
+      { ...good, clerk: undefined },
+      { ...good, clerk: `${Number(major) - 1}.9.0` },
+    ]) expect(probeVerdict(bad).pass, JSON.stringify(bad)).toBe(false);
+  });
+
+  it("reads JWT claims and leaves opaque or broken tokens alone", () => {
+    expect(claims(jwt('{"org_id":"org_1"}'))).toEqual({ org_id: "org_1" });
+    expect(claims("opaque")).toBeNull();
+    expect(claims(jwt("not json"))).toBeNull();
+  });
+
+  it("verdict passes only a token that names an organization", () => {
+    expect(verdict(claims(jwt('{"org_id":"org_1"}'))).pass).toBe(true);
+    expect(verdict(claims(jwt('{"sub":"user_1"}')))).toEqual({ pass: false, why: expect.stringMatching(/Project access is not ready yet/) });
+    expect(verdict(null).pass).toBe(false);
+  });
+
+  it("adds a testing token to Frontend API calls, keeping their own parameters", () => {
+    const u = new URL(withTestingToken("https://x.clerk.accounts.dev/v1/client/sign_ups?_clerk_js_version=6.0.0", "tok"));
+    expect(u.searchParams.get("__clerk_testing_token")).toBe("tok");
+    expect(u.searchParams.get("_clerk_js_version")).toBe("6.0.0");
+  });
+
+  it("mints testing tokens only with a development secret key", () => {
+    expect(() => checkSecret("sk_test_abc")).not.toThrow();
+    for (const key of ["sk_live_abc", "", undefined]) expect(() => checkSecret(key)).toThrow(/development instance/);
+  });
+
+  it("waives only a refused bot check, in the response or the client, and leaves other text alone", () => {
+    expect(JSON.parse(waiveCaptcha('{"response":{"captcha_bypass":false,"id":"x"}}'))).toEqual({ response: { captcha_bypass: true, id: "x" } });
+    expect(JSON.parse(waiveCaptcha('{"client":{"captcha_bypass":false}}'))).toEqual({ client: { captcha_bypass: true } });
+    const unchanged = ['{"response":{"captcha_bypass":true}}', '{"response":{"id":"x"}}', "not json", "null"];
+    for (const body of unchanged) expect(waiveCaptcha(body)).toBe(body);
+  });
+});

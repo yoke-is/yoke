@@ -10,66 +10,145 @@ export async function ensureOrganization(clerk) {
   return org.id;
 }
 
-// The hosted email-code page uses Clerk's browser SDK; it never receives backend credentials.
-export async function beginEmail(clerk, email) {
+/** Clerk's bot protection: run the challenge script Clerk names, then submit its proof.
+ *  Clerk's own UI does this in a modal; this page loads only the headless SDK. */
+export async function passProtectCheck(resource, container, load = (url) => import(url)) {
+  const check = resource?.protectCheck;
+  if (!check) return resource;
+  let url;
+  try { url = new URL(check.sdkUrl); } catch { throw new Error('protect_check_invalid_sdk_url'); }
+  // The page's CSP allows these scripts from port 443 only.
+  if (url.protocol !== 'https:' || url.port || url.username || url.password || !url.hostname.endsWith('.protect.clerk.com'))
+    throw new Error('protect_check_invalid_sdk_url');
+  if (!container) throw new Error('protect_check_no_container');
+  // Like Clerk's own UI, keep the container laid out (a challenge widget may measure it), so visibility requests are
+  // ignored, and remove the widget once the script resolves, which it does only when its proof is final.
+  let proofToken;
   try {
-    const attempt = await clerk.client.signIn.create({ identifier: email });
-    const factor = attempt.supportedFirstFactors?.find((f) => f.strategy === 'email_code');
-    if (!factor) throw new Error('email_code_unavailable');
-    await attempt.prepareFirstFactor({ strategy: 'email_code', emailAddressId: factor.emailAddressId });
-    return { kind: 'sign_in', attempt };
-  } catch (error) {
+    const run = (await load(url.href))?.default;
+    if (typeof run !== 'function') throw new Error('protect_check_invalid_script');
+    proofToken = await run(container, { token: check.token, uiHints: check.uiHints, setWidgetVisible: () => {} });
+  } finally { container.replaceChildren(); }
+  return resource.submitProtectCheck({ proofToken });
+}
+
+// The hosted email-code page uses Clerk's browser SDK; it never receives backend credentials.
+export async function beginEmail(clerk, email, { container, load } = {}) {
+  let created;
+  try { created = await clerk.client.signIn.create({ identifier: email }); }
+  catch (error) {
     if (!error?.errors?.some((e) => e.code === 'form_identifier_not_found')) throw error;
-    const attempt = await clerk.client.signUp.create({ emailAddress: email });
+    const attempt = await passProtectCheck(await clerk.client.signUp.create({ emailAddress: email }), container, load);
     await attempt.prepareEmailAddressVerification({ strategy: 'email_code' });
     return { kind: 'sign_up', attempt };
   }
+  const attempt = await passProtectCheck(created, container, load);
+  const factor = attempt.supportedFirstFactors?.find((f) => f.strategy === 'email_code');
+  if (!factor) throw new Error('email_code_unavailable');
+  await attempt.prepareFirstFactor({ strategy: 'email_code', emailAddressId: factor.emailAddressId });
+  return { kind: 'sign_in', attempt };
 }
 
-export async function verifyEmail(flow, code) {
-  return flow.kind === 'sign_in'
-    ? flow.attempt.attemptFirstFactor({ strategy: 'email_code', code })
-    : flow.attempt.attemptEmailAddressVerification({ code });
+export async function verifyEmail(flow, code, { container, load } = {}) {
+  const result = flow.kind === 'sign_in'
+    ? await flow.attempt.attemptFirstFactor({ strategy: 'email_code', code })
+    : await flow.attempt.attemptEmailAddressVerification({ code });
+  return passProtectCheck(result, container, load);
 }
 
-/** A hosted login may resume only this desktop client's authorization on its configured issuer. */
+/** The authorization to resume. Yoke sends it as `resume`: a development Clerk instance acts on
+ *  a `redirect_url` naming its own authorize URL before this page renders. */
+export function resumeParam(search) {
+  const query = new URLSearchParams(search);
+  return query.get('resume') ?? query.get('redirect_url');
+}
+
+/** Clerk's account portal for an issuer: <app>.accounts.dev for a development instance, accounts.<domain> otherwise. */
+function accountPortal(issuer) {
+  const host = new URL(issuer).hostname;
+  const dev = /^([a-z0-9-]+)\.clerk\.accounts\.dev$/.exec(host);
+  if (dev) return `https://${dev[1]}.accounts.dev`;
+  return host.startsWith('clerk.') ? `https://accounts.${host.slice('clerk.'.length)}` : null;
+}
+
+/** A hosted login may resume only this client's authorization, back to the desktop app's loopback
+ *  callback or the iPhone app's URL scheme, at one of the places Clerk sends it from: the issuer's
+ *  authorize endpoints, or the consent page on the issuer's account portal. */
 export function resumeUrl(value, issuer, client) {
   if (!value) return null;
-  const url = new URL(value);
-  if (url.username || url.password || url.origin !== new URL(issuer).origin || url.pathname !== '/oauth/authorize' ||
-      url.searchParams.get('client_id') !== client || url.searchParams.get('response_type') !== 'code')
+  let url;
+  try { url = new URL(value); } catch { throw new Error('invalid_resume'); }
+  const origin = new URL(issuer).origin;
+  const allowed = url.origin === origin
+    ? url.pathname === '/oauth/authorize' || url.pathname === '/oauth/authorize-with-immediate-redirect'
+    : url.origin === accountPortal(issuer) && url.pathname === '/oauth-consent';
+  const one = (name) => { const values = url.searchParams.getAll(name); return values.length === 1 ? values[0] : null; };
+  // The desktop app's loopback listener (RFC 8252), on whichever port it was given.
+  const loopback = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/callback$/.exec(one('redirect_uri') ?? '');
+  const returnsToApp = (loopback && Number(loopback[1]) <= 65535) || one('redirect_uri') === 'is.yoke.ios:/oauth/callback';
+  if (!allowed || url.protocol !== 'https:' || url.username || url.password ||
+      !client || one('client_id') !== client || one('response_type') !== 'code' || !returnsToApp ||
+      // The authorize endpoints redirect only to a registered redirect_uri; the consent page is a web page that could follow one.
+      (url.pathname === '/oauth-consent' && url.searchParams.has('redirect_url')))
     throw new Error('invalid_resume');
   return url.href;
 }
 
+/** A short code for the console: Clerk's own error code, or one of this page's codes. Never a body. */
+export function errorCode(error) {
+  const code = error?.errors?.[0]?.code ?? (error instanceof Error ? error.message : undefined);
+  return typeof code === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(code) ? code : 'unknown';
+}
+
+/** Set just before this page sends the person on, so Clerk's bounce straight back here continues
+ *  without asking again. It is used once, for the same session, within two minutes. */
+const CONTINUE = 'yoke-sign-in-continue';
+function rememberContinue(clerk) {
+  try { sessionStorage.setItem(CONTINUE, JSON.stringify({ session: clerk.session?.id, at: Date.now() })); } catch { /* storage off: ask as before */ }
+}
+function takeContinue(clerk) {
+  let saved = null;
+  try { saved = JSON.parse(sessionStorage.getItem(CONTINUE) ?? 'null'); sessionStorage.removeItem(CONTINUE); } catch { return false; }
+  return !!clerk.session?.id && saved?.session === clerk.session.id && Date.now() - saved.at < 120000;
+}
+
 export function mountExistingSession(clerk, config, root = document) {
-  const next = resumeUrl(new URLSearchParams(location.search).get('redirect_url'), config.issuer, config.client);
+  const next = resumeUrl(resumeParam(location.search), config.issuer, config.client);
   const previous = root.querySelector('form'), form = previous.cloneNode(false);
   previous.replaceWith(form);
   const button = root.createElement('button'); button.type = 'submit'; button.textContent = 'Continue'; form.append(button);
-  root.querySelector('h1').textContent = `Continue as ${clerk.user.firstName || clerk.user.fullName || 'your signed-in account'}`;
+  const who = clerk.user.firstName || clerk.user.fullName || clerk.user.primaryEmailAddress?.emailAddress;
+  root.querySelector('h1').textContent = `Continue as ${who || 'your signed-in account'}`;
   const previousToggle = root.querySelector('.switch'), toggle = previousToggle.cloneNode(false);
   toggle.textContent = 'Use a different account'; previousToggle.replaceWith(toggle);
   const error = root.querySelector('[role="alert"]');
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault(); if (button.disabled) return;
+  const go = async (pressed) => {
+    if (button.disabled) return;
     button.disabled = true; error.textContent = '';
-    try { await ensureOrganization(clerk); await clerk.redirectWithAuth(next ?? config.home); }
+    try {
+      await ensureOrganization(clerk);
+      // An automatic continue never re-arms itself, so a bounce that keeps coming back stops at this screen.
+      if (pressed) rememberContinue(clerk);
+      await clerk.redirectWithAuth(next ?? config.home);
+    }
     catch { error.textContent = 'Could not prepare project access. Try again or use a different account.'; }
     finally { button.disabled = false; }
-  });
+  };
+  form.addEventListener('submit', (event) => { event.preventDefault(); go(true); });
   toggle.addEventListener('click', async (event) => {
     event.preventDefault();
     try { await clerk.signOut({ redirectUrl: location.href }); }
     catch { error.textContent = 'Could not switch accounts. Try again.'; }
   });
+  if (takeContinue(clerk)) go(false);
 }
 
 export function mountEmailPage(clerk, config, root = document) {
   const form = root.querySelector('form'), heading = root.querySelector('h1');
   const toggle = root.querySelector('.switch'), error = root.querySelector('[role="alert"]');
+  const protect = { container: root.querySelector('#clerk-protect-check') };
   let flow = null, result = null, busy = false, signingUp = true, names = false;
-  const next = resumeUrl(new URLSearchParams(location.search).get('redirect_url'), config.issuer, config.client);
+  const next = resumeUrl(resumeParam(location.search), config.issuer, config.client);
   const button = () => form.querySelector('button[type="submit"]');
   const field = (text, name, attrs = {}) => {
     const label = root.createElement('label'); label.textContent = text;
@@ -88,6 +167,7 @@ export function mountEmailPage(clerk, config, root = document) {
         error.textContent = 'Could not prepare project access. Try again or use a different account.';
         return;
       }
+      rememberContinue(clerk);
       await clerk.redirectWithAuth(next ?? config.home); return;
     }
     const missing = value.missingFields ?? [];
@@ -110,16 +190,17 @@ export function mountEmailPage(clerk, config, root = document) {
     try {
       const data = new FormData(form);
       if (names) {
-        await finish(await result.update({ firstName: data.get('first_name') || undefined, lastName: data.get('last_name') || undefined }));
+        await finish(await passProtectCheck(await result.update({ firstName: data.get('first_name') || undefined, lastName: data.get('last_name') || undefined }), protect.container, protect.load));
       } else if (flow) {
-        await finish(await verifyEmail(flow, String(data.get('code'))));
+        await finish(await verifyEmail(flow, String(data.get('code')), protect));
       } else {
-        flow = await beginEmail(clerk, String(data.get('email')).trim());
+        flow = await beginEmail(clerk, String(data.get('email')).trim(), protect);
         heading.textContent = 'Check your email';
         form.replaceChildren(field('Verification code', 'code', { inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]{6}', maxlength: '6' }), submit('Continue'));
         toggle.textContent = 'Use another email'; form.querySelector('input')?.focus();
       }
-    } catch {
+    } catch (failure) {
+      console.warn('Yoke sign-in:', errorCode(failure));
       // SDK response bodies can contain identifiers or challenge details; show no raw error.
       error.textContent = names ? 'Could not finish signing up. Try again.' : flow ? 'Could not complete sign-in. Check the code and try again.' : 'Could not send a code. Check your email address and try again.';
     } finally { busy = false; if (button()) button().disabled = false; }
