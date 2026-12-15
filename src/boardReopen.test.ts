@@ -27,18 +27,62 @@ it("reopening a project's Board shows its last list at once, then the fresh one 
   el = boardView(project as never, again.call as never);
   expect(el.textContent).not.toContain("Loading tasks…");
   expect(el.textContent).toContain("Old title");
+  // Marked as not yet confirmed until bd answers.
+  expect(el.querySelector(".board-updating")?.textContent).toBe("Updating…");
   again.give([task("demo-1", "New title")]);
   await vi.waitFor(() => expect(el.textContent).toContain("New title"));
   expect(el.textContent).not.toContain("Old title");
+  expect(el.querySelector(".board-updating")).toBeNull();
 });
 
-it("another project's Board still waits for its own list", async () => {
+it("an unchanged list still clears the Updating… line", async () => {
   const first = slow();
-  boardView(project as never, first.call as never);
-  first.give([task("demo-1", "Reopen's task")]);
-  await vi.waitFor(() => expect(first.call).toHaveBeenCalled());
+  let el = boardView(project as never, first.call as never);
+  first.give([task("demo-1", "Same")]);
+  await vi.waitFor(() => expect(el.textContent).toContain("Same"));
   stopBoard();
-  const el = boardView(other as never, slow().call as never);
+  const again = slow();
+  el = boardView(project as never, again.call as never);
+  expect(el.querySelector(".board-updating")).not.toBeNull();
+  again.give([task("demo-1", "Same")]);
+  await vi.waitFor(() => expect(el.querySelector(".board-updating")).toBeNull());
+});
+
+it("a failed poll isn't followed by its old list on the next open", async () => {
+  const first = slow();
+  const shown = boardView(project as never, first.call as never);
+  first.give([task("demo-1", "Before the failure")]);
+  await vi.waitFor(() => expect(shown.textContent).toContain("Before the failure"));
+  stopBoard();
+  const failing = vi.fn(async (cmd: string) => (cmd === "beads_list" ? Promise.reject({ kind: "failed", message: "bd list: locked" }) : null));
+  let el = boardView(project as never, failing as never);
+  await vi.waitFor(() => expect(el.textContent).toContain("bd list: locked"));
+  stopBoard();
+  el = boardView(project as never, slow().call as never);
+  expect(el.textContent).toContain("Loading tasks…");
+});
+
+it.each([
+  ["another project", other],
+  ["the same project in another folder", { ...project, folder: "/moved" }],
+])("%s's Board still waits for its own list", async (_name, next) => {
+  const first = slow();
+  const shown = boardView(project as never, first.call as never);
+  first.give([task("demo-1", "Reopen's task")]);
+  await vi.waitFor(() => expect(shown.textContent).toContain("Reopen's task"));
+  stopBoard();
+  const el = boardView(next as never, slow().call as never);
   expect(el.textContent).toContain("Loading tasks…");
   expect(el.textContent).not.toContain("Reopen's task");
+});
+
+it("a guest's room board neither keeps nor reuses a list", async () => {
+  const room = { ...project, id: "room", folder: "" };
+  const first = slow();
+  const shown = boardView(room as never, first.call as never, true);
+  first.give([task("demo-1", "Host's task")]);
+  await vi.waitFor(() => expect(shown.textContent).toContain("Host's task"));
+  stopBoard();
+  const el = boardView(room as never, slow().call as never, true);
+  expect(el.textContent).toContain("Loading tasks…");
 });
