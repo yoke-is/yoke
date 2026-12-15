@@ -27,9 +27,11 @@ if [ -n "${STUB_DIR:-}" ]; then
   touch "$STUB_DIR/in.$$"
   now=$(ls "$STUB_DIR" | grep -c '^in\.')
   echo "$now" >> "$STUB_DIR/seen"
-  sleep 1
+  sleep 2
   rm -f "$STUB_DIR/in.$$"
 fi
+# With STUB_NESTED set, cargo asks slot.sh for a slot itself, as a build script might.
+[ -z "${STUB_NESTED:-}" ] || bash "$STUB_NESTED" -- echo nested-ran
 exit "${STUB_EXIT:-0}"
 EOF
 chmod +x "$stub"
@@ -63,6 +65,13 @@ for i in 1 2 3; do
 done; wait
 expect "inside scripts/slot.sh the cargo cap still holds" 1 "$(most "$d")"
 
+fresh
+s=$(date +%s)
+out=$(YOKE_CARGO_SLOTS=1 YOKE_SLOT_TIMEOUT=20 STUB_NESTED="$slot" bash "$script" build 2>/dev/null)
+took=$(( $(date +%s) - s ))
+expect "slot.sh asked from inside cargo runs its work" nested-ran "$(echo "$out" | grep -o nested-ran)"
+expect "and doesn't wait on the cargo pool" yes "$([ "$took" -lt 10 ] && echo yes || echo "no, ${took}s")"
+
 fresh; mkdir -p "$YOKE_CARGO_SLOT_DIR/0"
 sleep 30 & live=$!
 printf '%s\n%s\ncargo build (somewhere)\n' "$live" "$(ps -o lstart= -p $live)" > "$YOKE_CARGO_SLOT_DIR/0/owner"
@@ -72,11 +81,13 @@ kill $live 2>/dev/null; wait $live 2>/dev/null
 
 fresh
 YOKE_CARGO_LOAD=90 bash "$script" check >/dev/null 2> "$tmp/err"
-expect "a load above the core count is noted" yes "$(grep -Eq 'cargo-slot: machine load reached 90 on [0-9]+ cores' "$tmp/err" && echo yes)"
+expect "a load above the core count is noted" yes "$(grep -Eq 'cargo-slot: machine load was 90 on [0-9]+ cores' "$tmp/err" && echo yes)"
 YOKE_CARGO_LOAD=0 bash "$script" check >/dev/null 2> "$tmp/err"
 expect "a calm machine gets no note" "" "$(cat "$tmp/err")"
 
 mkdir -p "$tmp/home"
+out=$(env -u YOKE_CARGO_SLOT_DIR HOME="$tmp/home" CI=1 bash "$script" --status)
+expect "--status works on CI too" "slots: 2 in $tmp/home/.cache/yoke/cargo-slots" "$out"
 out=$(env -u YOKE_CARGO_SLOT_DIR HOME="$tmp/home" CI=1 bash "$script" test 2>/dev/null)
 expect "CI runs cargo unchanged" "jobs: unset threads: unset" "$(echo "$out" | sed -n 2p)"
 expect "CI takes no slot" "" "$(ls -A "$tmp/home")"
