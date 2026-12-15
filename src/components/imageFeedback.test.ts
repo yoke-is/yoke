@@ -52,9 +52,10 @@ describe("an image's feedback toolbar", () => {
     el.querySelector<HTMLButtonElement>('[aria-label="Thumbs up"]')!.click();
     await flush();
     expect(sendMessage).toHaveBeenCalledOnce();
-    const [project, text, context] = sendMessage.mock.calls[0] as unknown as [unknown, string, string];
+    const [project, text, context, help] = sendMessage.mock.calls[0] as unknown as [unknown, string, string, boolean];
     expect(project).toBe(p);
     expect(text).toBe("👍");
+    expect(help).toBe(false);
     expect(decodeReply(context)).toMatchObject({ id: "m1", source, image: 2, text: "[Image 2: After]" });
   });
 

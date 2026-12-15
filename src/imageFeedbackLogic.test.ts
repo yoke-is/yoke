@@ -41,6 +41,13 @@ describe("image reactions", () => {
     expect(imageReactions(turns(events), message.source, 1, guest)).toEqual({ up: 1, down: 0, mine: null });
   });
 
+  it("keep apart guests the room knows only by name", () => {
+    const ann: Author = { name: "Ann", role: "guest" };
+    const bo: Author = { name: "Bo", role: "guest" };
+    const events = [sent("s1", REACTION_TEXT.up, 2, ann), sent("s2", REACTION_TEXT.down, 2, bo)];
+    expect(imageReactions(turns(events), message.source, 2, ann)).toEqual({ up: 1, down: 1, mine: "up" });
+  });
+
   it("drop a reaction that was cancelled before it was answered", () => {
     const events = [sent("s1", REACTION_TEXT.up, 2), { type: "cancelled", id: "s1", at: 2 } as ChatEvent];
     expect(imageReactions(turns(events), message.source, 2, host)).toEqual({ up: 0, down: 0, mine: null });
@@ -56,5 +63,7 @@ describe("annotation scene", () => {
     const [el] = scene.elements;
     expect(el).toMatchObject({ type: "image", locked: true, isDeleted: false, width: 560, height: 140, status: "saved" });
     expect(scene.files[el.fileId]).toMatchObject({ id: el.fileId, mimeType: "image/png", dataURL: data });
+    const other = JSON.parse(annotationScene("data:image/png;base64,iVBORw0KGgp=", 1600, 400));
+    expect(other.elements[0].fileId).not.toBe(el.fileId);
   });
 });
