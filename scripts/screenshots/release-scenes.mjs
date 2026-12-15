@@ -5,7 +5,11 @@
 // the control it's about (`at`: a Playwright selector; the first match inside the picture counts).
 const view = (page, name) => page.evaluate(async (v) => (await import('/src/app.ts')).setView(v), name);
 
-/** Marks the element a locator finds as the one to frame, and returns the selector for it. */
+/**
+ * Marks the element a locator finds as the one to frame, and returns the selector for it. Only for
+ * something that stays put: a panel or dialog that redraws once its data loads replaces the marked
+ * element, so return a stable class selector for those, after waiting for what loads.
+ */
 const frame = async (locator) => {
   await locator.evaluate((el) => el.setAttribute('data-release-frame', ''));
   return '[data-release-frame]';
@@ -100,9 +104,17 @@ export const SCENES = {
     },
   },
   'needs-you': {
-    alt: 'The Board tab’s red count of tasks that need you',
+    alt: 'The Board tab’s red count, stepping through the tasks that need you',
     query: 'needs=3',
-    run: async () => ({ selector: '.app-bar .view-toggle', pad: 40 }),
+    steps: [
+      { text: 'This counts the tasks that need you. Click it to open the first one.', at: '.app-bar .needs-step' },
+      { text: 'Step through them with Previous and Next, and press Done when you’re finished.', at: ".needs-you-stepper [data-step='next']" },
+    ],
+    run: async ({ page }) => {
+      await page.locator('.app-bar .needs-step').click();
+      await page.locator('.needs-you-stepper').waitFor();
+      return { selector: '.app-bar .view-toggle', pad: 40 };
+    },
   },
   'swarm-share': {
     alt: 'Each project’s share of the agents, and the split between them',
@@ -130,6 +142,10 @@ export const SCENES = {
   'invite-people': {
     alt: 'Invite people: an email address, and the role the person joins as',
     query: 'relay=up',
+    steps: [
+      { text: 'Type the email address of the person to invite.', at: '[data-release-frame] input.room-email' },
+      { text: 'Choose the role they join as.', at: '[data-release-frame] select.room-role' },
+    ],
     run: async ({ page }) => {
       await page.locator('.bar-act').filter({ hasText: 'Invite people' }).click();
       const dialog = page.locator('[role="dialog"][aria-label="Invite people"]');
@@ -140,11 +156,16 @@ export const SCENES = {
   'task-assignee': {
     alt: 'A task’s panel, with a picker for who it’s assigned to',
     query: 'relay=up',
+    steps: [
+      { text: 'Each task shows who it’s assigned to.', at: '.drawer .task-assignee .assignee-label .muted' },
+      { text: 'Pick someone from the list, or Invite people to add someone new.', at: '.drawer .task-assignee select.assignee-pick' },
+    ],
     run: async ({ page }) => {
       await view(page, 'board');
       await page.locator('main.board .card').first().click();
-      const row = page.locator('.drawer select.assignee-pick').locator('xpath=ancestor::*[self::div or self::section][1]');
-      return { selector: await frame(row), pad: 120 };
+      // The panel redraws once the task loads, so a marked row can be replaced; frame it by class.
+      await page.locator('.drawer .task-assignee select.assignee-pick').waitFor();
+      return { selector: '.drawer .task-assignee', pad: 120 };
     },
   },
   'account-usage': {

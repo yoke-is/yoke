@@ -330,6 +330,13 @@ subdomain. Only staging serves this route; production has no `/api/deploys` rout
   listed, so sending it again finishes. `DELETE` on the same path unblocks; previews stay down.
   Each block and unblock is a `deploys blocked` / `deploys unblocked` line in the Worker log, with
   the admin's and the person's ids.
+- URL scan (optional, off unless the `URL_SCAN_TOKEN` secret is set: a token with Account >
+  URL Scanner edit on the same account): after each successful deploy the relay asks Cloudflare's
+  URL Scanner to scan the preview's address, unlisted (after the response, through the Worker's
+  `waitUntil`, so it never slows the deploy), and logs `deploy scan submitted
+  {"url":…,"scan":…}`, the id an operator reads the report by. A refused, failed or slow (over
+  5 s) scan is only logged (`deploy scan refused`, `deploy scan failed` or `deploy scan answered without an id`); the deploy still
+  answers 200.
 - Configure all four as Worker secrets, for example
   `CLOUDFLARE_API_TOKEN='op://Yoke/Yoke Cloudflare API Token/credential' yoke-op run -- npx wrangler secret put DEPLOY_ENABLED --env=""`.
   Setting `DEPLOY_ENABLED` to anything but `1` stops new deploys and takedowns at once.
@@ -420,7 +427,13 @@ without either the route answers 503 `account_deletion_unavailable` and calls no
 1. The person's Memory is purged first, through their `CreditAccount` (the same path
    as `DELETE /api/memory/member`). If that fails the answer is 502
    `memory_purge_failed` and Clerk is not touched, so the same token can retry.
-2. Only then is the Clerk user deleted (`DELETE {CLERK_API_URL}/v1/users/<user>`,
+2. Next, every preview the person has live is taken down and what the relay kept for
+   their deploys (the day's count and the live list) is forgotten. Their deploys are
+   blocked first, and stay blocked, so a deploy racing the deletion or a later one on a
+   still-valid token publishes nothing. If a takedown
+   fails, or previews are live while the Cloudflare secrets are unset, the answer is 502
+   `previews_takedown_failed` and Clerk is not touched; a retry finishes the rest.
+3. Only then is the Clerk user deleted (`DELETE {CLERK_API_URL}/v1/users/<user>`,
    default `https://api.clerk.com`), which ends their sessions and memberships. A 404
    counts as already deleted, so a retry after a lost answer succeeds. Any other
    failure is 502 `account_deletion_failed`; retrying purges again (a no-op) and

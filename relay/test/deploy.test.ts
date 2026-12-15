@@ -17,6 +17,7 @@ let limited: string[];
 let allow: boolean;
 let during: ((path: string) => Promise<void>) | null = null;
 let deployments: { id: string; created_on: string; versions: { version_id: string; percentage: number }[] }[];
+let scanAnswer: unknown;
 
 const b64 = (s: string) => btoa(s);
 const site = (extra: { path: string; data: string }[] = []) => ({ files: [{ path: "/index.html", data: b64("<h1>hi</h1>") }, ...extra] });
@@ -24,6 +25,7 @@ const site = (extra: { path: string; data: string }[] = []) => ({ files: [{ path
 beforeEach(async () => {
   calls = [];
   deployments = [];
+  scanAnswer = { uuid: "scan-1", visibility: "unlisted", message: "Submission successful" };
   fail = null;
   buckets = null;
   limited = [];
@@ -73,6 +75,7 @@ beforeEach(async () => {
     }
     if (path === `/accounts/${ACCOUNT}/workers/subdomain`) return ok({ subdomain: "yoke-acct" });
     if (path.endsWith("/deployments") && method === "GET") return ok({ deployments });
+    if (path.endsWith("/urlscanner/v2/scan")) return Response.json(scanAnswer);
     return ok(null);
   });
 });
@@ -125,6 +128,59 @@ describe("POST /api/deploys/<project>", () => {
     expect(module).toContain("display:block !important");
     expect(module).toContain(`href=\\"${REPORT_URL}\\"`);
     expect(module).toContain("Report abuse");
+  });
+
+  it("asks the URL Scanner to scan each deploy's preview, unlisted, only when its token is set", async () => {
+    const name = await scriptName(subject, "p");
+    const url = `https://${name}.yoke-acct.workers.dev`;
+    expect((await call("POST", "p", site())).status).toBe(200);
+    expect(calls.some((c) => c.path.includes("urlscanner")), "off without URL_SCAN_TOKEN").toBe(false);
+    settings = { ...settings, URL_SCAN_TOKEN: "scan_token" } as Env;
+    calls = [];
+    const log = vi.spyOn(console, "log");
+    expect(await (await call("POST", "p", site())).json()).toEqual({ url });
+    const scans = calls.filter((c) => c.path.includes("urlscanner"));
+    expect(scans).toEqual([{ method: "POST", path: `/accounts/${ACCOUNT}/urlscanner/v2/scan`, auth: "Bearer scan_token", body: { url, visibility: "Unlisted" } }]);
+    expect(log).toHaveBeenCalledWith("deploy scan submitted", JSON.stringify({ url, scan: "scan-1" }));
+  });
+
+  it("answers the deploy before the scan, which the Worker finishes after the response", async () => {
+    settings = { ...settings, URL_SCAN_TOKEN: "scan_token" } as Env;
+    let finishScan!: () => void;
+    during = (path) => (path.includes("urlscanner") ? new Promise<void>((r) => { finishScan = r; }) : Promise.resolve());
+    const later: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (p: Promise<unknown>) => later.push(p), passThroughOnException: () => {} } as unknown as ExecutionContext;
+    const body = JSON.stringify(site());
+    const res = await worker.fetch(new Request("https://relay.test/api/deploys/p", { method: "POST", headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json", "content-length": String(body.length) }, body }), settings, ctx);
+    expect(res.status).toBe(200);
+    expect(later).toHaveLength(1);
+    finishScan();
+    await Promise.all(later);
+    expect(calls.filter((c) => c.path.includes("urlscanner"))).toHaveLength(1);
+  });
+
+  it("logs a scan that throws or answers without an id, and still publishes", async () => {
+    settings = { ...settings, URL_SCAN_TOKEN: "scan_token" } as Env;
+    const error = vi.spyOn(console, "error");
+    during = async (path) => { if (path.includes("urlscanner")) throw new TypeError("network down"); };
+    expect((await call("POST", "p", site())).status).toBe(200);
+    expect(error).toHaveBeenLastCalledWith("deploy scan failed", "TypeError");
+    during = null;
+    scanAnswer = { message: "no id" };
+    expect((await call("POST", "p", site())).status).toBe(200);
+    expect(error).toHaveBeenLastCalledWith("deploy scan answered without an id");
+  });
+
+  it("publishes the preview even when the scan is refused", async () => {
+    settings = { ...settings, URL_SCAN_TOKEN: "scan_token" } as Env;
+    const error = vi.spyOn(console, "error");
+    for (const status of [409, 429, 500]) {
+      fail = (path) => (path.includes("urlscanner") ? status : null);
+      const res = await call("POST", "p", site());
+      expect([status, res.status]).toEqual([status, 200]);
+      expect(error).toHaveBeenLastCalledWith("deploy scan refused", `HTTP ${status}`);
+    }
+    expect(JSON.stringify(error.mock.calls)).not.toContain("scan_token");
   });
 
   it("gives each person and project its own Worker, never one named by the request", async () => {

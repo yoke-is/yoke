@@ -13,6 +13,8 @@ export interface DeployEnv {
   CLOUDFLARE_DEPLOY_TOKEN?: string;
   /** Clerk user ids who may block a person's deploys (the kill switch), separated like the allowlist. */
   DEPLOY_ADMIN_USERS?: string;
+  /** Optional: a token with URL Scanner edit on that account. Set, each deploy's preview is scanned. */
+  URL_SCAN_TOKEN?: string;
   /** Tests point this at a fake; production uses Cloudflare's API. */
   CLOUDFLARE_API_URL?: string;
 }
@@ -168,7 +170,29 @@ export async function parseBundle(body: unknown): Promise<Parsed> {
   return { files };
 }
 
-class CloudflareError extends Error {}
+export class CloudflareError extends Error {}
+
+/** Asks Cloudflare's URL Scanner to scan a published preview, unlisted, and logs the scan's id so
+ * an operator can read its report. A refused or slow scan is only logged: it is a record for
+ * review, not a gate on publishing. */
+async function scanPreview(env: DeployEnv, url: string): Promise<void> {
+  if (!env.URL_SCAN_TOKEN) return;
+  const base = env.CLOUDFLARE_API_URL ?? "https://api.cloudflare.com/client/v4";
+  try {
+    const res = await fetch(`${base}/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/urlscanner/v2/scan`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${env.URL_SCAN_TOKEN}`, "content-type": "application/json" },
+      body: JSON.stringify({ url, visibility: "Unlisted" }),
+      signal: AbortSignal.timeout(5000),
+    });
+    const body = await res.json<{ uuid?: string }>().catch(() => null);
+    if (res.ok && body?.uuid) console.log("deploy scan submitted", JSON.stringify({ url, scan: body.uuid }));
+    else if (res.ok) console.error("deploy scan answered without an id");
+    else console.error("deploy scan refused", `HTTP ${res.status}`);
+  } catch (e) {
+    console.error("deploy scan failed", e instanceof Error ? e.name : "error");
+  }
+}
 
 /** One Cloudflare API call; its errors carry only Cloudflare's codes, never the token. */
 async function cf<T>(env: DeployEnv, path: string, init: RequestInit & { auth?: string }): Promise<T> {
@@ -252,7 +276,7 @@ export async function rollBack(env: DeployEnv, name: string): Promise<string | n
 
 /** POST /api/deploys/<project> deploys a static bundle; DELETE takes it down; POST
  * /api/deploys/<project>/rollback re-points it to the upload before. */
-export async function deploys(request: Request, env: Env, path: string): Promise<Response> {
+export async function deploys(request: Request, env: Env, path: string, ctx?: ExecutionContext): Promise<Response> {
   const blocked = path.match(/^\/block\/(user_[A-Za-z0-9]{1,64})$/)?.[1];
   if (blocked) return block(request, env, blocked);
   const [, project, rollback] = path.match(/^\/([A-Za-z0-9_-]{1,64})(\/rollback)?$/) ?? [];
@@ -322,6 +346,10 @@ export async function deploys(request: Request, env: Env, path: string): Promise
       await account.setDeployLive(project, false);
       return json({ error: "blocked" }, 403);
     }
+    // The scan never gates the deploy: with the Worker's context it runs after the response.
+    const scan = scanPreview(env, url);
+    if (ctx) ctx.waitUntil(scan);
+    else await scan;
     return json({ url }, 200);
   } catch (e) {
     console.error("deploy failed", e instanceof CloudflareError ? e.message : e);
