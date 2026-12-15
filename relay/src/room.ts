@@ -324,9 +324,12 @@ export class Room extends DurableObject<RoomEnv> {
     this.remember(member, caller.person);
     const role = invite.role;
     const was = this.sql.exec<{ role: RoomRole }>("SELECT role FROM members WHERE id = ?", member).toArray()[0];
-    // A member redeeming another invite takes the role the host gave that one, up or down.
+    // A member redeeming another invite takes the role the host gave that one, up or down. Going up
+    // (a link meant for someone else, perhaps) waits for the host's Admit again; going down keeps it.
+    const raised = !!was && ROOM_ROLES.indexOf(role) < ROOM_ROLES.indexOf(was.role);
     this.sql.exec(
-      "INSERT INTO members (id, created, role) VALUES (?1, ?2, ?3) ON CONFLICT (id) DO UPDATE SET role = ?3", member, Date.now(), role,
+      "INSERT INTO members (id, created, role) VALUES (?1, ?2, ?3) ON CONFLICT (id) DO UPDATE SET role = ?3, admitted = admitted * ?4",
+      member, Date.now(), role, raised ? 0 : 1,
     );
     const { name, email } = caller.person;
     // So the host can offer Admit, and show the role, without polling /members. It ages out of the
@@ -335,9 +338,11 @@ export class Room extends DurableObject<RoomEnv> {
       // Their open sockets take the new role at once, and are told it.
       for (const ws of this.sockets(member)) {
         const att = ws.deserializeAttachment() as Attachment;
+        const told = att.admitted;
         att.access = role;
+        if (raised) att.admitted = false;
         ws.serializeAttachment(att);
-        if (att.admitted) this.hello(ws, att);
+        if (told) this.hello(ws, att);
       }
       this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name, email, role });
       await this.schedule();
