@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { beginEmail, resumeParam, resumeUrl, verifyEmail, ensureOrganization, errorCode, mountEmailPage, mountExistingSession, passProtectCheck } from '../relay/src/sign-in-client.js';
+import { beginEmail, resumeParam, resumeUrl, verifyEmail, ensureOrganization, errorCode, mountEmailPage, mountExistingSession, passProtectCheck, fitTurnstile } from '../relay/src/sign-in-client.js';
 
 describe('hosted email sign-in', () => {
   it('sends a code for an existing account without creating another account', async () => {
@@ -195,6 +195,29 @@ describe("Clerk's bot protection check", () => {
     await expect(passProtectCheck({ protectCheck: check, submitProtectCheck: vi.fn() }, null, load)).rejects.toThrow('protect_check_no_container');
     expect(load).not.toHaveBeenCalled();
   });
+  it('spaces the challenge from the form only while it shows', async () => {
+    const container = document.createElement('div');
+    let seen: boolean[] = [];
+    const run = vi.fn(async (el: HTMLElement, { setWidgetVisible }: { setWidgetVisible: (v: boolean) => void }) => {
+      setWidgetVisible(true); seen.push(el.classList.contains('showing'));
+      setWidgetVisible(false); seen.push(el.classList.contains('showing'));
+      setWidgetVisible(true); return 'proof';
+    });
+    await passProtectCheck({ protectCheck: check, submitProtectCheck: vi.fn().mockResolvedValue({}) }, container, vi.fn().mockResolvedValue({ default: run }));
+    expect(seen).toEqual([true, false]);
+    expect(container.classList.contains('showing')).toBe(false);
+  });
+  it("renders Turnstile at its flexible size unless the caller names one, wrapping it once", () => {
+    const render = vi.fn().mockReturnValue('w1');
+    const turnstile: any = { render };
+    expect(fitTurnstile(fitTurnstile(turnstile))).toBe(turnstile);
+    expect(turnstile.render('el', { sitekey: 'k', appearance: 'interaction-only' })).toBe('w1');
+    expect(render).toHaveBeenLastCalledWith('el', { size: 'flexible', sitekey: 'k', appearance: 'interaction-only' });
+    turnstile.render('el', { size: 'compact' });
+    expect(render).toHaveBeenLastCalledWith('el', { size: 'compact' });
+    expect(render).toHaveBeenCalledTimes(2);
+    expect(fitTurnstile(undefined)).toBeUndefined();
+  });
   it('passes the check Clerk puts on a sign-in before sending the code', async () => {
     const prepareFirstFactor = vi.fn();
     const checked = { supportedFirstFactors: [{ strategy: 'email_code', emailAddressId: 'email_test' }], prepareFirstFactor };
@@ -246,7 +269,33 @@ describe('continuing a sign-in made on this page', () => {
     return clerk;
   };
   const submit = () => document.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
-  beforeEach(() => { sessionStorage.clear(); document.body.innerHTML = page; });
+  beforeEach(() => { sessionStorage.clear(); document.body.innerHTML = page; document.documentElement.classList.remove('resuming'); });
+  const resuming = () => document.documentElement.classList.contains('resuming');
+
+  it('keeps "Signing you in…" up while it goes straight on, and shows the page when it asks or fails', async () => {
+    const clerk = signedIn();
+    sessionStorage.setItem('yoke-sign-in-continue', JSON.stringify({ session: 'sess_1', at: Date.now() }));
+    document.documentElement.classList.add('resuming');
+    mountExistingSession(clerk, config);
+    await vi.waitFor(() => expect(clerk.redirectWithAuth).toHaveBeenCalledTimes(1));
+    expect(resuming()).toBe(true);
+
+    document.body.innerHTML = page;
+    mountExistingSession(clerk, config);
+    expect(resuming()).toBe(false);
+
+    const failing = signedIn();
+    failing.redirectWithAuth = vi.fn().mockRejectedValue(new Error('network'));
+    sessionStorage.setItem('yoke-sign-in-continue', JSON.stringify({ session: 'sess_1', at: Date.now() }));
+    document.body.innerHTML = page; document.documentElement.classList.add('resuming');
+    mountExistingSession(failing, config);
+    await vi.waitFor(() => expect(resuming()).toBe(false));
+    expect(document.querySelector('[role="alert"]')!.textContent).toMatch(/Could not prepare project access/);
+
+    document.documentElement.classList.add('resuming');
+    mountEmailPage({ client: {} } as any, config);
+    expect(resuming()).toBe(false);
+  });
 
   it('goes straight on when Clerk brings the person back right after their code', async () => {
     const clerk = signedIn();
