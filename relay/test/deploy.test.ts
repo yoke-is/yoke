@@ -321,6 +321,18 @@ describe("POST /api/deploys/<project>", () => {
     expect(await account.liveDeploys()).toEqual([]);
   });
 
+  it("takes down a redeploy whose upload failed after its person was blocked", async () => {
+    expect((await call("POST", "p", site())).status).toBe(200);
+    const account = env.CREDITS.get(env.CREDITS.idFromName(subject));
+    during = async (path) => { if (path.endsWith("/subdomain")) await account.setDeployBlocked(true); };
+    fail = (path, method) => (path.endsWith("/subdomain") && method === "POST" ? 500 : null);
+    calls = [];
+    expect((await call("POST", "p", site())).status).toBe(502);
+    const script = await scriptName(subject, "p");
+    expect(calls.some((c) => c.method === "DELETE" && c.path.includes(script))).toBe(true);
+    expect(await account.liveDeploys()).toEqual([]);
+  });
+
   it("keeps the rest listed when a takedown fails, so blocking again finishes", async () => {
     expect((await call("POST", "p1", site())).status).toBe(200);
     expect((await call("POST", "p2", site())).status).toBe(200);
