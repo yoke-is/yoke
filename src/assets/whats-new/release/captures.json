@@ -1,31 +1,101 @@
 {
-  "version": "0.1.18",
-  "source": "ebe87b31e2233237464485a8ec0d1bd71d71d02e",
+  "version": "0.1.19",
+  "source": "12f4aeecafd65dbbae4744ab2c816db0b86d9c2b",
   "images": [
     {
-      "id": "invite-people",
-      "file": "invite-people.png",
-      "alt": "Invite people: an email address, and the role the person joins as"
+      "id": "build-deploy-shipped",
+      "file": "build-deploy-shipped.png",
+      "alt": "The Build, Deploy and Shipped tabs in the top bar, with Chat and Board inside Build",
+      "steps": [
+        {
+          "text": "Build holds Chat and Board. Click either one to switch.",
+          "x": 26.8,
+          "y": 14.8
+        },
+        {
+          "text": "Deploy shows how this project ships.",
+          "x": 53.7,
+          "y": 11.8
+        },
+        {
+          "text": "Shipped is new. For now, it points you to your live previews in Deploy.",
+          "x": 76.9,
+          "y": 11.8
+        }
+      ]
     },
     {
-      "id": "task-assignee",
-      "file": "task-assignee.png",
-      "alt": "A task’s panel, with a picker for who it’s assigned to"
+      "id": "memory-sidebar",
+      "file": "memory-sidebar.png",
+      "alt": "Memory in the sidebar, just above Search, with Memory open beside it",
+      "steps": [
+        {
+          "text": "Click Memory, or press ⌘⇧M, to open it.",
+          "x": 4.9,
+          "y": 78.4
+        },
+        {
+          "text": "It shows what this project’s chat decided and remembered.",
+          "x": 59.9,
+          "y": 37.2
+        }
+      ]
     },
     {
-      "id": "read-aloud",
-      "file": "read-aloud.png",
-      "alt": "The Read aloud switch, on, in the top bar"
+      "id": "share-project",
+      "file": "share-project.png",
+      "alt": "Share this Project: a secret link for each role, and the people in the project",
+      "steps": [
+        {
+          "text": "Create a secret link for the role you want. It’s copied for you.",
+          "x": 21.7,
+          "y": 49.6
+        },
+        {
+          "text": "Anyone who opens the link joins with that role.",
+          "x": 50,
+          "y": 49
+        },
+        {
+          "text": "Press Revoke to stop a link working.",
+          "x": 54.9,
+          "y": 57.3
+        }
+      ]
     },
     {
-      "id": "board-view",
-      "file": "board-view.png",
-      "alt": "The Board, with tasks in columns"
+      "id": "go-back",
+      "file": "go-back.png",
+      "alt": "The keyboard shortcuts list, with Back on ⌘←",
+      "steps": [
+        {
+          "text": "Press ⌘← to go back, for example from a message to the task you came from.",
+          "x": 32.7,
+          "y": 42
+        },
+        {
+          "text": "Press ⌘/ any time to see every shortcut.",
+          "x": 38.1,
+          "y": 7.1
+        }
+      ]
     },
     {
-      "id": "account-usage",
-      "file": "account-usage.png",
-      "alt": "Settings → Accounts, with each account’s usage and monthly spend"
+      "id": "switch-accounts",
+      "file": "switch-accounts.png",
+      "alt": "Settings → Usage limits, choosing when running agents move to another account",
+      "steps": [
+        {
+          "text": "Pick how full an account gets before its running agents move, or turn this off.",
+          "x": 64.8,
+          "y": 53.7
+        },
+        {
+          "text": "Agents move only to another of your own accounts.",
+          "x": 35.9,
+          "y": 53.7
+        }
+      ]
     }
   ]
 }
