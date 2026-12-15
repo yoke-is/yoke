@@ -295,6 +295,10 @@ pub trait Sous {
     fn thread(&self) -> Result<Vec<Event>, String>;
     fn beads(&self) -> Result<serde_json::Value, String>;
     fn agents(&self) -> Result<serde_json::Value, String>;
+    /// `text` typed into `cook`'s live session for `author`, with the host's checks.
+    fn steer(&self, _cook: &str, _text: &str, _author: &Author) -> Result<Event, String> {
+        Err("The host's Yoke can't steer agents".into())
+    }
 }
 
 /// The relay's host-only routes. Removing a member or invite that is already
@@ -360,6 +364,11 @@ pub enum OwnerAsk {
     RevokeLink {
         link: String,
     },
+    /// Type `text` into `cook`'s live session now, mid-task, as the host's own steer does.
+    Steer {
+        cook: String,
+        text: String,
+    },
 }
 
 /// An Owner's ask, as a `send` body. Every guest holds the room key, so the answer (an invite
@@ -379,6 +388,8 @@ pub enum Answer {
     Members(Vec<Member>),
     /// The host's secret links: each url carries the room key.
     Links(Vec<LinkView>),
+    /// The steer as the host recorded it in the thread.
+    Steered(Box<Event>),
 }
 
 /// The frame kind an answer is sealed as, inside its `answered` ack.
@@ -397,6 +408,11 @@ pub const NOT_A_LINK: &str = "That isn't one of this project's secret links";
 pub const NO_LINKS: &str = "The host's Yoke can't make secret links right now";
 /// Why the host turns down an ask from anyone but an admitted Owner.
 pub const OWNERS_ONLY: &str = "Only an Owner the host has let in can invite or admit people";
+/// Why the host turns down a steer from anyone but an admitted Owner.
+pub const OWNERS_STEER: &str = "Only an Owner the host has let in can steer an agent";
+/// Why the host turns down a steer while it holds guests' messages for approval.
+pub const STEER_HELD: &str =
+    "The host is approving guests' messages first, so a steer can't go. Send it as a message instead";
 
 pub struct HostRoom {
     pub room: Room,
@@ -804,10 +820,12 @@ impl HostRoom {
         } else {
             Ok(())
         };
+        let steer = matches!(a.ask, OwnerAsk::Steer { .. });
         let (mut frames, done) = if checked.is_err() {
             (Vec::new(), Err(ROLE_UNCHECKED.to_string()))
         } else if !owner(self) {
-            (Vec::new(), Err(OWNERS_ONLY.to_string()))
+            let why = if steer { OWNERS_STEER } else { OWNERS_ONLY };
+            (Vec::new(), Err(why.to_string()))
         } else {
             match &a.ask {
                 OwnerAsk::Invite { role } => (
@@ -855,6 +873,18 @@ impl HostRoom {
                 OwnerAsk::Links => {
                     let links = members.links().expect("checked above");
                     (Vec::new(), self.links(links).map(Answer::Links))
+                }
+                // A steer is a message to an agent: Hold, which holds those for the host's
+                // approval, refuses it rather than letting it skip the line.
+                OwnerAsk::Steer { .. } if self.room.hold => (Vec::new(), Err(STEER_HELD.into())),
+                OwnerAsk::Steer { cook, text } => {
+                    let name = self.member(member).map_or("", |m| m.name.as_str());
+                    let author = Author::guest(member, name);
+                    (
+                        Vec::new(),
+                        sous.steer(cook, text, &author)
+                            .map(|e| Answer::Steered(Box::new(e))),
+                    )
                 }
                 // Only an id from the host's own list: it goes into a request the host signs.
                 OwnerAsk::RevokeLink { link } if !self.room.links.iter().any(|l| &l.id == link) => {
@@ -1774,6 +1804,21 @@ impl Sous for AppSous<'_> {
         .map_err(|e| e.to_string())?;
         Ok(shared_agents(st, &p.chief))
     }
+    fn steer(&self, cook: &str, text: &str, author: &Author) -> Result<Event, String> {
+        let p = self.project()?;
+        use crate::bridge::BridgeError::{Invalid, Refused};
+        self.threads
+            .steer_cook_as(self.bridge, &p.id, &p, cook, text, author)
+            .map_err(|e| match e {
+                // Written for a person: the guest reads it as is.
+                Invalid(d) | Refused(d) => d,
+                // The rest can name the host's machines and commands.
+                other => {
+                    eprintln!("yoke: an Owner's steer to {cook} failed: {other}");
+                    format!("The host's Yoke couldn't reach {cook} right now; try again")
+                }
+            })
+    }
 }
 
 /// The agents snapshot guests see. It holds nothing that changes while an
@@ -1881,9 +1926,26 @@ pub(crate) mod tests {
         pub beads: RefCell<serde_json::Value>,
         /// Set: `send` fails with this.
         pub fail: RefCell<Option<String>>,
+        /// Each steer: its cook, text and author.
+        pub steered: RefCell<Vec<(String, String, Author)>>,
     }
 
     impl Sous for FakeSous {
+        fn steer(&self, cook: &str, text: &str, author: &Author) -> Result<Event, String> {
+            self.steered
+                .borrow_mut()
+                .push((cook.into(), text.into(), author.clone()));
+            Ok(Event::Steered {
+                id: "S0".into(),
+                at: 0,
+                text: text.into(),
+                to: "P".into(),
+                label: cook.into(),
+                cook: cook.into(),
+                entered: true,
+                author: author.clone(),
+            })
+        }
         fn send(&self, text: &str, _: Option<&str>, author: &Author) -> Result<Event, String> {
             if let Some(e) = self.fail.borrow().clone() {
                 return Err(e);
@@ -2354,6 +2416,39 @@ pub(crate) mod tests {
         let mut h = host_room(dir);
         h.admit("m1", sous, &sam()).1.unwrap();
         h
+    }
+
+    #[test]
+    fn an_owners_steer_is_typed_as_theirs_and_hides_the_hosts_machine_in_errors() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"eng1","role":"eng","state":"busy"}]}"#,
+        );
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let threads = crate::chat::Threads::new(rig.bridge.store().dir());
+        let sous = AppSous {
+            bridge: &rig.bridge,
+            threads: &threads,
+            project: p.id.clone(),
+        };
+        let sam = Author::guest("m1", "Sam");
+        let e = sous.steer("eng1", "use v2", &sam).unwrap();
+        assert!(
+            matches!(&e, Event::Steered { author, .. } if author.id == "m1" && author.name == "Sam"),
+            "{e:?}"
+        );
+        assert_eq!(threads.load(&p.id).unwrap(), vec![e]);
+        // Words written for a person reach the guest as they are...
+        let gone = sous.steer("ghost", "hi", &sam).unwrap_err();
+        assert_eq!(
+            gone,
+            format!("ghost isn't an agent in {} any more.", p.name)
+        );
+        // ...a failure from the swarm runtime doesn't.
+        let failed = sous.steer("eng1", "FAILTYPE now", &sam).unwrap_err();
+        assert_eq!(
+            failed,
+            "The host's Yoke couldn't reach eng1 right now; try again"
+        );
     }
 
     #[test]

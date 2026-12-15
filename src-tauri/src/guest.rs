@@ -516,7 +516,13 @@ impl GuestRoom {
             return Err(self.ended().into());
         }
         if self.j.access != crate::room::RoomRole::Owner {
-            return Err("Only an Owner can invite or admit people.".into());
+            return Err(match ask {
+                OwnerAsk::Steer { .. } => {
+                    "Only an Owner can steer an agent. Press Enter to send it to the Concierge."
+                }
+                _ => "Only an Owner can invite or admit people.",
+            }
+            .into());
         }
         if !self.j.admitted {
             return Err("Wait for the host to let you in first.".into());
@@ -1444,6 +1450,19 @@ impl Guest {
     pub fn invite(&self, role: crate::room::RoomRole, name: &str) -> Result<String, String> {
         match self.ask_host(OwnerAsk::Invite { role }, ASK_WAIT)? {
             Answer::Link(l) => Ok(crate::room::invite_link_named(l, name)),
+            _ => Err(OTHER_ANSWER.into()),
+        }
+    }
+
+    /// `text` typed into `cook`'s live session by the host's app, for this Owner: the host checks
+    /// their role and every steer rule, and records them as its author. The steer as recorded.
+    pub fn steer(&self, cook: &str, text: &str) -> Result<Event, String> {
+        let ask = OwnerAsk::Steer {
+            cook: cook.into(),
+            text: text.into(),
+        };
+        match self.ask_host(ask, ASK_WAIT)? {
+            Answer::Steered(e) => Ok(*e),
             _ => Err(OTHER_ANSWER.into()),
         }
     }
@@ -3029,7 +3048,18 @@ mod tests {
         ask: OwnerAsk,
         seq: &mut u64,
     ) -> (String, Vec<Frame>) {
-        let sous = FakeSous::default();
+        ask_with(h, g, relay, ask, seq, &FakeSous::default())
+    }
+
+    /// `ask_through` with the host's sous given, to see what the ask did there.
+    fn ask_with(
+        h: &mut HostRoom,
+        g: &mut GuestRoom,
+        relay: &dyn crate::room::Members,
+        ask: OwnerAsk,
+        seq: &mut u64,
+        sous: &FakeSous,
+    ) -> (String, Vec<Frame>) {
         let id = g.ask(ask).unwrap();
         let out = relayed(
             g.outgoing(&HashSet::new())
@@ -3041,7 +3071,7 @@ mod tests {
             seq,
         );
         assert_eq!(out.len(), 1);
-        let back = relayed(h.on_frame(out[0].clone(), &sous, relay), HOST, seq);
+        let back = relayed(h.on_frame(out[0].clone(), sous, relay), HOST, seq);
         for f in &back {
             g.on_frame(f.clone(), Instant::now());
         }
@@ -3098,6 +3128,65 @@ mod tests {
             "{log}"
         );
         assert!(!log.contains("secret"), "{log}");
+    }
+
+    #[test]
+    fn an_owner_steers_through_the_hosts_app_unless_held_and_no_one_else_can() {
+        use crate::room::RoomRole::{Collaborator, Owner};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let relay = people(Owner, Collaborator);
+        let sous = FakeSous::default();
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        g.hello(true, None, Some(Owner));
+        let mut seq = 0;
+        let steer = || OwnerAsk::Steer {
+            cook: "eng1".into(),
+            text: "use the v2 API".into(),
+        };
+        let (id, _) = ask_with(&mut h, &mut g, &relay, steer(), &mut seq, &sous);
+        let Some(Ok(Answer::Steered(e))) = g.answer(&id) else {
+            panic!("not steered");
+        };
+        let Event::Steered { author, text, .. } = *e else {
+            panic!("{e:?}");
+        };
+        assert_eq!(text, "use the v2 API");
+        // The host names who steered, from its own member list, never the guest's say.
+        assert_eq!(
+            (author.id.as_str(), author.role),
+            ("m1", crate::chat::Role::Guest)
+        );
+        let steered = sous.steered.borrow().clone();
+        assert_eq!(steered.len(), 1);
+        assert_eq!(
+            (steered[0].0.as_str(), steered[0].2.id.as_str()),
+            ("eng1", "m1")
+        );
+        let log = std::fs::read_to_string(d.path().join("host/room-owner-actions.jsonl")).unwrap();
+        assert!(
+            log.contains(r#""do":"steer""#) && log.contains(r#""by":"m1""#),
+            "{log}"
+        );
+        // While the host approves guests' messages first, a steer doesn't skip that line.
+        h.set_hold(true);
+        let (id, _) = ask_with(&mut h, &mut g, &relay, steer(), &mut seq, &sous);
+        assert_eq!(
+            g.answer(&id),
+            Some(Err(format!("{}.", crate::room::STEER_HELD)))
+        );
+        assert_eq!(sous.steered.borrow().len(), 1);
+        // A Collaborator, as the host knows them, can't steer, whatever their window thinks.
+        h.set_hold(false);
+        let relay = people(Collaborator, Collaborator);
+        h.refresh(&relay).unwrap();
+        let (id, _) = ask_with(&mut h, &mut g, &relay, steer(), &mut seq, &sous);
+        assert_eq!(
+            g.answer(&id),
+            Some(Err(format!("{}.", crate::room::OWNERS_STEER)))
+        );
+        assert_eq!(sous.steered.borrow().len(), 1);
     }
 
     #[test]

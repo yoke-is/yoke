@@ -1510,8 +1510,9 @@ async fn chat_send(
     // A guest's message waits in the outbox; the thread shows it once the host has it.
     if g.mode() != guest::Mode::Host {
         let g = Arc::clone(g.inner());
-        return blocking(&b, move |_| {
-            from_room(g.send(&id, &text, context.as_deref())).map(|()| None)
+        return blocking(&b, move |_| match (steer, cook.as_deref()) {
+            (true, Some(cook)) => from_room(g.steer(cook, &text)).map(Some),
+            _ => from_room(g.send(&id, &text, context.as_deref())).map(|()| None),
         })
         .await;
     }
@@ -1555,9 +1556,10 @@ fn steer_refusal(
     if !steer {
         return None;
     }
-    if mode != guest::Mode::Host {
+    // A guest's steer goes to the host's app, which lets an admitted Owner's through.
+    if mode == guest::Mode::Fresh {
         return Some(
-            "Only the host can steer an agent. Your message can go to the Concierge instead.",
+            "Only the host or an Owner can steer an agent. Your message can go to the Concierge instead.",
         );
     }
     if cook.is_none_or(|c| c == "sous") {
@@ -4848,7 +4850,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_host_steers_one_agent_without_a_quote() {
+    fn a_steer_needs_a_room_one_agent_and_no_quote() {
         use crate::guest::Mode;
         assert_eq!(
             super::steer_refusal(Mode::Guest, false, None, Some("q")),
@@ -4862,11 +4864,16 @@ mod tests {
             super::steer_refusal(Mode::Host, true, Some("eng1"), Some(" ")),
             None
         );
-        for mode in [Mode::Guest, Mode::Fresh] {
-            assert!(super::steer_refusal(mode, true, Some("eng1"), None)
-                .unwrap()
-                .starts_with("Only the host"));
-        }
+        // A guest's steer is the host's to allow; a window that joined no room has no one to ask.
+        assert_eq!(
+            super::steer_refusal(Mode::Guest, true, Some("eng1"), None),
+            None
+        );
+        assert!(super::steer_refusal(Mode::Fresh, true, Some("eng1"), None)
+            .unwrap()
+            .starts_with("Only the host or an Owner"));
+        assert!(super::steer_refusal(Mode::Guest, true, Some("sous"), None).is_some());
+        assert!(super::steer_refusal(Mode::Guest, true, Some("eng1"), Some("[q]")).is_some());
         for cook in [None, Some("sous")] {
             assert!(super::steer_refusal(Mode::Host, true, cook, None).is_some());
         }

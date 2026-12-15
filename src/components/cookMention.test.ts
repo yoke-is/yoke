@@ -142,12 +142,18 @@ describe("@ a cook", () => {
     expect(text.value).toBe("just a note");
   });
 
-  it("lets only the host steer", async () => {
-    app.state.role = "guest";
-    const m = await load();
+  it("lets an Owner guest steer through the host, and no other guest", async () => {
+    Object.assign(app.state, { role: "guest", joined: { access: "collaborator" } });
+    let m = await load();
     expect(await m.steerMessage(p as never, "@codex-1 stop that")).toBe(false);
-    expect(m.chat.sendError.get("p")).toMatch(/^Only the host can steer/);
+    expect(m.chat.sendError.get("p")).toMatch(/^Only the host or an Owner can steer/);
     expect(call).not.toHaveBeenCalledWith("chat_send", expect.anything());
+    Object.assign(app.state, { joined: { access: "owner" } });
+    vi.resetModules();
+    m = await load();
+    expect(await m.steerMessage(p as never, "@codex-1 stop that")).toBe(true);
+    expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "stop that", cook: "codex-1", steer: true });
+    Object.assign(app.state, { joined: null });
   });
 
   it("shows a steer as steered, waiting on nothing, and an unfinished one with a way to finish it", async () => {
