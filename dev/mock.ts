@@ -637,6 +637,10 @@ function ttsMock(cmd: string, a: Record<string, unknown>) {
     case "tts_stop":
       stopAll();
       return null;
+    case "tts_preview":
+      stopAll();
+      if (localStorage.getItem("yoke-mock-ai") === "off") throw { kind: "ai_off", message: "AI Enabled is off on this Mac." };
+      return null;
     case "tts_voices":
       return [
         { id: "com.apple.voice.compact.en-US.Samantha", name: "Samantha", language: "en-US", quality: "default", gender: "female" },
