@@ -269,13 +269,15 @@ export async function deploys(request: Request, env: Env, path: string): Promise
       // place back; if the takedown fails too, the place stays taken rather than uncounted. Two
       // overlapping deploys of one new project could take down the other's Worker: the Mac sends
       // one at a time, so that race is accepted.
-      if (!quota.was_live) {
-        try {
+      // A redeploy keeps its place, unless a block landed during the upload: the sweep may have
+      // run before this upload re-created the Worker.
+      try {
+        if (!quota.was_live || (made.worker && await account.deployBlocked())) {
           if (made.worker) await takeDown(env, name);
           await account.setDeployLive(project, false);
-        } catch (cleanup) {
-          console.error("deploy cleanup failed", cleanup instanceof CloudflareError ? cleanup.message : cleanup);
         }
+      } catch (cleanup) {
+        console.error("deploy cleanup failed", cleanup instanceof CloudflareError ? cleanup.message : cleanup);
       }
       throw e;
     }
