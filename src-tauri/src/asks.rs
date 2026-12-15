@@ -68,11 +68,11 @@ pub struct Prompt {
 impl Prompt {
     /// This prompt as it may be offered, with no options when what it asks about may start
     /// above the screen. Claude Code draws a rule over every prompt, so one without it is cut
-    /// off; Codex draws none. `backend` (asked only when no top is on screen) is the agent's, as
-    /// kitchen names it; an unknown one counts as Claude Code.
+    /// off; Codex draws none, so only its prompts keep their options then. `backend` (asked only
+    /// when no top is on screen) is the agent's, as kitchen names it.
     pub fn answerable(mut self, backend: impl FnOnce() -> Option<String>) -> Self {
         // No options also changes the ask's id, so an id from before the cut doesn't match.
-        if !self.topped && backend().is_none_or(|b| b == "claude") {
+        if !self.topped && backend().as_deref() != Some("codex") {
             self.options.clear();
         }
         self
@@ -135,16 +135,74 @@ fn option(line: &str) -> Option<(usize, String)> {
     ((1..=MAX_OPTIONS).contains(&n) && !label.is_empty()).then(|| (n, label.to_string()))
 }
 
+/// A line's text after any side bar, and how far it is indented there.
+fn column(line: &str) -> (usize, &str) {
+    let s = line.trim_start().strip_prefix(['│', '┃']).unwrap_or(line);
+    let text = s.trim_start();
+    (s.chars().count() - text.chars().count(), text)
+}
+
+/// Where an option's label starts: `   2. Yes` → 6.
+fn label_column(line: &str) -> usize {
+    let (indent, text) = column(line);
+    let label = text.trim_start_matches(['❯', '>', '›']).trim_start();
+    let number = label
+        .split_once(". ")
+        .map_or(0, |(n, _)| n.chars().count() + 2);
+    indent + text.chars().count() - label.chars().count() + number
+}
+
+/// The rest of an option on the lines under it: a label that wraps, or an AskUserQuestion
+/// description. It is indented at least as far as `opt`'s label.
+fn continues(line: &str, opt: &str) -> bool {
+    let (indent, text) = column(line);
+    !text.is_empty()
+        && option(line).is_none()
+        && !border(line)
+        && !ticking(text)
+        && indent >= label_column(opt)
+}
+
 /// The last numbered choice on the screen, if its options run 1, 2, 3… with
 /// a cursor on one of them and a question above. Anything else is not a prompt.
 pub fn prompt(screen: &[String]) -> Option<Prompt> {
     let last = screen.iter().rposition(|l| option(l).is_some())?;
+    // Options run up from the last one, each with any lines that continue it; lines that no
+    // option above takes end the walk.
     let mut first = last;
-    while first > 0 && option(&screen[first - 1]).is_some() {
-        first -= 1;
+    let mut i = last;
+    while i > 0 {
+        i -= 1;
+        if option(&screen[i]).is_some() {
+            if !(i + 1..first).all(|j| continues(&screen[j], &screen[i])) {
+                break;
+            }
+            first = i;
+            // A prompt's options start at 1: anything above is its question, or older output.
+            if option(&screen[i]).is_some_and(|(n, _)| n == 1) {
+                break;
+            }
+        } else if screen[i].trim().is_empty() || border(&screen[i]) {
+            break;
+        }
     }
-    let block = &screen[first..=last];
-    let opts: Vec<(usize, String)> = block.iter().filter_map(|l| option(l)).collect();
+    let mut end = last;
+    while end + 1 < screen.len() && continues(&screen[end + 1], &screen[last]) {
+        end += 1;
+    }
+    // Each option with its continuation lines, joined as one label.
+    let mut opts: Vec<(usize, String)> = Vec::new();
+    for l in &screen[first..=end] {
+        match (option(l), opts.last_mut()) {
+            (Some(o), _) => opts.push(o),
+            (None, Some((_, label))) => {
+                label.push(' ');
+                label.push_str(inner(l));
+            }
+            (None, None) => return None,
+        }
+    }
+    let block = &screen[first..=end];
     if opts.len() < 2 || opts.iter().enumerate().any(|(i, (n, _))| *n != i + 1) {
         return None;
     }
@@ -154,9 +212,12 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
     let question = screen[..first]
         .iter()
         .rev()
-        .map(|l| inner(l))
-        .find(|l| !l.is_empty() && !border(l))?
-        .to_string();
+        .find(|l| !inner(l).is_empty() && !border(inner(l)))?;
+    // An option straight above option 1 is another list's, not a question: no prompt to show.
+    if option(question).is_some() {
+        return None;
+    }
+    let question = inner(question).to_string();
     // The prompt's own box: the nearest open corner or rule above the options. A closed box
     // higher up is old output. Claude Code's plan prompt draws a second rule between the plan's
     // closing dashes and the question: the prompt began above that one.
@@ -219,10 +280,7 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
         subject,
         question,
         options: opts.into_iter().map(|(_, l)| l).collect(),
-        excerpt: screen[from..=last]
-            .join("\n")
-            .trim_matches('\n')
-            .to_string(),
+        excerpt: screen[from..=end].join("\n").trim_matches('\n').to_string(),
     })
 }
 
@@ -434,7 +492,7 @@ Proceed with the deploy?
         // On a short screen the rule and the first lines are gone.
         let cut = prompt(&whole[8..]).unwrap();
         assert!(!cut.subject.contains("'part 1'"));
-        for backend in [claude(), None] {
+        for backend in [claude(), None, Some("new-harness".into())] {
             let p = cut.clone().answerable(|| backend.clone());
             assert!(p.options.is_empty(), "{backend:?}");
             assert_eq!(p.question, "Do you want to proceed?");
@@ -494,6 +552,119 @@ Proceed with the deploy?
         assert!(!p.topped);
         let p = p.answerable(|| Some("codex".into()));
         assert_eq!(p.options.len(), 2);
+    }
+
+    /// Claude Code 2.1.348's Write prompt, captured `width` columns wide: option 2 wraps.
+    fn claude_write(width: usize) -> Vec<String> {
+        let (rule, dashes) = ("─".repeat(width), "╌".repeat(width));
+        let options = if width == 110 {
+            "   2. Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session
+      (shift+tab)"
+        } else {
+            "   2. Yes, and switch to accept edits (auto-approve file edits and
+      common file commands) for this session (shift+tab)"
+        };
+        lines(&format!(
+            "{rule}
+ Create file
+ never-written.txt
+
+{dashes}
+  1 hello
+{dashes}
+
+ Do you want to create never-written.txt?
+ ❯ 1. Yes
+{options}
+   3. No
+
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel"
+        ))
+    }
+
+    #[test]
+    fn a_claude_option_that_wraps_keeps_the_prompt_and_its_whole_label() {
+        let wrapped = "Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session (shift+tab)";
+        for width in [110, 72] {
+            let p = prompt(&claude_write(width))
+                .unwrap()
+                .answerable(|| Some("claude".into()));
+            assert_eq!(p.question, "Do you want to create never-written.txt?");
+            assert_eq!(p.options, ["Yes", wrapped, "No"], "{width}");
+            assert!(p.excerpt.ends_with("   3. No"), "{}", p.excerpt);
+        }
+    }
+
+    #[test]
+    fn ask_user_question_options_keep_their_descriptions() {
+        // Claude Code 2.1.348's AskUserQuestion, captured 110 columns wide.
+        let screen = lines(&format!(
+            "{}
+  Ask · Colour
+
+  Which colour do you prefer?
+  ❯ 1. Red
+       A bold, warm colour that signals energy and urgency.
+    2. Blue
+       A calm, cool colour that suggests trust and stability.
+    3. Green
+       A fresh, natural colour that is often linked with growth and balance.
+    4. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel",
+            "─".repeat(110)
+        ));
+        let p = prompt(&screen).unwrap();
+        assert_eq!(p.question, "Which colour do you prefer?");
+        assert_eq!(
+            p.options,
+            [
+                "Red A bold, warm colour that signals energy and urgency.",
+                "Blue A calm, cool colour that suggests trust and stability.",
+                "Green A fresh, natural colour that is often linked with growth and balance.",
+                "Type something else",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_wrapped_prompt_cut_off_at_the_top_still_offers_nothing() {
+        let whole = claude_write(72);
+        let question = whole
+            .iter()
+            .position(|l| l.contains("Do you want"))
+            .unwrap();
+        let cut = prompt(&whole[question..]).unwrap();
+        assert_eq!(cut.options.len(), 3);
+        assert!(cut.answerable(|| Some("claude".into())).options.is_empty());
+    }
+
+    #[test]
+    fn lines_under_the_question_dont_join_an_older_numbered_list() {
+        // Old output's numbered list above a prompt, with text between that isn't indented
+        // under its labels: the list stays out of the prompt.
+        let screen = lines(
+            " 1. Read the spec\n 2. Write tests\n Do you want to proceed?\n ❯ 1. Yes\n   2. No",
+        );
+        let p = prompt(&screen).unwrap();
+        assert_eq!(p.options, ["Yes", "No"]);
+        assert_eq!(p.question, "Do you want to proceed?");
+    }
+
+    #[test]
+    fn a_question_indented_under_an_older_list_keeps_the_prompt() {
+        let screen = lines(
+            " 1. Read the spec\n 2. Write tests\n     Do you want to proceed?\n ❯ 1. Yes\n   2. No",
+        );
+        let p = prompt(&screen).unwrap();
+        assert_eq!(p.options, ["Yes", "No"]);
+        assert_eq!(p.question, "Do you want to proceed?");
+    }
+
+    #[test]
+    fn two_lists_with_no_question_between_are_not_a_prompt() {
+        let screen = lines(" 1. Read the spec\n 2. Write tests\n ❯ 1. Yes\n   2. No");
+        assert_eq!(prompt(&screen), None);
     }
 
     #[test]
