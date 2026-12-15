@@ -56,12 +56,20 @@ export function stopNote(s: StopState | null): string[] {
  *  project uses them any more. */
 export function afterResume(s: StopState, now = Date.now()): string[] {
   const lines: string[] = [];
-  const failed = s.not_reopened ?? [];
+  const failed = (s.not_reopened ?? []).map(plainFailure);
   const when = s.not_reopened_at ? ` (${failedWhen(s.not_reopened_at, now)})` : "";
   if (failed.length) lines.push(`Resumed, but couldn't reopen${when}: ${failed.join("; ")}`);
   const left = s.left_suspended ?? [];
   if (left.length) lines.push(`No project uses ${left.join(", ")} any more, so ${left.length === 1 ? "it stays" : "they stay"} suspended.`);
   return lines;
+}
+
+/** A failed reopen, "yoke on imac: why". When the Mac couldn't be reached, ssh's own words
+ *  ("can't reach imac: ssh: Could not resolve hostname imac.local") become "Yoke couldn't reach
+ *  imac". */
+function plainFailure(line: string): string {
+  const m = /^(.* on (.+?)): can't reach /.exec(line);
+  return m ? `${m[1]}: Yoke couldn't reach ${m[2]}` : line;
 }
 
 /** When a saved failure happened, by the local calendar: "today at 3:06 PM", "yesterday at

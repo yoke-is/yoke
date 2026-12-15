@@ -30,6 +30,38 @@ export interface AccountView {
   spend?: { used_percent: number | null; as_of: number } | null;
   /** The label of an earlier account that looks like the same login. */
   duplicate_of?: string | null;
+  /** The person's answer to "Let agents on this account work in your projects?"; absent until asked. */
+  trust_projects?: boolean | null;
+}
+
+/** Whether to ask about project trust for this account: only a Claude login in its own folder keeps
+ * its own folder trust; this Mac's login and Keychain accounts share Claude's usual config. Asked
+ * once it is signed in, since trust written before Claude's own sign-in would start its config;
+ * a yes can be taken back signed in or not. */
+export function asksTrust(a: AccountView): boolean {
+  return a.provider === "claude" && a.dir !== "" && !a.keychain && (a.logged_in || a.trust_projects === true);
+}
+
+/** The project-trust part of an account's card: the question until it's answered, then the answer
+ * and a way to change it. Null when the account shares Claude's usual config. */
+function trustRow(a: AccountView, act: (cmd: string, args: Record<string, unknown>, done: string) => void): HTMLElement | null {
+  if (!asksTrust(a)) return null;
+  const allow = (label: string) => btn(label, () => act("account_trust", { id: a.id, allow: true }, `Agents on ${a.label} can now work in your projects.`));
+  const deny = (label: string) => btn(label, () => act("account_trust", { id: a.id, allow: false }, `Agents on ${a.label} will stop at Claude's folder-trust question in each new project.`));
+  if (a.trust_projects == null) {
+    return h(
+      "div",
+      { class: "trust-ask" },
+      h("p", {}, "Let agents on this account work in your projects? Allow answers Claude's “Do you trust this folder?” with yes for your projects, so each project's own Claude settings, hooks and MCP servers can run. Otherwise Claude stops each new project's first agent on this account at that question in its terminal."),
+      h("div", { class: "row" }, allow("Allow"), deny("Not now")),
+    );
+  }
+  return h(
+    "div",
+    { class: "row trust" },
+    h("span", { class: "muted" }, a.trust_projects ? "Agents on this account can work in your projects." : "Agents on this account stop at Claude's folder-trust question in each new project."),
+    a.trust_projects ? deny("Stop trusting projects") : allow("Let agents work in your projects"),
+  );
 }
 
 export const MONTHLY_SPEND = "monthly spend";
@@ -93,7 +125,49 @@ function btn(label: string, onClick: () => void, cls = ""): HTMLButtonElement {
   return b;
 }
 
-function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, done: string) => void, nowSec: number): HTMLElement {
+/** The account being renamed, if any, and what to do with its name field. Ending a rename swaps the
+ * field back to the name in place: a redraw would replace the button whose click ended it. */
+interface Rename {
+  id: string | null;
+  start: (a: AccountView) => void;
+  /** The new name, already trimmed and different from the old one. Ends the rename once settled. */
+  save: (a: AccountView, label: string) => void;
+  /** The field is gone: catch up on any redraw put off while it was open. */
+  end: () => void;
+}
+
+function nameField(a: AccountView, r: Rename): HTMLElement {
+  if (r.id !== a.id) return h("b", {}, a.label);
+  const input = h("input", { class: "rename", "aria-label": "Account name", autocomplete: "off" });
+  input.value = a.label;
+  let done = false;
+  const finish = (save: boolean) => {
+    if (done) return;
+    done = true;
+    r.id = null;
+    const name = input.value.trim();
+    const changed = save && name !== "" && name !== a.label;
+    const head = input.parentElement;
+    input.replaceWith(h("b", {}, changed ? name : a.label));
+    // From the keyboard, focus goes back to the card's own Rename button rather than the page.
+    if (keyboard) [...(head?.closest(".account")?.querySelectorAll("button") ?? [])].find((b) => b.textContent === "Rename")?.focus();
+    if (changed) r.save(a, name);
+    else r.end();
+  };
+  let keyboard = false;
+  input.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== "Escape") return;
+    // Escape ends the rename, not Settings.
+    e.stopPropagation();
+    e.preventDefault();
+    keyboard = true;
+    finish(e.key === "Enter");
+  });
+  input.addEventListener("blur", () => finish(true));
+  return input;
+}
+
+function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, done: string) => void, nowSec: number, r: Rename): HTMLElement {
   const who = a.email ?? (a.provider === "codex" && a.logged_in ? "Signed in with ChatGPT" : null);
   const meters = a.meter
     ? h(
@@ -113,12 +187,13 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
   const spend = spendLine(a);
   return h(
     "li",
-    { class: "account" },
-    h("div", { class: "account-head" }, agentTypeIcon(a.provider), h("b", {}, a.label), h("span", { class: "tag" }, a.provider === "claude" ? "Claude" : "Codex"), who ? h("span", { class: "muted" }, who) : null),
+    { class: "account", "data-id": a.id },
+    h("div", { class: "account-head" }, agentTypeIcon(a.provider), nameField(a, r), h("span", { class: "tag" }, a.provider === "claude" ? "Claude" : "Codex"), who ? h("span", { class: "muted" }, who) : null),
     a.warning ? h("p", { class: "warn" }, a.warning) : null,
     a.duplicate_of ? h("p", { class: "warn" }, `Looks like a duplicate of ${a.duplicate_of}.`) : null,
     meters,
     spend ? h("p", { class: "muted spend" }, spend) : null,
+    trustRow(a, act),
     a.provider === "claude" && a.logged_in && !a.tap
       ? h("p", { class: "muted" }, `Swarm agents report this account's usage on their own. To also count Claude sessions you start yourself, Yoke can add a status line to ${settingsPath(a)}.`)
       : null,
@@ -128,6 +203,7 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
       a.provider === "claude" && a.logged_in && !a.tap ? btn("Meter sessions outside swarms", () => act("account_meter_on", { id: a.id }, `Added a status line to ${settingsPath(a)}.`)) : null,
       a.duplicate_of ? btn("Keep both", () => act("account_keep_duplicate", { id: a.id }, `Kept ${a.label}.`)) : null,
       a.warning && a.email ? btn(`Use ${a.email}`, () => act("account_accept", { id: a.id }, `${a.label} now expects ${a.email}.`)) : null,
+      btn("Rename", () => r.start(a)),
       a.dir ? btn("Remove", () => act("account_remove", { id: a.id }, a.keychain ? `Removed ${a.label} and deleted its token from the Keychain. Agents already on it stop at their next restart.` : `Removed ${a.label}. Its login stays in ${a.dir}.${a.pending ? " Close its Terminal sign-in window first." : ""}`), "danger") : null,
     ),
   );
@@ -140,6 +216,49 @@ export function accountsSection(call: Call, now = () => Date.now()): HTMLElement
   const provider = h("select", { "aria-label": "Provider" }, h("option", { value: "claude" }, "Claude"), h("option", { value: "codex" }, "Codex"));
   let list: AccountView[] = [];
   let status = "";
+  // A redraw while a name is being typed would drop it, and one between a press and its release
+  // would replace the button being clicked; either way it waits.
+  let stale = false;
+  let held = false;
+  el.addEventListener("pointerdown", () => (held = true), true);
+  const redraw = () => {
+    if (rename.id || held) stale = true;
+    else draw();
+  };
+  const released = () => {
+    held = false;
+    // After this press's click.
+    if (stale) setTimeout(() => { stale = false; redraw(); }, 0);
+  };
+  // A press the browser cancels (a scroll gesture, a lost pointer) ends without a pointerup.
+  const ends = ["pointerup", "pointercancel"];
+  for (const t of ends) window.addEventListener(t, released, true);
+  const rename: Rename = {
+    id: null,
+    start: (a) => {
+      rename.id = a.id;
+      draw();
+      const input = el.querySelector<HTMLInputElement>("input.rename");
+      input?.focus();
+      input?.select();
+    },
+    save: async (a, label) => {
+      try {
+        await call("account_rename", { id: a.id, label });
+        // A refresh during the edit or the call may have replaced `list`, and `a` with it.
+        for (const x of [a, list.find((x) => x.id === a.id)]) if (x) x.label = label;
+        // A refresh sent before the rename may still land with the old name; this one can't.
+        void load();
+      } catch (e) {
+        status = (e as { message?: string })?.message ?? String(e);
+        stale = true;
+      }
+      rename.end();
+    },
+    end: () => {
+      if (stale && !held) setTimeout(() => { stale = false; redraw(); }, 0);
+    },
+  };
 
   const load = async () => {
     try {
@@ -147,7 +266,7 @@ export function accountsSection(call: Call, now = () => Date.now()): HTMLElement
     } catch (e) {
       status = `Can't read accounts: ${(e as { message?: string })?.message ?? e}`;
     }
-    draw();
+    redraw();
   };
   const act = async (cmd: string, args: Record<string, unknown>, done: string) => {
     try {
@@ -167,20 +286,28 @@ export function accountsSection(call: Call, now = () => Date.now()): HTMLElement
   });
 
   function draw() {
+    // Rebuilding the cards would drop focus from a card's button; put it back on the same one.
+    const focused = document.activeElement;
+    const keep = el.contains(focused) && focused instanceof HTMLButtonElement ? { id: focused.closest<HTMLElement>(".account")?.dataset.id, text: focused.textContent } : null;
     const nowSec = Math.floor(now() / 1000);
     const kids: (HTMLElement | null)[] = [
       h("h2", {}, "Accounts"),
       h("p", { class: "help" }, "Sign in with each account’s CLI."),
       settingsHelp("Your Claude and Codex subscriptions and how much of each is used. Each account signs in with its own CLI in its own folder; Yoke never reads a login. One sign-in at a time."),
       status ? h("p", { class: "notice" }, status) : null,
-      h("ul", { class: "account-list" }, ...list.map((a) => card(a, act, nowSec))),
+      h("ul", { class: "account-list" }, ...list.map((a) => card(a, act, nowSec, rename))),
       add,
     ];
     el.replaceChildren(...kids.filter((k): k is HTMLElement => k !== null));
+    if (keep?.id) [...(el.querySelector(`.account[data-id="${CSS.escape(keep.id)}"]`)?.querySelectorAll("button") ?? [])].find((b) => b.textContent === keep.text)?.focus();
   }
 
   draw();
   load();
-  const timer = setInterval(() => (el.isConnected ? load() : clearInterval(timer)), 30_000);
+  const timer = setInterval(() => {
+    if (el.isConnected) return load();
+    clearInterval(timer);
+    for (const t of ends) window.removeEventListener(t, released, true);
+  }, 30_000);
   return el;
 }

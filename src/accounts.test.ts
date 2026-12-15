@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
-import { accountsSection, meterHint, meterSource, span, spendLine, windowLine, type AccountView } from "./accounts";
+import { accountsSection, asksTrust, meterHint, meterSource, span, spendLine, windowLine, type AccountView } from "./accounts";
 
 const base: AccountView = {
   id: "claude-default",
@@ -70,6 +70,41 @@ describe("accountsSection", () => {
     await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Added a status line to /a/w/settings.json."));
   });
 
+  it("asks once whether a folder account's agents may work in your projects, then offers the other answer", async () => {
+    let list: AccountView[] = [base, { ...base, id: "w", label: "Work", dir: "/a/w" }, { ...base, id: "k", label: "Token", dir: "/a/k", keychain: true }];
+    const call = vi.fn(async (cmd: string, args?: { allow?: boolean }) => {
+      if (cmd === "account_trust") list = list.map((a) => (a.id === "w" ? { ...a, trust_projects: args!.allow } : a));
+      return cmd === "accounts_list" ? list : undefined;
+    }) as never;
+    const calls = () => (call as unknown as { mock: { calls: unknown[][] } }).mock.calls;
+    const el = accountsSection(call, () => 1_000_000);
+    await vi.waitFor(() => expect(el.querySelectorAll(".account").length).toBe(3));
+    const [mine, work, token] = [...el.querySelectorAll(".account")];
+    expect(mine.querySelector(".trust-ask")).toBeNull();
+    expect(token.querySelector(".trust-ask")).toBeNull();
+    expect(work.querySelector(".trust-ask")?.textContent).toContain("Let agents on this account work in your projects?");
+    [...work.querySelectorAll("button")].find((b) => b.textContent === "Allow")!.click();
+    await vi.waitFor(() => expect(calls()).toContainEqual(["account_trust", { id: "w", allow: true }]));
+    await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Agents on Work can now work in your projects."));
+    const after = el.querySelector('.account[data-id="w"]')!;
+    expect(after.querySelector(".trust-ask")).toBeNull();
+    expect(after.textContent).toContain("Agents on this account can work in your projects.");
+    [...after.querySelectorAll("button")].find((b) => b.textContent === "Stop trusting projects")!.click();
+    await vi.waitFor(() => expect(calls()).toContainEqual(["account_trust", { id: "w", allow: false }]));
+    await vi.waitFor(() => expect([...el.querySelectorAll('.account[data-id="w"] button')].map((b) => b.textContent)).toContain("Let agents work in your projects"));
+  });
+
+  it("asks about project trust only for a Claude login in its own folder", () => {
+    expect(asksTrust({ ...base, dir: "/a/w" })).toBe(true);
+    expect(asksTrust(base)).toBe(false);
+    expect(asksTrust({ ...base, dir: "/a/k", keychain: true })).toBe(false);
+    expect(asksTrust({ ...base, dir: "/a/c", provider: "codex" })).toBe(false);
+    // Not signed in yet: asked once Claude's own sign-in is there.
+    expect(asksTrust({ ...base, dir: "/a/w", logged_in: false })).toBe(false);
+    // Signed out after a yes: the yes can still be taken back.
+    expect(asksTrust({ ...base, dir: "/a/w", logged_in: false, trust_projects: true })).toBe(true);
+  });
+
   it("warns about a likely duplicate and keeps it on request", async () => {
     const list: AccountView[] = [base, { ...base, id: "d", label: "Personal Max", dir: "/a/d", duplicate_of: "This Mac's Claude login" }];
     const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
@@ -124,5 +159,151 @@ describe("accountsSection", () => {
     await vi.waitFor(() => expect(el.querySelector(".account")).not.toBeNull());
     [...el.querySelectorAll("button")].find((b) => b.textContent === "Remove")!.click();
     await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Removed Work. Its login stays in /a/p. Close its Terminal sign-in window first."));
+  });
+
+  it("a rename cancelled with Escape isn't saved when its field then loses focus", async () => {
+    const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? [{ ...base }] : undefined)) as never;
+    const el = accountsSection(call, () => 1_000_000);
+    document.body.append(el);
+    await vi.waitFor(() => expect(el.querySelector(".account")).not.toBeNull());
+    [...el.querySelectorAll("button")].find((b) => b.textContent === "Rename")!.click();
+    const input = el.querySelector<HTMLInputElement>("input.rename")!;
+    input.value = "Not this";
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    input.dispatchEvent(new FocusEvent("blur"));
+    await new Promise((r) => setTimeout(r, 0));
+    expect((call as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter(([c]) => c === "account_rename")).toEqual([]);
+    expect(el.querySelector(".account-head b")?.textContent).toBe("This Mac's Claude login");
+    el.remove();
+  });
+
+  it("holds a refresh back while a press is down, and shows it after the click", async () => {
+    const list: AccountView[] = [{ ...base, id: "w", label: "Work", dir: "/a/w", tap: false }];
+    const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
+    const el = accountsSection(call, () => 1_000_000);
+    document.body.append(el);
+    await vi.waitFor(() => expect(el.querySelector(".account")).not.toBeNull());
+    const meter = [...el.querySelectorAll("button")].find((b) => b.textContent === "Meter sessions outside swarms")!;
+    meter.click();
+    await vi.waitFor(() => expect(el.querySelector(".notice")).not.toBeNull());
+    const rename = [...el.querySelectorAll("button")].find((b) => b.textContent === "Rename")!;
+    el.dispatchEvent(new Event("pointerdown"));
+    [...el.querySelectorAll("button")].find((b) => b.textContent === "Meter sessions outside swarms")!.click();
+    const loads = () => (call as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter(([c]) => c === "accounts_list").length;
+    await vi.waitFor(() => expect(loads()).toBe(3));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(rename.isConnected).toBe(true);
+    window.dispatchEvent(new Event("pointerup"));
+    expect(rename.isConnected).toBe(true);
+    await vi.waitFor(() => expect(rename.isConnected).toBe(false));
+    el.remove();
+  });
+
+  it("keeps focus on the same button across a redraw", async () => {
+    const list: AccountView[] = [base, { ...base, id: "w", label: "Work", dir: "/a/w", tap: false }];
+    const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
+    const el = accountsSection(call, () => 1_000_000);
+    document.body.append(el);
+    await vi.waitFor(() => expect(el.querySelectorAll(".account").length).toBe(2));
+    const work = () => el.querySelectorAll(".account")[1];
+    const meter = [...work().querySelectorAll("button")].find((b) => b.textContent === "Meter sessions outside swarms")!;
+    meter.focus();
+    meter.click();
+    await vi.waitFor(() => expect(meter.isConnected).toBe(false));
+    expect(document.activeElement?.textContent).toBe("Meter sessions outside swarms");
+    expect(work().contains(document.activeElement)).toBe(true);
+    el.remove();
+  });
+
+  it("a cancelled press doesn't hold back later redraws", async () => {
+    const list: AccountView[] = [{ ...base, id: "w", label: "Work", dir: "/a/w", tap: false }];
+    const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
+    const el = accountsSection(call, () => 1_000_000);
+    document.body.append(el);
+    await vi.waitFor(() => expect(el.querySelector(".account")).not.toBeNull());
+    el.dispatchEvent(new Event("pointerdown"));
+    window.dispatchEvent(new Event("pointercancel"));
+    [...el.querySelectorAll("button")].find((b) => b.textContent === "Meter sessions outside swarms")!.click();
+    await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Added a status line to /a/w/settings.json."));
+    el.remove();
+  });
+
+  it("renames any account in place: Enter or leaving saves, Escape and a blank or unchanged name don't", async () => {
+    const list: AccountView[] = [base, { ...base, id: "w", label: "Work", dir: "/a/w", tap: false }];
+    let fail = false;
+    const call = vi.fn(async (cmd: string, args: { id: string; label: string }) => {
+      if (cmd === "account_rename" && fail) throw { message: "Name the account" };
+      if (cmd === "account_rename") list.find((x) => x.id === args.id)!.label = args.label;
+      return cmd === "accounts_list" ? list.map((x) => ({ ...x })) : undefined;
+    }) as never;
+    const calls = () => (call as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter(([c]) => c === "account_rename");
+    const el = accountsSection(call, () => 1_000_000);
+    document.body.append(el);
+    await vi.waitFor(() => expect(el.querySelectorAll(".account").length).toBe(2));
+    const mine = () => el.querySelectorAll(".account")[0];
+    const rename = () => [...mine().querySelectorAll("button")].find((b) => b.textContent === "Rename")!.click();
+    const field = () => mine().querySelector<HTMLInputElement>(".account-head input.rename")!;
+    const name = () => mine().querySelector(".account-head b")?.textContent;
+    const key = (k: string) => field().dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
+
+    rename();
+    expect(field().value).toBe("This Mac's Claude login");
+    expect(document.activeElement).toBe(field());
+    field().value = "Changed my mind";
+    const outside = vi.fn();
+    el.addEventListener("keydown", outside);
+    key("Escape");
+    expect(outside).not.toHaveBeenCalled();
+    expect(name()).toBe("This Mac's Claude login");
+
+    for (const typed of ["This Mac's Claude login", "   "]) {
+      rename();
+      field().value = typed;
+      key("Enter");
+    }
+    expect(calls()).toEqual([]);
+    expect(name()).toBe("This Mac's Claude login");
+
+    // A refresh while typing (here, another account's action) keeps the field and what's in it.
+    rename();
+    field().value = "Personal";
+    [...el.querySelectorAll(".account")[1].querySelectorAll("button")].find((b) => b.textContent === "Meter sessions outside swarms")!.click();
+    await vi.waitFor(() => expect((call as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter(([c]) => c === "accounts_list").length).toBe(2));
+    expect(field().value).toBe("Personal");
+
+    // Enter shows the new name at once, without a redraw that would replace the card's buttons,
+    // and hands focus back to the card's Rename button.
+    const remove = mine().querySelector("button");
+    field().value = "  Personal Max ";
+    key("Enter");
+    expect(name()).toBe("Personal Max");
+    expect(remove?.isConnected).toBe(true);
+    expect(document.activeElement?.textContent).toBe("Rename");
+    expect(mine().contains(document.activeElement)).toBe(true);
+    await vi.waitFor(() => expect(calls()).toEqual([["account_rename", { id: "claude-default", label: "Personal Max" }]]));
+    // The refresh put off during the edit shows afterwards, and keeps the new name although it
+    // replaced the list the card was drawn from.
+    await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Added a status line to /a/w/settings.json."));
+    expect(name()).toBe("Personal Max");
+    expect(document.activeElement?.textContent).toBe("Rename");
+    expect(mine().contains(document.activeElement)).toBe(true);
+    [...el.querySelectorAll(".account")[1].querySelectorAll("button")].find((b) => b.textContent === "Rename")!.click();
+    expect(name()).toBe("Personal Max");
+    el.querySelector<HTMLInputElement>("input.rename")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+
+    // Leaving the field saves too.
+    rename();
+    field().value = "Max";
+    field().dispatchEvent(new FocusEvent("blur"));
+    await vi.waitFor(() => expect(calls()).toContainEqual(["account_rename", { id: "claude-default", label: "Max" }]));
+
+    // A refused name goes back to the saved one, with the reason.
+    fail = true;
+    rename();
+    field().value = "Nope";
+    key("Enter");
+    await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Name the account"));
+    expect(name()).toBe("Max");
+    el.remove();
   });
 });

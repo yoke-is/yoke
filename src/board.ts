@@ -9,13 +9,16 @@ import { markdownTable } from "./components/markdownTable";
 import { taskIdPill, type TaskPillOptions } from "./components/taskIdPill";
 import { watchEpicPillOverflow } from "./epicPillOverflow";
 import { riskOf } from "./riskLogic";
+import { prPill, prText } from "./components/prPill";
+import { assigneeChoices } from "./assigneeLogic";
 import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
 import { keepingScroll } from "./scroll";
 import { taskTextRuns } from "./taskTextLogic";
+import { prReferences } from "./prReferenceLogic";
 import { chiclet } from "./components/chiclet";
 import { epicBoard } from "./components/epicBoard";
 import { closesOnEscape } from "./components/sidePanel";
-import { ChevronDown, ChevronRight, GitPullRequest, MessageSquare, Send, Undo2, X } from "lucide";
+import { ChevronDown, ChevronRight, MessageSquare, Send, Undo2, X } from "lucide";
 import {
   beadLabel,
   COLUMNS,
@@ -152,6 +155,8 @@ class Board {
   /** A label picked in a task's panel: the lanes show only tasks carrying it, until cleared. */
   private labelFilter: string | null = null;
   private detail: { id: string; data: BeadDetail | UiError | null } | null = null;
+  /** The host's name, the room's people and whether the relay can take an invite: the assignee picker's choices. */
+  private people: { host: string; members: { name: string; admitted: boolean }[]; canInvite: boolean } | null = null;
   private timer: number | undefined;
   /** The poll in flight, if any; only its owner clears it. */
   private inflight: object | null = null;
@@ -310,6 +315,7 @@ class Board {
     this.focusDrawer = true;
     // A guest's card is drawn from the snapshot as it is at each render.
     if (this.room) return this.render();
+    void this.loadPeople();
     this.render();
     try {
       const d = await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: id });
@@ -318,6 +324,66 @@ class Board {
       if (this.detail?.id === id) this.detail.data = asUiError(e);
     }
     this.render();
+  }
+
+  /** Read again at each card: someone may have joined the room since. */
+  private async loadPeople() {
+    const [host, room, relayUp] = await Promise.all([
+      this.call<string>("host_name").catch(() => ""),
+      this.call<{ members?: { name: string; admitted: boolean }[] } | null>("room_view", { id: this.project.id }).catch(() => null),
+      import("./app").then((m) => !!m.state?.relayUp, () => false),
+    ]);
+    const members = Array.isArray(room?.members) ? room.members.filter((m) => typeof m?.name === "string") : [];
+    this.people = { host: typeof host === "string" ? host : "", members, canInvite: relayUp };
+    if (this.detail) this.render();
+  }
+
+  /** Tasks whose assignee is being saved: their picker waits, so the one before is always what bd holds. */
+  private readonly assigning = new Set<string>();
+
+  /** Assign the task in bd, shown at once; Undo puts the one before back. */
+  private async assign(b: Bead, to: string) {
+    const before = b.assignee ?? "";
+    if (to === before || this.assigning.has(b.id)) return;
+    const set = (who: string) => {
+      this.beads = this.beads?.map((x) => (x.id === b.id ? { ...x, assignee: who || null } : x));
+      if (this.detail?.id === b.id && this.detail.data && !("kind" in this.detail.data)) this.detail.data.bead.assignee = who || null;
+    };
+    this.assigning.add(b.id);
+    set(to);
+    this.render();
+    const ok = (await this.write(b.id, { kind: "assignee", assignee: to })) !== null;
+    this.assigning.delete(b.id);
+    if (!ok) set(before);
+    this.render();
+    if (!ok) return;
+    this.toast(to ? `Assigned to ${to}.` : "No one is assigned now.", () => void this.assign({ ...b, assignee: to || null }, before));
+    this.reread();
+  }
+
+  private assigneePicker(b: Bead): HTMLElement {
+    const p = this.people;
+    const { people, invite } = assigneeChoices(p?.host ?? "", p?.members ?? [], b.assignee, !!p?.canInvite);
+    const INVITE = "\u0000invite";
+    const pick = h(
+      "select",
+      { class: "assignee-pick", "aria-label": "Assignee" },
+      h("option", { value: "" }, "Nobody"),
+      ...people.map((name) => h("option", { value: name }, name)),
+      invite ? h("option", { value: INVITE }, "+ Invite people") : null,
+    );
+    const current = people.find((n) => n.toLowerCase() === (b.assignee ?? "").trim().toLowerCase()) ?? "";
+    pick.value = current;
+    pick.disabled = this.assigning.has(b.id);
+    pick.addEventListener("change", () => {
+      if (pick.value === INVITE) {
+        pick.value = current;
+        void import("./components/dialogs").then((m) => m.openDialog("invite", this.project.id));
+        return;
+      }
+      void this.assign(b, pick.value);
+    });
+    return h("label", { class: "assignee-label" }, h("span", { class: "muted" }, "Assignee"), pick);
   }
 
   /** Fetch an open card again, drawing it only if it changed. */
@@ -539,7 +605,7 @@ class Board {
     if (this.canvas === c) this.canvas = null;
     // Its picture is redrawn from what was saved.
     this.forgetPreview(`${c.bead}/${c.canvas}`);
-    if (!this.stopped) this.render();
+    this.render();
     return true;
   }
 
@@ -676,6 +742,8 @@ class Board {
   }
 
   render() {
+    // A stopped board is gone: a read or canvas close that answers late must not draw it.
+    if (this.stopped) return;
     keepingScroll(this.el, () => this.renderContent());
   }
 
@@ -1019,22 +1087,17 @@ class Board {
   private references(text: string): (HTMLElement | string)[] {
     const beads = this.beads ?? [];
     const byId = new Map(beads.map((b) => [b.id, b]));
-    return codeRuns(text, (plain) => memoryReferences(plain, this.links.memory, (part) => taskTextRuns(part, new Set(byId.keys())).map((run) => {
+    return codeRuns(text, (plain) => prText(plain, this.project.id, (plain) => memoryReferences(plain, this.links.memory, (part) => taskTextRuns(part, new Set(byId.keys())).map((run) => {
       if (run.kind === "text") return run.text;
       if (run.kind === "code") return codeChip(run.text);
-      if (run.kind === "bead") {
-        const pill = this.identityPill(byId.get(run.text)!, byId);
-        pill.classList.add("task-reference");
-        return pill;
+      if (run.kind === "pr") {
+        const ref = prReferences(run.url).find(r => r.kind === "pr");
+        return ref?.kind === "pr" ? prPill({ ...ref, text: run.text }, this.project.id, this.call) : run.text;
       }
-      const pill = h("button", { type: "button", class: "chip task-reference pr-pill", title: `Open ${run.text} on GitHub` }, icon(GitPullRequest, 12), run.text);
-      pill.addEventListener("pointerdown", (e) => e.stopPropagation());
-      pill.addEventListener("click", (e) => {
-        e.stopPropagation();
-        if (run.kind === "pr") void this.call("open_url", { url: run.url }).catch((err) => this.toast(`Couldn't open the link: ${asUiError(err).message}`));
-      });
+      const pill = this.identityPill(byId.get(run.text)!, byId);
+      pill.classList.add("task-reference");
       return pill;
-    }), this.project.id));
+    }), this.project.id), this.call));
   }
 
   private card(b: Bead, byId: Map<string, Bead>): HTMLElement {
@@ -1176,10 +1239,22 @@ class Board {
 
   private readonly starting = new Set<string>();
 
-  /** An unassigned task starts through the same move path as the board's In progress lane. */
+  /** Who has the task, and for an unassigned one a way to start it. */
   private assigneeRow(b: Bead): Node | string {
+    // The host picks who has a task; a guest sees who does.
+    if (!this.room && b.issue_type !== "epic" && b.status !== "closed") {
+      const pick = this.assigneePicker(b);
+      if (b.assignee || this.onCards.get(b.id)?.length) return pick;
+      const start = this.startRow(b);
+      return h("span", { class: "assignee-row" }, pick, start);
+    }
     if (this.onCards.get(b.id)?.length) return b.assignee || "Not recorded on the task";
     if (b.assignee || b.issue_type === "epic" || b.status === "closed") return b.assignee || "nobody yet";
+    return this.startRow(b);
+  }
+
+  /** An unassigned task starts through the same move path as the board's In progress lane. */
+  private startRow(b: Bead): Node {
     const waiting = b.status === "in_progress";
     const why = this.room ? "Only the host can start this task." : waiting ? "Waiting for an agent assignment. Check the chat with the Concierge." : this.starting.has(b.id) ? "Waiting for the task’s updated status." : "";
     if (waiting && !this.room) return h("span", { class: "muted" }, why);
