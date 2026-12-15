@@ -22,12 +22,12 @@ export function instructionsCopy(shown: string, reset: boolean, got: AgentInstru
   if (reset)
     return {
       title: `Reset ${shown}'s instructions`,
-      lead: `${shown} gets the default instructions from Settings in place of its own.`,
-      save: "Reset to default",
+      lead: `Replaces ${shown}'s instructions with Settings defaults.`,
+      save: "Reset",
     };
   return {
     title: `Instructions for ${shown}`,
-    lead: !got || got.own ? `${shown}'s own instructions.` : `${shown} has no instructions of its own yet: this is a copy of the default from Settings.`,
+    lead: !got || got.own ? `${shown}'s own instructions.` : "No custom instructions; copy of Settings defaults.",
     save: "Save",
   };
 }

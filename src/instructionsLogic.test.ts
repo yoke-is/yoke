@@ -6,14 +6,14 @@ const got = (own: boolean): AgentInstructions => ({ text: "t", own, applies: "Ap
 describe("instructions dialog copy", () => {
   it("says whether the text is the agent's own or a copy of the default", () => {
     expect(instructionsCopy("Ada", false, got(true))).toEqual({ title: "Instructions for Ada", lead: "Ada's own instructions.", save: "Save" });
-    expect(instructionsCopy("Ada", false, got(false)).lead).toBe("Ada has no instructions of its own yet: this is a copy of the default from Settings.");
+    expect(instructionsCopy("Ada", false, got(false)).lead).toBe("No custom instructions; copy of Settings defaults.");
   });
 
   it("names a reset as one", () => {
     expect(instructionsCopy("Ada", true, got(true))).toEqual({
       title: "Reset Ada's instructions",
-      lead: "Ada gets the default instructions from Settings in place of its own.",
-      save: "Reset to default",
+      lead: "Replaces Ada's instructions with Settings defaults.",
+      save: "Reset",
     });
   });
 });

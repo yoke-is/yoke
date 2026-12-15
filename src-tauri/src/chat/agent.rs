@@ -852,18 +852,9 @@ mod tests {
         let target = rig.project("box", "ap", "/");
         rig.bridge.store().set_chief(&target.id, "AP").unwrap();
         // The remote agent is reachable, but the ticket's outcome is unknown.
-        let tool = rig.dir.path().join("kitchen");
-        let original = fs::read_to_string(&tool).unwrap();
-        let line = original
-            .lines()
-            .find(|line| line.trim_start().starts_with("ticket)"))
-            .unwrap();
         fs::write(
-            &tool,
-            original.replace(
-                line,
-                "  ticket) echo 'connection closed after write' >&2; exit 1 ;;",
-            ),
+            rig.dir.path().join("ticket-fails"),
+            "connection closed after write\n",
         )
         .unwrap();
         request(&rig, &source, "ask.md", "AD", "@AP hello");
@@ -884,19 +875,11 @@ mod tests {
         let source = rig.bridge.store().set_chief(&source.id, "AD").unwrap();
         let target = rig.project("box", "ap", "/");
         rig.bridge.store().set_chief(&target.id, "AP").unwrap();
-        let tool = rig.dir.path().join("kitchen");
-        let original = fs::read_to_string(&tool).unwrap();
-        let line = original
-            .lines()
-            .find(|line| line.trim_start().starts_with("ticket)"))
-            .unwrap();
-        assert!(line.trim_end().ends_with(";;"));
-        let modified = original.replace(
-            line,
-            "  ticket) echo 'connection closed after write' >&2; exit 1 ;;",
-        );
-        assert_ne!(modified, original);
-        fs::write(tool, modified).unwrap();
+        fs::write(
+            rig.dir.path().join("ticket-fails"),
+            "connection closed after write\n",
+        )
+        .unwrap();
         request(&rig, &source, "ask.md", "AD", "@AP hello");
         let t = Threads::new(rig.bridge.store().dir());
         let first = t.outbox(&rig.bridge, &source.id).unwrap().events;
