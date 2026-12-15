@@ -6,7 +6,9 @@
 //   YOKE_CLERK_ISSUER=https://<instance>.clerk.accounts.dev YOKE_CLERK_CLIENT_ID=<id> \
 //     node scripts/clerk-sign-in-e2e.mjs <mode> <email> <profileDir> <shotPrefix>
 //
-//   app      sign in from the app's authorize URL; drive the hosted page; exchange the code
+//   app      a sharing sign-in, as auth.rs starts it since #621: the relay's /sign-in?resume=<the
+//            app's authorize URL>; drive the hosted page; exchange the code
+//   join     a room-join sign-in, which still opens the authorize URL directly
 //   orgless  sign up <email> in the browser through Clerk JS, without an organization, and stay
 //            signed in (then run `app` with the same profileDir: the yoke-49zs case)
 //   probe    no <email>: open the app's authorize URL and check that Clerk hands the browser to the
@@ -32,6 +34,11 @@ export const TEST_CODE = "424242";
 export function authorizeUrl(issuer, client, redirect, challenge, state) {
   const enc = encodeURIComponent;
   return `${issuer}/oauth/authorize?response_type=code&client_id=${enc(client)}&redirect_uri=${enc(redirect)}&scope=${enc(SCOPES)}&code_challenge=${challenge}&code_challenge_method=S256&state=${state}`;
+}
+
+/** Where the browser starts, as auth.rs sign_in_page: the relay's page for a sharing sign-in. */
+export function signInStart(mode, relay, authorize) {
+  return mode === "join" ? authorize : `${relay.replace(/\/$/, "")}/sign-in?resume=${encodeURIComponent(authorize)}`;
 }
 
 /** Only a staging or local relay, a Clerk development instance and, unless it only probes, a test-mode address. */
@@ -108,8 +115,8 @@ const getJson = async (url, init) => {
 
 async function main([mode, ...rest]) {
   const [email, profile, prefix] = mode === "probe" ? [undefined, ...rest] : rest;
-  if (!["app", "orgless", "probe"].includes(mode) || !profile || !prefix) {
-    console.error("usage: node scripts/clerk-sign-in-e2e.mjs app|orgless <email> <profileDir> <shotPrefix>\n       node scripts/clerk-sign-in-e2e.mjs probe <profileDir> <shotPrefix>");
+  if (!["app", "join", "orgless", "probe"].includes(mode) || !profile || !prefix) {
+    console.error("usage: node scripts/clerk-sign-in-e2e.mjs app|join|orgless <email> <profileDir> <shotPrefix>\n       node scripts/clerk-sign-in-e2e.mjs probe <profileDir> <shotPrefix>");
     return 64;
   }
   const issuer = (process.env.YOKE_CLERK_ISSUER ?? "").replace(/\/$/, "");
@@ -246,7 +253,7 @@ async function main([mode, ...rest]) {
     await new Promise((r) => server.listen(0, "127.0.0.1", r));
     const redirect = `http://127.0.0.1:${server.address().port}/callback`;
     log("AUTHORIZE", `${issuer}/oauth/authorize (redirect_uri ${redirect})`);
-    await page.goto(authorizeUrl(issuer, client, redirect, challenge, state)).catch((e) => log("goto:", e.message));
+    await page.goto(signInStart(mode, relay, authorizeUrl(issuer, client, redirect, challenge, state))).catch((e) => log("goto:", e.message));
 
     // Act once per form step: resubmitting gets the instance to answer 429.
     const done = new Set();

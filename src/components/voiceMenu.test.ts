@@ -47,7 +47,8 @@ function answer() {
 
 async function panel(player = true) {
   const m = await import("./agentsPanel");
-  if (player) (await import("../voices")).setVoicePreview(() => {});
+  // The read-aloud player gives the menus a preview as soon as it loads.
+  (await import("../voices")).setVoicePreview(player ? () => {} : null);
   m.agentsPanel(p as never); // starts the loads
   await tick();
   await tick();
