@@ -9,7 +9,7 @@ import { openDialog } from "./dialogs";
 import { icon, iconButton, MemoryIcon } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
-import { needsYouReview, needsYouTasks } from "./needsYouReview";
+import { needsYouTasks } from "./needsYouTasks";
 import { stopButton } from "../stop";
 import { withShortcut } from "../shortcuts";
 import { BotPlus, MessageSquare, Monitor, SquareKanban, UserPlus, Rocket } from "lucide";
@@ -73,7 +73,6 @@ export function toolbar(): HTMLElement {
     toggle,
     h("span", { class: "meta", ...(state.role === "guest" ? {} : { title: `${conciergeName(p)} · ${kitchenLabel(p)}` }) }, state.role === "guest" ? `The host's ${conciergeName(p)}${state.joined ? ` · you're ${state.joined.name}, a guest` : ""}` : conciergeName(p)),
     h("span", { class: "spacer" }),
-    needsYouReview(p.id),
     availabilityControl(),
     agentChatLogButton(p),
     readAloudSwitch(),
