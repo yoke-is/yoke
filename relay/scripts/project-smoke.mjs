@@ -55,7 +55,7 @@ try {
 const created = await call("/api/rooms", { token: host.token, body: { org: host.org, kind: "project", guest_scope: "project" } });
 // Kept before any check, so a failed one still deletes the room.
 room = created.data?.room;
-ok(created.status === 201 && created.data.guest_scope === "project", "host shares a project room (guest_scope=project)");
+ok(created.status === 201 && created.data?.guest_scope === "project", "host shares a project room (guest_scope=project)");
 ok((await call("/api/rooms", { token: guest.token, body: { org: host.org } })).status === 403, "guest can't create rooms in the host's team");
 
 const viewerInv = await call(`/api/rooms/${room}/invites`, { token: host.token, body: { role: "viewer" } });
