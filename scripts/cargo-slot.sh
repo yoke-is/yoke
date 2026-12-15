@@ -24,12 +24,12 @@
 here="$(cd "$(dirname "$0")" && pwd)"
 cargo="${YOKE_CARGO:-cargo}"
 
-if [ -n "${CI:-}" ] && [ -z "${YOKE_CARGO_SLOT_DIR:-}" ]; then exec "$cargo" "$@"; fi
-
 # The cargo pool's settings, for slot.sh. (Cargo, slot.sh's child, sees them too; anything it
 # runs that asks slot.sh for a slot skips the wait anyway, since YOKE_SLOT_HELD is set.)
 pool() { YOKE_SLOT_DIR="${YOKE_CARGO_SLOT_DIR:-$HOME/.cache/yoke/cargo-slots}" YOKE_SLOTS="${YOKE_CARGO_SLOTS:-2}" "$@"; }
 if [ "${1:-}" = --status ]; then pool bash "$here/slot.sh" --status; exit; fi
+
+if [ -n "${CI:-}" ] && [ -z "${YOKE_CARGO_SLOT_DIR:-}" ]; then exec "$cargo" "$@"; fi
 
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 export RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}"
@@ -53,6 +53,6 @@ status=$?
 after=$(load)
 peak=$(( before > after ? before : after ))
 if [ "$peak" -gt "$cores" ]; then
-  echo "cargo-slot: machine load reached $peak on $cores cores during this build: a timing test that failed may only be slow. Rerun the failing tests alone before trusting the failure." >&2
+  echo "cargo-slot: machine load was $peak on $cores cores around this build: a timing test that failed may only be slow. Rerun the failing tests alone before trusting the failure." >&2
 fi
 exit "$status"
