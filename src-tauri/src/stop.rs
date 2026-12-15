@@ -1068,6 +1068,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "bot_poll",
     "agent_aliases",
     "set_agent_alias",
+    "voices_get",
+    "voices_set",
     "agent_peek",
     "agent_brief",
     "agent_prompts",
