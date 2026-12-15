@@ -289,6 +289,11 @@ function mockHost() {
 // ?cutoff: the guest (mode=guest) or the host's first room is out of the host's organization.
 const cutOff = params.has("cutoff");
 // ?access=viewer (or owner): the guest's role in the room; Collaborator otherwise.
+let ownerGuests = [
+  { id: "user_sam", name: "Sam", admitted: true, role: "owner" },
+  { id: "user_kim", name: "Kim Lee", admitted: false, role: "viewer" },
+  { id: "user_ana", name: "Ana", admitted: true, role: "collaborator" },
+];
 const guestView = () => ({ room: load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff, left_org: cutOff, problem: null, omitted_beads: 0, outbox: [] });
 const SHARED = "01SEEDSHARED";
 const sharedBeads = (): unknown[] => {
@@ -1170,6 +1175,16 @@ mockIPC(async (cmd, args) => {
     case "room_canvas_send_for":
     case "room_canvas_refuse":
       return null;
+    // As an Owner guest (?mode=guest&access=owner), the mock host's app answers: Kim waits for Admit.
+    case "guest_invite":
+      await new Promise((r) => setTimeout(r, 300));
+      return `https://yoke.is/join#mock-invite&r=${a.role}`;
+    case "guest_members": {
+      await new Promise((r) => setTimeout(r, 300));
+      if (a.act === "admit") ownerGuests = ownerGuests.map((m) => (m.id === a.member ? { ...m, admitted: true } : m));
+      if (a.act === "remove") ownerGuests = ownerGuests.filter((m) => m.id !== a.member);
+      return ownerGuests;
+    }
     // As a guest, a Send to agents: the mock host takes it like a message.
     case "guest_canvas_ask":
       await new Promise((r) => setTimeout(r, 300));
