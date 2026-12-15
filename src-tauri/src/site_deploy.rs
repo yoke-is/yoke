@@ -42,20 +42,21 @@ pub fn site_dir(folder: &Path) -> Option<PathBuf> {
         })
 }
 
-/// Media a page shows: the only files named `secrets`, `secret` or `credentials` that are sent.
+/// Media a page shows: a file named for secrets or credentials is sent only as one of these, or
+/// as a page (`html`, `htm`) or stylesheet (`css`).
 const MEDIA: [&str; 12] = [
     "png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "ico", "woff", "woff2", "ttf", "otf",
 ];
 /// What a page loads: an `env` file with one of these (`env.js`) is a site file.
 const WEB: [&str; 6] = ["js", "mjs", "cjs", "html", "htm", "css"];
-/// Data formats a credentials file is written in (`client_secret.json`, `credentials-prod.yml`).
-const DATA: [&str; 6] = ["json", "yaml", "yml", "toml", "ini", "env"];
+const SECRET_WORDS: [&str; 4] = ["secret", "secrets", "credential", "credentials"];
 
 /// Left out of every site, by file name: private keys, certificates, keystores, password
-/// databases, SSH keys, anything named exactly `secrets`, `secret` or `credentials` but media
-/// (with or without an extension), data files whose names hold "secret" or "credential", `env`
-/// files other than page assets, and separate source maps (`app.js.map`, `types.d.ts.map`: any
-/// map with an inner extension). Folders are judged only by the files in them.
+/// databases, SSH keys; any file with the word secret(s) or credential(s) in its name (split on
+/// `-`, `_` and `.`: `client_secret.json`, `aws-credentials`, but not `secretary.json`) unless it
+/// is media, a page or a stylesheet; `env` files other than page assets; and separate source maps
+/// (`app.js.map`, `types.d.ts.map`), though a numbered data map (`level.1.map`) is sent. Folders
+/// are judged only by the files in them, so `credentials/index.html` is sent.
 fn secret(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     // "types.d.ts.map": stem "types", ext "map", inner "ts". "credentials": no ext, no inner.
@@ -71,14 +72,16 @@ fn secret(name: &str) -> bool {
     } else {
         ""
     };
+    let worded = lower
+        .split(['-', '_', '.'])
+        .any(|w| SECRET_WORDS.contains(&w));
     ["pem", "key", "p12", "pfx", "p8", "jks", "keystore", "kdbx"].contains(&ext)
         || ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"]
             .iter()
             .any(|k| lower.starts_with(k))
-        || (["secrets", "secret", "credentials"].contains(&stem) && !MEDIA.contains(&ext))
-        || ((lower.contains("secret") || lower.contains("credential")) && DATA.contains(&ext))
+        || (worded && !MEDIA.contains(&ext) && !["html", "htm", "css"].contains(&ext))
         || (stem == "env" && !WEB.contains(&ext) && !MEDIA.contains(&ext))
-        || (ext == "map" && !inner.is_empty())
+        || (ext == "map" && !inner.is_empty() && !inner.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// A path the relay accepts: absolute, plain segments, no `.` or `..`.
@@ -456,7 +459,6 @@ mod tests {
             "secrets.json",
             "Secrets.JSON",
             "secrets.js",
-            "credentials.html",
             "secrets.json.bak",
             "env.development",
             "env.cjs.bak",
@@ -477,6 +479,11 @@ mod tests {
             "client_secret_123.json",
             "credentials-prod.json",
             "secrets_prod.yml",
+            "client_secret.txt",
+            "prod-credentials.csv",
+            "aws_credentials",
+            "secret.properties",
+            "app-secrets.cfg",
         ] {
             assert!(secret(name), "{name} should be left out");
         }
@@ -493,6 +500,10 @@ mod tests {
             "keyboard.js",
             "monkey.png",
             "secretary.html",
+            "secretary.json",
+            "credentials-page.html",
+            "credentials.html",
+            "level.1.map",
         ] {
             assert!(!secret(name), "{name} should be sent");
         }
