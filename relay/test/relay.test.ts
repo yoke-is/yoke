@@ -604,7 +604,7 @@ describe("invites", () => {
     const ada = seat(r.org, "Ada");
     const first = await redeem(r.room, secret, await token(ada), { name: "[host] Mallory" });
     expect(first.status).toBe(201);
-    expect(await first.json()).toEqual({ member: ada, name: "Ada Lovelace", email: "ada@example.com" });
+    expect(await first.json()).toEqual({ member: ada, name: "Ada Lovelace", email: "ada@example.com", role: "collaborator" });
     expect((await redeem(r.room, secret, await token(seat(r.org, "Eve")))).status).toBe(403);
   });
 
@@ -631,6 +631,48 @@ describe("invites", () => {
     expect(res.expires - Date.now()).toBeLessThanOrEqual(7 * 86400_000);
     expect((await call(`/api/rooms/${r.room}/invites/${res.id}`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
     expect((await redeem(r.room, res.secret, await token(seat(r.org)))).status).toBe(403);
+  });
+
+  it("carries the role it was made with to the member it admits; Collaborator by default", async () => {
+    const r = await createRoom();
+    const made = async (body?: Msg) => (await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body })).json()) as Msg;
+    const plain = await made();
+    const viewer = await made({ role: "viewer" });
+    const owner = await made({ role: "owner" });
+    expect([plain.role, viewer.role, owner.role]).toEqual(["collaborator", "viewer", "owner"]);
+    const [ada, bob, cy] = [seat(r.org, "Ada"), seat(r.org, "Bob"), seat(r.org, "Cy")];
+    expect((await redeem(r.room, plain.secret, await token(ada))).status).toBe(201);
+    expect((await redeem(r.room, viewer.secret, await token(bob))).status).toBe(201);
+    // A redeemer can't pick their own role.
+    expect((await redeem(r.room, owner.secret, await token(cy), { role: "viewer" })).status).toBe(201);
+    const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
+    expect(Object.fromEntries(members.map((m: Msg) => [m.id, m.role]))).toEqual({ [ada]: "collaborator", [bob]: "viewer", [cy]: "owner" });
+  });
+
+  it("a member who redeems a second invite takes its role, and the host is told only when it changes", async () => {
+    const r = await createRoom();
+    const host = await authed(r.room, r.hostToken);
+    const ada = seat(r.org, "Ada");
+    const tok = await token(ada);
+    const mint = async (role: string) =>
+      ((await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { role } })).json()) as Msg).secret;
+    expect((await redeem(r.room, await mint("viewer"), tok)).status).toBe(201);
+    expect(await host.next()).toMatchObject({ type: "member", member: ada, role: "viewer" });
+    expect((await redeem(r.room, await mint("owner"), tok)).status).toBe(201);
+    expect(await host.next()).toMatchObject({ type: "member", member: ada, role: "owner" });
+    expect((await redeem(r.room, await mint("owner"), tok)).status).toBe(201);
+    await host.quiet();
+    const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
+    expect(members.map((m: Msg) => [m.id, m.role])).toEqual([[ada, "owner"]]);
+  });
+
+  it("refuses a role that isn't Owner, Collaborator or Viewer", async () => {
+    const r = await createRoom();
+    for (const role of ["host", "admin", "", 1, null]) {
+      const res = await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { role } });
+      expect(res.status, String(role)).toBe(400);
+      expect(await res.json()).toEqual({ error: "bad_role" });
+    }
   });
 });
 
@@ -1097,7 +1139,7 @@ describe("sockets", () => {
     const host = await authed(room, hostToken, 1);
     const ac = await authed(room, a.token, 1);
     const b = await guest(r, { admit: false, name: "Bo" });
-    expect(await host.next()).toEqual({ v: 1, seq: 2, from: "relay", type: "member", body: "", member: b.member, name: "Bo Lovelace", email: "bo@example.com" });
+    expect(await host.next()).toEqual({ v: 1, seq: 2, from: "relay", type: "member", body: "", member: b.member, name: "Bo Lovelace", email: "bo@example.com", role: "collaborator" });
     await ac.quiet();
   });
 
@@ -1224,6 +1266,21 @@ describe("idle storage", () => {
       (relay as unknown as { upgrade(): void }).upgrade();
       expect(index()).toBe(1);
     });
+  });
+
+  it("gives a room made before roles a role column on invites and members, Collaborator for what's there", async () => {
+    const r = await createRoom();
+    const g = await guest(r);
+    const secret = await invite(r);
+    await runInDurableObject(stub(r.room), (relay: Room, state) => {
+      for (const t of ["invites", "members"]) state.storage.sql.exec(`ALTER TABLE ${t} DROP COLUMN role`);
+      (relay as unknown as { upgrade(): void }).upgrade();
+      (relay as unknown as { upgrade(): void }).upgrade();
+    });
+    const bo = seat(r.org, "Bo");
+    expect(await (await redeem(r.room, secret, await token(bo))).json()).toMatchObject({ role: "collaborator" });
+    const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
+    expect(members.map((m: Msg) => [m.id, m.role])).toEqual([[g.member, "collaborator"], [bo, "collaborator"]]);
   });
 
   it("a room with no frames, invites or sockets sets no alarm", async () => {

@@ -12,6 +12,12 @@ const REMOTE_TYPES: ReadonlySet<string> = new Set(["control", "presence"]);
 // What only the owner's own devices may see.
 const OWNER_TYPES: ReadonlySet<string> = new Set(["send", "member", "control", "ask", "notify"]);
 
+/** What a guest may do in a project room: Owner everything, Collaborator add but not delete, Viewer only look. */
+export const ROOM_ROLES = ["owner", "collaborator", "viewer"] as const;
+export type RoomRole = (typeof ROOM_ROLES)[number];
+/** The role of an invite made without one, and of every guest admitted before roles existed. */
+export const DEFAULT_ROLE: RoomRole = "collaborator";
+
 /** A project room is shared with guests; a control room is its creator's alone, for their phone. */
 export type RoomKind = "project" | "control";
 
@@ -51,6 +57,7 @@ export interface Frame {
   member?: string;
   name?: string;
   email?: string;
+  role?: RoomRole;
 }
 
 /** `remote` is the room creator on their phone: same person as the host, but not the host's app. */
@@ -103,10 +110,15 @@ export class Room extends DurableObject<RoomEnv> {
     this.upgrade();
   }
 
-  /** Brings a room made by an older relay up to this schema: the invite expiry index, and the frames table's `yjs` column. */
+  /** Brings a room made by an older relay up to this schema: the invite expiry index, the
+   *  invites' and members' `role` columns, and the frames table's `yjs` column. */
   private upgrade() {
     if (!this.exists()) return;
     this.sql.exec("CREATE INDEX IF NOT EXISTS invites_by_expiry ON invites (expires)");
+    for (const t of ["invites", "members"]) {
+      const cols = this.sql.exec<{ name: string }>(`SELECT name FROM pragma_table_info('${t}')`).toArray();
+      if (!cols.some((c) => c.name === "role")) this.sql.exec(`ALTER TABLE ${t} ADD COLUMN role TEXT NOT NULL DEFAULT '${DEFAULT_ROLE}'`);
+    }
     const table = this.sql.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'frames'").toArray()[0];
     if (!table || /\byjs\b/.test(table.sql)) return;
     this.ctx.storage.transactionSync(() => {
@@ -135,9 +147,9 @@ export class Room extends DurableObject<RoomEnv> {
     if (this.meta("owner") || (projectGuests && kind !== "project")) return false;
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, role TEXT NOT NULL DEFAULT '${DEFAULT_ROLE}');
       CREATE INDEX IF NOT EXISTS invites_by_expiry ON invites (expires);
-      CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY, admitted INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY, admitted INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, role TEXT NOT NULL DEFAULT '${DEFAULT_ROLE}');
       CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, role TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, checked INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS frames (seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, frame TEXT NOT NULL, yjs INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS frames_by_class ON frames (yjs, seq);
@@ -220,12 +232,15 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (pathname === "/invites" && method === "POST") {
       if (control) return error("control_room", 409);
+      const body = await request.json<{ role?: unknown }>().catch(() => null);
+      const role = body?.role === undefined ? DEFAULT_ROLE : body.role;
+      if (!ROOM_ROLES.includes(role as RoomRole)) return error("bad_role", 400);
       const id = randomHex(8);
       const secret = randomToken();
       const expires = Date.now() + INVITE_MS;
-      this.sql.exec("INSERT INTO invites (id, hash, expires) VALUES (?, ?, ?)", id, await sha256(secret), expires);
+      this.sql.exec("INSERT INTO invites (id, hash, expires, role) VALUES (?, ?, ?, ?)", id, await sha256(secret), expires, role);
       await this.schedule();
-      return json({ id, secret, expires }, 201);
+      return json({ id, secret, expires, role }, 201);
     }
     let m = pathname.match(/^\/invites\/([0-9a-f]{16})$/);
     if (m && method === "DELETE") {
@@ -234,8 +249,8 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (pathname === "/members" && method === "GET") {
       const members = this.sql
-        .exec<{ id: string; name: string; email: string; admitted: number; created: number }>(
-          "SELECT m.id, p.name, p.email, m.admitted, m.created FROM members m LEFT JOIN people p USING (id) ORDER BY m.created",
+        .exec<{ id: string; name: string; email: string; admitted: number; created: number; role: RoomRole }>(
+          "SELECT m.id, p.name, p.email, m.admitted, m.created, m.role FROM members m LEFT JOIN people p USING (id) ORDER BY m.created",
         )
         .toArray()
         .map((r) => ({ ...r, admitted: r.admitted === 1, online: this.sockets(r.id).length > 0 }));
@@ -281,7 +296,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (typeof body?.invite !== "string") return error("bad_invite", 400);
     const hash = await sha256(body.invite);
     const invite = this.sql
-      .exec<{ id: string; expires: number; used: number }>("SELECT id, expires, used FROM invites WHERE hash = ?", hash)
+      .exec<{ id: string; expires: number; used: number; role: RoomRole }>("SELECT id, expires, used, role FROM invites WHERE hash = ?", hash)
       .toArray()[0];
     if (!invite || invite.used) return error("invite_used_or_unknown", 403);
     if (invite.expires <= Date.now()) return error("invite_expired", 410);
@@ -305,17 +320,20 @@ export class Room extends DurableObject<RoomEnv> {
     const won = this.sql.exec("UPDATE invites SET used = 1 WHERE id = ? AND used = 0 AND expires > ?", invite.id, Date.now()).rowsWritten;
     if (!won) return error("invite_used_or_unknown", 403);
     this.remember(member, caller.person);
-    const added = this.sql.exec(
-      "INSERT INTO members (id, created) VALUES (?, ?) ON CONFLICT (id) DO NOTHING", member, Date.now(),
-    ).rowsWritten;
+    const role = invite.role;
+    const was = this.sql.exec<{ role: RoomRole }>("SELECT role FROM members WHERE id = ?", member).toArray()[0];
+    // A member redeeming another invite takes the role the host gave that one, up or down.
+    this.sql.exec(
+      "INSERT INTO members (id, created, role) VALUES (?1, ?2, ?3) ON CONFLICT (id) DO UPDATE SET role = ?3", member, Date.now(), role,
+    );
     const { name, email } = caller.person;
-    // So the host can offer Admit without polling /members. It ages out of the backlog like any frame,
-    // so a host back after longer than that reads /members once after its hello.
-    if (added) {
-      this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name, email });
+    // So the host can offer Admit, and show the role, without polling /members. It ages out of the
+    // backlog like any frame, so a host back after longer than that reads /members once after its hello.
+    if (!was || was.role !== role) {
+      this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name, email, role });
       await this.schedule();
     }
-    return json({ member, name, email }, 201);
+    return json({ member, name, email, role }, 201);
   }
 
   /** The owner's push devices: register (or re-register) an APNs token, list them, remove one. */
