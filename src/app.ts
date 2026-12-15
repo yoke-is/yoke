@@ -124,17 +124,17 @@ export function setMode(mode: Mode) {
 }
 
 export function setView(view: View) {
+  // Leaving Chat or Board saves it too: a launch restored onto one never went through here.
+  const build = [view, state.view].find((v) => v === "chat" || v === "board");
+  if (build) localStorage.setItem("yoke.build", build);
   state.view = view;
   localStorage.setItem("yoke.view", view);
-  if (view === "chat" || view === "board") localStorage.setItem("yoke.build", view);
   render();
 }
 
 /** Where Build returns to: the last of Chat and Board shown, kept across launches. */
 export function lastBuildView(): "chat" | "board" {
-  // Before Build existed only the view itself was saved.
-  const ls = globalThis.localStorage;
-  return (ls?.getItem("yoke.build") ?? ls?.getItem("yoke.view")) === "board" ? "board" : "chat";
+  return globalThis.localStorage?.getItem("yoke.build") === "board" ? "board" : "chat";
 }
 
 export function showNotice(msg: string) {
