@@ -378,8 +378,12 @@ function build(): Built {
       const pasted = pastes.get(p.id) ?? [];
       // References are context, never leading @names that could route to an agent.
       const references = [...new Set([...(about ? [about] : []), ...(mentions ?? [])])];
+      // A leading agent's name still says who it's for, so the references go after it.
+      const lead = references.length ? /^\s*@(\w(?:[\w.-]*\w)?)(?:\s+|$)/.exec(text) : null;
+      const agent = lead && projectCooks(p).some((c) => c.name.toLowerCase() === lead[1].toLowerCase()) ? lead : null;
+      const words = references.reduceRight((w, id) => withRef(id, w), agent ? text.slice(agent[0].length) : text);
       // Pastes go after the words, each fenced on lines of its own, so the agent reads all of it.
-      const outgoing = messageFor(p.id, withPastes(references.reduceRight((words, id) => withRef(id, words), text), pasted.map((x) => x.text)));
+      const outgoing = messageFor(p.id, withPastes([agent?.[0].trim(), words].filter(Boolean).join(" "), pasted.map((x) => x.text)));
       if (reply && isBareHelp(outgoing.message)) throw { kind: "send", message: "Remove the quote to open Help, or write a message about the quoted text." };
       try {
         ok = await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined);
