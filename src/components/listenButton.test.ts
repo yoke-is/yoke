@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn() }));
+const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { role: "host" as string } }));
 vi.mock("../app", () => app);
 const events = vi.hoisted(() => ({ handlers: new Map<string, (e: { payload: unknown }) => void>() }));
 vi.mock("@tauri-apps/api/event", () => ({
@@ -22,6 +22,7 @@ async function load(status: unknown) {
   vi.resetModules();
   app.call.mockReset();
   app.render.mockReset();
+  app.state.role = "host";
   events.handlers.clear();
   app.call.mockImplementation(async (cmd: string) => {
     if (cmd === "ai_status") {
@@ -54,6 +55,14 @@ const spoken = () => app.call.mock.calls.filter(([cmd]) => cmd === "tts_speak");
 
 describe("listenButton", () => {
   beforeEach(() => document.body.replaceChildren());
+
+  it("offers no Listen to a guest, whose credits and charges the host refuses", async () => {
+    const { listenButton } = await load(new Error("host_only"));
+    app.state.role = "guest";
+    app.call.mockClear();
+    expect(listenButton("p:t#1", () => body("Hi."))).toBeNull();
+    expect(app.call).not.toHaveBeenCalled();
+  });
 
   it("reads the reply in its agent's saved voice and speed, loaded before the first paragraph", async () => {
     const { listenButton } = await load(ON);
