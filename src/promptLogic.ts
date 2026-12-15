@@ -14,6 +14,7 @@ export interface AgentPrompt {
   /** The lines above the options, plain: what the question is about. */
   subject?: string;
   excerpt?: string;
+  /** None when the prompt's first lines may be off the agent's screen: it can't be answered from here. */
   options?: string[];
 }
 
