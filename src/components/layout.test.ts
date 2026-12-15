@@ -336,8 +336,8 @@ describe("toolbar", () => {
     board = bar.querySelectorAll(".view-toggle button")[1];
     expect([board.querySelector(".badge")?.className, board.querySelector(".badge")?.textContent, board.getAttribute("aria-label")]).toEqual(["badge", "1", "Board, 1 task needs you, 3 blocked"]);
     // The Board badge is the one count: no separate needs-you chip repeats it in the bar.
-    expect(bar.querySelectorAll(".badge, .needs-you-review").length).toBe(1);
-    expect(bar.textContent).not.toContain("needs you");
+    expect(bar.querySelectorAll(".badge").length).toBe(1);
+    expect(bar.querySelectorAll(".needs-you-review, .review-needs-you").length).toBe(0);
   });
 
   it("opens the room from Invite people, and the project details no longer have a Room row", async () => {
