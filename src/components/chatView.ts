@@ -69,11 +69,16 @@ export function showInChat(project: string, key: string) {
   setView("chat");
 }
 
+/** The @-names drawn as mentions in `p`'s chat: projects, its agents, Plow chats and help. */
+export function knownMentions(p: Project): Mentionable[] {
+  return [...mentionables(state.projects), ...cookMentionables(p.id, projectCooks(p)), ...Object.keys(chat.bots.aliases).map((a) => ({ handle: a, project: "", label: `@${a}` })), { handle: "help", project: "", label: HELP }];
+}
+
 /** Mockup A's centred column: the thread, then the composer. */
 export function chatView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
   const s = scroller(p.id);
-  const known = [...mentionables(state.projects), ...cookMentionables(p.id, projectCooks(p)), ...Object.keys(chat.bots.aliases).map((a) => ({ handle: a, project: "", label: `@${a}` })), { handle: "help", project: "", label: HELP }];
+  const known = knownMentions(p);
   const turns = threadTurns(p.id);
   // Jump to the end only for a new message of the human's own; replies arriving
   // while they read further up leave the view where it is.

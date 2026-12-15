@@ -130,7 +130,10 @@ input, select { font: inherit; color: inherit; }
 /* A narrower bar drops the action buttons' words first, then the emergency Stop's word (kept as long
    as the bar has room for it), then the view tabs' words; each keeps its name in its label and tooltip. */
 .app-bar { container: app-bar / inline-size; }
-@container app-bar (max-width: 930px) { .app-bar .bar-act:not(.stop-act) .bar-word { display: none; } .app-bar .view-toggle button { padding-inline: 7px; } }
+@container app-bar (max-width: 1000px) { .app-bar .bar-act:not(.stop-act) .bar-word { display: none; } }
+@container app-bar (max-width: 930px) { .app-bar .view-toggle button { padding-inline: 7px; } }
+/* Under 800px the bar's controls tighten so the tabs and Stop keep their words beside the needs-you chip. */
+@container app-bar (max-width: 800px) { .app-bar .view-toggle button { gap: 3px; padding-inline: 4px; } .app-bar .bar-icon { padding: 6px 4px; } .app-bar .bar-act, .needs-you-review .review-needs-you { padding-inline: 6px; } }
 @container app-bar (max-width: 730px) { .app-bar .stop-act .bar-word { display: none; } }
 @container app-bar (max-width: 720px) { .view-toggle .view-word { display: none; } }
 .modes { display: inline-flex; padding: 2px; border-radius: var(--radius-control); background: rgba(21, 20, 15, 0.06); }
@@ -140,9 +143,10 @@ input, select { font: inherit; color: inherit; }
 .view-toggle .badge { min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 4px; background: var(--bad, #a61b1b); color: #fff; font: 600 10px/16px var(--text); text-align: center; pointer-events: none; }
 /* Amber is never text, so a waiting count is ink on amber. */
 .view-toggle .badge.waiting { background: var(--warn, #e07b00); color: var(--ink, #15140f); }
-.needs-you-review { display: flex; align-items: center; gap: 6px; }
+.needs-you-review { position: relative; display: flex; align-items: center; }
+.needs-you-review .review-stepper { position: absolute; top: calc(100% + 6px); right: 0; z-index: 30; display: flex; align-items: center; gap: 6px; padding: 6px; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); box-shadow: 0 4px 12px rgba(21, 20, 15, 0.12); }
 .needs-you-review button { padding: 4px 9px; border: 1px solid var(--rule); border-radius: 6px; background: transparent; font-size: 12px; white-space: nowrap; }
-.needs-you-review .review-needs-you { border-color: var(--bad, #a61b1b); color: var(--bad, #a61b1b); font-weight: 600; }
+.needs-you-review .review-needs-you { display: inline-flex; align-items: center; gap: 4px; border-color: var(--bad, #a61b1b); color: var(--bad, #a61b1b); font-weight: 600; }
 @container app-bar (max-width: 1180px) { .needs-you-review .needs-words { display: none; } .needs-you-review .review-needs-you { min-width: 26px; } }
 .needs-you-review .review-step { display: inline-flex; padding: 3px 5px; }
 .needs-you-review button:disabled { opacity: .5; cursor: default; }
@@ -352,6 +356,10 @@ input, select { font: inherit; color: inherit; }
 .msg .copy.code-copy { opacity: 1; padding: 2px; }
 .code-copy:hover::after, .code-copy.copied::after, .code-copy.failed::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 2px 6px; border-radius: 4px; background: var(--ink); color: #fff; font: 11px/1.4 var(--text); white-space: nowrap; pointer-events: none; z-index: 2; }
 .mention { font-weight: 600; }
+/* One pill for a mention, sent or still in the composer. The composer's sits on a layer over the
+   typed words and must not change their width (no padding, no weight), so it is a tint that the
+   shadow widens by 2px each side. */
+.mention, .vc-ghost-draft .vc-mark { border-radius: 4px; background: rgb(21 20 15 / 0.07); box-shadow: 0 0 0 2px rgb(21 20 15 / 0.07); }
 .working { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12.5px; margin: 0 0 20px; }
 .working .dots { display: inline-flex; gap: 3px; }
 .working .dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--amber); }
