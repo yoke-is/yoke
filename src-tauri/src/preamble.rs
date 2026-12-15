@@ -98,8 +98,10 @@ const IMPROVING: &str = "- Keep improving is on for this project. End every tick
   each actionable lesson as a bead labeled retro (bd create -l retro), or
   comments on the open bead it matches. The improver cook works those beads, so
   the work order leaves them out. Keep a cook named improver in this project's
-  kitchen and a schedule that wakes it only when a retro bead is ready; skip
-  either if it exists. Add the schedule with exactly:
+  kitchen (skip it if it exists) and a schedule named improve that checks every
+  10 minutes and wakes the improver while a retro bead is ready and its last
+  ticket is finished. Run exactly this: it does nothing when improve already runs
+  every 10 minutes, and replaces any other improve schedule:
   {{schedule}}
 ";
 
@@ -111,11 +113,16 @@ n=$(printf %s \"$out\" | jq length) || exit 2; \
 [ \"$n\" = 0 ] && exit 0; \
 bd ready --label retro --limit 0; exit 1";
 
-/// The command that adds the improver's schedule for the project in `folder`.
+/// The command that keeps one improver schedule, checking every 10 minutes, for the project in
+/// `folder`. With that schedule in place it does nothing, so running it again never resets the
+/// timer; an older one (the hourly check) is removed and the new one added.
 fn improve_schedule(folder: &str) -> String {
     use crate::quote::sh_quote;
     format!(
-        "kitchen schedule add improve --every 1h --to improver --cwd {} --run {}",
+        "s=$(kitchen schedule ls) && \
+{{ printf %s \"$s\" | jq -e 'any(.[]; .name == \"improve\" and .when == \"every 10m\")' >/dev/null || \
+{{ {{ ! printf %s \"$s\" | jq -e 'any(.[]; .name == \"improve\")' >/dev/null || kitchen schedule rm improve; }} && \
+kitchen schedule add improve --every 10m --to improver --cwd {} --run {}; }}; }}",
         sh_quote(folder),
         sh_quote(IMPROVE_CHECK)
     )
@@ -1034,23 +1041,60 @@ mod tests {
         );
         let (head, _) = on.split_once("[End of Yoke preamble.").unwrap();
         assert!(head.contains(&format!("  {}\n", improve_schedule(folder))));
-        let out = std::process::Command::new("/bin/sh")
-            .arg("-c")
-            .arg(format!(
-                "kitchen() {{ printf '%s\\0' \"$@\"; }}; {}",
-                improve_schedule(folder)
-            ))
-            .output()
-            .unwrap();
-        let text = String::from_utf8(out.stdout).unwrap();
-        let args: Vec<&str> = text.split('\0').collect();
+        // Each call the stub gets is one line of NUL-separated arguments; `ls` answers `existing`,
+        // and `rm` fails when `rm_fails`.
+        let run = |existing: &str, rm_fails: bool| {
+            let rm = if rm_fails {
+                "[ \"$2\" = rm ] && return 1; "
+            } else {
+                ""
+            };
+            std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!(
+                    "kitchen() {{ if [ \"$2\" = ls ]; then printf '%s' '{existing}'; else printf '%s\\0' \"$@\"; echo; {rm}fi; }}; {}",
+                    improve_schedule(folder)
+                ))
+                .output()
+                .unwrap()
+        };
+        let calls = |existing: &str| -> Vec<Vec<String>> {
+            String::from_utf8(run(existing, false).stdout)
+                .unwrap()
+                .lines()
+                .map(|l| {
+                    l.trim_end_matches('\0')
+                        .split('\0')
+                        .map(String::from)
+                        .collect()
+                })
+                .collect()
+        };
+        let added = calls("[]");
+        assert_eq!(added.len(), 1, "{added:?}");
+        let args = &added[0];
         assert_eq!(
             args[..7],
-            ["schedule", "add", "improve", "--every", "1h", "--to", "improver"]
+            ["schedule", "add", "improve", "--every", "10m", "--to", "improver"]
         );
-        let after = |flag: &str| args[args.iter().position(|a| *a == flag).unwrap() + 1];
+        let after = |flag: &str| &args[args.iter().position(|a| a == flag).unwrap() + 1];
         assert_eq!(after("--cwd"), folder);
         assert_eq!(after("--run"), IMPROVE_CHECK);
+        // The hourly schedule gives way to the new one; one already every 10m is left alone.
+        let hourly = calls(
+            r#"[{"name":"improve","when":"every 1h"},{"name":"main-ci","when":"every 10m"}]"#,
+        );
+        assert_eq!(hourly.len(), 2, "{hourly:?}");
+        assert_eq!(hourly[0], ["schedule", "rm", "improve"]);
+        assert_eq!(hourly[1], *args);
+        assert!(calls(r#"[{"name":"improve","when":"every 10m"}]"#).is_empty());
+        // A removal that fails stops there, so its own error shows and no duplicate is added.
+        let failed = run(r#"[{"name":"improve","when":"every 1h"}]"#, true);
+        assert!(!failed.status.success());
+        assert_eq!(
+            String::from_utf8(failed.stdout).unwrap(),
+            "schedule\0rm\0improve\0\n"
+        );
         let off = render("01J", "P", &host("Pat"), "x");
         assert!(!off.contains("schedule add"));
     }

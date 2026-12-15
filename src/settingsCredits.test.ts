@@ -32,3 +32,14 @@ it("says plainly why the balance is unavailable when signed out", async () => {
   await vi.waitFor(() => expect(el.querySelector('section[aria-label="Credits"]')?.textContent).toContain("Sign in to Yoke to see your credits."));
   expect(el.querySelector('[aria-label="Credit balance"]')?.textContent).toBe("Credit balance unavailable");
 });
+
+it("keeps Memory's consent, costs, gating and retention facts available under More", async () => {
+  const el = open({ active: true, balance_units: 100_000_000, problem: null });
+  await vi.waitFor(() => expect(el.querySelector('[aria-label="Credit balance"]')?.textContent).toBe("100 credits"));
+  const memory = [...el.querySelectorAll(".settings-content > section")].find(s => s.querySelector("h2")?.textContent === "Memory")!;
+  const details = memory.querySelector<HTMLDetailsElement>("details")!;
+  expect(details).not.toBeNull();
+  expect(details.open).toBe(false);
+  for (const fact of ["Sparkle (sparkle.ai)", "tickets and reports", "only when someone opens Memory", "turn a project on here", "AI Enabled is on", "credits are available", "3 credits per minute", "bills your own account", "keeps what it's sent"])
+    expect(details.textContent).toContain(fact);
+});
