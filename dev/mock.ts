@@ -639,13 +639,15 @@ function mockAbout(block: string): string {
 const tickets: { to: string; body: string }[] = [];
 (window as unknown as { __yokeTickets: typeof tickets }).__yokeTickets = tickets;
 
-// `?mode=fresh`: a first run, with no projects until Host setup opens one.
-const load = (): Project[] => JSON.parse(localStorage.getItem(KEY) ?? "null") ?? (params.get("mode") === "fresh" ? [] : seed);
+// `?mode=fresh`: a first run, with no projects until Host setup opens one. Its projects stay in
+// this page, so a first run and the default mock's saved projects never mix.
+let firstRun: Project[] | null = params.get("mode") === "fresh" ? [] : null;
+const load = (): Project[] => firstRun ?? JSON.parse(localStorage.getItem(KEY) ?? "null") ?? seed;
 /** Projects added in the mock start as a new swarm would: its Concierge and no tasks. */
 const added = (id: unknown) => typeof id === "string" && id.startsWith("01MOCK");
 /** Host setup steps installed so far; on a first run, none. */
 const setupDone = new Set(params.get("mode") === "fresh" ? [] : ["kitchen", "bd", "claude", "tmux", "sign_in"]);
-const save = (p: Project[]) => localStorage.setItem(KEY, JSON.stringify(p));
+const save = (p: Project[]) => (firstRun ? (firstRun = p) : localStorage.setItem(KEY, JSON.stringify(p)));
 const find = (id: unknown) => load().find((p) => p.id === id);
 const swarmOf = (p: Project | undefined) => p ? JSON.stringify([p.kitchen.host, p.kitchen.name]) : "";
 
