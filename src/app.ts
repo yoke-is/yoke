@@ -5,7 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { rememberRemote } from "./remoteStatus";
 import type { View } from "./context";
 import { ensureBeadIds, loadThreads } from "./chat";
-import { SOON } from "./renderSoon";
+import { SOON, SOON_BATCH } from "./renderSoon";
 import { noteLatest } from "./components/team";
 import { toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
 
@@ -78,20 +78,38 @@ let renderFn: () => void = () => {};
 export function onRender(fn: () => void) {
   renderFn = fn;
 }
-let soon = 0;
+let soonFrame = 0;
+let soonTimer: ReturnType<typeof setTimeout> | 0 = 0;
+let drewAt = -Infinity;
 
-/** With SOON, waits for the next frame (see renderSoon.ts); any render() before that frame
- *  does the redraw, and the frame's is dropped. */
+/** With SOON, waits for the next frame and, after a recent redraw, for the rest of SOON_BATCH
+ *  (see renderSoon.ts); any render() before then does the redraw, and the waiting one is dropped. */
 export function render(when?: unknown) {
   if (when === SOON) {
-    soon ||= requestAnimationFrame(() => {
-      soon = 0;
-      renderFn();
-    });
+    if (soonFrame || soonTimer) return;
+    const nextFrame = () => {
+      soonFrame = requestAnimationFrame(() => {
+        soonFrame = 0;
+        draw();
+      });
+    };
+    const wait = drewAt + SOON_BATCH.ms - performance.now();
+    if (wait > 0) soonTimer = setTimeout(() => {
+      soonTimer = 0;
+      nextFrame();
+    }, wait);
+    else nextFrame();
     return;
   }
-  if (soon) cancelAnimationFrame(soon);
-  soon = 0;
+  draw();
+}
+
+function draw() {
+  if (soonFrame) cancelAnimationFrame(soonFrame);
+  if (soonTimer) clearTimeout(soonTimer);
+  soonFrame = 0;
+  soonTimer = 0;
+  drewAt = performance.now();
   renderFn();
 }
 
