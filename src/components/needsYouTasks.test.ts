@@ -2,6 +2,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { needsYouTasks } from "./needsYouTasks";
 const data = vi.hoisted(() => ({ beadNeedsYou: new Map(), beadMarks: new Map() }));
 vi.mock("../chat", () => ({ chat: data }));
+vi.mock("../app", () => ({ render: vi.fn(), setView: vi.fn() }));
+vi.mock("../board", () => ({ landOn: vi.fn(), openBead: vi.fn() }));
 afterEach(() => { data.beadNeedsYou.clear(); data.beadMarks.clear(); });
 
 it("counts only tasks labelled needs-you, never an epic, in id order", () => {
