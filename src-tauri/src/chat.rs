@@ -1620,10 +1620,17 @@ mod tests {
             serde_json::from_str(include_str!("../../test-fixtures/chat-fences.json")).unwrap();
         assert!(!cases.is_empty());
         for case in cases {
-            let drawn: Vec<&str> = shown_images(&case.text)
-                .into_iter()
-                .map(|s| &case.text[s.alt])
-                .collect();
+            let shown = shown_images(&case.text);
+            for s in &shown {
+                let (alt, data) = (&case.text[s.alt.clone()], &case.text[s.data.clone()]);
+                assert_eq!(
+                    case.text[s.line.clone()].trim(),
+                    format!("![{alt}]({data})"),
+                    "{}",
+                    case.name
+                );
+            }
+            let drawn: Vec<&str> = shown.into_iter().map(|s| &case.text[s.alt]).collect();
             assert_eq!(drawn, case.drawn, "{}", case.name);
         }
     }
