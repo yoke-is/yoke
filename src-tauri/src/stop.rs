@@ -928,6 +928,8 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("bot_send", "ask a bot"),
     ("start_plow_chat", "ask a bot"),
     ("agent_hire", "hire an agent"),
+    ("install_knightwatch", "install Knightwatch"),
+    ("knightwatch_setup", "check Knightwatch setup"),
     ("agent_retire", "retire an agent"),
     ("agent_move_paused", "move agents to another account"),
     ("agent_move_back", "move an agent back"),
