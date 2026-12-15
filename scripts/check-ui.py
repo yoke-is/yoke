@@ -70,7 +70,7 @@ def browser_hint(path, env):
             "will fail; install it with: npx playwright-core install chromium")
 
 
-def check(repo, command, timeout=120, startup_timeout=30, port=None, server_command=None):
+def check(repo, command, timeout=120, startup_timeout=30, port=None, server_command=None, site=None, env=None):
     if not command or timeout <= 0 or startup_timeout <= 0:
         raise ValueError("a check command and positive timeouts are required")
     if port is None:
@@ -84,13 +84,13 @@ def check(repo, command, timeout=120, startup_timeout=30, port=None, server_comm
     server = checker = None
     log = tempfile.TemporaryFile()
     try:
-        server = subprocess.Popen(argv, cwd=repo, stdin=subprocess.DEVNULL,
+        server = subprocess.Popen(argv, cwd=site or repo, stdin=subprocess.DEVNULL,
                                   stdout=log, stderr=subprocess.STDOUT,
                                   env={**os.environ, "NO_COLOR": "1"}, start_new_session=True)
         wait_ready(server, log, port, startup_timeout)
         url = f"http://127.0.0.1:{port}/dev/mock.html"
         print(f"Dev mock ready: {url}", flush=True)
-        checker = subprocess.Popen(command, cwd=repo, env={**os.environ, "YOKE_MOCK_URL": url},
+        checker = subprocess.Popen(command, cwd=repo, env={**os.environ, **(env or {}), "YOKE_MOCK_URL": url},
                                    stdin=subprocess.DEVNULL, start_new_session=True)
         result = checker.wait(timeout=timeout)
         return result if result >= 0 else 128 - result
@@ -106,11 +106,40 @@ def check(repo, command, timeout=120, startup_timeout=30, port=None, server_comm
         log.close()
 
 
+def compare(repo, command, base, **options):
+    """Run the check on this checkout (SHOT_TAG=after), then on `base`'s files (SHOT_TAG=before).
+
+    The check script still runs from this checkout; only the page Vite serves comes from `base`,
+    exported to a temporary folder that shares this checkout's node_modules. The after run's
+    status is the result: a before run may fail where the change is missing."""
+    found = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"],
+                           capture_output=True)
+    if found.returncode != 0:
+        print(f"--base {base}: not a commit in {repo}", file=sys.stderr)
+        return 1
+    after = check(repo, command, env={"SHOT_TAG": "after"}, **options)
+    with tempfile.TemporaryDirectory(prefix="check-ui-base-") as folder:
+        archive = subprocess.Popen(["git", "-C", str(repo), "archive", base], stdout=subprocess.PIPE)
+        untar = subprocess.run(["tar", "-x", "-C", folder], stdin=archive.stdout)
+        archive.stdout.close()
+        if archive.wait() != 0 or untar.returncode != 0:
+            print(f"--base {base}: couldn't export its files", file=sys.stderr)
+            return 1
+        if (repo / "node_modules").exists():
+            os.symlink(repo / "node_modules", Path(folder) / "node_modules")
+        print(f"Before ({base}):", flush=True)
+        before = check(repo, command, site=Path(folder), env={"SHOT_TAG": "before"}, **options)
+    print(f"Check exited {after} on this checkout and {before} on {base}", flush=True)
+    return after
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parent.parent)
     parser.add_argument("--timeout", type=float, default=120, help="check deadline, in seconds")
     parser.add_argument("--startup-timeout", type=float, default=30)
+    parser.add_argument("--base", metavar="REF",
+                        help="also run the check against REF's files (e.g. origin/main), for before shots")
     parser.add_argument("command", nargs=argparse.REMAINDER, help="-- followed by a headless check command")
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
@@ -128,6 +157,9 @@ def main():
     if hint:
         print(hint, file=sys.stderr, flush=True)
     try:
+        if args.base:
+            return compare(args.repo.resolve(), command, args.base, timeout=args.timeout,
+                           startup_timeout=args.startup_timeout)
         return check(args.repo.resolve(), command, args.timeout, args.startup_timeout)
     finally:
         for signum, handler in previous.items():
