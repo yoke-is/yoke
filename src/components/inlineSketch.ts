@@ -11,6 +11,8 @@ export interface SketchIO {
   adapter(): Promise<CanvasAdapter>;
   changed(): void;
   running(): boolean;
+  /** `load` gives a scene to start from (a picture to annotate), not a saved draft. */
+  seeded?: boolean;
 }
 
 class Sketch {
@@ -23,6 +25,8 @@ class Sketch {
   disposed = false;
   busy = false;
   empty = true;
+  /** Opening: its saved draft hasn't been read yet. */
+  starting = false;
   private editor: CanvasEditor | null = null;
   private adapter: CanvasAdapter | null = null;
   private revision = 0;
@@ -46,6 +50,7 @@ class Sketch {
 
   private async start() {
     this.status.textContent = "Opening your sketch…";
+    this.starting = true;
     try {
       const saved = await this.io.load();
       this.adapter = await this.io.adapter();
@@ -57,13 +62,15 @@ class Sketch {
         this.attach.disabled = this.busy || scene.empty;
         this.persist();
       });
-      this.empty = !saved || !JSON.parse(saved.scene).elements?.some((element: { isDeleted?: boolean }) => !element.isDeleted);
+      this.empty = !hasDrawing(saved);
       this.note.disabled = false;
       this.attach.disabled = this.empty;
-      this.status.textContent = saved ? "Draft reopened from this Mac." : "Draft · not attached. Undo and Clear are in the canvas tools.";
+      this.status.textContent = saved && !this.io.seeded ? "Draft reopened from this Mac." : "Draft · not attached. Undo and Clear are in the canvas tools.";
     } catch {
       if (this.disposed) return;
       this.status.replaceChildren("Couldn't open the saved sketch. ", button("Retry", () => void this.start(), "btn"));
+    } finally {
+      this.starting = false;
     }
   }
 
@@ -137,7 +144,29 @@ class Sketch {
   }
 }
 
+/** Whether `draft` has anything on its canvas. */
+export function hasDrawing(draft: SketchDraft | null): boolean {
+  return !!draft && !!JSON.parse(draft.scene).elements?.some((element: { isDeleted?: boolean }) => !element.isDeleted);
+}
+
 const sketches = new Map<string, Sketch>();
+/** Whether a saved draft holds work to keep: strokes or a note. */
+export function draftInProgress(draft: SketchDraft | null): boolean {
+  return hasDrawing(draft) || !!draft?.note?.trim();
+}
+
+/** Whether `id`'s sketch holds work to keep: strokes, a note, an attach under way, or a canvas
+ *  still opening, whose saved draft it hasn't read yet. */
+export function sketchInProgress(id: string): boolean {
+  const sketch = sketches.get(id);
+  return !!sketch && (sketch.busy || sketch.starting || !sketch.empty || !!sketch.note.value.trim());
+}
+
+/** Close and forget `id`'s sketch, so the next one can start from something else. */
+export function discardSketch(id: string) {
+  sketches.get(id)?.destroy();
+  sketches.delete(id);
+}
 export function openInlineSketch(id: string, io: SketchIO) {
   let sketch = sketches.get(id);
   if (!sketch) { sketch = new Sketch(id, io); sketches.set(id, sketch); }
