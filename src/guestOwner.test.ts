@@ -62,8 +62,14 @@ describe("an Owner guest's people", () => {
   });
 
   it("removes someone only on a second click", async () => {
-    app.call.mockClear();
     const click = (el: HTMLElement, text: string) => [...el.querySelectorAll("button")].find((b) => b.textContent === text)!.click();
+    app.call.mockResolvedValueOnce([
+      { id: "m1", name: "Sam", admitted: true, role: "owner" },
+      { id: "m2", name: "Kim", admitted: false, role: "viewer" },
+    ]);
+    click(ownerPeople("Yoke", "m1"), ownerPeople("Yoke", "m1").textContent?.includes("Check again") ? "Check again" : "See who's here");
+    await settle();
+    app.call.mockClear();
     click(ownerPeople("Yoke", "m1"), "Remove…");
     let el = ownerPeople("Yoke", "m1");
     expect(el.textContent).toContain("Remove Kim? They'd need a new invite to come back.");

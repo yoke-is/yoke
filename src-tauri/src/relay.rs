@@ -372,7 +372,7 @@ fn member_segment(id: &str) -> Result<&str, String> {
     if ok {
         Ok(id)
     } else {
-        Err("that isn't a member of this project".into())
+        Err(crate::room::NOT_IN_ROOM.into())
     }
 }
 
