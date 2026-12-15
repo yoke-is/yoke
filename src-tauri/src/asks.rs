@@ -46,6 +46,9 @@ pub struct Ask {
     /// prompt whose first lines may be off screen (see [`Prompt::answerable`]).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
+    /// A question that takes several answers (see [`Prompt::multi_select`]): it has no options.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub multi_select: bool,
 }
 
 /// A numbered choice on a screen: the question above it and each option's
@@ -63,6 +66,9 @@ pub struct Prompt {
     pub anchor: String,
     /// The open corner or rule that starts the prompt is on screen.
     pub topped: bool,
+    /// Its options are boxes to tick: pressing a number only ticks one and nothing submits,
+    /// so it is shown without options.
+    pub multi_select: bool,
 }
 
 impl Prompt {
@@ -274,12 +280,23 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
         .max_by_key(|l| l.chars().count())
         .unwrap_or(&question)
         .to_string();
+    // A multi-select question draws a box before each label: `1. [ ] Red`, `1. [✔] Red`.
+    let multi_select = opts.iter().any(|(_, l)| {
+        let mut c = l.chars();
+        c.next() == Some('[') && c.next().is_some() && c.next() == Some(']')
+    });
+    let options = if multi_select {
+        Vec::new()
+    } else {
+        opts.into_iter().map(|(_, l)| l).collect()
+    };
     Some(Prompt {
         anchor,
         topped: top.is_some(),
+        multi_select,
         subject,
         question,
-        options: opts.into_iter().map(|(_, l)| l).collect(),
+        options,
         excerpt: screen[from..=end].join("\n").trim_matches('\n').to_string(),
     })
 }
@@ -315,6 +332,7 @@ pub fn prompt_ask(project: &str, agent: &str, p: &Prompt) -> Ask {
         subject: p.subject.clone(),
         excerpt: p.excerpt.clone(),
         options: p.options.clone(),
+        multi_select: p.multi_select,
     }
 }
 
@@ -334,6 +352,7 @@ pub fn task_ask(project: &str, bead: &str, title: &str) -> Ask {
         subject: String::new(),
         excerpt: String::new(),
         options: Vec::new(),
+        multi_select: false,
     }
 }
 
@@ -625,6 +644,47 @@ Proceed with the deploy?
                 "Type something else",
             ]
         );
+    }
+
+    /// Claude Code 2.1.348's multi-select AskUserQuestion, captured `width` columns wide.
+    fn claude_multi_select(width: usize) -> Vec<String> {
+        let green = if width < 80 {
+            "growth and\n           balance."
+        } else {
+            "growth and balance."
+        };
+        lines(&format!(
+            "{}
+  Ask · Colours
+
+  Which colours do you like?
+  ❯ 1. [ ] Red
+           A bold, warm colour associated with energy and passion.
+    2. [ ] Green
+           A natural, calming colour associated with {green}
+    3. [ ] Blue
+           A cool, steady colour associated with calm and trust.
+    4. [ ] Type something else
+       Submit
+
+  ↑/↓ to navigate · space to toggle · esc to cancel",
+            "─".repeat(width)
+        ))
+    }
+
+    #[test]
+    fn a_multi_select_question_offers_no_one_click_answers() {
+        // Pressing a number only ticks a box; nothing submits the answer.
+        for width in [110, 72] {
+            let p = prompt(&claude_multi_select(width)).unwrap();
+            assert_eq!(p.question, "Which colours do you like?", "{width}");
+            assert!(p.options.is_empty(), "{width}: {:?}", p.options);
+            assert!(p.multi_select, "{width}");
+            let ask = prompt_ask("p", "sous", &p);
+            assert!(ask.options.is_empty() && ask.multi_select);
+        }
+        let single = prompt(&lines("Pick one?\n❯ 1. Red\n  2. Blue")).unwrap();
+        assert!(!single.multi_select && !prompt_ask("p", "sous", &single).multi_select);
     }
 
     #[test]
