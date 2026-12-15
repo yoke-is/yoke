@@ -2659,6 +2659,39 @@ mod tests {
     }
 
     #[test]
+    fn a_guest_sees_the_project_named_in_the_invite_link() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host_room(&d.path().join("host"));
+        h.room.room = ROOM.into();
+        h.room.relay = "https://relay.test".into();
+        let link = invite_link(&h.room, "inv-secret");
+        let join = |dir: &str, link: &str| {
+            GuestRoom::join(
+                &d.path().join(dir),
+                link,
+                "Sam",
+                "https://relay.test",
+                &FakeRelay,
+                &tokens(),
+            )
+            .unwrap()
+            .project()
+            .name
+        };
+        let named = crate::room::invite_link_named(link.clone(), "Sparkle");
+        assert_eq!(join("a", &named), "Sparkle");
+        // After a restart too: the name is kept with the room.
+        let saved = GuestRoom::load(&d.path().join("a")).unwrap().unwrap();
+        assert_eq!(saved.project().name, "Sparkle");
+        let named = crate::room::invite_link_named(link.clone(), "Site & co #1");
+        assert_eq!(join("b", &named), "Site & co #1");
+        // No name, or one that doesn't read: the room still joins, under the generic name.
+        assert_eq!(join("c", &link), "Shared project");
+        assert_eq!(join("d", &format!("{link}&n=%ZZ")), "Shared project");
+        assert_eq!(join("e", &format!("{link}&n=%FF")), "Shared project");
+    }
+
+    #[test]
     fn a_saved_room_on_a_relay_yoke_doesnt_know_is_not_connected() {
         let d = tempfile::tempdir().unwrap();
         // `pair` saves a room on https://relay.test, which isn't one of Yoke's relays.
