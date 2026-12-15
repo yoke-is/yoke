@@ -78,7 +78,8 @@ async function signIn() {
   error = null;
   render();
   try {
-    // Sharing needs an organization: the relay's sign-in page sets one up before Clerk's consent.
+    // For sharing, the relay's sign-in page sets up a first team before Clerk's consent; a
+    // sign-in that still has none is fine, since sharing then makes the person one of their own.
     person = await call<Person>("auth_sign_in", { prepareOrganization: !!pending?.requireOrganization });
     welcomeName = shownName(person).split(/\s+/)[0];
     const next = pending;
