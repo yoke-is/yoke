@@ -23,7 +23,7 @@ import { X } from "lucide";
 import { isBareHelp } from "../help";
 import { chooseReply, clearReply, dropReplies, hasReplies, replyFor } from "../replyDrafts";
 import { encodeReply, type ReplyReference } from "../replyLogic";
-import { sourceAnchor } from "../replySources";
+import { sourceAnchor, sourceImage } from "../replySources";
 import { replyQuote } from "./replyQuote";
 import { knownMentions, showInChat } from "./chatView";
 import { isLongPaste, withPastes } from "../pasteLogic";
@@ -193,13 +193,14 @@ function showRef(b: Built) {
     b.text.focus();
   }, "attach-x")));
   const reply = replyFor(p.id);
-  const anchor = reply && sourceAnchor(chat.threads.get(p.id) ?? [], reply);
+  const events = chat.threads.get(p.id) ?? [];
+  const anchor = reply && sourceAnchor(events, reply);
   b.ref.replaceChildren(
     ...(reply ? [replyQuote(reply, anchor ? () => showInChat(p.id, anchor) : null, () => {
       clearReply(p.id);
       showRef(b);
       b.text.focus();
-    })] : []),
+    }, sourceImage(events, reply))] : []),
     ...(id ? [h("div", { class: "ref-strip" }, h("span", { class: "ref-chip" }, h("span", { class: "ref-re" }, "re:"), beadChip(id, p.id), remove))] : []),
     ...(mentions.length ? [h("div", { class: "ref-strip task-mentions", style: "flex-wrap: wrap; gap: 8px" }, ...mentions)] : []),
   );

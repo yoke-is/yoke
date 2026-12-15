@@ -27,3 +27,28 @@ it("renders persisted quotes with a working source link while older selection co
   expect(thread.show).toHaveBeenCalledWith("original");
   expect(quotedContext("[Selected in Yoke]\nwords", thread).className).toBe("sel-tag");
 });
+const A = "data:image/png;base64,QUFB", B = "data:image/png;base64,QkJC";
+const pictures: ChatEvent[] = [...events, { type: "sent", id: "looks", at: 2, text: `Two looks\n\n![Option A](${A})\n\n![Option B](${B})`, to: "p", label: "AD" }];
+const imageQuote = (image: number, label: string) => encodeReply({ id: "looks", source: "message|looks", from: "AD", text: `[Image ${image}: ${label}]`, image });
+it("shows a quoted image as a thumbnail with its label, opening large on a click, instead of its words", () => {
+  const thread = { events: () => pictures, choose: vi.fn(), show: vi.fn() };
+  const quote = quotedContext(imageQuote(2, "Option B"), thread);
+  document.body.replaceChildren(quote);
+  const img = quote.querySelector<HTMLImageElement>(".reply-quote-media .message-image img")!;
+  expect([img.getAttribute("src"), img.alt, quote.querySelector(".media-caption")?.textContent]).toEqual([B, "Option B", "Option B"]);
+  expect(quote.querySelector(".reply-quote-text")).toBeNull();
+  expect(quote.textContent).not.toContain("[Image 2");
+  quote.querySelector<HTMLButtonElement>(".message-image")!.click();
+  expect(document.querySelector<HTMLImageElement>(".image-scrim .image-dialog img")?.getAttribute("src")).toBe(B);
+  document.querySelector<HTMLButtonElement>(".image-scrim .btn")!.click();
+});
+it("falls back to the quote's words when the quoted image can't be shown", () => {
+  const thread = { events: () => pictures, choose: vi.fn(), show: vi.fn() };
+  const broken = quotedContext(imageQuote(1, "Option A"), thread);
+  broken.querySelector(".reply-quote-media img")!.dispatchEvent(new Event("error"));
+  expect([broken.querySelector(".reply-quote-media"), broken.querySelector(".reply-quote-text")?.textContent]).toEqual([null, "[Image 1: Option A]"]);
+  // An image the message doesn't have, or a message no longer loaded, keeps the words too.
+  for (const shown of [quotedContext(imageQuote(3, "Gone"), thread), quotedContext(imageQuote(1, "Option A"), { ...thread, events: () => events })]) {
+    expect([shown.querySelector(".reply-quote-media"), shown.querySelector(".reply-quote-text")?.textContent?.startsWith("[Image")]).toEqual([null, true]);
+  }
+});
