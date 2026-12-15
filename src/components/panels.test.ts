@@ -284,6 +284,31 @@ describe("agents panel", () => {
     } finally { app.state.role = "host"; }
   });
 
+  it("shows a guest the task each agent works on, by the room's bead and the Board's title, never the ticket id", async () => {
+    const st = app.state.status.get("p") as { agents: Record<string, unknown>[] };
+    st.agents[1].task = "yoke-7k2.4";
+    st.agents.push({ name: "solo", role: "eng", state: "busy", active: "t9" });
+    call.mockImplementation(async (cmd: unknown) => cmd === "beads_list"
+      ? [{ id: "yoke-7k2.4", title: "Detect when speech starts and stops", description: "", status: "in_progress", issue_type: "task", priority: 2, assignee: "eng1", labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null }]
+      : null);
+    app.state.role = "guest";
+    try {
+      await panel();
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("beads_list", expect.objectContaining({ id: "p" })));
+      // The host’s brief is never asked for.
+      expect(call).not.toHaveBeenCalledWith("agent_brief", expect.anything());
+      await vi.waitFor(async () => expect(row(await panel(), "app").querySelector(".task-pill")?.getAttribute("data-bead-id")).toBe("yoke-7k2.4"));
+      const app1 = row(await panel(), "app");
+      expect(app1.querySelector(".now")!.textContent).toBe("Detect when speech starts and stops");
+      expect([...(await panel()).querySelectorAll(".now")].map((n) => n.textContent)).not.toContainEqual(expect.stringContaining("t1"));
+      // No task named: busy, without the ticket's id.
+      expect(row(await panel(), "solo").querySelector(".now")!.textContent).toBe("Working");
+    } finally {
+      app.state.role = "host";
+      call.mockImplementation(async () => null);
+    }
+  }, 20_000);
+
   it("renames any agent to a name kept in Yoke, with kitchen's name in the tooltip", async () => {
     call.mockImplementation(async (cmd: unknown) => (cmd === "set_agent_alias" ? { projects: { p: { app: "Builder" } } } : null));
     const el = await panel();
