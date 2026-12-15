@@ -337,6 +337,12 @@ struct GuestSend {
 
 /// What an Owner guest asks the host's app to do for them. The host's app does it with its own
 /// sign-in, so the relay's invite and member routes stay the host's alone.
+///
+/// Every ask here is safe to repeat, so when the host doesn't answer in time the guest
+/// (`GuestRoom::ask_host`) says "try again". The host may still have done the ask after the
+/// guest gave up. An ask that acts and isn't safe to repeat (typing into an agent, sending
+/// something) must either map that timeout to "it may have gone through; check before trying
+/// again", or carry a client id the host uses to skip a repeat.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OwnerAsk {

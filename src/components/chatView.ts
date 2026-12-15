@@ -382,6 +382,10 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[]): Docum
     after.push((prompts) => prompts.push({ el: sent, text: t.text, at: t.at, who: mine ? "You" : authorName(t.author) }));
     f.append(withContext(sent, { kind: "chat-message", project: p.name, id: t.id, from: author, to: t.label, text: t.text }));
   }
+  if (t.steered) {
+    f.append(steeredNote(p, t));
+    return f;
+  }
   // Who answers: the bot, else that project's Concierge (the label, if its project is gone).
   const help = isHelpTurn(t);
   const name = help ? HELP : t.bot || t.cook || !target ? t.label : conciergeName(target);
@@ -439,6 +443,13 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[]): Docum
     );
   }
   return f;
+}
+
+/** What a steer did: typed into the agent's work under way, or left in its input when Enter failed. */
+function steeredNote(p: Project, t: Turn): HTMLElement {
+  if (t.steered === "entered") return h("div", { class: "working note steered" }, `Steered: typed into ${t.label}'s current work`);
+  const look = t.cook && state.role === "host" ? button("Open live view", () => openLive(p, t.cook!), "link") : null;
+  return h("div", { class: "working slow steered" }, `Typed into ${t.label}'s input, but Enter didn't go through. `, look);
 }
 
 function working(p: Project, t: Turn, target: Project | undefined, mine: boolean, name: string): HTMLElement {
