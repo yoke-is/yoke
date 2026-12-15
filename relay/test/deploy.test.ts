@@ -124,7 +124,19 @@ describe("POST /api/deploys/<project>", () => {
     expect((await call("POST", "p", site(), null)).status).toBe(401);
     expect((await call("POST", "p", site(), "forged")).status).toBe(401);
     settings.DEPLOY_ALLOWED_USERS = "user_other";
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const refused = await call("POST", "p", site());
+    expect(refused.status).toBe(403);
+    // The verified id is logged so it can be added, and never answered.
+    expect(log).toHaveBeenCalledWith("deploy refused: not on the allowlist", JSON.stringify({ user: subject }));
+    expect(await refused.text()).not.toContain(subject);
+    // Refused even while deploys are off, or with no allowlist at all, so the first try still logs.
+    settings.DEPLOY_ENABLED = "0";
+    settings.DEPLOY_ALLOWED_USERS = undefined;
     expect((await call("POST", "p", site())).status).toBe(403);
+    expect(log).toHaveBeenCalledTimes(2);
+    log.mockRestore();
+    settings.DEPLOY_ENABLED = "1";
     settings.DEPLOY_ALLOWED_USERS = subject;
     settings.DEPLOY_ENABLED = "0";
     expect((await call("POST", "p", site())).status).toBe(503);
