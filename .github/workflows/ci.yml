@@ -20,28 +20,53 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Reserve scarce macOS runners for the exact commits the merge queue will land.
-  # PRs get Linux feedback first; both Rust feature sets still gate every merge group.
-  # Even CI/script changes defer macOS feedback until the queue to avoid duplicate builds.
-  # Manual/daily main runs seed the shared dependency and bundled-tool caches.
+  # macOS runners are scarce, so the macOS legs run only for a change they
+  # check: Rust, scripts, CI, Cargo or package files (scripts/ci/needs-macos.sh). Such a PR runs
+  # them before it queues, so a Rust error shows on the PR instead of failing a merge group and
+  # rebuilding every group behind it. A merge group runs them when any PR in it has such a change.
+  # Manual/daily main runs always run them, to seed the shared dependency and bundled-tool caches.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       macos: ${{ steps.classify.outputs.macos }}
+      app_bar_fit: ${{ steps.classify.outputs.app_bar_fit }}
     steps:
       - uses: actions/checkout@v4
       - name: Classifier tests
         run: |
+          bash scripts/tests/needs-macos.test.sh
           bash scripts/tests/ci-triggers.test.sh
+          bash scripts/tests/cache-warm-plan.test.sh
       - id: classify
+        env:
+          # The base-branch commit a PR or merge group is compared with; the shallow clone lacks it.
+          # A PR's base.sha can trail main by whatever landed since its last push, which can only add
+          # paths, so at worst the macOS legs run when they were not needed.
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            macos=false
+          case "$GITHUB_EVENT_NAME" in
+            pull_request | merge_group)
+              git fetch --no-tags --depth=1 origin "$BASE"
+              base=$BASE
+              ;;
+            *) base= ;;
+          esac
+          if [ -n "$base" ]; then
+            files=$(git diff --name-only --no-renames "$base" HEAD)
+            printf '%s\n' "$files"
+            app_bar_fit=false
+            # Frontend sources include indirect toolbar dependencies and shared styles.
+            if printf '%s\n' "$files" | grep -E '^(src/|dev/|public/|index\.html$|package(-lock)?\.json$|vite\.config\.|scripts/check-(app-bar-fit\.mjs|ui\.py)$|\.github/workflows/ci\.yml$)' > /dev/null; then
+              app_bar_fit=true
+            fi
+            macos=$(printf '%s\n' "$files" | scripts/ci/needs-macos.sh)
           else
             macos=true
+            app_bar_fit=true
           fi
           echo "macos=$macos" | tee -a "$GITHUB_OUTPUT"
+          echo "app_bar_fit=$app_bar_fit" | tee -a "$GITHUB_OUTPUT"
 
   relay:
     name: relay (Cloudflare Worker)
@@ -55,9 +80,22 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: relay/package-lock.json
+      # setup-node's npm cache saves a copy per PR and queue ref that no later run can read, so
+      # only main runs save it; every run restores main's copy (or the newest one for this OS).
+      - name: Restore the npm cache
+        id: npm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.npm
+          key: npm-relay-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('relay/package-lock.json') }}
+          restore-keys: npm-relay-${{ runner.os }}-${{ runner.arch }}-
       - run: npm ci
+      - name: Save the npm cache on main
+        if: github.ref == 'refs/heads/main' && steps.npm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.npm
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - run: npm run typecheck
       - run: npm test
       - run: npm run check:bundle
@@ -70,12 +108,47 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
+      - name: Restore the npm cache
+        id: npm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: npm-${{ runner.os }}-${{ runner.arch }}-
       - run: npm ci
+      - name: Save the npm cache on main
+        if: github.ref == 'refs/heads/main' && steps.npm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.npm
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - name: UI build (typecheck + bundle)
         run: npm run build
       - name: UI tests
         run: npm test
+
+  # System font metrics affect toolbar geometry, so measure on the app's target OS.
+  app-bar-fit:
+    needs: changes
+    if: needs.changes.outputs.app_bar_fit == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Restore the npm cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: npm-${{ runner.os }}-${{ runner.arch }}-
+      - run: npm ci
+      - name: Install Chromium for layout checks
+        run: npx playwright-core install --with-deps chromium
+      - name: App bar fits with the relay down and up
+        run: python3 scripts/check-ui.py --timeout 180 -- node scripts/check-app-bar-fit.mjs
 
   build-and-test:
     name: build-and-test (${{ matrix.name }})
@@ -102,7 +175,14 @@ jobs:
         if: matrix.ui
         with:
           node-version: 22
-          cache: npm
+      - name: Restore the npm cache
+        if: matrix.ui
+        id: npm-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: npm-${{ runner.os }}-${{ runner.arch }}-
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -114,6 +194,12 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: npm ci
         if: matrix.ui
+      - name: Save the npm cache on main
+        if: matrix.ui && github.ref == 'refs/heads/main' && steps.npm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.npm
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - name: Release script tests
         if: matrix.ui
         run: |
@@ -171,11 +257,11 @@ jobs:
         working-directory: src-tauri
         run: cargo clippy --locked --all-targets ${{ matrix.features }} -- -D warnings
 
-  # The one required check. It passes when every leg that should run passed, including a PR whose
-  # macOS legs were deferred to the merge queue.
+  # The one required check. It passes when every leg that should run passed, including a PR or
+  # merge group whose macOS legs were skipped because it changed nothing they check.
   ci-gate:
     if: always()
-    needs: [changes, web, relay, build-and-test]
+    needs: [changes, web, relay, build-and-test, app-bar-fit]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -184,6 +270,8 @@ jobs:
           WEB: ${{ needs.web.result }}
           RELAY: ${{ needs.relay.result }}
           MACOS: ${{ needs.build-and-test.result }}
+          APP_BAR_FIT: ${{ needs.app-bar-fit.result }}
+          WANT_APP_BAR_FIT: ${{ needs.changes.outputs.app_bar_fit }}
           WANT_MACOS: ${{ needs.changes.outputs.macos }}
         run: |
           echo "changes=$CHANGES web=$WEB relay=$RELAY macos=$MACOS (wanted: $WANT_MACOS)"
@@ -194,4 +282,9 @@ jobs:
             [ "$MACOS" = success ] || { echo "the macOS legs did not pass"; exit 1; }
           else
             [ "$MACOS" = skipped ] || { echo "the macOS legs should have been skipped"; exit 1; }
+          fi
+          if [ "$WANT_APP_BAR_FIT" = true ]; then
+            [ "$APP_BAR_FIT" = success ] || { echo "the app-bar fit check did not pass"; exit 1; }
+          else
+            [ "$APP_BAR_FIT" = skipped ] || { echo "the app-bar fit check should have been skipped"; exit 1; }
           fi

@@ -27,12 +27,12 @@ function room(file: string | null = null, stampOf: (text: string) => Promise<str
     async () => (file === null ? null : stampOf(file)),
     same,
   );
-  const join = (name: string, hostOnline = true) => {
+  const join = (name: string, hostOnline = true, role?: Incoming["role"]) => {
     const g: CanvasRoom = new CanvasRoom(
       {
         send: async (parts: Part[]) => {
           if (!online.has(g)) throw new Error("not connected");
-          queueMicrotask(() => void host.receive(parts.map((p): Incoming => ({ ...structuredClone(p), from: name }))));
+          queueMicrotask(() => void host.receive(parts.map((p): Incoming => ({ ...structuredClone(p), from: name, ...(role && { role }) }))));
         },
       },
       "guest",
@@ -104,6 +104,100 @@ describe("live canvas", () => {
     expect(host.elements.get("box")).toMatchObject({ version: 5 });
     expect(host.elements.get("box2")).toMatchObject({ version: 5 });
     expect([...host.elements.keys()].sort()).toEqual([...ca.elements.keys()].sort());
+  });
+
+  it("puts back what a Collaborator deletes, for everyone, and keeps what they add; an Owner's delete stays", async () => {
+    const r = room();
+    const [collab, owner] = [r.join("m1", true, "collaborator"), r.join("m2", true, "owner")];
+    const [cc, co] = [await collab.open("yoke-1"), await owner.open("yoke-1")];
+    await settle();
+    const [vc, vo] = [view(cc), view(co)];
+    vo.draw(el("keep", 1));
+    vo.draw(el("gone", 1));
+    vo.draw(el("dropped", 1));
+    await settle();
+    vc.draw(el("keep", 2, { isDeleted: true }));
+    vc.draw(el("mine", 1));
+    // Deleting the key outright, as a hostile client could, is put back too.
+    cc.doc.transact(() => cc.elements.delete("dropped"));
+    await settle();
+    const host = await r.host.open("yoke-1");
+    for (const c of [host, cc, co]) {
+      expect(c.elements.get("keep")).toMatchObject({ isDeleted: false, version: 3 });
+      expect(c.elements.get("dropped")).toMatchObject({ isDeleted: false });
+      expect(c.elements.get("mine")).toMatchObject({ version: 1 });
+    }
+    expect(vc.get("keep")).toMatchObject({ isDeleted: false });
+    vo.draw(el("gone", 2, { isDeleted: true }));
+    await settle();
+    for (const c of [host, cc, co]) expect(c.elements.get("gone")).toMatchObject({ isDeleted: true });
+  });
+
+  it("treats a part that names no role as a Collaborator's: its delete is put back", async () => {
+    const r = room();
+    const [anon, owner] = [r.join("m1"), r.join("m2", true, "owner")];
+    const [ca, co] = [await anon.open("yoke-1"), await owner.open("yoke-1")];
+    await settle();
+    view(co).draw(el("keep", 1));
+    await settle();
+    view(ca).draw(el("keep", 2, { isDeleted: true }));
+    await settle();
+    const host = await r.host.open("yoke-1");
+    for (const c of [host, ca, co]) expect(c.elements.get("keep")).toMatchObject({ isDeleted: false });
+  });
+
+  it("refuses a Collaborator's delete of something the host doesn't hold yet, so a later update can't land it", async () => {
+    const owner = new Y.Doc();
+    const els = owner.getMap<El>("elements");
+    els.set("a", el("a", 1));
+    const first = Y.encodeStateAsUpdate(owner);
+    const before = Y.encodeStateVector(owner);
+    els.set("b", el("b", 1));
+    const later = Y.encodeStateAsUpdate(owner, before);
+    // A doc that has seen `later` deletes b; the host has only `first`.
+    const spy = new Y.Doc();
+    Y.applyUpdate(spy, Y.encodeStateAsUpdate(owner));
+    const sv = Y.encodeStateVector(spy);
+    spy.getMap<El>("elements").delete("b");
+    const sneaky = Y.encodeStateAsUpdate(spy, sv);
+    const host = new Shared();
+    Y.applyUpdate(host.doc, first);
+    expect(() => host.applyKeeping(sneaky, "remote")).toThrow(/refused/);
+    Y.applyUpdate(host.doc, later);
+    expect(host.elements.get("b")).toMatchObject({ id: "b" });
+    // Once the host holds b, the same delete is taken in and put back.
+    host.applyKeeping(sneaky, "remote");
+    expect(host.elements.get("b")).toMatchObject({ isDeleted: false, version: 2 });
+  });
+
+  it("doesn't count a struct past a gap as held when checking a delete", () => {
+    const owner = new Y.Doc();
+    const els = owner.getMap<El>("elements");
+    els.set("a", el("a", 1));
+    const first = Y.encodeStateAsUpdate(owner);
+    els.set("b", el("b", 1));
+    const sv2 = Y.encodeStateVector(owner);
+    els.set("c", el("c", 1));
+    const host = new Shared();
+    Y.applyUpdate(host.doc, first);
+    // c alone (b is missing before it) plus a delete of b: both would wait in Yjs.
+    const spy = new Y.Doc();
+    Y.applyUpdate(spy, Y.encodeStateAsUpdate(owner));
+    const sv3 = Y.encodeStateVector(spy);
+    spy.getMap<El>("elements").delete("b");
+    const sneaky = Y.mergeUpdates([Y.encodeStateAsUpdate(owner, sv2), Y.encodeStateAsUpdate(spy, sv3)]);
+    expect(() => host.applyKeeping(sneaky, "remote")).toThrow(/refused/);
+  });
+
+  it("puts back an image's data a Collaborator deletes", () => {
+    const host = new Shared();
+    host.edit([el("img", 1)], { f1: { id: "f1", dataURL: "data:image/png;base64,AA", mimeType: "image/png" } } as never);
+    const guest = new Y.Doc();
+    Y.applyUpdate(guest, Y.encodeStateAsUpdate(host.doc));
+    const sv = Y.encodeStateVector(guest);
+    guest.getMap("files").delete("f1");
+    host.applyKeeping(Y.encodeStateAsUpdate(guest, sv), "remote");
+    expect(host.files.get("f1")).toMatchObject({ id: "f1" });
   });
 
   it("brings a late joiner up to date through sync1 and sync2", async () => {

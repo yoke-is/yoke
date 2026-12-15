@@ -2,10 +2,13 @@
 // Opening one shows its chat, as selecting a project does.
 
 import { call, loadProjects, removeProject, select, setMode, showNotice, state } from "../app";
-import { agentTone, conciergeName, kindOf, stateWord } from "../agentLogic";
-import { controlContext, withContext } from "../context";
+import { agentName, agentTone, conciergeName, heldDetails, heldLine, kindOf, stateWord, taskBead } from "../agentLogic";
+import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
-import { isRemote, isRemoteAgent, type Project, type UiError } from "../logic";
+import { isRemote, isRemoteAgent, isUnreachable, orderAgents, type AgentState, type Project, type UiError } from "../logic";
+import { agents, ensureBrief } from "../agents";
+import { chat, ensureBeadIds } from "../chat";
+import { beadChip } from "./beadChip";
 import { cachedForm } from "./forms";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
@@ -22,8 +25,38 @@ export function remoteGroup(here: Project): HTMLElement | null {
   const remote = state.projects.filter((r) => r.id !== here.id && isRemoteAgent(r));
   if (!remote.length) return null;
   const ul = h("ul", { class: "agents remote" });
-  for (const r of remote) ul.append(remoteRow(r));
+  for (const r of remote) ul.append(remoteRow(r), remoteCooks(r));
   return h("section", { class: "remote-group" }, h("h2", {}, "Remote"), ul);
+}
+
+/** Status is already polled for every project; read task facts without opening its chat. */
+function remoteCooks(r: Project): HTMLElement {
+  const st = state.status.get(r.id);
+  const wrap = (...children: HTMLElement[]) => h("li", { class: "remote-cooks" }, ...children);
+  if (!st || st === "loading") return wrap(h("p", { class: "note remote-cook-state" }, "Checking agents…"));
+  if ("kind" in st) return wrap(h("p", { class: "note remote-cook-state" }, isUnreachable(st) ? `Can't reach ${r.kitchen.host}.` : `Couldn't read agents on ${r.kitchen.host}.`));
+  if (state.role !== "guest") {
+    ensureBrief(r.id, st.agents);
+    ensureBeadIds(r.id);
+  }
+  const cooks = orderAgents(st.agents.filter((a) => a.role !== "sous"));
+  if (!cooks.length) return wrap(h("p", { class: "note remote-cook-state" }, "No other agents"));
+  return wrap(h("ul", { class: "agents remote-cook-list", "aria-label": `Agents on ${r.name}` }, ...cooks.map((a) => remoteCook(r, a))));
+}
+
+function remoteCook(r: Project, a: AgentState): HTMLElement {
+  const kind = kindOf(a.backend);
+  const { color, why } = markColor(r, a);
+  const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
+  mark.setAttribute("title", `${kind ? `${kind.label}, ` : ""}${why}`);
+  const name = agentName(r, a, agents.aliases[r.id]);
+  const task = taskBead(a, agents.briefs.get(r.id)?.tickets, chat.beadIds.get(r.id) ?? new Set(), chat.beadClaims.get(r.id));
+  const pill = task ? beadChip(task, r.id, { beforeOpen: () => select(r.id) }) : null;
+  pill?.classList.add("task-pill");
+  const line = heldLine(a) || [stateWord(a), (a.queued ?? 0) > 0 ? `${a.queued} queued` : ""].filter(Boolean).join(" · ");
+  return withContext(h("li", { class: `agent remote-cook ${agentTone(a)} mark-${color}`, "data-cook": a.name }, mark,
+    h("span", { class: "who" }, h("span", { class: "name", title: name === a.name ? name : `${name} · ${a.name}` }, name)),
+    h("span", { class: "acts" }, pill), h("span", { class: "now", ...(heldDetails(a) ? { title: heldDetails(a) } : {}) }, line)), agentContext(r, a));
 }
 
 function remoteRow(r: Project): HTMLElement {
@@ -49,15 +82,17 @@ function remoteRow(r: Project): HTMLElement {
           `remote:${r.id}`,
           r.name,
           [
-            withContext(menuItem("Rename", () => setMode({ kind: "rename", id: r.id })), controlContext(`Rename ${r.name}`)),
-            withContext(menuItem("Show as a project", () => void setRemoteAgent(r, false)), controlContext(`List ${r.name} under Projects again`)),
-            forget && !asking ? withContext(menuItem("Forget", () => forget.click()), controlContext(`Remove ${r.name}`)) : null,
+            withContext(menuItem("Rename", () => setMode({ kind: "rename", id: r.id }), "Change its name in Yoke"), controlContext(`Rename ${r.name}`)),
+            withContext(menuItem("Add to Projects list", () => void setRemoteAgent(r, false), "List it with your projects"), controlContext(`List ${r.name} under Projects again`)),
+            forget && !asking
+              ? withContext(menuItem("Forget", () => forget.click(), `Remove it from Yoke; ${r.kitchen.host} keeps it`), controlContext(`Remove ${r.name}`))
+              : null,
           ],
         )
       : null;
   return h(
     "li",
-    { class: `agent ${problem ? problem.connected ? "problem mark-amber" : "disconnected mark-red" : sous ? `${agentTone(sous)} mark-${markColor(r.id, sous).color}` : checking ? "checking mark-gray" : "idle mark-gray"}` },
+    { class: `agent ${problem ? problem.connected ? "problem mark-amber" : "disconnected mark-red" : sous ? `${agentTone(sous)} mark-${markColor(r, sous).color}` : checking ? "checking mark-gray" : "idle mark-gray"}` },
     mark,
     renaming ? cachedForm(`rename:${r.id}:remote`, () => renameForm(r, false)) : h("span", { class: "who" }, open, h("span", { class: "badge" }, "remote")),
     more ? h("span", { class: "acts" }, more.button) : null,
@@ -68,7 +103,7 @@ function remoteRow(r: Project): HTMLElement {
   );
 }
 
-const toProject = (r: Project) => withContext(button("Show as a project", () => void setRemoteAgent(r, false), "link"), controlContext(`List ${r.name} under Projects again`));
+const toProject = (r: Project) => withContext(button("Add to Projects list", () => void setRemoteAgent(r, false), "link"), controlContext(`List ${r.name} under Projects again`));
 
 /** For a remote project: offer to show it under Remote instead. For a remote agent, which the
  *  sidebar doesn't list: offer the way back. Null otherwise. */

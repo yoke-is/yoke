@@ -6,6 +6,13 @@ const picture = (label: string, data: string) => `![${label}](data:image/png;bas
 const turn = (id: string, text: string, reply: string): Turn => ({ id, at: 1, text, label: "AD", to: "p", answered: true, author: { id: "h", name: "Sam", role: "host" }, replies: [{ at: 2, text: reply, isFinal: true }] });
 
 describe("task media", () => {
+  it("retains the actual conversation source of a page rather than trusting a claimed author", () => {
+    const page = "```preview\n" + JSON.stringify({id:"landing",url:"https://example.test/work",author:"Forged"}) + "\n```";
+    const found = taskMedia([turn("m1","Review demo-1",page)],"demo-1",[page]);
+    expect(found).toHaveLength(1);
+    expect(found[0].source).toEqual({task:"demo-1",message:"m1#0",author:"AD"});
+  });
+
   it("collects every reply in related chats plus comment and evidence images, deduplicated", () => {
     const a = picture("A", "YQ=="), b = picture("B", "Yg=="), c = picture("C", "Yw==");
     const chats = [turn("m1", "Choose for demo-1", a), turn("m2", "Unrelated", b)];

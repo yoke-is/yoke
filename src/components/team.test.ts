@@ -5,7 +5,7 @@ const action = {
   id: "A1",
   at: 1,
   project: "d",
-  kind: "own_team",
+  kind: "added",
   summary: "Gave DROdio its own Concierge, started in /d. Before, it shared Yoke's.",
   before: { host: "local", name: "yoke" },
   after: { host: "local", name: "d" },
@@ -88,4 +88,100 @@ describe("the own-team line", () => {
       vi.useRealTimers();
     }
   });
+});
+
+it("offers nothing to a project that merely shares a swarm, and never asks for the old sharing offer", async () => {
+  const {teamLine}=await import("./team");
+  app.call.mockClear();
+  app.call.mockImplementation((async (cmd:string)=>cmd==="team_offer"?true:null) as never);
+  const shared={...d,id:"shared-old",kitchen:yoke.kitchen};
+  teamLine(shared as never);await settle();
+  expect(teamLine(shared as never)).toBeNull();
+  expect(app.call.mock.calls.some(([cmd])=>cmd==="team_offer")).toBe(false);
+});
+
+it("offers Undo for an automatic swarm separation, moving the project back to the swarm it shared", async () => {
+  const { teamLine } = await import("./team");
+  const g = { ...d, id: "g", name: "Gus", kitchen: { host: "local", name: "gus" } };
+  app.state.projects = [yoke, g];
+  const separated = { ...action, id: "A4", project: "g", kind: "own_team", summary: "Prepared Gus's own swarm in /d.", after: g.kitchen };
+  app.call.mockImplementation((async (cmd: string) => (cmd === "last_project_action" ? separated : null)) as never);
+  teamLine(g as never);
+  await settle();
+  const line = teamLine(g as never)!;
+  expect(line.textContent).toContain("Undo moves it back to Yoke's Concierge");
+  [...line.querySelectorAll("button")].find((b) => b.textContent === "Undo")!.click();
+  await settle();
+  expect(app.call).toHaveBeenCalledWith("undo_project_action", { action: "A4" });
+});
+
+it("offers its own swarm again to a project that shares by choice, as read after a restart", async () => {
+  const { teamLine } = await import("./team");
+  const k = { ...d, id: "k", name: "Kit", kitchen: yoke.kitchen };
+  app.state.projects = [yoke, k];
+  const undone = { ...action, id: "A5", project: "k", kind: "own_team", summary: "Prepared Kit's own swarm in /d.", after: { host: "local", name: "kit" }, undone: true };
+  const again = { ...undone, id: "A6", undone: false };
+  app.call.mockImplementation((async (cmd: string) =>
+    cmd === "team_shared_choice" ? undone : cmd === "give_own_team" ? again : null) as never);
+  teamLine(k as never);
+  await settle();
+  const line = teamLine(k as never)!;
+  expect(line.textContent).toContain("Shares Yoke's swarm.");
+  [...line.querySelectorAll("button")].find((b) => b.textContent === "Give it its own swarm")!.click();
+  await settle();
+  expect(app.call).toHaveBeenCalledWith("give_own_team", { id: "k" });
+  // What it just did comes back with its Undo, in place of the sharing line.
+  const after = teamLine(k as never)!;
+  expect(after.textContent).toContain("Undo");
+  expect(after.textContent).not.toContain("Shares");
+});
+
+it("shows the sharing line as soon as Undo moves a project back", async () => {
+  const { teamLine } = await import("./team");
+  const m = { ...d, id: "m", name: "Mo", kitchen: { host: "local", name: "mo" } };
+  app.state.projects = [yoke, m];
+  const separated = { ...action, id: "A7", project: "m", kind: "own_team", summary: "Prepared Mo's own swarm in /d.", after: m.kitchen };
+  app.call.mockImplementation((async (cmd: string) =>
+    cmd === "last_project_action" ? separated : cmd === "undo_project_action" ? { ...separated, undone: true } : null) as never);
+  teamLine(m as never);
+  await settle();
+  [...teamLine(m as never)!.querySelectorAll("button")].find((b) => b.textContent === "Undo")!.click();
+  await settle();
+  expect(teamLine(m as never)!.textContent).toContain("Shares Yoke's swarm.");
+});
+
+it("sends one request for a double-click on Give it its own swarm or Undo", async () => {
+  const { teamLine } = await import("./team");
+  const q = { ...d, id: "q", name: "Quin", kitchen: yoke.kitchen };
+  app.state.projects = [yoke, q];
+  const undone = { ...action, id: "A8", project: "q", kind: "own_team", summary: "Prepared Quin's own swarm in /d.", after: { host: "local", name: "quin" }, undone: true };
+  const again = { ...undone, id: "A9", undone: false };
+  let finish = () => {};
+  app.call.mockClear();
+  app.call.mockImplementation((async (cmd: string) => {
+    if (cmd === "team_shared_choice") return undone;
+    if (cmd === "give_own_team" || cmd === "undo_project_action") {
+      await new Promise<void>((r) => (finish = r));
+      return cmd === "give_own_team" ? again : { ...again, undone: true };
+    }
+    return null;
+  }) as never);
+  teamLine(q as never);
+  await settle();
+  const give = [...teamLine(q as never)!.querySelectorAll("button")].find((b) => b.textContent === "Give it its own swarm")!;
+  give.click();
+  give.click();
+  const busy = [...teamLine(q as never)!.querySelectorAll("button")].find((b) => b.textContent === "Preparing…")!;
+  expect(busy.disabled).toBe(true);
+  finish();
+  await settle();
+  expect(app.call.mock.calls.filter(([cmd]) => cmd === "give_own_team")).toHaveLength(1);
+
+  const undo = [...teamLine(q as never)!.querySelectorAll("button")].find((b) => b.textContent === "Undo")!;
+  undo.click();
+  undo.click();
+  expect([...teamLine(q as never)!.querySelectorAll("button")].find((b) => b.textContent === "Undoing…")!.disabled).toBe(true);
+  finish();
+  await settle();
+  expect(app.call.mock.calls.filter(([cmd]) => cmd === "undo_project_action")).toHaveLength(1);
 });

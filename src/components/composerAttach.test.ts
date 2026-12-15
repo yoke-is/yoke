@@ -87,3 +87,144 @@ describe("the composer's attachments", () => {
     expect(sends()).toBe(2);
   });
 });
+
+it("stages a fresh sketch revision when only its note changes during an attachment",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const scene=JSON.stringify({type:"excalidraw",elements:[{id:"stroke"}],files:{}});let change:(value:{text:string;empty:boolean})=>void=()=>{};
+ at.useCanvasAdapter(async()=>({mount:(_host,_initial,onChange)=>{change=onChange;return{destroy:vi.fn(),toScene:()=>scene,toPng:async()=>new Blob(["picture"])};},preview:async()=>new Blob(["picture"])}));
+ let saves=0;let release:(file:unknown)=>void=()=>{};let held=false;
+ call.mockImplementation(async(cmd:string,args?:Record<string,unknown>)=>{
+  if(cmd==="drawing_save")return `/tmp/Sketch-${++saves}.png`;
+  if(cmd==="sketch_draft")return null;
+  if(cmd==="chat_attach"){
+   const path=String(args?.path);if(path.endsWith(".excalidraw")&&!held){held=true;return new Promise(resolve=>{release=resolve;});}
+   return{path,name:path.split("/").pop(),...(path.endsWith(".png")?{image:"data:image/png;base64,YQ=="}:{})};
+  }
+  return null;
+ });
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ try{
+  document.querySelector<HTMLButtonElement>('[aria-label="Draw on a canvas"]')!.click();await flush();change({text:scene,empty:false});
+  const note=document.querySelector<HTMLInputElement>('.inline-sketch input')!;note.value="First note";note.dispatchEvent(new Event("input"));
+  document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.click();await flush();expect(held).toBe(true);
+  note.value="Revised note";note.dispatchEvent(new Event("input"));release({path:"/tmp/Sketch-1.excalidraw",name:"Sketch-1.excalidraw"});await flush();
+  document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.click();await flush();
+  expect(saves).toBe(2);expect(at.messageFor(p.id,"").message).toContain("![Revised note]");
+ }finally{at.resetAttachments();}
+});
+
+it("retries only the editable half when the picture attached and the sketch file didn't",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const scene=JSON.stringify({type:"excalidraw",elements:[{id:"stroke"}],files:{}});let change:(value:{text:string;empty:boolean})=>void=()=>{};
+ at.useCanvasAdapter(async()=>({mount:(_host,_initial,onChange)=>{change=onChange;return{destroy:vi.fn(),toScene:()=>scene,toPng:async()=>new Blob(["picture"])};},preview:async()=>new Blob(["picture"])}));
+ const attached:string[]=[];let failOnce=true;
+ call.mockImplementation(async(cmd:string,args?:Record<string,unknown>)=>{
+  if(cmd==="drawing_save")return "/tmp/Sketch-1.png";
+  if(cmd==="sketch_draft")return null;
+  if(cmd==="chat_attach"){
+   const path=String(args?.path);attached.push(path);
+   if(path.endsWith(".excalidraw")&&failOnce){failOnce=false;throw{kind:"unreachable",message:"Couldn't reach imac."};}
+   return{path,name:path.split("/").pop(),...(path.endsWith(".png")?{image:"data:image/png;base64,YQ=="}:{})};
+  }
+  return null;
+ });
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ try{
+  document.querySelector<HTMLButtonElement>('[aria-label="Draw on a canvas"]')!.click();await flush();change({text:scene,empty:false});
+  document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.click();await flush();
+  document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.click();await flush();
+  expect(attached).toEqual(["/tmp/Sketch-1.png","/tmp/Sketch-1.excalidraw","/tmp/Sketch-1.excalidraw"]);
+  expect(at.messageFor(p.id,"").message).toContain("Sketch-1");
+ }finally{at.resetAttachments();}
+});
+
+it("keeps sketch attachment host-only without describing a guest as stopped",async()=>{
+ const at=await import("./attachments");app.state.role="guest";call.mockClear();
+ try{
+  await at.draw(p as never);await flush();
+  expect(call.mock.calls.some(([cmd])=>cmd==="sketch_draft")).toBe(false);
+  expect(at.attachmentNote(p as never)?.textContent).toContain("Only the host");
+ }finally{app.state.role="host";at.resetAttachments();}
+});
+
+it("opens a picture to annotate on the canvas, in place of a blank sketch",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const seed=JSON.stringify({type:"excalidraw",elements:[{id:"picture",type:"image"}],files:{}});const initial:(string|null)[]=[];
+ at.useCanvasAdapter(async()=>({mount:(_host,first)=>{initial.push(first);return{destroy:vi.fn(),toScene:()=>seed,toPng:async()=>new Blob(["picture"])};},preview:async()=>new Blob(["picture"])}));
+ call.mockImplementation(async(cmd:string)=>cmd==="sketch_draft"?null:null);
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ try{
+  await at.draw(p as never,seed);await flush();
+  expect(initial).toEqual([seed]);
+  expect(document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.disabled).toBe(false);
+  expect(document.querySelector('.inline-sketch [role="status"]')!.textContent).not.toContain("reopened");
+ }finally{at.resetAttachments();}
+});
+
+it("keeps a sketch already in progress instead of replacing it with a picture to annotate",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const saved=JSON.stringify({type:"excalidraw",elements:[{id:"stroke"}],files:{}});const initial:(string|null)[]=[];
+ at.useCanvasAdapter(async()=>({mount:(_host,first)=>{initial.push(first);return{destroy:vi.fn(),toScene:()=>saved,toPng:async()=>new Blob(["picture"])};},preview:async()=>new Blob(["picture"])}));
+ call.mockImplementation(async(cmd:string)=>cmd==="sketch_draft"?{scene:saved,note:"half done"}:null);
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ try{
+  await at.draw(p as never,JSON.stringify({type:"excalidraw",elements:[{id:"picture"}],files:{}}));await flush();
+  expect(initial).toEqual([saved]);
+  expect(at.attachmentNote(p as never)?.textContent).toContain("Attach or clear the sketch you started first");
+ }finally{at.resetAttachments();}
+});
+
+it("keeps a saved sketch it couldn't read rather than annotating over it",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const initial:(string|null)[]=[];
+ at.useCanvasAdapter(async()=>({mount:(_host,first)=>{initial.push(first);return{destroy:vi.fn(),toScene:()=>"{}",toPng:async()=>new Blob(["picture"])};},preview:async()=>new Blob(["picture"])}));
+ call.mockImplementation(async(cmd:string)=>{if(cmd==="sketch_draft")throw{kind:"io",message:"disk"};return null;});
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ try{
+  expect(await at.draw(p as never,JSON.stringify({type:"excalidraw",elements:[{id:"picture"}],files:{}}))).toBe(false);await flush();
+  expect(initial).toEqual([]);
+  expect(at.attachmentNote(p as never)?.textContent).toContain("Attach or clear the sketch you started first");
+ }finally{at.resetAttachments();}
+});
+
+it("replaces an empty sketch left open with the picture to annotate",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const seed=JSON.stringify({type:"excalidraw",elements:[{id:"picture",type:"image"}],files:{}});const initial:(string|null)[]=[];
+ at.useCanvasAdapter(async()=>({mount:(_host,first)=>{initial.push(first);return{destroy:vi.fn(),toScene:()=>first??"{}",toPng:async()=>new Blob(["picture"])};},preview:async()=>new Blob(["picture"])}));
+ call.mockImplementation(async()=>null);
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ try{
+  await at.draw(p as never);await flush();
+  expect(await at.draw(p as never,seed)).toBe(true);await flush();
+  expect(initial).toEqual([null,seed]);
+  expect(at.attachmentNote(p as never)).toBeNull();
+ }finally{at.resetAttachments();}
+});
+
+it("keeps a saved draft that has only a note rather than annotating over it",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const blank=JSON.stringify({type:"excalidraw",elements:[],files:{}});const initial:(string|null)[]=[];
+ at.useCanvasAdapter(async()=>({mount:(_host,first)=>{initial.push(first);return{destroy:vi.fn(),toScene:()=>first??blank,toPng:async()=>new Blob(["picture"])};},preview:async()=>new Blob(["picture"])}));
+ call.mockImplementation(async(cmd:string)=>cmd==="sketch_draft"?{scene:blank,note:"Move the logo left"}:null);
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ try{
+  expect(await at.draw(p as never,JSON.stringify({type:"excalidraw",elements:[{id:"picture"}],files:{}}))).toBe(false);await flush();
+  expect(initial).toEqual([blank]);
+  expect(document.querySelector<HTMLInputElement>('.inline-sketch input')!.value).toBe("Move the logo left");
+ }finally{at.resetAttachments();}
+});
+
+it("replaces a sketch whose canvas couldn't open with the picture to annotate",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const seed=JSON.stringify({type:"excalidraw",elements:[{id:"picture",type:"image"}],files:{}});const initial:(string|null)[]=[];let broken=true;
+ at.useCanvasAdapter(async()=>{if(broken)throw new Error("no canvas");return{mount:(_host,first)=>{initial.push(first);return{destroy:vi.fn(),toScene:()=>first??"{}",toPng:async()=>new Blob(["picture"])};},preview:async()=>new Blob(["picture"])};});
+ call.mockImplementation(async()=>null);
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ try{
+  await at.draw(p as never);await flush();
+  expect(document.querySelector('.inline-sketch')?.textContent).toContain("Couldn't open the saved sketch");
+  broken=false;
+  expect(await at.draw(p as never,seed)).toBe(true);await flush();
+  expect(initial).toEqual([seed]);
+ }finally{at.resetAttachments();}
+});

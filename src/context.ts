@@ -52,7 +52,7 @@ export function factsContext(p: Project, beads: string): YokeContext {
   return {
     kind: "project-facts",
     project: p.name,
-    chief_of_staff: `sous of ${kitchenLabel(p)}`,
+    chief_of_staff: `lead agent of ${kitchenLabel(p)}`,
     folder: p.folder,
     beads,
   };

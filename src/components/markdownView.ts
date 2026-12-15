@@ -1,11 +1,15 @@
 // Renders parsed Markdown (../markdown) as DOM. Every string goes in as a text
 // node; links open in the default browser through the backend, never in this window.
-import { call } from "../app";
+import { call, state } from "../app";
+import { connectionsRunning } from "../stopSignal";
+import { pageMedia, pageSummary } from "../pageMediaLogic";
+import { pagePreview } from "./pagePreview";
 import { prPill, prText } from "./prPill";
 import { prReferences } from "../prReferenceLogic";
 import { h, type Child } from "../dom";
 import { parseMarkdown, type Inline } from "../markdown";
-import { messageImage } from "./messageImage";
+import { markdownTable } from "./markdownTable";
+import { messageImage, type ImageTools } from "./messageImage";
 import { codeBlock, codeChip, codeText } from "./codeSnippet";
 
 /** Turns a run of plain text into nodes (e.g. bead chips); code and links are left alone. */
@@ -14,19 +18,33 @@ export type Decorate = (text: string) => Child[];
 /** A button to show after a code block's copy button, or null for none. */
 export type CodeAction = (text: string, lang: string | undefined) => HTMLElement | null;
 
-export function markdown(text: string, decorate: Decorate = (t) => [t], codeAction?: CodeAction, project: string | null = null): HTMLElement[] {
+export function markdown(text: string, decorate: Decorate = (t) => [t], codeAction?: CodeAction, scope = "", imageTools?: ImageTools, project: string | null = null): HTMLElement[] {
   const prose = (xs: Inline[]): string => xs.map(x => x.kind === "text" ? x.text : x.kind === "strong" || x.kind === "em" ? prose(x.children) : "").join(" ");
   const inl = (xs: Inline[]): Child[] => {
     const context = /\b(?:PRs?|pull requests?)\b/i.test(prose(xs));
     return xs.flatMap(x => inline(x, t => prText(t, project, decorate, call, context)));
   };
-  return parseMarkdown(text).map((b) => {
-    if (b.kind === "image") return messageImage(b.src, b.alt);
+  let images = 0;
+  const rendered = parseMarkdown(text).map((b, index) => {
+    if (b.kind === "table") return markdownTable(b, inl);
+    if (b.kind === "image") return messageImage(b.src, b.alt, imageTools, ++images);
     if (b.kind === "p") return h("p", {}, ...inl(b.inline));
+    if (b.kind === "code" && b.lang === "preview") {
+      const page = pageMedia(b);
+      return page ? pagePreview(page, { scope: `${scope || state.selected || "window"}:${index}`, guest: state.role !== "host", running: () => connectionsRunning(), open: url => call("open_url", { url }), frame: url => call<string>("page_preview_open", { url }) }) : h("p", { class: "notice" }, pageSummary(b));
+    }
     if (b.kind === "code") return codeBlock(b.text, codeAction?.(b.text, b.lang));
     const items = b.items.map((it) => h("li", {}, ...inl(it)));
     return b.kind === "ul" ? h("ul", {}, ...items) : h("ol", { start: String(b.start) }, ...items);
   });
+  const grouped: HTMLElement[] = [];
+  for (let i = 0; i < rendered.length;) {
+    if (!rendered[i].classList.contains("message-media")) { grouped.push(rendered[i++]); continue; }
+    const images: HTMLElement[] = [];
+    while (i < rendered.length && rendered[i].classList.contains("message-media")) images.push(rendered[i++]);
+    grouped.push(images.length > 1 ? h("div", {class:"image-choices"}, ...images) : images[0]);
+  }
+  return grouped;
 }
 
 function inline(x: Inline, decorate: Decorate, inLink = false): Child[] {

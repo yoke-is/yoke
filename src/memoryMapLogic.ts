@@ -1,3 +1,4 @@
+import { memoryId } from "./memoryIdLogic";
 // A thought's recorded neighborhood, independent of layout and routing.
 import { beadLabel, type Bead } from "./boardLogic";
 import { creditLine, type Item } from "./memoryLogic";
@@ -24,12 +25,11 @@ export interface MemoryGraph {
 }
 export interface MemoryNavigation {
   focus: string | null;
-  history: string[];
   contextOnly: boolean;
   pages?: Record<string, number>;
 }
 
-export function mapGraph(items: Item[], beads: Bead[], turns: Turn[], events: ChatEvent[], project = "Project"): MemoryGraph {
+export function mapGraph(items: Item[], beads: Bead[], turns: Turn[], events: ChatEvent[], project = "Project", projectId = ""): MemoryGraph {
   const nodes = new Map<string, Thought>();
   const edges: MemoryGraph["edges"] = [];
   const byId = new Map(beads.map((b) => [b.id, b]));
@@ -40,7 +40,7 @@ export function mapGraph(items: Item[], beads: Bead[], turns: Turn[], events: Ch
   }
   for (const item of items) {
     const id = `item:${item.id}`;
-    nodes.set(id, { id, kind: item.category, label: `mem-${item.key ?? item.id}`, title: item.text, credit: creditLine(item), item });
+    nodes.set(id, { id, kind: item.category, label: memoryId({ project: projectId, source: item.origin === "saved" ? "saved" : "sparkle", storageId: item.key ?? item.id }), title: item.text, credit: creditLine(item), item });
     for (const bead of item.beads) if (byId.has(bead)) edges.push({ from: `bead:${bead}`, to: id, kind: "context" });
     for (const key of memoryLinks(item, beads, turns, events).chats) {
       const [message, reply] = key.split("#");
@@ -110,16 +110,7 @@ export function neighborhood(graph: MemoryGraph, id: string | null) {
 }
 
 export function visit(nav: MemoryNavigation, id: string) {
-  if (nav.focus === id) return;
-  if (nav.focus) nav.history.push(nav.focus);
   nav.focus = id;
-}
-
-export function goBack(nav: MemoryNavigation, graph: MemoryGraph) {
-  while (nav.history.length) {
-    const id = nav.history.pop()!;
-    if (graph.nodes.has(id)) { nav.focus = id; return; }
-  }
 }
 
 /** Compact labels preserve the recorded words; the detail always keeps the full text. */

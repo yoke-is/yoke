@@ -1,0 +1,55 @@
+#!/bin/bash
+# Publish screenshots for a PR body: scripts/pr-screenshots.sh PR_NUMBER IMAGE...
+# Adds each image as PR_NUMBER/<file name> on the single `pr-screenshots` branch and prints a
+# Markdown image line per file to paste into the PR. It never checks anything out or touches
+# your index: it builds the commit in a temporary index and pushes it as a fast-forward.
+# PR_SCREENSHOTS_REMOTE (default origin) and PR_SCREENSHOTS_REPO (default yoke-is/yoke) exist
+# for tests.
+set -euo pipefail
+remote=${PR_SCREENSHOTS_REMOTE:-origin}
+repo=${PR_SCREENSHOTS_REPO:-yoke-is/yoke}
+branch=pr-screenshots
+
+pr=${1:-}
+if ! [[ $pr =~ ^[0-9]+$ ]] || [ $# -lt 2 ]; then
+  echo "usage: $0 PR_NUMBER IMAGE..." >&2
+  exit 2
+fi
+shift
+for file in "$@"; do
+  # The name goes into a URL and Markdown alt text unescaped.
+  if ! [[ $(basename "$file") =~ ^[A-Za-z0-9._-]+$ ]]; then
+    echo "rename $file: use only letters, digits, '.', '_' and '-'" >&2
+    exit 2
+  fi
+done
+
+index=$(mktemp)
+trap 'rm -f "$index"' EXIT
+
+# Build on the branch's current tip; a rejected push means another run got there first.
+for attempt in 1 2 3; do
+  # Take the tip's id from ls-remote, not FETCH_HEAD: any other fetch in this checkout rewrites
+  # FETCH_HEAD. If the tip moves before the fetch, the older id is still fetched (an ancestor)
+  # and the push below is rejected and retried.
+  parent=$(git ls-remote "$remote" "refs/heads/$branch" | cut -f1)
+  if [ -n "$parent" ]; then
+    git fetch -q "$remote" "refs/heads/$branch"
+    git cat-file -e "$parent^{commit}"
+  fi
+  rm -f "$index"
+  if [ -n "$parent" ]; then GIT_INDEX_FILE=$index git read-tree "$parent"; fi
+  for file in "$@"; do
+    blob=$(git hash-object -w -- "$file")
+    GIT_INDEX_FILE=$index git update-index --add --cacheinfo "100644,$blob,$pr/$(basename "$file")"
+  done
+  tree=$(GIT_INDEX_FILE=$index git write-tree)
+  commit=$(git commit-tree "$tree" ${parent:+-p "$parent"} -m "Screenshots for PR $pr")
+  if git push -q "$remote" "$commit:refs/heads/$branch"; then break; fi
+  if [ "$attempt" = 3 ]; then exit 1; fi
+done
+
+for file in "$@"; do
+  name=$(basename "$file")
+  echo "![${name%.*}](https://raw.githubusercontent.com/$repo/$branch/$pr/$name)"
+done

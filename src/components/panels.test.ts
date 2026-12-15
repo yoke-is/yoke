@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const call = vi.fn(async (..._a: unknown[]) => null as unknown);
 const app = {
@@ -17,6 +17,8 @@ const app = {
   state: { role: "host", projects: [] as unknown[], selected: "p", view: "chat", mode: { kind: "view" } as { kind: string; id?: string }, status: new Map(), loadError: null },
 };
 vi.mock("../app", () => app);
+// Agent rows start a page-wide preview poll; stop it before this file's DOM is torn down.
+afterEach(async () => (await import("./agentPreview")).stopPreviews());
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, subtitle: "the app" };
 const click = (el: Element | null) => (el as HTMLElement).click();
@@ -70,7 +72,7 @@ describe("agents panel", () => {
     expect(css).toMatch(/\.app-bar \.concierge-mark \.kind \{[^}]*color: var\(--idle\)/);
   });
 
-  it("puts the agent's complete task pill below its name; a click opens that card on the Board", async () => {
+  it("puts the agent's complete task pill below its name; a click opens that card beside Chat", async () => {
     const openBead = vi.fn();
     vi.doMock("../board", () => ({ openBead }));
     try {
@@ -90,17 +92,20 @@ describe("agents panel", () => {
       expect(pill.querySelector(".pill-id")?.textContent).toBe("task-131");
       expect(pill.querySelector(".prio")?.textContent).toBe("P1");
       expect(pill.querySelector(".dot")!.classList).toContain("col-in_progress");
-      expect(pill.title).toBe("yoke-131: Build the panel\nyoke-131 · In progress · P1 High · open on the board");
+      expect(pill.title).toBe("yoke-131: Build the panel\nyoke-131 · In progress · P1 High · open task details");
       // The pill replaces "Working on"; the ticket's words stay.
       expect(row(el, "app").querySelector(".now")!.textContent).toBe("Build the panel");
+      app.setView.mockClear();
+      app.render.mockClear();
       click(pill);
-      expect(app.setView).toHaveBeenCalledWith("board");
-      expect(openBead).toHaveBeenCalledWith("yoke-131");
+      expect(app.setView).not.toHaveBeenCalled();
+      expect(app.render).toHaveBeenCalled();
+      expect(openBead).not.toHaveBeenCalled();
       // A ticket that names no bead: the bead claimed under the agent's name.
       expect(row(el, "claimer").querySelector(".task-pill")!.textContent).toBe("task-9rp");
       expect(row(el, "claimer").querySelector(".now")!.textContent).toBe("Working on Answers: (1) yes");
       // Its ticket says nothing about that bead, so it isn't the pill's tooltip.
-      expect(row(el, "claimer").querySelector<HTMLElement>(".task-pill")!.title).toBe("yoke-9rp · Blocked · open on the board");
+      expect(row(el, "claimer").querySelector<HTMLElement>(".task-pill")!.title).toBe("yoke-9rp · Blocked · open task details");
       expect(row(el, "rev").querySelector(".task-pill")).toBeNull();
       chat.beadPriority.delete("p");
     } finally {
@@ -180,23 +185,23 @@ describe("agents panel", () => {
     try {
       const el = await panel();
       const color = (name: string) => [...row(el, name).classList].find((c) => c.startsWith("mark-"));
-      expect([color("Concierge"), color("app"), color("asker"), color("stuck"), color("ops")]).toEqual(["mark-gray", "mark-green", "mark-amber", "mark-red", "mark-red"]);
+      expect([color("Concierge"), color("app"), color("asker"), color("stuck"), color("ops")]).toEqual(["mark-gray", "mark-green", "mark-red", "mark-amber", "mark-red"]);
       expect(row(el, "asker").querySelector(".kind")!.getAttribute("title")).toBe("working, its task needs you");
       expect(row(el, "stuck").querySelector(".kind")!.getAttribute("title")).toBe("idle, its task is blocked");
       // A question the Concierge asked in the thread waits on the person's answer.
       const ask = "<!-- yoke:needs-answer -->\nWhich account should I bill?";
       chat.threads.set("p", [{ type: "posted", id: "o1", at: 1, file: "o1.md", text: ask }]);
       const asked = await panel();
-      expect(row(asked, "Concierge").classList.contains("mark-amber")).toBe(true);
+      expect(row(asked, "Concierge").classList.contains("mark-red")).toBe(true);
       expect(row(asked, "Concierge").querySelector(".kind")!.getAttribute("title")).toBe("idle, waiting on your answer");
       // A cook's answer to a message sent to it: that cook's row, not the Concierge's.
       chat.threads.set("p", [{ type: "sent", id: "m1", at: 1, text: "q", to: "p", label: "app", cook: "app" }, { type: "reply", id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: ask }]);
       const cookAsked = await panel();
-      expect([row(cookAsked, "app").classList.contains("mark-amber"), row(cookAsked, "Concierge").classList.contains("mark-amber")]).toEqual([true, false]);
+      expect([row(cookAsked, "app").classList.contains("mark-red"), row(cookAsked, "Concierge").classList.contains("mark-red")]).toEqual([true, false]);
       chat.threads.delete("p");
       const lv = await import("./liveView");
       lv.openLive(p as never, "stuck");
-      expect(lv.liveOverlay()!.querySelector(".live-name")!.className).toBe("live-name idle mark-red");
+      expect(lv.liveOverlay()!.querySelector(".live-name")!.className).toBe("live-name idle mark-amber");
       lv.closeLive();
     } finally {
       call.mockImplementation(async () => null);
@@ -231,7 +236,7 @@ describe("agents panel", () => {
     const guest = row(el, "guest");
     expect([guest.classList.contains("problem"), guest.classList.contains("blocked")]).toEqual([true, false]);
     expect(guest.querySelector(".kind")!.getAttribute("title")).toBe("Claude Code, not taking tickets");
-    expect(guest.querySelector(".now")!.textContent).toBe("Not taking tickets: Claude stopped picking up tickets; ticket requeued; restart the cook.");
+    expect(guest.querySelector(".now")!.textContent).toBe("Not taking tickets: Claude stopped picking up tickets; ticket requeued; restart the agent.");
     expect(row(el, "ops").querySelector(".now")!.textContent).toBe("Blocked: login");
   });
 
@@ -308,7 +313,7 @@ describe("agents panel", () => {
     expect(el.querySelector(".hover-acts")).toBeNull();
     expect(css).not.toContain("hover-acts");
     expect(row(el, "Concierge").querySelector(".more-btn")).toBeNull();
-    expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Edit instructions", "Reset to default", "Retire"]);
+    expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Instructions", "Reset instructions", "Retire"]);
     click(row(await panel(), "rev").querySelector("button.name"));
     expect((await panel()).querySelector<HTMLInputElement>("form.agent-rename input")!.value).toBe("rev");
   });
@@ -394,7 +399,7 @@ describe("agents panel", () => {
     await pick("rev", "Keep");
     el = await panel();
     expect(row(el, "rev").querySelector(".ring, .now")).toBeNull();
-    expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Let it auto-retire", "Edit instructions", "Reset to default", "Retire"]);
+    expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Auto-retire", "Instructions", "Reset instructions", "Retire"]);
     expect(JSON.parse(saved.get("yoke.kept")!)).toEqual(["p:rev"]);
     vi.unstubAllGlobals();
   });
@@ -425,18 +430,18 @@ describe("agents panel", () => {
     mark = toolbar().querySelector(".concierge-mark")!;
     expect([mark.classList.contains("mark-red"), mark.querySelector(".kind")!.getAttribute("title")]).toEqual([true, "Concierge, blocked"]);
     delete (status.agents[0] as { blocked?: unknown }).blocked;
-    // Like its agents-panel row, it takes red or amber from its task bead too.
+    // Like its agents-panel row, it takes amber (blocked) or red (needs you) from its task bead too.
     status.agents[0].state = "idle";
     const { chat } = await import("../chat");
     chat.beadIds.set("p", new Set(["yoke-9rp"]));
     chat.beadClaims.set("p", new Map([[(status.agents[0] as unknown as { name: string }).name, "yoke-9rp"]]));
     chat.beadColumns.set("p", new Map([["yoke-9rp", "blocked"]]));
     mark = toolbar().querySelector(".concierge-mark")!;
-    expect([mark.classList.contains("mark-red"), mark.querySelector(".kind")!.getAttribute("title")]).toEqual([true, "Concierge, idle, its task is blocked"]);
+    expect([mark.classList.contains("mark-amber"), mark.querySelector(".kind")!.getAttribute("title")]).toEqual([true, "Concierge, idle, its task is blocked"]);
     chat.beadColumns.set("p", new Map([["yoke-9rp", "backlog"]]));
     chat.beadNeedsYou.set("p", new Set(["yoke-9rp"]));
     mark = toolbar().querySelector(".concierge-mark")!;
-    expect([mark.classList.contains("mark-amber"), mark.querySelector(".kind")!.getAttribute("title")]).toEqual([true, "Concierge, idle, its task needs you"]);
+    expect([mark.classList.contains("mark-red"), mark.querySelector(".kind")!.getAttribute("title")]).toEqual([true, "Concierge, idle, its task needs you"]);
     chat.beadNeedsYou.delete("p");
     mark = toolbar().querySelector(".concierge-mark")!;
     expect([mark.classList.contains("mark-gray"), mark.querySelector(".kind")!.getAttribute("title")]).toEqual([true, "Concierge, idle"]);
@@ -540,7 +545,7 @@ describe("remote agents", () => {
     click([...agentsPanel(repo as never).querySelectorAll("button")].find((b) => b.textContent === "Show it under Remote")!);
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("set_remote_agent", { id: "site", agent: true }));
     click(agentsPanel(p as never).querySelector(".remote-group .more-btn"));
-    click([...agentsPanel(p as never).querySelectorAll("button")].find((b) => b.textContent === "Show as a project")!);
+    click(agentsPanel(p as never).querySelector(".remote-group [role=menuitem][aria-label='Add to Projects list']"));
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("set_remote_agent", { id: "ph", agent: false }));
     await vi.waitFor(() => expect(app.loadProjects).toHaveBeenCalledTimes(2));
     expect(agentsPanel(p as never).querySelector(".remote-switch")).toBeNull();
@@ -549,10 +554,22 @@ describe("remote agents", () => {
     expect(agentsPanel(p as never).querySelector(".remote-group .more-btn")).toBeNull();
   });
 
+  it("says in its ⋯ menu what each action on a remote agent does", async () => {
+    const { agentsPanel } = await import("./agentsPanel");
+    click(agentsPanel(p as never).querySelector(".remote-group .more-btn"));
+    const items = [...agentsPanel(p as never).querySelectorAll(".remote-group [role=menuitem]")];
+    expect(items.map((i) => [i.querySelector(".menu-label")?.textContent, i.querySelector(".menu-hint")?.textContent])).toEqual([
+      ["Rename", "Change its name in Yoke"],
+      ["Add to Projects list", "List it with your projects"],
+      ["Forget", "Remove it from Yoke; imac keeps it"],
+    ]);
+    expect(items.map((i) => i.getAttribute("aria-label"))).toEqual(["Rename", "Add to Projects list", "Forget"]);
+  });
+
   it("forgets a remote agent from its Remote row, after asking", async () => {
     const { agentsPanel } = await import("./agentsPanel");
     click(agentsPanel(p as never).querySelector(".remote-group .more-btn"));
-    click([...agentsPanel(p as never).querySelectorAll(".remote-group [role=menuitem]")].find((b) => b.textContent === "Forget")!);
+    click([...agentsPanel(p as never).querySelectorAll(".remote-group [role=menuitem]")].find((b) => b.getAttribute("aria-label") === "Forget")!);
     const ask = agentsPanel(p as never).querySelector(".remote-group .ask-del")!;
     expect(ask.textContent).toContain("Forget Pool House iMac?");
     click([...ask.querySelectorAll("button")].find((b) => b.textContent === "Forget")!);
@@ -563,7 +580,7 @@ describe("remote agents", () => {
     const { agentsPanel } = await import("./agentsPanel");
     // Its name opens the chat, so Rename is in the ⋯ menu.
     click(agentsPanel(p as never).querySelector(".remote-group .more-btn"));
-    click([...agentsPanel(p as never).querySelectorAll(".remote-group [role=menuitem]")].find((b) => b.textContent === "Rename")!);
+    click([...agentsPanel(p as never).querySelectorAll(".remote-group [role=menuitem]")].find((b) => b.getAttribute("aria-label") === "Rename")!);
     expect(app.setMode).toHaveBeenCalledWith({ kind: "rename", id: "ph" });
     app.state.mode = { kind: "rename", id: "ph" };
     try {
@@ -601,7 +618,7 @@ describe("remote agents", () => {
     const { agentsPanel } = await import("./agentsPanel");
     const note = agentsPanel(ph as never).querySelector(".remote-switch")!;
     expect(note.textContent).toContain("under Remote");
-    click([...note.querySelectorAll("button")].find((b) => b.textContent === "Show as a project")!);
+    click([...note.querySelectorAll("button")].find((b) => b.textContent === "Add to Projects list")!);
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("set_remote_agent", { id: "ph", agent: false }));
     app.state.role = "guest";
     expect(agentsPanel(ph as never).querySelector(".remote-switch")).toBeNull();

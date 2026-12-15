@@ -1,0 +1,380 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+const app = vi.hoisted(() => ({call:vi.fn()}));
+vi.mock("../app",()=>app);
+beforeEach(()=>{vi.resetModules(); app.call.mockReset();document.body.replaceChildren();});
+const flush=async()=>{for(let i=0;i<4;i++)await new Promise(r=>setTimeout(r,0));};
+async function form(){const {workerSetup}=await import('./workerSetup');const view=workerSetup();document.body.append(view);const inputs=view.querySelectorAll('input');['fake-worker.local','/Users/fake/project','Worker'].forEach((v,i)=>inputs[i].value=v);return view;}
+const click=(view:HTMLElement,text:string)=>[...view.querySelectorAll('button')].find(b=>b.textContent===text)!.click();
+const buttons=(view:HTMLElement)=>[...view.querySelectorAll('button')].map(b=>b.textContent);
+/** Watches the 2 s sign-in polls; `next()` runs the latest one now instead of waiting. */
+function polls(){const timer=vi.spyOn(globalThis,'setTimeout');const pending=()=>timer.mock.calls.map(([f,ms],i)=>({f,ms,id:timer.mock.results[i].value})).filter(t=>t.ms===2000);
+ return {count:()=>pending().length,async next(){const t=pending().at(-1)!;clearTimeout(t.id);(t.f as ()=>void)();await flush();},stop(){pending().forEach(t=>clearTimeout(t.id));timer.mockRestore();}};}
+it('checks, installs, signs in and starts through the worker commands, without terminal instructions',async()=>{
+ const view=await form();
+ app.call.mockResolvedValueOnce({phase:'missing',free_gb:42,tools:[{id:'Codex',ready:false}],detail:'Missing tools'});
+ click(view,'Check this Mac');await flush();expect(view.textContent).toContain('42.0 GB');
+ app.call.mockResolvedValueOnce({phase:'signin',free_gb:40,tools:[{id:'Codex',ready:true}],detail:'Sign in'});click(view,'Set up this Mac');await flush();
+ app.call.mockResolvedValueOnce({phase:'signin',free_gb:40,tools:[],detail:'Sign in',code:'FAKE-CODE',url:'https://auth.openai.com/codex/device'});app.call.mockResolvedValueOnce(undefined);
+ const poll=polls();
+ try {
+  click(view,'Sign in to Codex on fake-worker.local');await flush();
+  expect(app.call.mock.calls.at(-1)).toEqual(['open_url',{url:'https://auth.openai.com/codex/device'}]);
+  expect(view.querySelector('.worker-signin h4')!.textContent).toBe('Sign in to Codex on fake-worker.local');
+  expect(view.querySelector('.worker-code')!.textContent).toBe('FAKE-CODE');expect(view.textContent).toContain('type this code');
+  expect(buttons(view)).not.toContain('Check sign-in');expect(buttons(view)).not.toContain('Check again');
+  app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[],detail:'Ready'});app.call.mockResolvedValueOnce({phase:'running',free_gb:40,tools:[],detail:'Workers running'});await poll.next();expect(view.textContent).toContain('Workers running');
+ } finally {poll.stop();}
+ expect(app.call.mock.calls.filter(c=>c[0]==='worker_setup').map(c=>c[1].action)).toEqual(['check','install','login','status','start']);
+});
+it("shows the worker's own refusal instead of blaming the connection",async()=>{
+ const view=await form();app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[{id:'Codex',ready:true}],detail:'Ready'});click(view,'Check this Mac');await flush();
+ app.call.mockRejectedValueOnce({kind:'refused',message:'This folder has a stopped swarm. Resume it before connecting a worker.'});
+ app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[],detail:'Ready'});
+ click(view,'Start worker agents');await flush();
+ expect(view.textContent).toContain('This folder has a stopped swarm. Resume it before connecting a worker.');
+ expect(view.textContent).not.toContain('Check the connection');
+});
+it('keeps raw tool errors off the screen',async()=>{
+ const view=await form();app.call.mockRejectedValueOnce({kind:'failed',message:'command failed: ssh: raw stderr'});click(view,'Check this Mac');await flush();
+ expect(view.textContent).toContain('Check the connection and try again');expect(view.textContent).not.toContain('raw stderr');
+});
+it('does not contact local or option-like SSH targets',async()=>{
+ const view=await form();view.querySelector('input')!.value='-oProxyCommand=bad';click(view,'Check this Mac');await flush();expect(app.call).not.toHaveBeenCalled();expect(view.textContent).toContain("other Mac's SSH address");
+});
+it('keeps cancellation visible when an earlier request finishes late',async()=>{
+ const view=await form();let finish!:(v:unknown)=>void;app.call.mockReturnValueOnce(new Promise(r=>finish=r));click(view,'Check this Mac');
+ app.call.mockResolvedValueOnce({phase:'blocked',free_gb:0,tools:[],detail:'Cancelled'});click(view,'Cancel setup');await flush();
+ finish({phase:'ready',free_gb:40,tools:[],detail:'Ready'});await flush();expect(view.textContent).toContain('Cancelled');expect(view.textContent).not.toContain('Start worker agents');
+});
+it('offers disconnect after a partial start and never invents disk facts on disconnect',async()=>{
+ const view=await form();app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[{id:'Codex',ready:true}],detail:'Ready'});click(view,'Check this Mac');await flush();
+ app.call.mockRejectedValueOnce(new Error('start confirmation failed'));
+ app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[],detail:'Check worker',project:'owned-project'});
+ click(view,'Start worker agents');await flush();expect(view.textContent).toContain('Disconnect worker');
+ app.call.mockResolvedValueOnce({phase:'blocked',free_gb:0,tools:[],detail:'Disconnected'});click(view,'Disconnect worker');await flush();
+ expect(view.textContent).toContain('Disconnected');expect(view.textContent).not.toContain('0.0 GB');
+});
+it('does not start polling after a rejected sign-in request',async()=>{
+ const view=await form();app.call.mockResolvedValueOnce({phase:'signin',free_gb:40,tools:[],detail:'Sign in'});click(view,'Check this Mac');await flush();
+ const timer=vi.spyOn(globalThis,'setTimeout');
+ app.call.mockRejectedValueOnce(new Error('sign-in failed'));click(view,'Sign in to Codex on fake-worker.local');await flush();
+ expect(timer.mock.calls.some(([,ms])=>ms===2000)).toBe(false);timer.mockRestore();
+});
+it('shows supervisor and worker sign-ins in one stage and sends only the pasted one-use code',async()=>{
+ const view=await form();
+ const claude={phase:'signin',free_gb:40,tools:[],detail:'Sign in to supervisor',provider:'claude'};
+ app.call.mockResolvedValueOnce(claude);click(view,'Check this Mac');await flush();
+ expect(view.textContent).toContain('Sign in to Claude');
+ app.call.mockResolvedValueOnce({...claude,url:'https://claude.ai/oauth/authorize?fake=1'});
+ app.call.mockResolvedValueOnce(undefined);click(view,'Sign in to Claude on fake-worker.local');await flush();
+ const input=view.querySelector<HTMLInputElement>('input[aria-label="Claude sign-in code"]')!;
+ expect(input).not.toBeNull();input.value='fake-once#state';
+ app.call.mockResolvedValueOnce({phase:'signin',free_gb:40,tools:[],detail:'Sign in to worker',provider:'codex'});
+ click(view,'Complete Claude sign-in');await flush();
+ expect(app.call.mock.calls.at(-1)?.[1]).toEqual({target:{host:'fake-worker.local',folder:'/Users/fake/project',name:'Worker',signin_code:'fake-once#state'},action:'login_code'});
+ expect(view.textContent).toContain('Sign in to Codex');
+ expect(view.textContent).not.toContain('fake-once#state');
+});
+it('polls after submitting a Claude code while the remote token exchange is still pending',async()=>{
+ const view=await form();
+ const claude={phase:'signin',provider:'claude',free_gb:40,tools:[],detail:'Sign in',url:'https://claude.ai/oauth/authorize?fake=1'};
+ app.call.mockResolvedValueOnce(claude);click(view,'Check this Mac');await flush();
+ view.querySelector<HTMLInputElement>('input[aria-label="Claude sign-in code"]')!.value='fake-once#state';
+ const timer=vi.spyOn(globalThis,'setTimeout');
+ try {
+  app.call.mockResolvedValueOnce(claude);click(view,'Complete Claude sign-in');await flush();
+  const index=timer.mock.calls.findIndex(([,ms])=>ms===2000);
+  expect(index).toBeGreaterThanOrEqual(0);
+  clearTimeout(timer.mock.results[index].value);
+  app.call.mockResolvedValueOnce({phase:'signin',provider:'codex',free_gb:40,tools:[],detail:'Sign in to Codex'});
+  (timer.mock.calls[index][0] as ()=>void)();await flush();
+  expect(view.textContent).toContain('Sign in to Codex');
+ } finally {timer.mock.calls.forEach(([,ms],i)=>{if(ms===2000)clearTimeout(timer.mock.results[i].value);});timer.mockRestore();}
+});
+it('shows recovery actions when supervisor cleanup needs attention',async()=>{
+ const view=await form();
+ app.call.mockResolvedValueOnce({phase:'blocked',cleanup_pending:true,free_gb:0,tools:[],detail:'The supervisor may still be running. Retry setup or disconnect to confirm it stopped.'});
+ click(view,'Check this Mac');await flush();
+ expect([...view.querySelectorAll('button')].some(b=>b.textContent==='Retry setup')).toBe(true);
+ expect(view.textContent).toContain('Disconnect worker');
+ expect(view.textContent).not.toContain('0.0 GB');
+ app.call.mockResolvedValueOnce({phase:'running',free_gb:40,tools:[],detail:'Worker running'});
+ click(view,'Retry setup');await flush();
+ expect(app.call.mock.calls.at(-1)?.[1].action).toBe('start');
+ expect(view.textContent).toContain('Worker running');
+});
+it('offers to repair setup history Yoke cannot read, from a check or a refused step',async()=>{
+ const view=await form();
+ const repair=()=>[...view.querySelectorAll('button')].find(b=>b.textContent==='Repair setup history');
+ app.call.mockResolvedValueOnce({phase:'blocked',cleanup_pending:true,free_gb:0,tools:[],detail:"Worker cleanup history couldn't be read. Existing agents were kept."});
+ click(view,'Check this Mac');await flush();
+ expect(repair()).toBeDefined();
+ app.call.mockResolvedValueOnce({phase:'blocked',cleanup_pending:true,free_gb:0,tools:[],detail:"Set aside setup history Yoke couldn't read (pending cleanups), keeping copies of the originals in Yoke's data folder. The supervisor may still be running."});
+ repair()!.click();await flush();
+ expect(app.call.mock.calls.at(-1)?.[1].action).toBe('repair_history');
+ expect(view.textContent).toContain("Set aside setup history Yoke couldn't read");
+ expect(repair()).toBeUndefined();
+ app.call.mockRejectedValueOnce({kind:'refused',message:"Worker engine history couldn't be read."}).mockRejectedValueOnce(new Error('no status'));
+ click(view,'Retry setup');await flush();
+ expect(repair()).toBeDefined();
+});
+async function opened(macs:unknown){const {workerSetup,workerSetupShown}=await import('./workerSetup');app.call.mockImplementation(async(cmd:string)=>{if(cmd!=='nearby_macs')return undefined;if(macs instanceof Error)throw macs;return macs;});const view=workerSetup();document.body.append(view);workerSetupShown();await flush();return view;}
+const address=(view:HTMLElement)=>view.querySelector<HTMLInputElement>('input[placeholder="you@worker-mac.local"]')!;
+it('lists the Macs on this network by name and checks the one picked, named after it',async()=>{
+ const view=await opened([{name:'Pool House iMac',host:'Pool-House-iMac.local'},{name:'Studio Mac mini',host:'Studio-Mac-mini.local'}]);
+ expect([...view.querySelectorAll('.worker-mac span')].map(s=>s.textContent)).toEqual(['Pool House iMac','Studio Mac mini']);
+ expect(address(view).closest('label')!.hidden).toBe(true);
+ view.querySelectorAll<HTMLInputElement>('.worker-mac input')[1].click();
+ view.querySelectorAll('input')[3].value='/Users/fake/project';
+ app.call.mockResolvedValueOnce({phase:'missing',free_gb:42,tools:[],detail:'Missing tools'});click(view,'Check this Mac');await flush();
+ expect(app.call.mock.calls.at(-1)).toEqual(['worker_setup',{target:{host:'Studio-Mac-mini.local',folder:'/Users/fake/project',name:'Studio Mac mini'},action:'check'}]);
+});
+it('picks the only Mac found and looks only once, when setup is first opened',async()=>{
+ const view=await opened([{name:'Pool House iMac',host:'Pool-House-iMac.local'}]);
+ const {workerSetupShown}=await import('./workerSetup');workerSetupShown();await flush();
+ expect(app.call.mock.calls.filter(c=>c[0]==='nearby_macs')).toHaveLength(1);
+ expect(view.querySelector<HTMLInputElement>('.worker-mac input')!.checked).toBe(true);
+ expect(address(view).value).toBe('Pool-House-iMac.local');
+});
+it('explains Remote Login when no Mac answers and still lets the person type an address',async()=>{
+ const view=await opened(new Error('dns-sd failed'));
+ expect(view.textContent).toContain('turn on Remote Login');
+ expect(address(view).closest('label')!.hidden).toBe(false);
+ app.call.mockResolvedValueOnce([{name:'Pool House iMac',host:'Pool-House-iMac.local'}]);click(view,'Look again');await flush();
+ expect(view.querySelector('.worker-mac span')!.textContent).toBe('Pool House iMac');
+});
+it('keeps the swarm name and address on the Mac picked last, across a second look',async()=>{
+ const two=[{name:'Pool House iMac',host:'Pool-House-iMac.local'},{name:'Studio Mac mini',host:'Studio-Mac-mini.local'}];
+ const view=await opened(two);const nameInput=view.querySelector<HTMLInputElement>('input[placeholder="Worker swarm"]')!;
+ const radios=()=>view.querySelectorAll<HTMLInputElement>('.worker-mac input');
+ radios()[0].click();radios()[1].click();expect(nameInput.value).toBe('Studio Mac mini');
+ app.call.mockResolvedValueOnce(two);click(view,'Look again');await flush();
+ expect(radios()[1].checked).toBe(true);expect(address(view).value).toBe('Studio-Mac-mini.local');
+ app.call.mockResolvedValueOnce([two[0]]);click(view,'Look again');await flush();
+ expect(radios()[0].checked).toBe(true);expect(address(view).value).toBe('Pool-House-iMac.local');expect(nameInput.value).toBe('Pool House iMac');
+ nameInput.value='My worker';nameInput.dispatchEvent(new Event('input'));
+ app.call.mockResolvedValueOnce(two);click(view,'Look again');await flush();radios()[1].click();expect(nameInput.value).toBe('My worker');
+});
+it('shows the address field, filled in, when a picked Mac cannot be checked or none is picked',async()=>{
+ const view=await opened([{name:'Pool House iMac',host:'Pool-House-iMac.local'},{name:'Studio Mac mini',host:'Studio-Mac-mini.local'}]);
+ click(view,'Check this Mac');await flush();
+ expect(address(view).closest('label')!.hidden).toBe(false);expect(view.textContent).toContain('Pick a Mac');
+ view.querySelectorAll<HTMLInputElement>('.worker-mac input')[0].click();view.querySelectorAll<HTMLInputElement>('input[placeholder="/Users/you/projects/app"]')[0].value='/Users/fake/p';
+ const {workerSetup}=await import('./workerSetup');expect(workerSetup()).toBe(view);
+ address(view).closest('label')!.hidden=true;
+ app.call.mockRejectedValueOnce(new Error('ssh: permission denied'));click(view,'Check this Mac');await flush();
+ expect(address(view).closest('label')!.hidden).toBe(false);expect(address(view).value).toBe('Pool-House-iMac.local');
+});
+it('forgets the swarm name it filled in when the picked Mac is gone, and says how to type another account',async()=>{
+ const view=await opened([{name:'Pool House iMac',host:'Pool-House-iMac.local'},{name:'Studio Mac mini',host:'Studio-Mac-mini.local'}]);
+ const nameInput=view.querySelector<HTMLInputElement>('input[placeholder="Worker swarm"]')!;
+ view.querySelectorAll<HTMLInputElement>('.worker-mac input')[1].click();
+ app.call.mockResolvedValueOnce([{name:'Pool House iMac',host:'Pool-House-iMac.local'},{name:'Attic Mac',host:'Attic-Mac.local'}]);click(view,'Look again');await flush();
+ expect(nameInput.value).toBe('');expect(address(view).value).toBe('');
+ view.querySelectorAll<HTMLInputElement>('.worker-mac input')[1].click();view.querySelector<HTMLInputElement>('input[placeholder="/Users/you/projects/app"]')!.value='/Users/fake/p';
+ app.call.mockRejectedValueOnce(new Error('ssh: permission denied'));click(view,'Check this Mac');await flush();
+ expect(view.querySelector('.worker-error')!.textContent).toContain('name@address');
+});
+it('browses the picked Mac\'s folders and fills in the one chosen',async()=>{
+ const view=await opened([{name:'Pool House iMac',host:'Pool-House-iMac.local'}]);
+ app.call.mockResolvedValueOnce({path:'/Users/fake',folders:['Projects','Desktop']});click(view,'Choose a folder');await flush();
+ expect(app.call.mock.calls.at(-1)).toEqual(['worker_folders',{host:'Pool-House-iMac.local',path:''}]);
+ app.call.mockResolvedValueOnce({path:'/Users/fake/Projects',folders:['shop-app']});click(view,'Projects');await flush();
+ expect(app.call.mock.calls.at(-1)?.[1]).toEqual({host:'Pool-House-iMac.local',path:'/Users/fake/Projects'});
+ app.call.mockResolvedValueOnce({path:'/Users/fake/Projects/shop-app',folders:[]});click(view,'shop-app');await flush();
+ expect(view.textContent).toContain('No folders inside this one.');
+ app.call.mockResolvedValueOnce({path:'/Users/fake/Projects',folders:['shop-app']});click(view,'Up one folder');await flush();
+ expect(app.call.mock.calls.at(-1)?.[1].path).toBe('/Users/fake/Projects');
+ app.call.mockResolvedValueOnce({path:'/Users/fake/Projects/shop-app',folders:[]});click(view,'shop-app');await flush();
+ click(view,'Use this folder');
+ expect(view.querySelector<HTMLInputElement>('input[placeholder="/Users/you/projects/app"]')!.value).toBe('/Users/fake/Projects/shop-app');
+ expect(view.querySelector<HTMLElement>('.worker-browser')!.hidden).toBe(true);
+});
+it('asks for a Mac before browsing and explains a folder listing that fails',async()=>{
+ const view=await opened([]);
+ click(view,'Choose a folder');await flush();expect(view.textContent).toContain('Pick a Mac first.');
+ expect(app.call.mock.calls.some(c=>c[0]==='worker_folders')).toBe(false);
+ address(view).value='fake-worker.local';
+ app.call.mockRejectedValueOnce(new Error('ssh failed'));click(view,'Choose a folder');await flush();
+ expect(view.textContent).toContain("couldn't open folders on that Mac");
+});
+it('drops a folder listing from one Mac when another is picked, and can start again from home',async()=>{
+ const view=await opened([{name:'Pool House iMac',host:'Pool-House-iMac.local'},{name:'Studio Mac mini',host:'Studio-Mac-mini.local'}]);
+ const radios=()=>view.querySelectorAll<HTMLInputElement>('.worker-mac input');radios()[0].click();
+ let late!:(v:unknown)=>void;app.call.mockReturnValueOnce(new Promise(r=>late=r));click(view,'Choose a folder');
+ radios()[1].click();late({path:'/Users/pool',folders:['PoolOnly']});await flush();
+ expect(view.textContent).not.toContain('PoolOnly');expect(view.querySelector<HTMLElement>('.worker-browser')!.hidden).toBe(true);
+ view.querySelector<HTMLInputElement>('input[placeholder="/Users/you/projects/app"]')!.value='/Users/me/not-yet';
+ app.call.mockRejectedValueOnce(new Error('exit 3'));click(view,'Choose a folder');await flush();
+ app.call.mockResolvedValueOnce({path:'/Users/studio',folders:['Projects']});click(view,'Start from the home folder');await flush();
+ expect(app.call.mock.calls.at(-1)).toEqual(['worker_folders',{host:'Studio-Mac-mini.local',path:''}]);expect(view.textContent).toContain('/Users/studio');
+});
+it('closes the folder browser when an address is typed, and goes up from a folder that fails',async()=>{
+ const view=await opened([]);address(view).value='fake-worker.local';
+ app.call.mockResolvedValueOnce({path:'/Users/fake',folders:['gone']});click(view,'Choose a folder');await flush();
+ app.call.mockRejectedValueOnce(new Error('exit 3'));click(view,'gone');await flush();
+ expect(view.textContent).toContain('that the folder exists there');
+ app.call.mockResolvedValueOnce({path:'/Users/fake',folders:[]});click(view,'Up one folder');await flush();
+ expect(app.call.mock.calls.at(-1)?.[1]).toEqual({host:'fake-worker.local',path:'/Users/fake'});
+ address(view).value='other.local';address(view).dispatchEvent(new Event('input'));
+ expect(view.querySelector<HTMLElement>('.worker-browser')!.hidden).toBe(true);
+ app.call.mockRejectedValueOnce(new Error('ssh'));click(view,'Choose a folder');await flush();
+ expect(view.textContent).not.toContain('folder exists');expect(view.textContent).not.toContain('Start from the home folder');
+});
+it('treats a typed relative folder as the home folder, with no way up from a failure',async()=>{
+ const view=await opened([]);address(view).value='fake-worker.local';
+ view.querySelector<HTMLInputElement>('input[placeholder="/Users/you/projects/app"]')!.value='projects';
+ app.call.mockRejectedValueOnce(new Error('ssh'));click(view,'Choose a folder');await flush();
+ expect(app.call.mock.calls.at(-1)?.[1]).toEqual({host:'fake-worker.local',path:''});
+ expect(view.textContent).not.toContain('Up one folder');
+});
+describe('Claude sign-in code draft',()=>{
+ const claude={phase:'signin',provider:'claude',free_gb:40,tools:[],detail:'Sign in',url:'https://claude.ai/oauth/authorize?fake=1'};
+ const codeInput=(view:HTMLElement)=>view.querySelector<HTMLInputElement>('input[aria-label="Claude sign-in code"]')!;
+ async function signin(){const view=await form();app.call.mockResolvedValueOnce(claude);click(view,'Check this Mac');await flush();return view;}
+ it('keeps a half-typed code, its element and focus through a slow answer and its redraw',async()=>{
+  const view=await signin();const input=codeInput(view);input.focus();input.value='half-ty';
+  let fail!:(e:unknown)=>void;app.call.mockReturnValueOnce(new Promise((_,r)=>fail=r));click(view,'Complete Claude sign-in');await flush();
+  expect(codeInput(view)).toBe(input);expect(input.value).toBe('half-ty');
+  input.focus();fail(new Error('exchange failed'));await flush();
+  expect(codeInput(view)).toBe(input);expect(input.value).toBe('half-ty');expect(document.activeElement).toBe(input);
+ });
+ it('keeps the code after a failed submission so it can be retried',async()=>{
+  const view=await signin();codeInput(view).value='fake-once#state';
+  let fail!:(e:unknown)=>void;app.call.mockReturnValueOnce(new Promise((_,r)=>fail=r));click(view,'Complete Claude sign-in');await flush();
+  fail(new Error('exchange failed'));await flush();
+  expect(codeInput(view).value).toBe('fake-once#state');expect(view.textContent).toContain("didn't finish");
+ });
+ it('asks for the code instead of calling the Mac when the field is empty',async()=>{
+  const view=await signin();const calls=app.call.mock.calls.length;codeInput(view).value='   ';
+  click(view,'Complete Claude sign-in');await flush();
+  expect(app.call.mock.calls.length).toBe(calls);expect(view.textContent).toContain('Paste the code from the Claude sign-in page');
+ });
+ it('clears the code once it is accepted, even when the answer is slow',async()=>{
+  const view=await signin();const input=codeInput(view);input.value='fake-once#state';
+  let finish!:(v:unknown)=>void;app.call.mockReturnValueOnce(new Promise(r=>finish=r));click(view,'Complete Claude sign-in');await flush();
+  expect(input.value).toBe('fake-once#state');
+  finish({...claude,detail:'Exchanging the code'});await flush();
+  expect(input.value).toBe('');expect(codeInput(view)).toBeNull();
+  expect(view.querySelector('.worker-signin h4')!.textContent).toBe('Finishing your Claude sign-in on fake-worker.local');
+ });
+ it('keeps a code corrected while the earlier one is being exchanged',async()=>{
+  const view=await signin();const input=codeInput(view);input.value='typo-code';
+  let finish!:(v:unknown)=>void;app.call.mockReturnValueOnce(new Promise(r=>finish=r));click(view,'Complete Claude sign-in');await flush();
+  input.value='fixed-code';finish({...claude,detail:'Exchanging the code'});await flush();
+  expect(input.value).toBe('fixed-code');expect(codeInput(view)).toBe(input);expect(buttons(view)).toContain('Complete Claude sign-in');
+ });
+ it('drops the code whenever the Claude step goes away',async()=>{
+  const view=await signin();const input=codeInput(view);input.value='stale';
+  let finish!:(v:unknown)=>void;app.call.mockReturnValueOnce(new Promise(r=>finish=r));click(view,'Complete Claude sign-in');await flush();
+  input.value='newer';finish({phase:'signin',provider:'codex',free_gb:40,tools:[],detail:'Sign in to Codex'});await flush();
+  expect(input.value).toBe('');
+ });
+ it('drops the code when another Mac is chosen',async()=>{
+  const view=await signin();const input=codeInput(view);input.value='half';click(view,'Choose another Mac');
+  expect(input.value).toBe('');
+ });
+ it('clears the code on cancel and ignores the late answer it cancelled',async()=>{
+  const view=await signin();const input=codeInput(view);input.value='again';
+  let finish!:(v:unknown)=>void;app.call.mockReturnValueOnce(new Promise(r=>finish=r));click(view,'Complete Claude sign-in');await flush();
+  app.call.mockResolvedValueOnce({phase:'blocked',free_gb:0,tools:[],detail:'Cancelled'});click(view,'Cancel setup');await flush();
+  expect(input.value).toBe('');
+  finish(claude);await flush();
+  expect(view.textContent).toContain('Cancelled');expect(codeInput(view)).toBeNull();expect(input.value).toBe('');
+ });
+ it('clears the code on cancel even when the cancel request fails',async()=>{
+  const view=await signin();const input=codeInput(view);input.value='half';
+  app.call.mockReturnValueOnce(new Promise(()=>{}));click(view,'Complete Claude sign-in');await flush();
+  app.call.mockRejectedValueOnce(new Error('cancel failed'));click(view,'Cancel setup');await flush();
+  expect(codeInput(view)).toBe(input);expect(input.value).toBe('');
+ });
+});
+describe('plain-words sign-in',()=>{
+ const codex={phase:'signin',provider:'codex',free_gb:40,tools:[],detail:'Sign in',code:'FAKE-CODE',url:'https://auth.openai.com/codex/device'};
+ it('names the app and the Mac picked from the list, with one button and no check buttons',async()=>{
+  const view=await opened([{name:'Pool House iMac',host:'Pool-House-iMac.local'}]);
+  view.querySelector<HTMLInputElement>('input[placeholder="/Users/you/projects/app"]')!.value='/Users/fake/p';
+  app.call.mockResolvedValueOnce({phase:'signin',provider:'codex',free_gb:40,tools:[],detail:'Tools are ready.'});click(view,'Check this Mac');await flush();
+  const inStep=[...view.querySelectorAll('.worker-signin button')].map(b=>b.textContent);
+  expect(inStep).toEqual(['Sign in to Codex on Pool House iMac']);
+  expect(view.textContent).toContain('ChatGPT account');
+  expect(buttons(view)).not.toContain('Check again');expect(buttons(view)).not.toContain('Check sign-in');
+ });
+ it('shows the step instead of the Mac\'s own sign-in line, which says the same thing',async()=>{
+  const poll=polls();
+  try {
+   const view=await form();app.call.mockResolvedValueOnce({...codex,detail:'Waiting for you to sign in to Codex in your browser.'});click(view,'Check this Mac');await flush();
+   expect(view.textContent).not.toContain('Waiting for you to sign in');expect(view.textContent).toContain('Sign in to Codex on fake-worker.local');
+   app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[],detail:'Signed in. Ready to start agents.'});app.call.mockReturnValueOnce(new Promise(()=>{}));await poll.next();
+   expect(view.textContent).toContain('Signed in. Ready to start agents.');
+  } finally {poll.stop();}
+ });
+ it('waits on its own for a sign-in already under way, and offers to keep checking once it stops',async()=>{
+  const poll=polls();
+  try {
+   const view=await form();app.call.mockResolvedValueOnce(codex);click(view,'Check this Mac');await flush();
+   expect(poll.count()).toBe(1);expect(view.textContent).toContain('checks on its own');
+   const now=Date.now();const clock=vi.spyOn(Date,'now').mockReturnValue(now+600_001);
+   await poll.next();clock.mockRestore();
+   expect(view.textContent).toContain('stopped checking for your sign-in');
+   expect(buttons(view)).toContain('Sign in to Codex on fake-worker.local');
+   app.call.mockResolvedValueOnce(codex);app.call.mockResolvedValueOnce(undefined);click(view,'Sign in to Codex on fake-worker.local');await flush();
+   expect(view.textContent).toContain('checks on its own');expect(view.textContent).not.toContain('stopped checking');
+   const later=Date.now();const clock2=vi.spyOn(Date,'now').mockReturnValue(later+600_001);await poll.next();clock2.mockRestore();
+   app.call.mockResolvedValueOnce(codex);click(view,'Keep checking');await flush();
+   expect(app.call.mock.calls.at(-1)?.[1].action).toBe('status');
+   expect(view.textContent).toContain('checks on its own');expect(buttons(view)).not.toContain('Keep checking');
+   expect(poll.count()).toBe(3);
+  } finally {poll.stop();}
+ });
+ it('says it stopped, and lets the person keep checking, when a check fails while waiting',async()=>{
+  const poll=polls();
+  try {
+   const view=await form();app.call.mockResolvedValueOnce(codex);click(view,'Check this Mac');await flush();
+   app.call.mockRejectedValueOnce(new Error('ssh dropped'));await poll.next();
+   expect(view.textContent).not.toContain('checks on its own');expect(view.textContent).toContain('stopped checking for your sign-in');
+   app.call.mockRejectedValueOnce(new Error('ssh dropped'));click(view,'Keep checking');await flush();
+   expect(buttons(view)).toContain('Keep checking');
+   app.call.mockResolvedValueOnce(codex);click(view,'Keep checking');await flush();
+   expect(view.textContent).toContain('checks on its own');expect(poll.count()).toBe(2);
+  } finally {poll.stop();}
+ });
+ it('keeps an accepted Claude code accepted when a check fails during the exchange, and starts fresh after cancel',async()=>{
+  const poll=polls();
+  try {
+   const claude={...codex,provider:'claude',code:undefined};
+   const view=await form();app.call.mockResolvedValueOnce(claude);click(view,'Check this Mac');await flush();
+   view.querySelector<HTMLInputElement>('input[aria-label="Claude sign-in code"]')!.value='fake-once#state';
+   app.call.mockResolvedValueOnce(claude);click(view,'Complete Claude sign-in');await flush();
+   app.call.mockRejectedValueOnce(new Error('ssh dropped'));await poll.next();
+   expect(view.textContent).toContain('stopped checking for your sign-in');expect(buttons(view)).toContain('Keep checking');
+   expect(buttons(view)).not.toContain('Complete Claude sign-in');
+   app.call.mockResolvedValueOnce(claude);click(view,'Keep checking');await flush();
+   expect(app.call.mock.calls.at(-1)?.[1].action).toBe('status');expect(view.textContent).toContain('Finishing your Claude sign-in');
+   app.call.mockRejectedValueOnce(new Error('ssh dropped'));await poll.next();
+   app.call.mockResolvedValueOnce({phase:'missing',free_gb:40,tools:[],detail:'Cancelled'});click(view,'Cancel setup');await flush();
+   app.call.mockResolvedValueOnce(codex);click(view,'Set up this Mac');await flush();
+   expect(view.textContent).toContain('checks on its own');
+  } finally {poll.stop();}
+ });
+ it('says so when the browser cannot be opened',async()=>{
+  const poll=polls();
+  try {
+   const view=await form();app.call.mockResolvedValueOnce({...codex,code:undefined,url:undefined});click(view,'Check this Mac');await flush();
+   app.call.mockResolvedValueOnce(codex);app.call.mockRejectedValueOnce(new Error('no browser'));
+   click(view,'Sign in to Codex on fake-worker.local');await flush();
+   expect(view.textContent).toContain("couldn't open your browser");
+   app.call.mockResolvedValueOnce(codex);await poll.next();
+   expect(view.textContent).toContain("couldn't open your browser");
+   app.call.mockResolvedValueOnce(undefined);click(view,'Open the sign-in page again');await flush();
+   expect(view.textContent).not.toContain("couldn't open your browser");
+  } finally {poll.stop();}
+ });
+ it('drops a Claude code once the Mac reports it is ready',async()=>{
+  const view=await form();app.call.mockResolvedValueOnce({...codex,provider:'claude',code:undefined});click(view,'Check this Mac');await flush();
+  const input=view.querySelector<HTMLInputElement>('input[aria-label="Claude sign-in code"]')!;input.value='typed';
+  app.call.mockResolvedValueOnce({phase:'ready',provider:'claude',free_gb:40,tools:[],detail:'Ready'});click(view,'Check this Mac');await flush();
+  expect(input.value).toBe('');
+ });
+});

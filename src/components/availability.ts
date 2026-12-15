@@ -1,0 +1,65 @@
+import { ChevronDown, CircleAlert, House, Smartphone } from "lucide";
+import { render, state } from "../app";
+import { availability, availabilitySettings, configureAvailability, setAvailability, retryAvailability } from "../availability";
+import { button, h } from "../dom";
+import { icon } from "./icons";
+import "../availability.css";
+
+export function availabilityControl(): HTMLElement | null {
+  if (state.role !== "host") return null;
+  const value = availability.value;
+  const disabled = availability.busy || !value;
+  const modes = h("span", { class: "availability-modes", role: "group", "aria-label": "Here or Away" });
+  for (const mode of ["here", "away"] as const) {
+    const word = mode === "here" ? "Here" : "Away";
+    // A narrow app bar shows the icon in place of the word; the name stays in the label and tooltip.
+    const b = button([h("span", { class: "mode-icon" }, icon(mode === "here" ? House : Smartphone, 12)), h("span", { class: "mode-word" }, word)], () => void setAvailability(mode));
+    b.setAttribute("aria-label", word);
+    b.setAttribute("aria-pressed", String(value?.mode === mode));
+    b.title = mode === "here" ? "Here: agents post in Yoke only" : "Away: also copy agent feedback to iMessage through Plow";
+    b.disabled = disabled;
+    modes.append(b);
+  }
+  const settings = button(icon(ChevronDown, 12), () => void availabilitySettings(), "availability-settings");
+  settings.setAttribute("aria-label", "Here/Away settings");
+  settings.setAttribute("aria-expanded", String(availability.open));
+  const problem = availability.error ?? value?.problem;
+  const note = value?.stopped && value.mode === "away" ? "iMessage paused" : problem ? "iMessage needs attention" : value?.automatic ? "Automatically Away" : "";
+  const wrap = h("span", { class: "availability" }, modes, settings,
+    note ? button([problem ? icon(CircleAlert, 12) : null, note], () => void availabilitySettings(), problem ? "availability-note problem" : "availability-note") : null);
+  if (!availability.open) return wrap;
+  const minutes = h("select", { "aria-label": "Automatically Away" });
+  for (const [n, text] of [[0, "Never"], [5, "After 5 minutes"], [10, "After 10 minutes"], [30, "After 30 minutes"]] as const) {
+    const option = h("option", { value: String(n) }, text);
+    option.selected = n === value?.auto_after_minutes;
+    minutes.append(option);
+  }
+  minutes.disabled = disabled;
+  minutes.addEventListener("change", () => void configureAvailability(value?.recipient?.id ?? null, Number(minutes.value)));
+  const dismiss = button("Close", () => { availability.open = false; render(); }, "link");
+  const popover = h("section", { class: "availability-popover", "aria-label": "Here/Away settings" },
+    h("div", { class: "availability-heading" }, h("h3", {}, "Here / Away"), dismiss),
+    h("p", {}, "Here keeps replies, updates and screenshots in Yoke."),
+    h("p", {}, "Away also sends unanswered feedback to your iMessage chat through Plow."),
+    h("label", {}, "When an update goes unanswered", minutes),
+    h("p", { class: "note" }, "A Yoke reply resets the timer. Keep Yoke running while Away."),
+    !value?.recipient ? h("p", { class: "note" }, "Automatic Away starts after you choose your private iMessage chat.") : null,
+    h("h4", {}, "Your iMessage chat"),
+    value?.recipient ? h("p", {}, value.recipient.name) : h("p", {}, "Choose your private chat with this Mac’s Plow line."),
+    ...(availability.choices ?? []).map((dest) => {
+      const chosen = dest.id === value?.recipient?.id;
+      const b = button(chosen ? `Using ${dest.name}` : `Use ${dest.name}`, () => void configureAvailability(dest.id, value?.auto_after_minutes ?? 10), "btn");
+      b.disabled = availability.busy || chosen;
+      return b;
+    }),
+    availability.choicesError ? h("p", { class: "availability-error" }, availability.choicesError) : availability.choices?.length === 0 ? h("p", { class: "note" }, "No private chat found. Check Plow’s setup on this Mac.") : null,
+    value?.pending ? h("p", { class: "note" }, `${value.pending} update${value.pending === 1 ? "" : "s"} since your last reply.`) : null,
+    value?.last_delivery ? h("p", { class: "note" }, value.last_delivery) : null,
+    problem ? h("p", { class: "availability-error" }, problem) : null,
+    value?.can_retry ? button("Retry unsent copies", () => void retryAvailability(), "btn") : null,
+    value?.stopped ? h("p", { class: "note" }, "Global Stop pauses iMessage copies.") : null,
+    h("p", { class: "note" }, "Here stops future copies. Sent iMessages cannot be recalled."),
+  );
+  wrap.append(popover);
+  return wrap;
+}

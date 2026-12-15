@@ -61,7 +61,7 @@ export function openBlockers(b: Bead, byId: Map<string, Bead>): string[] {
 /** Left = least done → right = most done. Closed wins; then any block; then status. */
 export function columnOf(b: Bead, byId: Map<string, Bead>): Column {
   if (b.status === "closed") return "done";
-  if (b.status === "blocked" || b.labels.some((l) => BLOCK_LABELS.includes(l)) || openBlockers(b, byId).length > 0) {
+  if (b.status === "blocked" || needsYou(b) || b.labels.some((l) => BLOCK_LABELS.includes(l)) || openBlockers(b, byId).length > 0) {
     return "blocked";
   }
   if (b.status === "in_progress") return "in_progress";
@@ -70,6 +70,13 @@ export function columnOf(b: Bead, byId: Map<string, Bead>): Column {
 
 /** One-line reason a blocked card is blocked. */
 export function blockedWhy(b: Bead, byId: Map<string, Bead>): string {
+  if (!needsYou(b)) return heldWhy(b, byId);
+  const blockers = openBlockers(b, byId);
+  return blockers.length ? `Needs you; waiting on ${blockers.join(", ")}` : "Needs you";
+}
+
+/** Why it's in Blocked, setting aside whether it waits on its person. */
+function heldWhy(b: Bead, byId: Map<string, Bead>): string {
   const blockers = openBlockers(b, byId);
   if (blockers.length) return `Waiting on ${blockers.join(", ")}`;
   const label = b.labels.find((l) => BLOCK_LABELS.includes(l));
@@ -79,7 +86,7 @@ export function blockedWhy(b: Bead, byId: Map<string, Bead>): string {
 
 /** What a blocked task's details say about it: why it's blocked and how to get it moving. */
 export interface UnblockPlan {
-  /** False for a task that isn't blocked but needs you (open and labelled needs-you). */
+  /** The task is currently held in Blocked. */
   blocked: boolean;
   why: string;
   how: string;
@@ -87,6 +94,8 @@ export interface UnblockPlan {
   blockers: string[];
   /** The Unblock: comment asks the person to approve something. */
   approve: boolean;
+  /** The request contains internal terminology that may need explanation. */
+  needsExplanation?: boolean;
 }
 
 /** Agents write "Unblock: <what to do>" on a blocked task or one that needs the person; the latest one is its instructions,
@@ -99,49 +108,51 @@ export const APPROVED = "Approved. Go ahead.";
 /** `commentsShown`: false for a guest, whose snapshot carries no comments and who can't comment. */
 export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[], commentsShown = true): UnblockPlan | null {
   const blocked = columnOf(b, byId) === "blocked";
-  if (!blocked && !needsYou(b)) return null;
+  if (!blocked) return null;
   const blockers = openBlockers(b, byId);
-  const why = !blocked ? "It needs you" : needsYou(b) ? `${blockedWhy(b, byId)}; it needs you` : blockedWhy(b, byId);
+  const why = heldWhy(b, byId);
   const texts = comments.map((c) => c.text.replace(/\r\n?/g, "\n"));
   let at = texts.length - 1;
   while (at >= 0 && !UNBLOCK.test(texts[at])) at--;
   if (at >= 0) {
     const how = UNBLOCK.exec(texts[at])![1].trim();
+    const prose = how.replace(/```[\s\S]*?```|`[^`]*`/g, "");
+    const needsExplanation = /\borg_id\b|\bkid\b|\b(?:a|the|your) capture\b|\bcapture-/i.test(prose);
     // Only instructions that start with the word "approve" ask the person for a one-click
     // approval, and only until the button's own approval follows them.
     const approved = texts.slice(at + 1).some((t) => t.trim() === APPROVED);
-    return { blocked, why, how, blockers, approve: /^approve(\s|$)/i.test(how) && !approved };
+    return { blocked, why, how, blockers, approve: /^approve(\s|$)/i.test(how) && !approved, ...(needsExplanation ? { needsExplanation: true } : {}) };
   }
   const how = blockers.length
-    ? `Finish ${blockers.join(", ")} first, or remove the dependency if it no longer applies.`
+    ? `Finish ${blockers.join(", ")}, or remove an obsolete dependency.`
     : commentsShown
-      ? `No one has said ${blocked ? "how to unblock it" : "what it needs from you"} yet. Ask below: comments go to the Concierge too.`
-      : `Comments stay on the host's Mac; ask the host ${blocked ? "how to unblock it" : "what it needs"}.`;
+      ? "No unblock instructions yet. Ask the Concierge in Comments."
+      : "Comments stay on the host's Mac. Ask the host.";
   return { blocked, why, how, blockers, approve: false };
 }
 
-/** Each column's colour: a task card's status dot and an epic's strip share it. */
+/** Each column's colour: a task card's status dot and an epic's strip share it. Blocked is
+ *  amber: a task waiting on another task or a hold is waiting, not something a person must do. */
 export const STATUS_COLOR: Record<Column, string> = {
   backlog: "var(--idle, #a8a69f)",
-  blocked: "var(--bad, #a61b1b)",
+  blocked: "var(--warn, #e07b00)",
   in_progress: "var(--ok, #2f9e5b)",
   done: "var(--ink, #15140f)",
 };
 
 /**
  * A bead pill's dot: the four status colours an agent's mark and a project's square use. Red
- * blocked, amber when it needs you (open and labelled needs-you), green in progress, gray not
- * started. Done isn't one of the four: its dot is the board's done colour.
+ * when its person must act (open and labelled needs-you, which puts it in Blocked), amber
+ * blocked otherwise, green in progress, gray not started. Done isn't one of the four: its dot is
+ * the board's done colour.
  */
 export function pillDot(column: Column, needsYou = false): string {
-  if (column === "blocked") return STATUS_COLOR.blocked;
   if (column === "done") return STATUS_COLOR.done;
-  if (needsYou) return NEEDS_YOU_COLOR;
-  return STATUS_COLOR[column];
+  return needsYou ? NEEDS_YOU_COLOR : STATUS_COLOR[column];
 }
 
-/** Amber: waiting on the person, as an agent's mark and a project's square draw it. */
-export const NEEDS_YOU_COLOR = "var(--warn, #e07b00)";
+/** Red: its person must act, as an agent's mark and a project's square draw it. */
+export const NEEDS_YOU_COLOR = "var(--bad, #a61b1b)";
 
 /** A bead's mark, as its pills and cards draw it: a task's dot or an epic's layered icon. */
 export interface BeadMark {
@@ -172,22 +183,23 @@ export function beadMark(b: Bead, all: Bead[], byId: Map<string, Bead>): BeadMar
   const kids = all.filter((k) => k.parent === b.id);
   const mark = (color: string, words: string) => ({ epic: true, color, words: `Epic, ${words}` });
   if (column === "done" || (s.total > 0 && s.done === s.total)) return mark(STATUS_COLOR.done, "done");
-  if (column === "blocked" || s.blocked) return mark(STATUS_COLOR.blocked, s.blocked ? `${s.blocked} blocked` : "blocked");
+  // Something only its person can do outranks a wait, as on the project light.
   if (needsYou(b) || kids.some(needsYou)) return mark(NEEDS_YOU_COLOR, "needs you");
+  if (column === "blocked" || s.blocked) return mark(STATUS_COLOR.blocked, s.blocked ? `${s.blocked} blocked` : "blocked");
   if (column === "in_progress" || s.working || s.done) return mark(STATUS_COLOR.in_progress, "on track");
   return mark(STATUS_COLOR.backlog, "not started");
 }
 
 /** The pill's tooltip words for its status. */
 export function pillWords(column: Column, needsYou = false): string {
-  return needsYou && column !== "blocked" && column !== "done" ? `${columnTitle(column)}, needs you` : columnTitle(column);
+  return needsYou && column !== "done" ? `${columnTitle(column)}, needs you` : columnTitle(column);
 }
 
 /** One group per column, in board order: a bar per child task in that column. */
 export interface StripGroup {
   column: Column;
   /** The column's tasks, one bar each; a bar opens its task. */
-  tasks: { id: string; title: string }[];
+  tasks: { id: string; title: string; needsYou?: boolean }[];
 }
 
 export interface EpicSummary {
@@ -195,7 +207,10 @@ export interface EpicSummary {
   total: number;
   done: number;
   working: number;
+  /** In Blocked, not counting the tasks waiting on their person. */
   blocked: number;
+  /** In Blocked because they wait on their person. */
+  needsYou: number;
   /** A mini board: every column, even an empty one, so the picture keeps its shape. */
   strip: StripGroup[];
   line: string;
@@ -210,20 +225,22 @@ export function isEpic(b: Bead): boolean {
 export function summarizeEpic(epic: Bead, all: Bead[], byId: Map<string, Bead>): EpicSummary {
   const kids = all.filter((b) => b.parent === epic.id);
   const cols = kids.map((k) => columnOf(k, byId));
-  const tasks = (c: Column) => kids.filter((_, i) => cols[i] === c).map((k) => ({ id: k.id, title: k.title }));
+  const tasks = (c: Column) => kids.filter((_, i) => cols[i] === c).map((k) => ({ id: k.id, title: k.title, ...(needsYou(k) ? { needsYou: true } : {}) }));
   const p0 = kids.some((k) => k.priority === 0 && k.status !== "closed");
   const count = (c: Column) => cols.filter((x) => x === c).length;
-  const s = { total: cols.length, done: count("done"), working: count("in_progress"), blocked: count("blocked") };
+  const waiting = kids.filter((k, i) => cols[i] === "blocked" && needsYou(k)).length;
+  const s = { total: cols.length, done: count("done"), working: count("in_progress"), blocked: count("blocked") - waiting, needsYou: waiting };
   return { epic, ...s, strip: COLUMNS.map(({ key }) => ({ column: key, tasks: tasks(key) })), line: epicLine(s), p0 };
 }
 
-/** "3 of 5 done, 1 blocked" · "Not started" · "No tasks yet" · "All 4 done". */
-export function epicLine(s: { total: number; done: number; working: number; blocked: number }): string {
+/** "3 of 5 done, 1 blocked, 1 needs you" · "Not started" · "No tasks yet" · "All 4 done". */
+export function epicLine(s: { total: number; done: number; working: number; blocked: number; needsYou?: number }): string {
   if (s.total === 0) return "No tasks yet";
   if (s.done === s.total) return `All ${s.total} done`;
-  const blocked = s.blocked ? `, ${s.blocked} blocked` : "";
-  if (s.done === 0 && s.working === 0) return s.blocked ? `Not started${blocked}` : "Not started";
-  return `${s.done} of ${s.total} done${blocked}`;
+  const waiting = s.needsYou ?? 0;
+  const held = `${s.blocked ? `, ${s.blocked} blocked` : ""}${waiting ? `, ${waiting} ${waiting === 1 ? "needs" : "need"} you` : ""}`;
+  if (s.done === 0 && s.working === 0) return `Not started${held}`;
+  return `${s.done} of ${s.total} done${held}`;
 }
 
 export interface BoardModel {
@@ -449,4 +466,13 @@ export function beadLabel(id: string, epic?: boolean): string {
   if (epic === undefined) return id;
   const suffix = id.slice(id.lastIndexOf("-") + 1);
   return `${epic ? "epic" : "task"}-${suffix}`;
+}
+
+/** Undated comments may be freshly posted; keep them first, in reverse arrival order. */
+export function newestComments(comments: readonly Comment[]): Comment[] {
+  const time = (c: Comment) => {
+    const parsed = Date.parse(c.created_at ?? "");
+    return Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY;
+  };
+  return [...comments].reverse().sort((a, b) => time(b) - time(a));
 }

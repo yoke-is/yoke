@@ -51,6 +51,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri-ios
+          # A run on main (by hand) saves the cache every pull request restores; caches
+          # saved per pull request (over 1 GB each) evicted main's desktop caches.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: npm ci
       # Built first: the Rust build embeds it (tauri::generate_context! reads dist-mobile/).
       - name: Phone page
@@ -75,10 +78,21 @@ jobs:
           app=$( (grep -i -E 'iphonesimulator|-sim' <<<"$apps" || grep -v -i 'iphoneos' <<<"$apps" || true) | head -1)
           test -n "$app" || { echo "the build left no simulator .app"; exit 1; }
           echo "APP=$app" >> "$GITHUB_ENV"
-      - name: Launch on a simulator and take a screenshot
+      - name: APNs registration unit tests on the simulator
         run: |
           udid=$(xcrun simctl list devices available -j | node -e 'const j=JSON.parse(require("fs").readFileSync(0,"utf8")); const d=Object.values(j.devices).flat().find((x)=>/^iPhone \d+$/.test(x.name)) ?? Object.values(j.devices).flat().find((x)=>x.name.startsWith("iPhone")); console.log(d.udid)')
-          xcrun simctl boot "$udid"
+          mkdir -p evidence/ios
+          echo "SIMULATOR_UDID=$udid" >> "$GITHUB_ENV"
+          cd src-tauri-ios/plugins/push/ios
+          xcodebuild -list
+          # A package with several products gets one scheme per product; only <package>-Package runs the test targets.
+          xcodebuild -scheme tauri-plugin-yoke-push-Package -destination "platform=iOS Simulator,id=$udid" -resultBundlePath "$GITHUB_WORKSPACE/evidence/ios/apns-unit-tests.xcresult" test CODE_SIGNING_ALLOWED=NO
+      - name: Phone Rust unit tests
+        working-directory: src-tauri-ios
+        run: cargo test --locked
+      - name: Launch on a simulator and take a screenshot
+        run: |
+          udid="$SIMULATOR_UDID"
           xcrun simctl bootstatus "$udid" -b
           xcrun simctl install "$udid" "$APP"
           xcrun simctl launch "$udid" is.yoke.ios

@@ -8,6 +8,7 @@ import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { closeDemo, releaseNotes } from "./releaseNotes";
 import { closeX } from "./closeX";
+import { reviewAutonomyAfterUpdate } from "./autonomyReview";
 import { helpLink } from "./helpCard";
 import { afterCheck, promptFor, startCheck, updateNote, type Outcome, type UpdateState } from "../updateLogic";
 
@@ -100,10 +101,6 @@ export async function startUpdates(safety: () => UpdateSafety = () => unavailabl
     return;
   }
   render();
-  document.addEventListener("keydown", (e) => {
-    // Escape closes an enlarged demo first, then the dialog.
-    if (e.key === "Escape" && updates.whatsNew && !closeDemo()) closeWhatsNew();
-  }, { signal });
   void showWhatsNew(false);
   void listen<Outcome>("update-ready", (e) => {
     if (signal.aborted) return;
@@ -115,11 +112,26 @@ export async function startUpdates(safety: () => UpdateSafety = () => unavailabl
 /** This version's release notes: at launch only after an update, from the label always. */
 async function showWhatsNew(again: boolean) {
   try {
-    updates.whatsNew = (await call<WhatsNew | null>("whats_new", { again })) ?? updates.whatsNew;
+    const found = await call<WhatsNew | null>("whats_new", { again });
+    if (found && !again) void reviewAutonomyAfterUpdate();
+    updates.whatsNew = found ?? updates.whatsNew;
   } catch {
     return;
   }
   render();
+}
+
+/** True while What's new or the update prompt holds the window's attention. */
+export function upgradeNoticeOpen(): boolean {
+  return !!updates.whatsNew || !!promptFor(updates.state, updates.dismissed);
+}
+
+/** Escape, from the app's one Escape handler (shortcuts.ts): an enlarged demo closes first,
+ *  then the dialog. True when What's new was open. */
+export function escapeWhatsNew(): boolean {
+  if (!updates.whatsNew) return false;
+  if (!closeDemo()) closeWhatsNew();
+  return true;
 }
 
 function closeWhatsNew() {
@@ -156,7 +168,7 @@ export function whatsNewModal(): HTMLElement | null {
       { class: "whats-new release-notes", role: "dialog", "aria-modal": "true", "aria-label": `What's new in Yoke v${w.version}` },
       closeX(closeWhatsNew),
       h("h2", {}, `What's new in Yoke v${w.version}`),
-      h("div", { class: "notes" }, ...releaseNotes(w.notes)),
+      h("div", { class: "notes" }, ...releaseNotes(w.notes, w.version)),
     ),
   );
   scrim.addEventListener("click", (e) => e.target === scrim && closeWhatsNew());

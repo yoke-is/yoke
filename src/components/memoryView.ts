@@ -2,27 +2,42 @@
 // remembered and agreed to do as Sparkle found it in the chat. Recorded connections
 // surround one thought above its chronological history.
 import "../memory.css";
-import { Bot, Gavel, SquareCheckBig, User } from "lucide";
+import { Ban, Bot, Bug, CircleHelp, Code, Flag, Gavel, GraduationCap, Lightbulb, Pencil, PencilLine, ShieldCheck, SlidersHorizontal, SquareCheckBig, Trash2, TriangleAlert, User } from "lucide";
 import { call, render, setMode, setView } from "../app";
 import type { Bead } from "../boardLogic";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { chatKey, creditLine, memoryItems, passes, missingNote, savedItems, type Category, type Filter, type Item, type MemoryState, type SavedMemory } from "../memoryLogic";
-import { mapGraph, neighborhood, visit, goBack, type MemoryGraph, type MemoryNavigation, type Thought } from "../memoryMapLogic";
+import { chatKey, creditLine, kindLabel, kindsIn, memoryItems, passes, passesKind, missingNote, savedItems, type Category, type Filter, type Item, type MemoryState, type MomentFeedback, type SavedMemory } from "../memoryLogic";
+import { mapGraph, neighborhood, visit, type MemoryGraph, type MemoryNavigation, type Thought } from "../memoryMapLogic";
 import { memoryMap, disposeMemoryMap } from "./memoryMap";
 import { memoryLinks } from "../memoryLinksLogic";
 import { beadChip } from "./beadChip";
 import { messagePill } from "./messageReference";
 import { chat, noteBeads, threadTurns } from "../chat";
 import type { Turn } from "../thread";
-import { icon, MemoryIcon, type Icon } from "./icons";
+import { icon, iconButton, MemoryIcon, type Icon } from "./icons";
 import { memoryPill } from "./memoryReference";
+import { memoryId } from "../memoryIdLogic";
 import { showInChat } from "./chatView";
 
 const KIND: Record<Category, { icon: Icon; word: string }> = {
   decision: { icon: Gavel, word: "Decision" },
   memory: { icon: MemoryIcon, word: "Memory" },
   action: { icon: SquareCheckBig, word: "Action" },
+};
+/** Each catalog moment's own icon; any other kind takes its category's. */
+const KIND_ICON: Record<string, Icon> = {
+  coding_rule: Code,
+  gotcha: TriangleAlert,
+  lesson_learned: GraduationCap,
+  preference: SlidersHorizontal,
+  human_correction: PencilLine,
+  approval_needed: ShieldCheck,
+  risky_action_flagged: Flag,
+  unverified_claim: CircleHelp,
+  blocker: Ban,
+  bug_report: Bug,
+  feature_request: Lightbulb,
 };
 const FILTERS: { key: Filter; label: string }[] = [
   { key: "all", label: "All" },
@@ -38,9 +53,59 @@ interface Loaded {
   stale?: string;
   /** Saves that failed after the person moved on, by key, with what they typed; cleared when that key saves. */
   failed?: Map<string, string>;
+  /** The memory deleted last, as it was, so Undo can put it back; with why a delete or undo failed. */
+  deleted?: { memory: SavedMemory; error?: string };
+  deleteError?: string;
 }
 const loaded = new Map<string, Loaded>();
+const feedbackPending = new Set<string>();
+const feedbackWrites = new Map<string, Promise<void>>();
+const feedbackErrors = new Map<string, string>();
+
+function giveFeedback(p: Project, moment: string, dismissed: boolean, expected: number | null = null): Promise<void> {
+  const previous = feedbackWrites.get(p.id);
+  if (previous) return previous;
+  const work = writeFeedback(p, moment, dismissed, expected);
+  feedbackWrites.set(p.id, work);
+  void work.finally(() => { if (feedbackWrites.get(p.id) === work) feedbackWrites.delete(p.id); });
+  return work;
+}
+
+async function writeFeedback(p: Project, moment: string, dismissed: boolean, expected: number | null) {
+  if (feedbackPending.has(p.id)) return;
+  feedbackPending.add(p.id);
+  feedbackErrors.delete(p.id);
+  render();
+  try {
+    const feedback = await call<MomentFeedback[]>("memory_feedback", { id: p.id, moment, dismissed, expected });
+    const current = loaded.get(p.id)?.memory;
+    if (current && current !== "loading" && current.state === "ready") current.feedback = feedback;
+  } catch (error) {
+    feedbackErrors.set(p.id, (error as UiError).message);
+  } finally {
+    feedbackPending.delete(p.id);
+    render();
+  }
+}
+
+function feedbackNotes(p: Project, m: MemoryState | "loading"): HTMLElement {
+  const box = h("div", { class: "mem-feedback", "aria-live": "polite" });
+  const error = feedbackErrors.get(p.id);
+  if (error) box.append(h("p", { class: "mem-error" }, error));
+  if (m === "loading" || m.state !== "ready" || !m.feedback?.length) return box;
+  const details = h("details", {}, h("summary", {}, `Dismissed finds (${m.feedback.length})`));
+  for (const action of m.feedback) {
+    const moment = m.moments.find((item) => item.id === action.moment);
+    const undo = button("Undo dismissal", () => void giveFeedback(p, action.moment, false, action.action));
+    undo.disabled = feedbackPending.has(p.id);
+    details.append(h("p", {}, moment?.title || moment?.text || "Found moment", ` — dismissed by ${action.actor} on ${new Date(action.at).toLocaleString()}. `, undo));
+  }
+  box.append(details);
+  return box;
+}
 let filter: Filter = "all";
+/** The moment kind History shows (a kindKey), or null for every kind. */
+let kindFilter: string | null = null;
 /** The saved memory open for editing, and the one a chat pill asked to show. */
 let editing: string | null = null;
 let focusKey: string | null = null;
@@ -49,7 +114,7 @@ const navigation = new Map<string, MemoryNavigation>();
 const graphs = new Map<string, MemoryGraph>();
 const navFor = (project: string) => {
   let nav = navigation.get(project);
-  if (!nav) { nav = { focus: null, history: [], contextOnly: false }; navigation.set(project, nav); }
+  if (!nav) { nav = { focus: null, contextOnly: false }; navigation.set(project, nav); }
   return nav;
 };
 let saveError: string | null = null;
@@ -72,6 +137,7 @@ export function focusMemory(key: string) {
   requestedKey = key;
   edit(key);
   filter = "all";
+  kindFilter = null;
 }
 /** The project the view was last drawn for; leaving and coming back reads again. */
 let shown: string | null = null;
@@ -79,6 +145,7 @@ let shown: string | null = null;
 /** Forget what was read, so the next visit asks again (the core keeps its own copy until the chat changes). */
 export function leaveMemory() {
   disposeMemoryMap();
+  allowErrors.clear();
   requestedKey = null;
   shown = null;
   focusKey = null;
@@ -87,8 +154,10 @@ export function leaveMemory() {
 
 async function load(p: Project, redraw = true) {
   const was = loaded.get(p.id);
-  loaded.set(p.id, { memory: "loading", beads: was?.beads ?? [], saved: was?.saved ?? "loading", failed: was?.failed });
+  loaded.set(p.id, { memory: "loading", beads: was?.beads ?? [], saved: was?.saved ?? "loading", failed: was?.failed, deleted: was?.deleted });
   if (redraw) render();
+  // Reopening while feedback is being written must read after that write, not restore a stale view.
+  await feedbackWrites.get(p.id);
   const [memory, beads, saved] = await Promise.allSettled([
     call<MemoryState>("memory_read", { id: p.id }),
     call<Bead[]>("beads_list", { id: p.id }),
@@ -96,6 +165,7 @@ async function load(p: Project, redraw = true) {
   ]);
   loaded.set(p.id, {
     failed: loaded.get(p.id)?.failed,
+    deleted: loaded.get(p.id)?.deleted,
     memory: memory.status === "fulfilled" ? memory.value : { state: "error", message: (memory.reason as UiError).message },
     beads: beads.status === "fulfilled" ? beads.value : [],
     saved: saved.status === "fulfilled" ? saved.value : (saved.reason as UiError),
@@ -110,7 +180,86 @@ async function load(p: Project, redraw = true) {
  *  a save's list reload must not land after a later one's, so a Save clicked last always wins. */
 const saving = new Map<string, Promise<void>>();
 const pendingDrafts = new Map<string, Set<symbol>>();
-export const memoryBlocksRestart = () => drafts.size > 0 || saving.size > 0;
+export const memoryBlocksRestart = () => drafts.size > 0 || saving.size > 0 || feedbackPending.size > 0;
+
+/** Run `work` after the project's earlier saves, deletes and undos, whichever way they ended. */
+function queue(p: Project, work: () => Promise<void>): Promise<void> {
+  const next = (saving.get(p.id) ?? Promise.resolve()).then(work, work);
+  saving.set(p.id, next);
+  const settled = () => { if (saving.get(p.id) === next) saving.delete(p.id); };
+  void next.then(settled, settled);
+  return next;
+}
+
+/** Read the saved list again after a write; a failed read leaves the old list and says so. */
+async function reloadSaved(p: Project, what: string) {
+  try {
+    const saved = await call<SavedMemory[]>("memories_list", { id: p.id });
+    const got = loaded.get(p.id);
+    forPills.set(p.id, { list: saved, read: Date.now() });
+    if (got) {
+      got.saved = saved;
+      delete got.stale;
+    }
+  } catch (e) {
+    const got = loaded.get(p.id);
+    if (got) got.stale = `${what}, but couldn't reload the list: ${(e as UiError).message}`;
+  }
+}
+
+/** Saved memories being deleted, by project and key, so a second click doesn't delete twice. */
+const deleting = new Set<string>();
+
+function forget(p: Project, key: string): Promise<void> {
+  const id = draftKey(p.id, key);
+  if (deleting.has(id)) return Promise.resolve();
+  deleting.add(id);
+  render();
+  return queue(p, async () => {
+    // A reload while bd runs replaces the project's entry: always write to the current one.
+    const current = () => loaded.get(p.id);
+    const before = current();
+    if (before) delete before.deleteError;
+    let memory: SavedMemory;
+    try {
+      memory = await call<SavedMemory>("memory_forget", { id: p.id, key });
+    } catch (e) {
+      const got = current();
+      if (got) got.deleteError = `Couldn't delete mem:${key}: ${(e as UiError).message}`;
+      return;
+    } finally {
+      deleting.delete(id);
+      render();
+    }
+    drafts.delete(id);
+    if (editing === key) edit(null);
+    const got = current();
+    if (got) {
+      got.deleted = { memory };
+      got.failed?.delete(key);
+    }
+    await reloadSaved(p, "Deleted");
+    render();
+  });
+}
+
+function undoForget(p: Project): Promise<void> {
+  return queue(p, async () => {
+    const got = loaded.get(p.id);
+    const memory = got?.deleted?.memory;
+    if (!got || !memory) return;
+    try {
+      await call("memory_restore", { id: p.id, memory });
+    } catch (e) {
+      got.deleted = { memory, error: (e as UiError).message };
+      render();
+      return;
+    }
+    delete got.deleted;
+    await reloadSaved(p, "Restored");
+    render();
+  });
+}
 
 function save(p: Project, key: string, text: string, priority: number | null): Promise<void> {
   const mine = session;
@@ -119,14 +268,11 @@ function save(p: Project, key: string, text: string, priority: number | null): P
   const request = Symbol();
   pending.add(request);
   pendingDrafts.set(id, pending);
-  const run = () => write(p, key, text, priority, mine);
   // One that went wrong still lets the next one through.
-  const next = (saving.get(p.id) ?? Promise.resolve()).then(run, run);
-  saving.set(p.id, next);
+  const next = queue(p, () => write(p, key, text, priority, mine));
   const settled = () => {
     pending.delete(request);
     if (!pending.size && pendingDrafts.get(id) === pending) pendingDrafts.delete(id);
-    if (saving.get(p.id) === next) saving.delete(p.id);
   };
   void next.then(settled, settled);
   return next;
@@ -152,18 +298,7 @@ async function write(p: Project, key: string, text: string, priority: number | n
   if (unchanged) drafts.delete(id);
   if (session === mine && unchanged) edit(null);
   loaded.get(p.id)?.failed?.delete(key);
-  try {
-    const saved = await call<SavedMemory[]>("memories_list", { id: p.id });
-    const got = loaded.get(p.id);
-    forPills.set(p.id, { list: saved, read: Date.now() });
-    if (got) {
-      got.saved = saved;
-      delete got.stale;
-    }
-  } catch (e) {
-    const got = loaded.get(p.id);
-    if (got) got.stale = `Saved, but couldn't reload the list: ${(e as UiError).message}`;
-  }
+  await reloadSaved(p, "Saved");
   render();
 }
 
@@ -204,17 +339,27 @@ function explore(project: string, id: string, focus = true) {
   revealThought(id, focus);
 }
 
+/** Close the side panel: the map shows the whole project again, and focus returns to the title that was open. */
+function closePanel(project: string, nav: MemoryNavigation) {
+  const was = nav.focus;
+  if (!chooseThought(project, "project")) return;
+  render();
+  const title = was ? document.querySelector<HTMLButtonElement>(`.mem-map [data-node="${CSS.escape(was)}"]`) : null;
+  (title ?? document.querySelector<HTMLButtonElement>('.mem-map [aria-current="true"]'))?.focus({ preventScroll: true });
+}
+
 function destination(p: Project, node: Thought): HTMLElement {
   if (node.bead) return beadChip(node.bead, p.id);
   if (node.message) return messagePill(node.message, (key) => showInChat(p.id, key));
   return memoryPill(node.item!.key ?? node.item!.id, () => {
     if (!chooseThought(p.id, node.id)) return;
     if (!passes(node.item!.source, filter)) filter = "all";
+    if (!passesKind(node.item!, kindFilter)) kindFilter = null;
     if (node.item!.key) { edit(node.item!.key); focusKey = node.item!.key; }
     setView("memory");
     if (node.item!.key) revealFocus();
     else revealThought(node.id, true);
-  });
+  }, { project: p.id, source: node.item!.origin === "saved" ? "saved" : "sparkle", text: node.item!.text });
 }
 
 const toSettings = () => button("Open Settings", () => setMode({ kind: "settings" }), "primary");
@@ -235,11 +380,14 @@ export function memoryView(p: Project): HTMLElement {
   const got = loaded.get(p.id) ?? { memory: "loading", beads: [], saved: "loading" };
   const m = got.memory;
   const known = new Set(got.beads.map((b) => b.id));
-  const found = m !== "loading" && m.state === "ready" ? memoryItems(m.moments, known, "all") : [];
+  const found = m !== "loading" && m.state === "ready" ? memoryItems(m.moments.filter((item) => !m.feedback?.some((action) => action.moment === item.id)), known, "all") : [];
   const allSaved = Array.isArray(got.saved) ? savedItems(got.saved, known, "all") : [];
-  const saved = allSaved.filter((item) => passes(item.source, filter));
-  const graph = mapGraph([...allSaved, ...found], got.beads, here.turns, chat.threads.get(p.id) ?? [], p.name);
-  const historyItems = graph.items.filter((item) => passes(item.source, filter));
+  const visible = (item: Item) => passes(item.source, filter) && passesKind(item, kindFilter);
+  const saved = allSaved.filter(visible);
+  const graph = mapGraph([...allSaved, ...found], got.beads, here.turns, chat.threads.get(p.id) ?? [], p.name, p.id);
+  const kinds = kindsIn(graph.items);
+  if (kindFilter !== null && !kinds.some((k) => k.key === kindFilter)) kindFilter = null;
+  const historyItems = graph.items.filter(visible);
   graphs.set(p.id, graph);
   const nav = navFor(p.id);
   if (requestedKey) {
@@ -263,15 +411,16 @@ export function memoryView(p: Project): HTMLElement {
   }
   const history = h("section", { class: "mem-history", "aria-label": "Memory history" },
     h("header", { class: "mem-history-head" }, h("h2", {}, "Timeline"), scope, button("Newest", () => { const list = document.querySelector(".mem-timeline"); if (list) list.scrollTop = 0; })),
-    savedNotes(got, saved),
+    savedNotes(p, got, saved, historyItems.length > 0),
     historyItems.length ? timeline(p, nav.contextOnly ? scoped : historyItems, nav.focus) : h("p", { class: "mem-note" }, emptyNote(m)));
-  const body = h("div", { class: "mem-body" }, memoryMap(graph, nav, (id) => explore(p.id, id), () => { goBack(nav, graph); requestedKey = null; focusKey = null; edit(null); render(); revealThought(nav.focus, true); }, (node) => destination(p, node)), history);
-  return h("main", { class: "memory" }, head(), h("p", { class: "mem-redaction" }, "When chat is sent to Sparkle, secret-looking strings are replaced with [REDACTED SECRET]. This screen may miss secrets and may also hide ordinary hashes, identifiers or paths."), sparkleNote(p, m), body);
+  const body = h("div", { class: "mem-body" }, memoryMap(graph, nav, (id) => explore(p.id, id), () => closePanel(p.id, nav), (node) => destination(p, node), (node) => node.item?.origin === "saved" && node.item.key === editing ? editor(p, node.item) : null), history);
+  return h("main", { class: "memory" }, head(kinds), h("p", { class: "mem-redaction" }, "When chat is sent to Sparkle, secret-looking strings are replaced with [REDACTED SECRET]. This screen may miss secrets and may also hide ordinary hashes, identifiers or paths."), sparkleNote(p, m), agentsAsk(p, m), feedbackNotes(p, m), body);
 }
 
 /** What the empty timeline says: what is happening, or what would fill it. */
 function emptyNote(m: MemoryState | "loading"): string {
   if (m === "loading") return "Reading the chat…";
+  if (m.state === "ready" && kindFilter !== null) return `No ${kindLabel(kindFilter).toLowerCase()} moments${filter === "people" ? " from people" : filter === "agents" ? " from agents unasked" : ""} yet.`;
   if (m.state === "ready" && filter !== "all") return filter === "people" ? "No decisions, memories or actions from people yet." : "No decisions, memories or actions from agents unasked yet.";
   if (m.state === "ready") return "Nothing decided, remembered or assigned yet. As people decide things, ask for work or ask to remember something in the chat, Sparkle finds it and it shows here.";
   return "Nothing decided, remembered or assigned yet.";
@@ -281,7 +430,7 @@ function emptyNote(m: MemoryState | "loading"): string {
 function sparkleNote(p: Project, m: MemoryState | "loading"): HTMLElement | null {
   if (m === "loading") return null;
   if (m.state === "ready") {
-    const words = [m.notice ?? null, missingNote(m.missing), m.reading ? "Sparkle is still reading the newest lines. Open Memory again in a minute for what it finds in them." : null].filter((w) => w !== null);
+    const words = [m.notice ?? null, m.key === "own" ? "Using your own Sparkle key instead of Yoke credits." : null, missingNote(m.missing), m.reading ? "Sparkle is still reading the newest lines. Open Memory again in a minute for what it finds in them." : null].filter((w) => w !== null);
     return words.length ? h("div", { class: "mem-notice" }, ...words.map((w) => h("span", {}, w)), m.notice ? m.notice === "AI Enabled is off on this Mac." ? toSettings() : button("Try again", () => void load(p), "") : null) : null;
   }
   if (m.state === "error") return h("div", { class: "mem-notice" }, h("span", {}, m.message), button("Try again", () => void load(p), ""));
@@ -292,35 +441,70 @@ function sparkleNote(p: Project, m: MemoryState | "loading"): HTMLElement | null
   return h("div", { class: "mem-notice" }, h("span", {}, words), toSettings());
 }
 
+/** Why allowing agents' conversations failed, by project, until the next try. */
+const allowErrors = new Map<string, string>();
+
+/** The one-time question for a project ticked before agents' conversations went to Sparkle. */
+function agentsAsk(p: Project, m: MemoryState | "loading"): HTMLElement | null {
+  if (m === "loading" || m.state !== "ready" || !m.ask_agents) return null;
+  const failed = allowErrors.get(p.id);
+  return h("div", { class: "mem-notice", role: "group", "aria-label": "Agent conversations" },
+    h("span", {}, "Memory can now also send the conversations your agents have with each other to Sparkle: their requests, final replies, tickets and reports. Until you allow it, Memory sends this project's chat as before, without those."),
+    failed ? h("span", { role: "alert" }, failed) : null,
+    button("Send agent conversations too", () => void allowAgents(p), ""));
+}
+
+async function allowAgents(p: Project) {
+  allowErrors.delete(p.id);
+  try {
+    await call("allow_memory_agents", { id: p.id });
+  } catch (e) {
+    allowErrors.set(p.id, (e as UiError).message);
+    render();
+    return;
+  }
+  await load(p);
+}
+
 const PRIORITIES: (number | null)[] = [null, 0, 1, 2, 3, 4];
 const pLabel = (n: number | null | undefined) => (n === null || n === undefined ? "No priority" : `P${n}`);
 
-function savedNotes(got: Loaded, items: Item[]): HTMLElement {
+/** `shown`: the timeline lists entries for this filter, so "none" would contradict it. */
+function savedNotes(p: Project, got: Loaded, items: Item[], shown: boolean): HTMLElement {
   const raw = got.saved;
   const list = h("div", { class: "mem-saved-notes" });
   if (raw === "loading") list.append(h("p", { class: "mem-empty" }, "Loading…"));
   else if (!Array.isArray(raw)) list.append(h("p", { class: "mem-empty" }, `Can't read saved memories: ${raw.message}`));
-  else if (!items.length) list.append(h("p", { class: "mem-empty" }, filter === "all" ? "None yet. Ask in the chat to remember something, and it's saved here." : filter === "people" ? "None from people yet." : "None that agents saved unasked."));
+  else if (!items.length && !shown) list.append(h("p", { class: "mem-empty" }, kindFilter !== null && kindFilter !== "memory" ? "No saved memories of this kind." : filter === "all" ? "None yet. Ask in the chat to remember something, and it's saved here." : filter === "people" ? "None from people yet." : "None that agents saved unasked."));
+  if (got.deleted) {
+    const { memory, error } = got.deleted;
+    list.append(h("p", { class: "mem-empty mem-deleted", role: "status" }, `Deleted mem:${memory.key}. `, button("Undo", () => void undoForget(p), "mem-undo"), error ? h("span", { class: "mem-error" }, ` Couldn't undo: ${error}`) : null));
+  }
+  if (got.deleteError) list.append(h("p", { class: "mem-empty mem-error", role: "alert" }, got.deleteError));
   if (got.stale) list.append(h("p", { class: "mem-empty" }, got.stale));
   for (const why of got.failed?.values() ?? []) list.append(h("p", { class: "mem-empty mem-error" }, why));
   if (focusKey && got.memory !== "loading" && Array.isArray(raw) && !raw.some((m) => m.key === focusKey) && !(got.memory.state === "ready" && got.memory.moments.some((m) => m.id === focusKey))) list.append(h("p", { class: "mem-empty" }, `Nothing is saved as mem:${focusKey} in this project.`));
   return list;
 }
 
-function savedRow(it: Item): HTMLElement {
+function savedRow(p: Project, it: Item): HTMLElement {
+  const open = () => {
+    selectItem(it.id);
+    edit(it.key!);
+    focusKey = it.key!;
+    render();
+    revealFocus();
+  };
   const edit_ = button(
     [h("span", { class: "mem-pri" }, it.priority === null || it.priority === undefined ? "–" : `P${it.priority}`), h("span", { class: "mem-text" }, it.text)],
-    () => {
-      selectItem(it.id);
-      edit(it.key!);
-      focusKey = it.key!;
-      render();
-      revealFocus();
-    },
+    open,
     "mem-open",
   );
   edit_.title = "Edit this memory";
-  return h("li", { class: "mem-row saved", "data-id": it.id }, edit_, memoryPill(it.key!, () => { selectItem(it.id); edit(it.key!); focusKey = it.key!; render(); revealFocus(); }), credit(it, true));
+  const remove = iconButton(Trash2, `Delete mem:${it.key}`, () => void forget(p, it.key!), "mem-action mem-delete");
+  remove.disabled = deleting.has(draftKey(p.id, it.key!));
+  const actions = h("span", { class: "mem-actions" }, iconButton(Pencil, `Edit mem:${it.key}`, open, "mem-action mem-edit-open"), remove);
+  return h("li", { class: "mem-row saved", "data-id": it.id }, h("div", { class: "mem-saved-line" }, edit_, actions), memoryPill(it.key!, open, { project: p.id, text: it.text }), credit(it, true));
 }
 
 function editor(p: Project, it: Item): HTMLElement {
@@ -339,9 +523,9 @@ function editor(p: Project, it: Item): HTMLElement {
   pri.value = d.priority === null ? "" : String(d.priority);
   pri.addEventListener("change", () => { d.priority = pri.value === "" ? null : Number(pri.value); remember(); });
   return h(
-    "li",
+    "div",
     { class: "mem-edit on", "data-id": it.id },
-    h("div", { class: "mem-edit-head" }, memoryPill(it.key!), credit(it, true)),
+    h("div", { class: "mem-edit-head" }, memoryPill(it.key!, undefined, { project: p.id, text: it.text }), credit(it, true)),
     text,
     h(
       "div",
@@ -363,7 +547,7 @@ function editor(p: Project, it: Item): HTMLElement {
   );
 }
 
-function head(): HTMLElement {
+function head(kinds: { key: string; label: string }[]): HTMLElement {
   const group = h("div", { class: "mem-filter", role: "group", "aria-label": "History author" });
   for (const f of FILTERS) {
     const b = button(f.label, () => {
@@ -378,7 +562,20 @@ function head(): HTMLElement {
     e.preventDefault();
     void call("open_url", { url: "https://sparkle.ai" });
   });
-  return h("div", { class: "mem-head" }, h("span", { class: "mem-filter-label" }, "History"), group, by);
+  return h("div", { class: "mem-head" }, h("span", { class: "mem-filter-label" }, "History"), group, kindPicker(kinds), by);
+}
+
+/** Narrow History to one moment kind; shown once there is more than one kind to choose from. */
+function kindPicker(kinds: { key: string; label: string }[]): HTMLElement | null {
+  if (kinds.length < 2) return null;
+  const all = h("option", { value: "" }, "All kinds");
+  const select = h("select", { class: "mem-kind-filter", "aria-label": "History kind" }, all, ...kinds.map((k) => h("option", { value: k.key }, k.label))) as HTMLSelectElement;
+  select.value = kindFilter ?? "";
+  select.addEventListener("change", () => {
+    kindFilter = select.value || null;
+    render();
+  });
+  return select;
 }
 
 /** Each project's saved memories as last read, for the chat's pills; read again for a key it
@@ -390,13 +587,14 @@ export const PILL_MS = 30_000;
 /** Saved memory `key` of `project` for a chat pill: undefined until read (the read redraws). */
 export function savedMemory(project: string, key: string): SavedMemory | undefined {
   const got = forPills.get(project);
-  const hit = got?.list.find((m) => m.key === key);
+  const hit = got?.list.find((m) => m.key === key) ?? got?.list.find((m) => memoryId({ project, source: "saved", storageId: m.key }) === `mem-${key}`);
   if (hit || asking.has(project) || (got && Date.now() - got.read < PILL_MS)) return hit;
   asking.add(project);
   call<SavedMemory[]>("memories_list", { id: project })
     .then((list) => {
       forPills.set(project, { list, read: Date.now() });
-      render();
+      // A pill naming a memory that isn't there asks again every PILL_MS: redraw only for news.
+      if (JSON.stringify(list) !== JSON.stringify(got?.list)) render();
     })
     // No detail is shown when the memories can't be read; the pill still opens the view.
     .catch(() => forPills.set(project, { list: got?.list ?? [], read: Date.now() }))
@@ -449,12 +647,15 @@ function timeline(p: Project, items: Item[], selected: string | null): HTMLEleme
       last = d;
     }
     if (it.origin === "saved") {
-      const row = it.key === editing ? editor(p, it) : savedRow(it);
+      const row = savedRow(p, it);
       row.dataset.thought = `item:${it.id}`;
       row.classList.toggle("on", selected === `item:${it.id}`);
       list.append(row); continue;
     }
-    const k = KIND[it.category];
+    const k = { icon: KIND_ICON[it.kind] ?? KIND[it.category].icon, word: kindLabel(it.kind) };
+    const dismiss = button("Dismiss find", () => void giveFeedback(p, it.id, true), "mem-dismiss");
+    dismiss.disabled = feedbackPending.has(p.id);
+    dismiss.title = "Hide this find locally. You can undo it in Dismissed finds.";
     const row = h(
       "li",
       { class: `mem-row ${it.category}${selected === `item:${it.id}` ? " on" : ""}`, "data-id": it.id, "data-thought": `item:${it.id}` },
@@ -463,8 +664,9 @@ function timeline(p: Project, items: Item[], selected: string | null): HTMLEleme
         button(it.text, () => explore(p.id, `item:${it.id}`, false), "mem-text mem-history-select"),
         it.category === "memory" ? memoryPill(it.id, () => {
           explore(p.id, `item:${it.id}`);
-        }) : null,
+        }, { project: p.id, source: "sparkle", text: it.text }) : null,
         credit(it, true),
+        dismiss,
       ),
     );
     list.append(row);
@@ -474,6 +676,9 @@ function timeline(p: Project, items: Item[], selected: string | null): HTMLEleme
 
 /** For tests. */
 export function resetMemory() {
+  feedbackWrites.clear();
+  feedbackPending.clear();
+  feedbackErrors.clear();
   drafts.clear();
   disposeMemoryMap();
   navigation.clear();
@@ -481,6 +686,7 @@ export function resetMemory() {
   requestedKey = null;
   loaded.clear();
   filter = "all";
+  kindFilter = null;
   shown = null;
   focusKey = null;
   edit(null);
@@ -488,4 +694,5 @@ export function resetMemory() {
   asking.clear();
   saving.clear();
   pendingDrafts.clear();
+  deleting.clear();
 }

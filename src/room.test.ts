@@ -7,7 +7,10 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 vi.mock("./chat", () => ({ replaceThread: vi.fn() }));
 vi.mock("./context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLElement) => el }));
 
-const { watchRelay } = await import("./room");
+const auth = vi.hoisted(() => ({ signedIn: vi.fn((_what: string, then: () => void) => then()) }));
+vi.mock("./signin", () => auth);
+
+const { watchRelay, prepareInvite, roomFacts, memberAvatars, PEEK_RETRY_MS } = await import("./room");
 
 afterEach(() => vi.useRealTimers());
 
@@ -46,4 +49,121 @@ describe("room controls and the relay", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(app.call).toHaveBeenCalledTimes(4);
   });
+});
+
+it("opening existing room controls neither signs in nor creates another room", async () => {
+  app.call.mockReset(); auth.signedIn.mockClear();
+  app.call.mockResolvedValue({ online: true, hold: false, members: [], held: [] });
+  await prepareInvite({ id: "existing", name: "Yoke" } as any);
+  expect(app.call.mock.calls.map(([cmd]) => cmd)).toEqual(["room_view"]);
+  expect(auth.signedIn).not.toHaveBeenCalled();
+});
+it("failed sharing-state reads show a retryable error without creating a room", async () => {
+  app.call.mockReset(); auth.signedIn.mockClear(); app.call.mockRejectedValue(new Error("locked"));
+  await prepareInvite({ id: "unreadable", name: "Yoke" } as any);
+  expect(app.call.mock.calls.map(([cmd]) => cmd)).toEqual(["room_view"]);
+  expect(auth.signedIn).not.toHaveBeenCalled();
+});
+
+it("shows the sharing-state read error in the invite controls", async () => {
+  app.call.mockReset(); app.call.mockRejectedValue(new Error("Sharing store is locked"));
+  const p = { id: "read-error", name: "Yoke" } as any;
+  await prepareInvite(p);
+  expect(roomFacts(p).textContent).toContain("Could not read this project's sharing state. Try again.");
+  expect(roomFacts(p).textContent).not.toContain("Sharing store is locked");
+  app.call.mockResolvedValue({ online: true, hold: false, members: [], held: [] });
+  await prepareInvite(p);
+  expect(roomFacts(p).textContent).not.toContain("Could not read");
+});
+it("concurrent invite actions create a missing room only once", async () => {
+  app.call.mockReset(); auth.signedIn.mockClear();
+  let finish!: (view: any) => void;
+  const pending = new Promise(resolve => { finish = resolve; });
+  app.call.mockImplementation((cmd: string) => cmd === "room_view" ? Promise.resolve(null) : pending);
+  const p = { id: "new-concurrent", name: "Yoke" } as any;
+  await Promise.all([prepareInvite(p), prepareInvite(p)]);
+  expect(app.call.mock.calls.filter(([cmd]) => cmd === "room_create")).toHaveLength(1);
+  finish({ online: true, hold: false, members: [], held: [] });
+  await Promise.resolve();
+});
+
+it("a later successful read clears an earlier read error", async () => {
+  const { listen } = await import("@tauri-apps/api/event");
+  const { watchRooms } = await import("./room");
+  vi.mocked(listen).mockClear();
+  watchRooms();
+  const changed = vi.mocked(listen).mock.calls.find(([name]) => name === "room-changed")![1] as (e: { payload: string }) => Promise<void>;
+  app.call.mockReset(); app.call.mockRejectedValue(new Error("Sharing store is locked"));
+  const p = { id: "read-then-ok", name: "Yoke" } as any;
+  await prepareInvite(p);
+  expect(roomFacts(p).textContent).toContain("Could not read this project's sharing state.");
+  app.call.mockReset(); app.call.mockResolvedValue(null);
+  await changed({ payload: p.id });
+  expect(roomFacts(p).textContent).not.toContain("Could not read");
+});
+
+describe("member avatars in the project header", () => {
+  const p = { id: "avatars", name: "Site" } as Parameters<typeof memberAvatars>[0];
+  it("draws nothing without a room, then one circle per admitted member, names on hover", async () => {
+    app.call.mockReset();
+    app.call.mockResolvedValueOnce({ online: true, hold: false, held: [], members: [
+      { id: "a", name: "Sam Ortiz", admitted: true }, { id: "b", name: "Wren Ito", admitted: false }, { id: "c", name: "Priya Nair", admitted: true },
+    ] });
+    app.state.relayUp = false;
+    expect(memberAvatars(p)).toBeNull();
+    expect(app.call).not.toHaveBeenCalled();
+    app.state.relayUp = true;
+    expect(memberAvatars(p)).toBeNull();
+    const row = await vi.waitFor(() => { const el = memberAvatars(p); if (!el) throw new Error("no avatars yet"); return el; });
+    const circles = [...row.querySelectorAll(".member-avatar")];
+    expect(circles.map((c) => [c.textContent, c.getAttribute("title")])).toEqual([["SO", "Sam Ortiz"], ["PN", "Priya Nair"]]);
+  });
+});
+
+it("a header read that fails while the swarm is prepared leaves Invite people's read alone and tries again later", async () => {
+  vi.useFakeTimers();
+  app.state.relayUp = true;
+  app.call.mockReset();
+  const p = { id: "preparing", name: "Site" } as Parameters<typeof memberAvatars>[0];
+  app.call.mockRejectedValueOnce({ kind: "preparing", message: "This project's swarm is being prepared. Try again shortly." });
+  app.call.mockResolvedValue({ online: true, hold: false, held: [], members: [{ id: "a", name: "Sam Ortiz", admitted: true }] });
+  expect(memberAvatars(p)).toBeNull();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(memberAvatars(p)).toBeNull();
+  expect(app.call).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(PEEK_RETRY_MS);
+  memberAvatars(p);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(memberAvatars(p)!.textContent).toBe("SO");
+  expect(roomFacts(p).textContent).not.toContain("Could not read");
+});
+
+it("past five members, one more circle counts the rest and names them", async () => {
+  vi.useRealTimers();
+  app.state.relayUp = true;
+  app.call.mockReset();
+  const names = ["Sam Ortiz", "Priya Nair", "Bo Chen", "Ada Lovelace", "Kenji Sato", "Lena Fischer", "Omar Haddad"];
+  app.call.mockResolvedValue({ online: true, hold: false, held: [], members: names.map((name, i) => ({ id: `m${i}`, name, admitted: true })) });
+  const p = { id: "seven", name: "Site" } as Parameters<typeof memberAvatars>[0];
+  memberAvatars(p);
+  const row = await vi.waitFor(() => { const el = memberAvatars(p); if (!el) throw new Error("no avatars yet"); return el; });
+  const last = [...row.querySelectorAll(".member-avatar")].at(-1)!;
+  expect(row.querySelectorAll(".member-avatar")).toHaveLength(6);
+  expect([last.textContent, last.getAttribute("title"), last.getAttribute("aria-label")]).toEqual(["+2", "Lena Fischer, Omar Haddad", "2 more: Lena Fischer, Omar Haddad"]);
+});
+
+it("the header's read never holds off a room change's read", async () => {
+  vi.useRealTimers();
+  app.state.relayUp = true;
+  app.call.mockReset();
+  let answer!: (v: unknown) => void;
+  app.call.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+  app.call.mockResolvedValue({ online: true, hold: false, held: [], members: [{ id: "n", name: "New Person", admitted: true }] });
+  const p = { id: "racing", name: "Site" } as Parameters<typeof memberAvatars>[0];
+  memberAvatars(p);
+  // Invite people's read starts while the header's is still out, and is not dropped.
+  roomFacts(p);
+  await vi.waitFor(() => expect(app.call).toHaveBeenCalledTimes(2));
+  answer({ online: true, hold: false, held: [], members: [{ id: "o", name: "Old Read", admitted: true }] });
+  await vi.waitFor(() => expect(memberAvatars(p)!.textContent).toBe("NP"));
 });

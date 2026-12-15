@@ -8,6 +8,11 @@
 const params = new URLSearchParams(location.search);
 const NAMES = "yoke-mock-agent-names";
 const names = (): Record<string, Record<string, string>> => JSON.parse(localStorage.getItem(NAMES) ?? "{}");
+export const mockAgentAliases = names;
+const mockBackends = new Map<string, string>();
+export function registerMockAgent(project: string, name: string, backend: string) {
+  mockBackends.set(JSON.stringify([project, name]), backend);
+}
 let tick = 0;
 const typed: string[] = [];
 let pressFailed = false;
@@ -65,8 +70,8 @@ const own = (): Record<string, string> =>
   };
 const saveOwn = (o: Record<string, string>) => localStorage.setItem(OWN_KEY, JSON.stringify(o));
 // The mock's Codex agents: `mock`, and any added as codex-N.
-const applies = (cook: string) =>
-  cook === "mock" || cook.startsWith("codex") ? "Applies when the agent is added again: Codex keeps the instructions it started with." : "Applies when the agent next starts.";
+const applies = (cook: string, project: string) =>
+  mockBackends.get(JSON.stringify([project, cook])) === "codex" || cook === "mock" || cook.startsWith("codex") ? "Applies when the agent is added again: Codex keeps the instructions it started with." : "Applies when the agent next starts.";
 const OLD = "This agent's kitchen can't change an agent's instructions after it starts. Update kitchen, or add the agent again from Yoke.";
 const locked = (cook: string) => params.get("instructions") === "old" && (cook === "app" || cook === "mock" || cook === "reviewer");
 
@@ -160,7 +165,7 @@ export async function agentMock(cmd: string, a: Record<string, string>): Promise
     case "agent_instructions": {
       // An older kitchen can't say what an agent it hired with a role started with.
       const text = locked(a.cook) ? undefined : own()[a.cook];
-      return { text: text ?? defaultInstructions(), own: text !== undefined, applies: applies(a.cook), locked: locked(a.cook) ? OLD : null };
+      return { text: text ?? defaultInstructions(), own: text !== undefined, applies: applies(a.cook, a.id), locked: locked(a.cook) ? OLD : null };
     }
     case "agent_instructions_set":
     case "agent_instructions_reset": {

@@ -150,13 +150,14 @@ describe("a message's More menu", () => {
     try {
       const menus = [...view.querySelectorAll<HTMLDetailsElement>("details.msg-menu")];
       expect(menus.length).toBe(2);
-      expect([...menus[0].querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Draft in Grok", "Draft in Codex"]);
+      menus[0].open = true; menus[0].dispatchEvent(new Event("toggle"));
+      expect([...menus[0].querySelectorAll("button.item")].map((b) => b.textContent)).toEqual(["Reply", "Grok", "Codex"]);
       expect(menus[0].querySelector(".draft-help")?.textContent).toBe("You send it in the other app. Claude desktop isn't available from this menu.");
-      expect(menus[0].querySelector("button")?.getAttribute("title")).toContain("clipboard");
+      expect(menus[0].querySelector('button[aria-label="Draft in Grok"]')?.getAttribute("title")).toContain("clipboard");
       menus[0].open = true;
-      menus[0].querySelector<HTMLButtonElement>("button")!.click();
+      [...menus[0].querySelectorAll<HTMLButtonElement>("button.item")].find((b) => b.textContent === "Grok")!.click();
       expect(menus[0].open).toBe(false);
-      menus[1].querySelectorAll<HTMLButtonElement>("button")[1].click();
+      menus[1].querySelectorAll<HTMLButtonElement>("button.item")[1].click();
       const opened = () => (app.call.mock.calls as unknown[][]).filter((c) => c[0] === "open_in_app");
       await vi.waitFor(() => expect(opened()).toHaveLength(2));
       expect(opened()).toEqual([
@@ -168,7 +169,7 @@ describe("a message's More menu", () => {
       document.body.click();
       expect(menus[1].open).toBe(false);
       menus[1].open = true;
-      menus[1].querySelector("button")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      menus[1].querySelector("button.item")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       expect(menus[1].open).toBe(false);
       menus[1].open = true;
       // Pressing an item in WebKit blurs to nothing: the menu stays for the click.
@@ -176,10 +177,132 @@ describe("a message's More menu", () => {
       expect(menus[1].open).toBe(true);
       menus[1].dispatchEvent(new FocusEvent("focusout", { relatedTarget: document.body }));
       expect(menus[1].open).toBe(false);
-      expect(menus[1].querySelector("button")!.getAttribute("role")).toBe("menuitem");
+      expect(menus[1].querySelector("button.item")!.getAttribute("role")).toBe("menuitem");
     } finally {
       view.remove();
       app.call.mockReset();
     }
   });
+});
+
+describe("a message whose image loaded by reference", () => {
+  const PNG = "data:image/png;base64,iVBORw0KGgo=";
+  const REF = `yoke-image:p.120.0.${PNG.length}.900.2`;
+  const thread = [
+    { type: "sent", id: "m1", at: 1, text: "show me", to: "p", label: "Concierge" },
+    { type: "reply", id: "m1", at: 2, file: "a.md", seq: null, is_final: true, text: `Here:\n![shot](${REF})` },
+  ];
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+
+  it("copies the image itself, not the reference", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    chat.threads.set("p", thread as never);
+    app.call.mockImplementation((async (cmd: string) => (cmd === "chat_image" ? PNG : null)) as never);
+    const written: Promise<Blob>[] = [];
+    vi.stubGlobal("ClipboardItem", class { constructor(items: Record<string, Promise<Blob>>) { written.push(items["text/plain"]); } });
+    Object.defineProperty(navigator, "clipboard", { value: { write: vi.fn(async () => {}), writeText: vi.fn(async () => {}) }, configurable: true });
+    try {
+      const copies = [...chatView(p as never).querySelectorAll<HTMLButtonElement>("button.copy")];
+      copies.at(-1)!.click();
+      await tick();
+      expect(written).toHaveLength(1);
+      expect(await (await written[0]).text()).toBe(`Here:\n![shot](${PNG})`);
+    } finally {
+      vi.unstubAllGlobals();
+      app.call.mockReset();
+    }
+  });
+
+  it("drafts the image itself in another app", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    chat.threads.set("p", thread as never);
+    app.call.mockImplementation((async (cmd: string) => (cmd === "chat_image" ? PNG : { prefilled: true })) as never);
+    const view = chatView(p as never);
+    document.body.append(view);
+    try {
+      [...view.querySelectorAll<HTMLDetailsElement>("details.msg-menu")].at(-1)!.querySelector<HTMLButtonElement>("button")!.click();
+      await tick();
+      await tick();
+      expect(app.call).toHaveBeenCalledWith("open_in_app", { app: "grok", text: `Here:\n![shot](${PNG})` });
+    } finally {
+      view.remove();
+      app.call.mockReset();
+    }
+  });
+});
+
+describe("reply controls", () => {
+  it("offers Copy and More, with Reply first in More, on asks and answers, and renders saved quotes above the sent words", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const { encodeReply } = await import("../replyLogic");
+    app.state.projects = [p];
+    const ref = { id: "source", source: "message|source", from: "Host", text: "Original words" };
+    chat.threads.set("p", [
+      { type: "sent", id: "source", at: 1, text: ref.text, to: "p", label: "AD" },
+      { type: "reply", id: "source", at: 2, file: "answer.md", seq: null, is_final: true, text: "Answer words" },
+      { type: "sent", id: "response", at: 3, text: "My response", context: encodeReply(ref), to: "p", label: "AD" },
+    ]);
+    const view = chatView(p as never);
+    for (const key of ["source", "source#0"]) {
+      const message = view.querySelector(`[data-msg="${key}"]`)!;
+      const copy = message.querySelector('.copy')!;
+      const menu = copy.nextElementSibling as HTMLDetailsElement;
+      expect(menu.className).toBe("msg-menu");
+      menu.open = true;
+      menu.dispatchEvent(new Event("toggle"));
+      expect(menu.querySelector(".items")!.firstElementChild?.textContent).toBe("Reply");
+      expect(message.querySelector('.message-menu-id .msg-pill')).not.toBeNull();
+    }
+    const response = view.querySelector('[data-msg="response"]')!;
+    expect(response.querySelector(".reply-quote")?.textContent).toContain(ref.text);
+    expect(response.querySelector(".reply-quote")?.nextElementSibling?.className).toBe("bubble");
+    view.querySelector<HTMLButtonElement>('[data-msg="source#0"] .message-reply')!.click();
+    expect(view.querySelector('.ref-slot .reply-quote')?.textContent).toContain("Answer words");
+  });
+});
+
+it("folds project facts without dropping them and keeps them open across redraw", async () => {
+  const { chatView } = await import("./chatView");
+  const { chat } = await import("../chat");
+  const project = { ...p, id: "facts-copy" };
+  app.state.projects = [project]; app.state.role = "host"; app.state.beads.set(project.id, true);
+  chat.threads.set(project.id, []);
+  const view = chatView(project as never); document.body.append(view);
+  let next: HTMLElement | undefined;
+  try {
+    const details = view.querySelector<HTMLDetailsElement>(".project-facts")!;
+    expect(details).not.toBeNull(); expect(details.open).toBe(false);
+    expect(details.textContent).toContain("Folder/y");
+    details.open = true; details.dispatchEvent(new Event("toggle"));
+    next = chatView(project as never);
+    expect(next.querySelector<HTMLDetailsElement>(".project-facts")!.open).toBe(true);
+  } finally { view.remove(); next?.remove(); }
+});
+
+it("keeps missing task-database setup visible in project facts", async () => {
+  const { chatView } = await import("./chatView");
+  const { chat } = await import("../chat");
+  const project = { ...p, id: "facts-setup" };
+  app.state.projects = [project]; app.state.role = "host"; app.state.beads.set(project.id, false);
+  chat.threads.set(project.id, []);
+  const view = chatView(project as never);
+  expect(view.querySelector<HTMLDetailsElement>(".project-facts")!.open).toBe(true);
+  expect(view.querySelector(".facts button")?.textContent).toBe("Run bd init");
+});
+
+it("keeps task-tracking errors visible instead of folding them", async () => {
+  const { chatView } = await import("./chatView");
+  const { chat } = await import("../chat");
+  const project = { ...p, id: "facts-error" };
+  app.state.projects = [project]; app.state.role = "host";
+  app.state.beads.set(project.id, { kind: "failed", message: "Permission refused" });
+  chat.threads.set(project.id, []);
+  const view = chatView(project as never);
+  expect(view.querySelector<HTMLDetailsElement>(".project-facts")!.open).toBe(true);
+  expect(view.querySelector(".facts")!.textContent).toContain("can't check: Permission refused");
 });

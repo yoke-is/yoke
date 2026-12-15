@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WHATS_NEW_NOTES } from "../../dev/whatsNewFixture";
 import { DEMO_MARK, notesParts } from "../whatsNewLogic";
+import { BUNDLED_CAPTURES, type Captures } from "./releaseCaptures";
 import { closeDemo, releaseNotes } from "./releaseNotes";
 import { DEMO_IDS, demo, sectionBanner } from "./whatsNewDemos";
 
@@ -106,12 +107,81 @@ describe("What's new with demos", () => {
     expect(closeDemo()).toBe(false);
   });
 
-  it("every demo builds, and v0.1.10's notes name only demos that exist", () => {
+  it("every demo builds, and v0.1.10's notes name only demos that exist, but Memory's", () => {
     for (const id of DEMO_IDS) expect(demo(id)?.getAttribute("aria-label")).toBeTruthy();
     const named = notesParts(WHATS_NEW_NOTES).flatMap((p) => [...p.body.matchAll(DEMO_MARK)].map((m) => m[1]));
     expect(named.length).toBe(13);
-    for (const id of named) expect(DEMO_IDS).toContain(id);
-    expect(shown(WHATS_NEW_NOTES).querySelectorAll(".demo-open").length).toBe(13);
+    // Memory's section banner is its picture; published notes still mark it, and it shows no thumbnail.
+    expect(DEMO_IDS).not.toContain("memory");
+    for (const id of named.filter((id) => id !== "memory")) expect(DEMO_IDS).toContain(id);
+    expect(shown(WHATS_NEW_NOTES).querySelectorAll(".demo-open").length).toBe(12);
+  });
+});
+
+describe("real release captures", () => {
+  const captures: Captures = {
+    version: "0.2.0",
+    images: [
+      { id: "agent-row", src: "/agent-row.png", alt: "Agents, one row each" },
+      { id: "task-pills", src: "/task-pills.png", alt: "Task pills in chat" },
+    ],
+  };
+  const notes = [
+    "### Chat",
+    "- **One line per agent:** a row. <!-- demo:agent-row -->",
+    "- **Task pills:** in chat. <!-- demo:task-pills -->",
+    "- **No picture yet.**",
+  ].join("\n");
+  const scenes = (version?: string) => {
+    const el = document.createElement("div");
+    el.append(...releaseNotes(notes, version, captures));
+    return [...el.querySelectorAll(".notes-section > ul > li")].map((li) => {
+      const scene = li.querySelector(".demo-frame > *");
+      return scene ? (scene.querySelector(":scope > img")?.getAttribute("src") ?? "animated") : null;
+    });
+  };
+
+  it("a bullet shows its own capture in the release it was taken for, with or without a leading v", () => {
+    expect(scenes("0.2.0")).toEqual(["/agent-row.png", "/task-pills.png", null]);
+    expect(scenes("v0.2.0")).toEqual(["/agent-row.png", "/task-pills.png", null]);
+  });
+
+  it("in any other release the bullet keeps its animated demo, or none", () => {
+    expect(scenes("0.2.1")).toEqual(["animated", null, null]);
+    expect(scenes(undefined)).toEqual(["animated", null, null]);
+  });
+
+  it("names the enlarged view and the thumbnail's button after the capture's bullet", () => {
+    const el = document.createElement("div");
+    el.className = "whats-new-scrim";
+    el.append(...releaseNotes(notes, "0.2.0", captures));
+    document.body.replaceChildren(el);
+    const open = el.querySelectorAll<HTMLButtonElement>(".demo-open")[1];
+    expect(open.getAttribute("aria-label")).toBe("Show how it works: Task pills");
+    open.click();
+    expect(document.querySelector(".demo-zoom")?.getAttribute("aria-label")).toBe("Task pills in chat");
+    expect(document.querySelector(".demo-zoom img")?.getAttribute("alt")).toBe("Task pills in chat");
+    closeDemo();
+    document.body.replaceChildren();
+  });
+
+  // Only the release being cut bundles images: its notes must give every feature bullet one.
+  const releases = import.meta.glob<string>("../../docs/releases/*.md", { query: "?raw", eager: true, import: "default" });
+  const bundled = BUNDLED_CAPTURES.version;
+  it.skipIf(!bundled)("the bundled release's notes give every feature bullet its own capture", () => {
+    const text = releases[`../../docs/releases/v${bundled}.md`];
+    expect(text, `docs/releases/v${bundled}.md`).toBeTruthy();
+    const whatsNew = text.split("## What's new")[1] ?? "";
+    const missing = notesParts(whatsNew)
+      .filter((p) => p.section !== null && !/^fixes$/i.test(p.section.trim()))
+      .flatMap((p) => p.body.split("\n").filter((l) => /^\s*- /.test(l)))
+      .filter((line) => {
+        const id = [...line.matchAll(DEMO_MARK)].pop()?.[1];
+        return !id || !BUNDLED_CAPTURES.images.some((i) => i.id === id);
+      });
+    expect(missing).toEqual([]);
+    const ids = BUNDLED_CAPTURES.images.map((i) => i.id);
+    expect(new Set(ids).size).toBe(ids.length);
   });
 });
 
@@ -121,14 +191,14 @@ describe("pencil artwork", () => {
     expect([...art.querySelectorAll("svg text")].map(label => label.textContent)).toEqual(["Maya", "Jon"]);
     expect(art.getAttribute("aria-label")).toContain("live, each with their own pointer and name");
   });
-  it("gives every section an inline deterministic banner, including new headings", () => {
+  it("gives known historical sections deterministic art without repeating a fallback for unknown headings", () => {
     const keys = notesParts(WHATS_NEW_NOTES).map(p => p.section).filter(Boolean);
     const shownNotes = shown(WHATS_NEW_NOTES);
-    const banners = [...shownNotes.querySelectorAll(".section-banner svg")];
+    const banners = [...shownNotes.querySelectorAll(".section-banner > *")];
     expect(banners).toHaveLength(keys.length);
     const themes = ["agents-and-chat", "tasks-and-the-board", "memory", "stop-everything", "1password", "shared-canvases", "more", "fixes"];
     expect(new Set(themes.map(key => sectionBanner(key)!.innerHTML)).size).toBe(themes.length);
-    for (const key of ["agents-and-chat", "tasks-and-the-board", "memory", "stop-everything", "1password", "shared-canvases", "more", "fixes", "future-heading", "constructor", ""]) {
+    for (const key of ["agents-and-chat", "tasks-and-the-board", "stop-everything", "1password", "shared-canvases", "more", "fixes"]) {
       const first = sectionBanner(key)!;
       expect(first).not.toBeNull();
       expect(first.querySelector("svg")?.getAttribute("viewBox")).toBe("0 0 560 80");
@@ -136,9 +206,10 @@ describe("pencil artwork", () => {
       expect(first.innerHTML).toBe(sectionBanner(key)!.innerHTML);
       expect(first.querySelectorAll("svg > g").length).toBeGreaterThan(2);
     }
+    for (const key of ["future-heading", "constructor", ""]) expect(sectionBanner(key)).toBeNull();
   });
 
-  it.each(["agent-terminal", "task-canvases", "memory", "env-backup", "shared-canvas"])("draws %s with the same seeded graphite pencil", id => {
+  it.each(["agent-terminal", "task-canvases", "env-backup", "shared-canvas"])("draws %s with the same seeded graphite pencil", id => {
     const art = demo(id)!;
     expect(art.getAttribute("aria-label")).toBeTruthy();
     expect(art.querySelectorAll("svg > g").length).toBeGreaterThan(2);

@@ -90,9 +90,29 @@ pub struct Rooms {
 #[derive(Serialize)]
 pub struct RoomView {
     pub online: bool,
+    /// The host is no longer in the room's organization: the room stays offline until Yoke starts again.
+    pub cut_off: bool,
     pub hold: bool,
     pub members: Vec<Member>,
     pub held: Vec<Held>,
+}
+
+/// One of the host's project rooms on the relay, and the project on this Mac it serves, if any.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct OwnedRoomView {
+    pub room: String,
+    /// Milliseconds since the epoch.
+    pub created: u64,
+    pub project: Option<String>,
+    /// The project's name, when it is still on this Mac.
+    pub name: Option<String>,
+}
+
+/// The host's project rooms, oldest first, and how many they may have.
+#[derive(Debug, Serialize)]
+pub struct OwnedRoomsView {
+    pub rooms: Vec<OwnedRoomView>,
+    pub quota: u32,
 }
 
 impl Rooms {
@@ -231,13 +251,118 @@ impl Rooms {
         }
         let base = self.relay.clone();
         let shown = self.threads.load(project).map_err(|e| e.to_string())?.len();
-        let org = signed_in_org()?;
-        let id = relay::create(&base, &relay::clerk_token(), &org)?;
+        let picked = signed_in_org()?;
+        let (id, org) = relay::share_project(&base, &relay::clerk_token(), picked.as_deref())?;
         let h = HostRoom::new(&self.dir, room::new_room(project, &base, &id, &org, shown))
             .map_err(|e| e.to_string())?;
         self.start(h);
         self.view(project)
             .ok_or_else(|| "the room didn't start".into())
+    }
+
+    /// The signed-in person's project rooms on the relay (phone links aren't listed: they don't
+    /// count against the limit), each with the project here it serves.
+    pub fn owned(&self) -> Result<OwnedRoomsView, String> {
+        let list = relay::owned_rooms(&self.relay, &relay::clerk_token())?;
+        let here = self.here();
+        let projects = self
+            .bridge
+            .store()
+            .load_projects()
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let rooms = list
+            .rooms
+            .into_iter()
+            .filter(|r| r.kind == "project")
+            .map(|r| {
+                let project = here.get(&r.room).cloned();
+                let name = project
+                    .as_ref()
+                    .and_then(|p| projects.iter().find(|x| x.id == *p))
+                    .map(|p| p.name.clone());
+                OwnedRoomView {
+                    room: r.room,
+                    created: r.created,
+                    project,
+                    name,
+                }
+            })
+            .collect();
+        Ok(OwnedRoomsView {
+            rooms,
+            quota: list.quota,
+        })
+    }
+
+    /// Delete one of the host's rooms on the relay for good (its guests are cut off and its
+    /// links stop working), then forget it here: its project can open a new room.
+    pub fn delete(&self, room: &str) -> Result<(), String> {
+        relay::delete_room(&self.relay, &relay::clerk_token(), room)?;
+        self.forget(room);
+        Ok(())
+    }
+
+    /// Stop and forget the room with relay id `room`, live or saved, on this Mac.
+    fn forget(&self, room: &str) {
+        let _one = self.creating.lock().unwrap_or_else(|e| e.into_inner());
+        let project = self.here().remove(room);
+        let ours = |l: &Live| l.room.lock().unwrap_or_else(|e| e.into_inner()).room.room == room;
+        // Closed or not: the room's own thread may have taken the 4005 and closed it first.
+        let mut live = self.live.lock().unwrap();
+        let held: Vec<String> = live
+            .iter()
+            .filter(|(_, l)| ours(l))
+            .map(|(p, _)| p.clone())
+            .collect();
+        let stopped: Vec<Live> = held.iter().filter_map(|p| live.remove(p)).collect();
+        drop(live);
+        for l in &stopped {
+            l.stop.store(true, Ordering::Relaxed);
+            let closed = l.room.lock().unwrap_or_else(|e| e.into_inner()).close();
+            if let Err(e) = closed {
+                eprintln!("yoke: forgetting a deleted room: {e}");
+            }
+        }
+        if stopped.is_empty() {
+            if let Some(p) = &project {
+                if let Ok(Some(h)) = HostRoom::load(&self.dir, p) {
+                    if h.room.room == room {
+                        if let Err(e) = std::fs::remove_file(room::path(&self.dir, p)) {
+                            eprintln!("yoke: forgetting a deleted room: {e}");
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(n) = self.notify.get() {
+            for p in project.iter().chain(&held) {
+                n(p);
+            }
+        }
+    }
+
+    /// The rooms this Mac holds, live or saved, by relay id: the project each serves.
+    fn here(&self) -> HashMap<String, String> {
+        let mut here = HashMap::new();
+        if let Ok(entries) = std::fs::read_dir(self.dir.join("rooms")) {
+            for e in entries.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if let Some(project) = name.strip_suffix(".json") {
+                    if let Ok(Some(h)) = HostRoom::load(&self.dir, project) {
+                        here.insert(h.room.room.clone(), project.to_string());
+                    }
+                }
+            }
+        }
+        for (project, l) in self.live.lock().unwrap().iter() {
+            let h = l.room.lock().unwrap_or_else(|e| e.into_inner());
+            if !h.is_closed() {
+                here.insert(h.room.room.clone(), project.clone());
+            }
+        }
+        here
     }
 
     fn live(&self, project: &str) -> Option<LiveHandles> {
@@ -254,6 +379,7 @@ impl Rooms {
         }
         Some(RoomView {
             online: online.load(Ordering::Relaxed),
+            cut_off: h.is_cut_off(),
             hold: h.room.hold,
             members: h.room.members.clone(),
             held: h.room.held.clone(),
@@ -288,12 +414,17 @@ impl Rooms {
 
     /// A single-use invite link for the room (it carries the room key), opening on
     /// `bead`'s card when given.
-    pub fn invite(&self, project: &str, bead: Option<&str>) -> Result<String, String> {
+    pub fn invite(
+        &self,
+        project: &str,
+        bead: Option<&str>,
+        role: crate::room::RoomRole,
+    ) -> Result<String, String> {
         if let Some(b) = bead {
             crate::beads::check_bead_id(b).map_err(|e| e.to_string())?;
         }
         self.with(project, |h, _, api| {
-            let link = api.invite().and_then(|(id, secret)| {
+            let link = api.invite(role).and_then(|(id, secret)| {
                 h.add_invite(&id);
                 room::invite_link_on(&h.room, &secret, bead)
             });
@@ -366,29 +497,15 @@ fn shut_saved(dir: &Path, relay: &str, mut h: HostRoom) -> Result<(), String> {
     }
 }
 
-/// The organization the signed-in person picked at sign-in: a room belongs to one.
-fn signed_in_org() -> Result<String, String> {
+/// The organization the signed-in person picked at sign-in, if any; sharing makes them one otherwise.
+fn signed_in_org() -> Result<Option<String>, String> {
     org_of(crate::auth::person().map_err(|e| e.to_string())?)
 }
 
-/// A person on no team yet can't fix that themselves: the team's owner adds their
-/// sign-in email, then a fresh sign-in offers the team to pick.
-fn org_of(p: Option<crate::auth::Person>) -> Result<String, String> {
+fn org_of(p: Option<crate::auth::Person>) -> Result<Option<String>, String> {
     match p {
-        None => Err("Sign in first to open a room.".into()),
-        Some(p) => match p.org.filter(|o| !o.is_empty()) {
-            Some(org) => Ok(org),
-            None => {
-                let who = if p.email.is_empty() {
-                    "the email you signed in with".to_string()
-                } else {
-                    p.email
-                };
-                Err(format!(
-                    "You're signed in, but not on a team yet. Ask the team's owner to add {who} to the team, then sign out, sign in again and pick the team."
-                ))
-            }
-        },
+        None => Err("Sign in first to share this project.".into()),
+        Some(p) => Ok(p.org.filter(|o| !o.is_empty())),
     }
 }
 
@@ -432,18 +549,14 @@ mod tests {
     }
 
     #[test]
-    fn a_person_on_no_team_is_told_who_to_ask_and_with_which_email() {
-        assert_eq!(org_of(Some(person(Some("org_1")))).unwrap(), "org_1");
+    fn sharing_needs_a_sign_in_but_not_an_organization() {
+        assert_eq!(
+            org_of(Some(person(Some("org_1")))).unwrap().as_deref(),
+            Some("org_1")
+        );
         for org in [None, Some("")] {
-            let e = org_of(Some(person(org))).unwrap_err();
-            assert!(e.contains("Ask the team's owner"), "{e}");
-            assert!(e.contains("ada@example.com"), "{e}");
-            assert!(e.contains("sign in again"), "{e}");
+            assert_eq!(org_of(Some(person(org))).unwrap(), None);
         }
-        let mut no_email = person(None);
-        no_email.email.clear();
-        let e = org_of(Some(no_email)).unwrap_err();
-        assert!(e.contains("add the email you signed in with"), "{e}");
         assert!(org_of(None).unwrap_err().contains("Sign in first"));
     }
 
@@ -459,6 +572,7 @@ mod tests {
             chief: String::new(),
             subtitle: String::new(),
             remote_agent: None,
+            improving: false,
         }
     }
 
@@ -509,6 +623,70 @@ mod tests {
             "the room was never deleted"
         );
         r.halt();
+    }
+
+    #[test]
+    fn a_deleted_room_is_forgotten_here_whether_live_or_saved() {
+        let d = tempfile::tempdir().unwrap();
+        let r = rooms(d.path());
+        let p = r
+            .bridge
+            .store()
+            .add_project(
+                "P",
+                "/f",
+                KitchenRef {
+                    host: "local".into(),
+                    name: "k".into(),
+                },
+            )
+            .unwrap();
+        HostRoom::new(
+            d.path(),
+            room::new_room(&p.id, NOWHERE, "live-room", "t", 0),
+        )
+        .unwrap();
+        r.create(&p.id).unwrap();
+        HostRoom::new(d.path(), room::new_room("Q", NOWHERE, "saved-room", "t", 0)).unwrap();
+        HostRoom::new(d.path(), room::new_room("K", NOWHERE, "kept-room", "t", 0)).unwrap();
+        assert_eq!(r.here().len(), 3);
+
+        r.forget("live-room");
+        assert!(!r.running(&p.id), "its connection stops");
+        assert!(r.view(&p.id).is_none());
+        assert!(!room::path(d.path(), &p.id).exists());
+        r.forget("saved-room");
+        assert!(!room::path(d.path(), "Q").exists());
+        r.forget("no-such-room");
+        assert!(room::path(d.path(), "K").exists(), "another room is kept");
+        // Its project can open a new room.
+        assert_eq!(r.here().into_values().collect::<Vec<_>>(), ["K"]);
+
+        // The room's own thread took the 4005 first and closed it: the delete still stops it.
+        HostRoom::new(
+            d.path(),
+            room::new_room(&p.id, NOWHERE, "second-room", "t", 0),
+        )
+        .unwrap();
+        r.create(&p.id).unwrap();
+        let (old, _, _) = r.live(&p.id).unwrap();
+        old.lock().unwrap().close().unwrap();
+        r.forget("second-room");
+        assert!(
+            !r.running(&p.id),
+            "a room closed by its thread is stopped too"
+        );
+        // A late second close of that room leaves the project's next room alone.
+        HostRoom::new(
+            d.path(),
+            room::new_room(&p.id, NOWHERE, "third-room", "t", 0),
+        )
+        .unwrap();
+        old.lock().unwrap().close().unwrap();
+        assert!(
+            room::path(d.path(), &p.id).exists(),
+            "the newer room's record is kept"
+        );
     }
 
     #[test]

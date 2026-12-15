@@ -1,9 +1,9 @@
 # Schedule silence while a swarm is suspended
 
-Yoke delegates suspension to Kitchen. It does not own a second scheduler.
+Yoke delegates suspension to the swarm runtime. It does not own a second scheduler.
 The regression `suspend_keeps_stub_schedules_silent_until_resume_with_a_fake_clock`
 in `src-tauri/src/stop.rs` drives the real `Stop` and `KitchenBridge` paths against
-an executable contract double in a temporary directory. No real kitchen, agent,
+an executable contract double in a temporary directory. No real swarm, agent,
 socket, or supervisor is opened, suspended or resumed.
 
 The control fires a scheduled job before Stop. Stop must send
@@ -13,8 +13,8 @@ another firing. Resume must send
 not a burst of missed jobs, and normal cadence continues. A captured suspended-state response checks
 that the retired “Schedules may still run” disclaimer field is absent from core state.
 
-The double verifies Yoke's integration with the suspension contract, not Kitchen's
-scheduler implementation. The implementation evidence is Kitchen revision
+The double verifies Yoke's integration with the suspension contract, not the runtime's
+scheduler implementation. The implementation evidence is swarm runtime revision
 `a3ee9e603e255f729c3a68f4292916bd529014ed`:
 
 - [Suspend handling](https://github.com/drodio/kitchen-plow/blob/a3ee9e603e255f729c3a68f4292916bd529014ed/src/supervisor.rs#L1164)

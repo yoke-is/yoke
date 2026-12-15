@@ -241,17 +241,36 @@ pub fn open(b: &KitchenBridge, folder: &str) -> BResult<Project> {
 /// a new one. Never a kitchen in another folder, so each project gets its own sous.
 /// A folder without beads gets them. `name` blank: the folder's name.
 pub fn open_named(b: &KitchenBridge, folder: &str, name: &str) -> BResult<Project> {
+    open_named_on(b, LOCAL, folder, name)
+}
+
+pub fn open_named_on(b: &KitchenBridge, host: &str, folder: &str, name: &str) -> BResult<Project> {
+    let _guard = b.swarm_lock();
     if !folder.starts_with('/') {
         return Err(crate::bridge::BridgeError::Invalid(
             "the project's folder must be an absolute path".into(),
         ));
     }
-    let kitchen = ensure_kitchen(b, folder)?;
-    // A kitchen already added (by an earlier try, or found running at launch) isn't added twice.
+    let kitchen = ensure_kitchen_on(b, host, folder).map_err(|e| {
+        eprintln!("yoke: preparing project swarm: {e}");
+        let detail = e.to_string();
+        let message = if detail.contains("logged-in desktop session") || detail.contains("bootstrap") {
+            "Could not prepare this project's swarm. Log in to the selected Mac's desktop as its SSH account, then retry."
+        } else {
+            "Could not prepare this project's swarm. Check its folder and setup, then retry."
+        };
+        crate::bridge::BridgeError::Failed(message.into())
+    })?;
+    let folder = if host == LOCAL {
+        folder
+    } else {
+        kitchen.cwd.as_deref().unwrap_or(folder)
+    };
+    // An earlier add of this folder is idempotent; stale shared routing is not a folder identity.
     let projects = b.store().load_projects()?.unwrap_or_default();
     if let Some(p) = projects
         .into_iter()
-        .find(|p| p.kitchen.host == LOCAL && p.kitchen.name == kitchen.name)
+        .find(|p| p.kitchen.host == host && same_project_folder(host, &p.folder, folder))
     {
         return Ok(p);
     }
@@ -265,7 +284,7 @@ pub fn open_named(b: &KitchenBridge, folder: &str, name: &str) -> BResult<Projec
         &name,
         folder,
         KitchenRef {
-            host: LOCAL.into(),
+            host: host.into(),
             name: kitchen.name,
         },
     )?;
@@ -277,7 +296,7 @@ pub fn open_named(b: &KitchenBridge, folder: &str, name: &str) -> BResult<Projec
         &p.id,
         crate::store::ActionKind::Added,
         format!(
-            "Added {} with its own Concierge in {}{}.",
+            "Added {} with its own swarm in {}{}.",
             p.name,
             folder,
             beads.words()
@@ -333,6 +352,159 @@ pub fn ensure_beads(b: &KitchenBridge, p: &Project) -> Beads {
         (Ok(false), Ok(false)) => Beads::Failed,
         _ => Beads::Unknown,
     }
+}
+
+/// Edit metadata without routing a project back through another swarm.
+pub fn edit_project(
+    b: &KitchenBridge,
+    id: &str,
+    name: &str,
+    subtitle: Option<&str>,
+    folder: Option<&str>,
+) -> BResult<Project> {
+    let _guard = b.swarm_lock();
+    if folder.is_some_and(|f| f.trim().is_empty()) && !b.store().get_project(id)?.folder.is_empty()
+    {
+        return Err(crate::bridge::BridgeError::Invalid(
+            "Pick the project's folder.".into(),
+        ));
+    }
+    let before = b.store().get_project(id)?;
+    if let Some(folder) = folder.filter(|f| f.trim() != before.folder) {
+        if !folder.trim().starts_with('/') {
+            return Err(crate::bridge::BridgeError::Invalid(
+                "The project folder must be an absolute path.".into(),
+            ));
+        }
+        let all = b.store().load_projects()?.unwrap_or_default();
+        if all.iter().any(|p| {
+            p.id != id
+                && p.kitchen.host == before.kitchen.host
+                && same_project_folder(&before.kitchen.host, &p.folder, folder.trim())
+        }) {
+            return Err(crate::bridge::BridgeError::Invalid("Another project already uses that folder. Choose a separate folder for this swarm.".into()));
+        }
+    }
+    let mut moved = false;
+    let project = b.store().modify_project(id, |p| {
+        p.name = name.trim().into();
+        if let Some(subtitle) = subtitle {
+            p.subtitle = subtitle.trim().into();
+        }
+        if let Some(folder) = folder {
+            if p.folder != folder.trim() {
+                p.folder = folder.trim().into();
+                p.kitchen.name.clear();
+                moved = true;
+            }
+        }
+    })?;
+    if moved {
+        b.swarm_pending(id, true);
+        b.swarm_failed(id, false);
+        let logged = crate::team::log(
+            b,
+            id,
+            crate::store::ActionKind::OwnTeam,
+            format!(
+                "Selected {} for {}'s independent swarm; setup is pending.",
+                project.folder, project.name
+            ),
+            Some(before.kitchen.clone()),
+            project.kitchen.clone(),
+        );
+        match logged {
+            Ok(action) => b.store().dismiss(&action.id)?,
+            Err(error) => {
+                b.store().modify_project(id, |p| {
+                    p.folder = before.folder;
+                    p.kitchen = before.kitchen;
+                })?;
+                return Err(error);
+            }
+        }
+    }
+    Ok(project)
+}
+
+pub(crate) fn same_project_folder(host: &str, a: &str, b: &str) -> bool {
+    if host != LOCAL {
+        return Path::new(a.trim_end_matches('/')) == Path::new(b.trim_end_matches('/'));
+    }
+    let canonical = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
+    canonical(a) == canonical(b)
+}
+
+pub(crate) fn remote_folder(b: &KitchenBridge, host: &str, folder: &str) -> BResult<String> {
+    let out = b.ssh(
+        host,
+        &format!("cd -- {} && pwd -P", crate::quote::sh_quote(folder)),
+        Duration::from_secs(30),
+    )?;
+    if !out.success() {
+        return Err(crate::bridge::BridgeError::Invalid(
+            "Choose an existing folder on the project's Mac.".into(),
+        ));
+    }
+    let path = out.stdout.trim_end_matches('\n');
+    if !path.starts_with('/') || path.contains('\n') {
+        return Err(crate::bridge::BridgeError::Invalid(
+            "Could not resolve the project's folder.".into(),
+        ));
+    }
+    Ok(path.to_string())
+}
+
+/// Resolve only a swarm in this project's folder, on the selected Mac.
+pub fn ensure_kitchen_on(b: &KitchenBridge, host: &str, folder: &str) -> BResult<KitchenInfo> {
+    if host == LOCAL {
+        return ensure_kitchen(b, folder);
+    }
+    let folder = if folder == "/" {
+        folder
+    } else {
+        folder.trim_end_matches('/')
+    };
+    let listed = b.list_kitchens(host)?;
+    let matches = |k: &KitchenInfo, path: &str| {
+        k.running
+            && k.cwd
+                .as_deref()
+                .is_some_and(|cwd| (cwd == "/" && path == "/") || cwd.trim_end_matches('/') == path)
+    };
+    if let Some(k) = listed.iter().find(|k| matches(k, folder)) {
+        return Ok(k.clone());
+    }
+    let canonical = remote_folder(b, host, folder)?;
+    let canonical = canonical.as_str();
+    if let Some(k) = listed.into_iter().find(|k| matches(k, canonical)) {
+        return Ok(k);
+    }
+    let same_folder = |ks: Vec<KitchenInfo>| ks.into_iter().find(|k| matches(k, canonical));
+    let out = b.run(
+        host,
+        Some(canonical),
+        &[
+            "kitchen".into(),
+            "open".into(),
+            "--detach".into(),
+            "--no-wait".into(),
+        ],
+        Duration::from_secs(120),
+    )?;
+    if !out.success() {
+        return Err(crate::bridge::BridgeError::Failed(
+            "Could not start this project's swarm on its Mac.".into(),
+        ));
+    }
+    until_listed(LISTED_TRIES, LISTED_PAUSE, || {
+        Ok(same_folder(b.list_kitchens(host)?))
+    })?
+    .ok_or_else(|| {
+        crate::bridge::BridgeError::Failed(
+            "The project's swarm started but is not available yet.".into(),
+        )
+    })
 }
 
 /// The running kitchen whose folder is `folder`, starting one there when none runs.
@@ -566,20 +738,84 @@ fn place(dir: &Path, name: &str, data: &[u8]) -> Result<String, String> {
     Ok(to.display().to_string())
 }
 
-pub fn install_kitchen(dir: &Path) -> Result<String, String> {
-    let asset = format!("kitchen-darwin-{}", arch("arm64", "x86_64"));
+/// Choose for the destination Mac, never for the main Mac running Yoke.
+fn kitchen_asset_for(target_arch: &str) -> Result<&'static str, String> {
+    match target_arch {
+        "arm64" | "aarch64" => Ok("kitchen-darwin-arm64"),
+        "x86_64" => Ok("kitchen-darwin-x86_64"),
+        _ => Err("unsupported worker Mac architecture".into()),
+    }
+}
+
+fn verified_kitchen_bytes(asset: &str, sums: &str, bin: Vec<u8>) -> Result<Vec<u8>, String> {
+    let want = sum_for(sums, asset)
+        .ok_or_else(|| format!("The swarm runtime's release lists no {asset}"))?;
+    if sha256(&bin) != want {
+        return Err(format!("{asset} doesn't match its signed checksum"));
+    }
+    Ok(bin)
+}
+
+/// Fetch a destination-specific executable only after authenticating its checksum manifest.
+/// Callers can then transfer these verified bytes through the existing SSH bridge.
+pub(crate) fn kitchen_binary_for(target_arch: &str) -> Result<Vec<u8>, String> {
+    let asset = kitchen_asset_for(target_arch)?;
     let sums = signed_sums(
         &get(&format!("{KITCHEN_RELEASES}/SHA256SUMS"))?,
         &String::from_utf8_lossy(&get(&format!("{KITCHEN_RELEASES}/SHA256SUMS.minisig"))?),
     )?;
-    let want = sum_for(&sums, &asset)
-        .ok_or(format!("The swarm runtime's release lists no {asset}"))?
-        .to_string();
     let bin = get(&format!("{KITCHEN_RELEASES}/{asset}"))?;
-    if sha256(&bin) != want {
-        return Err(format!("{asset} doesn't match its signed checksum"));
+    verified_kitchen_bytes(asset, &sums, bin)
+}
+
+pub fn install_kitchen(dir: &Path) -> Result<String, String> {
+    place(dir, "kitchen", &kitchen_binary_for(std::env::consts::ARCH)?)
+}
+
+/// Read CPU types directly: lipo is a developer-tools shim on some people's Macs.
+fn macho_supports(bytes: &[u8], target_arch: &str) -> bool {
+    let cpu = match target_arch {
+        "arm64" | "aarch64" => 0x0100000c,
+        "x86_64" => 0x01000007,
+        _ => return false,
+    };
+    let Some(magic) = bytes.get(..4) else {
+        return false;
+    };
+    let word = |at: usize, little: bool| -> Option<u32> {
+        let raw: [u8; 4] = bytes.get(at..at + 4)?.try_into().ok()?;
+        Some(if little {
+            u32::from_le_bytes(raw)
+        } else {
+            u32::from_be_bytes(raw)
+        })
+    };
+    let (little, stride) = match magic {
+        [0xca, 0xfe, 0xba, 0xbe] => (false, 20),
+        [0xbe, 0xba, 0xfe, 0xca] => (true, 20),
+        [0xca, 0xfe, 0xba, 0xbf] => (false, 32),
+        [0xbf, 0xba, 0xfe, 0xca] => (true, 32),
+        [0xcf, 0xfa, 0xed, 0xfe] => return bytes.len() >= 32 && word(4, true) == Some(cpu),
+        [0xfe, 0xed, 0xfa, 0xcf] => return bytes.len() >= 32 && word(4, false) == Some(cpu),
+        _ => return false,
+    };
+    let Some(count) = word(4, little) else {
+        return false;
+    };
+    count > 0
+        && count <= 64
+        && bytes.len() >= 8 + count as usize * stride
+        && (0..count as usize).any(|i| word(8 + i * stride, little) == Some(cpu))
+}
+
+/// The signed app bundle supplies tmux, never an arbitrary PATH executable.
+pub(crate) fn worker_tmux_for(target_arch: &str) -> Result<Vec<u8>, String> {
+    let path = bundled_tmux().ok_or("this build has no bundled session host")?;
+    let bytes = std::fs::read(path).map_err(|_| "couldn't read the bundled session host")?;
+    if !macho_supports(&bytes, target_arch) {
+        return Err("this build has no session host for the worker's architecture".into());
     }
-    place(dir, "kitchen", &bin)
+    Ok(bytes)
 }
 
 /// bd's tarball for this Mac, named in its `checksums.txt`.
@@ -621,6 +857,60 @@ fn tempfile_dir() -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bundled_worker_architectures_are_read_without_launching_developer_tools() {
+        let mut fat = vec![0u8; 48];
+        fat[..4].copy_from_slice(&[0xca, 0xfe, 0xba, 0xbe]);
+        fat[4..8].copy_from_slice(&2u32.to_be_bytes());
+        fat[8..12].copy_from_slice(&0x0100000cu32.to_be_bytes());
+        fat[28..32].copy_from_slice(&0x01000007u32.to_be_bytes());
+        for arch in ["arm64", "aarch64", "x86_64"] {
+            assert!(super::macho_supports(&fat, arch));
+        }
+        assert!(!super::macho_supports(&fat[..47], "arm64"));
+        assert!(!super::macho_supports(&fat, "other"));
+        let mut thin = vec![0u8; 32];
+        thin[..4].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe]);
+        thin[4..8].copy_from_slice(&0x0100000cu32.to_le_bytes());
+        assert!(super::macho_supports(&thin, "arm64"));
+        assert!(!super::macho_supports(&thin, "x86_64"));
+        assert!(!super::macho_supports(b"invalid", "arm64"));
+    }
+    #[test]
+    fn worker_engine_asset_uses_the_destination_architecture() {
+        assert_eq!(
+            super::kitchen_asset_for("arm64").unwrap(),
+            "kitchen-darwin-arm64"
+        );
+        assert_eq!(
+            super::kitchen_asset_for("aarch64").unwrap(),
+            "kitchen-darwin-arm64"
+        );
+        assert_eq!(
+            super::kitchen_asset_for("x86_64").unwrap(),
+            "kitchen-darwin-x86_64"
+        );
+        assert!(super::kitchen_asset_for("$(uname)").is_err());
+    }
+
+    #[test]
+    fn worker_engine_bytes_must_match_the_exact_manifest_entry() {
+        let bytes = b"fake signed engine".to_vec();
+        let sums = format!("{}  kitchen-darwin-arm64\n", super::sha256(&bytes));
+        assert_eq!(
+            super::verified_kitchen_bytes("kitchen-darwin-arm64", &sums, bytes.clone()).unwrap(),
+            bytes
+        );
+        assert!(
+            super::verified_kitchen_bytes("kitchen-darwin-x86_64", &sums, bytes.clone()).is_err()
+        );
+        assert!(super::verified_kitchen_bytes(
+            "kitchen-darwin-arm64",
+            &sums,
+            b"corrupted".to_vec()
+        )
+        .is_err());
+    }
 
     #[test]
     fn sign_in_finds_the_claude_add_agent_found_outside_the_usual_folders() {
@@ -785,6 +1075,24 @@ mod tests {
         assert_eq!(kitchen_in(&ks, &folder, true).unwrap().name, "site");
         let other = d.path().join("other");
         assert_eq!(kitchen_in(&ks, other.to_str().unwrap(), false), None);
+    }
+
+    #[test]
+    fn remote_add_uses_its_folder_swarm_without_reusing_a_local_project() {
+        let rig = crate::bridge::tests::Rig::new();
+        let local = open_named(&rig.bridge, "/work/chef", "Local").unwrap();
+        let remote = open_named_on(&rig.bridge, "box", "/work/chef", "Remote").unwrap();
+        assert_ne!(remote.id, local.id);
+        assert_eq!(remote.kitchen.host, "box");
+        assert_eq!(remote.kitchen.name, "chef");
+        assert_eq!(
+            open_named_on(&rig.bridge, "box", "/work/chef", "Again").unwrap(),
+            remote
+        );
+        assert!(!rig
+            .calls()
+            .iter()
+            .any(|call| call.first().is_some_and(|c| c == "open" || c == "close")));
     }
 
     #[test]

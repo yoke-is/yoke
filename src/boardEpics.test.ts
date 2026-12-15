@@ -57,15 +57,27 @@ describe("the board's layout", () => {
     expect([...el.querySelectorAll(".card")].map((c) => c.getAttribute("data-bead-id")).sort()).toEqual(["e-1.1", "e-1.2", "e-1.3"]);
   });
 
+  it("puts a task card's pill first, then what it waits on, then its title", async () => {
+    const blocked = { ...beads[0], id: "e-1.4", title: "Ship it", parent: "e-1", labels: ["blocked"] };
+    const el = boardView(room, vi.fn(async () => [epic, blocked]) as never, true);
+    await vi.waitFor(() => expect(el.querySelector('.card[data-bead-id="e-1.4"]')).not.toBeNull());
+    const card = el.querySelector('.card[data-bead-id="e-1.4"]')!;
+    expect([...card.children].map((c) => c.className)).toEqual(["s", "why", "t"]);
+  });
+
   it("marks an epic as one and draws its mini board, a placeholder for each empty column", async () => {
     const el = boardView(room, vi.fn(async () => [epic, ...kids]) as never, true);
     await vi.waitFor(() => expect(el.querySelector(".epic")).not.toBeNull());
     const card = el.querySelector(".epic")!;
-    expect(card.querySelector(".kind")!.textContent).toBe("Epic");
+    // No 'Epic' header line: its pill comes first, then its title, and the pill says it's an epic.
+    expect(card.querySelector(".kind")).toBeNull();
+    expect([...card.children].filter((c) => !c.classList.contains("rank")).map((c) => c.className).slice(0, 2)).toEqual(["head", "t"]);
+    const pill = card.querySelector<HTMLElement>(".head .task-id-pill")!;
+    expect(pill.querySelector(".pill-id")!.textContent).toBe("epic-1");
     // Its layered icon in its status colour: a task under way, so on track.
-    const mark = card.querySelector<SVGElement>(".kind svg.epic-mark")!;
+    const mark = pill.querySelector<SVGElement>("svg.epic-mark")!;
     expect(mark.style.color).toBe("var(--ok, #2f9e5b)");
-    expect(card.querySelector(".kind")!.getAttribute("title")).toBe("Epic, on track");
+    expect(pill.title).toContain("Epic, on track");
     // A column per status, side by side; a bar per task stacked in it, a placeholder when empty.
     const cols = [...card.querySelectorAll(".epic-board .status-col")].map((g) => [g.className, g.querySelectorAll(".task-bar").length, g.querySelectorAll("i.no-tasks").length]);
     expect(cols).toEqual([
@@ -91,8 +103,8 @@ describe("the board's layout", () => {
     expect(el.querySelector(".epic.on")).toBeNull();
   });
 
-  it("draws the epic's mini board in its panel between the details and the comments; a bar opens its task", async () => {
-    const all = [epic, ...kids];
+  it("draws the epic's mini board in its panel between the details and the comments; a pill opens its task", async () => {
+    const all = [epic, ...kids.map((b) => ({ ...b, labels: [...b.labels, "size:S"] }))];
     const call = vi.fn(async (cmd: string, args?: { bead?: string }) =>
       cmd === "beads_list" ? all : cmd === "bead_show" ? { bead: all.find((b) => b.id === args!.bead), comments: [] } : null,
     );
@@ -104,11 +116,21 @@ describe("the board's layout", () => {
     const board = panel().querySelector(".epic-board")!;
     expect([...board.querySelectorAll(".col-name")].map((n) => n.textContent)).toEqual(["Backlog 0", "Blocked 0", "In progress 1", "Done 2"]);
     // After the description, before the comments.
-    const order = [...panel().children].map((c) => c.className || c.tagName);
-    expect(order.indexOf("desc")).toBeLessThan(order.indexOf("epic-board titled"));
-    expect(order.indexOf("epic-board titled")).toBeLessThan(order.indexOf("H3"));
-    const bar = board.querySelector<HTMLButtonElement>(".col-done button.task-bar")!;
-    expect(bar.getAttribute("aria-label")).toBe("Open e-1.1: Make the button blue");
+    const description = panel().querySelector('[data-task-section="description"]')!;
+    const comments = panel().querySelector('[data-task-section="comments"]')!;
+    expect(description).not.toBeNull(); expect(comments).not.toBeNull();
+    expect(description.compareDocumentPosition(board) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(board.compareDocumentPosition(comments) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const pill = board.querySelector<HTMLElement>(".col-done .task-id-pill")!;
+    expect(board.querySelectorAll(".task-id-pill")).toHaveLength(3);
+    expect(pill.textContent).toContain("task-1.1");
+    expect(pill.title).toContain("Make the button blue");
+    expect(pill.querySelector(".pill-size")?.textContent).toBe("S");
+    expect(pill.querySelector(".dot")).not.toBeNull();
+    expect(pill.querySelector(".prio")).not.toBeNull();
+    const bar = pill.querySelector<HTMLButtonElement>("button.pill-open")!;
+    expect(bar.getAttribute("aria-label")).toContain("task-1.1 · Open on the board");
+    expect(bar.getAttribute("aria-label")).toContain("Done");
     bar.click();
     await vi.waitFor(() => expect(panel().querySelector(".chip")?.querySelector(".pill-id")?.textContent).toBe("task-1.1"));
     // A task's panel has no mini board.
@@ -284,8 +306,9 @@ describe("epic rank", () => {
     const { el, writes } = setup([epic("e-a", 1), epic("e-b", 2), epic("e-c", 3), urgent]);
     await vi.waitFor(() => expect(order(el)).toHaveLength(3));
     expect(order(el)).toEqual(["#3 e-c", "#1 e-a", "#2 e-b"]);
-    expect(el.querySelector('[data-epic="e-c"] .p0-inside')?.textContent).toBe("P0 inside");
-    expect(el.querySelector('[data-epic="e-a"] .p0-inside')).toBeNull();
+    expect(el.querySelector('[data-epic="e-c"]')!.hasAttribute("data-p0")).toBe(true);
+    expect(el.querySelector('[data-epic="e-a"]')!.hasAttribute("data-p0")).toBe(false);
+    expect(el.querySelector(".p0-inside")).toBeNull();
     // The menu lists places in rank order, whatever the column shows first.
     el.querySelector<HTMLElement>('[data-epic="e-a"] .rank')!.click();
     expect([...el.querySelectorAll(".rank-menu button")].map((b) => b.textContent)).toEqual(["#1", "#2Epic e-b", "#3Epic e-c"]);

@@ -16,4 +16,8 @@
 .swarm-setup li { margin: 10px 0; }
 @media (max-width: 600px) { .swarm-branches { margin-left: 12px; padding-left: 20px; } .swarm-branches > li::before { left: -20px; width: 20px; } }
 
-.swarms .k-top h2, .swarms .k-tag, .swarm-add { display: flex; align-items: center; gap: 8px; }
+.swarms .k-tag, .swarm-add { display: flex; align-items: center; gap: 8px; }
+
+.app-bar .swarms-breadcrumb { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.app-bar .swarms-breadcrumb .breadcrumb-back { cursor: pointer; }
+.app-bar .swarms-breadcrumb .breadcrumb-back:hover { text-decoration: underline; }

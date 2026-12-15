@@ -1,6 +1,7 @@
 // Pure Memory view logic: Sparkle's moments → items, filters and the relationship graph. No DOM, no Tauri.
 import type { Bead } from "./boardLogic";
 import type { Turn } from "./thread";
+import catalog from "./memory/momentCatalog.json";
 
 /** A moment as Sparkle returns it, with `at` turned into epoch milliseconds by the core. */
 export interface Moment {
@@ -18,12 +19,20 @@ export interface Moment {
   message?: string | null;
 }
 
+export interface MomentFeedback {
+  action: number;
+  moment: string;
+  dismissed: boolean;
+  actor: string;
+  at: number;
+}
+
 /** What the core reports for a project's Memory view. */
 export type MemoryState =
   | { state: "off" }
   | { state: "no_key" }
   | { state: "error"; message: string }
-  | { state: "ready"; moments: Moment[]; missing?: string[]; reading?: boolean; notice?: string | null };
+  | { state: "ready"; moments: Moment[]; feedback?: MomentFeedback[]; missing?: string[]; reading?: boolean; notice?: string | null; key?: "own"; ask_agents?: boolean };
 
 export type Category = "decision" | "memory" | "action";
 /** Who stands behind an item: a person, an agent acting unasked, or nobody on record. */
@@ -33,6 +42,8 @@ export type Filter = "all" | "people" | "agents";
 export interface Item {
   id: string;
   category: Category;
+  /** Sparkle's moment kind, e.g. "gotcha"; "memory" for one saved with `bd remember`. */
+  kind: string;
   text: string;
   /** The human who defined it (its audit trail), or null for an agent unasked or nobody on record. */
   human: string | null;
@@ -63,12 +74,36 @@ export interface SavedMemory {
 }
 
 const ACTIONS = ["request.do", "work_item", "next_steps"];
+/** Yoke's catalog moments that ask for work; the rest are knowledge, shown like memories. */
+const ACTION_MOMENTS = ["approval_needed", "risky_action_flagged", "blocker", "bug_report", "feature_request"];
+const CATALOG = new Map(catalog.moments.filter((m) => m.enabled).map((m) => [m.name, m.label]));
 
 export function categoryOf(kind: string): Category | null {
   if (kind === "decision") return "decision";
   if (kind === "memory") return "memory";
-  return ACTIONS.includes(kind) ? "action" : null;
+  if (ACTIONS.includes(kind) || ACTION_MOMENTS.includes(kind)) return "action";
+  return CATALOG.has(kind) ? "memory" : null;
 }
+
+/** What a moment kind is called in Memory: the catalog's label, else Sparkle's built-in kind's. */
+export function kindLabel(kind: string): string {
+  if (kind === "decision") return "Decision";
+  if (kind === "action" || ACTIONS.includes(kind)) return "Action";
+  return CATALOG.get(kind) ?? "Memory";
+}
+
+/** A kind filter's key: Sparkle's three action kinds read as one, "Action". */
+export const kindKey = (kind: string): string => (ACTIONS.includes(kind) ? "action" : kind);
+
+/** The kinds `items` hold, as filter choices, in the order they first appear. */
+export function kindsIn(items: Item[]): { key: string; label: string }[] {
+  const out = new Map<string, string>();
+  for (const it of items) if (!out.has(kindKey(it.kind))) out.set(kindKey(it.kind), kindLabel(it.kind));
+  return [...out].map(([key, label]) => ({ key, label }));
+}
+
+/** Whether `item` shows under kind filter `kind` (null: every kind). */
+export const passesKind = (item: Item, kind: string | null): boolean => kind === null || kindKey(item.kind) === kind;
 
 /** Yoke names each turn's speaker `agent:<name>` or `person:<name>`. */
 export function sourceOf(key: string): "person" | "agent" {
@@ -114,7 +149,7 @@ export function memoryItems(moments: Moment[], known: Set<string>, filter: Filte
     const human = m.message ? (m.human ?? null) : said === "person" ? m.speaker.name : null;
     const source: Source = human ? "person" : m.message ? "agent" : "unknown";
     const via = said === "agent" ? m.speaker.name : null;
-    items.push({ id: m.id, category, text: headline(m), human, via, source, at: m.at, message: m.message ?? null, messageAt: m.at, turnIds: m.turn_ids, beads: refs(`${m.title ?? ""} ${m.text}`), origin: "found" });
+    items.push({ id: m.id, category, kind: m.kind, text: headline(m), human, via, source, at: m.at, message: m.message ?? null, messageAt: m.at, turnIds: m.turn_ids, beads: refs(`${m.title ?? ""} ${m.text}`), origin: "found" });
   }
   return withoutEchoes(items)
     .filter((it) => passes(it.source, filter))
@@ -194,6 +229,7 @@ export function savedItems(saved: SavedMemory[], known: Set<string>, filter: Fil
     .map((m): Item => ({
       id: `mem:${m.key}`,
       category: "memory",
+      kind: "memory",
       text: m.text,
       human: m.said?.by ?? null,
       via: null,
@@ -250,5 +286,5 @@ export function splitMemoryKeys(text: string, known: (key: string) => boolean = 
 export function missingNote(missing: string[] | undefined): string | null {
   if (!missing?.length) return null;
   const names = missing.map((k) => `"${k}"`).join(" and ");
-  return `Sparkle is missing these live custom moments in your organization: ${names}. Memory can show other moments while these are unavailable.`;
+  return `The Sparkle account Memory reads with has no ${names} finder switched on, so Sparkle won't find those here. Its other finds and your saved memories still show.`;
 }

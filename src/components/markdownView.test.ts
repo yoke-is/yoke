@@ -18,6 +18,15 @@ describe("links in chat messages", () => {
     links[0].click();
     expect(call).toHaveBeenLastCalledWith("open_url", { url: "https://github.com/yoke-is/yoke/pull/13" });
   });
+
+  it("open a bare domain such as yoke.is at its https address", async () => {
+    const { markdown } = await import("./markdownView");
+    const [p] = markdown("Live on yoke.is now.");
+    const a = p.querySelector<HTMLElement>("a");
+    expect([a?.textContent, a?.dataset.href]).toEqual(["yoke.is", "https://yoke.is"]);
+    a?.click();
+    expect(call).toHaveBeenLastCalledWith("open_url", { url: "https://yoke.is" });
+  });
 });
 
 describe("images in persisted chat Markdown", () => {
@@ -46,5 +55,31 @@ describe("images in persisted chat Markdown", () => {
     for (const src of ["https://tracker.test/a.png", "/private/tmp/a.png", "file:///etc/passwd", "data:image/svg+xml;base64,PHN2Zz4=", "javascript:alert(1)"]) {
       expect(markdown(`![Option](${src})`).some((p) => p.querySelector("img"))).toBe(false);
     }
+  });
+});
+
+it("groups adjacent labeled choices while keeping prose between separate groups", async () => {
+  const { markdown } = await import("./markdownView");
+  const image = (label: string) => `![${label}](data:image/png;base64,YQ==)`;
+  const nodes = markdown(image("A")+"\n\n"+image("B")+"\n\nWhy these differ.\n\n"+image("C"));
+  expect(nodes[0].className).toBe("image-choices");
+  expect(nodes[0].querySelectorAll(".message-image")).toHaveLength(2);
+  expect(nodes[0].textContent).toBe("AB");
+  expect(nodes[1].textContent).toBe("Why these differ.");
+  expect(nodes[2].className).toBe("message-media");
+});
+
+describe("Markdown tables", () => {
+  it("renders header and body cells with safe inline formatting and escaped pipes", async () => {
+    const { markdown } = await import("./markdownView");
+    const host = document.createElement("div");
+    host.append(...markdown("Summary:\n| Moment | Details |\n| :--- | ---: |\n| **Decision** | `a\\|b` |\n| <img src=x onerror=alert(1)> | [Read](https://example.test) |\n\nAfter."));
+    expect([...host.querySelectorAll("th")].map(e => e.textContent)).toEqual(["Moment", "Details"]);
+    expect(host.querySelectorAll("tbody tr")).toHaveLength(2);
+    expect(host.querySelector("td strong")?.textContent).toBe("Decision");
+    expect(host.querySelector("td code")?.textContent).toBe("a|b");
+    expect(host.querySelector("img")).toBeNull();
+    expect(host.querySelector("td a")?.getAttribute("data-href")).toBe("https://example.test");
+    expect(host.lastElementChild?.textContent).toBe("After.");
   });
 });

@@ -1,0 +1,175 @@
+// @vitest-environment happy-dom
+import { describe, expect, it } from "vitest";
+import { prepareSpeech, spokenRange, type SpokenParagraph } from "./prepare";
+
+/** A reply element built from HTML, shaped the way chat renders Markdown. */
+function reply(html: string): HTMLElement {
+  const el = document.createElement("div");
+  el.innerHTML = html;
+  document.body.replaceChildren(el);
+  return el;
+}
+
+/** Each spoken word, and the DOM text its range covers. */
+function words(p: SpokenParagraph): [string, string | null][] {
+  return [...p.text.matchAll(/\S+/g)].map((m) => [m[0], spokenRange(p, m.index, m.index + m[0].length)?.toString() ?? null]);
+}
+
+/** Words read straight from the page map back to exactly themselves (trailing separators the
+ *  speech text adds, like a list item's period, map to the word without them). */
+function expectWordsMapToThemselves(ps: SpokenParagraph[]) {
+  for (const p of ps) for (const [word, dom] of words(p)) expect(word.startsWith(dom ?? "\u0000"), `${word} -> ${dom}`).toBe(true);
+}
+
+const CODE_BLOCK = `<div class="code-block"><pre><code>npm install\nnpm test</code></pre><button class="code-copy">Copy code</button></div>`;
+
+describe("prepareSpeech", () => {
+  it("reads a plain paragraph and maps each word to its text", () => {
+    const ps = prepareSpeech(reply("<p>The build passed on the first try.</p>"));
+    expect(ps.map((p) => p.text)).toEqual(["The build passed on the first try."]);
+    expect(words(ps[0])).toEqual(ps[0].text.split(" ").map((w) => [w, w]));
+  });
+
+  it("speaks emphasis without its marks and maps words across element boundaries", () => {
+    const el = reply("<p>This is <strong>very</strong> import<em>ant</em>, really.</p>");
+    const [p] = prepareSpeech(el);
+    expect(p.text).toBe("This is very important, really.");
+    expect(words(p)).toEqual([["This", "This"], ["is", "is"], ["very", "very"], ["important,", "important,"], ["really.", "really."]]);
+    const very = spokenRange(p, 8, 12)!;
+    expect(very.startContainer).toBe(el.querySelector("strong")!.firstChild);
+    expect(very.startOffset).toBe(0);
+    expect(very.endOffset).toBe(4);
+  });
+
+  it("collapses whitespace and still maps words after it", () => {
+    const [p] = prepareSpeech(reply("<p>  one\n   two\tthree  </p>"));
+    expect(p.text).toBe("one two three");
+    expect(words(p)).toEqual([["one", "one"], ["two", "two"], ["three", "three"]]);
+  });
+
+  it("drops fenced code, says 'code omitted' and maps that phrase to the code", () => {
+    const el = reply(`<p>Run this:</p>${CODE_BLOCK}<p>Then restart.</p>`);
+    const ps = prepareSpeech(el);
+    expect(ps.map((p) => p.text)).toEqual(["Run this:", "Code omitted.", "Then restart."]);
+    expect(ps.map((p) => p.text).join(" ")).not.toMatch(/npm|Copy/);
+    const r = spokenRange(ps[1], 0, 4)!;
+    expect(r.toString()).toBe("npm install\nnpm test");
+    expect(spokenRange(ps[1], 5, 12)!.toString()).toBe("npm install\nnpm test");
+  });
+
+  it("replaces a bare link with its host and maps that phrase to the whole URL", () => {
+    const url = "https://github.com/yoke-is/yoke/pull/12?x=1";
+    const el = reply(`<p>See <a data-href="${url}">${url}</a> for details.</p>`);
+    const [p] = prepareSpeech(el);
+    expect(p.text).toBe("See link to github.com for details.");
+    const at = p.text.indexOf("link");
+    expect(spokenRange(p, at, at + "link to github.com".length)!.toString()).toBe(url);
+    expect(spokenRange(p, p.text.indexOf("github.com"), p.text.indexOf(" for"))!.toString()).toBe(url);
+    expect(spokenRange(p, p.text.indexOf("for"), p.text.indexOf("for") + 3)!.toString()).toBe("for");
+  });
+
+  it("drops www and keeps trailing punctuation out of a URL in plain text", () => {
+    const [p] = prepareSpeech(reply("<p>Docs live at https://www.example.org/docs. Read them.</p>"));
+    expect(p.text).toBe("Docs live at link to example.org. Read them.");
+    const at = p.text.indexOf("link");
+    expect(spokenRange(p, at, at + "link to example.org".length)!.toString()).toBe("https://www.example.org/docs");
+  });
+
+  it("reads a labelled link's label", () => {
+    const [p] = prepareSpeech(reply(`<p>Open <a data-href="https://yoke.is/pricing">the pricing page</a> now.</p>`));
+    expect(p.text).toBe("Open the pricing page now.");
+    expectWordsMapToThemselves([p]);
+  });
+
+  it("reads inline code as text, without its copy button", () => {
+    const el = reply(`<p>Run <span class="code-chip"><code>npm test</code><button class="code-copy">Copy</button></span> first.</p>`);
+    const [p] = prepareSpeech(el);
+    expect(p.text).toBe("Run npm test first.");
+    const r = spokenRange(p, 4, 12)!;
+    expect(r.toString()).toBe("npm test");
+    expect(r.startContainer).toBe(el.querySelector("code")!.firstChild);
+  });
+
+  it("skips a picture drawn with elements, like an image's reaction count", () => {
+    const ps = prepareSpeech(reply(`<p>Option A</p><div class="message-media"><button>Enlarge</button><span class="image-reactions" role="img" aria-label="1 thumbs up"><svg></svg><span>1</span></span><span class="media-caption">Option A</span></div>`));
+    expect(ps.map((p) => p.text)).toEqual(["Option A", "Option A"]);
+  });
+
+  it("reads list items as separate sentences, each word mapped to its item", () => {
+    const el = reply("<p>Shopping:</p><ul><li>Milk</li><li>Eggs and <strong>bread</strong></li><li>Done!</li></ul><ol start=\"3\"><li>Third</li></ol>");
+    const ps = prepareSpeech(el);
+    expect(ps.map((p) => p.text)).toEqual(["Shopping:", "Milk. Eggs and bread. Done!", "Third"]);
+    expectWordsMapToThemselves(ps);
+    const milk = spokenRange(ps[1], 0, 4)!;
+    expect(milk.startContainer).toBe(el.querySelector("li")!.firstChild);
+    // The period added between items maps to nothing on the page, so a range over it is empty.
+    expect(spokenRange(ps[1], 4, 5)).toBeNull();
+  });
+
+  it("reads table cells in order", () => {
+    const el = reply(`<div class="markdown-table"><table><thead><tr><th>Name</th><th>Size</th></tr></thead><tbody><tr><td>app</td><td>12 MB</td></tr></tbody></table></div>`);
+    const ps = prepareSpeech(el);
+    expect(ps.map((p) => p.text)).toEqual(["Name, Size. app, 12 MB"]);
+    expectWordsMapToThemselves(ps);
+  });
+
+  it("keeps emoji, counts in UTF-16 units and maps words after them", () => {
+    const el = reply("<p>Shipped 🚀 and merged 👩‍💻 today.</p>");
+    const [p] = prepareSpeech(el);
+    expect(p.text).toBe("Shipped 🚀 and merged 👩‍💻 today.");
+    expect(words(p)).toEqual(p.text.split(" ").map((w) => [w, w]));
+    const today = p.text.indexOf("today");
+    const r = spokenRange(p, today, today + 5)!;
+    expect(r.startOffset).toBe(el.textContent!.indexOf("today"));
+  });
+
+  it("skips images, hidden marks and buttons, but reads a task pill's id", () => {
+    const el = reply(`<p>Fixed <span class="chip" data-bead-id="yoke-12"><button class="pill-open"><svg><text>dot</text></svg><span class="pill-id">yoke-12</span></button> <span class="pill-badges" aria-hidden="true">P1</span></span> today.</p><button class="message-image"><img alt="screenshot"></button>`);
+    const ps = prepareSpeech(el);
+    expect(ps.map((p) => p.text)).toEqual(["Fixed yoke-12 today."]);
+    expectWordsMapToThemselves(ps);
+  });
+
+  it("splits a long paragraph at sentence ends into parts of at most 800 characters", () => {
+    const sentences = Array.from({ length: 40 }, (_, i) => `Sentence number ${i + 1} says a little more than before, to fill space.`);
+    const el = reply(`<p>${sentences.join(" ")}</p>`);
+    const ps = prepareSpeech(el);
+    expect(ps.length).toBeGreaterThan(2);
+    for (const p of ps) {
+      expect(p.text.length).toBeLessThanOrEqual(800);
+      expect(p.text).toMatch(/^Sentence .*space\.$/);
+    }
+    expect(ps.map((p) => p.text).join(" ")).toBe(sentences.join(" "));
+    // Offsets in a later part still point at the right place in the one text node.
+    const last = ps[ps.length - 1];
+    const at = last.text.lastIndexOf("40");
+    const r = spokenRange(last, at, at + 2)!;
+    expect(r.toString()).toBe("40");
+    expect(r.startOffset).toBe(el.textContent!.lastIndexOf("40"));
+    expectWordsMapToThemselves(ps);
+  });
+
+  it("honours a smaller limit and splits at a space when no sentence ends in reach", () => {
+    const text = Array.from({ length: 60 }, (_, i) => `word${i}`).join(" ");
+    const ps = prepareSpeech(reply(`<p>${text}</p>`), 100);
+    for (const p of ps) {
+      expect(p.text.length).toBeLessThanOrEqual(100);
+      expect(p.text).toMatch(/^word\d+( word\d+)*$/);
+    }
+    expect(ps.map((p) => p.text).join(" ")).toBe(text);
+    expectWordsMapToThemselves(ps);
+  });
+
+  it("never cuts an emoji in half when it has to cut inside a word", () => {
+    const ps = prepareSpeech(reply(`<p>${"😀".repeat(30)}</p>`), 9);
+    for (const p of ps) {
+      expect(p.text.length).toBeLessThanOrEqual(9);
+      expect(p.text).toMatch(/^(😀)+$/u);
+    }
+    expect(ps.map((p) => p.text).join("")).toBe("😀".repeat(30));
+  });
+
+  it("returns nothing for an empty reply", () => {
+    expect(prepareSpeech(reply("<p>  </p>"))).toEqual([]);
+  });
+});

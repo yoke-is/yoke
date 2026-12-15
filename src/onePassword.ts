@@ -1,6 +1,7 @@
 // Settings > 1Password: set up where Yoke backs up a project's .env files. It walks the setup
 // chain (see onePasswordLogic.ts) and saves one account and vault for this Mac. The host's own
 // accounts and vaults, so a guest's window doesn't show it.
+import { settingsHelp } from "./settingsDetails";
 import { state } from "./app";
 import { accountLabel, CLI_URL, opStep, type OpChoice, type OpStatus, type OpStep, type OpVault } from "./onePasswordLogic";
 import type { Call } from "./settings";
@@ -224,11 +225,8 @@ export function onePasswordSection(call: Call): HTMLElement | null {
     const step = status ? opStep(status, picked, changing) : null;
     const parts: (Node | null)[] = [
       h("h2", {}, "1Password"),
-      h(
-        "p",
-        { class: "help" },
-        "Choose the 1Password vault for backups of your projects' .env files. Choosing one sends nothing: Yoke writes to 1Password only when you press Back up on a project, and agents never read your vaults. To keep variables off the disk entirely, 1Password Environments can mount a project's .env for you; Yoke doesn't use it.",
-      ),
+      h("p", { class: "help" }, "Nothing is sent until Back up."),
+      settingsHelp("Choose the 1Password vault for backups of your projects' .env files. Choosing one sends nothing: Yoke writes to 1Password only when you press Back up on a project, and agents never read your vaults. To keep variables off the disk entirely, 1Password Environments can mount a project's .env for you; Yoke doesn't use it."),
       note ? h("p", { class: "notice" }, note, undo ? " " : null, undo ? btn("Undo", () => void putBack()) : null) : null,
       status?.chosen_account_missing ? h("p", { class: "notice" }, "The account you chose before isn't signed in on this Mac now. Choose again, or sign it in and check again.") : null,
       slowCalls > 0 ? h("p", { class: "help", "aria-live": "polite" }, "Approve the request in 1Password, if it asks.") : null,

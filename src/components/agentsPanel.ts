@@ -4,7 +4,7 @@ import { remoteProblem } from "../remoteStatus";
 import { remoteProblemNote } from "./remoteProblem";
 import { agents, autoRetire, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, retiresIn } from "../autoRetire";
-import { agentName, agentTone, hasWork, heldLine, kindOf, leadingBead, retireQuestion, stateWord, taskBead, workingLine } from "../agentLogic";
+import { agentName, agentTone, hasWork, heldDetails, heldLine, kindOf, leadingBead, retireQuestion, stateWord, taskBead, workingLine } from "../agentLogic";
 import { chat, ensureBeadIds, loadBeadIds } from "../chat";
 import { beadChip } from "./beadChip";
 import { agentContext, controlContext, withContext } from "../context";
@@ -16,12 +16,23 @@ import { Pencil } from "lucide";
 import { icon } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { makeRemoteAgent, remoteGroup } from "./remoteAgents";
+import { keepImproving } from "./keepImproving";
 import { liveCook, openLive } from "./liveView";
 import { trashButton } from "./trash";
 import { markColor } from "./agentColor";
 import { openInstructions } from "./dialogs";
 import { agentPreview, previewFailing, previewOf } from "./agentPreview";
 import { menuItem, menuNote, rowMenu } from "./rowMenu";
+import { readAloudItems } from "./voiceMenu";
+import { voices } from "../voices";
+import { agentKey, rowVoiceLine } from "../voiceLogic";
+
+/** Kitchen's own words for why it holds an agent, in the row's ⋯ menu. */
+function detailsNote(details: string): HTMLElement {
+  const note = menuNote(`Details: ${details}`);
+  note.classList.add("held-details");
+  return note;
+}
 
 /** The brief tickets each project's bead ids were last read for, and when. */
 const beadsReadFor = new Map<string, { key: string; at: number }>();
@@ -53,7 +64,7 @@ export function agentsPanel(p: Project): HTMLElement {
     for (const a of orderAgents(st.agents)) ul.append(withContext(row(p, a), agentContext(p, a)));
     body = problem ? h("div", {}, remoteProblemNote(p, problem), ul) : ul;
   }
-  return h("aside", { class: "panel" }, h("h2", {}, `Agents in ${p.name}`), makeRemoteAgent(p), body, remoteGroup(p));
+  return h("aside", { class: "panel" }, h("h2", {}, `Agents in ${p.name}`), makeRemoteAgent(p), keepImproving(p), body, remoteGroup(p));
 }
 
 function row(p: Project, a: AgentState): HTMLElement {
@@ -74,7 +85,8 @@ function row(p: Project, a: AgentState): HTMLElement {
   const line = heldLine(a) || (previewing ? "" : named ? ticketWords(first!, bead!) : workingLine(a, tickets));
   const open = liveCook();
   const watching = open?.project === p.id && open.cook === a.name;
-  const now = line ? h("span", { class: "now" }, line) : null;
+  const details = heldDetails(a);
+  const now = line ? h("span", { class: "now", ...(details ? { title: details } : {}) }, line) : null;
   // Nothing else to show: a quiet hint keeps the live view one click away.
   const hint = preview && !now && !previewing ? h("span", { class: "hint" }, previewFailing(p.id, a.name) ? "Can't read the screen" : "Show the live screen") : null;
   // The line and the preview open the live view; its Take control acts with the host's own sign-ins (D9).
@@ -91,7 +103,7 @@ function row(p: Project, a: AgentState): HTMLElement {
   const owner = owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, state.role === "guest") }, owned) : null;
   const tone = agentTone(a);
   // The mark takes the project square's colours, its task bead's state included.
-  const { color, why } = markColor(p.id, a);
+  const { color, why } = markColor(p, a);
   const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
   mark.setAttribute("title", `${kind ? `${kind.label}, ` : ""}${why}`);
   // Retiring is the host's (D9) and never the Concierge's. An idle agent goes at once; a working
@@ -105,22 +117,30 @@ function row(p: Project, a: AgentState): HTMLElement {
   const at = left !== null ? String(Date.now() + left) : "";
   const kept = host && autoRetire.kept.has(clockKey(p.id, a.name));
   // The ⋯ menu holds the row's actions, so hovering leaves the name as it is: clicking the name
-  // renames. The host's only, and never the Concierge's.
-  const more = host
+  // renames. The host's only; the Concierge's holds only its read-aloud voice.
+  const reading = readAloudItems(p.id, a.name, shown);
+  const more = host || reading.length
     ? rowMenu(
         `${p.id}:${a.name}`,
         shown,
         [
-          left !== null ? menuNote(h("span", { "data-retires-at": at }, retireText(left, false))) : null,
-          left !== null ? withContext(menuItem("Keep", () => keepAgent(p.id, a.name, true)), controlContext(`Keep ${shown}: don't auto-retire it`, p)) : null,
-          kept ? withContext(menuItem("Let it auto-retire", () => keepAgent(p.id, a.name, false)), controlContext(`Let ${shown} auto-retire again`, p)) : null,
-          menuItem("Edit instructions", () => openInstructions(p.id, a.name, shown, false)),
-          menuItem("Reset to default", () => openInstructions(p.id, a.name, shown, true)),
-          retire?.classList.contains("retire") ? withContext(menuItem("Retire", () => retire.click()), controlContext(`Retire ${shown}`, p)) : null,
+          ...(host
+            ? [
+                details ? detailsNote(details) : null,
+                left !== null ? menuNote(h("span", { "data-retires-at": at }, retireText(left, false))) : null,
+                left !== null ? withContext(menuItem("Keep", () => keepAgent(p.id, a.name, true)), controlContext(`Keep ${shown}: don't auto-retire it`, p)) : null,
+                kept ? withContext(menuItem("Auto-retire", () => keepAgent(p.id, a.name, false)), controlContext(`Let ${shown} auto-retire again`, p)) : null,
+                menuItem("Instructions", () => openInstructions(p.id, a.name, shown, false)),
+                menuItem("Reset instructions", () => openInstructions(p.id, a.name, shown, true)),
+                retire?.classList.contains("retire") ? withContext(menuItem("Retire", () => retire.click()), controlContext(`Retire ${shown}`, p)) : null,
+              ]
+            : []),
+          ...reading,
         ],
         p,
       )
     : null;
+  const voiced = reading.length && voices.choices ? rowVoiceLine(voices.choices, agentKey(p.id, a.name), voices.list ?? []) : null;
   return h(
     "li",
     { class: `agent ${r.busy ? "busy" : "idle"} ${tone} mark-${color}` },
@@ -132,6 +152,7 @@ function row(p: Project, a: AgentState): HTMLElement {
     pill,
     more?.menu,
     owner,
+    voiced ? h("span", { class: "voice-line" }, voiced) : null,
     peek,
     // Retire's question takes a line of its own.
     asking ? retire : null,

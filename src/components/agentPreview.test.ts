@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const screens: Record<string, string[]> = {};
 const ok = async (cmd: string, a: { cook: string }) => (cmd === "agent_peek" ? { state: "busy", lines: screens[a.cook] ?? [] } : null);
@@ -19,8 +19,15 @@ const peeks = () => call.mock.calls.filter((c) => c[0] === "agent_peek").map((c)
 
 describe("an agent row's live preview", () => {
   let el: HTMLElement;
+  // The first import of the panel's module graph is the slow part; pay it here, not in a test's budget.
+  beforeAll(async () => {
+    await import("./agentsPanel");
+  }, 60_000);
   beforeEach(() => {
     vi.resetModules();
+    // The poll's interval runs on a test clock: a test slower than PREVIEW_MS (a loaded machine)
+    // must not get extra rounds. Timeouts stay real, for the awaits that let reads settle.
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     call.mockClear();
     app.render.mockClear();
     app.state.role = "host";
@@ -40,7 +47,9 @@ describe("an agent row's live preview", () => {
     // happy-dom lays nothing out: every element gets a visible box unless a test says otherwise.
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ top: 0, bottom: 600, left: 0, right: 300, width: 300, height: 600 } as DOMRect);
   });
-  afterEach(() => {
+  afterEach(async () => {
+    (await import("./agentPreview")).stopPreviews();
+    vi.useRealTimers();
     vi.restoreAllMocks();
     el?.remove();
     Object.defineProperty(document, "hidden", { value: false, configurable: true });
@@ -98,6 +107,36 @@ describe("an agent row's live preview", () => {
     await pollPreviews();
     expect(peeks()).toEqual([]);
     expect(clear).toHaveBeenCalled();
+  });
+
+  it("stops its poll on request, so no read outlives the page; the next row drawn starts it again", async () => {
+    const set = vi.spyOn(window, "setInterval");
+    const clear = vi.spyOn(window, "clearInterval");
+    await panel();
+    const { agentPreview, stopPreviews, PREVIEW_MS } = await import("./agentPreview");
+    const polls = () => set.mock.calls.flatMap((c, i) => (c[1] === PREVIEW_MS ? [set.mock.results[i].value] : []));
+    expect(polls()).toHaveLength(1);
+    stopPreviews();
+    expect(clear).toHaveBeenCalledWith(polls()[0]);
+    agentPreview("p", "app");
+    expect(polls()).toHaveLength(2);
+  });
+
+  it("polls once per PREVIEW_MS while a row is drawn", async () => {
+    await panel();
+    // The interval is on the test clock, not a real timer.
+    expect(vi.getTimerCount()).toBe(1);
+    const { PREVIEW_MS } = await import("./agentPreview");
+    await new Promise((r) => setTimeout(r, 0));
+    for (let round = 0; round < 2; round++) {
+      call.mockClear();
+      vi.advanceTimersByTime(PREVIEW_MS - 1);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(peeks()).toEqual([]);
+      vi.advanceTimersByTime(1);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(peeks().sort()).toEqual(["app", "rev"]);
+    }
   });
 
   it("skips a row scrolled out of the window", async () => {

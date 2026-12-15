@@ -18,10 +18,34 @@ const update = (n: number, over: Partial<InstructionUpdate> = {}): InstructionUp
 });
 
 describe("Settings > Agents: recommended updates", () => {
-  it("stays hidden while no scan has posted anything", async () => {
-    const el = instructionUpdatesSection(vi.fn(async () => []) as never, () => {});
+  it("shows missing-key setup even before any recommendations exist", async () => {
+    const call = vi.fn(async (cmd: string) => cmd === "instruction_scan_status"
+      ? { state: "missing-key", message: "The weekly scan needs an Exa API key in your Yoke vault." } : []);
+    const el = instructionUpdatesSection(call as never, () => {});
+    await flush();
+    expect(el.hidden).toBe(false);
+    expect(el.textContent).toContain("The weekly scan needs an Exa API key in your Yoke vault.");
+    expect(call).toHaveBeenCalledWith("instruction_scan_status");
+  });
+
+  it("says nothing about the scan on a Mac where it isn't set up", async () => {
+    const call = vi.fn(async (cmd: string) => cmd === "instruction_scan_status" ? { state: "not-set-up", message: "" } : []);
+    const el = instructionUpdatesSection(call as never, () => {});
     await flush();
     expect(el.hidden).toBe(true);
+    expect(el.querySelector("[data-scan-status]")).toBeNull();
+  });
+
+  it("keeps recommendations reviewable when the scan status can't be read, without a vault error", async () => {
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "instruction_scan_status") throw new Error("private vault detail");
+      return [update(1)];
+    });
+    const el = instructionUpdatesSection(call as never, () => {});
+    await flush();
+    expect(el.textContent).not.toContain("vault");
+    expect(el.querySelector("[data-scan-status]")).toBeNull();
+    expect(button(el, "Accept update 1")).not.toBeNull();
   });
 
   it("shows each update with what it changes, why, and its source, and counts only those waiting", async () => {
@@ -44,7 +68,7 @@ describe("Settings > Agents: recommended updates", () => {
   it("accepts one update by its id, then tells the editor above when the default changed", async () => {
     const calls: [string, unknown][] = [];
     const call = vi.fn(async (cmd: string, args?: unknown) => {
-      calls.push([cmd, args]);
+      if (cmd !== "instruction_scan_status") calls.push([cmd, args]);
       if (cmd === "instruction_updates") return [update(1), update(2, { target: "~/r/AGENTS.md" })];
       if (cmd === "instruction_update_accept") return [update(1, { state: "accepted" }), update(2, { target: "~/r/AGENTS.md" })];
       return [update(1, { state: "accepted" }), update(2, { target: "~/r/AGENTS.md", state: "skipped" })];
@@ -89,7 +113,7 @@ describe("Settings > Agents: recommended updates", () => {
   it("opens a source in the browser, and shows no link for one that isn't a web address", async () => {
     const calls: [string, unknown][] = [];
     const call = vi.fn(async (cmd: string, args?: unknown) => {
-      calls.push([cmd, args]);
+      if (cmd !== "instruction_scan_status") calls.push([cmd, args]);
       return cmd === "instruction_updates" ? [update(1), update(2, { source: "" })] : null;
     }) as never;
     const el = instructionUpdatesSection(call, () => {});
@@ -99,4 +123,14 @@ describe("Settings > Agents: recommended updates", () => {
     expect(button(el, "Open the source of update 2")).toBeNull();
     expect(el.querySelectorAll("li")[1].textContent).not.toContain("Source:");
   });
+});
+
+it("shows a proposal's text whenever its Accept control is revealed", async () => {
+  const el = instructionUpdatesSection(vi.fn(async () => [update(1)]) as never, () => {});
+  await flush();
+  const accept = button(el, "Accept update 1")!;
+  const disclosure = accept.closest("details")!;
+  expect(disclosure).not.toBeNull();
+  expect(disclosure.open).toBe(false);
+  expect(disclosure.querySelector("blockquote")?.textContent).toBe("Text 1.");
 });

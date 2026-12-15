@@ -4,11 +4,21 @@ import { parseMarkdown, safeHref, type Block, type Inline } from "./markdown";
 const text = (t: string): Inline => ({ kind: "text", text: t });
 const para = (...inline: Inline[]): Block => ({ kind: "p", inline });
 
-// Speed checks keep the best of up to three parses, so a busy machine's one-off
-// stall doesn't fail them while a slow parser still fails all three. Retries
-// append a newline or two, which adds no work but misses parseMarkdown's cache.
-const BUDGET_MS = 1500;
-function fast(src: string, now = () => performance.now()) {
+// Speed checks time this process's CPU work, not the wall clock: on a shared host
+// the parse can wait behind other processes for far longer than it runs, while a
+// slow parser costs CPU time wherever it runs. They also keep the best of up to
+// three parses, so one stall doesn't fail them while a slow parser still fails
+// all three. Retries append a newline or two, which adds no work but misses
+// parseMarkdown's cache.
+// The heaviest inputs here (unclosed emphasis over thousands of URLs) cost about half a second
+// of CPU on a fast Mac and three times that on a loaded CI runner, so the budget sits well above
+// that. A quadratic regression on these inputs takes far longer than the budget.
+const BUDGET_MS = 5000;
+const workMs = () => {
+  const { user, system } = process.cpuUsage();
+  return (user + system) / 1000;
+};
+function fast(src: string, now = workMs) {
   let best = Infinity;
   for (let i = 0; i < 3 && best >= BUDGET_MS; i++) {
     const t = now();
@@ -189,27 +199,87 @@ describe("bare URLs", () => {
     expect(parse("**https://x.test/a**—done")).toEqual([{ kind: "strong", children: [url("https://x.test/a")] }, text("—done")]);
   });
 
+  it("link a bare domain, with or without a path, to its https address, shown as written", () => {
+    const site = (shown: string, href = `https://${shown}`): Inline => ({ kind: "link", href, children: [text(shown)] });
+    expect(parse("Open yoke.is now")).toEqual([text("Open "), site("yoke.is"), text(" now")]);
+    expect(parse("See docs.yoke.is/docs/agents#limits.")).toEqual([text("See "), site("docs.yoke.is/docs/agents#limits"), text(".")]);
+    expect(parse("(github.com/yoke-is/yoke)")).toEqual([text("("), site("github.com/yoke-is/yoke"), text(")")]);
+    expect(parse("**Yoke.is**")).toEqual([{ kind: "strong", children: [site("Yoke.is")] }]);
+  });
+
+  it("leave file names, versions, emails and paths as text", () => {
+    for (const plain of [
+      "edit main.rs and README.md",
+      "open Yoke.app",
+      "run install.sh",
+      "use package.json, e.g. this",
+      "v0.1.17 shipped",
+      "mail a@yoke.is",
+      "see src/yoke.is/x",
+      "a-yoke.io-b",
+    ])
+      expect(parse(plain).some(n => n.kind === "link"), plain).toBe(false);
+  });
+
+  it("keep a port, and leave calls and member chains in code as text", () => {
+    const site = (shown: string): Inline => ({ kind: "link", href: `https://${shown}`, children: [text(shown)] });
+    expect(parse("try foo.com:8080/x now")).toEqual([text("try "), site("foo.com:8080/x"), text(" now")]);
+    expect(parse("at localhost.dev:1420")).toEqual([text("at "), site("localhost.dev:1420")]);
+    for (const plain of ["Object.is(a, b)", "api.co(x)", "cfg.info", "go.to", "x.info/y"])
+      expect(parse(plain).some(n => n.kind === "link"), plain).toBe(false);
+    expect(parse("yoke.is")).toEqual([site("yoke.is")]);
+    expect(parse("yoke.is: live")).toEqual([site("yoke.is"), text(": live")]);
+    expect(parse("at foo.com:8080.")).toEqual([text("at "), site("foo.com:8080"), text(".")]);
+    expect(parse("foo.com:8080/a?b=1#c, then")).toEqual([site("foo.com:8080/a?b=1#c"), text(", then")]);
+    for (const plain of ["foo.com:80abc", "foo.com:123456", "info.me@gmail.com", "yoke.is(the site)"])
+      expect(parse(plain).some(n => n.kind === "link"), plain).toBe(false);
+    // Known limit: code with no call still looks like a domain.
+    expect(parse("Object.is")).toEqual([site("Object.is")]);
+  });
+
+  it("stay fast on long runs of dotted words", () => {
+    expect(fast("a.".repeat(30000) + "com")).toBeLessThan(BUDGET_MS);
+    expect(fast("a-".repeat(30000) + "a.com")).toBeLessThan(BUDGET_MS);
+    expect(fast("x.com/" + "a".repeat(5000) + ".")).toBeLessThan(BUDGET_MS);
+  });
+
   it("stay fast on long runs", () => {
     expect(fast("https://x.test/" + ")".repeat(60000))).toBeLessThan(BUDGET_MS);
     expect(fast("https://x.test/" + "a".repeat(5000) + ".")).toBeLessThan(BUDGET_MS);
     expect(fast("https://a/".repeat(19000))).toBeLessThan(BUDGET_MS);
     // Unclosed emphasis rescans the text to the end, through every URL, once per opener.
     expect(fast("_x https://a/ ".repeat(13500))).toBeLessThan(BUDGET_MS);
-    expect(fast("_x *y **z __w https://a/ ".repeat(7000))).toBeLessThan(BUDGET_MS);
+    // Four openers per URL make this the slowest input: 7,000 repeats took about 500-750 ms of
+    // CPU on an M-series Mac and went past the budget on a CI runner. Rechecking URLs on every
+    // rescan is caught by the count in "check each URL once", not by this timing.
+    expect(fast("_x *y **z __w https://a/ ".repeat(3500))).toBeLessThan(BUDGET_MS);
     expect(fast(("https://[".repeat(450) + " ").repeat(45))).toBeLessThan(BUDGET_MS);
     expect(fast("https://a[".repeat(19000))).toBeLessThan(BUDGET_MS);
   });
 
+  it("time the parser's own work, not time the host spends running other processes", () => {
+    const blocked = new Int32Array(new SharedArrayBuffer(4));
+    const t = workMs();
+    // Blocked without using the CPU, as when a busy host runs something else.
+    Atomics.wait(blocked, 0, 0, 300);
+    expect(workMs() - t).toBeLessThan(100);
+    // Work this process does still counts, so a slow parser still fails. The wall-clock
+    // cap only ends the loop if the clock never moves.
+    const busy = workMs();
+    for (const cap = performance.now() + 4000; workMs() - busy < 50 && performance.now() < cap; );
+    expect(workMs() - busy).toBeGreaterThanOrEqual(50);
+  });
+
   it("keep the speed check steady through one stalled parse", () => {
-    // The first try's clock reads 0 then 5000; later tries take no time.
-    const reads = [0, 5000];
+    // The first try's clock reads 0 then twice the budget; later tries take no time.
+    const reads = [0, 2 * BUDGET_MS];
     expect(fast("stalled once " + "a".repeat(10), () => reads.shift() ?? 0)).toBeLessThan(BUDGET_MS);
   });
 
   it("still fail the speed check when every parse is slow", () => {
     let clock = 0;
     let reads = 0;
-    const slow = () => (reads++, (clock += 5000));
+    const slow = () => (reads++, (clock += 2 * BUDGET_MS));
     expect(fast("slow every time", slow)).toBeGreaterThanOrEqual(BUDGET_MS);
     expect(reads).toBe(6);
   });
@@ -255,4 +325,16 @@ it("keeps image examples as code and replaces oversized images with a short noti
   const picture = "![A](data:image/png;base64,aGVsbG8=)";
   expect(parseMarkdown(`\`\`\`\n${picture}\n\`\`\``)).toEqual([{ kind: "code", text: picture }]);
   expect(parseMarkdown(`![A](data:image/png;base64,${"a".repeat(6 * 1024 * 1024)})`)).toEqual([para(text("Image too large to display."))]);
+});
+
+describe("table blocks", () => {
+  it("accepts optional outer pipes, pads missing cells and leaves fenced examples alone", () => {
+    expect(parseMarkdown("Name | Value\n--- | :---:\nshort\nnext | one | ignored\n\nend")[0]).toEqual({
+      kind: "table", align: [null, "center"], header: [[text("Name")], [text("Value")]],
+      rows: [[[text("short")], []], [[text("next")], [text("one")]]],
+    });
+    expect(parseMarkdown("```md\n| A | B |\n| --- | --- |\n| a | b |\n```")[0].kind).toBe("code");
+    expect(parseMarkdown("a | b\n---\nx | y")[0].kind).toBe("p");
+    expect(parseMarkdown("a | b\n--- | --- | ---\nx | y")[0].kind).toBe("p");
+  });
 });
