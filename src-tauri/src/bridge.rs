@@ -926,6 +926,7 @@ impl KitchenBridge {
     /// couldn't say which swarms it runs, or repair history that couldn't be read.
     pub fn stop_targets(&self) -> std::result::Result<(Vec<KitchenRef>, Option<String>), String> {
         let mut problems: Vec<String> = Vec::new();
+        let mut unasked: Vec<String> = Vec::new();
         let projects = self
             .store
             .load_projects()
@@ -945,12 +946,15 @@ impl KitchenBridge {
             if p.kitchen.name.is_empty() || pending.contains(&p.id) {
                 let kitchens = hosts.entry(p.kitchen.host.clone()).or_insert_with(|| {
                     self.list_kitchens(&p.kitchen.host).unwrap_or_else(|e| {
-                        let place = if p.kitchen.host == LOCAL {
+                        eprintln!(
+                            "yoke: Stop couldn't list the swarms on {}: {e}",
+                            p.kitchen.host
+                        );
+                        unasked.push(if p.kitchen.host == LOCAL {
                             "this Mac".to_string()
                         } else {
                             p.kitchen.host.clone()
-                        };
-                        problems.push(format!("Couldn't ask {place} which swarms it runs: {e}"));
+                        });
                         Vec::new()
                     })
                 });
@@ -984,12 +988,26 @@ impl KitchenBridge {
                 }
             }
         }
+        if !unasked.is_empty() {
+            problems.insert(
+                0,
+                format!(
+                    "Couldn't ask {} which swarms {} running.",
+                    unasked.join(", "),
+                    if unasked.len() == 1 {
+                        "it's"
+                    } else {
+                        "they're"
+                    }
+                ),
+            );
+        }
         // A routing repair must not erase Stop's knowledge of the previous swarm.
         let actions = self.store.actions().unwrap_or_else(|error| {
             eprintln!("yoke: could not read additional Stop targets from repair history: {error}");
-            problems.push(format!(
-                "Couldn't read Yoke's swarm repair history, so a swarm a project used before a repair wasn't checked: {error}"
-            ));
+            problems.push(
+                "Yoke couldn't read its swarm repair history, so a swarm a project used before a repair wasn't checked.".into(),
+            );
             Vec::new()
         });
         for action in actions {
@@ -1003,7 +1021,7 @@ impl KitchenBridge {
                 }
             }
         }
-        Ok((out, (!problems.is_empty()).then(|| problems.join("; "))))
+        Ok((out, (!problems.is_empty()).then(|| problems.join(" "))))
     }
 
     /// The PATH Yoke gives the CLIs it runs on this Mac.

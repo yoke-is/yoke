@@ -1178,17 +1178,16 @@ mod stop_lock_tests {
         )
         .unwrap();
         // A project on a host that can't be asked which swarms it runs.
-        rig.project("down", "", "/work/far");
+        let far = rig.project("down", "", "/work/far");
         let (targets, warning) = rig.bridge.stop_targets().unwrap();
         assert!(targets.contains(&p.kitchen));
-        let warning = warning.expect("a warning");
         assert!(
-            warning.contains("Couldn't read Yoke's swarm repair history"),
-            "{warning}"
+            targets.contains(&far.kitchen),
+            "kept, so Stop shows it as not found"
         );
-        assert!(
-            warning.contains("Couldn't ask down which swarms it runs"),
-            "{warning}"
+        assert_eq!(
+            warning.as_deref(),
+            Some("Couldn't ask down which swarms it's running. Yoke couldn't read its swarm repair history, so a swarm a project used before a repair wasn't checked.")
         );
     }
     #[test]
