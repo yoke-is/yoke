@@ -8,7 +8,7 @@ type Token = { readonly text: string; readonly at: number };
 const tokensOf = new Map<string, readonly Token[]>();
 const TOKENS_KEPT = 5000;
 /** Longer texts are scanned each time rather than kept. */
-const LONGEST_KEPT = 20_000;
+const LONGEST_KEPT = 4000;
 
 /** Complete prose tokens only, excluding paths and pieces of longer identifiers. */
 export function referenceTokens(text: string): readonly Token[] {
