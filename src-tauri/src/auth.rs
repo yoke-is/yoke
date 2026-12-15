@@ -1279,6 +1279,62 @@ mod tests {
         assert_eq!(vault.get().unwrap(), None);
     }
 
+    /// Clerk refuses every grant of an account deleted elsewhere (web, another Mac).
+    fn clerk_deleted_after_sign_in() -> (Config, Seen, Arc<AtomicBool>) {
+        let token = format!("h.{}.s", B64.encode(br#"{"sub":"user_1"}"#));
+        let deleted = Arc::new(AtomicBool::new(false));
+        let gone = deleted.clone();
+        let (cfg, seen) = fake_clerk(move |path, _| match path {
+            _ if gone.load(Ordering::SeqCst) => (400, r#"{"error":"invalid_grant"}"#.into()),
+            "/oauth/token" => (
+                200,
+                format!(r#"{{"access_token":"{token}","expires_in":3600}}"#),
+            ),
+            "/oauth/userinfo" => (200, r#"{"sub":"user_1"}"#.into()),
+            _ => (200, "{}".into()),
+        });
+        (cfg, seen, deleted)
+    }
+
+    #[test]
+    fn removing_this_mac_after_the_account_was_deleted_elsewhere_still_signs_out() {
+        let (cfg, seen, deleted) = clerk_deleted_after_sign_in();
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        auth.person().unwrap();
+        deleted.store(true, Ordering::SeqCst);
+        let cleared = std::cell::RefCell::new(Vec::new());
+        auth.remove_mac("user_1", |u| {
+            cleared.borrow_mut().push(u.to_string());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(*cleared.borrow(), ["user_1"]);
+        assert_eq!(vault.get().unwrap(), None);
+        assert_eq!(auth.local_user(), Ok(LocalUser::SignedOut));
+        assert_eq!(
+            seen.lock().unwrap().last().unwrap().0,
+            "/oauth/token/revoke",
+            "asked Clerk to revoke even though the account is gone"
+        );
+    }
+
+    #[test]
+    fn a_new_launch_for_an_account_deleted_elsewhere_is_signed_out_before_removal() {
+        let (cfg, _, deleted) = clerk_deleted_after_sign_in();
+        deleted.store(true, Ordering::SeqCst);
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        // The refused refresh already forgets the session, so there is no one to confirm.
+        assert_eq!(
+            auth.remove_mac("user_1", |_| panic!("cleared without a confirmed person")),
+            Err(AuthError::SignedOut)
+        );
+        assert_eq!(vault.get().unwrap(), None);
+    }
+
     #[test]
     fn deleting_the_account_clears_and_signs_out_only_after_the_relay_succeeds() {
         let (cfg, _) = clerk_ok();
