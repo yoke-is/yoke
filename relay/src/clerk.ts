@@ -148,3 +148,42 @@ export async function profile(env: ClerkEnv, user: string): Promise<Person | nul
   const name = [data.first_name, data.last_name].filter(Boolean).join(" ").trim() || data.username || email;
   return { role: "project:member", name, email };
 }
+
+/** What a new team is called; the hosted sign-in page names the one it makes the same way. */
+export const OWN_ORG_NAME = "Yoke project";
+
+/**
+ * An org `user` owns (is admin of), making one with them as its admin when they own none, so a
+ * signed-in person can always share a project without being added to anyone's team first.
+ */
+export async function ownOrg(env: ClerkEnv, user: string): Promise<{ id: string; name: string | null }> {
+  if (!env.CLERK_SECRET_KEY) throw new ClerkUnavailable("no secret key");
+  const api = env.CLERK_API_URL ?? "https://api.clerk.com";
+  const headers = { authorization: `Bearer ${env.CLERK_SECRET_KEY}`, "content-type": "application/json" };
+  const ask = async (url: URL, init: RequestInit = {}) => {
+    let res: Response;
+    try {
+      res = await fetch(url, { ...init, headers, signal: AbortSignal.timeout(5_000) });
+    } catch {
+      throw new ClerkUnavailable("unreachable");
+    }
+    if (!res.ok) throw new ClerkUnavailable(`status ${res.status}`);
+    return res.json<any>().catch(() => {
+      throw new ClerkUnavailable("unreadable answer");
+    });
+  };
+  const list = new URL(`/v1/users/${user}/organization_memberships`, api);
+  list.searchParams.set("limit", "100");
+  const memberships: { role?: string; organization?: { id?: unknown; name?: unknown } }[] = (await ask(list)).data ?? [];
+  const named = (o: { id?: unknown; name?: unknown } | undefined) =>
+    typeof o?.id === "string" && /^org_\w+$/.test(o.id)
+      ? { id: o.id, name: typeof o.name === "string" && o.name.trim() ? o.name.trim() : null }
+      : null;
+  for (const m of memberships) {
+    const org = m.role === "org:admin" ? named(m.organization) : null;
+    if (org) return org;
+  }
+  const made = named(await ask(new URL("/v1/organizations", api), { method: "POST", body: JSON.stringify({ name: OWN_ORG_NAME, created_by: user }) }));
+  if (!made) throw new ClerkUnavailable("unreadable new org");
+  return made;
+}

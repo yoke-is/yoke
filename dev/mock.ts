@@ -219,7 +219,7 @@ const bead = (b: Record<string, unknown>) => ({
   description: "", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...b,
 });
 
-const MOCK_PERSON = { user_id: "user_mock", name: params.has("firstsignin") ? "DROdio" : "Ana Lee", email: "ana@example.com", org: "org_mock", org_name: params.has("firstsignin") ? "Yoke project" : "Hooli hackathon" };
+const MOCK_PERSON = { user_id: "user_mock", name: params.has("firstsignin") ? "DROdio" : "Ana Lee", email: "ana@example.com", org: params.has("noteam") ? null : "org_mock", org_name: params.has("noteam") ? null : params.has("firstsignin") ? "Yoke project" : "Hooli hackathon" };
 let person: typeof MOCK_PERSON | null = params.has("signedin") ? MOCK_PERSON : null;
 let inviteTaken = false;
 
@@ -735,6 +735,7 @@ mockIPC(async (cmd, args) => {
   if (cmd.startsWith("terminal_")) return terminalMock(cmd, args as Record<string, unknown>);
   switch (cmd) {
     // Clerk sign-in: `?signedin=1` starts signed in; Sign in takes a second, as the browser would.
+    // `?noteam`: the signed-in person is on no team (their sign-in carries no organization).
     // `?nosignin=1`: this build has no Clerk settings, so sign-in isn't available.
     case "auth_person":
       return person;
