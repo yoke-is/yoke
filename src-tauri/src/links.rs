@@ -65,7 +65,7 @@ fn encode(s: &str) -> String {
         .collect()
 }
 
-/// A `mailto:` link to one address with a subject and a plain-text body.
+/// A `mailto:` link to one address with a subject and a plain-text body, its line breaks as CRLF (RFC 6068).
 pub fn mailto(to: &str, subject: &str, body: &str) -> Result<String, BridgeError> {
     if !is_email(to) {
         return Err(BridgeError::Invalid("that isn't an email address".into()));
@@ -74,7 +74,7 @@ pub fn mailto(to: &str, subject: &str, body: &str) -> Result<String, BridgeError
         "mailto:{}?subject={}&body={}",
         encode(to),
         encode(subject),
-        encode(body)
+        encode(&body.replace("\r\n", "\n").replace('\n', "\r\n"))
     ))
 }
 
@@ -133,7 +133,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             link,
-            "mailto:ada%40example.com?subject=Join%20Site%20%26%20more&body=Hi%0Ahttps%3A%2F%2Fyoke.is%2Fjoin%2Fr%23k%3Da%26i%3Db"
+            "mailto:ada%40example.com?subject=Join%20Site%20%26%20more&body=Hi%0D%0Ahttps%3A%2F%2Fyoke.is%2Fjoin%2Fr%23k%3Da%26i%3Db"
         );
         for ok in ["a.b+tag@mail.example.co.uk", "x@y.io"] {
             assert!(is_email(ok), "{ok}");

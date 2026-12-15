@@ -126,8 +126,19 @@ async function invite(p: Project, bead?: string) {
 }
 
 /** An address box and Email invite: the invite opens as a new message in the host's own mail app. */
+/** What the host has typed in each project's address box, and whether it has focus, so a redraw keeps both. */
+const emailDrafts = new Map<string, string>();
+let emailFocus: string | null = null;
+
 function emailInvite(p: Project, bead?: string): HTMLElement {
   const to = h("input", { type: "email", class: "room-email", placeholder: "Email address", "aria-label": "Email address to invite" }) as HTMLInputElement;
+  to.value = emailDrafts.get(p.id) ?? "";
+  to.addEventListener("input", () => emailDrafts.set(p.id, to.value));
+  to.addEventListener("focus", () => (emailFocus = p.id));
+  to.addEventListener("blur", () => {
+    if (emailFocus === p.id && to.isConnected) emailFocus = null;
+  });
+  if (emailFocus === p.id) queueMicrotask(() => to.isConnected && to.focus());
   const form = h("form", { class: "room-email-form" }, to, " ", h("button", { type: "submit", class: "link" }, "Email invite"));
   form.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -137,6 +148,7 @@ function emailInvite(p: Project, bead?: string): HTMLElement {
     signedIn(`share the ${p.name} project`, () =>
       void run(p, async () => {
         await call("room_invite_email", { id: p.id, name: p.name, email, role, ...(bead ? { bead } : {}) });
+        emailDrafts.delete(p.id);
         notes.set(p.id, `Invite for ${email} is open in your mail app. They join as ${roleLabel(role)}.`);
       }),
     );

@@ -151,3 +151,23 @@ it("emails an invite with the picked role through the host's mail app, and asks 
   await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent?.trim()).toBe("Invite for ada@example.com is open in your mail app. They join as Owner."));
   expect(app.call).toHaveBeenCalledWith("room_invite_email", { id: p.id, name: "Site", email: "ada@example.com", role: "owner", bead: "card-2" });
 });
+
+it("keeps a half-typed address and its focus through a redraw, and clears it once the invite is open", async () => {
+  app.call.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : null));
+  const p = project("sharing-email-draft");
+  mount(p);
+  await vi.waitFor(() => expect(find("Email invite")).toBeDefined());
+  const box = () => document.querySelector<HTMLInputElement>("input.room-email")!;
+  box().focus();
+  box().value = "ada@exa";
+  box().dispatchEvent(new Event("input"));
+  app.render();
+  await Promise.resolve();
+  expect(box().value).toBe("ada@exa");
+  expect(document.activeElement).toBe(box());
+  box().value = "ada@example.com";
+  box().dispatchEvent(new Event("input"));
+  find("Email invite")!.click();
+  await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("open in your mail app"));
+  expect(box().value).toBe("");
+});
