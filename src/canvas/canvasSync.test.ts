@@ -157,6 +157,25 @@ describe("live canvas", () => {
     expect(host.elements.get("b")).toMatchObject({ isDeleted: false, version: 2 });
   });
 
+  it("doesn't count a struct past a gap as held when checking a delete", () => {
+    const owner = new Y.Doc();
+    const els = owner.getMap<El>("elements");
+    els.set("a", el("a", 1));
+    const first = Y.encodeStateAsUpdate(owner);
+    els.set("b", el("b", 1));
+    const sv2 = Y.encodeStateVector(owner);
+    els.set("c", el("c", 1));
+    const host = new Shared();
+    Y.applyUpdate(host.doc, first);
+    // c alone (b is missing before it) plus a delete of b: both would wait in Yjs.
+    const spy = new Y.Doc();
+    Y.applyUpdate(spy, Y.encodeStateAsUpdate(owner));
+    const sv3 = Y.encodeStateVector(spy);
+    spy.getMap<El>("elements").delete("b");
+    const sneaky = Y.mergeUpdates([Y.encodeStateAsUpdate(owner, sv2), Y.encodeStateAsUpdate(spy, sv3)]);
+    expect(() => host.applyKeeping(sneaky, "remote")).toThrow(/refused/);
+  });
+
   it("puts back an image's data a Collaborator deletes", () => {
     const host = new Shared();
     host.edit([el("img", 1)], { f1: { id: "f1", dataURL: "data:image/png;base64,AA", mimeType: "image/png" } } as never);

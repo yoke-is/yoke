@@ -122,9 +122,11 @@ export async function sha256(text: string): Promise<string> {
 export function deletesKnown(doc: Y.Doc, update: Uint8Array): boolean {
   const { structs, ds } = Y.decodeUpdate(update);
   const have = Y.decodeStateVector(Y.encodeStateVector(doc));
-  for (const s of structs) {
-    if (s instanceof Y.Skip) continue;
-    have.set(s.id.client, Math.max(have.get(s.id.client) ?? 0, s.id.clock + s.length));
+  // Only structs that continue what is held count: past a gap they would wait in Yjs too.
+  const sorted = structs.filter((s) => !(s instanceof Y.Skip)).sort((x, y) => x.id.client - y.id.client || x.id.clock - y.id.clock);
+  for (const s of sorted) {
+    const at = have.get(s.id.client) ?? 0;
+    if (s.id.clock <= at) have.set(s.id.client, Math.max(at, s.id.clock + s.length));
   }
   for (const [client, items] of ds.clients) for (const d of items) if (d.clock + d.len > (have.get(client) ?? 0)) return false;
   return true;
