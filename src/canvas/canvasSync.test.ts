@@ -133,6 +133,41 @@ describe("live canvas", () => {
     for (const c of [host, cc, co]) expect(c.elements.get("gone")).toMatchObject({ isDeleted: true });
   });
 
+  it("refuses a Collaborator's delete of something the host doesn't hold yet, so a later update can't land it", async () => {
+    const owner = new Y.Doc();
+    const els = owner.getMap<El>("elements");
+    els.set("a", el("a", 1));
+    const first = Y.encodeStateAsUpdate(owner);
+    const before = Y.encodeStateVector(owner);
+    els.set("b", el("b", 1));
+    const later = Y.encodeStateAsUpdate(owner, before);
+    // A doc that has seen `later` deletes b; the host has only `first`.
+    const spy = new Y.Doc();
+    Y.applyUpdate(spy, Y.encodeStateAsUpdate(owner));
+    const sv = Y.encodeStateVector(spy);
+    spy.getMap<El>("elements").delete("b");
+    const sneaky = Y.encodeStateAsUpdate(spy, sv);
+    const host = new Shared();
+    Y.applyUpdate(host.doc, first);
+    expect(() => host.applyKeeping(sneaky, "remote")).toThrow(/refused/);
+    Y.applyUpdate(host.doc, later);
+    expect(host.elements.get("b")).toMatchObject({ id: "b" });
+    // Once the host holds b, the same delete is taken in and put back.
+    host.applyKeeping(sneaky, "remote");
+    expect(host.elements.get("b")).toMatchObject({ isDeleted: false, version: 2 });
+  });
+
+  it("puts back an image's data a Collaborator deletes", () => {
+    const host = new Shared();
+    host.edit([el("img", 1)], { f1: { id: "f1", dataURL: "data:image/png;base64,AA", mimeType: "image/png" } } as never);
+    const guest = new Y.Doc();
+    Y.applyUpdate(guest, Y.encodeStateAsUpdate(host.doc));
+    const sv = Y.encodeStateVector(guest);
+    guest.getMap("files").delete("f1");
+    host.applyKeeping(Y.encodeStateAsUpdate(guest, sv), "remote");
+    expect(host.files.get("f1")).toMatchObject({ id: "f1" });
+  });
+
   it("brings a late joiner up to date through sync1 and sync2", async () => {
     const r = room();
     const a = r.join("m1");
