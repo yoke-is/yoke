@@ -2167,6 +2167,10 @@ mod tests {
             );
             back.extend(h.on_frame(f, &sous, relay));
         }
+        // What the room's loop hands to workers.
+        for w in h.take_library_work() {
+            back.extend(w.run());
+        }
         for f in relayed(back, HOST, &mut 0) {
             g.on_frame(f, Instant::now());
         }

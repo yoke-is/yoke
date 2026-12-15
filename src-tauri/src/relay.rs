@@ -22,6 +22,10 @@ const RESNAPSHOT_EVERY: Duration = Duration::from_secs(60 * 60);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const READ_EVERY: Duration = Duration::from_millis(250);
+/// Library parts sent per pass of a room's loop, about 640 KB: while the loop idles a 25 MB
+/// open goes out in about 13 s, near the 2 MB/s a guest's budget allows, with chat, canvas
+/// and cursors sent between its parts.
+const LIBRARY_PARTS_PER_PASS: usize = 4;
 const PING_EVERY: Duration = Duration::from_secs(20);
 /// How often the host tells guests it is here: well inside the guest's
 /// "host gone" window (`crate::guest::HOST_GONE_AFTER`).
@@ -540,6 +544,35 @@ impl Outgoing {
     }
 }
 
+/// Library answers being sent, a part from each in turn, so one big open doesn't hold up
+/// another guest's small one.
+#[derive(Default)]
+struct Paced {
+    answers: VecDeque<VecDeque<Frame>>,
+}
+
+impl Paced {
+    fn add(&mut self, parts: Vec<Frame>) {
+        if !parts.is_empty() {
+            self.answers.push_back(parts.into());
+        }
+    }
+    /// Up to `n` parts to send now.
+    fn pass(&mut self, n: usize) -> Vec<Frame> {
+        let mut out = Vec::new();
+        while out.len() < n {
+            let Some(mut answer) = self.answers.pop_front() else {
+                break;
+            };
+            out.extend(answer.pop_front());
+            if !answer.is_empty() {
+                self.answers.push_back(answer);
+            }
+        }
+        out
+    }
+}
+
 /// Keep `room` connected until `stop`: reconnect with exponential backoff, and
 /// send what arrives on `outbox` (frames the host's own actions produced).
 /// Frames not yet sent wait for the next connection. `changed` is called when
@@ -667,6 +700,10 @@ fn session(
     let presence = || Message::text(serde_json::to_string(&lock().presence()).unwrap_or_default());
     let mut resnapped = Instant::now() - RESNAPSHOT_EVERY;
     let end = |greeted: bool, r: Result<(), String>| (greeted, r);
+    // Library answers sealed by workers. Never stored by the relay, so not resent on another
+    // connection: a guest's wait ends when the socket drops.
+    let (sealed_tx, sealed) = std::sync::mpsc::channel::<Vec<Frame>>();
+    let mut paced = Paced::default();
     loop {
         if stop.load(Ordering::Relaxed) {
             let _ = ws.close(None);
@@ -733,11 +770,21 @@ fn session(
                             changed();
                         }
                         Ok(f) => {
-                            let replies = lock().on_frame(f, sous, members);
+                            let (replies, work) = {
+                                let mut h = lock();
+                                (h.on_frame(f, sous, members), h.take_library_work())
+                            };
                             if !replies.is_empty() {
                                 changed();
                             }
                             out.queue.extend(replies);
+                            for w in work {
+                                let tx = sealed_tx.clone();
+                                // one-shot: reads and seals one item, then ends
+                                std::thread::spawn(move || {
+                                    let _ = tx.send(w.run());
+                                });
+                            }
                         }
                         Err(e) => eprintln!("yoke: an unreadable relay frame: {e}"),
                     },
@@ -773,6 +820,16 @@ fn session(
                     return end(greeted, Err(e.to_string()));
                 }
                 out.sent();
+            }
+            for parts in sealed.try_iter() {
+                paced.add(parts);
+            }
+            for f in paced.pass(LIBRARY_PARTS_PER_PASS) {
+                if let Err(e) = ws.send(Message::text(
+                    serde_json::to_string(&f).expect("serializable"),
+                )) {
+                    return end(greeted, Err(e.to_string()));
+                }
             }
         }
     }
@@ -1482,6 +1539,106 @@ mod tests {
         );
         assert!(matches!(said[1], Ack::Answered { .. }));
         assert_eq!(h.room.revoked, ["m2"]);
+    }
+
+    #[test]
+    fn library_answers_go_a_part_from_each_in_turn() {
+        let part = |s: &str| Frame {
+            body: Some(s.into()),
+            ..Frame::default()
+        };
+        let mut p = Paced::default();
+        p.add((0..5).map(|i| part(&format!("a{i}"))).collect());
+        p.add(Vec::new());
+        p.add(vec![part("b0"), part("b1")]);
+        let bodies = |fs: Vec<Frame>| fs.into_iter().map(|f| f.body.unwrap()).collect::<Vec<_>>();
+        assert_eq!(bodies(p.pass(4)), ["a0", "b0", "a1", "b1"]);
+        assert_eq!(bodies(p.pass(4)), ["a2", "a3", "a4"]);
+        assert!(p.pass(4).is_empty());
+    }
+
+    #[test]
+    fn a_big_library_open_leaves_room_for_chat_between_its_parts() {
+        use crate::library::{Kind, Library, NewItem};
+        use base64::Engine;
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        // About 26 parts.
+        let bytes: Vec<u8> = (0..3_000_000u32).map(|i| (i * 7 % 251) as u8).collect();
+        let item = Library::of(d.path(), "P")
+            .unwrap()
+            .add(
+                NewItem {
+                    kind: Some(Kind::File),
+                    mime: "application/octet-stream".into(),
+                    data: Some(base64::engine::general_purpose::STANDARD.encode(&bytes)),
+                    ..NewItem::default()
+                },
+                "DROdio",
+                1,
+            )
+            .unwrap();
+        let get = crate::library_room::Ask::Get { item: item.id };
+        let mut frames = crate::room::tests::library_ask(&h, "m1", "q1", &get);
+        frames.push(send(&h, 100, "m1", "c1", serde_json::json!({"text": "hi"})));
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut room = h.room.clone();
+        room.relay = format!("http://{}", l.local_addr().unwrap());
+        let url = socket_url(&room);
+        let room = Mutex::new(h);
+        let (_tx, rx) = mpsc::channel();
+        let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
+        let got = std::thread::scope(|s| {
+            let relay = s.spawn(|| {
+                let (tcp, _) = l.accept().unwrap();
+                tcp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut ws = tungstenite::accept(tcp).unwrap();
+                ws.read().unwrap();
+                let hello = serde_json::json!({"v": 1, "type": "hello", "member": "host", "role": "host", "admitted": true, "seq": 99});
+                ws.send(Message::text(hello.to_string())).unwrap();
+                for f in &frames {
+                    ws.send(Message::text(serde_json::to_string(f).unwrap()))
+                        .unwrap();
+                }
+                // Until the host goes quiet: every part and the ack are in.
+                let mut got: Vec<Frame> = Vec::new();
+                while let Ok(m) = ws.read() {
+                    if let Message::Text(t) = m {
+                        got.push(serde_json::from_str(&t).unwrap());
+                    }
+                }
+                stop.store(true, Ordering::Relaxed);
+                got
+            });
+            run(
+                &room,
+                &sous,
+                &sam(),
+                &tokens(),
+                &url,
+                &rx,
+                &stop,
+                &online,
+                &|| {},
+            );
+            relay.join().unwrap()
+        });
+        let is_part = |f: &Frame| {
+            f.kind == "presence"
+                && f.body
+                    .as_deref()
+                    .is_some_and(crate::library_room::is_library)
+        };
+        let parts: Vec<usize> = (0..got.len()).filter(|&i| is_part(&got[i])).collect();
+        let ack = got.iter().position(|f| f.kind == "ack").expect("acked");
+        assert!(parts.len() > 20, "{} parts", parts.len());
+        // The chat message was answered while the open was still going out.
+        assert!(
+            ack < *parts.last().unwrap(),
+            "ack at {ack}, parts {parts:?}"
+        );
     }
 
     #[test]

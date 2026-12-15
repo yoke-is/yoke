@@ -430,6 +430,50 @@ pub struct HostRoom {
     library_in: crate::library_room::Assembler,
     /// How many more Library parts each guest may send now.
     library_budget: std::collections::HashMap<String, crate::library_room::Budget>,
+    /// Items guests asked to open, read and sealed away from the frame handler.
+    library_work: Vec<LibraryWork>,
+}
+
+/// A guest's open of a Library item, checked and charged: reading and sealing up to 25 MB
+/// waits for a worker, so the room's frame handler goes on with chat, canvas and cursors.
+pub struct LibraryWork {
+    key: RoomKey,
+    room: String,
+    store_dir: PathBuf,
+    project: String,
+    req: String,
+    item: String,
+}
+
+impl LibraryWork {
+    /// The answer's sealed parts: the item's content, or why it couldn't be read.
+    pub fn run(self) -> Vec<Frame> {
+        use crate::library_room::{self as lr, Reply};
+        let read = crate::library::Library::of(&self.store_dir, &self.project)
+            .and_then(|lib| lib.bytes(&self.item))
+            .map_err(|e| e.to_string());
+        let sealed = read.and_then(|(mime, bytes)| {
+            lr::seal(
+                &self.key,
+                Sender::Host,
+                &self.room,
+                &self.req,
+                &Reply::Content { mime },
+                &bytes,
+            )
+        });
+        sealed.unwrap_or_else(|error| {
+            lr::seal(
+                &self.key,
+                Sender::Host,
+                &self.room,
+                &self.req,
+                &Reply::Refused { error },
+                &[],
+            )
+            .unwrap_or_default()
+        })
+    }
 }
 
 /// How long the window has to answer a guest's Send to agents before it is offered again.
@@ -481,7 +525,13 @@ impl HostRoom {
             store_dir: app_dir.to_path_buf(),
             library_in: crate::library_room::Assembler::default(),
             library_budget: std::collections::HashMap::new(),
+            library_work: Vec::new(),
         })
+    }
+
+    /// Guests' item opens that are waiting to be read and sealed.
+    pub fn take_library_work(&mut self) -> Vec<LibraryWork> {
+        std::mem::take(&mut self.library_work)
     }
 
     /// The saved room, read without writing anything.
@@ -1018,8 +1068,13 @@ impl HostRoom {
         let answer = message.and_then(|(header, payload)| {
             let ask =
                 serde_json::from_slice(&header).map_err(|e| format!("not a Library ask: {e}"))?;
-            self.library_answer(member, ask, payload, members)
+            self.library_answer(member, &req, ask, payload, members)
         });
+        let answer = match answer {
+            Ok(None) => return Vec::new(),
+            Ok(Some(a)) => Ok(a),
+            Err(e) => Err(e),
+        };
         let (reply, payload) =
             answer.unwrap_or_else(|error| (Reply::Refused { error }, Vec::new()));
         let room = &self.room.room;
@@ -1036,13 +1091,15 @@ impl HostRoom {
         })
     }
 
+    /// The answer to a guest's ask, or None when an open was queued as `LibraryWork`.
     fn library_answer(
         &mut self,
         member: &str,
+        req: &str,
         ask: crate::library_room::Ask,
         payload: Vec<u8>,
         members: &dyn Members,
-    ) -> Result<(crate::library_room::Reply, Vec<u8>), String> {
+    ) -> Result<Option<(crate::library_room::Reply, Vec<u8>)>, String> {
         use crate::library::{Kind, Library, NewItem};
         use crate::library_room::{Ask, Reply};
         let lib = Library::of(&self.store_dir, &self.room.project).map_err(|e| e.to_string())?;
@@ -1066,15 +1123,22 @@ impl HostRoom {
             return Err(crate::library_room::TOO_MUCH.into());
         }
         match ask {
-            Ask::List {} => Ok((
+            Ask::List {} => Ok(Some((
                 Reply::Items {
                     items: lib.list().map_err(|e| e.to_string())?,
                 },
                 Vec::new(),
-            )),
+            ))),
             Ask::Get { item } => {
-                let (mime, bytes) = lib.bytes(&item).map_err(|e| e.to_string())?;
-                Ok((Reply::Content { mime }, bytes))
+                self.library_work.push(LibraryWork {
+                    key: self.key.clone(),
+                    room: self.room.room.clone(),
+                    store_dir: self.store_dir.clone(),
+                    project: self.room.project.clone(),
+                    req: req.to_string(),
+                    item,
+                });
+                Ok(None)
             }
             Ask::Add {
                 kind,
@@ -1127,7 +1191,7 @@ impl HostRoom {
                 let item = lib
                     .add(new, &by, crate::chat::now_ms())
                     .map_err(|e| e.to_string())?;
-                Ok((Reply::Added { item }, Vec::new()))
+                Ok(Some((Reply::Added { item }, Vec::new())))
             }
         }
     }
@@ -2468,6 +2532,76 @@ pub(crate) mod tests {
 
     pub(crate) fn host_room(dir: &Path) -> HostRoom {
         HostRoom::new(dir, new_room("P", "https://relay.test", "r1", "org_1", 0)).unwrap()
+    }
+
+    /// A guest's Library ask as the relay passes it to the host.
+    pub(crate) fn library_ask(
+        h: &HostRoom,
+        from: &str,
+        req: &str,
+        ask: &crate::library_room::Ask,
+    ) -> Vec<Frame> {
+        crate::library_room::seal(&h.key, Sender::Guest, &h.room.room, req, ask, &[])
+            .unwrap()
+            .into_iter()
+            .map(|mut f| {
+                f.from = Some(from.into());
+                f
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_open_is_read_and_sealed_by_a_worker_not_the_frame_handler() {
+        use crate::library::{Kind, Library, NewItem};
+        use crate::library_room::{Ask, Reply};
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        let lib = Library::of(d.path(), "P").unwrap();
+        let item = lib
+            .add(
+                NewItem {
+                    kind: Some(Kind::Text),
+                    text: Some("notes".into()),
+                    ..NewItem::default()
+                },
+                "DROdio",
+                1,
+            )
+            .unwrap();
+        let get = Ask::Get { item: item.id };
+        for f in library_ask(&h, "m1", "q1", &get) {
+            assert!(h.on_frame(f, &sous, &sam()).is_empty(), "answered inline");
+        }
+        let work = h.take_library_work();
+        assert_eq!(work.len(), 1);
+        assert!(h.take_library_work().is_empty(), "taken once");
+        let parts = work.into_iter().next().unwrap().run();
+        let mut asm = crate::library_room::Assembler::default();
+        let mut answer = None;
+        for f in parts {
+            let p = crate::library_room::open(
+                &h.key,
+                Sender::Host,
+                &h.room.room,
+                f.body.as_deref().unwrap(),
+            )
+            .unwrap();
+            answer = asm.take("host", p, std::time::Instant::now());
+        }
+        let (header, bytes) = answer.expect("whole").unwrap();
+        let reply: Reply = serde_json::from_slice(&header).unwrap();
+        assert_eq!(
+            (reply, bytes),
+            (
+                Reply::Content {
+                    mime: "text/plain".into()
+                },
+                b"notes".to_vec()
+            )
+        );
     }
 
     pub(crate) fn send(
