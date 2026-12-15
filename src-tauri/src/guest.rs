@@ -229,6 +229,9 @@ pub struct Joined {
     /// The guest left the host's organization (it is also `removed`).
     #[serde(default)]
     left_org: bool,
+    /// What the host let this guest do, as the relay's hello said.
+    #[serde(default)]
+    access: crate::room::RoomRole,
     /// The host's thread events by their number (`e<n>`).
     #[serde(default)]
     events: BTreeMap<u64, Event>,
@@ -256,6 +259,8 @@ pub struct GuestView {
     pub connected: bool,
     pub host_online: bool,
     pub admitted: bool,
+    /// Owner, Collaborator or Viewer: a Viewer can't type or act.
+    pub access: crate::room::RoomRole,
     pub removed: bool,
     /// The host deleted the room: it is gone for everyone.
     pub deleted: bool,
@@ -341,6 +346,7 @@ impl GuestRoom {
             removed: false,
             deleted: false,
             left_org: false,
+            access: Default::default(),
             events: BTreeMap::new(),
             beads: None,
             agents: None,
@@ -441,6 +447,9 @@ impl GuestRoom {
         if self.j.removed {
             return Err(self.ended().into());
         }
+        if self.j.access == crate::room::RoomRole::Viewer {
+            return Err(format!("{}.", crate::room::VIEWER_ONLY));
+        }
         self.j.outbox.push(Pending {
             id: new_id(),
             text: text.into(),
@@ -508,8 +517,25 @@ impl GuestRoom {
 
     /// The relay's `hello`: connected, and whether the host has admitted us.
     /// True when this admits us now, so what the relay refused before goes again.
-    pub fn hello(&mut self, admitted: bool, host: Option<&str>) -> bool {
+    pub fn hello(
+        &mut self,
+        admitted: bool,
+        host: Option<&str>,
+        access: Option<crate::room::RoomRole>,
+    ) -> bool {
         self.connected = true;
+        if let Some(a) = access.filter(|a| *a != self.j.access) {
+            self.j.access = a;
+            // What a Viewer had waiting goes nowhere: say so rather than retry it.
+            if a == crate::room::RoomRole::Viewer {
+                for p in self.j.outbox.iter_mut().filter(|p| p.ack.is_none()) {
+                    p.ack = Some(Ack::Refused {
+                        error: crate::room::VIEWER_ONLY.into(),
+                    });
+                }
+            }
+            self.persist();
+        }
         // Before Admit the relay refuses canvas parts; the hello that admits us syncs.
         if admitted {
             self.canvas_resync = true;
@@ -820,6 +846,7 @@ impl GuestRoom {
             connected: self.connected,
             host_online: self.host_online(now),
             admitted: self.j.admitted,
+            access: self.j.access,
             removed: self.j.removed,
             deleted: self.j.deleted,
             left_org: self.j.left_org,
@@ -990,7 +1017,10 @@ fn session(
                                 serde_json::from_str::<serde_json::Value>(&t).unwrap_or_default();
                             let admitted = v["admitted"].as_bool().unwrap_or(false);
                             greeted = true;
-                            if lock().hello(admitted, v["host"].as_str()) {
+                            // Not `role` (host, remote or guest): `access` is the room role.
+                            let access =
+                                v["access"].as_str().and_then(crate::room::RoomRole::parse);
+                            if lock().hello(admitted, v["host"].as_str(), access) {
                                 sent.clear();
                             }
                             changed();
@@ -1480,7 +1510,7 @@ mod tests {
         use crate::canvas_room::tests::part;
         let d = tempfile::tempdir().unwrap();
         let (mut h, mut g) = pair(d.path());
-        g.hello(true, None);
+        g.hello(true, None, None);
         let sous = FakeSous::default();
         *sous.beads.borrow_mut() = serde_json::json!([{"id": "yoke-1", "status": "open"}]);
         let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -1568,7 +1598,7 @@ mod tests {
     fn cursors_travel_only_as_presence_and_the_host_names_and_passes_them_on() {
         let d = tempfile::tempdir().unwrap();
         let (mut h, mut g) = pair(d.path());
-        g.hello(true, None);
+        g.hello(true, None, None);
         let sous = FakeSous::default();
         *sous.beads.borrow_mut() = serde_json::json!([{"id": "yoke-1", "status": "open"}]);
         h.tick(&sous, true);
@@ -1679,11 +1709,36 @@ mod tests {
     }
 
     #[test]
+    fn a_viewer_can_type_nothing_and_what_waited_is_refused_not_retried() {
+        use crate::room::RoomRole;
+        let d = tempfile::tempdir().unwrap();
+        let (_h, mut g) = pair(d.path());
+        g.hello(true, None, None);
+        assert_eq!(g.view(Instant::now()).access, RoomRole::Collaborator);
+        g.queue("before", None).unwrap();
+        g.hello(true, None, Some(RoomRole::Viewer));
+        let v = g.view(Instant::now());
+        assert_eq!(v.access, RoomRole::Viewer);
+        assert_eq!(
+            v.outbox[0].ack,
+            Some(Ack::Refused {
+                error: crate::room::VIEWER_ONLY.into()
+            })
+        );
+        assert_eq!(g.queue("after", None), Err("Viewers can only look.".into()));
+        // A hello that names no role (an older relay) leaves it as it was.
+        g.hello(true, None, None);
+        assert_eq!(g.view(Instant::now()).access, RoomRole::Viewer);
+        g.hello(true, None, Some(RoomRole::Owner));
+        assert!(g.queue("now I can", None).is_ok());
+    }
+
+    #[test]
     fn a_canvas_part_over_the_limits_is_never_sealed() {
         use crate::canvas_room::tests::part;
         let d = tempfile::tempdir().unwrap();
         let (h, mut g) = pair(d.path());
-        g.hello(true, None);
+        g.hello(true, None, None);
         let mut big = part("yoke-1", "AAEC");
         big.parts = crate::canvas_room::PARTS_MAX + 1;
         assert!(g
@@ -1703,12 +1758,12 @@ mod tests {
         g.take_canvas();
         g.queue_canvas(&[part("yoke-1", "AAEC")]).unwrap();
         assert!(g.take_canvas_out().is_empty());
-        g.hello(false, None);
+        g.hello(false, None, None);
         assert!(
             !g.take_canvas().resync,
             "not admitted: the relay would refuse a sync"
         );
-        g.hello(true, None);
+        g.hello(true, None, None);
         assert!(g.take_canvas().resync);
     }
 
@@ -1716,7 +1771,7 @@ mod tests {
     fn canvas_edits_go_out_ahead_of_a_send_queued_after_them() {
         let d = tempfile::tempdir().unwrap();
         let (_h, mut g) = pair(d.path());
-        g.hello(true, None);
+        g.hello(true, None, None);
         g.queue_canvas(&[crate::canvas_room::tests::part("b-1", "AAEC")])
             .unwrap();
         g.queue("Send the canvas on b-1 to agents", None).unwrap();
@@ -2379,7 +2434,7 @@ mod tests {
         let (h, mut g) = pair(d.path());
         let mut seq = 0;
         let now = Instant::now();
-        g.hello(true, Some("user_host"));
+        g.hello(true, Some("user_host"), None);
         for from in [HOST, "user_other"] {
             g.on_frame(relayed(vec![h.presence()], from, &mut seq)[0].clone(), now);
             assert!(g.host_seen.is_none(), "{from} isn't the host");
@@ -2390,7 +2445,7 @@ mod tests {
         );
         assert!(g.host_seen.is_some());
         // A later hello that names no host keeps the one already known.
-        g.hello(true, None);
+        g.hello(true, None, None);
         assert_eq!(g.j.host.as_deref(), Some("user_host"));
     }
 
