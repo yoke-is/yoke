@@ -213,3 +213,18 @@ it("keeps a saved draft that has only a note rather than annotating over it",asy
   expect(document.querySelector<HTMLInputElement>('.inline-sketch input')!.value).toBe("Move the logo left");
  }finally{at.resetAttachments();}
 });
+
+it("replaces a sketch whose canvas couldn't open with the picture to annotate",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const seed=JSON.stringify({type:"excalidraw",elements:[{id:"picture",type:"image"}],files:{}});const initial:(string|null)[]=[];let broken=true;
+ at.useCanvasAdapter(async()=>{if(broken)throw new Error("no canvas");return{mount:(_host,first)=>{initial.push(first);return{destroy:vi.fn(),toScene:()=>first??"{}",toPng:async()=>new Blob(["picture"])};},preview:async()=>new Blob(["picture"])};});
+ call.mockImplementation(async()=>null);
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ try{
+  await at.draw(p as never);await flush();
+  expect(document.querySelector('.inline-sketch')?.textContent).toContain("Couldn't open the saved sketch");
+  broken=false;
+  expect(await at.draw(p as never,seed)).toBe(true);await flush();
+  expect(initial).toEqual([seed]);
+ }finally{at.resetAttachments();}
+});
