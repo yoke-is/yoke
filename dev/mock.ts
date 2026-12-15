@@ -41,6 +41,16 @@ if (params.has("members")) {
 // Wren has written already: the host's app holds a message from someone not admitted yet.
 if (params.has("members"))
   (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.push({ member: "mw", id: "held-wren-1", text: "Hi! Could the Concierge add me to the launch checklist?" });
+// `__guestLeft("mw")`: someone waiting to join leaves, as the relay tells the host's Yoke.
+(window as unknown as { __guestLeft: (member: string) => void }).__guestLeft = (member) => {
+  for (const [id, r] of rooms) {
+    const room = r as { members: { id: string; admitted: boolean }[]; held: { member: string }[] };
+    if (!room.members.some((m) => m.id === member && !m.admitted)) continue;
+    room.members = room.members.filter((m) => m.id !== member);
+    room.held = room.held.filter((m) => m.member !== member);
+    void emit("room-changed", id);
+  }
+};
 const unreachable = params.has("unreachable");
 // `?slow=1`: kitchen_status takes 1.5s, to exercise late refreshes, and add_project 4s.
 const slow = params.has("slow");
