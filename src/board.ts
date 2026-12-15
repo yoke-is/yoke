@@ -295,6 +295,7 @@ class Board {
     this.hostCanvases.delete(id);
     this.detail = { id, data: null };
     this.focusDrawer = true;
+    taskMoved();
     // A guest's card is drawn from the snapshot as it is at each render.
     if (this.room) return this.render();
     this.render();
@@ -401,6 +402,14 @@ class Board {
     return bead ? { bead, comments: [] } : { kind: "failed", message: "This task isn't in what the host has shared." };
   }
 
+  get openTask(): string | null {
+    return this.detail?.id ?? null;
+  }
+
+  closeTask(): Promise<boolean> {
+    return this.detail ? this.close() : Promise.resolve(true);
+  }
+
   /** False when the canvas couldn't save, so the panel stays open. */
   private async close(): Promise<boolean> {
     if (!(await this.closeCanvas())) return false;
@@ -408,6 +417,7 @@ class Board {
     this.draft = "";
     this.render();
     this.presentation?.close();
+    taskMoved();
     return true;
   }
 
@@ -481,7 +491,7 @@ class Board {
     if (id === null || !beads.length) return;
     landing = null;
     if (!beads.some((b) => b.id === id)) return;
-    if (this.room) this.landingCanvas = id;
+    if (this.room && landingInvite) this.landingCanvas = id;
     void this.open(id);
   }
 
@@ -1570,11 +1580,30 @@ function when(iso: string): string {
 }
 
 let current: Board | null = null;
-/** The card the next board to list its beads opens on: from an invite link's `b=`. */
+/** The card the next board to list its beads opens on: from an invite link's `b=`, or ⌘← going back to it. */
 let landing: string | null = null;
+/** Whether `landing` came from an invite, whose canvas opens with the card. */
+let landingInvite = false;
 
-export function landOn(bead: string) {
+export function landOn(bead: string, invite = true) {
   landing = bead;
+  landingInvite = invite;
+}
+
+let taskMoved: () => void = () => {};
+/** Tell `fn` when the shown board opens or closes a card (⌘← records it as a place). */
+export function onBoardTask(fn: () => void) {
+  taskMoved = fn;
+}
+
+/** The card open on the shown board, for `project`. */
+export function boardTask(project: string): string | null {
+  return current?.project.id === project ? current.openTask : null;
+}
+
+/** Close the shown board's card, as its X does. */
+export function closeBoardTask() {
+  void current?.closeTask();
 }
 
 function sameMentions(found: BeadMention[], drawn: BeadMention[]): boolean {
