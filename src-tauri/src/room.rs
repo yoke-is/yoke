@@ -1156,8 +1156,10 @@ impl HostRoom {
                     .map(|i| i.size);
                 let opening = self.library_open.get(member).copied().unwrap_or(0);
                 match size {
-                    None => (0, Some(NOT_IN_LIBRARY)),
-                    Some(_) if opening >= OPENS_AT_ONCE => (0, Some(OPENS_WAIT)),
+                    None => (crate::library_room::LIST_COST, Some(NOT_IN_LIBRARY)),
+                    Some(_) if opening >= OPENS_AT_ONCE => {
+                        (crate::library_room::LIST_COST, Some(OPENS_WAIT))
+                    }
                     Some(size) => (size, None),
                 }
             }
