@@ -17,6 +17,7 @@
     "countdown-stale",
     "ptt-release",
     "ptt-held-short",
+    "ptt-skipped-handed-back",
     "held-not-you",
     "held-unchecked",
     "held-claimed"
