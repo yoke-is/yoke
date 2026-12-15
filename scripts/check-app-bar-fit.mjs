@@ -12,6 +12,18 @@
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
 const widths = process.env.APP_BAR_WIDTHS ? process.env.APP_BAR_WIDTHS.split(',').filter(Boolean).map(Number) : [760, 800, 900, 980, 1000, 1100, 1200, 1250, 1260, 1270, 1280, 1293, 1300, 1400, 1500];
+// The bar is measured once it has stopped changing: its markup and width the same for 400ms, read
+// on each frame. A fixed sleep made the run's length grow with the runner's load until CI's
+// deadline cut it off; this waits only as long as the bar takes to settle, up to 10s a page.
+async function settled(page) {
+  await page.waitForFunction(() => {
+    const bar = document.querySelector('.app-bar');
+    const now = `${bar?.scrollWidth}|${bar?.clientWidth}|${bar?.innerHTML}`;
+    const s = (window.__barSettle ??= { at: performance.now(), last: now });
+    if (s.last !== now) Object.assign(s, { at: performance.now(), last: now });
+    return performance.now() - s.at >= 400;
+  }, null, { polling: 'raf', timeout: 10_000 });
+}
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME ? { executablePath: process.env.CHROME } : {}) });
 try {
   for (const [relay, variant] of [['down', ''], ['up', ''], ['up', 'ten'], ['up', 'members']]) {
@@ -20,7 +32,7 @@ try {
       await page.goto(process.env.YOKE_MOCK_URL + `?silent=1&update=none${relay === 'up' ? '&relay=up' : ''}${variant ? '&needs=12' : ''}${variant === 'members' ? '&members=7' : ''}`);
       await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
       await page.locator('.app-bar h1').waitFor({ state: 'attached' });
-      await page.waitForTimeout(1500);
+      await settled(page);
       if (variant === 'members') await page.locator('.member-avatar').first().waitFor({ state: 'attached' });
       const m = await page.evaluate(() => {
         const bar = document.querySelector('.app-bar');
