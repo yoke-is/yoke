@@ -40,10 +40,11 @@ try {
   for (const width of [760, 1024, 1440]) {
     await page.setViewportSize({ width, height: 860 });
     const fit = await open.locator('.who').evaluate((who) => {
-      const name = who.querySelector('.name .label') ?? who.querySelector('.name');
+      const cut = (e) => !!e && e.scrollWidth > e.clientWidth;
       const role = who.querySelector('.role');
       const tall = (e) => e.getBoundingClientRect().height;
-      return { nameCut: name.scrollWidth > name.clientWidth, oneLine: !role || tall(role) < tall(name) * 1.5, role: role?.textContent };
+      const name = who.querySelector('.name');
+      return { nameCut: cut(name) || cut(name.querySelector('.label')), oneLine: !role || tall(role) < tall(name) * 1.5, role: role?.textContent };
     });
     assert.ok(fit.role, `role shown at ${width}px`);
     assert.equal(fit.nameCut, false, `name cut at ${width}px`);
