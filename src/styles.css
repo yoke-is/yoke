@@ -130,9 +130,9 @@ input, select { font: inherit; color: inherit; }
 /* A narrower bar drops the action buttons' words first, then the emergency Stop's word (kept as long
    as the bar has room for it), then the view tabs' words; each keeps its name in its label and tooltip. */
 .app-bar { container: app-bar / inline-size; }
-@container app-bar (max-width: 880px) { .app-bar .bar-act:not(.stop-act) .bar-word { display: none; } }
+@container app-bar (max-width: 930px) { .app-bar .bar-act:not(.stop-act) .bar-word { display: none; } .app-bar .view-toggle button { padding-inline: 7px; } }
 @container app-bar (max-width: 730px) { .app-bar .stop-act .bar-word { display: none; } }
-@container app-bar (max-width: 700px) { .view-toggle .view-word { display: none; } }
+@container app-bar (max-width: 720px) { .view-toggle .view-word { display: none; } }
 .modes { display: inline-flex; padding: 2px; border-radius: var(--radius-control); background: rgba(21, 20, 15, 0.06); }
 .modes button { white-space: nowrap; padding: 4px 14px; border-radius: var(--radius-chip); font-weight: 500; color: var(--muted); }
 .view-toggle button { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; }
@@ -143,6 +143,7 @@ input, select { font: inherit; color: inherit; }
 .needs-you-review { display: flex; align-items: center; gap: 6px; }
 .needs-you-review button { padding: 4px 9px; border: 1px solid var(--rule); border-radius: 6px; background: transparent; font-size: 12px; white-space: nowrap; }
 .needs-you-review .review-needs-you { border-color: var(--bad, #a61b1b); color: var(--bad, #a61b1b); font-weight: 600; }
+@container app-bar (max-width: 1180px) { .needs-you-review .needs-words { display: none; } .needs-you-review .review-needs-you { min-width: 26px; } }
 .needs-you-review .review-step { display: inline-flex; padding: 3px 5px; }
 .needs-you-review button:disabled { opacity: .5; cursor: default; }
 .needs-you-review .review-position { font-size: 12px; color: var(--muted); white-space: nowrap; }
