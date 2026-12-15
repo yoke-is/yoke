@@ -390,7 +390,11 @@ without either the route answers 503 `account_deletion_unavailable` and calls no
 1. The person's Memory is purged first, through their `CreditAccount` (the same path
    as `DELETE /api/memory/member`). If that fails the answer is 502
    `memory_purge_failed` and Clerk is not touched, so the same token can retry.
-2. Only then is the Clerk user deleted (`DELETE {CLERK_API_URL}/v1/users/<user>`,
+2. Next, every preview the person has live is taken down and what the relay kept for
+   their deploys (the day's count, the live list, a block) is forgotten. If a takedown
+   fails, or previews are live while the Cloudflare secrets are unset, the answer is 502
+   `previews_takedown_failed` and Clerk is not touched; a retry finishes the rest.
+3. Only then is the Clerk user deleted (`DELETE {CLERK_API_URL}/v1/users/<user>`,
    default `https://api.clerk.com`), which ends their sessions and memberships. A 404
    counts as already deleted, so a retry after a lost answer succeeds. Any other
    failure is 502 `account_deletion_failed`; retrying purges again (a no-op) and
