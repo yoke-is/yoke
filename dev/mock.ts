@@ -23,6 +23,8 @@ const KEY = "yoke-mock-projects";
 const params = new URLSearchParams(location.search);
 // Declared before anything can draw: the project header reads its room at first paint.
 const rooms = new Map<string, unknown>();
+/** Each project's secret links, as `room_links` lists them. */
+const mockLinks = new Map<string, { id: string; role: string; url: string; created: number; joined: number }[]>();
 // `?members=N`: the first project's room is open with N admitted people and one still waiting.
 if (params.has("members")) {
   const names = ["Sam Ortiz", "Priya Nair", "Bo Chen", "Ada Lovelace", "Kenji Sato", "Lena Fischer", "Omar Haddad"];
@@ -1174,6 +1176,22 @@ mockIPC(async (cmd, args) => {
       return null;
     case "room_invite":
       return `https://yoke.is/join#mock-invite${a.bead ? `&b=${a.bead}` : ""}`;
+    // Secret links: one per role per project, the same link until it is revoked.
+    case "room_link": {
+      const list = mockLinks.get(a.id) ?? [];
+      let link = list.find((l) => l.role === a.role);
+      if (!link) {
+        const id = Math.random().toString(16).slice(2, 18).padEnd(16, "0");
+        link = { id, role: a.role, url: `https://yoke.is/join#mock-link-${a.role}-${id.slice(0, 6)}`, created: Date.now(), joined: 0 };
+        mockLinks.set(a.id, [...list, link]);
+      }
+      return link;
+    }
+    case "room_links":
+      return mockLinks.get(a.id) ?? [];
+    case "room_link_revoke":
+      mockLinks.set(a.id, (mockLinks.get(a.id) ?? []).filter((l) => l.id !== a.link));
+      return null;
     // The mock room has no guests: what the host draws goes nowhere, and nothing comes in.
     case "room_canvas_send":
     case "room_canvas_cursor":
