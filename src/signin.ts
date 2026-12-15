@@ -72,6 +72,15 @@ export function signedIn(what: string, then: () => void, requireOrganization = f
   checkAvailable();
 }
 
+/** When the backend says the saved session no longer works, forget the person and show the
+ *  Sign in step; `then` retries the action once it succeeds. False for any other error. */
+export function signInAgain(e: unknown, what: string, then: () => void, requireOrganization = false): boolean {
+  if ((e as UiError)?.kind !== "auth") return false;
+  person = null;
+  signedIn(what, then, requireOrganization);
+  return true;
+}
+
 async function signIn() {
   if (waiting) return;
   waiting = true;

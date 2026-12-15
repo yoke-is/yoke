@@ -14,7 +14,7 @@ import { quotedContext } from "./components/chatReply";
 import { showInChat } from "./components/chatView";
 import { SETUP_PENDING, startSetup } from "./setup";
 import { AUTO_KEY } from "./voice/controller";
-import { shownName, signedIn, signedInPerson } from "./signin";
+import { shownName, signedIn, signInAgain, signedInPerson } from "./signin";
 import { toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
 
@@ -90,7 +90,8 @@ export function welcome(start: () => void): HTMLElement {
     h("div", { class: "actions" }, join),
   );
   // The host sees the name from the guest's Clerk account; the guest doesn't type one.
-  const joinRoom = async (invite: string) => {
+  // `retried`: this is the attempt after signing in again, so a second refusal shows its error.
+  const joinRoom = async (invite: string, retried = false) => {
     if (busy) return;
     busy = true;
     joinError = null;
@@ -104,7 +105,7 @@ export function welcome(start: () => void): HTMLElement {
       }
       start();
     } catch (e) {
-      joinError = (e as UiError).message;
+      if (retried || !signInAgain(e, "join this project", () => void joinRoom(invite, true))) joinError = (e as UiError).message;
     } finally {
       busy = false;
       render();

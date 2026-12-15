@@ -127,6 +127,77 @@ describe("sign-in", () => {
     expect((app.state as { view?: string }).view).toBe("chat");
   });
 
+  it.each([
+    ["room_create", "Share the Site project"],
+    ["room_link", "Share the Site project"],
+    ["guest_join", "Join this project"],
+  ])("asks again when %s finds the saved session no longer works, then retries once", async (command, heading) => {
+    const id = `expired-${command}`;
+    await loadRoom(command === "room_link" ? { online: true, hold: false, members: [], held: [] } : null, id);
+    const original = app.call.getMockImplementation()!;
+    let expired = true;
+    app.call.mockImplementation(async (cmd: string, ...args: unknown[]) => {
+      if (cmd === "auth_person") return ANA;
+      if (cmd === command && expired) throw { kind: "auth", message: "signed out; sign in again" };
+      if (cmd === "auth_sign_in") expired = false;
+      return original(cmd, ...args);
+    });
+    vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn() } });
+    await loadPerson();
+    expect(personChip()).not.toBeNull();
+    app.state.role = "fresh";
+    if (command === "guest_join") {
+      const form = welcome(() => {}).querySelector("form")!;
+      form.querySelector("textarea")!.value = "https://yoke.is/join/r#k=x&i=y";
+      form.dispatchEvent(new Event("submit", { cancelable: true }));
+    } else {
+      roomFacts({ ...project, id });
+      await settle();
+      click(roomFacts({ ...project, id }), command === "room_create" ? "Invite someone to this project" : "Create secret link");
+    }
+    await vi.waitFor(() => expect(signInOverlay()?.querySelector("h2")?.textContent).toBe(heading));
+    expect(personChip()).toBeNull();
+    expect(calls().filter((c) => c === command)).toHaveLength(1);
+    await signInFromStep(heading);
+    await vi.waitFor(() => expect(calls().filter((c) => c === command)).toHaveLength(2));
+    expect(personChip()).not.toBeNull();
+  });
+
+  it.each([
+    ["room_create", "Share the Site project"],
+    ["room_link", "Share the Site project"],
+    ["guest_join", "Join this project"],
+  ])("after signing in again, a second refusal from %s shows its error instead of asking again", async (command, heading) => {
+    const id = `still-refused-${command}`;
+    await loadRoom(command === "room_link" ? { online: true, hold: false, members: [], held: [] } : null, id);
+    const original = app.call.getMockImplementation()!;
+    app.call.mockImplementation(async (cmd: string, ...args: unknown[]) => {
+      if (cmd === "auth_person") return ANA;
+      if (cmd === command) throw { kind: "auth", message: "The relay didn't accept your sign-in. Sign out and sign in again." };
+      return original(cmd, ...args);
+    });
+    vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn() } });
+    await loadPerson();
+    app.state.role = "fresh";
+    let form: HTMLFormElement | null = null;
+    if (command === "guest_join") {
+      form = welcome(() => {}).querySelector("form")!;
+      form.querySelector("textarea")!.value = "https://yoke.is/join/r#k=x&i=y";
+      form.dispatchEvent(new Event("submit", { cancelable: true }));
+    } else {
+      roomFacts({ ...project, id });
+      await settle();
+      click(roomFacts({ ...project, id }), command === "room_create" ? "Invite someone to this project" : "Create secret link");
+    }
+    await vi.waitFor(() => expect(signInOverlay()?.querySelector("h2")?.textContent).toBe(heading));
+    await signInFromStep(heading);
+    await vi.waitFor(() => expect(calls().filter((c) => c === command)).toHaveLength(2));
+    await settle();
+    expect(signInOverlay()).toBeNull();
+    const shown = command === "guest_join" ? welcome(() => {}).textContent : roomFacts({ ...project, id }).textContent;
+    expect(shown).toContain("didn't accept your sign-in");
+  });
+
   it("puts Sign in before Join, then joins under the Clerk name", async () => {
     const form = welcome(() => {}).querySelector("form")!;
     form.querySelector("textarea")!.value = "https://yoke.is/join/r#k=x&i=y";
