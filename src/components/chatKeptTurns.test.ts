@@ -1,0 +1,96 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
+const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: { name: "Sam", outbox: [] }, projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
+vi.mock("../app", () => app);
+vi.mock("./liveView", () => ({ openLive: vi.fn(), liveCook: () => null, liveView: () => null }));
+const railUpdates: { text: string }[][] = [];
+vi.mock("./promptRail", () => ({ promptRail: () => ({ el: document.createElement("div"), update: (prompts: { text: string }[]) => railUpdates.push(prompts.slice()), layout: () => {} }) }));
+const readNewReply = vi.fn();
+vi.mock("./readAloudSwitch", async (original) => ({ ...(await original<object>()), readNewReply }));
+afterEach(async () => {
+  app.state.status.clear(); app.state.projects = []; app.state.role = "host";
+  const { chat } = await import("../chat");
+  chat.threads.delete("p"); chat.beadIds.delete("p"); chat.beadColumns.delete("p"); chat.live.clear();
+});
+// The chat view pulls in most of the app: load it once, outside any one test's time limit.
+beforeAll(async () => { await import("./chatView"); }, 60_000);
+const project = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
+const agent = (state: "idle" | "busy" | "blocked") => ({ name: "cx-g", role: "cook" as const, backend: "codex", state, active: null });
+const asked = (id: string, at: number, text: string) => ({ type: "sent", id, at, text, to: "p", label: "AD" });
+const answer = (id: string, at: number, text: string) => ({ type: "reply", id, at, file: `${id}.md`, seq: null, is_final: true, text });
+
+async function setup(events: unknown[]) {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./chatView");
+  app.state.projects = [project];
+  app.state.status.set("p", { kitchen_id: "k", agents: [agent("idle")] });
+  chat.threads.set("p", events as never);
+  const msg = (key: string) => chatView(project).querySelector<HTMLElement>(`[data-msg="${key}"]`);
+  return { chat, chatView, msg };
+}
+
+it("keeps an answered turn's elements across redraws that change nothing it shows", async () => {
+  const { msg } = await setup([asked("a", 1, "Ask cx-g"), answer("a", 2, "Done, see yoke-1")]);
+  const first = msg("a#0");
+  expect(first).not.toBeNull();
+  expect(msg("a#0")).toBe(first);
+  expect(msg("a")).toBe(msg("a"));
+});
+
+it("repaints a kept turn's agent pill when the agent's state changes", async () => {
+  const { msg } = await setup([asked("a", 1, "Ask cx-g"), answer("a", 2, "cx-g is on it")]);
+  const pill = msg("a#0")!.querySelector<HTMLElement>(".agent-pill")!;
+  const before = [...pill.classList].find((c) => c.startsWith("mark-"));
+  app.state.status.set("p", { kitchen_id: "k", agents: [agent("blocked")] });
+  const again = msg("a#0")!;
+  expect(again.querySelector(".agent-pill")).toBe(pill);
+  const after = [...pill.classList].filter((c) => c.startsWith("mark-"));
+  expect(after).toHaveLength(1);
+  expect(after[0]).not.toBe(before);
+  expect(pill.getAttribute("aria-label")).toMatch(/^Live view of cx-g: /);
+});
+
+it("rebuilds every turn when something it is drawn from changes: task ids, the roster, the viewer's role, the thread", async () => {
+  const { chat, msg, chatView } = await setup([asked("a", 1, "Ask cx-g"), answer("a", 2, "Filed yoke-1")]);
+  const first = msg("a#0")!;
+  expect(first.querySelector(".task-id-pill")).toBeNull();
+  // Task ids load: the id becomes a chip.
+  chat.beadIds.set("p", new Set(["yoke-1"]));
+  const withIds = msg("a#0")!;
+  expect(withIds).not.toBe(first);
+  const { beadLabel } = await import("../boardLogic");
+  expect(withIds.querySelector(".task-id-pill .pill-id")?.textContent).toBe(beadLabel("yoke-1"));
+  // The roster loses the agent: its name is plain text again.
+  const named = msg("a")!;
+  expect(named.querySelector(".agent-pill")).not.toBeNull();
+  app.state.status.set("p", { kitchen_id: "k", agents: [] });
+  expect(msg("a")!.querySelector(".agent-pill")).toBeNull();
+  // Role and thread growth.
+  const kept = msg("a#0")!;
+  app.state.role = "guest";
+  expect(msg("a#0")).not.toBe(kept);
+  app.state.role = "host";
+  const before = msg("a#0")!;
+  chat.threads.set("p", [...chat.threads.get("p")!, asked("b", 3, "next")] as never);
+  expect(chatView(project).querySelector('[data-msg="a#0"]')).not.toBe(before);
+});
+
+it("never keeps a turn still waiting for its answer: its clock and wait line are redrawn", async () => {
+  const { msg } = await setup([asked("w", Date.now() - 1000, "Anyone?")]);
+  const first = msg("w")!;
+  expect(msg("w")).not.toBe(first);
+});
+
+it("still gives the prompt rail and read-aloud every kept turn on each draw", async () => {
+  const { msg } = await setup([asked("a", 1, "First ask"), answer("a", 2, "Done"), asked("b", 3, "Second ask"), answer("b", 4, "Also done")]);
+  railUpdates.length = 0;
+  readNewReply.mockClear();
+  const first = msg("b#0");
+  const second = msg("b#0");
+  expect(second).toBe(first);
+  expect(railUpdates.at(-1)!.map((x) => x.text).sort()).toEqual(["First ask", "Second ask"]);
+  const drawn = readNewReply.mock.calls.map((c) => c[2] as string);
+  // Every final reply, on both draws.
+  expect(drawn.filter((k) => k === "p:a#0")).toHaveLength(2);
+  expect(drawn.filter((k) => k === "p:b#0")).toHaveLength(2);
+});
