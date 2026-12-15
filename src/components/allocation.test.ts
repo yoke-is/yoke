@@ -88,7 +88,7 @@ describe("agent allocation", () => {
     input.dispatchEvent(new Event("change"));
     expect(JSON.parse(localStorage.getItem("yoke.allocation")!).agents).toBe(8);
     expect(show().querySelector(".alloc-legend li")!.textContent).toBe("Yoke50%about 4 agents");
-    expect(d.textContent).toContain("Once you type how many agents your Macs can run, Yoke tells each project's Concierge to keep within about its share of them. 0% pauses a project.");
+    expect(d.textContent).toContain("Once you type how many agents your Macs can run, Yoke tells each project's Concierge to keep within about its share of them. A project with nothing for its agents to do lends its share to the others until it has work again. 0% pauses a project.");
     expect(d.querySelector(".alloc-rules")).toBeNull();
   });
 });

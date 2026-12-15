@@ -44,8 +44,8 @@ pub enum Reading {
     Unknown,
 }
 
-/// The `extra_usage` of a `/api/oauth/usage` reply. Credits over the limit when both are there,
-/// else the reply's own `utilization`; any other shape is unknown.
+/// The `extra_usage` of a `/api/oauth/usage` reply: credits over the limit when both are there.
+/// Any other shape is unknown, including a bare `utilization`, which isn't known to be a percent.
 pub fn parse(v: &Value) -> Reading {
     let x = &v["extra_usage"];
     match x["is_enabled"].as_bool() {
@@ -53,11 +53,12 @@ pub fn parse(v: &Value) -> Reading {
         Some(true) => {}
         None => return Reading::Unknown,
     }
-    let ratio = match (x["used_credits"].as_f64(), x["monthly_limit"].as_f64()) {
-        (Some(used), Some(limit)) if limit > 0.0 && used >= 0.0 => Some(used / limit * 100.0),
-        _ => x["utilization"].as_f64().filter(|u| *u >= 0.0),
-    };
-    ratio.map_or(Reading::Unknown, Reading::Used)
+    match (x["used_credits"].as_f64(), x["monthly_limit"].as_f64()) {
+        (Some(used), Some(limit)) if limit > 0.0 && used >= 0.0 => {
+            Reading::Used(used / limit * 100.0)
+        }
+        _ => Reading::Unknown,
+    }
 }
 
 /// Claude Code's Keychain service for a login folder: its own login's when `dir` is empty, else
@@ -212,11 +213,14 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn reads_the_cap_from_credits_or_utilization_and_anything_else_is_unknown() {
+    fn reads_the_cap_from_credits_only_and_anything_else_is_unknown() {
         let v = json!({"extra_usage": {"is_enabled": true, "monthly_limit": 20000, "used_credits": 17000, "utilization": 1.0}});
         assert_eq!(parse(&v), Reading::Used(85.0));
-        let v = json!({"extra_usage": {"is_enabled": true, "monthly_limit": null, "used_credits": null, "utilization": 92.5}});
-        assert_eq!(parse(&v), Reading::Used(92.5));
+        // Whether `utilization` is a percent or a 0-1 fraction is unconfirmed: a full cap could read as 1%.
+        for u in [92.5, 1.0] {
+            let v = json!({"extra_usage": {"is_enabled": true, "monthly_limit": null, "used_credits": null, "utilization": u}});
+            assert_eq!(parse(&v), Reading::Unknown);
+        }
         assert_eq!(
             parse(&json!({"extra_usage": {"is_enabled": false}})),
             Reading::NoCap
