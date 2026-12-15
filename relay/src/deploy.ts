@@ -13,7 +13,7 @@ export interface DeployEnv {
   CLOUDFLARE_DEPLOY_TOKEN?: string;
   /** Clerk user ids who may block a person's deploys (the kill switch), separated like the allowlist. */
   DEPLOY_ADMIN_USERS?: string;
-  /** Optional: a token with URL Scanner edit on that account. Set, each new preview is scanned. */
+  /** Optional: a token with URL Scanner edit on that account. Set, each deploy's preview is scanned. */
   URL_SCAN_TOKEN?: string;
   /** Tests point this at a fake; production uses Cloudflare's API. */
   CLOUDFLARE_API_URL?: string;
@@ -248,7 +248,7 @@ export async function takeDown(env: DeployEnv, name: string): Promise<void> {
 }
 
 /** POST /api/deploys/<project> deploys a static bundle; DELETE takes it down. */
-export async function deploys(request: Request, env: Env, path: string): Promise<Response> {
+export async function deploys(request: Request, env: Env, path: string, ctx?: ExecutionContext): Promise<Response> {
   const blocked = path.match(/^\/block\/(user_[A-Za-z0-9]{1,64})$/)?.[1];
   if (blocked) return block(request, env, blocked);
   const project = path.match(/^\/([A-Za-z0-9_-]{1,64})$/)?.[1];
@@ -310,7 +310,10 @@ export async function deploys(request: Request, env: Env, path: string): Promise
       await account.setDeployLive(project, false);
       return json({ error: "blocked" }, 403);
     }
-    await scanPreview(env, url);
+    // The scan never gates the deploy: with the Worker's context it runs after the response.
+    const scan = scanPreview(env, url);
+    if (ctx) ctx.waitUntil(scan);
+    else await scan;
     return json({ url }, 200);
   } catch (e) {
     console.error("deploy failed", e instanceof CloudflareError ? e.message : e);
