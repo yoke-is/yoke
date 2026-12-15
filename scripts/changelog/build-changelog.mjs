@@ -53,7 +53,8 @@ HARD RULES (never violate):
 1. NO PII. Never include a specific person's name, email, company, or handle, not even ones in the commit. Say "a user", "someone".
 2. NO secrets, credentials, keys, environment variable names, file paths, or infrastructure detail.
 3. NO ticket or bead IDs, PR numbers, or code symbols. Be honest and specific about the capability, but legible to a non-engineer.
-4. NO operational rollout or coordinated upgrade instructions. Describe a product benefit, never tell everyone in a room to update or upgrade together. If coordination is the only change, skip the commit.`;
+4. NO operational rollout or coordinated upgrade instructions. Describe a product benefit, never tell everyone in a room to update or upgrade together. If coordination is the only change, skip the commit.
+5. Call the agents' runtime the swarm: say "swarm", never "kitchen", even when the commit says kitchen.`;
 
 // FF writes entries only for conventional "feat/fix/…" subjects. Yoke's subjects are plain English, so the
 // same cut is made on what a commit is: a chore by its subject, or a change to no product file.
@@ -93,6 +94,9 @@ const LEAKS = [
   [/(?=[A-Za-z0-9+/_]*\d)(?=[A-Za-z0-9+/_]*[a-z])(?=[A-Za-z0-9+/_]*[A-Z])[A-Za-z0-9+/_]{32,}/, "a long token"],
   [/(^|[\s(`'"])(\.{0,2}\/)?[\w.-]+\/[\w.-]+\.(ts|tsx|js|mjs|rs|sh|json|toml|yml|md|css|html)\b/, "a file path"],
   [/(^|\s)#\d+\b|\bPR ?\d+\b/i, "a PR number"],
+  // Readers know the agents' runtime as the swarm; "kitchen" is only the CLI's name. A commit the model
+  // can only describe as a kitchen change stays held, and its warning shows on every run.
+  [/kitchen/i, "the word kitchen"],
   [/\b(?=[a-z0-9]*\d)(?=[a-z0-9]*[a-z])[a-z0-9]{40,}\b/, "a long token"],
 ];
 // Bead ids can look like words (yoke-dqq, yoke-app). One with a digit or a child number is held wherever
