@@ -121,7 +121,8 @@ const act = (p: Project, act: string, args: Record<string, unknown> = {}) =>
 /** The role the next email invite for each project carries; Collaborator until the host picks another. */
 const inviteRoles = new Map<string, RoomRole>();
 
-/** Members whose held message led to a read of who has joined. */
+/** Project and member pairs whose held message led to a read of who has joined. A member id is
+ *  the person's, so the same person can be held in two projects. */
 const askedAbout = new Set<string>();
 
 /** Each project's secret links, once read. */
@@ -138,7 +139,7 @@ async function loadLinks(p: Project) {
   loadingLinks.add(p.id);
   const at = linkEdits.get(p.id) ?? 0;
   try {
-    const got = await call<LinkView[] | null>("room_links", { id: p.id });
+    const got = await call<LinkView[] | null>("room_links", { id: p.id, name: p.name });
     const read = Array.isArray(got) ? got : [];
     if ((linkEdits.get(p.id) ?? 0) === at) links.set(p.id, read);
     linkErrors.delete(p.id);
@@ -154,7 +155,7 @@ async function loadLinks(p: Project) {
 function createLink(p: Project, role: RoomRole, bead?: string) {
   signedIn(`share the ${p.name} project`, () =>
     void run(p, async () => {
-      const l = await call<LinkView>("room_link", { id: p.id, role });
+      const l = await call<LinkView>("room_link", { id: p.id, role, name: p.name });
       edited(p.id);
       links.set(p.id, [...(links.get(p.id) ?? []).filter((x) => x.role !== role), l]);
       await navigator.clipboard.writeText(linkOn(l.url, bead));
@@ -238,7 +239,7 @@ function emailInvite(p: Project, bead?: string): HTMLElement {
       void run(p, async () => {
         await call("room_invite_email", { id: p.id, name: p.name, email, role, ...(bead ? { bead } : {}) });
         emailDrafts.delete(key);
-        notes.set(p.id, `Invite for ${email} is open in your mail app. They join as ${roleLabel(role)}.`);
+        notes.set(p.id, `Invite for ${email} is open in your mail app. They join as ${roleLabel(role)}. Whoever opens it first can join, so send it only to them.`);
       }),
     );
   });
@@ -331,14 +332,17 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
             " · ",
             button("Keep it", () => (closing.delete(p.id), render()), "link"),
           )
-        : button("Forget saved room…", () => (closing.add(p.id), render()), "link");
-    return h("div", { class: "room" }, r === undefined && !failedReads.has(p.id) ? "…" : tag(start, "Open a room so a guest can join this project"), note ? h("div", noteAttrs, note, " ", retryControl, " ", forget) : null);
+        : button("Forget saved sharing…", () => (closing.add(p.id), render()), "link");
+    return h("div", { class: "room" }, r === undefined && !failedReads.has(p.id) ? "…" : tag(start, "Share this project so a guest can join it"), note ? h("div", noteAttrs, note, " ", retryControl, " ", forget) : null);
   }
   if (!links.has(p.id) && !loadingLinks.has(p.id) && !linkErrors.has(p.id) && !r.cut_off) void loadLinks(p);
   // A held message from someone not listed yet: read who has joined, once per person.
+  // Once listed, forget the ask: someone removed who writes again is read again.
+  for (const m of r.members) askedAbout.delete(`${p.id} ${m.id}`);
   for (const x of r.held) {
-    if (!r.members.some((m) => m.id === x.member) && !askedAbout.has(x.member)) {
-      askedAbout.add(x.member);
+    const asked = `${p.id} ${x.member}`;
+    if (!r.members.some((m) => m.id === x.member) && !askedAbout.has(asked)) {
+      askedAbout.add(asked);
       void act(p, "refresh");
     }
   }
@@ -348,7 +352,7 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
   const section = (ic: Parameters<typeof icon>[0], title: string, ...body: (Node | string | null)[]) =>
     h("section", { class: "share-card" }, h("h3", {}, icon(ic), title), ...body);
   if (r.cut_off) {
-    return h("div", { class: "room" }, "You're no longer in this room's organization, so guests can't reach it. Rejoin it, then reopen Yoke.");
+    return h("div", { class: "room" }, "You're no longer in this project's organization, so guests can't reach it. Rejoin it, then reopen Yoke.");
   }
   return h(
     "div",

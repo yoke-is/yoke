@@ -15,6 +15,9 @@ export interface DeployEnv {
   CLOUDFLARE_API_URL?: string;
 }
 
+/** Per person: deploys in a UTC day, and previews live at once. */
+export const DEPLOYS_PER_DAY = 20;
+export const LIVE_PREVIEWS = 10;
 export const MAX_FILES = 2000;
 export const MAX_BUNDLE_BYTES = 10 * 1024 * 1024;
 /** The request body a full bundle needs: its bytes as base64 (4/3), plus each file's path and JSON around it. */
@@ -22,13 +25,28 @@ export const MAX_BODY_BYTES = Math.ceil(MAX_BUNDLE_BYTES / 3) * 4 + MAX_FILES * 
 const COMPATIBILITY_DATE = "2026-12-01";
 const SCRIPT = /^ydp-[0-9a-f]{20}$/;
 
-// Every hosted page is served through this Worker so it can carry headers Yoke chooses: previews
-// stay out of search engines.
-const WORKER = `export default {
+/** Where anyone can report a hosted page; Yoke's support form, read by a person. */
+export const REPORT_URL = "https://yoke.is/support/";
+
+// A small line at the end of every HTML page. Each declaration is !important so the site's own
+// stylesheet doesn't restyle or hide it by accident; a site's scripts could still remove it, which
+// is why every response also carries the Link header.
+const css = (rules: string) => rules.split(";").map((r) => `${r} !important`).join(";");
+const FOOTER = `<p style="${css("all:initial;display:block;visibility:visible;opacity:1;position:static;margin:24px auto 12px;padding:4px 8px;width:max-content;background:#fff;color:#15140f;font:12px/1.4 system-ui,sans-serif;border-radius:4px")}">Hosted with Yoke &middot; <a href="${REPORT_URL}" rel="nofollow" style="${css("all:initial;display:inline;color:#15140f;font:inherit;text-decoration:underline;cursor:pointer")}">Report abuse</a></p>`;
+
+// Every hosted page is served through this Worker so it can carry what Yoke chooses: previews stay
+// out of search engines, and every response says where to report it. The footer goes at the end of
+// the document, so a page without a <body> tag gets it too; a partial (206) answer is left alone.
+const WORKER = `const FOOTER = ${JSON.stringify(FOOTER)};
+export default {
   async fetch(request, env) {
     const res = await env.ASSETS.fetch(request);
-    const out = new Response(res.body, res);
+    let out = new Response(res.body, res);
     out.headers.set("x-robots-tag", "noindex");
+    out.headers.append("link", '<${REPORT_URL}>; rel="report"');
+    if (res.status !== 206 && (res.headers.get("content-type") || "").startsWith("text/html")) {
+      out = new HTMLRewriter().onDocument({ end(end) { end.append(FOOTER, { html: true }); } }).transform(out);
+    }
     return out;
   },
 };
@@ -121,7 +139,8 @@ async function cf<T>(env: DeployEnv, path: string, init: RequestInit & { auth?: 
   return body.result as T;
 }
 
-export async function upload(env: DeployEnv, name: string, files: File[]): Promise<string> {
+/** `made` is set once the script PUT is sent: from then on a failure may leave a Worker behind. */
+export async function upload(env: DeployEnv, name: string, files: File[], made: { worker: boolean } = { worker: false }): Promise<string> {
   if (!SCRIPT.test(name)) throw new Error("refusing a script name outside ydp-*");
   const account = `/accounts/${env.CLOUDFLARE_ACCOUNT_ID}`;
   const manifest = Object.fromEntries(files.map((f) => [f.path, { hash: f.hash, size: f.size }]));
@@ -147,6 +166,7 @@ export async function upload(env: DeployEnv, name: string, files: File[]): Promi
     assets: { jwt: completion, config: { html_handling: "auto-trailing-slash", not_found_handling: "404-page", run_worker_first: true } },
   }));
   form.append("index.js", new Blob([WORKER], { type: "application/javascript+module" }), "index.js");
+  made.worker = true;
   await cf(env, `${account}/workers/scripts/${name}`, { method: "PUT", body: form });
   await cf(env, `${account}/workers/scripts/${name}/subdomain`, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true, previews_enabled: false }),
@@ -182,8 +202,10 @@ export async function deploys(request: Request, env: Env, path: string): Promise
 
   const name = await scriptName(person.user, project);
   try {
+    const account = env.CREDITS.get(env.CREDITS.idFromName(person.user));
     if (request.method === "DELETE") {
       await takeDown(env, name);
+      await account.setDeployLive(project, false);
       return json({ ok: true }, 200);
     }
     // Refused before the body is read, so an oversized upload never fills the Worker's memory.
@@ -193,7 +215,28 @@ export async function deploys(request: Request, env: Env, path: string): Promise
     if (length > MAX_BODY_BYTES) return json({ error: "bundle_too_large" }, 413);
     const parsed = await parseBundle(await request.json().catch(() => null));
     if ("error" in parsed) return json({ error: parsed.error, ...(parsed.path ? { path: parsed.path } : {}) }, parsed.status);
-    return json({ url: await upload(env, name, parsed.files) }, 200);
+    const quota = await account.reserveDeploy(project, new Date().toISOString().slice(0, 10));
+    if (!quota.ok) return json({ error: quota.error }, 429);
+    let url: string;
+    const made = { worker: false };
+    try {
+      url = await upload(env, name, parsed.files, made);
+    } catch (e) {
+      // A first upload can fail after Cloudflare made the Worker. Take that down before giving the
+      // place back; if the takedown fails too, the place stays taken rather than uncounted. Two
+      // overlapping deploys of one new project could take down the other's Worker: the Mac sends
+      // one at a time, so that race is accepted.
+      if (!quota.was_live) {
+        try {
+          if (made.worker) await takeDown(env, name);
+          await account.setDeployLive(project, false);
+        } catch (cleanup) {
+          console.error("deploy cleanup failed", cleanup instanceof CloudflareError ? cleanup.message : cleanup);
+        }
+      }
+      throw e;
+    }
+    return json({ url }, 200);
   } catch (e) {
     console.error("deploy failed", e instanceof CloudflareError ? e.message : e);
     return json({ error: "cloudflare_failed" }, 502);

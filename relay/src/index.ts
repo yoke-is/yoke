@@ -1,4 +1,4 @@
-import { authLogo, signInPage, type SignInEnv } from "./sign-in";
+import { authLogo, signInPage, signedInPage, type SignInEnv } from "./sign-in";
 import { CreditAccount, credits, type CreditEnv } from "./credits";
 import { memory, type SparkleEnv } from "./sparkle";
 import { speech } from "./speech";
@@ -118,6 +118,7 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const { pathname } = new URL(request.url);
     if (pathname === "/sign-in" || pathname === "/sign-up") return request.method === "GET" ? signInPage(env) : json({ error: "method_not_allowed" }, 405);
+    if (pathname === "/signed-in") return request.method === "GET" ? signedInPage() : json({ error: "method_not_allowed" }, 405);
     if (pathname === "/auth-logo.svg") return request.method === "GET" ? authLogo() : json({ error: "method_not_allowed" }, 405);
 
     // The app shows room controls only when this names a protocol it speaks.

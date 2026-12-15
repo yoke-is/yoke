@@ -8,7 +8,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 vi.mock("./chat", () => ({ replaceThread: vi.fn() }));
 vi.mock("./context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLElement) => el }));
 vi.mock("./signin", () => ({ signedIn: (_purpose: string, action: () => void) => action() }));
-const { roomFacts } = await import("./room");
+const { roomFacts, prepareInvite } = await import("./room");
 
 const message = "Sharing is busy right now. Wait a minute, then try again.";
 const throttle = { kind: "sharing_throttled", message };
@@ -81,7 +81,7 @@ it("retries a throttled secret link for its role and copies it opening on the ca
   find("Retry")!.click();
   await vi.waitFor(() => expect(copy).toHaveBeenCalledWith("https://example.test/join/r#k=K&i=collaborator&b=card-7"));
   expect(app.call.mock.calls.filter(([cmd]) => cmd === "room_link")).toEqual([
-    ["room_link", { id: p.id, role: "collaborator" }], ["room_link", { id: p.id, role: "collaborator" }],
+    ["room_link", { id: p.id, role: "collaborator", name: p.name }], ["room_link", { id: p.id, role: "collaborator", name: p.name }],
   ]);
   await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("Collaborator link copied. It opens on card-7."));
   expect(find("Retry")).toBeUndefined();
@@ -170,6 +170,29 @@ it("a held message from someone not listed yet reads who has joined, once", asyn
   expect(app.call.mock.calls.filter(([cmd]) => cmd === "room_act")).toHaveLength(1);
 });
 
+it("a person held in two projects, or held again after being listed, reads who has joined each time", async () => {
+  let listed = false;
+  const view = () => ({ ...openRoom, members: listed ? [{ id: "user_both", name: "Bo", role: "collaborator", admitted: false }] : [], held: [{ member: "user_both", id: "c1", text: "hi" }] });
+  app.call.mockImplementation(async (cmd: string) => (cmd === "room_view" || cmd === "room_act" ? view() : cmd === "room_links" ? [] : null));
+  const refreshes = (id: string) => app.call.mock.calls.filter(([cmd, a]) => cmd === "room_act" && a.id === id).length;
+  const first = project("sharing-held-a");
+  const second = project("sharing-held-b");
+  mount(first);
+  await vi.waitFor(() => expect(refreshes(first.id)).toBe(1));
+  mount(second);
+  await vi.waitFor(() => expect(refreshes(second.id)).toBe(1));
+  // Listed (opening the dialog reads again), then removed: a new held message reads again,
+  // besides the read that opening the dialog makes.
+  mount(first);
+  listed = true;
+  await prepareInvite(first);
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Bo"));
+  expect(refreshes(first.id)).toBe(2);
+  listed = false;
+  await prepareInvite(first);
+  await vi.waitFor(() => expect(refreshes(first.id)).toBe(4));
+});
+
 it("has no Open, Check for guests, Close room or Hold checkbox; a room still holding can stop", async () => {
   app.call.mockImplementation(async (cmd: string) => (cmd === "room_view" ? { ...openRoom, hold: true } : cmd === "room_links" ? [] : null));
   const p = project("sharing-plain");
@@ -198,7 +221,7 @@ it("does not offer a sharing Retry for an identity refusal", async () => {
 it("tells a host out of the room's organization that it is offline for good, with no invite to copy", async () => {
   app.call.mockImplementation(async (cmd: string) => (cmd === "room_view" ? { ...openRoom, online: false, cut_off: true } : null));
   mount(project("cut-off"));
-  await vi.waitFor(() => expect(document.body.textContent).toContain("You're no longer in this room's organization"));
+  await vi.waitFor(() => expect(document.body.textContent).toContain("You're no longer in this project's organization"));
   expect(document.body.textContent).not.toContain("Connecting");
   expect(find("Create secret link")).toBeUndefined();
 });
@@ -246,7 +269,7 @@ it("emails an invite with the picked role through the host's mail app, and asks 
   expect(app.call.mock.calls.some(([cmd]) => cmd === "room_invite_email")).toBe(false);
   document.querySelector<HTMLInputElement>("input.room-email")!.value = " ada@example.com ";
   find("Email invite")!.click();
-  await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent?.trim()).toBe("Invite for ada@example.com is open in your mail app. They join as Owner."));
+  await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent?.trim()).toBe("Invite for ada@example.com is open in your mail app. They join as Owner. Whoever opens it first can join, so send it only to them."));
   expect(app.call).toHaveBeenCalledWith("room_invite_email", { id: p.id, name: "Site", email: "ada@example.com", role: "owner", bead: "card-2" });
 });
 

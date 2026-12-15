@@ -56,7 +56,7 @@ it("opening existing room controls neither signs in nor creates another room", a
   app.call.mockResolvedValue({ online: true, hold: false, members: [], held: [] });
   await prepareInvite({ id: "existing", name: "Yoke" } as any);
   // It reads who has joined since, and nothing more.
-  expect(app.call.mock.calls).toEqual([["room_view", { id: "existing" }], ["room_links", { id: "existing" }], ["room_act", { id: "existing", act: "refresh" }]]);
+  expect(app.call.mock.calls).toEqual([["room_view", { id: "existing" }], ["room_links", { id: "existing", name: "Yoke" }], ["room_act", { id: "existing", act: "refresh" }]]);
   expect(auth.signedIn).not.toHaveBeenCalled();
 });
 it("failed sharing-state reads show a retryable error without creating a room", async () => {
