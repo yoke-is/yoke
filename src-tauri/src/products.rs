@@ -48,26 +48,37 @@ pub fn thumbnail_path(store: &Store, entry: &Entry) -> Option<PathBuf> {
 /// Takes a screenshot of `url` into the file at the given path; true when it wrote one.
 pub type Shoot<'a> = &'a dyn Fn(&str, &Path) -> bool;
 
+/// One screenshot at a time: a deploy and a quick rollback never race over a project's folder,
+/// and the Mac runs at most one headless browser for them.
+static SHOOTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Screenshot the page a deploy or rollback that went through put live, replacing the project's
-/// older thumbnails. A screenshot that fails leaves none; the deploy is untouched either way.
+/// older thumbnails. A screenshot that fails leaves none, and one of a page that stopped being
+/// live while it was taken (a newer deploy, a rollback, a takedown) is dropped. The deploy is
+/// untouched either way.
 pub fn refresh(store: &Store, entry: &Entry, shoot: Shoot) -> Option<PathBuf> {
     let url = entry.url.as_deref().filter(|_| entry.ok)?;
     let path = thumbnail_path(store, entry)?;
     let dir = path.parent()?;
+    let live = || site_deploy::live_deploy(store, &entry.project).as_ref() == Some(entry);
+    let _one = SHOOTING.lock().unwrap_or_else(|e| e.into_inner());
+    if !live() {
+        return None;
+    }
     std::fs::create_dir_all(dir).ok()?;
     let part = path.with_extension("png.part");
     let _ = std::fs::remove_file(&part);
-    let shot = shoot(url, &part) && is_png(&part);
-    for old in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let p = old.path();
-        if p != path && p != part {
-            let _ = std::fs::remove_file(p);
-        }
-    }
+    let shot = shoot(url, &part) && is_png(&part) && live();
     if shot && std::fs::rename(&part, &path).is_ok() {
+        for old in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            if old.path() != path {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
         Some(path)
     } else {
         let _ = std::fs::remove_file(&part);
+        let _ = std::fs::remove_dir(dir);
         None
     }
 }
@@ -95,11 +106,7 @@ pub fn list(store: &Store, projects: &[Project]) -> Vec<Product> {
         .filter_map(|id| {
             let live = site_deploy::live_deploy(store, &id)?;
             let url = live.url.clone()?;
-            let built_by = site_deploy::history(store, &id)
-                .into_iter()
-                .take_while(|e| e.action != "take_down")
-                .find(|e| e.action == "deploy")
-                .and_then(|e| e.by);
+            let built_by = built_by(&site_deploy::history(store, &id));
             let thumbnail = thumbnail_path(store, &live)
                 .filter(|p| p.is_file())
                 .map(|p| p.display().to_string());
@@ -120,6 +127,19 @@ pub fn list(store: &Store, projects: &[Project]) -> Vec<Product> {
         .collect();
     out.sort_by_key(|p| std::cmp::Reverse(p.deployed_at));
     out
+}
+
+/// Who pressed Deploy for the upload that is live, from the history newest first. Roll back
+/// points the preview at the upload before the newest, and rolling back again undoes that, so
+/// an odd number of rollbacks since the last deploy means the one before it.
+fn built_by(history: &[Entry]) -> Option<String> {
+    let since = history.iter().take_while(|e| e.action != "take_down");
+    let backs = since.clone().take_while(|e| e.action != "deploy").count();
+    let deploys: Vec<&Entry> = since.filter(|e| e.action == "deploy").collect();
+    deploys
+        .get(backs % 2)
+        .or(deploys.first())
+        .and_then(|e| e.by.clone())
 }
 
 /// Chromium-family browsers that can take a headless screenshot, in the order they're tried.
@@ -175,9 +195,8 @@ pub fn shoot_with_browser(url: &str, out: &Path, stopped: &dyn Fn() -> bool) -> 
     let Some(program) = browser().filter(|_| url.starts_with("https://")) else {
         return false;
     };
-    let Some(profile) = out.parent().map(|d| d.join(".browser-profile")) else {
-        return false;
-    };
+    let profile = out.with_extension("profile");
+    let _ = std::fs::remove_dir_all(&profile);
     let program = program.display().to_string();
     let args = browser_args(url, out, &profile);
     let cwd = std::env::temp_dir();
@@ -278,8 +297,8 @@ mod tests {
         assert_eq!(products[0].thumbnail, None);
         assert_eq!(site_deploy::live(&store, "P1").as_deref(), Some(url));
         let left: Vec<_> = std::fs::read_dir(dir.path().join("thumbnails/P1"))
-            .unwrap()
-            .collect();
+            .map(|d| d.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
         assert!(left.is_empty(), "no half-written file stays: {left:?}");
     }
 
@@ -322,6 +341,98 @@ mod tests {
         forget(&store, "P1");
         assert!(list(&store, &[]).is_empty());
         assert!(!dir.path().join("thumbnails/P1").exists());
+    }
+
+    #[test]
+    fn a_screenshot_of_a_page_that_stopped_being_live_while_it_was_taken_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let url = "https://p1.workers.dev";
+        let thumbs = dir.path().join("thumbnails/P1");
+        let first = log(&store, "P1", "deploy", &deployed(url), 100);
+        let newer = |_: &str, out: &Path| {
+            log(&store, "P1", "deploy", &deployed(url), 200);
+            std::fs::write(out, PNG).is_ok()
+        };
+        assert_eq!(
+            refresh(&store, &first, &newer),
+            None,
+            "a newer deploy came first"
+        );
+        let second = site_deploy::live_deploy(&store, "P1").unwrap();
+        refresh(&store, &second, &writes(PNG)).unwrap();
+        assert_eq!(
+            list(&store, &[])[0].thumbnail,
+            Some(thumbs.join("200.png").display().to_string())
+        );
+        assert_eq!(
+            std::fs::read_dir(&thumbs).unwrap().count(),
+            1,
+            "only the live one's file"
+        );
+
+        let back = log(
+            &store,
+            "P1",
+            "roll_back",
+            &Outcome::RolledBack { url: url.into() },
+            200,
+        );
+        let taken_down = |_: &str, out: &Path| {
+            log(&store, "P1", "take_down", &Outcome::TakenDown, 300);
+            forget(&store, "P1");
+            std::fs::write(out, PNG).is_ok()
+        };
+        assert_eq!(refresh(&store, &back, &taken_down), None);
+        assert!(!thumbs.exists(), "nothing of a taken-down page stays");
+        assert_eq!(
+            refresh(&store, &back, &writes(PNG)),
+            None,
+            "no shot once it's down"
+        );
+        assert!(!thumbs.exists());
+    }
+
+    #[test]
+    fn built_by_names_whoever_deployed_the_upload_a_rollback_left_live() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let url = "https://p1.workers.dev";
+        let by = |n: &str| Who {
+            by: Some(n.into()),
+            commit: None,
+        };
+        let built = |s: &Store| list(s, &[])[0].built_by.clone();
+        log_by(&store, "P1", "deploy", &deployed(url), 1, &by("Ada"));
+        log_by(&store, "P1", "deploy", &deployed(url), 2, &by("Grace"));
+        log_by(
+            &store,
+            "P1",
+            "deploy",
+            &Outcome::Refused {
+                reason: "no".into(),
+            },
+            3,
+            &by("Linus"),
+        );
+        assert_eq!(
+            built(&store).as_deref(),
+            Some("Grace"),
+            "a refused deploy built nothing"
+        );
+        let back = Outcome::RolledBack { url: url.into() };
+        log_by(&store, "P1", "roll_back", &back, 4, &by("Linus"));
+        assert_eq!(
+            built(&store).as_deref(),
+            Some("Ada"),
+            "the upload before is live"
+        );
+        log_by(&store, "P1", "roll_back", &back, 5, &by("Linus"));
+        assert_eq!(
+            built(&store).as_deref(),
+            Some("Grace"),
+            "rolling back again undoes it"
+        );
     }
 
     #[test]

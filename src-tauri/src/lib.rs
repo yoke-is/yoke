@@ -1257,16 +1257,17 @@ async fn site_take_down(b: State<'_, Bridge>, id: String) -> R<site_deploy::Entr
     blocking(&b, move |b| {
         b.store().get_project(&id)?;
         let outcome = site_deploy::take_down_at(&relay::base(), &relay::clerk_token(), &id);
-        if outcome == site_deploy::Outcome::TakenDown {
-            products::forget(b.store(), &id);
-        }
-        Ok(site_deploy::log(
+        let entry = site_deploy::log(
             b.store(),
             &id,
             "take_down",
             &outcome,
             limit_move::now_secs(),
-        ))
+        );
+        if outcome == site_deploy::Outcome::TakenDown {
+            products::forget(b.store(), &id);
+        }
+        Ok(entry)
     })
     .await
 }
