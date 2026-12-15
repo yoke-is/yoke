@@ -3,9 +3,12 @@
 use crate::store::write_json;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 use std::{fs, io, path::Path};
 
 const FILE: &str = "knightwatch.json";
+/// Two quick changes must not both read the old file and lose one of the writes.
+static WRITE: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -42,6 +45,7 @@ pub fn load(dir: &Path) -> io::Result<Settings> {
 
 /// An unreadable file is an error, not Automatic: a saved Off must never turn back on.
 pub fn set_mode(dir: &Path, project: &str, mode: Mode) -> io::Result<Settings> {
+    let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let mut settings = load(dir)?;
     settings.modes.insert(project.into(), mode);
     write_json(&dir.join(FILE), &settings)?;
@@ -91,7 +95,7 @@ pub enum State {
     Failed,
 }
 
-/// Jobs this Mac has seen, kept across restarts so a head is reviewed once.
+/// Jobs this Mac has seen, so a head is reviewed once.
 pub type Queue = BTreeMap<Job, State>;
 
 /// Queue each open PR head not seen before. Automatic mode only: On request waits for the
@@ -113,8 +117,9 @@ pub fn plan(mode: Mode, repo: &str, open: &[OpenPr], post: bool, queue: &mut Que
 }
 
 /// The next job to start, or none while one is running: reviews run one at a time.
+/// Only Automatic starts queued jobs; leaving it stops them waiting.
 pub fn next(mode: Mode, queue: &Queue) -> Option<Job> {
-    if mode == Mode::Off || queue.values().any(|s| *s == State::Running) {
+    if mode != Mode::Automatic || queue.values().any(|s| *s == State::Running) {
         return None;
     }
     queue
@@ -159,6 +164,7 @@ mod tests {
         assert!(q.is_empty());
         plan(Mode::Automatic, "o/r", &[pr(1, "a")], false, &mut q);
         assert_eq!(next(Mode::Off, &q), None);
+        assert_eq!(next(Mode::OnRequest, &q), None);
     }
 
     #[test]
@@ -174,6 +180,18 @@ mod tests {
         let j = next(Mode::Automatic, &q).unwrap();
         q.insert(j, State::Running);
         assert_eq!(next(Mode::Automatic, &q), None);
+    }
+
+    #[test]
+    fn changes_made_at_once_are_all_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        std::thread::scope(|scope| {
+            for i in 0..16 {
+                let dir = dir.path();
+                scope.spawn(move || set_mode(dir, &format!("p{i}"), Mode::Off).unwrap());
+            }
+        });
+        assert_eq!(load(dir.path()).unwrap().modes.len(), 16);
     }
 
     #[test]
