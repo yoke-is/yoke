@@ -132,10 +132,12 @@ pub struct Config {
 }
 
 impl Config {
-    /// The switch threshold in percent, or `None` when the host turned it off.
+    /// The switch threshold in percent, or `None` when the host turned it off. One Settings
+    /// doesn't offer (a hand-edited file) counts as unset, so Settings shows what is in force.
     pub fn switch_at(&self) -> Option<u8> {
-        match self.switch_at {
-            None => Some(crate::limit_move::SWITCH_AT_DEFAULT),
+        use crate::limit_move::{SWITCH_AT_CHOICES, SWITCH_AT_DEFAULT};
+        match self.switch_at.filter(|p| SWITCH_AT_CHOICES.contains(p)) {
+            None => Some(SWITCH_AT_DEFAULT),
             Some(0) => None,
             Some(p) => Some(p),
         }
