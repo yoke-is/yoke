@@ -37,6 +37,8 @@ interface Recording {
   chunks: Blob[];
   started: number;
   timer: number;
+  /** Ended without keeping what was recorded. */
+  dropped?: boolean;
 }
 let recording: Recording | null = null;
 /** A finished recording waiting for Save or Discard. */
@@ -81,13 +83,14 @@ async function add(p: Project, label: string, item: Record<string, unknown>): Pr
 }
 
 async function addFiles(p: Project, list: FileList | File[]) {
+  const problems: string[] = [];
   for (const f of Array.from(list)) {
-    if (f.size > MAX_BYTES) {
-      shelf(p.id).error = `${f.name} is too big for the Library (25 MB at most).`;
-      render();
-      continue;
-    }
-    await add(p, f.name, { kind: "file", title: f.name, mime: f.type, data: await blobToBase64(f) });
+    if (f.size > MAX_BYTES) problems.push(`${f.name} is too big for the Library (25 MB at most).`);
+    else if (!(await add(p, f.name, { kind: "file", title: f.name, mime: f.type, data: await blobToBase64(f) }))) problems.push(shelf(p.id).error ?? "");
+  }
+  if (problems.length) {
+    shelf(p.id).error = problems.filter(Boolean).join(" ");
+    render();
   }
 }
 
@@ -96,6 +99,8 @@ async function remove(p: Project, item: LibraryItem) {
   try {
     await call("library_remove", { id: p.id, item: item.id });
     if (Array.isArray(s.items)) s.items = s.items.filter((i) => i.id !== item.id);
+    contents.delete(item.id);
+    previews.delete(item.id);
     s.removed = item;
     s.error = undefined;
   } catch (e) {
@@ -185,7 +190,7 @@ async function startRecording(p: Project) {
       for (const t of stream.getTracks()) t.stop();
       const blob = new Blob(r.chunks, { type: recorder.mimeType || "audio/webm" });
       if (recording === r) recording = null;
-      if (blob.size) take = { project: r.project, blob, url: URL.createObjectURL(blob), length: Date.now() - r.started, at: new Date(r.started) };
+      if (blob.size && !r.dropped) take = { project: r.project, blob, url: URL.createObjectURL(blob), length: Date.now() - r.started, at: new Date(r.started) };
       render();
     });
     recorder.start(1000);
@@ -226,6 +231,7 @@ async function saveTake(p: Project) {
 export function leaveLibrary() {
   if (recording) {
     clearInterval(recording.timer);
+    recording.dropped = true;
     recording.recorder.stop();
     for (const t of recording.stream.getTracks()) t.stop();
     recording = null;
@@ -338,7 +344,7 @@ function readContent(p: Project, i: LibraryItem) {
 function preview(p: Project, i: LibraryItem): HTMLElement {
   const kind = previewOf(i);
   if (kind === "link") return h("div", { class: "lib-preview link" }, h("span", { class: "lib-url-text" }, i.url ?? ""));
-  if (kind === "none") return h("div", { class: "lib-preview none" }, icon(KIND_ICON(i), 28), h("span", {}, kindWord(i)));
+  if (kind === "none" || kind === "pdf") return h("div", { class: "lib-preview none" }, icon(KIND_ICON(i), 28), h("span", {}, kindWord(i)));
   if (!loadsContent(i)) return h("div", { class: "lib-preview text" }, h("pre", {}, i.excerpt));
   readContent(p, i);
   const got = contents.get(i.id);
@@ -370,6 +376,8 @@ function card(p: Project, i: LibraryItem): HTMLElement {
 
 export function libraryView(p: Project): HTMLElement {
   const s = shelf(p.id);
+  // Another project picked while recording: the microphone doesn't stay on for the first one.
+  if ((recording && recording.project !== p.id) || (take && take.project !== p.id)) leaveLibrary();
   if (s.items === "loading") loadOnce(p);
   const f = inputs(p);
   const views = h("div", { class: "lib-density", role: "group", "aria-label": "View" });

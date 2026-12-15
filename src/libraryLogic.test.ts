@@ -24,8 +24,8 @@ describe("library logic", () => {
     expect(previewOf(item({ mime: "text/markdown" }))).toBe("text");
     expect(previewOf(item({ kind: "url" }))).toBe("link");
     expect(previewOf(item({ mime: "application/zip" }))).toBe("none");
-    // An SVG file is not drawn from a data URL that could carry script elsewhere; only listed image types are.
-    expect(previewOf(item({ mime: "image/x-icon" }))).toBe("none");
+    // Only listed raster types are drawn; an SVG is shown as a file.
+    expect(previewOf(item({ mime: "image/svg+xml" }))).toBe("none");
   });
 
   it("reads content only when the preview needs more than the list has", () => {
@@ -33,11 +33,15 @@ describe("library logic", () => {
     expect(loadsContent(item({ kind: "text", mime: "text/plain", excerpt: "long…", size: 900 }))).toBe(true);
     expect(loadsContent(item({ kind: "url" }))).toBe(false);
     expect(loadsContent(item({ mime: "image/png" }))).toBe(true);
+    // A PDF isn't drawn yet, so its bytes aren't read.
+    expect(loadsContent(item({ mime: "application/pdf" }))).toBe(false);
   });
 
   it("turns what someone typed into a web address, or refuses it", () => {
     expect(webAddress("yoke.is/docs")).toBe("https://yoke.is/docs");
     expect(webAddress(" http://localhost:1420/x ")).toBe("http://localhost:1420/x");
+    expect(webAddress("localhost:3000/app")).toBe("https://localhost:3000/app");
+    expect(webAddress("example.com:8080")).toBe("https://example.com:8080");
     expect(webAddress("javascript:alert(1)")).toBeNull();
     expect(webAddress("file:///etc/passwd")).toBeNull();
     expect(webAddress("not a url")).toBeNull();
