@@ -70,6 +70,20 @@ describe("accountsSection", () => {
     await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Added a status line to /a/w/settings.json."));
   });
 
+  it("warns about a likely duplicate and keeps it on request", async () => {
+    const list: AccountView[] = [base, { ...base, id: "d", label: "Personal Max", dir: "/a/d", duplicate_of: "This Mac's Claude login" }];
+    const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
+    const el = accountsSection(call, () => 1_000_000);
+    await vi.waitFor(() => expect(el.querySelectorAll(".account").length).toBe(2));
+    const [mine, dup] = [...el.querySelectorAll(".account")];
+    expect(mine.querySelector(".warn")).toBeNull();
+    expect(dup.querySelector(".warn")?.textContent).toBe("Looks like a duplicate of This Mac's Claude login.");
+    expect([...dup.querySelectorAll("button")].map((b) => b.textContent)).toContain("Remove");
+    [...dup.querySelectorAll("button")].find((b) => b.textContent === "Keep both")!.click();
+    await vi.waitFor(() => expect((call as unknown as { mock: { calls: unknown[][] } }).mock.calls).toContainEqual(["account_keep_duplicate", { id: "d" }]));
+    await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Kept Personal Max."));
+  });
+
   it("draws an empty meter, not a sentence, for an account with no reading yet", async () => {
     const list: AccountView[] = [{ ...base, id: "codex-default", provider: "codex", label: "This Mac's Codex login", meter: null }];
     const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
@@ -80,6 +94,18 @@ describe("accountsSection", () => {
     expect(bar?.getAttribute("aria-valuenow")).toBe("0");
     expect(bar?.getAttribute("aria-valuetext")).toBe("No data yet");
     expect(el.querySelector(".account .meter")?.textContent).toBe("No data yet");
+  });
+
+  it("starts each account with its provider's mark", async () => {
+    const list: AccountView[] = [base, { ...base, id: "codex-default", provider: "codex", label: "This Mac's Codex login" }];
+    const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
+    const el = accountsSection(call, () => 1_000_000);
+    await vi.waitFor(() => expect(el.querySelectorAll(".account").length).toBe(2));
+    const heads = [...el.querySelectorAll(".account-head")];
+    for (const head of heads) expect(head.firstElementChild?.matches(".product-icon[aria-hidden=true]")).toBe(true);
+    const marks = heads.map((head) => head.querySelector(".product-icon svg")?.outerHTML);
+    expect(marks[0]).toBeTruthy();
+    expect(marks[0]).not.toBe(marks[1]);
   });
 
   it("accepts a folder's new login from its warning", async () => {

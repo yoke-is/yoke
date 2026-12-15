@@ -35,6 +35,9 @@ pub struct Account {
     /// ([`crate::account_launch`]) runs its agents, not a login in `dir`.
     #[serde(default)]
     pub keychain: bool,
+    /// The person said this is not a duplicate of an account with the same login.
+    #[serde(default)]
+    pub keep_duplicate: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -154,6 +157,8 @@ pub struct AccountView {
     /// Claude only: whether the status-line tap that feeds the meter is installed.
     pub tap: bool,
     pub pending: bool,
+    /// The label of an earlier account that looks like the same login.
+    pub duplicate_of: Option<String>,
 }
 
 fn load(store: &Store) -> io::Result<Accounts> {
@@ -175,6 +180,7 @@ fn load(store: &Store) -> io::Result<Accounts> {
                 dir: String::new(),
                 expected_email: None,
                 keychain: false,
+                keep_duplicate: false,
             });
         }
     }
@@ -197,6 +203,28 @@ fn claude_json(a: &Account) -> PathBuf {
     } else {
         Path::new(&a.dir).join(".claude.json")
     }
+}
+
+/// Who a Claude login is: its email (lowercased) and the organization the CLI recorded, if any.
+fn claude_identity(a: &Account) -> Option<(String, Option<String>)> {
+    let v: Value = read_json(&claude_json(a)).ok()??;
+    let o = &v["oauthAccount"];
+    Some((
+        o["emailAddress"].as_str()?.to_lowercase(),
+        o["organizationUuid"].as_str().map(str::to_string),
+    ))
+}
+
+/// The index of an earlier account with the same login as account `i`: the same email in the
+/// same organization, or the same email where either organization is unknown. One email in two
+/// organizations (a personal plan and a team plan) is two accounts.
+fn duplicate_of(ids: &[Option<(String, Option<String>)>], i: usize) -> Option<usize> {
+    let (email, org) = ids[i].as_ref()?;
+    (0..i).find(|&j| {
+        ids[j]
+            .as_ref()
+            .is_some_and(|(e, o)| e == email && (org.is_none() || o.is_none() || o == org))
+    })
 }
 
 fn claude_email(a: &Account) -> Option<String> {
@@ -435,10 +463,23 @@ pub fn list(store: &Store, readings: &[(Option<String>, Value)]) -> io::Result<V
             meter,
             tap,
             pending: false,
+            duplicate_of: None,
         });
     }
-    for v in views.iter_mut() {
-        v.pending = a.pending.as_deref() == Some(v.account.id.as_str());
+    let ids: Vec<_> = views
+        .iter()
+        .map(|v| {
+            (v.account.provider == "claude")
+                .then(|| claude_identity(&v.account))
+                .flatten()
+                .or_else(|| v.email.as_ref().map(|e| (e.to_lowercase(), None)))
+        })
+        .collect();
+    for i in 0..views.len() {
+        views[i].pending = a.pending.as_deref() == Some(views[i].account.id.as_str());
+        if !views[i].account.keep_duplicate {
+            views[i].duplicate_of = duplicate_of(&ids, i).map(|j| views[j].account.label.clone());
+        }
     }
     write_json(&store.dir().join(FILE), &a)?;
     Ok(views)
@@ -528,6 +569,7 @@ fn register(store: &Store, provider: &str, label: &str) -> io::Result<(Account, 
         dir,
         expected_email: None,
         keychain: false,
+        keep_duplicate: false,
     };
     let q = format!("'{}'", acc.dir.replace('\'', r"'\''"));
     let cmd = if provider == "claude" {
@@ -569,6 +611,7 @@ pub fn add_signed_in(
         dir: dir.into(),
         expected_email: email,
         keychain,
+        keep_duplicate: false,
     };
     a.accounts.retain(|x| x.id != id);
     a.accounts.push(acc.clone());
@@ -609,6 +652,20 @@ pub fn accept(store: &Store, id: &str) -> io::Result<()> {
     } else {
         None
     };
+    // Keep both was said about the old login.
+    acc.keep_duplicate = false;
+    write_json(&store.dir().join(FILE), &a)
+}
+
+/// Keep account `id` even though it looks like a duplicate.
+pub fn keep_duplicate(store: &Store, id: &str) -> io::Result<()> {
+    let _g = store.lock();
+    let mut a = load(store)?;
+    a.accounts
+        .iter_mut()
+        .find(|x| x.id == id)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no account {id}")))?
+        .keep_duplicate = true;
     write_json(&store.dir().join(FILE), &a)
 }
 
@@ -718,7 +775,76 @@ mod tests {
             dir: dir.into(),
             expected_email: None,
             keychain: false,
+            keep_duplicate: false,
         }
+    }
+
+    /// Saved Claude accounts, each a folder logged in as `(email, organization)`.
+    fn logins(s: &Store, who: &[(&str, &str, Option<&str>)]) {
+        let accounts = who
+            .iter()
+            .map(|(id, email, org)| {
+                let dir = s.dir().join(id);
+                std::fs::create_dir_all(&dir).unwrap();
+                let o = serde_json::json!({"emailAddress": email, "organizationUuid": org});
+                write_json(
+                    &dir.join(".claude.json"),
+                    &serde_json::json!({ "oauthAccount": o }),
+                )
+                .unwrap();
+                account(id, dir.to_str().unwrap())
+            })
+            .collect();
+        let a = Accounts {
+            accounts,
+            ..Default::default()
+        };
+        write_json(&s.dir().join(FILE), &a).unwrap();
+    }
+
+    fn duplicates(s: &Store) -> Vec<(String, Option<String>)> {
+        list(s, &[])
+            .unwrap()
+            .into_iter()
+            .filter(|v| v.account.provider == "claude" && !v.account.dir.is_empty())
+            .map(|v| (v.account.id, v.duplicate_of))
+            .collect()
+    }
+
+    #[test]
+    fn list_flags_a_second_account_with_the_same_login() {
+        let (_d, s) = store();
+        logins(
+            &s,
+            &[
+                ("a", "me@x.com", Some("org1")),
+                ("b", "Me@X.com", Some("org1")),
+                ("team", "me@x.com", Some("org2")),
+                ("nameless", "me@x.com", None),
+                ("other", "you@x.com", Some("org1")),
+            ],
+        );
+        let none = None;
+        assert_eq!(
+            duplicates(&s),
+            vec![
+                ("a".into(), none.clone()),
+                ("b".into(), Some("a".into())),
+                // One email in another organization is another account.
+                ("team".into(), none.clone()),
+                // An unknown organization can't tell them apart: warn.
+                ("nameless".into(), Some("a".into())),
+                ("other".into(), none),
+            ]
+        );
+        keep_duplicate(&s, "b").unwrap();
+        let after = duplicates(&s);
+        assert_eq!(after[1], ("b".into(), None));
+        assert_eq!(after[3], ("nameless".into(), Some("a".into())));
+        assert!(keep_duplicate(&s, "missing").is_err());
+        // Taking a folder's new login forgets a Keep both said about the old one.
+        accept(&s, "b").unwrap();
+        assert_eq!(duplicates(&s)[1], ("b".into(), Some("a".into())));
     }
 
     #[test]

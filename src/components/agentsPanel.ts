@@ -120,9 +120,9 @@ function row(p: Project, a: AgentState): HTMLElement {
             ? [
                 left !== null ? menuNote(h("span", { "data-retires-at": at }, retireText(left, false))) : null,
                 left !== null ? withContext(menuItem("Keep", () => keepAgent(p.id, a.name, true)), controlContext(`Keep ${shown}: don't auto-retire it`, p)) : null,
-                kept ? withContext(menuItem("Let it auto-retire", () => keepAgent(p.id, a.name, false)), controlContext(`Let ${shown} auto-retire again`, p)) : null,
-                menuItem("Edit instructions", () => openInstructions(p.id, a.name, shown, false)),
-                menuItem("Reset to default", () => openInstructions(p.id, a.name, shown, true)),
+                kept ? withContext(menuItem("Auto-retire", () => keepAgent(p.id, a.name, false)), controlContext(`Let ${shown} auto-retire again`, p)) : null,
+                menuItem("Instructions", () => openInstructions(p.id, a.name, shown, false)),
+                menuItem("Reset instructions", () => openInstructions(p.id, a.name, shown, true)),
                 retire?.classList.contains("retire") ? withContext(menuItem("Retire", () => retire.click()), controlContext(`Retire ${shown}`, p)) : null,
               ]
             : []),
