@@ -75,7 +75,9 @@ const decodedSize = (b64: string) => (b64.length / 4) * 3 - (b64.endsWith("==") 
 /** The extension of a path's last segment, without the dot; "" when it has none. */
 export const extension = (path: string) => {
   const name = path.slice(path.lastIndexOf("/") + 1);
-  return name.includes(".") ? name.slice(name.lastIndexOf(".") + 1) : "";
+  // As Node's extname: a name that only starts with a dot (".htaccess") has none.
+  const dot = name.lastIndexOf(".");
+  return dot > 0 ? name.slice(dot + 1) : "";
 };
 export const typeOf = (ext: string) => {
   const key = ext.toLowerCase();
@@ -180,8 +182,9 @@ export async function deploys(request: Request, env: Env, path: string): Promise
       return json({ ok: true }, 200);
     }
     // Refused before the body is read, so an oversized upload never fills the Worker's memory.
-    const length = Number(request.headers.get("content-length") ?? NaN);
-    if (!Number.isInteger(length) || length < 0) return json({ error: "length_required" }, 411);
+    const header = request.headers.get("content-length") ?? "";
+    if (!/^\d{1,12}$/.test(header)) return json({ error: "length_required" }, 411);
+    const length = Number(header);
     if (length > MAX_BODY_BYTES) return json({ error: "bundle_too_large" }, 413);
     const parsed = await parseBundle(await request.json().catch(() => null));
     if ("error" in parsed) return json({ error: parsed.error, ...(parsed.path ? { path: parsed.path } : {}) }, parsed.status);
