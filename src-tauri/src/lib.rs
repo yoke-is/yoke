@@ -114,6 +114,7 @@ const HOST_ONLY: &[&str] = &[
     "site_take_down",
     "site_roll_back",
     "products",
+    "product_thumbnail",
     "starter_ci_state",
     "starter_ci_open",
     "starter_ci_close",
@@ -1134,6 +1135,15 @@ async fn products(
             project.as_deref(),
             &relay,
         ))
+    })
+    .await
+}
+
+/// A project's live product screenshot for the Shipped page, as a `data:` URL.
+#[tauri::command]
+async fn product_thumbnail(b: State<'_, Bridge>, project: String) -> R<Option<String>> {
+    blocking(&b, move |b| {
+        Ok(products::thumbnail_data(b.store(), &project))
     })
     .await
 }
@@ -4171,6 +4181,7 @@ pub fn run() {
             site_take_down,
             site_roll_back,
             products,
+            product_thumbnail,
             starter_ci_state,
             starter_ci_open,
             starter_ci_close,
