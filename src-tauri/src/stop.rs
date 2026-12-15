@@ -937,6 +937,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("give_own_team", "prepare a project swarm"),
     ("room_create", "create a room"),
     ("room_invite", "invite someone"),
+    ("room_invite_email", "invite someone"),
     ("guest_join", "join a room"),
     ("voice_start", "use voice"),
     ("voice_prepare", "use voice"),

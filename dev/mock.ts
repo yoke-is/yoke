@@ -1141,6 +1141,8 @@ mockIPC(async (cmd, args) => {
     case "room_delete":
       ownedRooms = ownedRooms.filter((r) => r.room !== a.room);
       return null;
+    case "room_invite_email":
+      return null;
     case "room_invite":
       return `https://yoke.is/join#mock-invite${a.bead ? `&b=${a.bead}` : ""}`;
     // The mock room has no guests: what the host draws goes nowhere, and nothing comes in.

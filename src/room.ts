@@ -125,6 +125,25 @@ async function invite(p: Project, bead?: string) {
   });
 }
 
+/** An address box and Email invite: the invite opens as a new message in the host's own mail app. */
+function emailInvite(p: Project, bead?: string): HTMLElement {
+  const to = h("input", { type: "email", class: "room-email", placeholder: "Email address", "aria-label": "Email address to invite" }) as HTMLInputElement;
+  const form = h("form", { class: "room-email-form" }, to, " ", h("button", { type: "submit", class: "link" }, "Email invite"));
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const email = to.value.trim();
+    if (!email) return to.focus();
+    const role = inviteRoles.get(p.id) ?? "collaborator";
+    signedIn(`share the ${p.name} project`, () =>
+      void run(p, async () => {
+        await call("room_invite_email", { id: p.id, name: p.name, email, role, ...(bead ? { bead } : {}) });
+        notes.set(p.id, `Invite for ${email} is open in your mail app. They join as ${roleLabel(role)}.`);
+      }),
+    );
+  });
+  return form;
+}
+
 function rolePicker(p: Project): HTMLSelectElement {
   const pick = h(
     "select",
@@ -239,6 +258,7 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
           )
         : tag(button("Close room…", () => (closing.add(p.id), render()), "link"), "Close this room: remove its guests and forget its key"),
     ),
+    r.cut_off ? null : emailInvite(p, bead),
     h("label", {}, hold, " Hold guest messages for my approval"),
     ...r.members.map((m) =>
       h(
