@@ -57,6 +57,16 @@ describe("an agent waiting at a prompt", () => {
     expect(promptCards(p as never)).toEqual([]);
   });
 
+  it("shows a multi-select question with no options, says why, and offers the live view", async () => {
+    const { prompts } = await import("../agentPrompts");
+    const { promptCards } = await import("./promptCard");
+    prompts.open.set("p", [{ ...ask, question: "Which colours do you like?", options: undefined, multi_select: true }]);
+    const [card] = promptCards(p as never);
+    expect(card.textContent).toContain("This question takes several answers");
+    expect(card.textContent).not.toContain("off the agent's screen");
+    expect([...card.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Open live view"]);
+  });
+
   it("shows a cut-off prompt with no options, and opens the agent's live view instead", async () => {
     const { prompts } = await import("../agentPrompts");
     const { promptCards } = await import("./promptCard");

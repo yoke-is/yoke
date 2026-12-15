@@ -34,6 +34,7 @@ pub mod knightwatch;
 pub mod knightwatch_reviews;
 pub mod knightwatch_runner;
 pub mod knightwatch_setup;
+pub mod library;
 pub mod limit_move;
 pub mod links;
 mod memory_credits;
@@ -114,6 +115,7 @@ const HOST_ONLY: &[&str] = &[
     "site_take_down",
     "site_roll_back",
     "products",
+    "product_thumbnail",
     "starter_ci_state",
     "starter_ci_open",
     "starter_ci_close",
@@ -240,6 +242,12 @@ const HOST_ONLY: &[&str] = &[
     "account_accept",
     "account_keep_duplicate",
     "account_trust",
+    // A project's Library lives on the host's Mac; guests don't see it yet.
+    "library_list",
+    "library_add",
+    "library_content",
+    "library_remove",
+    "library_restore",
     // Sending a chat to Sparkle and its key are the host's choice.
     "memory_read",
     "memories_list",
@@ -1139,6 +1147,15 @@ async fn products(
     .await
 }
 
+/// A project's live product screenshot for the Shipped page, as a `data:` URL.
+#[tauri::command]
+async fn product_thumbnail(b: State<'_, Bridge>, project: String) -> R<Option<String>> {
+    blocking(&b, move |b| {
+        Ok(products::thumbnail_data(b.store(), &project))
+    })
+    .await
+}
+
 /// The signed-in person's name (or email) for the deploy history; `None` when it can't be read.
 fn deployer() -> Option<String> {
     let p = auth::person().ok().flatten()?;
@@ -1487,6 +1504,7 @@ async fn chat_image(
 /// Send `text` in project `id`'s thread to project `to`'s chief of staff, or
 /// to `cook` in its kitchen, with `context` (what was selected in the window)
 /// ahead of it if given. A guest's message always goes to the room's sous.
+/// `steer`: type `text` into `cook`'s live session now instead of queueing it (host only).
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn chat_send(
@@ -1498,7 +1516,15 @@ async fn chat_send(
     text: String,
     context: Option<String>,
     cook: Option<String>,
+    steer: Option<bool>,
 ) -> R<Option<Event>> {
+    let steer = steer.unwrap_or(false);
+    if let Some(why) = steer_refusal(g.mode(), steer, cook.as_deref(), context.as_deref()) {
+        return Err(UiError {
+            kind: "invalid".into(),
+            message: why.into(),
+        });
+    }
     // A guest's message waits in the outbox; the thread shows it once the host has it.
     if g.mode() != guest::Mode::Host {
         let g = Arc::clone(g.inner());
@@ -1511,6 +1537,9 @@ async fn chat_send(
     blocking(&b, move |b| {
         b.store().get_project(&id)?;
         let to = b.store().get_project(&to)?;
+        if let (true, Some(cook)) = (steer, cook.as_deref()) {
+            return Ok(Some(t.steer_cook(b, &id, &to, cook, &text)?));
+        }
         if let Some(cook) = cook.as_deref().filter(|c| *c != "sous") {
             return Ok(Some(t.send_to_cook(
                 b,
@@ -1531,6 +1560,31 @@ async fn chat_send(
         )?))
     })
     .await
+}
+
+/// Why a steer can't go, if it can't: only the host steers, and only one agent, with no
+/// quoted context (a steer is typed as one line into that agent's session).
+fn steer_refusal(
+    mode: guest::Mode,
+    steer: bool,
+    cook: Option<&str>,
+    context: Option<&str>,
+) -> Option<&'static str> {
+    if !steer {
+        return None;
+    }
+    if mode != guest::Mode::Host {
+        return Some(
+            "Only the host can steer an agent. Your message can go to the Concierge instead.",
+        );
+    }
+    if cook.is_none_or(|c| c == "sous") {
+        return Some("Steer goes to one agent: start the message with its @name.");
+    }
+    if context.is_some_and(|c| !c.trim().is_empty()) {
+        return Some("A quote can't be steered. Remove it, or press Enter to queue the message.");
+    }
+    None
 }
 
 /// Record a line of an @-bot exchange in project `id`'s thread. Only the
@@ -2550,6 +2604,52 @@ async fn set_sparkle_key(key: String) -> R<()> {
         .map_err(|e| e.to_string())
         .and_then(|r| r);
     from_room(r)
+}
+
+/// The project's Library, newest first.
+#[tauri::command]
+async fn library_list(b: State<'_, Bridge>, id: String) -> R<Vec<library::Item>> {
+    blocking(&b, move |b| Ok(project_library(b, &id)?.list()?)).await
+}
+
+/// Keep a file, pasted text, link or recording in the project's Library, under the host's name.
+#[tauri::command]
+async fn library_add(b: State<'_, Bridge>, id: String, item: library::NewItem) -> R<library::Item> {
+    blocking(&b, move |b| {
+        let by = b.host_author().name;
+        Ok(project_library(b, &id)?.add(item, &by, chat::now_ms())?)
+    })
+    .await
+}
+
+/// An item's saved content, for its preview.
+#[tauri::command]
+async fn library_content(b: State<'_, Bridge>, id: String, item: String) -> R<library::Content> {
+    blocking(&b, move |b| Ok(project_library(b, &id)?.content(&item)?)).await
+}
+
+/// Take an item out of the Library; its file is kept for a day so Undo can bring it back.
+#[tauri::command]
+async fn library_remove(b: State<'_, Bridge>, id: String, item: String) -> R<library::Item> {
+    blocking(&b, move |b| {
+        Ok(project_library(b, &id)?.remove(&item, chat::now_ms())?)
+    })
+    .await
+}
+
+/// Undo a removal.
+#[tauri::command]
+async fn library_restore(b: State<'_, Bridge>, id: String, item: String) -> R<library::Item> {
+    blocking(&b, move |b| {
+        Ok(project_library(b, &id)?.restore(&item, chat::now_ms())?)
+    })
+    .await
+}
+
+/// The Library of a project this Mac hosts.
+fn project_library(b: &KitchenBridge, id: &str) -> R<library::Library> {
+    let p = b.store().get_project(id)?;
+    Ok(library::Library::of(b.store().dir(), &p.id)?)
 }
 
 /// The project's saved memories (`bd memories`).
@@ -3950,13 +4050,13 @@ pub fn run() {
     let context = tauri::generate_context!();
     // Before anything opens a window or touches the app's data.
     if tauri::is_dev() {
-        if let Some(why) = context
-            .config()
-            .build
-            .dev_url
-            .as_ref()
-            .and_then(|u| devserver::missing(u, std::time::Duration::from_secs(2)))
-        {
+        if let Some(why) = context.config().build.dev_url.as_ref().and_then(|u| {
+            devserver::missing(
+                u,
+                std::time::Duration::from_secs(2),
+                devserver::CHECKOUT.as_ref(),
+            )
+        }) {
             eprintln!("{why}");
             std::process::exit(1);
         }
@@ -4190,6 +4290,7 @@ pub fn run() {
             site_take_down,
             site_roll_back,
             products,
+            product_thumbnail,
             starter_ci_state,
             starter_ci_open,
             starter_ci_close,
@@ -4290,6 +4391,11 @@ pub fn run() {
             env_restore,
             env_undo_restore,
             env_delete_replaced,
+            library_list,
+            library_add,
+            library_content,
+            library_remove,
+            library_restore,
             memory_read,
             memories_list,
             memory_save,
@@ -4828,6 +4934,32 @@ mod tests {
                 "{listed} is listed but not a command"
             );
         }
+    }
+
+    #[test]
+    fn only_the_host_steers_one_agent_without_a_quote() {
+        use crate::guest::Mode;
+        assert_eq!(
+            super::steer_refusal(Mode::Guest, false, None, Some("q")),
+            None
+        );
+        assert_eq!(
+            super::steer_refusal(Mode::Host, true, Some("eng1"), None),
+            None
+        );
+        assert_eq!(
+            super::steer_refusal(Mode::Host, true, Some("eng1"), Some(" ")),
+            None
+        );
+        for mode in [Mode::Guest, Mode::Fresh] {
+            assert!(super::steer_refusal(mode, true, Some("eng1"), None)
+                .unwrap()
+                .starts_with("Only the host"));
+        }
+        for cook in [None, Some("sous")] {
+            assert!(super::steer_refusal(Mode::Host, true, cook, None).is_some());
+        }
+        assert!(super::steer_refusal(Mode::Host, true, Some("eng1"), Some("[quote]")).is_some());
     }
 
     #[test]

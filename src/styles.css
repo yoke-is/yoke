@@ -482,8 +482,13 @@ button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--sid
 .add-form .row input { flex: 1; }
 .add-form .row button { padding: 6px 12px; border-radius: var(--radius-control); box-shadow: inset 0 0 0 1px #cfccc4; }
 .add-form .actions { gap: 10px; }
+.add-form button:disabled { opacity: 0.55; cursor: default; }
 .errors, .error { color: var(--danger); }
 .empty { display: grid; place-items: center; align-content: center; gap: 8px; color: var(--muted); }
+.chat-start { margin: 56px 0 24px; display: grid; gap: 10px; justify-items: start; }
+.chat-start h2 { margin: 0; font-size: 20px; }
+.chat-start p { margin: 0; }
+.chat-start .actions { gap: 10px; margin-top: 6px; }
 
 /* Guest mode: the first-launch fork, and messages still on their way to the host */
 .welcome { display: flex; flex-direction: column; align-items: center; gap: 32px; height: 100vh; overflow: auto; box-sizing: border-box; }
@@ -768,3 +773,33 @@ button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--sid
 .share-person { display: flex; align-items: center; gap: 10px; padding: 3px 0; }
 .share-person-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .share-person-role { color: var(--muted); font-size: 12px; }
+
+/* Shipped: a project's products as tiles, the open one's details in a side panel. */
+.window > main.shipped { display: flex; min-height: 0; overflow: hidden; }
+.shipped-list { flex: 1; min-width: 0; overflow: auto; padding: 20px 24px; }
+.shipped-note { color: var(--muted); }
+.shipped-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 16px; }
+.shipped-tile { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); min-width: 0; }
+.shipped-tile.open { outline: 2px solid var(--ink); outline-offset: -1px; }
+.shipped-tile.loading p { margin: 0; color: var(--muted); }
+.shipped-open { display: flex; flex-direction: column; gap: 8px; padding: 0; text-align: left; cursor: pointer; min-width: 0; }
+.shipped-open strong { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shipped-thumb { display: block; width: 100%; aspect-ratio: 16 / 10; object-fit: cover; object-position: top; border-radius: var(--radius-chip); background: var(--side); }
+.shipped-thumb.none { display: grid; place-items: center; color: var(--faint); }
+.shipped-thumb.big { margin-bottom: 12px; border: 1px solid var(--rule); }
+.shipped-desc { margin: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shipped-meta, .shipped-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--muted); min-width: 0; }
+.shipped-state { font-weight: 600; color: var(--ink); }
+.shipped-state.waiting::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 5px; border-radius: 50%; background: var(--amber); }
+.shipped-state.idle { color: var(--muted); }
+.shipped-by { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.shipped-by .member-avatar { flex: none; width: 22px; height: 22px; border-radius: 50%; display: inline-grid; place-items: center; font: 600 10px/1 var(--display); background: var(--side-sel); color: var(--ink); }
+.shipped-visibility { flex: none; }
+.shipped-visibility button { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; font-size: 12px; }
+.shipped-visibility button:disabled { opacity: 0.55; cursor: not-allowed; }
+.shipped-facts { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 12px 0; }
+.shipped-facts dt { color: var(--muted); }
+.shipped-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.shipped-visibility-row { display: flex; align-items: center; gap: 10px; margin: 4px 0 16px; }
+.shipped-soon { color: var(--muted); font-size: 12px; }
+.shipped-go { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 100%; }
