@@ -20,7 +20,20 @@ pub fn open(url: &str) -> Result<(), BridgeError> {
             "only http and https links open".into(),
         ));
     }
-    let args = [url.to_string()];
+    run_open(url)
+}
+
+/// System Settings > Accessibility > Spoken Content, where a person downloads better Mac voices.
+pub const SPOKEN_CONTENT: &str =
+    "x-apple.systempreferences:com.apple.preference.universalaccess?SpokenContent";
+
+/// Open System Settings at Spoken Content. The address is fixed; nothing from the UI reaches `open`.
+pub fn open_spoken_content() -> Result<(), BridgeError> {
+    run_open(SPOKEN_CONTENT)
+}
+
+fn run_open(target: &str) -> Result<(), BridgeError> {
+    let args = [target.to_string()];
     let out = exec::run(Spec {
         program: "/usr/bin/open",
         args: &args,
@@ -65,5 +78,14 @@ mod tests {
             open("file:///etc/passwd"),
             Err(BridgeError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn spoken_content_is_a_fixed_system_settings_pane() {
+        assert!(SPOKEN_CONTENT
+            .starts_with("x-apple.systempreferences:com.apple.preference.universalaccess?"));
+        // It never goes through `open`, which takes web links only.
+        assert!(!is_web_url(SPOKEN_CONTENT));
+        assert!(!SPOKEN_CONTENT.starts_with('-'));
     }
 }
