@@ -109,3 +109,11 @@ export function clock(ms: number): string {
 export function recordingTitle(at: Date): string {
   return `Voice recording, ${at.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`;
 }
+
+/** What someone may do in a project's Library: the host everything; a guest as their role
+ *  allows (Owners and Collaborators add, Viewers only look). Taking items out stays the host's.
+ *  The host's app checks the role again on every guest add. */
+export function libraryRights(role: string, access: string | null | undefined): { add: boolean; remove: boolean } {
+  if (role === "host") return { add: true, remove: true };
+  return { add: access === "owner" || access === "collaborator", remove: false };
+}
