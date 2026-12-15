@@ -363,6 +363,19 @@ impl Api {
     }
 }
 
+/// A member id fit for a URL path: a Clerk user id, as the relay's member routes match it
+/// (`user_` and word characters). Anything else could point the host's signed request elsewhere.
+fn member_segment(id: &str) -> Result<&str, String> {
+    let ok = id.strip_prefix("user_").is_some_and(|rest| {
+        !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    });
+    if ok {
+        Ok(id)
+    } else {
+        Err(crate::room::NOT_IN_ROOM.into())
+    }
+}
+
 /// What a relay from before reusable links says when asked for one or for the list.
 const NO_LINKS: &str =
     "Sharing can't make secret links yet. Try again after the sharing service is updated.";
@@ -446,6 +459,7 @@ impl Members for Api {
         Ok(r.members)
     }
     fn admit(&self, member: &str) -> Result<(), String> {
+        let member = member_segment(member)?;
         agent()
             .post(&format!("{}/members/{member}/admit", self.url))
             .set("Authorization", &bearer(&self.token)?)
@@ -454,6 +468,7 @@ impl Members for Api {
             .map(drop)
     }
     fn revoke(&self, member: &str) -> Result<(), String> {
+        let member = member_segment(member)?;
         gone(
             agent()
                 .delete(&format!("{}/members/{member}", self.url))
@@ -465,6 +480,9 @@ impl Members for Api {
     }
     fn drop_invite(&self, invite: &str) -> Result<(), String> {
         Api::drop_invite(self, invite)
+    }
+    fn invite(&self, role: crate::room::RoomRole) -> Result<(String, String), String> {
+        Api::invite(self, role)
     }
 }
 
@@ -688,6 +706,8 @@ fn session(
                     Message::Text(t) => match serde_json::from_str::<Frame>(&t) {
                         Ok(f) if f.kind == "hello" => {
                             greeted = true;
+                            // Its seq marks where the backlog of what came while away ends.
+                            lock().on_frame(f, sous, members);
                             // Announce at once, before the member list is read.
                             present = Instant::now();
                             if let Err(e) = ws.send(presence()) {
@@ -1376,6 +1396,87 @@ mod tests {
         assert!(got
             .iter()
             .any(|f| f.kind == "ack" && f.body.as_deref() == Some("queued")));
+    }
+
+    #[test]
+    fn only_a_clerk_user_id_goes_into_a_member_route() {
+        assert_eq!(member_segment("user_2abcXYZ_9"), Ok("user_2abcXYZ_9"));
+        for bad in [
+            "..",
+            "../../../account",
+            "user_",
+            "user_a/../b",
+            "user_a?x",
+            "m1",
+            "user_a%2F",
+        ] {
+            assert!(member_segment(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_owners_ask_sent_while_the_host_was_away_is_refused_and_a_live_one_is_done() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        let owner = crate::room::tests::FakeMembers(vec![
+            Member {
+                id: "m1".into(),
+                name: "Sam".into(),
+                role: crate::room::RoomRole::Owner,
+                ..Default::default()
+            },
+            Member {
+                id: "m2".into(),
+                name: "Kim".into(),
+                ..Default::default()
+            },
+        ]);
+        h.refresh(&owner).unwrap();
+        h.admit("m1", &sous, &owner).1.unwrap();
+        let reply = crate::seal::RoomKey::random().encode();
+        let ask = |seq, id: &str| {
+            let body = serde_json::json!({"ask": {"do": "remove", "member": "m2"}, "reply": reply});
+            send(&h, seq, "m1", id, body)
+        };
+        // The stand-in's hello says the room is at 99: seq 5 waited in the backlog, 100 is live.
+        let frames = [ask(5, "a1"), ask(100, "a2")];
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut room = h.room.clone();
+        room.relay = format!("http://{}", l.local_addr().unwrap());
+        let url = socket_url(&room);
+        let room = Mutex::new(h);
+        let (_tx, rx) = mpsc::channel();
+        let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
+        let got = std::thread::scope(|s| {
+            let relay = s.spawn(|| {
+                let got = serve(&l, "host-1", 0, &frames, 2);
+                stop.store(true, Ordering::Relaxed);
+                got
+            });
+            run(
+                &room,
+                &sous,
+                &owner,
+                &tokens(),
+                &url,
+                &rx,
+                &stop,
+                &online,
+                &|| {},
+            );
+            relay.join().unwrap()
+        });
+        let h = room.lock().unwrap();
+        let said = acks(&h, &got);
+        assert_eq!(
+            said[0],
+            Ack::Refused {
+                error: crate::room::ASK_MISSED.into()
+            }
+        );
+        assert!(matches!(said[1], Ack::Answered { .. }));
+        assert_eq!(h.room.revoked, ["m2"]);
     }
 
     #[test]
