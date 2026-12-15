@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 // @ts-expect-error: plain .mjs script without type declarations
-import { authorizeUrl, checkTarget, claims, SCOPES, signInStart, verdict } from "./clerk-sign-in-e2e.mjs";
+import { authorizeUrl, checkSecret, checkTarget, claims, SCOPES, signInStart, verdict, waiveCaptcha, withTestingToken } from "./clerk-sign-in-e2e.mjs";
 
 const jwt = (body: string) => ["h", Buffer.from(body).toString("base64url"), "s"].join(".");
 
@@ -67,5 +67,23 @@ describe("clerk sign-in e2e harness", () => {
     expect(signInStart("join", "https://relay-staging.yoke.is", authorize)).toBe(authorize);
     const rs = readFileSync(new URL("../src-tauri/src/auth.rs", import.meta.url), "utf8");
     expect(rs).toContain('"{}/sign-in?resume={}"');
+  });
+
+  it("adds a testing token to Frontend API calls, keeping their own parameters", () => {
+    const u = new URL(withTestingToken("https://x.clerk.accounts.dev/v1/client/sign_ups?_clerk_js_version=6.0.0", "tok"));
+    expect(u.searchParams.get("__clerk_testing_token")).toBe("tok");
+    expect(u.searchParams.get("_clerk_js_version")).toBe("6.0.0");
+  });
+
+  it("mints testing tokens only with a development secret key", () => {
+    expect(() => checkSecret("sk_test_abc")).not.toThrow();
+    for (const key of ["sk_live_abc", "", undefined]) expect(() => checkSecret(key)).toThrow(/development instance/);
+  });
+
+  it("waives only a refused bot check, in the response or the client, and leaves other text alone", () => {
+    expect(JSON.parse(waiveCaptcha('{"response":{"captcha_bypass":false,"id":"x"}}'))).toEqual({ response: { captcha_bypass: true, id: "x" } });
+    expect(JSON.parse(waiveCaptcha('{"client":{"captcha_bypass":false}}'))).toEqual({ client: { captcha_bypass: true } });
+    const unchanged = ['{"response":{"captcha_bypass":true}}', '{"response":{"id":"x"}}', "not json", "null"];
+    for (const body of unchanged) expect(waiveCaptcha(body)).toBe(body);
   });
 });

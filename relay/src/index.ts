@@ -6,6 +6,7 @@ import { joinResponse } from "./join";
 import { Directory, Mailbox, mail, type MailEnv } from "./mail";
 import { ClerkUnavailable, membership, verifyToken, type ClerkEnv } from "./clerk";
 import { Room, randomHex } from "./room";
+import { ROOM_QUOTA, ROOM_QUOTA_MESSAGE } from "./quota";
 
 export { Room, CreditAccount, Directory, Mailbox };
 
@@ -25,11 +26,6 @@ const PROTOCOL = 2;
 
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
-
-/** Project rooms one account may own at once; control rooms don't count. */
-export const ROOM_QUOTA = 50;
-/** What the app shows when POST /api/rooms answers room_quota. */
-export const ROOM_QUOTA_MESSAGE = `You've reached ${ROOM_QUOTA} rooms. Delete a room you no longer use to make a new one.`;
 
 async function createRoom(request: Request, env: Env): Promise<Response> {
   if (env.ROOMS_RL) {
