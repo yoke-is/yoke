@@ -2239,15 +2239,25 @@ pub fn invite_link(room: &Room, secret: &str) -> String {
     format!("{relay}/join/{}#k={}&i={secret}", room.room, room.key)
 }
 
-/// An invite link that opens the guest's board on `bead`'s card, when given (`&b=`).
-pub fn invite_link_on(room: &Room, secret: &str, bead: Option<&str>) -> Result<String, String> {
+/// An invite link that opens the guest's board on `bead`'s card, when given (`&b=`), and
+/// on that card's `canvas`, when given too (`&c=`).
+pub fn invite_link_on(
+    room: &Room,
+    secret: &str,
+    bead: Option<&str>,
+    canvas: Option<&str>,
+) -> Result<String, String> {
     let link = invite_link(room, secret);
-    match bead {
-        Some(b) => {
+    match (bead, canvas) {
+        (Some(b), Some(c)) => {
+            crate::canvas::canvas_path(b, c).map_err(|e| e.to_string())?;
+            Ok(format!("{link}&b={b}&c={c}"))
+        }
+        (Some(b), None) => {
             crate::beads::check_bead_id(b).map_err(|e| e.to_string())?;
             Ok(format!("{link}&b={b}"))
         }
-        None => Ok(link),
+        (None, _) => Ok(link),
     }
 }
 
