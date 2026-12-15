@@ -17,8 +17,8 @@ export interface DeployEnv {
 
 export const MAX_FILES = 2000;
 export const MAX_BUNDLE_BYTES = 10 * 1024 * 1024;
-/** The request body a full bundle needs: its bytes as base64 (4/3), plus room for the JSON around them. */
-export const MAX_BODY_BYTES = Math.ceil(MAX_BUNDLE_BYTES / 3) * 4 + 1024 * 1024;
+/** The request body a full bundle needs: its bytes as base64 (4/3), plus each file's path and JSON around it. */
+export const MAX_BODY_BYTES = Math.ceil(MAX_BUNDLE_BYTES / 3) * 4 + MAX_FILES * (512 + 64) + 1024;
 const COMPATIBILITY_DATE = "2026-12-01";
 const SCRIPT = /^ydp-[0-9a-f]{20}$/;
 
@@ -72,6 +72,16 @@ const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 const base64Ok = (b64: string) => b64.length % 4 === 0 && BASE64.test(b64);
 const decodedSize = (b64: string) => (b64.length / 4) * 3 - (b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0);
 
+/** The extension of a path's last segment, without the dot; "" when it has none. */
+export const extension = (path: string) => {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  return name.includes(".") ? name.slice(name.lastIndexOf(".") + 1) : "";
+};
+export const typeOf = (ext: string) => {
+  const key = ext.toLowerCase();
+  return Object.hasOwn(TYPES, key) ? TYPES[key]! : "application/octet-stream";
+};
+
 type Parsed = { files: File[] } | { error: string; status: number; path?: string };
 
 /** The bundle the app sends: `{ files: [{ path, data }] }` with `data` in base64. */
@@ -90,8 +100,8 @@ export async function parseBundle(body: unknown): Promise<Parsed> {
     total += decodedSize(data);
     if (total > MAX_BUNDLE_BYTES) return { error: "bundle_too_large", status: 413 };
     seen.add(path);
-    const ext = path.includes(".") ? path.slice(path.lastIndexOf(".") + 1) : "";
-    files.push({ path, size: decodedSize(data), base64: data, hash: (await sha256(data + ext)).slice(0, 32), type: TYPES[ext.toLowerCase()] ?? "application/octet-stream" });
+    const ext = extension(path);
+    files.push({ path, size: decodedSize(data), base64: data, hash: (await sha256(data + ext)).slice(0, 32), type: typeOf(ext) });
   }
   if (!seen.has("/index.html")) return { error: "no_index_html", status: 400 };
   return { files };
@@ -171,7 +181,7 @@ export async function deploys(request: Request, env: Env, path: string): Promise
     }
     // Refused before the body is read, so an oversized upload never fills the Worker's memory.
     const length = Number(request.headers.get("content-length") ?? NaN);
-    if (!Number.isFinite(length)) return json({ error: "length_required" }, 411);
+    if (!Number.isInteger(length) || length < 0) return json({ error: "length_required" }, 411);
     if (length > MAX_BODY_BYTES) return json({ error: "bundle_too_large" }, 413);
     const parsed = await parseBundle(await request.json().catch(() => null));
     if ("error" in parsed) return json({ error: parsed.error, ...(parsed.path ? { path: parsed.path } : {}) }, parsed.status);
