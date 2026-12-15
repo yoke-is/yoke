@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
+  if (cmd === "chat_send" && a!.steer) return { type: "steered", id: "s1", at: Date.now(), text: a!.text, to: "p", label: "Builder", cook: a!.cook, entered: true };
   if (cmd === "chat_send") return { type: "sent", id: "m1", at: Date.now(), text: a!.text, to: "p", label: a!.cook ? "Builder" : "AD", ...(a!.cook ? { cook: a!.cook } : {}) };
   return null;
 });
@@ -82,7 +83,7 @@ describe("@ a cook", () => {
     };
     const pills = (view: HTMLElement, id: string) => [...view.querySelectorAll(`[data-msg="${id}"] .mention`)].map((x) => x.textContent);
     const asHost = await open();
-    expect(asHost.querySelector("textarea")!.placeholder).toBe("Message AD — @ to ask another");
+    expect(asHost.querySelector("textarea")!.placeholder).toBe("Message AD — @ to ask another, ⌥↩ to steer it mid-task");
     expect(pills(asHost, "h1")).toEqual(["@codex-1", "@AD"]);
     expect(pills(asHost, "g1")).toEqual(["@AD"]);
     Object.assign(app.state, { role: "guest", joined: { name: "Sam", member: "guest", room: "p", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] } });
@@ -116,6 +117,49 @@ describe("@ a cook", () => {
     const m = await load();
     m.chat.threads.set("p", [{ type: "sent", id: "m1", at: Date.now(), text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" }]);
     expect(m.draw().querySelector(".working")!.textContent).toMatch(/^Builder isn't in this project's swarm any more, /);
+  });
+
+  it("steers a cook with ⌥↩: its words alone, typed in now, while Enter and Send queue", async () => {
+    await load();
+    const { composer } = await import("./composer");
+    const wrap = composer(p as never);
+    document.body.append(wrap);
+    const text = wrap.querySelector("textarea")!;
+    const press = (words: string, init: KeyboardEventInit) => {
+      text.value = words;
+      text.dispatchEvent(new Event("input"));
+      text.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...init }));
+    };
+    press("@codex-1 use the v2 API", { altKey: true });
+    await vi.waitFor(() => expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "use the v2 API", cook: "codex-1", steer: true }));
+    press("@codex-1 then add tests", {});
+    await vi.waitFor(() => expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "@codex-1 then add tests", cook: "codex-1" }));
+    // ⌥↩ on a message to the Concierge sends nothing and says why; the words stay.
+    const sends = call.mock.calls.length;
+    press("just a note", { altKey: true });
+    await vi.waitFor(() => expect(wrap.textContent).toContain("Steer goes to one agent"));
+    expect(call.mock.calls.length).toBe(sends);
+    expect(text.value).toBe("just a note");
+  });
+
+  it("lets only the host steer", async () => {
+    app.state.role = "guest";
+    const m = await load();
+    expect(await m.steerMessage(p as never, "@codex-1 stop that")).toBe(false);
+    expect(m.chat.sendError.get("p")).toMatch(/^Only the host can steer/);
+    expect(call).not.toHaveBeenCalledWith("chat_send", expect.anything());
+  });
+
+  it("shows a steer as steered, waiting on nothing, and an unfinished one with a way to finish it", async () => {
+    const m = await load();
+    const steered = (entered: boolean) => ({ type: "steered", id: "s1", at: Date.now(), text: "use the v2 API", to: "p", label: "Builder", cook: "codex-1", entered });
+    m.chat.threads.set("p", [steered(true)] as never);
+    let el = m.draw();
+    expect(el.querySelector(".working")!.textContent).toBe("Steered: typed into Builder's current work");
+    expect(el.textContent).not.toContain("Waiting for");
+    m.chat.threads.set("p", [steered(false)] as never);
+    el = m.draw();
+    expect(el.querySelector(".working")!.textContent).toBe("Typed into Builder's input, but Enter didn't go through. Open live view");
   });
 
   it("asks the same cook again", async () => {
