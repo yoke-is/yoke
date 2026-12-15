@@ -1,6 +1,6 @@
 // A project plex of compact thoughts, with full records kept in the side detail.
 import { Gavel, Layers, MessageSquare, SquareCheckBig, Users, SlidersHorizontal, ShieldCheck, Network } from "lucide";
-import { button, h } from "../dom";
+import { button, h, type Child } from "../dom";
 import { groupMembers, plexLayout, thoughtTitle, routeUpperLink, placeTag, type LinkSegment, type MemoryGraph, type MemoryNavigation, type Thought } from "../memoryMapLogic";
 import { icon, MemoryIcon, type Icon } from "./icons";
 import { sidePanel } from "./sidePanel";
@@ -21,7 +21,7 @@ const kind = (n: Thought) => n.item ? n.item.origin === "saved" ? "Saved memory"
 /** The map around the open thought; anything but the whole project also opens its detail in a
  *  closable side panel, which returns the map to the whole project. `editor` gives a thought
  *  open for editing its form, shown in the panel in place of the read-only detail. */
-export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, select: (id: string) => void, close: () => void, destination: (node: Thought) => HTMLElement, editor?: (node: Thought) => HTMLElement | null): HTMLElement {
+export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, select: (id: string) => void, close: () => void, destination: (node: Thought) => HTMLElement, editor?: (node: Thought) => HTMLElement | null, prose: (text: string) => Child[] = (t) => [t]): HTMLElement {
   const old = document.querySelector<HTMLElement>(".mem-map");
   const oldFocus = old?.dataset.focus;
   const sameProject = old?.dataset.project === graph.nodes.get("project")?.title;
@@ -77,7 +77,7 @@ export function memoryMap(graph: MemoryGraph, nav: MemoryNavigation, select: (id
   } else if (focus.kind !== "project") {
     const form = editor?.(focus) ?? null;
     if (form) detail.append(form);
-    else detail.append(h("p", { class: "mem-detail-text" }, focus.title), h("p", { class: "mem-thought-credit" }, focus.credit));
+    else detail.append(h("p", { class: "mem-detail-text" }, ...prose(focus.title)), h("p", { class: "mem-thought-credit" }, focus.credit));
     if (!form && (focus.item || focus.bead || focus.message)) {
       const route = destination(focus); route.dataset.memoryFocus = `${focus.id}:route`;
       detail.append(h("div", { class: "mem-thought-route" }, route));
