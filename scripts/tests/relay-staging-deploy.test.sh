@@ -50,7 +50,11 @@ grep -q '^    env:$' <<<"$code" && bad "the job passes env to every step" || ok 
 # Each step as one line, so a step's env can be checked wherever it sits in the step.
 flat=$(sed -n '/^    steps:$/,$p' <<<"$code" | awk '/^      - /{ if (s) print s; s = "" } { s = s " " $0 } END { print s }')
 grep 'run: npm ci' <<<"$flat" | grep -q 'secrets\.' && bad "npm ci gets a secret" || ok "npm ci gets no secret"
-[ "$(grep -c 'secrets.CLOUDFLARE_API_TOKEN' <<<"$code")" -eq 2 ] && ok "the token is named twice" || bad "the token is named $(grep -c 'secrets.CLOUDFLARE_API_TOKEN' <<<"$code") times"
+grep 'id: token' <<<"$flat" | grep -q 'secrets.CLOUDFLARE_API_TOKEN' && ok "the check gets the token" || bad "the check has no token to check"
+grep 'run: npm run deploy:staging' <<<"$flat" | grep -q 'secrets.CLOUDFLARE_API_TOKEN' && ok "the deploy gets the token" || bad "the deploy has no token"
+others=$(grep 'secrets\.' <<<"$flat" | grep -v 'id: token' | grep -vc 'run: npm run deploy:staging')
+[ "$others" -eq 0 ] && ok "no other step gets a secret" || bad "$others other steps get a secret"
+grep 'uses: actions/checkout' <<<"$flat" | grep -q 'persist-credentials: false' && ok "checkout leaves no token on disk" || bad "checkout persists the GitHub token"
 # Every deploy step waits on the check, so none runs without the token.
 body=$(sed -n '/^    steps:$/,$p' <<<"$code")
 steps=$(grep -c '^      - ' <<<"$body")
