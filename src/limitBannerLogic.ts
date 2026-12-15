@@ -85,14 +85,18 @@ function otherAccount(accounts: AccountView[], a: AccountView, nowSec: number, n
 }
 
 /** Other signed-in accounts of `a`'s kind, with one that has room and one whose usage isn't known yet. */
+/** The most-used plan window still running, or 0 with none. */
+const planUsed = (o: AccountView, nowSec: number) =>
+  Math.max(0, ...(o.meter?.windows ?? []).filter((w) => w.resets_at > nowSec).map((w) => w.used_percent));
+
+/** The accounts that could take `a`'s agents, chosen as the core's mover (`limit_move::pick`) chooses:
+ * no sign-in warning, a spend cap below 80%, and the one with the least-used plan window first. */
 function roomFor(accounts: AccountView[], a: AccountView, nowSec: number, full: Set<string>): { others: AccountView[]; roomy?: AccountView; unread?: AccountView } {
   // One with no reading yet is unknown, not empty.
   const others = accounts.filter((o) => o.id !== a.id && o.provider === a.provider && o.logged_in && !full.has(o.id));
-  return {
-    others,
-    roomy: others.find((o) => o.meter && (worstWindow(o, nowSec)?.used_percent ?? 0) < 80),
-    unread: others.find((o) => !o.meter),
-  };
+  const open = others.filter((o) => !o.warning && (o.spend?.used_percent ?? 0) < 80);
+  const roomy = open.filter((o) => o.meter && planUsed(o, nowSec) < 80).sort((x, y) => planUsed(x, nowSec) - planUsed(y, nowSec));
+  return { others, roomy: roomy[0], unread: open.find((o) => !o.meter) };
 }
 
 /** A cook kitchen reports as paused: its pause reason and the account it runs on. */
