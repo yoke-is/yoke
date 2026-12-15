@@ -238,6 +238,9 @@ fn rollback_reason(status: u16, error: &str) -> String {
             "Deploys are switched off for this account. Ask for help at yoke.is/support.".into()
         }
         (403, _) => "Deploys are open to invited people only for now.".into(),
+        (402, _) => {
+            "This preview is paused because there weren't enough credits to renew it. Deploy it again once you have credits.".into()
+        }
         (404, _) => "This preview isn't live, so there's nothing to roll back.".into(),
         (409, _) => "There's no earlier upload to roll back to.".into(),
         (429, _) => "Too many requests at once. Wait a minute and try again.".into(),
@@ -247,7 +250,8 @@ fn rollback_reason(status: u16, error: &str) -> String {
 }
 
 /// The relay's refusal in words a person can act on; never its raw error. The quota numbers are
-/// the relay's `DEPLOYS_PER_DAY` and `LIVE_PREVIEWS` (`relay/src/deploy.ts`).
+/// the relay's `DEPLOYS_PER_DAY` and `LIVE_PREVIEWS` (`relay/src/deploy.ts`); the price is its
+/// `DEPLOY_CREDITS_PER_MONTH` and `DEPLOY_PERIOD_MS` (`relay/src/deployMeter.ts`).
 fn reason(status: u16, error: &str, path: Option<&str>) -> String {
     match (status, error) {
         (401, _) => "Sign in to Yoke to deploy.".into(),
@@ -263,6 +267,14 @@ fn reason(status: u16, error: &str, path: Option<&str>) -> String {
             "You have 10 previews live, the most for now. Take one down, then deploy.".into()
         }
         (429, _) => "Too many deploys at once. Wait a minute and try again.".into(),
+        (402, _) => {
+            "You don't have enough Yoke credits: a live preview costs 5 credits for each 30 days."
+                .into()
+        }
+        (502, "credits_unavailable") => {
+            "Your Yoke credits couldn't be checked, so nothing was deployed. Try again in a minute."
+                .into()
+        }
         (413, _) => "The site is too big for a preview (10 MB, 2,000 files at most).".into(),
         (400, "no_index_html") => "The site needs an index.html.".into(),
         (400, _) if path.is_some() => format!("{} couldn't be published.", path.unwrap_or("")),
@@ -342,6 +354,37 @@ pub fn deploy_at(
         }
         Err(_) => refused("Couldn't reach Yoke's relay. Check the connection and try again."),
     }
+}
+
+/// What the relay bills for a project's preview (`GET /api/deploys/<id>`): whether it is live or
+/// paused for want of credits, until when it is paid for (epoch ms), and the price.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Pack {
+    /// `none`, `live`, `paused` or `down`.
+    pub state: String,
+    pub paid_until: Option<i64>,
+    pub price_credits: u32,
+}
+
+/// The relay's billing for project `id`'s preview; None when it can't say (signed out, offline,
+/// or an answer it doesn't recognize). Read-only, and capped at 3 s: the Deploy tab's local state
+/// waits for it, and a missing line costs less than a slow tab.
+pub fn pack_at(base: &str, token: &Token, id: &str) -> Option<Pack> {
+    let url = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}")).ok()?;
+    let token = token().ok()?;
+    let response = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(3))
+        .redirects(0)
+        .build()
+        .get(&url)
+        .set("Authorization", &format!("Bearer {token}"))
+        .call()
+        .ok()?;
+    let pack: Pack =
+        serde_json::from_reader(std::io::Read::take(response.into_reader(), 64 * 1024)).ok()?;
+    ["none", "live", "paused", "down"]
+        .contains(&pack.state.as_str())
+        .then_some(pack)
 }
 
 /// Take project `id`'s preview down.
@@ -682,6 +725,36 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_previews_billing_and_says_nothing_it_cant_vouch_for() {
+        let (base, seen) = relay(vec![
+            (
+                "200 OK",
+                r#"{"state":"paused","paid_until":1765000000000,"price_credits":5}"#,
+            ),
+            (
+                "200 OK",
+                r#"{"state":"gone","paid_until":null,"price_credits":5}"#,
+            ),
+            ("401 Unauthorized", r#"{"error":"unauthorized"}"#),
+        ]);
+        assert_eq!(
+            pack_at(&base, &token(), "01P"),
+            Some(Pack {
+                state: "paused".into(),
+                paid_until: Some(1765000000000),
+                price_credits: 5
+            })
+        );
+        assert!(seen.lock().unwrap()[0]
+            .0
+            .starts_with("GET /api/deploys/01P "));
+        assert_eq!(pack_at(&base, &token(), "01P"), None);
+        assert_eq!(pack_at(&base, &token(), "01P"), None);
+        let signed_out: Token = Arc::new(|| Err("signed out".into()));
+        assert_eq!(pack_at("http://127.0.0.1:9", &signed_out, "01P"), None);
+    }
+
+    #[test]
     fn says_a_failed_takedown_failed_in_its_own_words() {
         let (base, _) = relay(vec![(
             "502 Bad Gateway",
@@ -859,6 +932,17 @@ mod tests {
                 ("502 Bad Gateway", r#"{"error":"cloudflare_failed"}"#),
                 "Cloudflare didn't take the site. Try again in a minute.",
             ),
+            (
+                (
+                    "402 Payment Required",
+                    r#"{"error":"insufficient_credits","price_credits":5}"#,
+                ),
+                "You don't have enough Yoke credits: a live preview costs 5 credits for each 30 days.",
+            ),
+            (
+                ("502 Bad Gateway", r#"{"error":"credits_unavailable"}"#),
+                "Your Yoke credits couldn't be checked, so nothing was deployed. Try again in a minute.",
+            ),
         ] {
             let (base, _) = relay(vec![answer]);
             assert_eq!(
@@ -893,6 +977,10 @@ mod tests {
             ("409 Conflict", r#"{"error":"no_previous"}"#),
             ("404 Not Found", r#"{"error":"nothing_live"}"#),
             ("403 Forbidden", r#"{"error":"blocked"}"#),
+            (
+                "402 Payment Required",
+                r#"{"error":"paused","price_credits":5}"#,
+            ),
         ]);
         assert_eq!(
             roll_back_at(&base, &token(), "01PROJECT"),
@@ -907,6 +995,7 @@ mod tests {
             "There's no earlier upload to roll back to.",
             "This preview isn't live, so there's nothing to roll back.",
             "Deploys are switched off for this account. Ask for help at yoke.is/support.",
+            "This preview is paused because there weren't enough credits to renew it. Deploy it again once you have credits.",
         ] {
             assert_eq!(roll_back_at(&base, &token(), "01PROJECT"), refused(want));
         }

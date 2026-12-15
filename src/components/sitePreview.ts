@@ -1,13 +1,14 @@
 import { call, render } from "../app";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
+import { packLine, type Pack } from "./deployPackLogic";
 import { historyLines, undoesRollBack, type DeployEntry } from "./deployHistoryLogic";
 
 /** GitHub check runs on the commit the project folder has checked out. */
 export interface HeadChecks { sha: string; state: "passing" | "failing" | "pending" | "none" | "unknown"; failing: string[]; pending: string[] }
 export type { DeployEntry };
 /** `history`: the project's deploys, rollbacks and takedowns, newest first. */
-export interface SiteState { local: boolean; site: string | null; live: string | null; skipped?: string[]; history?: DeployEntry[]; can_roll_back?: boolean }
+export interface SiteState { local: boolean; site: string | null; live: string | null; skipped?: string[]; history?: DeployEntry[]; can_roll_back?: boolean; pack?: Pack | null }
 type Action = "deploying" | "taking_down" | "rolling_back";
 type Busy = Action | null;
 const COMMAND: Record<Action, string> = { deploying: "site_deploy", taking_down: "site_take_down", rolling_back: "site_roll_back" };
@@ -89,13 +90,16 @@ export function previewSection(s: Preview, deploy: () => void, takeDown: () => v
   if (!v) return s.error ? h("section", { class: "deploy-note deploy-preview", "aria-label": "Preview" }, h("h3", {}, "Preview"), h("p", { role: "alert" }, `${s.error} Refresh reads it again.`)) : null;
   if (!v.local) return null;
   const live = v.live;
+  const paused = v.pack?.state === "paused";
   const deployBtn = button(s.busy === "deploying" ? "Deploying…" : live ? "Deploy again" : "Deploy preview", deploy, "deploy-site");
   deployBtn.disabled = !!s.busy || s.loading || v.site === null;
   const downBtn = live ? button(s.busy === "taking_down" ? "Taking down…" : "Take down", takeDown, "deploy-take-down") : null;
   if (downBtn) downBtn.disabled = !!s.busy || s.loading;
   // Rolling back again returns to the newer upload, so after a rollback the button says so.
   const undoing = undoesRollBack(v.history ?? []);
-  const backBtn = live && v.can_roll_back ? button(s.busy === "rolling_back" ? "Rolling back…" : undoing ? "Undo roll back" : "Roll back", rollBack, "deploy-roll-back") : null;
+  // A paused preview is never offered Roll back: the upload before its paused page is the site
+  // that went unpaid, and the relay refuses it.
+  const backBtn = live && v.can_roll_back && !paused ? button(s.busy === "rolling_back" ? "Rolling back…" : undoing ? "Undo roll back" : "Roll back", rollBack, "deploy-roll-back") : null;
   if (backBtn) backBtn.disabled = !!s.busy || s.loading;
   const now = Date.now();
   const history = v.history?.length
@@ -108,8 +112,9 @@ export function previewSection(s: Preview, deploy: () => void, takeDown: () => v
     h("h3", {}, "Preview"),
     v.site === null
       ? h("p", {}, "No site found. Add an index.html, or build into dist, build, out or public.")
-      : h("p", {}, live ? "Live at a public preview address, hidden from search engines." : `Publishes ${v.site ? `${v.site}/` : "the project folder"} to a public preview address.`),
+      : h("p", {}, paused ? "Paused at its public preview address." : live ? "Live at a public preview address, hidden from search engines." : `Publishes ${v.site ? `${v.site}/` : "the project folder"} to a public preview address.`),
     link ? h("p", {}, link) : null,
+    v.site !== null || live || paused ? (line => h("p", { class: line.paused ? "deploy-pack paused" : "deploy-pack", ...(line.paused ? { role: "status" } : {}) }, line.text))(packLine(v.pack, !!live)) : null,
     live && s.skipped?.length ? h("p", { class: "deploy-skipped" }, `${s.skipped.length} ${s.skipped.length === 1 ? "file" : "files"} skipped because ${s.skipped.length === 1 ? "it looks" : "they look"} private: ${s.skipped.join(", ")}`) : null,
     notice ? h("p", { class: `deploy-checks ${checks!.state}`, role: "status" }, notice) : null,
     h("div", { class: "deploy-actions" }, deployBtn, backBtn, downBtn),
