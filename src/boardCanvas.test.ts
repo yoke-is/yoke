@@ -803,5 +803,12 @@ describe("Share and Export on a canvas", () => {
     await new Promise((r) => setTimeout(r, 10));
     expect(el.querySelector(".drawer")).toBeNull();
     expect(editor.mounts).toHaveLength(2);
+    // Going back to a card (⌘←) opens it, not the canvas an invite would.
+    stopBoard();
+    landOn("t-1", false);
+    el = boardView({ ...proj, id: "r1", folder: "" }, call as never, true, tell);
+    await vi.waitFor(() => expect(el.querySelector(".drawer .chip .pill-id")?.textContent).toBe("task-1"));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(editor.mounts).toHaveLength(2);
   });
 });

@@ -71,3 +71,10 @@ it("goes back out of Settings, and opens a card on a Board already showing", () 
   expect(goBack()).toBe(true);
   expect(app.state.mode.kind).toBe("settings");
 });
+
+it("going back to Chat with no task beside it closes the one open now", () => {
+  go(() => { app.state.mode = { kind: "view" }; app.state.selected = "a"; app.state.view = "chat"; board.task = null; chatPanel.task = null; });
+  go(() => { chatPanel.task = "t4"; });
+  expect(goBack()).toBe(true);
+  expect(chatPanel.task).toBeNull();
+});
