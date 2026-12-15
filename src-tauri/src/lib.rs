@@ -3918,12 +3918,24 @@ mod tests {
     fn prefix_routed_commands_are_only_in_their_routes_list() {
         // The router sends a prefixed command to its route's list before the core list, so the
         // same prefix in any other list can never be reached (tts_charge in lib.rs's list, #628).
-        let router = include_str!("lib.rs");
+        let src = include_str!("lib.rs");
+        let router = &src[src
+            .find(".invoke_handler(move |invoke|")
+            .expect("invoke handler")..];
+        let router = &router[..router.find("core_handler(invoke)").expect("core fallback")];
+        let mut routed: Vec<&str> = router
+            .split("starts_with(\"")
+            .skip(1)
+            .map(|rest| &rest[..rest.find('"').unwrap()])
+            .collect();
+        routed.sort();
+        let mut listed: Vec<&str> = PREFIX_ROUTES.iter().map(|(prefix, _)| *prefix).collect();
+        listed.sort();
+        assert_eq!(
+            routed, listed,
+            "PREFIX_ROUTES must match the invoke handler's prefix routes"
+        );
         for (prefix, home) in PREFIX_ROUTES {
-            assert!(
-                router.contains(&format!("starts_with(\"{prefix}\")")),
-                "PREFIX_ROUTES lists {prefix}, which the invoke handler no longer routes"
-            );
             for (path, src) in HANDLER_SOURCES {
                 for cmd in handled(src) {
                     assert_eq!(
