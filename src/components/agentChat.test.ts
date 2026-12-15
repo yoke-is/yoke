@@ -58,8 +58,8 @@ it("replaces the agent chats checkbox with a monitor button that opens and close
   const bar = toolbar();
   expect(bar.querySelector('input[type="checkbox"]')).toBeNull();
   expect(bar.textContent).not.toContain("Show agent chats");
-  // The right of the bar, past the spacer, just before the host's Invite and Add agent.
-  expect(bar.querySelector('.spacer ~ [aria-label="Agent-to-agent chat log"] + .bar-acts')).not.toBeNull();
+  // The right of the bar, past the spacer, then Read aloud, then the host's Invite and Add agent.
+  expect(bar.querySelector('.spacer ~ [aria-label="Agent-to-agent chat log"] + .read-aloud + .bar-acts')).not.toBeNull();
   const monitor = () => toolbar().querySelector<HTMLButtonElement>('button[aria-label="Agent-to-agent chat log"]')!;
   expect(monitor().getAttribute("aria-pressed")).toBe("false");
   expect(log.agentChatLogPanel(p as never)).toBeNull();

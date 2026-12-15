@@ -26,7 +26,17 @@ const pending = new Set<string>();
 let announcer: HTMLElement | null = null;
 let announced: string | null = null;
 
-function shared(): Player {
+/** Every status read's answer, for controls gated on it. */
+const statusListeners = new Set<(s: AiStatus | null) => void>();
+export function onAiStatus(fn: (s: AiStatus | null) => void): () => void {
+  statusListeners.add(fn);
+  return () => void statusListeners.delete(fn);
+}
+/** The last AI Enabled status read: undefined before the first answer, null when unreadable. */
+export const aiStatusNow = (): AiStatus | null | undefined => status;
+
+/** The window's one read-aloud player. */
+export function shared(): Player {
   if (player) return player;
   const p = createPlayer({ speaker: macSpeaker(call, listen), meter: chargeMeter(call) });
   p.bindKeys(document);
@@ -42,7 +52,7 @@ window.addEventListener(AI_STATUS_CHANGED, () => void readStatus(true));
 
 /** Reads AI Enabled's status (joining a read under way unless `fresh`); turning it off stops any
  *  reading. */
-function readStatus(fresh = false): Promise<boolean> {
+export function readStatus(fresh = false): Promise<boolean> {
   if (reading && !fresh) return reading;
   const id = ++reads;
   const read: Promise<boolean> = call<AiStatus>("ai_status")
@@ -55,6 +65,7 @@ function readStatus(fresh = false): Promise<boolean> {
       const now = readAloudOffered(status);
       if (!now) player?.stop();
       if (was !== now) render();
+      for (const fn of [...statusListeners]) fn(s);
       return now;
     });
   return (reading = read);
