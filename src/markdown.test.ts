@@ -10,7 +10,10 @@ const para = (...inline: Inline[]): Block => ({ kind: "p", inline });
 // three parses, so one stall doesn't fail them while a slow parser still fails
 // all three. Retries append a newline or two, which adds no work but misses
 // parseMarkdown's cache.
-const BUDGET_MS = 1500;
+// The heaviest inputs here (unclosed emphasis over thousands of URLs) cost about half a second
+// of CPU on a fast Mac and three times that on a loaded CI runner, so the budget sits well above
+// that. A quadratic regression on these inputs takes far longer than the budget.
+const BUDGET_MS = 5000;
 const workMs = () => {
   const { user, system } = process.cpuUsage();
   return (user + system) / 1000;
@@ -249,15 +252,15 @@ describe("bare URLs", () => {
   });
 
   it("keep the speed check steady through one stalled parse", () => {
-    // The first try's clock reads 0 then 5000; later tries take no time.
-    const reads = [0, 5000];
+    // The first try's clock reads 0 then twice the budget; later tries take no time.
+    const reads = [0, 2 * BUDGET_MS];
     expect(fast("stalled once " + "a".repeat(10), () => reads.shift() ?? 0)).toBeLessThan(BUDGET_MS);
   });
 
   it("still fail the speed check when every parse is slow", () => {
     let clock = 0;
     let reads = 0;
-    const slow = () => (reads++, (clock += 5000));
+    const slow = () => (reads++, (clock += 2 * BUDGET_MS));
     expect(fast("slow every time", slow)).toBeGreaterThanOrEqual(BUDGET_MS);
     expect(reads).toBe(6);
   });
