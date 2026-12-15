@@ -166,3 +166,28 @@ it("keeps focus on a tile, and on the panel's X, when a screenshot arrives and r
   expect(document.querySelectorAll('img.shipped-thumb[src="data:image/png;base64,CCCC"]').length).toBeGreaterThan(0);
   expect(document.activeElement).toBe(x());
 });
+
+it("hands focus to the panel's X when Go to, which had it, can't take it after a redraw", async () => {
+  const shots: ((v: string) => void)[] = [];
+  const pr = product({ project: "goes-down", name: "Goes down", url: "https://ydp-goes-down.yoke-is.workers.dev" });
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd === "products") return [pr];
+    if (cmd === "product_thumbnail") return new Promise<string>((r) => shots.push(r));
+    return null;
+  });
+  const p = project();
+  const draw = () => { const m = shippedView(p); document.body.replaceChildren(m); return m; };
+  app.render.mockImplementation(draw);
+  draw();
+  await flush(); await flush();
+  document.querySelector<HTMLButtonElement>(".shipped-open")!.click();
+  const go = document.querySelector<HTMLButtonElement>(".side-panel .shipped-go")!;
+  go.focus();
+  expect(document.activeElement).toBe(go);
+  // The page went down meanwhile: the redrawn Go to is disabled.
+  pr.state = "down";
+  shots.forEach((r) => r("data:image/png;base64,DDDD"));
+  await flush();
+  expect(document.querySelector<HTMLButtonElement>(".side-panel .shipped-go")!.disabled).toBe(true);
+  expect(document.activeElement).toBe(document.querySelector(".side-panel .side-panel-close"));
+});
