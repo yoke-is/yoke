@@ -178,6 +178,10 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
                 break;
             }
             first = i;
+            // A prompt's options start at 1: anything above is its question, or older output.
+            if option(&screen[i]).is_some_and(|(n, _)| n == 1) {
+                break;
+            }
         } else if screen[i].trim().is_empty() || border(&screen[i]) {
             break;
         }
@@ -186,26 +190,19 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
     while end + 1 < screen.len() && continues(&screen[end + 1], &screen[last]) {
         end += 1;
     }
-    // Each option with its continuation lines, joined as one label, and the line it starts on.
-    let mut opts: Vec<(usize, String, usize)> = Vec::new();
-    for (at, l) in screen.iter().enumerate().take(end + 1).skip(first) {
+    // Each option with its continuation lines, joined as one label.
+    let mut opts: Vec<(usize, String)> = Vec::new();
+    for l in &screen[first..=end] {
         match (option(l), opts.last_mut()) {
-            (Some((n, label)), _) => opts.push((n, label, at)),
-            (None, Some((_, label, _))) => {
+            (Some(o), _) => opts.push(o),
+            (None, Some((_, label))) => {
                 label.push(' ');
                 label.push_str(inner(l));
             }
             (None, None) => return None,
         }
     }
-    // An older numbered list can be taken in above the prompt (its question indented under the
-    // list's labels): the prompt is the last run that starts at 1.
-    if let Some(k) = opts.iter().rposition(|(n, ..)| *n == 1).filter(|&k| k > 0) {
-        first = opts[k].2;
-        opts.drain(..k);
-    }
     let block = &screen[first..=end];
-    let opts: Vec<(usize, String)> = opts.into_iter().map(|(n, l, _)| (n, l)).collect();
     if opts.len() < 2 || opts.iter().enumerate().any(|(i, (n, _))| *n != i + 1) {
         return None;
     }
@@ -215,9 +212,12 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
     let question = screen[..first]
         .iter()
         .rev()
-        .map(|l| inner(l))
-        .find(|l| !l.is_empty() && !border(l))?
-        .to_string();
+        .find(|l| !inner(l).is_empty() && !border(inner(l)))?;
+    // An option straight above option 1 is another list's, not a question: no prompt to show.
+    if option(question).is_some() {
+        return None;
+    }
+    let question = inner(question).to_string();
     // The prompt's own box: the nearest open corner or rule above the options. A closed box
     // higher up is old output. Claude Code's plan prompt draws a second rule between the plan's
     // closing dashes and the question: the prompt began above that one.
@@ -659,6 +659,12 @@ Proceed with the deploy?
         let p = prompt(&screen).unwrap();
         assert_eq!(p.options, ["Yes", "No"]);
         assert_eq!(p.question, "Do you want to proceed?");
+    }
+
+    #[test]
+    fn two_lists_with_no_question_between_are_not_a_prompt() {
+        let screen = lines(" 1. Read the spec\n 2. Write tests\n ❯ 1. Yes\n   2. No");
+        assert_eq!(prompt(&screen), None);
     }
 
     #[test]
