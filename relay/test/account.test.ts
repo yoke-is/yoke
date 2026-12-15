@@ -19,7 +19,9 @@ beforeEach(async () => {
   cfStatus = 200;
   seen.length = 0;
   // Durable Object storage outlives a test here; each starts with no previews.
-  await env.CREDITS.get(env.CREDITS.idFromName("user_me")).clearDeploys();
+  const me = env.CREDITS.get(env.CREDITS.idFromName("user_me"));
+  await me.clearDeploys();
+  await me.setDeployBlocked(false);
   bearer = await new SignJWT({ client_id: env.CLERK_AUDIENCE })
     .setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
     .setSubject("user_me").setIssuer(env.CLERK_ISSUER).setExpirationTime("1h")
@@ -56,7 +58,20 @@ describe("DELETE /api/account", () => {
     const order = seen.map((r) => `${r.method} ${new URL(r.url).origin}`);
     expect(order).toEqual(["DELETE https://sparkle.test", "DELETE https://cf.test", "DELETE https://cf.test", "DELETE https://api.clerk.test"]);
     expect(await account.liveDeploys()).toEqual([]);
-    expect(await account.reserveDeploy("site-c", "2026-12-15"), "the day's count was cleared too").toEqual({ ok: true, was_live: false });
+    expect(await account.reserveDeploy("site-c", "2026-12-15"), "deploys stay blocked after deletion").toEqual({ ok: false, error: "blocked" });
+  });
+
+  it("keeps the Clerk user when previews are live but deploys aren't configured", async () => {
+    await withPreviews();
+    settings = { ...settings, CLOUDFLARE_DEPLOY_TOKEN: undefined } as Env;
+    expect(await (await call()).text()).toBe('{"error":"previews_takedown_failed"}');
+    expect(seen.some((r) => r.url.startsWith("https://api.clerk.test"))).toBe(false);
+  });
+
+  it("calls no Cloudflare API for a person with no previews, and still deletes them", async () => {
+    expect((await call()).status).toBe(204);
+    expect(seen.some((r) => r.url.startsWith("https://cf.test"))).toBe(false);
+    expect(seen.at(-1)!.url).toBe("https://api.clerk.test/v1/users/user_me");
   });
 
   it("keeps the Clerk user when a preview can't be taken down, so a retry finishes", async () => {

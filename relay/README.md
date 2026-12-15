@@ -391,7 +391,9 @@ without either the route answers 503 `account_deletion_unavailable` and calls no
    as `DELETE /api/memory/member`). If that fails the answer is 502
    `memory_purge_failed` and Clerk is not touched, so the same token can retry.
 2. Next, every preview the person has live is taken down and what the relay kept for
-   their deploys (the day's count, the live list, a block) is forgotten. If a takedown
+   their deploys (the day's count and the live list) is forgotten. Their deploys are
+   blocked first, and stay blocked, so a deploy racing the deletion or a later one on a
+   still-valid token publishes nothing. If a takedown
    fails, or previews are live while the Cloudflare secrets are unset, the answer is 502
    `previews_takedown_failed` and Clerk is not touched; a retry finishes the rest.
 3. Only then is the Clerk user deleted (`DELETE {CLERK_API_URL}/v1/users/<user>`,
