@@ -121,19 +121,29 @@ const act = (p: Project, act: string, args: Record<string, unknown> = {}) =>
 /** The role the next email invite for each project carries; Collaborator until the host picks another. */
 const inviteRoles = new Map<string, RoomRole>();
 
+/** Members whose held message led to a read of who has joined. */
+const askedAbout = new Set<string>();
+
 /** Each project's secret links, once read. */
 const links = new Map<string, LinkView[]>();
 const loadingLinks = new Set<string>();
+/** Why the last read of a project's links failed; the links shown are the last ones read. */
+const linkErrors = new Map<string, string>();
+/** Bumped by each create or revoke, so a read that started before one doesn't undo it. */
+const linkEdits = new Map<string, number>();
+const edited = (id: string) => linkEdits.set(id, (linkEdits.get(id) ?? 0) + 1);
 
 async function loadLinks(p: Project) {
   if (loadingLinks.has(p.id)) return;
   loadingLinks.add(p.id);
+  const at = linkEdits.get(p.id) ?? 0;
   try {
-    links.set(p.id, (await call<LinkView[] | null>("room_links", { id: p.id })) ?? []);
+    const got = await call<LinkView[] | null>("room_links", { id: p.id });
+    const read = Array.isArray(got) ? got : [];
+    if ((linkEdits.get(p.id) ?? 0) === at) links.set(p.id, read);
+    linkErrors.delete(p.id);
   } catch (e) {
-    // Shown as an empty set of links with the reason; making one tries the relay again.
-    links.set(p.id, []);
-    notes.set(p.id, (e as UiError).message);
+    linkErrors.set(p.id, (e as UiError).message);
   } finally {
     loadingLinks.delete(p.id);
   }
@@ -145,32 +155,40 @@ function createLink(p: Project, role: RoomRole, bead?: string) {
   signedIn(`share the ${p.name} project`, () =>
     void run(p, async () => {
       const l = await call<LinkView>("room_link", { id: p.id, role });
+      edited(p.id);
       links.set(p.id, [...(links.get(p.id) ?? []).filter((x) => x.role !== role), l]);
       await navigator.clipboard.writeText(linkOn(l.url, bead));
-      notes.set(p.id, `${roleLabel(role)} link copied.`);
+      notes.set(p.id, copiedNote(role, bead));
     }),
   );
 }
 
+const copiedNote = (role: RoomRole, bead?: string) => `${roleLabel(role)} link copied.${bead ? ` It opens on ${bead}.` : ""}`;
+
 function copyLink(p: Project, l: LinkView, bead?: string) {
   void run(p, async () => {
     await navigator.clipboard.writeText(linkOn(l.url, bead));
-    notes.set(p.id, `${roleLabel(l.role)} link copied.`);
+    notes.set(p.id, copiedNote(l.role, bead));
   });
 }
 
 function revokeLink(p: Project, l: LinkView) {
-  void run(p, async () => {
-    await call("room_link_revoke", { id: p.id, link: l.id });
-    links.set(p.id, (links.get(p.id) ?? []).filter((x) => x.id !== l.id));
-    notes.set(p.id, `${roleLabel(l.role)} link revoked. No one else can join with it.`);
-  });
+  signedIn(`share the ${p.name} project`, () =>
+    void run(p, async () => {
+      await call("room_link_revoke", { id: p.id, link: l.id });
+      edited(p.id);
+      links.set(p.id, (links.get(p.id) ?? []).filter((x) => x.id !== l.id));
+      notes.set(p.id, `${roleLabel(l.role)} link revoked. No one else can join with it.`);
+    }),
+  );
 }
 
 /** One role's card: Create secret link, or the link with Copy and Revoke. */
 function roleCard(p: Project, card: (typeof ROLE_CARDS)[number], bead?: string): HTMLElement {
   const l = linkFor(links.get(p.id), card.role);
   const label = `${card.label} secret link`;
+  // Until the first read answers, a card can't tell whether its role has a link.
+  const unread = !links.has(p.id);
   return h(
     "div",
     { class: `share-role${l ? " has-link" : ""}` },
@@ -189,7 +207,9 @@ function roleCard(p: Project, card: (typeof ROLE_CARDS)[number], bead?: string):
             l.joined === null ? null : h("span", { class: "share-joined" }, joinedText(l.joined)),
           ),
         )
-      : withContext(button("Create secret link", () => createLink(p, card.role, bead), "btn primary"), controlContext(`Create a ${card.label} secret link`, p)),
+      : unread
+        ? h("div", { class: "share-joined" }, "…")
+        : withContext(button("Create secret link", () => createLink(p, card.role, bead), "btn primary"), controlContext(`Create a ${card.label} secret link`, p)),
   );
 }
 
@@ -267,8 +287,10 @@ export async function prepareInvite(p: Project) {
     return;
   }
   if (rooms.get(p.id)) {
-    // Opening the dialog reads who has joined and the links as they are now.
-    links.delete(p.id);
+    // Opening the dialog reads who has joined and the links as they are now; the cards keep
+    // showing the links last read until the new read answers.
+    linkErrors.delete(p.id);
+    void loadLinks(p);
     void act(p, "refresh");
     return;
   }
@@ -312,7 +334,15 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
         : button("Forget saved room…", () => (closing.add(p.id), render()), "link");
     return h("div", { class: "room" }, r === undefined && !failedReads.has(p.id) ? "…" : tag(start, "Open a room so a guest can join this project"), note ? h("div", noteAttrs, note, " ", retryControl, " ", forget) : null);
   }
-  if (!links.has(p.id) && !loadingLinks.has(p.id) && !r.cut_off) void loadLinks(p);
+  if (!links.has(p.id) && !loadingLinks.has(p.id) && !linkErrors.has(p.id) && !r.cut_off) void loadLinks(p);
+  // A held message from someone not listed yet: read who has joined, once per person.
+  for (const x of r.held) {
+    if (!r.members.some((m) => m.id === x.member) && !askedAbout.has(x.member)) {
+      askedAbout.add(x.member);
+      void act(p, "refresh");
+    }
+  }
+  const linkError = linkErrors.get(p.id);
   const nameOf = (id: string) => r.members.find((m) => m.id === id)?.name || "A guest";
   const admitted = (id: string) => !!r.members.find((m) => m.id === id)?.admitted;
   const section = (ic: Parameters<typeof icon>[0], title: string, ...body: (Node | string | null)[]) =>
@@ -329,6 +359,7 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
       "Share a secret link",
       h("p", { class: "share-lead" }, "Anyone with the link is added to this project as:"),
       h("div", { class: "share-roles" }, ...ROLE_CARDS.map((c) => roleCard(p, c, bead))),
+      linkError ? h("div", { class: "room-note", role: "alert" }, linkError, " ", button("Try again", () => (linkErrors.delete(p.id), void loadLinks(p)), "link")) : null,
     ),
     section(Mail, "Invite by email", h("div", { class: "share-email" }, rolePicker(p), " ", emailInvite(p, bead))),
     r.members.length

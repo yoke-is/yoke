@@ -80,6 +80,8 @@ describe("sign-in", () => {
     const copy = vi.fn();
     vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
     await loadRoom({ online: true, hold: false, members: [], held: [] }, "p2");
+    roomFacts({ ...project, id: "p2" });
+    await settle();
     click(roomFacts({ ...project, id: "p2" }), "Create secret link");
     expect(calls()).not.toContain("room_link");
     await signInFromStep("Share the Site project");
@@ -87,13 +89,15 @@ describe("sign-in", () => {
     expect(copy).toHaveBeenCalledWith("https://yoke.is/join/r#k=x&i=s");
   });
 
-  it("Share from a card's canvas: outside a room it offers Create room first; in one, the link opens on that card", async () => {
+  it("Share from a card's canvas: outside a room it offers Create room first; in one, the first card's link opens on that card", async () => {
     await loadRoom(null, "p8");
     const outside = roomFacts({ ...project, id: "p8" }, "t-1");
     expect([...outside.querySelectorAll("button")].map((x) => x.textContent)).toEqual(["Invite someone to this project"]);
     const copy = vi.fn();
     vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
     await loadRoom({ online: true, hold: false, members: [], held: [] }, "p9");
+    roomFacts({ ...project, id: "p9" }, "t-1");
+    await settle();
     click(roomFacts({ ...project, id: "p9" }, "t-1"), "Create secret link");
     if (signInOverlay()) await signInFromStep("Share the Site project");
     await settle();

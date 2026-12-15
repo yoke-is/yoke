@@ -83,7 +83,7 @@ it("retries a throttled secret link for its role and copies it opening on the ca
   expect(app.call.mock.calls.filter(([cmd]) => cmd === "room_link")).toEqual([
     ["room_link", { id: p.id, role: "collaborator" }], ["room_link", { id: p.id, role: "collaborator" }],
   ]);
-  await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("Collaborator link copied."));
+  await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("Collaborator link copied. It opens on card-7."));
   expect(find("Retry")).toBeUndefined();
   expect(card("Collaborator").querySelector<HTMLInputElement>("input.share-url")!.value).toBe("https://example.test/join/r#k=K&i=collaborator&b=card-7");
 });
@@ -107,6 +107,67 @@ it("shows each role's link with Copy, Revoke and who joined, and Revoke brings b
   await vi.waitFor(() => expect(inCard("Owner", "Create secret link")).toBeDefined());
   expect(app.call).toHaveBeenCalledWith("room_link_revoke", { id: p.id, link: "l-owner" });
   expect(document.querySelector(".room-note")?.textContent).toContain("Owner link revoked.");
+});
+
+it("a links read that started before Create doesn't undo the new link", async () => {
+  vi.stubGlobal("navigator", { clipboard: { writeText: vi.fn(async () => {}) } });
+  let answer!: (v: unknown) => void;
+  app.call.mockImplementation(async (cmd: string, a: { role: string }) => {
+    if (cmd === "room_view") return openRoom;
+    if (cmd === "room_links") return new Promise((r) => (answer = r));
+    if (cmd === "room_link") return link(a.role);
+    return cmd === "room_act" ? openRoom : null;
+  });
+  mount(project("sharing-race"));
+  // Before the first read answers, no card offers Create.
+  await vi.waitFor(() => expect(document.querySelectorAll(".share-role").length).toBe(3));
+  expect(find("Create secret link")).toBeUndefined();
+  answer([]);
+  await vi.waitFor(() => expect(inCard("Viewer", "Create secret link")).toBeDefined());
+  // A second read goes out (the dialog opened again), then the host makes a link.
+  const { prepareInvite } = await import("./room");
+  await prepareInvite(project("sharing-race"));
+  inCard("Viewer", "Create secret link")!.click();
+  await vi.waitFor(() => expect(inCard("Viewer", "Revoke")).toBeDefined());
+  answer([]);
+  await new Promise((r) => setTimeout(r, 20));
+  expect(inCard("Viewer", "Revoke")).toBeDefined();
+});
+
+it("a failed links read keeps the links last read and offers Try again", async () => {
+  let fail = false;
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view") return openRoom;
+    if (cmd === "room_links") {
+      if (fail) throw { kind: "failed", message: "Sharing can't list links right now." };
+      return [link("owner", 1)];
+    }
+    return cmd === "room_act" ? openRoom : null;
+  });
+  const p = project("sharing-read-fails");
+  mount(p);
+  await vi.waitFor(() => expect(inCard("Owner", "Revoke")).toBeDefined());
+  fail = true;
+  const { prepareInvite } = await import("./room");
+  await prepareInvite(p);
+  await vi.waitFor(() => expect(find("Try again")).toBeDefined());
+  expect(document.body.textContent).toContain("Sharing can't list links right now.");
+  expect(inCard("Owner", "Revoke")).toBeDefined();
+  fail = false;
+  find("Try again")!.click();
+  await vi.waitFor(() => expect(find("Try again")).toBeUndefined());
+});
+
+it("a held message from someone not listed yet reads who has joined, once", async () => {
+  app.call.mockImplementation(async (cmd: string) =>
+    cmd === "room_view" ? { ...openRoom, held: [{ member: "user_new", id: "c1", text: "hi" }] } : cmd === "room_links" ? [] : cmd === "room_act" ? { ...openRoom, held: [{ member: "user_new", id: "c1", text: "hi" }] } : null,
+  );
+  const p = project("sharing-unlisted");
+  mount(p);
+  await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("room_act", { id: p.id, act: "refresh" }));
+  app.render();
+  app.render();
+  expect(app.call.mock.calls.filter(([cmd]) => cmd === "room_act")).toHaveLength(1);
 });
 
 it("has no Open, Check for guests, Close room or Hold checkbox; a room still holding can stop", async () => {
