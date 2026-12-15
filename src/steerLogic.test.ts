@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { STEER_MAX, steerRefusal } from "./steerLogic";
 import type { Target } from "./thread";
@@ -5,6 +6,11 @@ import type { Target } from "./thread";
 const cook = (body: string): Target => ({ kind: "cook", project: "p", cook: "eng1", label: "Builder", body });
 
 describe("steerRefusal", () => {
+  it("allows the same line length the swarm runtime types", () => {
+    const rust = readFileSync(new URL("../src-tauri/src/agents.rs", import.meta.url), "utf8");
+    expect(rust).toContain(`const MAX_LINE: usize = ${STEER_MAX};`);
+  });
+
   it("steers the host's one-line message to a cook, without the @name", () => {
     expect(steerRefusal("host", cook(" use the v2 API "))).toEqual({ project: "p", cook: "eng1", body: "use the v2 API" });
     expect(steerRefusal("host", cook("x".repeat(STEER_MAX)))).toMatchObject({ cook: "eng1" });

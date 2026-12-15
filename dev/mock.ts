@@ -1015,6 +1015,8 @@ mockIPC(async (cmd, args) => {
       if (a.steer) {
         if (params.get("mode") === "guest") throw { kind: "invalid", message: "Only the host can steer an agent. Your message can go to the Concierge instead." };
         if (!cook || cook === "sous") throw { kind: "invalid", message: "Steer goes to one agent: start the message with its @name." };
+        const agent = status.agents.find((x) => x.name === cook);
+        if (agent && (agent.state === "blocked" || agent.blocked)) throw { kind: "invalid", message: `${cook} is waiting on a question or is blocked, so a steer could answer it. Answer it first, or press Enter to queue the message.` };
         const s: ChatEvent = { type: "steered", id: `01MSG${Date.now()}`, at: Date.now(), text: a.text.trim(), to: a.to, label: cook, cook, entered: !a.text.includes("FAILPRESS") };
         record(a.id, s);
         return s;

@@ -843,17 +843,27 @@ impl Threads {
     ) -> Result<Event> {
         crate::agents::check_cook(cook)?;
         let here = bridge.status(to)?;
-        if !here
+        let Some(agent) = here
             .agents
             .iter()
-            .any(|a| a.name == cook && a.role != "sous")
-        {
+            .find(|a| a.name == cook && a.role != "sous")
+        else {
             return Err(BridgeError::Invalid(format!(
                 "{cook} isn't an agent in {} any more.",
                 to.name
             )));
-        }
+        };
         let label = cook_label(bridge, to, cook)?;
+        // A line and Enter typed over a question would answer it: a permission the person
+        // never read could be granted. A blocked agent isn't working to steer.
+        let asking = agent.state == "blocked"
+            || agent.blocked.is_some()
+            || crate::asks::prompt(&crate::agents::peek(bridge, to, cook, false)?.lines).is_some();
+        if asking {
+            return Err(BridgeError::Invalid(format!(
+                "{label} is waiting on a question or is blocked, so a steer could answer it. Answer it first, or press Enter to queue the message."
+            )));
+        }
         let typed = crate::agents::type_line(bridge, to, cook, text)?;
         let author = bridge.host_author();
         let e = Event::Steered {
@@ -870,7 +880,10 @@ impl Threads {
             },
         };
         let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        self.append(thread, std::slice::from_ref(&e))?;
+        // The words already reached the agent: an error here would invite typing them twice.
+        if let Err(err) = self.append(thread, std::slice::from_ref(&e)) {
+            eprintln!("yoke: a steer to {cook} was typed but not recorded: {err}");
+        }
         Ok(e)
     }
 
@@ -1845,6 +1858,34 @@ mod tests {
             );
         }
         assert_eq!(t.load(&p.id).unwrap().len(), 2);
+        assert_eq!(rig.calls().iter().filter(|c| c[0] == "type").count(), 2);
+    }
+
+    #[test]
+    fn a_steer_never_types_over_a_question_or_into_a_blocked_agent() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"eng1","role":"eng","state":"busy"},{"name":"eng2","role":"eng","state":"busy","blocked":{"reason":"permission prompt"}}]}"#,
+        );
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let t = Threads::new(rig.bridge.store().dir());
+        let e = t
+            .steer_cook(&rig.bridge, &p.id, &p, "eng2", "yes")
+            .unwrap_err();
+        assert!(e.to_string().contains("waiting on a question"), "{e}");
+        fs::write(
+            rig.dir.path().join("peek.json"),
+            r#"{"agent":"eng1","state":"busy","lines":["Do you want to proceed?","❯ 1. Yes","  2. No"]}"#,
+        )
+        .unwrap();
+        let e = t
+            .steer_cook(&rig.bridge, &p.id, &p, "eng1", "1")
+            .unwrap_err();
+        assert!(e.to_string().contains("waiting on a question"), "{e}");
+        assert!(!rig
+            .calls()
+            .iter()
+            .any(|c| c[0] == "type" || c[0] == "press"));
+        assert!(t.load(&p.id).unwrap().is_empty());
     }
 
     #[test]
