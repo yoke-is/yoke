@@ -41,56 +41,54 @@ pub struct HeadChecks {
 }
 
 /// Check runs and the commit statuses older CI services post. Pending is not failing: a run
-/// counts as failing only once it completed without success. A failure is reported even when a
-/// page is missing; anything else needs both lists read in full, or it is Unknown.
+/// counts as failing only once it completed without success. A failure or a running check is
+/// reported even when a page is missing; passing and none need both lists read in full.
 fn head_checks(sha: String, runs: Option<&Value>, statuses: Option<&Value>) -> HeadChecks {
+    // The rows read, and whether they are all there are.
+    fn list<'a>(v: Option<&'a Value>, key: &str) -> (&'a [Value], bool) {
+        match v.and_then(|v| v[key].as_array().map(|rows| (v, rows))) {
+            Some((v, rows)) => (
+                rows,
+                v["total_count"]
+                    .as_u64()
+                    .is_none_or(|n| n as usize <= rows.len()),
+            ),
+            None => (&[], false),
+        }
+    }
+    let name = |v: &Value, key: &str| match text(v, key).trim() {
+        "" => "(unnamed check)".to_string(),
+        n => n.to_string(),
+    };
     let mut out = HeadChecks {
         sha,
         state: ChecksState::Unknown,
         failing: vec![],
         pending: vec![],
     };
-    let name = |v: &Value, key: &str| match text(v, key).trim() {
-        "" => "(unnamed check)".to_string(),
-        n => n.to_string(),
-    };
-    let (mut complete, mut seen) = (true, 0);
-    let mut list = |v: Option<&Value>, key: &str| -> Vec<Value> {
-        match v.and_then(|v| v[key].as_array().map(|rows| (v, rows))) {
-            Some((v, rows)) => {
-                complete &= v["total_count"]
-                    .as_u64()
-                    .is_none_or(|n| n as usize <= rows.len());
-                seen += rows.len();
-                rows.clone()
-            }
-            None => {
-                complete = false;
-                vec![]
-            }
-        }
-    };
-    for r in list(runs, "check_runs") {
+    let ((runs, runs_complete), (statuses, statuses_complete)) =
+        (list(runs, "check_runs"), list(statuses, "statuses"));
+    for r in runs {
         if r["status"] != "completed" {
-            out.pending.push(name(&r, "name"));
-        } else if !["success", "neutral", "skipped"].contains(&text(&r, "conclusion")) {
-            out.failing.push(name(&r, "name"));
+            out.pending.push(name(r, "name"));
+        } else if !["success", "neutral", "skipped"].contains(&text(r, "conclusion")) {
+            out.failing.push(name(r, "name"));
         }
     }
-    for r in list(statuses, "statuses") {
-        match text(&r, "state") {
+    for r in statuses {
+        match text(r, "state") {
             "success" => {}
-            "pending" => out.pending.push(name(&r, "context")),
-            _ => out.failing.push(name(&r, "context")),
+            "pending" => out.pending.push(name(r, "context")),
+            _ => out.failing.push(name(r, "context")),
         }
     }
     out.state = if !out.failing.is_empty() {
         ChecksState::Failing
-    } else if !complete {
-        ChecksState::Unknown
     } else if !out.pending.is_empty() {
         ChecksState::Pending
-    } else if seen == 0 {
+    } else if !(runs_complete && statuses_complete) {
+        ChecksState::Unknown
+    } else if runs.is_empty() && statuses.is_empty() {
         ChecksState::None
     } else {
         ChecksState::Passing
@@ -556,6 +554,25 @@ mod tests {
         assert_eq!(
             head_checks(sha(), Some(&partial), Some(&no_statuses)).state,
             ChecksState::Unknown
+        );
+        let partial_statuses = |state: &str| json!({"total_count": 120, "statuses": [{"context": "ci/a", "state": state}]});
+        assert_eq!(
+            head_checks(sha(), Some(&green), Some(&partial_statuses("success"))).state,
+            ChecksState::Unknown
+        );
+        assert_eq!(
+            head_checks(sha(), Some(&green), Some(&partial_statuses("failure"))).state,
+            ChecksState::Failing
+        );
+        assert_eq!(
+            head_checks(sha(), None, Some(&red_status)).state,
+            ChecksState::Failing
+        );
+        // What was read is still true: a running check shows as running, not as unreadable.
+        let running = runs(vec![run("build", "in_progress", Value::Null)]);
+        assert_eq!(
+            head_checks(sha(), Some(&running), None).state,
+            ChecksState::Pending
         );
     }
     #[test]
