@@ -777,8 +777,11 @@ impl GuestRoom {
         if self.j.removed {
             return Err(self.ended().into());
         }
+        // A Viewer asks for canvases and changes none; the host would drop a change anyway.
+        let viewer = self.j.access == crate::room::RoomRole::Viewer;
         let frames = parts
             .iter()
+            .filter(|p| !viewer || matches!(p.op.as_str(), "sync1" | "list"))
             .map(|p| crate::canvas_room::seal(&self.key, Sender::Guest, &self.j.room, p))
             .collect::<Result<Vec<_>, _>>()?;
         if self.connected {
@@ -1726,6 +1729,28 @@ mod tests {
             })
         );
         assert_eq!(g.queue("after", None), Err("Viewers can only look.".into()));
+        // Canvas reads still go; a change doesn't.
+        use crate::canvas_room::tests::part;
+        let ask = Part {
+            op: "sync1".into(),
+            ..part("b-1", "AAEC")
+        };
+        g.queue_canvas(&[part("b-1", "AAEC"), ask]).unwrap();
+        let ops: Vec<_> = g
+            .take_canvas_out()
+            .iter()
+            .map(|f| {
+                crate::canvas_room::open(
+                    &g.key,
+                    Sender::Guest,
+                    &g.j.room,
+                    f.body.as_deref().unwrap(),
+                )
+                .unwrap()
+                .op
+            })
+            .collect();
+        assert_eq!(ops, ["sync1"]);
         // A hello that names no role (an older relay) leaves it as it was.
         g.hello(true, None, None);
         assert_eq!(g.view(Instant::now()).access, RoomRole::Viewer);

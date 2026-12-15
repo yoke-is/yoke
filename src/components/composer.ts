@@ -88,6 +88,8 @@ const refs = new Map<string, string>();
 /** Task mentions selected for each draft. */
 const taskMentions = new Map<string, string[]>();
 export function hasComposerDrafts(): boolean {
+  // A Viewer's composer shows no draft, so none holds anything up.
+  if (state.role === "guest" && state.joined?.access === "viewer") return false;
   return hasSketchDrafts() || hasReplies() || switching || !!built?.text.value.trim() || [...drafts].some(([id, text]) => (id !== current?.id || !built) && !!text.trim()) || [...taskMentions.values()].some(ids => ids.length > 0);
 }
 
