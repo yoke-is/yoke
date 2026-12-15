@@ -130,7 +130,8 @@ input, select { font: inherit; color: inherit; }
 /* A narrower bar drops the action buttons' words first, then the emergency Stop's word (kept as long
    as the bar has room for it), then the view tabs' words; each keeps its name in its label and tooltip. */
 .app-bar { container: app-bar / inline-size; }
-@container app-bar (max-width: 930px) { .app-bar .bar-act:not(.stop-act) .bar-word { display: none; } .app-bar .view-toggle button { padding-inline: 7px; } }
+/* A container query can't restyle the bar's own gap, so its children close it from 10px to 6px. */
+@container app-bar (max-width: 1030px) { .app-bar > :not(:first-child) { margin-inline-start: -4px; } .app-bar .bar-act:not(.stop-act) .bar-word { display: none; } .app-bar .view-toggle button { padding-inline: 7px; } }
 @container app-bar (max-width: 730px) { .app-bar .stop-act .bar-word { display: none; } }
 @container app-bar (max-width: 720px) { .view-toggle .view-word { display: none; } }
 .modes { display: inline-flex; padding: 2px; border-radius: var(--radius-control); background: rgba(21, 20, 15, 0.06); }
