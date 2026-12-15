@@ -659,6 +659,7 @@ button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--sid
 /* Labels of slices too narrow to hold them sit under the bar, a dot in the slice's colour. */
 .alloc-under { position: relative; margin: 16px 0 4px; }
 .alloc-measure { position: fixed; top: 0; left: 0; visibility: hidden; font: 400 12px/1.15 var(--display); white-space: nowrap; }
+.alloc-measure.alloc-name { font-weight: 600; }
 .alloc-label { position: absolute; display: flex; align-items: flex-start; gap: 5px; font: 400 12px/1.15 var(--display); white-space: nowrap; }
 .alloc-dot { flex: none; width: 8px; height: 8px; margin-top: 3px; border-radius: 50%; }
 .alloc-text { display: flex; flex-direction: column; gap: 2px; }

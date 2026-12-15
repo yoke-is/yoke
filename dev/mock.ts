@@ -1545,8 +1545,10 @@ mockIPC(async (cmd, args) => {
       localStorage.setItem("yoke-mock-risk-levels", JSON.stringify(definitions));
       return null;
     }
+    // `?nocapacity`: the Mac's cores and memory couldn't be read, so there's no total.
     case "capacity_estimate":
-      if (params.has("capacity-unavailable")) return { agents: 0, complete: false, hosts: [{ host: "local", agents: null }, { host: "offline.local", agents: null }] };
+      if (params.has("capacity-unavailable")) return { agents: 0, complete: false, total: null, hosts: [{ host: "local", agents: null }, { host: "offline.local", agents: null }] };
+      if (params.has("nocapacity")) return { agents: null, complete: false, total: null, hosts: [{ host: "local", agents: null }] };
       return { agents: 12, complete: false, total: 51, hosts: [{ host: "local", agents: 8 }, { host: "studio.local", agents: 4 }, { host: "offline.local", agents: null }] };
     case "get_settings":
       return { risk_levels: JSON.parse(localStorage.getItem("yoke-mock-risk-levels") ?? "null") ?? {
@@ -1722,11 +1724,6 @@ mockIPC(async (cmd, args) => {
       const thumb = /\/(Drawing|Sketch)-/.test(path) && drawn ? `data:image/png;base64,${drawn}` : mockThumb();
       return { path, name: path.split("/").pop(), ...(/\.(png|jpe?g|gif|heic|webp)$/i.test(path) ? { thumb, image: thumb } : {}) };
     }
-    // `?nocapacity`: the Mac's cores and memory couldn't be read, so there's no total.
-    case "capacity_estimate":
-      return params.has("nocapacity")
-        ? { agents: null, complete: false, total: null, hosts: [{ host: "local", agents: null }] }
-        : { agents: 12, complete: true, total: 51, hosts: [{ host: "local", agents: 8 }, { host: "imac", agents: 4 }] };
     // `?site=none`: no built site; `?site=live`: a preview is up; `?site=paused`: up, but there weren't enough credits to renew it.
     case "site_deploy_state":
     {

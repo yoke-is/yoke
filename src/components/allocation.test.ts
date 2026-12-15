@@ -72,14 +72,16 @@ describe("agent allocation", () => {
     expect(d.querySelector(".dialog")!.textContent).toBe("Split agents across projectsYour Mac can run ~10 agents at onceYoke50% (5 agents)Site50% (5 agents)");
   });
 
-  it("leaves the line out when the Mac couldn't be read, and shows shares alone", async () => {
+  it("leaves the line out when the Mac couldn't be read, shows shares alone, and tells the Concierges no total", async () => {
     for (const c of [new Error("no estimate"), { agents: 0, complete: false, total: null, hosts: [] }]) {
+      localStorage.setItem("yoke.allocation", JSON.stringify({ shares: {}, agents: 10 }));
       capacity = c;
       openAllocation();
       await flush();
       const d = show();
       expect(d.querySelector(".alloc-capacity")).toBeNull();
       expect(segments(d)).toEqual(["Yoke50%", "Site50%"]);
+      expect(JSON.parse(localStorage.getItem("yoke.allocation")!).agents).toBeNull();
     }
   });
 

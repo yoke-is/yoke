@@ -32,6 +32,14 @@ try {
     await dialog.locator('.alloc-capacity', { hasText: '~51' }).waitFor();
     assert.equal(await dialog.locator('.alloc-capacity').textContent(), 'Your Mac can run ~51 agents at once');
     assert.equal(await dialog.textContent(), 'Split agents across projectsYour Mac can run ~51 agents at onceYoke79% (40 agents)DROdio10% (5 agents)Arcanist9% (5 agents)Sparkle2% (1 agent)');
+    // Names are measured in the weight they're drawn in.
+    assert.equal(await page.evaluate(() => {
+      const m = Object.assign(document.createElement('span'), { className: 'alloc-measure alloc-name', textContent: 'x' });
+      document.body.append(m);
+      const w = getComputedStyle(m).fontWeight;
+      m.remove();
+      return w;
+    }), await dialog.locator('.alloc-seg .alloc-name').first().evaluate((e) => getComputedStyle(e).fontWeight));
     // Every label's text fits its box, and labels under the bar don't overlap or leave it.
     const layout = await page.evaluate(() => {
       const bar = document.querySelector('.alloc-bar').getBoundingClientRect();

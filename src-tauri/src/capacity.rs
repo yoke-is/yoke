@@ -47,7 +47,8 @@ fn total(cores: f64, bytes: f64) -> u32 {
     (memory.min(cpu) as u32).max(1)
 }
 
-/// [`total`] from a probe's output, whose first two values are the cores and the memory.
+/// [`total`] from a probe's output, whose first two values are the cores and the memory, in
+/// the order [`PROBE`]'s `sysctl -n hw.logicalcpu hw.memsize` prints them.
 fn total_from(text: &str) -> Option<u32> {
     let mut values = text.split_whitespace().map(str::parse::<f64>);
     let (cores, bytes) = (values.next()?.ok()?, values.next()?.ok()?);

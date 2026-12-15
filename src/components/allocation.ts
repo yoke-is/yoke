@@ -67,12 +67,15 @@ export function allocationBadge(id: string): HTMLElement | null {
 export function openAllocation() {
   open = true;
   call<{ total?: number | null }>("capacity_estimate")
-    .then((r) => {
-      total = typeof r?.total === "number" && r.total > 0 ? r.total : null;
-      // The Concierges keep within their share of this total.
-      if (total !== null && load().agents !== total) save({ ...load(), agents: total });
+    .then(
+      (r) => (typeof r?.total === "number" && r.total > 0 ? r.total : null),
+      () => null,
+    )
+    .then((t) => {
+      total = t;
+      // The Concierges keep within their share of this total; with none, within their share.
+      if (load().agents !== t) save({ ...load(), agents: t });
     })
-    .catch(() => (total = null))
     .finally(render);
   render();
 }
@@ -112,10 +115,14 @@ export function allocationOverlay(): HTMLElement | null {
   return scrim;
 }
 
-/** The bar's width: the dialog's (`.dialog.alloc`) less its side padding. */
-function barWidth(): number {
-  return Math.min(560, window.innerWidth - 48) - 44;
+/** The bar's width as laid out, or, where nothing is laid out (tests), the dialog's
+ *  (`.dialog.alloc`) less its side padding. */
+function barWidth(bar: HTMLElement): number {
+  return bar.getBoundingClientRect().width || Math.min(560, window.innerWidth - 48) - 44;
 }
+
+// Labels are placed for the bar's width, so a window that changes size places them again.
+window.addEventListener("resize", () => open && render());
 
 /** How wide `text` is in the segment's font, in px, measured off-screen in the page. */
 function textWidth(text: string, bold: boolean): number {
@@ -156,9 +163,11 @@ function draw(body: HTMLElement) {
     return [h("span", { class: "alloc-name" }, p.name), value];
   };
 
-  const bar = h("div", { class: "alloc-bar" });
+  const segs = list.map((p, i) => h("div", { class: "alloc-seg", style: `flex-basis: ${shares[p.id]}%; background: ${FILLS[i % FILLS.length]}` }));
+  const bar = h("div", { class: "alloc-bar" }, ...segs.flatMap((seg, i) => (i < list.length - 1 ? [seg, divider(ids, shares, i, list[i].name, list[i + 1].name, set)] : [seg])));
   const under = h("div", { class: "alloc-under" });
-  const width = barWidth();
+  body.replaceChildren(...(total === null ? [] : [h("p", { class: "alloc-capacity" }, `Your Mac can run ~${total ?? "…"} agents at once`)]), bar, under);
+  const width = barWidth(bar);
   // Room for the text (the value's button pads it 2px a side) and, under the bar, the dot and
   // gap beside it (13px), with a few px to spare.
   const places = placeLabels(
@@ -171,15 +180,11 @@ function draw(body: HTMLElement) {
   list.forEach((p, i) => {
     const fill = FILLS[i % FILLS.length];
     const at = places[i];
-    const seg = h("div", { class: "alloc-seg", style: `flex-basis: ${shares[p.id]}%; background: ${fill}` }, ...(at.inside ? label(p) : []));
-    bar.append(seg);
-    if (!at.inside) under.append(h("div", { class: "alloc-label", style: `left: ${at.left}px; top: ${at.row * 34}px` }, h("span", { class: "alloc-dot", style: `background: ${fill}` }), h("span", { class: "alloc-text" }, ...label(p))));
-    if (i < list.length - 1) bar.append(divider(ids, shares, i, list[i].name, list[i + 1].name, set));
+    if (at.inside) segs[i].append(...label(p));
+    else under.append(h("div", { class: "alloc-label", style: `left: ${at.left}px; top: ${at.row * 34}px` }, h("span", { class: "alloc-dot", style: `background: ${fill}` }), h("span", { class: "alloc-text" }, ...label(p))));
   });
   const rows = places.reduce((n, at) => (at.inside ? n : Math.max(n, at.row + 1)), 0);
   under.style.height = `${rows * 34}px`;
-
-  body.replaceChildren(...(total === null ? [] : [h("p", { class: "alloc-capacity" }, `Your Mac can run ~${total ?? "…"} agents at once`)]), bar, under);
   const typed = body.querySelector(".alloc-type") as HTMLInputElement | null;
   if (typed && document.activeElement !== typed) {
     typed.focus();
