@@ -290,13 +290,7 @@ pub enum OwnerAsk {
 pub struct GuestAsk {
     pub ask: OwnerAsk,
     pub reply: String,
-    /// When the guest asked (ms since the epoch). The guest stops waiting long before
-    /// `ASK_FRESH_MS`, so an ask the relay's backlog brings later is refused, not done.
-    pub at: u64,
 }
-
-/// How old an Owner's ask may be when the host's app reads it.
-pub const ASK_FRESH_MS: u64 = 2 * 60 * 1000;
 
 /// The host's answer to an Owner's ask, sealed with the ask's reply key.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -310,6 +304,10 @@ pub enum Answer {
 pub const ANSWER: &str = "answer";
 /// How a `send` body that is no message is refused; a host that predates asks says it of one.
 pub const NOT_A_MESSAGE: &str = "not a message";
+/// Why the host turns down an ask that waited in the relay while the host's app was away.
+pub const ASK_MISSED: &str = "The host's Yoke was away when you asked; try again";
+/// Why the host turns down an ask when the relay can't say what the asker may do.
+pub const ROLE_UNCHECKED: &str = "The host's Yoke couldn't check your role right now; try again";
 /// Why the host turns down an ask from anyone but an admitted Owner.
 pub const OWNERS_ONLY: &str = "Only an Owner the host has let in can invite or admit people";
 
@@ -332,6 +330,9 @@ pub struct HostRoom {
     cursors: Vec<Seen>,
     /// When each guest's last cursor was taken in, and whether it was on a canvas.
     cursor_at: std::collections::HashMap<String, (std::time::Instant, bool)>,
+    /// The room's newest `seq` when this connection's `hello` came: frames up to it are the
+    /// backlog of what was sent while the host's app wasn't reading.
+    backlog_until: u64,
     /// The Sends to agents handed to the window, by member and message id, and when.
     offered: std::collections::HashMap<(String, String), std::time::Instant>,
 }
@@ -380,6 +381,7 @@ impl HostRoom {
             on_canvas: None,
             cursors: Vec::new(),
             cursor_at: std::collections::HashMap::new(),
+            backlog_until: 0,
             offered: std::collections::HashMap::new(),
         })
     }
@@ -480,7 +482,10 @@ impl HostRoom {
         }
         // The relay's own frames: `hello`'s seq is the room's newest, not this frame's.
         match f.kind.as_str() {
-            "hello" => return Vec::new(),
+            "hello" => {
+                self.backlog_until = f.seq.unwrap_or(0);
+                return Vec::new();
+            }
             // Never stored, so nothing to persist; only a guest's is ours to read.
             "presence" => {
                 let from = f.from.as_deref().unwrap_or_default();
@@ -508,7 +513,14 @@ impl HostRoom {
         let from = f.from.clone().unwrap_or_default();
         let out = match f.kind.as_str() {
             "send" if from != HOST && !from.is_empty() => {
-                self.on_send(&from, f.body.as_deref().unwrap_or(""), sous, members)
+                let backlog = f.seq.is_some_and(|s| s <= self.backlog_until);
+                self.on_send(
+                    &from,
+                    f.body.as_deref().unwrap_or(""),
+                    backlog,
+                    sous,
+                    members,
+                )
             }
             "member" if from == RELAY => {
                 if let (Some(id), Some(name)) = (&f.member, &f.name) {
@@ -537,6 +549,7 @@ impl HostRoom {
         &mut self,
         member: &str,
         body: &str,
+        backlog: bool,
         sous: &dyn Sous,
         members: &dyn Members,
     ) -> Vec<Frame> {
@@ -578,7 +591,7 @@ impl HostRoom {
             return Vec::new();
         }
         if let Ok(a) = serde_json::from_slice::<GuestAsk>(&plain) {
-            return self.on_ask(member, &id, a, sous, members);
+            return self.on_ask(member, &id, a, backlog, sous, members);
         }
         let msg = match serde_json::from_slice::<GuestSend>(&plain) {
             Ok(m) if !m.text.trim().is_empty() => m,
@@ -660,12 +673,14 @@ impl HostRoom {
 
     /// An Owner's ask: done here with the host's own sign-in, for an admitted Owner only, and
     /// answered sealed with the ask's reply key. Hold doesn't apply: it holds messages to the
-    /// agents, and this is none.
+    /// agents, and this is none. One from the `backlog` was sent while this app wasn't reading,
+    /// so its guest has stopped waiting: it is refused, never done late.
     fn on_ask(
         &mut self,
         member: &str,
         id: &str,
         a: GuestAsk,
+        backlog: bool,
         sous: &dyn Sous,
         members: &dyn Members,
     ) -> Vec<Frame> {
@@ -673,22 +688,26 @@ impl HostRoom {
             let error = "the ask's reply key isn't one".to_string();
             return vec![self.finish(member, id, Ack::Refused { error })];
         };
-        let now = crate::chat::now_ms();
-        if now.saturating_sub(a.at) > ASK_FRESH_MS {
-            let error = "That ask is too old; try again".to_string();
+        if backlog {
+            let error = ASK_MISSED.to_string();
             return vec![self.finish(member, id, Ack::Refused { error })];
         }
-        // The relay's word on roles as of now, not a list from before a demotion.
-        let checked = self.refresh(members);
-        let owner = self
-            .member(member)
-            .is_some_and(|m| m.admitted && m.role == RoomRole::Owner);
-        let (mut frames, done) = if let Err(e) = checked {
-            (
-                Vec::new(),
-                Err(format!("The host's Yoke couldn't check your role ({e})")),
-            )
-        } else if !owner {
+        let owner = |h: &HostRoom| {
+            h.member(member)
+                .is_some_and(|m| m.admitted && m.role == RoomRole::Owner)
+        };
+        // An Owner as far as the host knows is checked with the relay's word as of now, in
+        // case they were made less since; anyone else is refused without asking it.
+        let checked = if owner(self) || self.member(member).is_none() {
+            self.refresh(members).inspect_err(|e| {
+                eprintln!("yoke: checking an Owner's role with the relay: {e}");
+            })
+        } else {
+            Ok(())
+        };
+        let (mut frames, done) = if checked.is_err() {
+            (Vec::new(), Err(ROLE_UNCHECKED.to_string()))
+        } else if !owner(self) {
             (Vec::new(), Err(OWNERS_ONLY.to_string()))
         } else {
             match &a.ask {

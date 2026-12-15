@@ -518,7 +518,6 @@ impl GuestRoom {
         let body = GuestAsk {
             ask,
             reply: reply.encode(),
-            at: now_ms(),
         };
         let sealed = self.key.seal(
             Sender::Guest,
@@ -3126,63 +3125,98 @@ mod tests {
         assert_eq!(h.room.revoked, ["m2"]);
     }
 
-    #[test]
-    fn an_owner_the_relay_has_since_demoted_or_an_ask_from_long_ago_is_refused() {
+    /// A host that admitted Sam as an Owner, and Sam's window, admitted.
+    fn owner_pair(d: &Path) -> (HostRoom, GuestRoom) {
         use crate::room::RoomRole::{Collaborator, Owner};
-        let d = tempfile::tempdir().unwrap();
-        let (mut h, mut g) = pair(d.path());
-        let sous = FakeSous::default();
-        let was = people(Owner, Collaborator);
-        h.refresh(&was).unwrap();
-        h.admit("m1", &sous, &was).1.unwrap();
+        let (mut h, mut g) = pair(d);
+        let relay = people(Owner, Collaborator);
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &FakeSous::default(), &relay).1.unwrap();
         g.hello(true, None, Some(Owner));
-        let mut seq = 0;
+        (h, g)
+    }
+
+    #[test]
+    fn an_owner_the_relay_has_since_made_a_collaborator_is_refused() {
+        use crate::room::RoomRole::Collaborator;
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = owner_pair(d.path());
         // The host's list still says Owner; the relay, asked now, says Collaborator.
         let now = people(Collaborator, Collaborator);
-        let (id, _) = ask_through(
-            &mut h,
-            &mut g,
-            &now,
-            OwnerAsk::Remove {
-                member: "m2".into(),
-            },
-            &mut seq,
-        );
+        let ask = OwnerAsk::Remove {
+            member: "m2".into(),
+        };
+        let (id, _) = ask_through(&mut h, &mut g, &now, ask, &mut 0);
         assert_eq!(
             g.answer(&id),
             Some(Err(format!("{}.", crate::room::OWNERS_ONLY)))
         );
         assert!(h.room.revoked.is_empty());
-        // An Owner's ask the backlog brings long after the guest stopped waiting.
-        let h2 = people(Owner, Collaborator);
-        h.refresh(&h2).unwrap();
-        h.admit("m1", &sous, &h2).1.unwrap();
-        let old = GuestAsk {
-            ask: OwnerAsk::Remove {
-                member: "m2".into(),
-            },
-            reply: RoomKey::random().encode(),
-            at: now_ms() - crate::room::ASK_FRESH_MS - 1000,
+    }
+
+    #[test]
+    fn when_the_relay_cant_say_who_is_an_owner_nothing_is_done() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = owner_pair(d.path());
+        let down = crate::room::tests::FakeMembers(Vec::new());
+        let ask = OwnerAsk::Remove {
+            member: "m2".into(),
         };
-        let f = Frame {
+        let (id, _) = ask_through(&mut h, &mut g, &down, ask, &mut 0);
+        assert_eq!(
+            g.answer(&id),
+            Some(Err(format!("{}.", crate::room::ROLE_UNCHECKED)))
+        );
+        assert!(h.room.revoked.is_empty());
+    }
+
+    #[test]
+    fn an_ask_that_waited_in_the_relay_while_the_host_was_away_is_refused_not_done_late() {
+        use crate::room::RoomRole::{Collaborator, Owner};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = owner_pair(d.path());
+        let relay = people(Owner, Collaborator);
+        let sous = FakeSous::default();
+        let ask = |g: &mut GuestRoom| {
+            let id = g
+                .ask(OwnerAsk::Remove {
+                    member: "m2".into(),
+                })
+                .unwrap();
+            let f = g.asks.iter().find(|a| a.id == id).unwrap().frame.clone();
+            (id, f)
+        };
+        let (old, f) = ask(&mut g);
+        // Sent at seq 5 while the host's app was away; it connects when the room is at 6.
+        let mut seq = 4;
+        let sent = relayed(vec![f], "m1", &mut seq).remove(0);
+        let hello = Frame {
             v: 1,
-            kind: "send".into(),
-            body: Some(g.key.seal(
-                Sender::Guest,
-                "send",
-                ROOM,
-                "gold",
-                &serde_json::to_vec(&old).unwrap(),
-            )),
+            kind: "hello".into(),
+            seq: Some(6),
             ..Frame::default()
         };
-        let back = h.on_frame(relayed(vec![f], "m1", &mut seq).remove(0), &sous, &h2);
-        let (_, plain) = g
-            .key
-            .open(Sender::Host, "ack", ROOM, back[0].body.as_deref().unwrap())
-            .unwrap();
-        assert!(String::from_utf8_lossy(&plain).contains("too old"));
-        assert!(h.room.revoked.is_empty());
+        assert!(h.on_frame(hello, &sous, &relay).is_empty());
+        for f in relayed(h.on_frame(sent, &sous, &relay), HOST, &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        assert_eq!(
+            g.answer(&old),
+            Some(Err(format!("{}.", crate::room::ASK_MISSED)))
+        );
+        assert!(h.room.revoked.is_empty(), "not done late");
+        // Asked again now, it is done.
+        let (new, f) = ask(&mut g);
+        let mut seq = 6;
+        for f in relayed(
+            h.on_frame(relayed(vec![f], "m1", &mut seq).remove(0), &sous, &relay),
+            HOST,
+            &mut seq,
+        ) {
+            g.on_frame(f, Instant::now());
+        }
+        assert!(matches!(g.answer(&new), Some(Ok(Answer::Members(_)))));
+        assert_eq!(h.room.revoked, ["m2"]);
     }
 
     #[test]
