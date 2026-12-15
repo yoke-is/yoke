@@ -143,13 +143,25 @@ pub(crate) fn current_status(b: &KitchenBridge, k: &KitchenRef) -> Result<String
     if let Some(ids) = ids {
         match call(&["status", "--full", "--tickets", &ids]) {
             Err(BridgeError::Failed(_)) => {}
+            // An agent that took a ticket between the two calls has one that wasn't asked for.
+            Ok(out) if !has_active_tickets(&out) => {}
             got => return got,
         }
     }
     call(&["status", "--full"])
 }
 
-/// The ids `--tickets` needs for [`current_status`], from `kitchen status --metadata`. None when
+/// Whether a `kitchen status --full` reply holds the ticket of every agent that has one.
+fn has_active_tickets(full: &str) -> bool {
+    let v: serde_json::Value = serde_json::from_str(full).unwrap_or_default();
+    let each = |key: &str| v[key].as_array().into_iter().flatten();
+    each("agents")
+        .filter_map(|a| a["agent"]["active"].as_str())
+        .all(|id| each("tickets").any(|t| t["id"] == id))
+}
+
+/// The ids `--tickets` needs for [`current_status`], from `kitchen status --metadata` (its
+/// `first_seen` is the full reply's `received_at`). None when
 /// there are none, or when an agent's last report answers no ticket and so can't be asked for.
 fn current_tickets(metadata: &str) -> Option<String> {
     #[derive(Deserialize)]
@@ -1174,6 +1186,19 @@ esac"#,
         );
         assert_eq!(b.tickets["held"], "Only this one");
         assert_eq!(calls, ["--metadata", "--full --tickets b2,held,stuck"]);
+    }
+
+    #[test]
+    fn a_brief_reads_the_whole_history_when_an_agent_took_a_ticket_meanwhile() {
+        let (b, calls) = brief_calls(
+            r#"case "$*" in
+  *--metadata*) cat "$(dirname "$0")/metadata.json" ;;
+  *--tickets*) echo '{"agents":[{"agent":{"name":"a","active":"new"}}],"tickets":[{"id":"held","text":"Just finished"}]}' ;;
+  *) exit 9 ;;
+esac"#,
+        );
+        assert_eq!(b.tickets["held"], "From the whole history");
+        assert_eq!(calls.last().map(String::as_str), Some("--full"));
     }
 
     #[test]
