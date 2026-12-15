@@ -32,3 +32,36 @@ it("points each step at the middle of what shows of its control, in percent of t
   expect(pointIn({ x: 480, y: 500, width: 40, height: 50 }, clip)).toBeNull();
   expect(pointIn({ x: 0, y: 250, width: 100, height: 50 }, clip)).toBeNull();
 });
+
+/** A page stand-in: `shows` lists the selectors that match, `later` the ones that appear on a wait. */
+function fakePage(shows: string[], later: string[] = []) {
+  const waited: string[] = [];
+  const page = {
+    locator: (sel: string) => ({
+      count: async () => (shows.includes(sel) ? 1 : 0),
+      first: () => ({
+        waitFor: async () => {
+          waited.push(sel);
+          if (later.includes(sel)) shows.push(sel);
+          if (!shows.includes(sel)) throw Error(`Timeout waiting for ${sel}`);
+        },
+      }),
+    }),
+  };
+  return { page, waited };
+}
+
+it("waits for the framed element and every step's control before the picture is taken", async () => {
+  const { ready } = await import("./screenshots/release-features.mjs");
+  const steps = [{ text: "a", at: ".drawer .pick" }, { text: "b", at: ".drawer .who" }];
+  const { page, waited } = fakePage([".drawer"], [".drawer .pick", ".drawer .who"]);
+  await ready(page, ".drawer", steps);
+  expect(waited).toEqual([".drawer", ".drawer .pick", ".drawer .who"]);
+});
+
+it("says the marked element was redrawn, and to frame by a stable selector, when its mark is gone", async () => {
+  const { ready } = await import("./screenshots/release-features.mjs");
+  const { page } = fakePage([".drawer .task-assignee"]);
+  await expect(ready(page, "[data-release-frame]", [])).rejects.toThrow(/redrew.*stable/);
+  await expect(ready(fakePage([".drawer"]).page, ".drawer", [{ text: "Pick someone", at: ".pick" }])).rejects.toThrow(/"Pick someone" \(\.pick\) never showed/);
+});
