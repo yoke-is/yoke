@@ -1086,6 +1086,8 @@ pub const REFUSED: &[(&str, &str)] = &[
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
 /// drawings, managing rooms (nothing is deleted on its own), and the stop itself.
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
+    // Add agent's model list reads a local file and starts nothing.
+    "agent_models",
     // Read-aloud: listing the Mac's voices and stopping speech start nothing.
     "tts_voices",
     "tts_stop",
