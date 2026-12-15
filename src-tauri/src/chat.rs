@@ -462,7 +462,7 @@ pub fn shrink_images(text: &str, excess: usize, give_up: &dyn Fn() -> bool) -> S
         let Some((w, h)) = image_size(data).filter(|_| data.len() > share && !gif) else {
             continue;
         };
-        let mut sides = [1600, 1280, 1024, 800].map(|px| px.min(w.max(h))).to_vec();
+        let mut sides = [1600, 1280, 1024, 800, 640].map(|px| px.min(w.max(h))).to_vec();
         sides.dedup();
         if let Some(small) = crate::capture::shrink(data, &sides, share, give_up) {
             out.push_str(&text[from..i.data.start]);
