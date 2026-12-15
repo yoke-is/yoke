@@ -1677,7 +1677,10 @@ mockIPC(async (cmd, args) => {
       if (occupied.some((name) => name.toLowerCase() === a.name.toLowerCase()))
         return { state: "problem", message: `${a.name} is already used or reserved here: choose another name.`, commands: [], setup: null };
       hiredCooks.push({ name: a.name, backend: a.backend, swarm, model: a.model, effort: a.effort });
-      mockModels.set(JSON.stringify([a.id, a.backend]), { ...(a.model ? { model: a.model } : {}), ...(a.effort ? { effort: a.effort } : {}) });
+      // Like the core: the runtime's defaults forget the project's choice.
+      const modelKey = JSON.stringify([a.id, a.backend]);
+      if (a.model || a.effort) mockModels.set(modelKey, { ...(a.model ? { model: a.model } : {}), ...(a.effort ? { effort: a.effort } : {}) });
+      else mockModels.delete(modelKey);
       registerMockAgent(a.id, a.name, a.backend);
       return { state: "hired" };
     }
