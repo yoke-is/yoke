@@ -150,7 +150,7 @@ describe("readAloudSwitch", () => {
     expect(Boolean(open)).toBe(settings);
     open?.click();
     if (settings) expect(app.setMode).toHaveBeenCalledWith({ kind: "settings" });
-    if (settings) expect((draw(), document.querySelector(".read-aloud-notice"))).toBeNull();
+    if (settings) expect(document.querySelector(".read-aloud-notice")).toBeNull();
     readNewReply("p:a@1", Date.now() + 1, "p:a#0", () => body("First."));
     await flush();
     expect(cmds()).not.toContain("tts_charge");
@@ -191,7 +191,13 @@ describe("readAloudSwitch", () => {
     expect(toggle().getAttribute("aria-pressed")).toBe("false");
     expect(document.querySelector(".read-aloud-notice")?.textContent).toContain("no credits left");
     // The player already announced the refusal; saying it again would read it twice.
-    expect(document.querySelector(".visually-hidden")?.textContent).not.toMatch(/\u00a0$/);
+    const live = document.querySelector('.visually-hidden[role="status"]')?.textContent;
+    expect(live).toContain("no credits left");
+    expect(live).not.toMatch(/\u00a0$/);
+    // A status poll that still shows credits doesn't wipe the refusal the relay gave.
+    window.dispatchEvent(new Event("yoke:ai-status"));
+    await flush();
+    expect(document.querySelector(".read-aloud-notice")?.textContent).toContain("no credits left");
     expect(cmds().filter((c) => c === "tts_charge")).toHaveLength(1);
   });
 
