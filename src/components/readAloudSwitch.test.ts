@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { AI_STATUS_EVENT } from "../aiSettings";
 
 const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), state: { role: "host" as string } }));
 vi.mock("../app", () => app);
@@ -24,6 +25,9 @@ function body(text: string) {
   el.innerHTML = `<p>${text}</p>`;
   return el;
 }
+
+/** Settings announcing an AI status change; the switch reads the status again. */
+const statusChanged = () => document.dispatchEvent(new CustomEvent(AI_STATUS_EVENT));
 
 const cmds = () => app.call.mock.calls.map(([cmd]) => cmd);
 const spoken = () => app.call.mock.calls.filter(([cmd]) => cmd === "tts_speak").map(([, a]) => a as { id: string; text: string });
@@ -118,7 +122,7 @@ describe("readAloudSwitch", () => {
     toggle().click();
     await flush();
     status = new Error("offline");
-    document.dispatchEvent(new CustomEvent("yoke-ai-status"));
+    statusChanged();
     await flush();
     expect(toggle().getAttribute("aria-pressed")).toBe("true");
   });
@@ -314,7 +318,7 @@ describe("readAloudSwitch", () => {
     await flush();
     expect(spoken()).toHaveLength(1);
     status = { ...ON, enabled: false, active: false };
-    document.dispatchEvent(new CustomEvent("yoke-ai-status", { detail: status }));
+    statusChanged();
     await flush();
     expect(cmds()).toContain("tts_stop");
     expect(toggle().getAttribute("aria-pressed")).toBe("false");
@@ -337,7 +341,7 @@ describe("readAloudSwitch", () => {
     expect(live).toContain("no credits left");
     expect(live).not.toMatch(/\u00a0$/);
     // A status poll that still shows credits doesn't wipe the refusal the relay gave.
-    document.dispatchEvent(new CustomEvent("yoke-ai-status", { detail: status }));
+    statusChanged();
     await flush();
     expect(document.querySelector(".read-aloud-notice")?.textContent).toContain("no credits left");
     expect(cmds().filter((c) => c === "tts_charge")).toHaveLength(1);
@@ -365,7 +369,7 @@ describe("readAloudSwitch", () => {
       elsewhere.dispatchEvent(new Event("pointerdown", { bubbles: true }));
       draw();
       expect(notice()).toBeNull();
-      for (const leave of [() => elsewhere.dispatchEvent(new Event("focusin", { bubbles: true })), () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })), () => ((status = ON), document.dispatchEvent(new CustomEvent("yoke-ai-status", { detail: status })))]) {
+      for (const leave of [() => elsewhere.dispatchEvent(new Event("focusin", { bubbles: true })), () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })), () => ((status = ON), statusChanged())]) {
         status = { ...ON, active: false, balance_units: 0 };
         toggle().click();
         await flush();
