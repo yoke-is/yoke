@@ -7,6 +7,7 @@ import { agents } from "../agents";
 import { state } from "../app";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
+import { liveCook, openLive } from "./liveView";
 import type { AgentPrompt } from "../promptLogic";
 
 export function promptCards(p: Project): HTMLElement[] {
@@ -30,14 +31,23 @@ function card(p: Project, ask: AgentPrompt): HTMLElement {
     h("h3", {}, `${who} is waiting on you`),
     about.length ? h("pre", { class: "about" }, about.join("\n")) : null,
     h("p", { class: "question" }, ask.question),
-    h(
+    ask.options?.length ? h(
       "div",
       { class: "options" },
-      ...(ask.options ?? []).map((label, i) => {
+      ...ask.options.map((label, i) => {
         const b = button(`${i + 1}. ${label}`, () => void answerPrompt(p, ask, i + 1), "btn");
         b.disabled = sending;
         return b;
       }),
+    ) : h(
+      "div",
+      { class: "options" },
+      h("p", { class: "cut-off" }, `The start of this prompt is off the agent's screen, so it can't be answered from here. Open ${who}'s terminal from the live view to read all of it and answer.`),
+      button("Open live view", () => {
+        // openLive closes the view that's already open.
+        const live = liveCook();
+        if (live?.project !== p.id || live.cook !== ask.agent) openLive(p, ask.agent);
+      }, "btn"),
     ),
   );
 }
