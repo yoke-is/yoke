@@ -94,7 +94,8 @@ const LEAKS = [
   [/(?=[A-Za-z0-9+/_]*\d)(?=[A-Za-z0-9+/_]*[a-z])(?=[A-Za-z0-9+/_]*[A-Z])[A-Za-z0-9+/_]{32,}/, "a long token"],
   [/(^|[\s(`'"])(\.{0,2}\/)?[\w.-]+\/[\w.-]+\.(ts|tsx|js|mjs|rs|sh|json|toml|yml|md|css|html)\b/, "a file path"],
   [/(^|\s)#\d+\b|\bPR ?\d+\b/i, "a PR number"],
-  // Readers know the agents' runtime as the swarm; "kitchen" is only the CLI's name.
+  // Readers know the agents' runtime as the swarm; "kitchen" is only the CLI's name. A commit the model
+  // can only describe as a kitchen change stays held, and its warning shows on every run.
   [/kitchen/i, "the word kitchen"],
   [/\b(?=[a-z0-9]*\d)(?=[a-z0-9]*[a-z])[a-z0-9]{40,}\b/, "a long token"],
 ];
