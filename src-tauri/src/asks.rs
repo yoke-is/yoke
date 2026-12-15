@@ -280,10 +280,10 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
         .max_by_key(|l| l.chars().count())
         .unwrap_or(&question)
         .to_string();
-    // A multi-select question draws a box before every label: `1. [ ] Red`, ticked `1. [✔] Red`.
-    let multi_select = opts
-        .iter()
-        .all(|(_, l)| l.starts_with("[ ] ") || l.starts_with("[✔] "));
+    // A multi-select question draws a box before its labels: `1. [ ] Red`, ticked `1. [✔] Red`.
+    // Option 1 decides, so a differently drawn row further down still can't bring back answers
+    // that would only tick a box.
+    let multi_select = opts[0].1.starts_with("[ ] ") || opts[0].1.starts_with("[✔] ");
     let options = if multi_select {
         Vec::new()
     } else {
@@ -694,6 +694,12 @@ Proceed with the deploy?
             prompt_ask("p", "sous", &t).id,
             prompt_ask("p", "sous", &unticked).id
         );
+        // A Submit row drawn as a numbered option of its own doesn't make it a plain choice.
+        let numbered: Vec<String> = claude_multi_select(110)
+            .into_iter()
+            .map(|l| l.replace("       Submit", "    5. Submit"))
+            .collect();
+        assert!(prompt(&numbered).unwrap().multi_select);
         // Options that merely start with a bracketed letter are an ordinary choice.
         for single in [
             "Pick one?\n❯ 1. Red\n  2. Blue",
