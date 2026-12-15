@@ -30,16 +30,17 @@ export function pastedPill(text: string, n: number, actions: PillActions): HTMLE
 }
 
 /** Closes the paste dialog that is open, if one is. */
-let closeOpen: (() => void) | null = null;
+let closeOpen: ((refocus?: boolean) => void) | null = null;
 
 /** The whole paste over the window. Escape, a click outside or Close puts focus back on `from`. */
 export function showPasted(text: string, n: number, asText: () => void, from?: HTMLElement) {
-  closeOpen?.();
-  const close = () => {
+  // A dialog this one replaces leaves focus to this one.
+  closeOpen?.(false);
+  const close = (refocus = true) => {
     document.removeEventListener("keydown", key, true);
     scrim.remove();
     if (closeOpen === close) closeOpen = null;
-    if (from?.isConnected) from.focus();
+    if (refocus && from?.isConnected) from.focus();
   };
   closeOpen = close;
   const key = (e: KeyboardEvent) => {
@@ -50,7 +51,7 @@ export function showPasted(text: string, n: number, asText: () => void, from?: H
   };
   const regular = h("button", { type: "button", class: "btn" }, "Show as regular text");
   regular.addEventListener("click", () => {
-    close();
+    close(false);
     asText();
   });
   const copy = h("button", { type: "button", class: "btn paste-copy" }, icon(Copy, 14), h("span", {}, "Copy")) as HTMLButtonElement;
@@ -63,7 +64,7 @@ export function showPasted(text: string, n: number, asText: () => void, from?: H
     };
     navigator.clipboard.writeText(text).then(() => say("Copied"), () => say("Copy failed"));
   });
-  const dismiss = iconButton(X, "Close", close, "paste-close");
+  const dismiss = iconButton(X, "Close", () => close(), "paste-close");
   const body = h("div", { class: "paste-body", tabindex: "0", "aria-label": `${title(n)}, ${lineCount(summarize(text).lines)}` }, text);
   const dialog = h(
     "div",

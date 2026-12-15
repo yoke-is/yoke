@@ -151,7 +151,7 @@ function showPastes(b: Built) {
         without(paste);
         // The box may have moved to another project while the dialog was open.
         if (current?.id === p?.id) insertAtCaret(b, paste.text);
-        else if (p) drafts.set(p.id, [drafts.get(p.id) ?? "", paste.text].filter(Boolean).join("\n"));
+        else if (p && state.projects.some((x) => x.id === p.id)) drafts.set(p.id, [drafts.get(p.id) ?? "", paste.text].filter(Boolean).join("\n"));
       },
       remove: () => {
         without(paste);
@@ -488,6 +488,7 @@ function build(): Built {
   text.addEventListener("input", suggest);
   // A long paste becomes a pill over the words instead of filling the box.
   text.addEventListener("paste", (e) => {
+    // Windows and old Mac line endings, as a textarea would store them.
     const words = (e.clipboardData?.getData("text/plain") ?? "").replace(/\r\n?/g, "\n");
     if (!current || !isLongPaste(words)) return;
     e.preventDefault();
