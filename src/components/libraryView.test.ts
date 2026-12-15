@@ -32,6 +32,7 @@ describe("the Library page at each role", () => {
     expect(el.textContent).toContain("Meeting notes");
     expect(el.querySelector(".lib-adders")).toBeNull();
     expect(el.querySelector('[aria-label^="Remove"]')).toBeNull();
+    expect(el.querySelector('[aria-label^="Edit"]')).toBeNull();
     expect(el.textContent).toContain("As a Viewer you can look at and open items.");
   });
 
@@ -39,7 +40,16 @@ describe("the Library page at each role", () => {
     const el = await page("guest", "collaborator");
     expect(el.querySelector(".lib-adders")).not.toBeNull();
     expect(el.querySelector('[aria-label^="Remove"]')).toBeNull();
+    expect(el.querySelector('[aria-label^="Edit"]')).toBeNull();
     expect(el.textContent).toContain("saved there under your name");
+  });
+
+  it("lets an Owner add, edit and remove", async () => {
+    const el = await page("guest", "owner");
+    expect(el.querySelector(".lib-adders")).not.toBeNull();
+    expect(el.querySelector('[aria-label="Edit Meeting notes"]')).not.toBeNull();
+    expect(el.querySelector('[aria-label="Remove Meeting notes"]')).not.toBeNull();
+    expect(el.textContent).toContain("as an Owner you can also edit and remove items");
   });
 
   it("gives the host everything, with no guest note", async () => {
@@ -47,5 +57,42 @@ describe("the Library page at each role", () => {
     expect(el.querySelector(".lib-adders")).not.toBeNull();
     expect(el.querySelector('[aria-label="Remove Meeting notes"]')).not.toBeNull();
     expect(el.querySelector(".lib-guest")).toBeNull();
+  });
+
+  it("edits a text item's title and words, and Undo puts both back", async () => {
+    const words = (t: string) => ({ mime: "text/plain", data: btoa(t) });
+    call.mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === "library_list") return [item];
+      if (cmd === "library_content") return words("meeting notes");
+      if (cmd === "library_edit") {
+        const { change } = args as { change: { title?: string; text?: string } };
+        return { ...item, title: change.title ?? item.title, excerpt: change.text ?? item.excerpt };
+      }
+      return null;
+    });
+    let el = await page("host");
+    app.render.mockClear();
+    el.querySelector<HTMLButtonElement>('[aria-label="Edit Meeting notes"]')!.click();
+    el = (await import("./libraryView")).libraryView(p as never);
+    const box = () => el.querySelector<HTMLTextAreaElement>('.lib-editor textarea[aria-label="Words"]')!;
+    const save = () => [...el.querySelectorAll<HTMLButtonElement>(".lib-editor button")].find((b) => b.textContent === "Save")!;
+    await vi.waitFor(() => expect(box().value).toBe("meeting notes"));
+    // Opening the editor redraws, and so does the words coming in, so Save is offered.
+    await vi.waitFor(() => expect(app.render).toHaveBeenCalledTimes(2));
+    el = (await import("./libraryView")).libraryView(p as never);
+    expect(save().disabled).toBe(false);
+    el.querySelector<HTMLInputElement>('.lib-editor input[aria-label="Title"]')!.value = "Kickoff notes";
+    box().value = "new notes";
+    save().click();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("library_edit", { id: "p", item: "01ITEM", change: { title: "Kickoff notes", text: "new notes" } }));
+    await new Promise((r) => setTimeout(r));
+    el = (await import("./libraryView")).libraryView(p as never);
+    expect(el.querySelector(".lib-editor")).toBeNull();
+    expect(el.textContent).toContain("Kickoff notes");
+    const undo = [...el.querySelectorAll<HTMLButtonElement>(".lib-status button")].find((b) => b.textContent === "Undo")!;
+    expect(undo.parentElement!.textContent).toContain("Changed Meeting notes.");
+    undo.click();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("library_edit", { id: "p", item: "01ITEM", change: { title: "Meeting notes", text: "meeting notes" } }));
+    call.mockImplementation(async (cmd: string) => (cmd === "library_list" ? [item] : null) as unknown);
   });
 });

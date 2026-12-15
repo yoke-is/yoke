@@ -48,7 +48,36 @@ pub enum Ask {
         #[serde(default)]
         url: Option<String>,
     },
+    /// Rename an item, and with `words` replace a text item's words with the bytes that follow.
+    Edit {
+        item: String,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        words: bool,
+    },
+    /// Take an item out, kept a day for Undo.
+    Remove {
+        item: String,
+    },
+    /// Bring back an item removed less than a day ago.
+    Restore {
+        item: String,
+    },
 }
+
+impl Ask {
+    /// Whether only an Owner may ask it: changing or taking out what's there.
+    pub fn owners_only(&self) -> bool {
+        matches!(
+            self,
+            Ask::Edit { .. } | Ask::Remove { .. } | Ask::Restore { .. }
+        )
+    }
+}
+
+/// Why a guest who isn't an Owner can't change or remove an item.
+pub const OWNERS_EDIT: &str = "Only Owners can change or remove Library items";
 
 /// The host's answer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -62,6 +91,10 @@ pub enum Reply {
         mime: String,
     },
     Added {
+        item: crate::library::Item,
+    },
+    /// The item as it now is, after an edit, a removal or an Undo.
+    Changed {
         item: crate::library::Item,
     },
     Refused {
@@ -510,7 +543,10 @@ mod tests {
 
     #[test]
     fn a_header_that_names_an_unknown_op_or_field_is_refused() {
-        assert!(serde_json::from_str::<Ask>(r#"{"op":"remove","item":"x"}"#).is_err());
+        assert!(serde_json::from_str::<Ask>(r#"{"op":"delete_all","item":"x"}"#).is_err());
+        assert!(serde_json::from_str::<Ask>(r#"{"op":"remove","item":"x","as":"host"}"#).is_err());
+        assert!(serde_json::from_str::<Ask>(r#"{"op":"edit","item":"x","role":"owner"}"#).is_err());
+        assert!(serde_json::from_str::<Ask>(r#"{"op":"remove","item":"x"}"#).is_ok());
         assert!(serde_json::from_str::<Ask>(r#"{"op":"list","role":"owner"}"#).is_err());
     }
 }

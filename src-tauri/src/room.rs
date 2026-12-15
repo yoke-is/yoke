@@ -1063,8 +1063,17 @@ impl HostRoom {
                 .iter()
                 .find(|i| &i.id == item)
                 .map_or(0, |i| i.size),
-            Ask::Add { .. } => payload.len() as u64,
+            Ask::Add { .. } | Ask::Edit { .. } => payload.len() as u64,
+            Ask::Remove { .. } | Ask::Restore { .. } => 0,
         };
+        if ask.owners_only() {
+            self.confirm_role(
+                member,
+                members,
+                |r| r == RoomRole::Owner,
+                crate::library_room::OWNERS_EDIT,
+            )?;
+        }
         if !self
             .library_budget
             .entry(member.to_string())
@@ -1090,22 +1099,12 @@ impl HostRoom {
                 mime,
                 url,
             } => {
-                let may = |h: &HostRoom| {
-                    h.member(member).is_some_and(|m| {
-                        m.admitted && matches!(m.role, RoomRole::Owner | RoomRole::Collaborator)
-                    })
-                };
-                if !may(self) {
-                    return Err(VIEWER_ONLY.into());
-                }
-                // Checked with the relay's word as of now, in case they were made a Viewer since.
-                self.refresh(members).map_err(|e| {
-                    eprintln!("yoke: checking a guest's role with the relay: {e}");
-                    ROLE_UNCHECKED.to_string()
-                })?;
-                if !may(self) {
-                    return Err(VIEWER_ONLY.into());
-                }
+                self.confirm_role(
+                    member,
+                    members,
+                    |r| matches!(r, RoomRole::Owner | RoomRole::Collaborator),
+                    VIEWER_ONLY,
+                )?;
                 let held = lib.list().map_err(|e| e.to_string())?;
                 crate::library_room::room_for_guest_add(&held, payload.len())?;
                 let by = self
@@ -1137,7 +1136,61 @@ impl HostRoom {
                     .map_err(|e| e.to_string())?;
                 Ok((Reply::Added { item }, Vec::new()))
             }
+            Ask::Edit { item, title, words } => {
+                let text = if words {
+                    Some(
+                        String::from_utf8(payload)
+                            .map_err(|_| "That text isn't readable.".to_string())?,
+                    )
+                } else {
+                    None
+                };
+                let change = crate::library::Edit { title, text };
+                let item = lib
+                    .edit(&item, change, crate::chat::now_ms())
+                    .map_err(|e| e.to_string())?;
+                Ok((Reply::Changed { item }, Vec::new()))
+            }
+            Ask::Remove { item } => {
+                let item = lib
+                    .remove(&item, crate::chat::now_ms())
+                    .map_err(|e| e.to_string())?;
+                Ok((Reply::Changed { item }, Vec::new()))
+            }
+            Ask::Restore { item } => {
+                let item = lib
+                    .restore(&item, crate::chat::now_ms())
+                    .map_err(|e| e.to_string())?;
+                Ok((Reply::Changed { item }, Vec::new()))
+            }
         }
+    }
+
+    /// Whether `member` may ask for something only some roles may: by the host's own record
+    /// (admitted, a role `allowed` takes), then by the relay's word as of now, in case the
+    /// host changed their role since, then by the record again. Refused with `refusal`.
+    fn confirm_role(
+        &mut self,
+        member: &str,
+        members: &dyn Members,
+        allowed: fn(RoomRole) -> bool,
+        refusal: &str,
+    ) -> Result<(), String> {
+        let may = |h: &HostRoom| {
+            h.member(member)
+                .is_some_and(|m| m.admitted && allowed(m.role))
+        };
+        if !may(self) {
+            return Err(refusal.into());
+        }
+        self.refresh(members).map_err(|e| {
+            eprintln!("yoke: checking a guest's role with the relay: {e}");
+            ROLE_UNCHECKED.to_string()
+        })?;
+        if !may(self) {
+            return Err(refusal.into());
+        }
+        Ok(())
     }
 
     /// A guest's cursor: kept for the window and passed on to every guest, named

@@ -68,6 +68,16 @@ pub struct NewItem {
     pub url: Option<String>,
 }
 
+/// A change to an item: a new title, and for a text item new words.
+#[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Edit {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub text: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 struct Removed {
     item: Item,
@@ -290,6 +300,58 @@ impl Library {
         Ok((found.mime, fs::read(self.files().join(file))?))
     }
 
+    /// Renames an item, and for a text item replaces its words; either can be left as it is.
+    /// The page's Undo is another edit back to what was there.
+    pub fn edit(&self, item: &str, change: Edit, now: u64) -> io::Result<Item> {
+        let title = match change.title {
+            Some(t) if t.trim().is_empty() => return Err(invalid("Give it a title.")),
+            Some(t) => Some(clip(t.trim(), TITLE)),
+            None => None,
+        };
+        if let Some(text) = &change.text {
+            if text.trim().is_empty() {
+                return Err(invalid("A text item needs some words; remove it instead."));
+            }
+            if text.len() > MAX_BYTES {
+                return Err(invalid(
+                    "That text is too long for the Library (25 MB at most).",
+                ));
+            }
+        }
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut index = self.read()?;
+        let at = index
+            .items
+            .iter()
+            .position(|i| i.id == item)
+            .ok_or_else(|| not_found(item))?;
+        let mut next = index.items[at].clone();
+        if let Some(text) = change.text {
+            let file = match (&next.kind, &next.file) {
+                (Kind::Text, Some(f)) => f.clone(),
+                _ => return Err(invalid("Only a text item's words can be changed.")),
+            };
+            // Written beside the old words and moved over them, so a failed write keeps them.
+            let path = self.files().join(&file);
+            let tmp = self
+                .files()
+                .join(format!("{file}.{}.tmp", crate::store::new_id()));
+            write_new(&tmp, text.as_bytes())?;
+            if let Err(e) = fs::rename(&tmp, &path) {
+                let _ = fs::remove_file(&tmp);
+                return Err(e);
+            }
+            next.size = text.len() as u64;
+            next.excerpt = clip(text.trim(), EXCERPT);
+        }
+        if let Some(t) = title {
+            next.title = t;
+        }
+        index.items[at] = next.clone();
+        self.write(index, now)?;
+        Ok(next)
+    }
+
     /// Takes the item out of the list, keeping its file so [`Library::restore`] can undo it.
     pub fn remove(&self, item: &str, now: u64) -> io::Result<Item> {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -435,6 +497,65 @@ mod tests {
 
     fn b64(bytes: &[u8]) -> String {
         base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    #[test]
+    fn an_edit_renames_an_item_and_replaces_a_text_items_words_and_nothing_else() {
+        let (_dir, l) = lib();
+        let text = |t: &str| NewItem {
+            kind: Some(Kind::Text),
+            text: Some(t.into()),
+            ..NewItem::default()
+        };
+        let note = l.add(text("first words"), "Ana", 1).unwrap();
+        let link = l
+            .add(
+                NewItem {
+                    kind: Some(Kind::Url),
+                    url: Some("https://example.com".into()),
+                    ..NewItem::default()
+                },
+                "Ana",
+                2,
+            )
+            .unwrap();
+        let words = |t: &str| Edit {
+            text: Some(t.into()),
+            ..Edit::default()
+        };
+        let edited = l.edit(&note.id, words("second, longer words"), 3).unwrap();
+        assert_eq!(l.bytes(&note.id).unwrap().1, b"second, longer words");
+        assert_eq!(
+            (edited.size, edited.excerpt.as_str(), edited.title.as_str()),
+            (20, "second, longer words", "first words")
+        );
+        let named = Edit {
+            title: Some("  Plan  ".into()),
+            ..Edit::default()
+        };
+        assert_eq!(l.edit(&link.id, named, 4).unwrap().title, "Plan");
+        assert_eq!(
+            l.list()
+                .unwrap()
+                .iter()
+                .find(|i| i.id == link.id)
+                .unwrap()
+                .url
+                .as_deref(),
+            Some("https://example.com")
+        );
+        // A link has no words to replace; a blank title or blank words are refused, and
+        // nothing changes.
+        assert!(l.edit(&link.id, words("x"), 5).is_err());
+        assert!(l.edit(&note.id, words("  "), 5).is_err());
+        let blank = Edit {
+            title: Some(" ".into()),
+            ..Edit::default()
+        };
+        assert!(l.edit(&note.id, blank, 5).is_err());
+        assert!(l.edit("nope", words("x"), 5).is_err());
+        assert_eq!(l.bytes(&note.id).unwrap().1, b"second, longer words");
+        assert_eq!(std::fs::read_dir(l.files()).unwrap().count(), 1);
     }
 
     #[test]
