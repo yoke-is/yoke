@@ -156,10 +156,120 @@ describe("read aloud in the agent ⋯ menu", () => {
     expect(call.mock.calls.filter((c) => c[0] === "voices_get").length).toBe(1);
   });
 
+  it("retries the Mac's voices after a failed read instead of hiding read-aloud for good", async () => {
+    let fail = true;
+    call.mockImplementation(async (...a: unknown[]) => {
+      if (a[0] === "tts_voices") {
+        if (fail) throw { kind: "failed", message: "busy" };
+        return mac;
+      }
+      if (a[0] === "voices_get") return saved;
+      if (a[0] === "ai_status") return { enabled: true };
+      return null;
+    });
+    const m = await import("../voices");
+    const { again } = await panel();
+    await open("app", again);
+    expect(document.querySelector(".voice-toggle")).toBeNull();
+    fail = false;
+    m.ensureVoices(Date.now() + 61_000);
+    await tick();
+    await tick();
+    again();
+    expect(document.querySelector(".voice-toggle")).not.toBeNull();
+  });
+
+  it("reads with the saved speed while the Mac's voices can't be read", async () => {
+    saved.speed.agents["p/app"] = 1.5;
+    call.mockImplementation(async (...a: unknown[]) => {
+      if (a[0] === "tts_voices") throw { kind: "failed", message: "busy" };
+      if (a[0] === "voices_get") return saved;
+      return null;
+    });
+    const m = await import("../voices");
+    m.ensureVoices();
+    await vi.waitFor(() => expect(m.voices.loading).toBe(false));
+    expect(m.agentVoice("p", "app").rate).toBe(1.5);
+  });
+
+  it("retries only the saved choices when only they failed", async () => {
+    let fail = true;
+    call.mockImplementation(async (...a: unknown[]) => {
+      if (a[0] === "voices_get") {
+        if (fail) throw { kind: "failed", message: "busy" };
+        return saved;
+      }
+      if (a[0] === "tts_voices") return mac;
+      return null;
+    });
+    const m = await import("../voices");
+    m.ensureVoices();
+    await vi.waitFor(() => expect(m.voices.loading).toBe(false));
+    expect(m.voices.choices).toBeNull();
+    expect(m.voices.list?.length).toBeGreaterThan(0);
+    fail = false;
+    m.ensureVoices(Date.now() + 61_000);
+    await vi.waitFor(() => expect(m.voices.choices).not.toBeNull());
+    expect(call.mock.calls.filter((c) => c[0] === "tts_voices").length).toBe(1);
+  });
+
+  it("keeps the voice list when a later read fails", async () => {
+    const m = await import("../voices");
+    await panel();
+    const shown = m.voices.list;
+    expect(shown?.length).toBeGreaterThan(0);
+    call.mockImplementation(async () => {
+      throw { kind: "failed", message: "busy" };
+    });
+    await m.refreshVoices();
+    expect(m.voices.list).toBe(shown);
+  });
+
+  it("never lets an older read of the voices overwrite a newer one", async () => {
+    let release!: (v: unknown) => void;
+    let first = true;
+    call.mockImplementation(async (...a: unknown[]) => {
+      if (a[0] === "tts_voices") {
+        if (first) {
+          first = false;
+          return new Promise((r) => (release = r));
+        }
+        return [mac[1]];
+      }
+      if (a[0] === "voices_get") return saved;
+      return null;
+    });
+    const m = await import("../voices");
+    m.ensureVoices();
+    await m.refreshVoices();
+    release(mac);
+    await vi.waitFor(() => expect(m.voices.loading).toBe(false));
+    expect(m.voices.list?.map((v) => v.id)).toEqual(["dan"]);
+  });
+
+  it("keeps saving after a save that failed", async () => {
+    const m = await import("../voices");
+    await panel();
+    app.render.mockImplementationOnce(() => {
+      throw new Error("draw");
+    });
+    await m.setAgentSpeed("p", "app", 1.5, "app").catch(() => {});
+    await m.setAgentSpeed("p", "app", 2, "app");
+    expect(m.voices.choices?.speed.agents["p/app"]).toBe(2);
+  });
+
   it("keeps the last change when saves finish out of order", async () => {
     const { again } = await panel();
     let first!: (v: unknown) => void;
-    call.mockImplementationOnce(() => new Promise((r) => (first = r)));
+    const base = call.getMockImplementation()!;
+    let held = false;
+    call.mockImplementation((...a: unknown[]) => {
+      if (a[0] === "voices_set" && !held) {
+        held = true;
+        return new Promise((r) => (first = r));
+      }
+      return base(...a);
+    });
     const m = await import("../voices");
     const a = m.setAgentSpeed("p", "app", 1.5, "app");
     const b = m.setAgentSpeed("p", "app", 2, "app");

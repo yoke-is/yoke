@@ -71,8 +71,9 @@ function accountPortal(issuer) {
   return host.startsWith('clerk.') ? `https://accounts.${host.slice('clerk.'.length)}` : null;
 }
 
-/** A hosted login may resume only this desktop client's authorization, at one of the places Clerk
- *  sends it from: the issuer's authorize endpoints, or the consent page on the issuer's account portal. */
+/** A hosted login may resume only this client's authorization, back to the desktop app's loopback
+ *  callback or the iPhone app's URL scheme, at one of the places Clerk sends it from: the issuer's
+ *  authorize endpoints, or the consent page on the issuer's account portal. */
 export function resumeUrl(value, issuer, client) {
   if (!value) return null;
   let url;
@@ -81,9 +82,14 @@ export function resumeUrl(value, issuer, client) {
   const allowed = url.origin === origin
     ? url.pathname === '/oauth/authorize' || url.pathname === '/oauth/authorize-with-immediate-redirect'
     : url.origin === accountPortal(issuer) && url.pathname === '/oauth-consent';
-  const clients = url.searchParams.getAll('client_id'), types = url.searchParams.getAll('response_type');
+  const one = (name) => { const values = url.searchParams.getAll(name); return values.length === 1 ? values[0] : null; };
+  // The desktop app's loopback listener (RFC 8252), on whichever port it was given.
+  const loopback = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/callback$/.exec(one('redirect_uri') ?? '');
+  const returnsToApp = (loopback && Number(loopback[1]) <= 65535) || one('redirect_uri') === 'is.yoke.ios:/oauth/callback';
   if (!allowed || url.protocol !== 'https:' || url.username || url.password ||
-      clients.length !== 1 || clients[0] !== client || types.length !== 1 || types[0] !== 'code')
+      !client || one('client_id') !== client || one('response_type') !== 'code' || !returnsToApp ||
+      // The authorize endpoints redirect only to a registered redirect_uri; the consent page is a web page that could follow one.
+      (url.pathname === '/oauth-consent' && url.searchParams.has('redirect_url')))
     throw new Error('invalid_resume');
   return url.href;
 }
@@ -94,27 +100,47 @@ export function errorCode(error) {
   return typeof code === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(code) ? code : 'unknown';
 }
 
+/** Set just before this page sends the person on, so Clerk's bounce straight back here continues
+ *  without asking again. It is used once, for the same session, within two minutes. */
+const CONTINUE = 'yoke-sign-in-continue';
+function rememberContinue(clerk) {
+  try { sessionStorage.setItem(CONTINUE, JSON.stringify({ session: clerk.session?.id, at: Date.now() })); } catch { /* storage off: ask as before */ }
+}
+function takeContinue(clerk) {
+  let saved = null;
+  try { saved = JSON.parse(sessionStorage.getItem(CONTINUE) ?? 'null'); sessionStorage.removeItem(CONTINUE); } catch { return false; }
+  return !!clerk.session?.id && saved?.session === clerk.session.id && Date.now() - saved.at < 120000;
+}
+
 export function mountExistingSession(clerk, config, root = document) {
   const next = resumeUrl(resumeParam(location.search), config.issuer, config.client);
   const previous = root.querySelector('form'), form = previous.cloneNode(false);
   previous.replaceWith(form);
   const button = root.createElement('button'); button.type = 'submit'; button.textContent = 'Continue'; form.append(button);
-  root.querySelector('h1').textContent = `Continue as ${clerk.user.firstName || clerk.user.fullName || 'your signed-in account'}`;
+  const who = clerk.user.firstName || clerk.user.fullName || clerk.user.primaryEmailAddress?.emailAddress;
+  root.querySelector('h1').textContent = `Continue as ${who || 'your signed-in account'}`;
   const previousToggle = root.querySelector('.switch'), toggle = previousToggle.cloneNode(false);
   toggle.textContent = 'Use a different account'; previousToggle.replaceWith(toggle);
   const error = root.querySelector('[role="alert"]');
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault(); if (button.disabled) return;
+  const go = async (pressed) => {
+    if (button.disabled) return;
     button.disabled = true; error.textContent = '';
-    try { await ensureOrganization(clerk); await clerk.redirectWithAuth(next ?? config.home); }
+    try {
+      await ensureOrganization(clerk);
+      // An automatic continue never re-arms itself, so a bounce that keeps coming back stops at this screen.
+      if (pressed) rememberContinue(clerk);
+      await clerk.redirectWithAuth(next ?? config.home);
+    }
     catch { error.textContent = 'Could not prepare project access. Try again or use a different account.'; }
     finally { button.disabled = false; }
-  });
+  };
+  form.addEventListener('submit', (event) => { event.preventDefault(); go(true); });
   toggle.addEventListener('click', async (event) => {
     event.preventDefault();
     try { await clerk.signOut({ redirectUrl: location.href }); }
     catch { error.textContent = 'Could not switch accounts. Try again.'; }
   });
+  if (takeContinue(clerk)) go(false);
 }
 
 export function mountEmailPage(clerk, config, root = document) {
@@ -141,6 +167,7 @@ export function mountEmailPage(clerk, config, root = document) {
         error.textContent = 'Could not prepare project access. Try again or use a different account.';
         return;
       }
+      rememberContinue(clerk);
       await clerk.redirectWithAuth(next ?? config.home); return;
     }
     const missing = value.missingFields ?? [];
