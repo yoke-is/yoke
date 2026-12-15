@@ -2,6 +2,7 @@ declare const source: string;
 export default source;
 type ProtectOptions = { container?: Element | null; load?: (url: string) => Promise<any> };
 export function passProtectCheck(resource: any, container?: Element | null, load?: (url: string) => Promise<any>): Promise<any>;
+export function fitTurnstile<T>(turnstile: T): T;
 export function beginEmail(clerk: any, email: string, options?: ProtectOptions): Promise<{kind: string; attempt: any}>;
 export function verifyEmail(flow: {kind: string; attempt: any}, code: string, options?: ProtectOptions): Promise<any>;
 export function errorCode(error: unknown): string;
