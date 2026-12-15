@@ -267,11 +267,15 @@ describe("@ a cook", () => {
     expect(el.textContent).not.toContain("No answer from");
     expect(el.querySelectorAll(".interrupted-wait").length).toBe(2);
     const backs = el.querySelectorAll<HTMLButtonElement>(".working button");
-    expect([...backs].map((b) => b.textContent)).toEqual(["Tell it to go on"]);
-    // Drawn under m2, its message: the waiting line follows the message it waits on.
-    expect(backs[0].parentElement!.previousElementSibling!.getAttribute("data-msg")).toBe("m2");
-    backs[0].click();
-    backs[0].click();
+    // The old one keeps its Ask again; only the latest offers the way back.
+    expect([...backs].map((b) => b.textContent)).toEqual(["Ask again", "Tell it to go on"]);
+    backs.forEach((b) => expect(b.textContent === "Tell it to go on").toBe(b.parentElement!.previousElementSibling!.getAttribute("data-msg") === "m2"));
+    const back = [...backs].find((b) => b.textContent === "Tell it to go on")!;
+    // A later message that was answered waits on nothing, so the way back stays put.
+    m.chat.threads.set("p", [...m.chat.threads.get("p")!, { type: "sent", id: "m3", at: Date.now() - 30_000, text: "@codex-1 status?", to: "p", label: "Builder", cook: "codex-1" }, { type: "reply", id: "m3", at: Date.now() - 20_000, file: "m3.md", seq: null, is_final: true, text: "On it." }] as never);
+    expect([...m.draw().querySelectorAll(".working button")].map((b) => b.textContent)).toEqual(["Ask again", "Tell it to go on"]);
+    back.click();
+    back.click();
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("chat_send", expect.objectContaining({ text: m.GO_ON })));
     expect(call.mock.calls.filter(([c, a]) => c === "chat_send" && (a as { text: string }).text === m.GO_ON).length).toBe(1);
   });
