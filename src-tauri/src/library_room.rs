@@ -294,7 +294,7 @@ const REFILL_BYTES_PER_SEC: f64 = 2.0 * 1024.0 * 1024.0;
 /// What a list costs.
 pub const LIST_COST: u64 = 64 * 1024;
 /// Why a guest's ask is turned down while their budget refills.
-pub const TOO_MUCH: &str = "That's a lot from the Library at once; try again in a few seconds";
+pub const TOO_MUCH: &str = "That's a lot from the Library at once; try again in a little while";
 
 impl Default for Budget {
     fn default() -> Budget {
@@ -486,7 +486,7 @@ mod tests {
         // a whole burst, so it goes once the budget is full again.
         let mut b = Budget::default();
         let free = (0..10_000).take_while(|_| b.spend(t0, 0)).count();
-        assert!(free < 2_000, "{free}");
+        assert_eq!(free, (BURST_BYTES / LIST_COST as f64) as usize);
         let mut b = Budget::default();
         assert!(b.spend(t0, u64::MAX));
         assert!(!b.spend(t0, 1));
