@@ -169,6 +169,14 @@ pub struct Sent {
     pub ticket: String,
 }
 
+/// Kitchen errors printed before a ticket is queued: a bad command line, or a kitchen or cook
+/// that doesn't exist. The message certainly wasn't delivered.
+fn refused_before_queueing(detail: &str) -> bool {
+    detail.contains("ERR_USAGE ")
+        || detail.contains("ERR_KITCHEN unknown kitchen")
+        || detail.contains("ERR_KITCHEN unknown cook ")
+}
+
 /// What the chief of staff is told when the human cancels message `id`: the
 /// message quoted (its start, if long) so it can tell which ticket that was.
 fn cancel_notice(id: &str, text: &str, cook: Option<&str>) -> String {
@@ -1203,6 +1211,7 @@ impl KitchenBridge {
         let out = self
             .kitchen_call(&k.host, &k.name, &["ticket", "--", agent, &body])
             .map_err(|e| match e {
+                BridgeError::Failed(d) if refused_before_queueing(&d) => BridgeError::Failed(d),
                 BridgeError::Failed(d) | BridgeError::Timeout(d) => BridgeError::Unconfirmed(d),
                 e => e,
             })?;
@@ -3031,7 +3040,8 @@ case "$1" in
       *failhire*) echo "no running kitchen" >&2; exit 1 ;;
     esac ;;
   # A `ticket-reply-unreadable` file makes ticket queue the message, then fail reading the reply.
-  ticket) echo '{{"status":"queued","ticket":"t1"}}'; if [ -e {dir}/ticket-reply-unreadable ]; then echo 'ERR_KITCHEN UNSUPPORTED: supervisor response uses kitchen format version 8, but this kitchen reads up to version 7' >&2; exit 1; fi ;;
+  # A `ticket-refused` file holds an error kitchen prints before it queues anything.
+  ticket) echo '{{"status":"queued","ticket":"t1"}}'; if [ -e {dir}/ticket-refused ]; then cat {dir}/ticket-refused >&2; exit 1; fi; if [ -e {dir}/ticket-reply-unreadable ]; then echo 'ERR_KITCHEN UNSUPPORTED: supervisor response uses kitchen format version 8, but this kitchen reads up to version 7' >&2; exit 1; fi ;;
   # A `peek.json` file is the screen every peek shows.
   peek) [ -e {dir}/peek.json ] && exec cat {dir}/peek.json
     case "$*" in
