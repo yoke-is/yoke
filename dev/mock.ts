@@ -321,6 +321,12 @@ if (params.has("remotecooks")) (window as unknown as { __remoteCookState: (name:
 const rooms = new Map<string, unknown>();
 let phones = [{ id: "0123456789abcdef", name: "iPhone 16 Pro", env: "production", created: 1 }];
 let phonePaired = true;
+/** Set by `agent_move_paused`: `?limitpause` agents have moved to another account. */
+let limitMoved = false;
+/** The move `agent_last_move` offers to undo, as the core logs it. */
+let lastMove: Record<string, unknown> | null = null;
+/** After Move back the watcher holds the moved-back agents, as the core's log says. */
+let movedBack = false;
 let ownedRooms = [
   { room: "0123456789abcdef0123456789abcdef", created: Date.UTC(2026, 10, 2), project: "p1", name: "Yoke" },
   { room: "fedcba9876543210fedcba9876543210", created: Date.UTC(2026, 8, 14), project: null, name: null },
@@ -651,6 +657,22 @@ mockIPC(async (cmd, args) => {
         return null;
     }
   }
+  if (cmd === "agent_move_paused") {
+    // `?movefail`: the core's plain-words refusal, as the banner shows it under the button.
+    if (params.has("movefail")) throw { kind: "failed", message: "command failed: Yoke couldn't move the agent: app stays paused on \"This Mac's Claude login\": its replacement couldn't start (There's no folder /work/app on this Mac: choose another.)." };
+    // The limit-paused agents resume on the other account, so they're no longer paused.
+    limitMoved = true;
+    lastMove = { at: Math.floor(Date.now() / 1000), project: "01SEEDLOCAL", cook: "app", from: "claude-default", from_label: "This Mac's Claude login", to: "01jwork", to_label: "work@example.com" };
+    return [lastMove];
+  }
+  if (cmd === "agent_last_move") return { last: lastMove, held: movedBack ? load().flatMap((p) => status.agents.filter((x) => x.role !== "sous").map((x) => ({ project: p.id, cook: x.name }))) : [] };
+  if (cmd === "agent_move_back") {
+    // Back on the full account, so they pause on its limit again; the move is no longer offered.
+    limitMoved = false;
+    lastMove = null;
+    movedBack = true;
+    return { state: "moved" };
+  }
   if (cmd === "agent_retire") {
     if (status.agents.find((x) => x.name === a.cook)?.role === "sous") throw { kind: "invalid", message: "The Concierge can't be retired." };
     retired.add(a.cook);
@@ -843,7 +865,7 @@ mockIPC(async (cmd, args) => {
       const suspended = mockStop.stopped && !!p && mockStop.kitchens.some((k) => k.host === p.kitchen.host && k.name === p.kitchen.name && k.result === "suspended");
       const resting = (x: KitchenStatus["agents"][number]) => (suspended ? { ...x, state: "stopped" } : x);
       // `?limitpause`: kitchen's pause on a spend limit, as the 2026-12 one read, for the red banner.
-      const limitPaused = (x: KitchenStatus["agents"][number]) => (params.has("limitpause") && x.role !== "sous" ? { ...x, state: "paused", paused: "rate_limit: You've hit your monthly spend limit · your weekly limit resets 3pm" } : x);
+      const limitPaused = (x: KitchenStatus["agents"][number]) => (params.has("limitpause") && !limitMoved && x.role !== "sous" ? { ...x, state: "paused", paused: "rate_limit: You've hit your monthly spend limit · your weekly limit resets 3pm" } : x);
       const listed = remoteSample(a.id) ? remoteStatus.agents : [...status.agents, ...joined];
       return { ...(remoteSample(a.id) ? remoteStatus : status), agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(atPrompt).map(resting).map(limitPaused) };
     }

@@ -448,7 +448,7 @@ pub fn list(store: &Store, readings: &[(Option<String>, Value)]) -> io::Result<V
 const PROVIDERS: [&str; 2] = ["claude", "codex"];
 
 /// The id of this Mac's own login for `provider`, listed among the accounts.
-fn default_id(provider: &str) -> String {
+pub fn default_id(provider: &str) -> String {
     format!("{provider}-default")
 }
 
