@@ -47,7 +47,8 @@ function answer() {
 
 async function panel(player = true) {
   const m = await import("./agentsPanel");
-  if (player) (await import("../voices")).setVoicePreview(() => {});
+  // The read-aloud player gives the menus a preview as soon as it loads.
+  (await import("../voices")).setVoicePreview(player ? () => {} : null);
   m.agentsPanel(p as never); // starts the loads
   await tick();
   await tick();
@@ -256,6 +257,22 @@ describe("read aloud in the agent ⋯ menu", () => {
     await m.setAgentSpeed("p", "app", 1.5, "app").catch(() => {});
     await m.setAgentSpeed("p", "app", 2, "app");
     expect(m.voices.choices?.speed.agents["p/app"]).toBe(2);
+  });
+
+  it("says which setting failed to save, without the raw error", async () => {
+    const m = await import("../voices");
+    await panel();
+    const base = call.getMockImplementation()!;
+    call.mockImplementation((...a: unknown[]) => (a[0] === "voices_set" ? Promise.reject({ message: "EACCES: permission denied, open '/Users/x/voices.json'" }) : base(...a)));
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await m.setAgentSpeed("p", "app", 1.5, "app");
+    expect(app.showNotice).toHaveBeenLastCalledWith("Couldn't save app's voice or speed. Try again.");
+  });
+
+  it("does no voice loading while there's no player to read with", async () => {
+    await panel(false);
+    expect(call.mock.calls.map((c) => c[0])).not.toContain("voices_get");
+    expect(call.mock.calls.map((c) => c[0])).not.toContain("tts_voices");
   });
 
   it("keeps the last change when saves finish out of order", async () => {

@@ -32,6 +32,11 @@ describe('hosted Yoke sign-in page', () => {
     expect(csp['worker-src']).toEqual(["'self'", 'blob:']);
     expect(csp['script-src']).not.toContain("'unsafe-inline'");
   });
+  it("gives Clerk's human check the form's spacing and the full width of the Sign up button", async () => {
+    const html = await signInPage(config).text();
+    expect(html).toMatch(/<div id="clerk-captcha" data-cl-size="flexible"><\/div>/);
+    expect(html).toContain('#clerk-captcha:not(:empty){margin-top:18px}');
+  });
   it('rejects incomplete or mismatched public configuration', () => {
     for (const value of [{}, { ...config, CLERK_ISSUER: 'http://evil.test' }, { ...config, CLERK_PUBLISHABLE_KEY: 'pk_test_' + btoa('other.test$').replace(/=+$/, '') }])
       expect(signInPage(value).status).toBe(503);

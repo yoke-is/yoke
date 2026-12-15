@@ -1,12 +1,14 @@
 //! Read-aloud on Mac voices (cargo feature `voice`): AVSpeechSynthesizer behind the `tts_*`
 //! commands. Nothing leaves the Mac.
 //!
-//! Commands: `tts_voices`, `tts_speak`, `tts_stop`. Events: `tts_word` {id, start, len} with
+//! Commands: `tts_voices`, `tts_speak`, `tts_preview`, `tts_stop`. Events: `tts_word` {id, start, len} with
 //! UTF-16 offsets into the spoken text, `tts_done` {id} and `tts_error` {id, message}. One
 //! utterance plays at a time: a new speak stops the old one, and a stopped or replaced
 //! utterance sends no further events.
 
+use crate::speech_meter::Charge;
 use serde::Serialize;
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 #[cfg(target_os = "macos")]
@@ -22,6 +24,15 @@ const NOVELTY_PREFIX: &str = "com.apple.speech.synthesis.";
 /// The longest text one utterance takes, in UTF-16 units (a reply's paragraphs are far
 /// shorter; the charge allows at most 100,000 characters).
 pub const MAX_TEXT: usize = 100_000;
+
+/// What ▶ and Test voice say. The caller can't choose the words, so a preview, which isn't
+/// charged, can't read a reply.
+pub const PREVIEW_TEXT: &str = "Hi! This is how I'll sound when I read replies to you.";
+/// The utterance id a preview plays under; it sends no events.
+const PREVIEW_ID: &str = "preview";
+/// At most this many previews start in any minute.
+pub const PREVIEW_LIMIT: usize = 10;
+const PREVIEW_WINDOW_MS: u64 = 60_000;
 
 pub const MIN_RATE: f64 = 0.75;
 pub const MAX_RATE: f64 = 2.0;
@@ -165,6 +176,8 @@ pub enum Refusal {
     NotCharged,
     /// The text is longer than [`MAX_TEXT`].
     TooLong,
+    /// More than [`PREVIEW_LIMIT`] previews in the last minute.
+    TooManyPreviews,
 }
 
 impl Refusal {
@@ -173,6 +186,7 @@ impl Refusal {
             Refusal::AiOff => "ai_off",
             Refusal::NotCharged => "not_charged",
             Refusal::TooLong => "too_long",
+            Refusal::TooManyPreviews => "too_many_previews",
         }
     }
 
@@ -181,6 +195,7 @@ impl Refusal {
             Refusal::AiOff => "AI Enabled is off on this Mac.",
             Refusal::NotCharged => "This reply hasn't been charged for playback.",
             Refusal::TooLong => "This text is too long to read aloud in one go.",
+            Refusal::TooManyPreviews => "That's a lot of previews. Try again in a minute.",
         }
     }
 }
@@ -206,6 +221,8 @@ struct Inner {
     /// The reply whose playback is under way, paragraph after paragraph. It stays set after an
     /// utterance finishes, until a stop or another reply's start ends the playback.
     playing: Option<String>,
+    /// When each preview of the last minute started, oldest first.
+    previews: VecDeque<u64>,
 }
 
 pub struct Speech {
@@ -254,33 +271,74 @@ impl Speech {
                 inner.charged = None;
                 inner.playing = Some(req.reply_key.clone());
             }
-            let previous = inner.current.take();
-            inner.generation += 1;
-            let generation = inner.generation;
-            inner.current = Some(Current {
-                generation,
-                id: req.id,
-                text_len,
-                spoken_to: 0,
-                ends_playback: req.last,
-                emit,
-            });
-            (generation, previous.is_some())
+            make_current(&mut inner, req.id, text_len, req.last, emit)
         };
-        if replacing {
-            self.synth.stop();
-        }
-        let inner = Arc::clone(&self.inner);
-        let sink: Sink = Arc::new(move |ev| on_event(&inner, generation, ev));
-        self.synth.speak(
+        self.start(
+            generation,
+            replacing,
             Utterance {
                 text: req.text,
                 voice: req.voice,
                 av_rate: av_rate(req.rate),
             },
-            sink,
         );
         Ok(())
+    }
+
+    /// Speak [`PREVIEW_TEXT`] in `voice` at `rate`, with no charge. Like [`Speech::stop`], it
+    /// ends the reply's playback and spends any charge not yet played. `now_ms` is a monotonic
+    /// time in milliseconds. A preview sends no events: there is nothing to highlight, and a
+    /// voice the Mac lacks falls back to the default rather than failing.
+    pub fn preview(
+        &self,
+        voice: Option<String>,
+        rate: f64,
+        ai_enabled: bool,
+        now_ms: u64,
+    ) -> Result<(), Refusal> {
+        if !ai_enabled {
+            return Err(Refusal::AiOff);
+        }
+        let _order = self.order.lock().unwrap_or_else(|e| e.into_inner());
+        let (generation, replacing) = {
+            let mut inner = self.lock();
+            while inner
+                .previews
+                .front()
+                .is_some_and(|&t| now_ms.saturating_sub(t) >= PREVIEW_WINDOW_MS)
+            {
+                inner.previews.pop_front();
+            }
+            if inner.previews.len() >= PREVIEW_LIMIT {
+                return Err(Refusal::TooManyPreviews);
+            }
+            inner.previews.push_back(now_ms);
+            inner.charged = None;
+            inner.playing = None;
+            let len = PREVIEW_TEXT.encode_utf16().count();
+            make_current(&mut inner, PREVIEW_ID.into(), len, true, Arc::new(|_| {}))
+        };
+        self.start(
+            generation,
+            replacing,
+            Utterance {
+                text: PREVIEW_TEXT.into(),
+                voice,
+                av_rate: av_rate(rate),
+            },
+        );
+        Ok(())
+    }
+
+    /// Hand the utterance that just became current to the synth, stopping the one it replaced.
+    /// Called with `order` held.
+    fn start(&self, generation: u64, replacing: bool, utterance: Utterance) {
+        if replacing {
+            self.synth.stop();
+        }
+        let inner = Arc::clone(&self.inner);
+        let sink: Sink = Arc::new(move |ev| on_event(&inner, generation, ev));
+        self.synth.speak(utterance, sink);
     }
 
     /// Stop the current utterance and end its playback: its charge, and any charge not yet
@@ -297,6 +355,27 @@ impl Speech {
             self.synth.stop();
         }
     }
+}
+
+/// Make a new utterance current; returns its generation and whether it replaced one.
+fn make_current(
+    inner: &mut Inner,
+    id: String,
+    text_len: usize,
+    ends_playback: bool,
+    emit: Emit,
+) -> (u64, bool) {
+    let previous = inner.current.take();
+    inner.generation += 1;
+    inner.current = Some(Current {
+        generation: inner.generation,
+        id,
+        text_len,
+        spoken_to: 0,
+        ends_playback,
+        emit,
+    });
+    (inner.generation, previous.is_some())
 }
 
 /// Route one synth event to the UI, if its utterance is still the current one.
@@ -341,6 +420,19 @@ fn on_event(inner: &Mutex<Inner>, generation: u64, ev: SynthEvent) {
     emit(out);
 }
 
+/// The global stop silences speech and spends any charge, like Stop on the player.
+impl crate::stop::Halt for Speech {
+    fn halt(&self) {
+        self.stop();
+    }
+
+    /// Nothing to wait for: the synth was stopped in `halt`.
+    fn settle(&self) {}
+
+    /// Speech stays silent until the person presses Listen again.
+    fn resume(&self) {}
+}
+
 /// The app's engine: AVSpeechSynthesizer.
 #[cfg(target_os = "macos")]
 pub fn state() -> Arc<Speech> {
@@ -349,7 +441,7 @@ pub fn state() -> Arc<Speech> {
 
 #[cfg(target_os = "macos")]
 mod commands {
-    use super::{Emit, SpeakRequest, Speech, Voice};
+    use super::{Charge, Emit, SpeakRequest, Speech, Voice};
     use crate::bridge::KitchenBridge;
     use crate::UiError;
     use std::sync::Arc;
@@ -400,6 +492,55 @@ mod commands {
         })
     }
 
+    /// Charge one start of playback of `reply_key`, `chars` spoken code points long, before its
+    /// first paragraph plays.
+    #[tauri::command]
+    pub async fn tts_charge(
+        speech: State<'_, Arc<Speech>>,
+        bridge: State<'_, Arc<KitchenBridge>>,
+        reply_key: String,
+        chars: u64,
+    ) -> Result<Charge, UiError> {
+        let enabled = !bridge.config().no_ai_enabled;
+        let speech = Arc::clone(&speech);
+        // one-shot: one relay request, retried once
+        tauri::async_runtime::spawn_blocking(move || {
+            super::record_if_paid(
+                &speech,
+                &reply_key,
+                crate::speech_meter::pay(enabled, chars),
+            )
+        })
+        .await
+        .map_err(|e| UiError {
+            kind: "failed".into(),
+            message: e.to_string(),
+        })
+    }
+
+    /// Speak the fixed preview line in `voice` at `rate`, for ▶ and Test voice. Not charged.
+    #[tauri::command]
+    pub async fn tts_preview(
+        speech: State<'_, Arc<Speech>>,
+        bridge: State<'_, Arc<KitchenBridge>>,
+        voice: Option<String>,
+        rate: f64,
+    ) -> Result<(), UiError> {
+        let ai_enabled = !bridge.config().no_ai_enabled;
+        // Monotonic, so a clock set back can't hold the limit shut.
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let now_ms = START
+            .get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_millis() as u64;
+        speech
+            .preview(voice, rate, ai_enabled, now_ms)
+            .map_err(|r| UiError {
+                kind: r.kind().into(),
+                message: r.message().into(),
+            })
+    }
+
     #[tauri::command]
     pub async fn tts_stop(speech: State<'_, Arc<Speech>>) -> Result<(), UiError> {
         speech.stop();
@@ -407,11 +548,19 @@ mod commands {
     }
 }
 
+/// A paid charge lets `reply_key` play; any other answer records nothing.
+fn record_if_paid(speech: &Speech, reply_key: &str, charge: Charge) -> Charge {
+    if matches!(charge, Charge::Ok { .. }) {
+        speech.record_charge(reply_key);
+    }
+    charge
+}
+
 /// The read-aloud commands, for the app's invoke handler to route `tts_*` calls to.
 #[cfg(target_os = "macos")]
 pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     use commands::*;
-    tauri::generate_handler![tts_voices, tts_speak, tts_stop]
+    tauri::generate_handler![tts_voices, tts_charge, tts_speak, tts_preview, tts_stop]
 }
 
 #[cfg(test)]
@@ -423,6 +572,7 @@ mod tests {
         calls: Mutex<Vec<String>>,
         sinks: Mutex<Vec<Sink>>,
         rates: Mutex<Vec<f32>>,
+        voices: Mutex<Vec<Option<String>>>,
     }
 
     struct StubHandle(Arc<Stub>);
@@ -435,6 +585,7 @@ mod tests {
                 .unwrap()
                 .push(format!("speak {}", u.text));
             self.0.rates.lock().unwrap().push(u.av_rate);
+            self.0.voices.lock().unwrap().push(u.voice);
             self.0.sinks.lock().unwrap().push(sink);
         }
         fn stop(&self) {
@@ -573,6 +724,26 @@ mod tests {
         sink(SynthEvent::Done);
         assert_eq!(stub.calls(), vec!["speak one two", "stop"]);
         assert_eq!(*seen.lock().unwrap(), vec![word("u1", 0, 3)]);
+    }
+
+    #[test]
+    fn the_global_stop_silences_speech_and_spends_the_charge() {
+        use crate::stop::{Halt, Stop};
+        let (speech, stub, _seen, emit) = setup();
+        let speech = Arc::new(speech);
+        let d = tempfile::tempdir().unwrap();
+        let stop = Arc::new(Stop::load(d.path()));
+        stop.govern(Arc::clone(&speech) as Arc<dyn Halt>);
+        speech.record_charge("r1");
+        speech
+            .speak(req("u1", "one two", "r1"), true, Arc::clone(&emit))
+            .unwrap();
+        stop.stop("key");
+        assert_eq!(stub.calls(), vec!["speak one two", "stop"]);
+        assert_eq!(
+            speech.speak(req("u2", "three", "r1"), true, emit),
+            Err(Refusal::NotCharged)
+        );
     }
 
     #[test]
@@ -741,6 +912,154 @@ mod tests {
         assert!(speech.speak(req("b2", "b", "r2"), true, emit).is_ok());
     }
 
+    mod previewing {
+        use super::*;
+
+        const T0: u64 = 1_000_000;
+
+        #[test]
+        fn a_preview_speaks_the_fixed_line_without_a_charge() {
+            let (speech, stub, _seen, _emit) = setup();
+            assert_eq!(
+                speech.preview(
+                    Some("com.apple.voice.premium.en-US.Zoe".into()),
+                    1.5,
+                    true,
+                    T0
+                ),
+                Ok(())
+            );
+            assert_eq!(stub.calls(), vec![format!("speak {PREVIEW_TEXT}")]);
+            assert_eq!(*stub.rates.lock().unwrap(), vec![0.59]);
+            assert_eq!(
+                *stub.voices.lock().unwrap(),
+                vec![Some("com.apple.voice.premium.en-US.Zoe".to_string())]
+            );
+        }
+
+        #[test]
+        fn a_preview_is_refused_when_ai_enabled_is_off() {
+            let (speech, stub, _seen, _emit) = setup();
+            assert_eq!(speech.preview(None, 1.0, false, T0), Err(Refusal::AiOff));
+            assert!(stub.calls().is_empty());
+        }
+
+        #[test]
+        fn a_preview_sends_no_events_to_the_reply_player() {
+            let (speech, stub, seen, _emit) = setup();
+            speech.preview(None, 1.0, true, T0).unwrap();
+            let sink = stub.sink(0);
+            sink(SynthEvent::Word { start: 0, len: 2 });
+            sink(SynthEvent::Done);
+            assert!(seen.lock().unwrap().is_empty());
+        }
+
+        #[test]
+        fn a_preview_stops_a_playing_reply_and_spends_its_charge() {
+            let (speech, stub, seen, emit) = setup();
+            speech.record_charge("r1");
+            speech
+                .speak(req("u1", "one two", "r1"), true, Arc::clone(&emit))
+                .unwrap();
+            speech.preview(None, 1.0, true, T0).unwrap();
+            assert_eq!(
+                stub.calls(),
+                vec![
+                    "speak one two".to_string(),
+                    "stop".into(),
+                    format!("speak {PREVIEW_TEXT}")
+                ]
+            );
+            stub.sink(0)(SynthEvent::Word { start: 0, len: 3 });
+            assert!(seen.lock().unwrap().is_empty());
+            assert_eq!(
+                speech.speak(req("u2", "three", "r1"), true, emit),
+                Err(Refusal::NotCharged)
+            );
+        }
+
+        #[test]
+        fn a_preview_cannot_pay_for_a_reply() {
+            let (speech, _stub, _seen, emit) = setup();
+            speech.preview(None, 1.0, true, T0).unwrap();
+            assert_eq!(
+                speech.speak(req("u1", "a reply", PREVIEW_ID), true, emit),
+                Err(Refusal::NotCharged)
+            );
+        }
+
+        #[test]
+        fn previews_are_limited_per_minute() {
+            let (speech, stub, _seen, _emit) = setup();
+            for i in 0..PREVIEW_LIMIT as u64 {
+                assert_eq!(speech.preview(None, 1.0, true, T0 + i), Ok(()));
+            }
+            assert_eq!(
+                speech.preview(None, 1.0, true, T0 + 59_999),
+                Err(Refusal::TooManyPreviews)
+            );
+            assert_eq!(
+                stub.calls()
+                    .iter()
+                    .filter(|c| c.starts_with("speak"))
+                    .count(),
+                PREVIEW_LIMIT
+            );
+            // The first preview has left the window.
+            assert_eq!(speech.preview(None, 1.0, true, T0 + 60_000), Ok(()));
+        }
+
+        #[test]
+        fn a_preview_spends_a_charge_that_has_not_started_playing() {
+            let (speech, _stub, _seen, emit) = setup();
+            speech.record_charge("r1");
+            speech.preview(None, 1.0, true, T0).unwrap();
+            assert_eq!(
+                speech.speak(req("u1", "hi", "r1"), true, emit),
+                Err(Refusal::NotCharged)
+            );
+        }
+
+        #[test]
+        fn a_preview_replaces_a_preview() {
+            let (speech, stub, _seen, _emit) = setup();
+            speech.preview(None, 1.0, true, T0).unwrap();
+            speech.preview(None, 1.0, true, T0 + 1).unwrap();
+            let line = format!("speak {PREVIEW_TEXT}");
+            assert_eq!(stub.calls(), vec![line.clone(), "stop".into(), line]);
+        }
+
+        #[test]
+        fn a_preview_over_the_limit_leaves_a_playing_reply_alone() {
+            let (speech, stub, seen, emit) = setup();
+            for i in 0..PREVIEW_LIMIT as u64 {
+                speech.preview(None, 1.0, true, T0 + i).unwrap();
+            }
+            speech.record_charge("r1");
+            speech
+                .speak(req("u1", "one two", "r1"), true, Arc::clone(&emit))
+                .unwrap();
+            let calls = stub.calls().len();
+            assert_eq!(
+                speech.preview(None, 1.0, true, T0 + 100),
+                Err(Refusal::TooManyPreviews)
+            );
+            assert_eq!(stub.calls().len(), calls);
+            stub.sink(PREVIEW_LIMIT)(SynthEvent::Word { start: 0, len: 3 });
+            assert_eq!(*seen.lock().unwrap(), vec![word("u1", 0, 3)]);
+            assert!(speech.speak(req("u2", "three", "r1"), true, emit).is_ok());
+        }
+
+        #[test]
+        fn a_refused_preview_does_not_use_up_the_limit() {
+            let (speech, _stub, _seen, _emit) = setup();
+            for _ in 0..PREVIEW_LIMIT {
+                assert_eq!(speech.preview(None, 1.0, false, T0), Err(Refusal::AiOff));
+            }
+            assert_eq!(speech.preview(None, 1.0, true, T0), Ok(()));
+        }
+    }
+
     #[test]
     fn rate_maps_speed_onto_avspeech_rate() {
         assert_eq!(av_rate(1.0), 0.5);
@@ -819,5 +1138,61 @@ mod tests {
         ]);
         let ids: Vec<&str> = got.iter().map(|v| v.name.as_str()).collect();
         assert_eq!(ids, vec!["Daniel", "Zoe", "Evan", "Samantha", "Thomas"]);
+    }
+
+    mod charging {
+        use super::*;
+        use crate::speech_meter::pay_at;
+        use crate::speech_meter::tests::{relay, token, PAID};
+
+        #[test]
+        fn a_reply_charged_through_the_relay_plays_and_an_uncharged_one_is_refused() {
+            let (speech, stub, _, emit) = setup();
+            let (base, _) = relay(vec![PAID]);
+            let paid = pay_at(true, 1489, &base, &token());
+            assert!(matches!(
+                record_if_paid(&speech, "r1", paid),
+                Charge::Ok { .. }
+            ));
+            speech
+                .speak(req("u1", "First.", "r1"), true, Arc::clone(&emit))
+                .unwrap();
+            speech
+                .speak(req("u2", "Second.", "r1"), true, Arc::clone(&emit))
+                .unwrap();
+            assert_eq!(
+                speech.speak(req("u3", "Other.", "r2"), true, emit),
+                Err(Refusal::NotCharged)
+            );
+            assert_eq!(stub.calls(), vec!["speak First.", "stop", "speak Second."]);
+        }
+
+        #[test]
+        fn a_reply_the_relay_refuses_is_not_spoken() {
+            let (speech, stub, _, emit) = setup();
+            let (base, _) = relay(vec![(
+                "402 Payment Required",
+                r#"{"error":"insufficient_credits"}"#,
+            )]);
+            let refused = pay_at(true, 10, &base, &token());
+            assert_eq!(record_if_paid(&speech, "r1", refused), Charge::NoCredits);
+            assert_eq!(
+                speech.speak(req("u1", "Hi.", "r1"), true, emit),
+                Err(Refusal::NotCharged)
+            );
+            assert!(stub.calls().is_empty());
+        }
+
+        #[test]
+        fn ai_enabled_off_is_refused_before_the_relay_and_at_speaking() {
+            let (speech, _, _, emit) = setup();
+            let off = pay_at(false, 10, "http://127.0.0.1:9", &token());
+            assert_eq!(record_if_paid(&speech, "r1", off), Charge::AiOff);
+            speech.record_charge("r1");
+            assert_eq!(
+                speech.speak(req("u1", "Hi.", "r1"), false, emit),
+                Err(Refusal::AiOff)
+            );
+        }
     }
 }

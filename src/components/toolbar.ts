@@ -13,6 +13,7 @@ import { needsYouReview, needsYouTasks } from "./needsYouReview";
 import { stopButton } from "../stop";
 import { withShortcut } from "../shortcuts";
 import { BotPlus, MessageSquare, Monitor, SquareKanban, UserPlus, Rocket } from "lucide";
+import { readAloudSwitch } from "./readAloudSwitch";
 import { AGENT_CHAT_LOG_TITLE, agentChatLogOpen, toggleAgentChatLog } from "./agentChatLogPanel";
 
 /** Shared by every view: the Concierge's mark + project, the Chat | Board | Memory icons, and the
@@ -73,6 +74,7 @@ export function toolbar(): HTMLElement {
     needsYouReview(p.id),
     availabilityControl(),
     agentChatLogButton(p),
+    readAloudSwitch(),
     // Rooms and bots are the host's (D9).
     state.role === "guest"
       ? null
@@ -80,8 +82,8 @@ export function toolbar(): HTMLElement {
           "span",
           { class: "bar-acts" },
           // Until the room relay answers, an invite could only fail.
-          state.relayUp ? withContext(withShortcut(button([icon(UserPlus), "Invite people"], () => openDialog("invite", p.id), "bar-act"), "invite"), controlContext(`Invite someone to ${p.name}'s chat`, p)) : null,
-          withContext(withShortcut(button([icon(BotPlus), "Add agent"], () => openDialog("bots", p.id), "bar-act"), "add-agent"), controlContext("Add a bot from a Plow chat, such as Grok or Codex", p)),
+          state.relayUp ? withContext(withShortcut(button([icon(UserPlus), h("span", { class: "bar-word" }, "Invite people")], () => openDialog("invite", p.id), "bar-act"), "invite"), controlContext(`Invite someone to ${p.name}'s chat`, p)) : null,
+          withContext(withShortcut(button([icon(BotPlus), h("span", { class: "bar-word" }, "Add agent")], () => openDialog("bots", p.id), "bar-act"), "add-agent"), controlContext("Add a bot from a Plow chat, such as Grok or Codex", p)),
         ),
     withStop(),
   );
