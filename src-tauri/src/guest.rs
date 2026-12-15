@@ -10,7 +10,7 @@
 
 use crate::canvas_room::{Cursor, Part, Seen};
 use crate::chat::Event;
-use crate::room::{Ack, Answer, Frame, GuestAsk, OwnerAsk, HOST};
+use crate::room::{Ack, Answer, Frame, GuestAsk, OwnerAsk, HOST, NOT_A_MESSAGE};
 use crate::seal::{valid_id, RoomKey, Sender};
 use crate::store::{KitchenRef, Project};
 use serde::{Deserialize, Serialize};
@@ -518,6 +518,7 @@ impl GuestRoom {
         let body = GuestAsk {
             ask,
             reply: reply.encode(),
+            at: now_ms(),
         };
         let sealed = self.key.seal(
             Sender::Guest,
@@ -558,7 +559,12 @@ impl GuestRoom {
     /// An ack for one of our asks: open the answer with that ask's reply key.
     fn on_answer(&mut self, id: &str, ack: Ack) {
         let room = self.j.room.clone();
-        let Some(a) = self.asks.iter_mut().find(|a| a.id == id) else {
+        // The first answer stands: a later ack for the same ask is a resend's echo.
+        let Some(a) = self
+            .asks
+            .iter_mut()
+            .find(|a| a.id == id && a.answer.is_none())
+        else {
             return;
         };
         a.answer = match ack {
@@ -574,7 +580,7 @@ impl GuestRoom {
                     }),
             ),
             // A host that predates asks reads one as a message it can't parse.
-            Ack::Refused { error } if error.starts_with("not a message") => {
+            Ack::Refused { error } if error.starts_with(NOT_A_MESSAGE) => {
                 Some(Err(HOST_TOO_OLD.into()))
             }
             Ack::Refused { error } | Ack::Failed { error } => Some(Err(sentence(error))),
@@ -3118,6 +3124,65 @@ mod tests {
         );
         assert!(matches!(g.answer(&id), Some(Ok(Answer::Members(l))) if l.len() == 1));
         assert_eq!(h.room.revoked, ["m2"]);
+    }
+
+    #[test]
+    fn an_owner_the_relay_has_since_demoted_or_an_ask_from_long_ago_is_refused() {
+        use crate::room::RoomRole::{Collaborator, Owner};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let sous = FakeSous::default();
+        let was = people(Owner, Collaborator);
+        h.refresh(&was).unwrap();
+        h.admit("m1", &sous, &was).1.unwrap();
+        g.hello(true, None, Some(Owner));
+        let mut seq = 0;
+        // The host's list still says Owner; the relay, asked now, says Collaborator.
+        let now = people(Collaborator, Collaborator);
+        let (id, _) = ask_through(
+            &mut h,
+            &mut g,
+            &now,
+            OwnerAsk::Remove {
+                member: "m2".into(),
+            },
+            &mut seq,
+        );
+        assert_eq!(
+            g.answer(&id),
+            Some(Err(format!("{}.", crate::room::OWNERS_ONLY)))
+        );
+        assert!(h.room.revoked.is_empty());
+        // An Owner's ask the backlog brings long after the guest stopped waiting.
+        let h2 = people(Owner, Collaborator);
+        h.refresh(&h2).unwrap();
+        h.admit("m1", &sous, &h2).1.unwrap();
+        let old = GuestAsk {
+            ask: OwnerAsk::Remove {
+                member: "m2".into(),
+            },
+            reply: RoomKey::random().encode(),
+            at: now_ms() - crate::room::ASK_FRESH_MS - 1000,
+        };
+        let f = Frame {
+            v: 1,
+            kind: "send".into(),
+            body: Some(g.key.seal(
+                Sender::Guest,
+                "send",
+                ROOM,
+                "gold",
+                &serde_json::to_vec(&old).unwrap(),
+            )),
+            ..Frame::default()
+        };
+        let back = h.on_frame(relayed(vec![f], "m1", &mut seq).remove(0), &sous, &h2);
+        let (_, plain) = g
+            .key
+            .open(Sender::Host, "ack", ROOM, back[0].body.as_deref().unwrap())
+            .unwrap();
+        assert!(String::from_utf8_lossy(&plain).contains("too old"));
+        assert!(h.room.revoked.is_empty());
     }
 
     #[test]
