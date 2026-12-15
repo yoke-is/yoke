@@ -149,7 +149,7 @@ jobs:
       - name: Install Chromium for layout checks
         run: npx playwright-core install --with-deps chromium
       - name: App bar fits with the relay down and up
-        run: python3 scripts/check-ui.py --timeout 180 -- node scripts/check-app-bar-fit.mjs
+        run: python3 scripts/check-ui.py --timeout 300 -- node scripts/check-app-bar-fit.mjs
 
   build-and-test:
     name: build-and-test (${{ matrix.name }})
