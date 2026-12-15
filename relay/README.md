@@ -303,6 +303,12 @@ subdomain. Only staging serves this route; production has no `/api/deploys` rout
   HTML page ends with a small "Hosted with Yoke · Report abuse" line linking to Yoke's support
   form (each style `!important`, so the site's CSS doesn't restyle or hide it by accident; the header
   is the part a site can't remove). Answers 200 `{ url }`.
+- `POST /api/deploys/<project>/rollback` points that Worker back at the upload before the one it
+  serves: the newest earlier deployment of a different version (by `created_on`), so rolling back
+  again returns to the newer upload. A version carries its own static assets. Answers 200
+  `{ url }`; 404 `nothing_live` when the project isn't in the person's live list; 409
+  `no_previous` when there is no earlier upload; 403 `blocked` for a blocked person. It isn't
+  counted against the day's deploys, and has the same sign-in, allowlist, switch and rate limits.
 - `DELETE /api/deploys/<project>` deletes that Worker (one already gone counts as done) and
   answers 200 `{ ok: true }`.
 - Refusals, all no-store, in this order: 401 without a valid token; 403 `not_allowed` for a
