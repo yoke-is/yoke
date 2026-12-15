@@ -2691,7 +2691,11 @@ async fn room_invite_email(
             kind: "failed".into(),
             message: e.to_string(),
         })?
-        .map_err(UiError::from)
+        // The invite stays recorded, so Close room withdraws it; its link was never shown.
+        .map_err(|_| UiError {
+            kind: "failed".into(),
+            message: "Couldn't open your mail app. Use Copy invite link instead.".into(),
+        })
 }
 
 /// Export a canvas for someone outside Yoke: a picture (`png`, base64) or the

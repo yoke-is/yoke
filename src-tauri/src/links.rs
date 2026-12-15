@@ -131,6 +131,9 @@ mod tests {
             "Hi\nhttps://yoke.is/join/r#k=a&i=b",
         )
         .unwrap();
+        assert!(mailto("a@b.io", "s", "x\r\ny\nz")
+            .unwrap()
+            .ends_with("&body=x%0D%0Ay%0D%0Az"));
         assert_eq!(
             link,
             "mailto:ada%40example.com?subject=Join%20Site%20%26%20more&body=Hi%0D%0Ahttps%3A%2F%2Fyoke.is%2Fjoin%2Fr%23k%3Da%26i%3Db"
