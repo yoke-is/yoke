@@ -929,8 +929,12 @@ impl Threads {
             )));
         };
         let label = cook_label(bridge, to, cook)?;
-        let screen = crate::agents::peek(bridge, to, cook, false).map_err(|_| {
-            BridgeError::Invalid(format!(
+        let screen = crate::agents::peek(bridge, to, cook, false).map_err(|e| {
+            eprintln!(
+                "yoke: couldn't read {cook}'s screen in {} before an interrupt: {e}",
+                to.id
+            );
+            BridgeError::Refused(format!(
                 "Couldn't read {label}'s screen, so nothing was pressed. Try again."
             ))
         })?;
@@ -2149,6 +2153,14 @@ mod tests {
             .unwrap_err();
         assert!(e.to_string().contains("may not have reached"), "{e}");
         assert_eq!(t.load(&p.id).unwrap().len(), 1);
+        // An unreadable screen refuses in words for the person, pressing nothing.
+        fs::write(rig.dir.path().join("peek.json"), "not json").unwrap();
+        let before = presses(&rig).len();
+        let e = t
+            .interrupt_cook(&rig.bridge, &p.id, &p, "eng1")
+            .unwrap_err();
+        assert!(matches!(&e, BridgeError::Refused(_)), "{e:?}");
+        assert_eq!(presses(&rig).len(), before);
     }
 
     #[test]
