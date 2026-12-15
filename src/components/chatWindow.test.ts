@@ -199,5 +199,8 @@ describe("following the end", () => {
     size.height = 1800;
     grow();
     expect(box.scrollTop).toBe(1800);
+    size.height = 2200;
+    await redraw();
+    expect(box.scrollTop).toBe(2200);
   });
 });
