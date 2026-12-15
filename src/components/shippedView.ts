@@ -65,10 +65,21 @@ function status(pr: Product, checking = false): HTMLElement {
   return h("span", { class: `shipped-state ${s.tone}` }, s.text);
 }
 
+/** Focus the tile of product `key` as now drawn, after a redraw replaced the one that had it. */
+function focusTile(key: string) {
+  document.querySelector<HTMLElement>(`.shipped-open[data-product="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+}
+
 function tile(pr: Product, s: Shelf, now: number): HTMLElement {
   const key = productKey(pr);
-  const open = h("button", { type: "button", class: "shipped-open", "aria-label": `${pr.name} details`, "aria-expanded": String(s.open === key) }, thumbnail(pr), h("strong", {}, pr.name));
-  open.addEventListener("click", () => { s.open = s.open === key ? undefined : key; render(); });
+  const open = h("button", { type: "button", class: "shipped-open", "data-product": key, "aria-label": `${pr.name} details`, "aria-expanded": String(s.open === key) }, thumbnail(pr), h("strong", {}, pr.name));
+  open.addEventListener("click", () => {
+    s.open = s.open === key ? undefined : key;
+    render();
+    // The redraw replaced this button: focus goes into the panel it opened, or stays on the tile.
+    if (s.open) document.querySelector<HTMLElement>('.side-panel[data-panel="shipped"] .side-panel-close')?.focus({ preventScroll: true });
+    else focusTile(key);
+  });
   return h("li", { class: s.open === key ? "shipped-tile open" : "shipped-tile" },
     open,
     pr.description ? h("p", { class: "shipped-desc" }, pr.description) : null,
@@ -79,7 +90,7 @@ function tile(pr: Product, s: Shelf, now: number): HTMLElement {
 function panel(pr: Product, s: Shelf, now: number): HTMLElement {
   const go = button([icon(ExternalLink, 14), "Go to"], () => void call("open_url", { url: pr.url }).catch(() => {}), "btn primary shipped-go");
   go.disabled = s.loading || !canGo(pr);
-  return sidePanel({ name: "shipped", label: `${pr.name} details`, title: pr.name, onClose: () => { s.open = undefined; render(); } },
+  return sidePanel({ name: "shipped", label: `${pr.name} details`, title: pr.name, onClose: () => { s.open = undefined; render(); focusTile(productKey(pr)); } },
     thumbnail(pr, true),
     pr.description ? h("p", {}, pr.description) : null,
     h("dl", { class: "shipped-facts" },
