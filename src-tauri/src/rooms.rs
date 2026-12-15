@@ -17,6 +17,37 @@ type Notify = Arc<dyn Fn(&str) + Send + Sync>;
 /// Every secret link the host made or revoked, one JSON line each, with its undo. Never the link itself.
 pub const LINK_LOG: &str = "room-links.jsonl";
 
+/// A secret link made or revoked, as a line in `room-links.jsonl` in `dir`; `by` is the Owner
+/// guest it was done for, when it wasn't the host. Never the link itself.
+pub fn log_link(
+    dir: &Path,
+    project: &str,
+    action: &str,
+    id: &str,
+    role: room::RoomRole,
+    undo: &str,
+    by: Option<&str>,
+) {
+    use std::io::Write;
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let mut line = serde_json::json!({
+        "at": at, "project": project, "action": action, "link": id, "role": role, "undo": undo,
+    });
+    if let Some(by) = by {
+        line["by"] = by.into();
+    }
+    let written = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(LINK_LOG))
+        .and_then(|mut f| writeln!(f, "{line}"));
+    if let Err(e) = written {
+        eprintln!("yoke: logging a secret link for {project}: {e}");
+    }
+}
+
 /// Saved rooms to connect (their project exists) and to close (it was
 /// removed). If the project list can't be read, neither: nothing is closed on
 /// a bad read. A live project's room on a relay other than `relay` and Yoke's
@@ -468,21 +499,7 @@ impl Rooms {
     }
 
     fn log_link(&self, project: &str, action: &str, id: &str, role: room::RoomRole, undo: &str) {
-        use std::io::Write;
-        let at = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64);
-        let line = serde_json::json!({
-            "at": at, "project": project, "action": action, "link": id, "role": role, "undo": undo,
-        });
-        let written = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.dir.join(LINK_LOG))
-            .and_then(|mut f| writeln!(f, "{line}"));
-        if let Err(e) = written {
-            eprintln!("yoke: logging a secret link for {project}: {e}");
-        }
+        log_link(&self.dir, project, action, id, role, undo, None);
     }
 
     /// Close the room: remove every member and unused invite on the relay

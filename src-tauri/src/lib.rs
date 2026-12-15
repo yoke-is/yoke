@@ -305,6 +305,9 @@ const GUEST_SAFE: &[&str] = &[
     // An Owner guest asks the host's app; the host's app checks the role and does it.
     "guest_invite",
     "guest_members",
+    "guest_link",
+    "guest_links",
+    "guest_link_revoke",
     "guest_canvas_take",
     "guest_canvas_send",
     "guest_canvas_ask",
@@ -827,6 +830,54 @@ async fn guest_members(
     };
     let g = Arc::clone(g.inner());
     blocking(&b, move |_| from_room(g.members(ask))).await
+}
+
+/// The host's reusable secret link for `role`, made by the host's app for an Owner guest if
+/// there is none yet; the host's links after it, each naming the project `name` (each carries
+/// the room key: show it, never log it).
+#[tauri::command]
+async fn guest_link(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    name: String,
+    role: String,
+) -> R<Vec<room::LinkView>> {
+    let role = invite_role(Some(&role))?;
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| {
+        from_room(g.links(room::OwnerAsk::Link { role }, &name))
+    })
+    .await
+}
+
+/// The host's reusable secret links, as the host's app answers an Owner guest, with how many
+/// joined through each.
+#[tauri::command]
+async fn guest_links(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    name: String,
+) -> R<Vec<room::LinkView>> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| {
+        from_room(g.links(room::OwnerAsk::Links, &name))
+    })
+    .await
+}
+
+/// An Owner guest asks the host's app to revoke one of its secret links; the host's links after.
+#[tauri::command]
+async fn guest_link_revoke(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    name: String,
+    link: String,
+) -> R<Vec<room::LinkView>> {
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| {
+        from_room(g.links(room::OwnerAsk::RevokeLink { link }, &name))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -4226,6 +4277,9 @@ pub fn run() {
             guest_dismiss,
             guest_invite,
             guest_members,
+            guest_link,
+            guest_links,
+            guest_link_revoke,
             guest_canvas_take,
             guest_canvas_send,
             guest_canvas_ask,

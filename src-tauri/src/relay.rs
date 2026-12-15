@@ -481,6 +481,9 @@ impl Members for Api {
     fn drop_invite(&self, invite: &str) -> Result<(), String> {
         Api::drop_invite(self, invite)
     }
+    fn links(&self) -> Option<&dyn crate::room::Links> {
+        Some(self)
+    }
     fn invite(&self, role: crate::room::RoomRole) -> Result<(String, String), String> {
         Api::invite(self, role)
     }
