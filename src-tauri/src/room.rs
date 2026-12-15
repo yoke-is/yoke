@@ -1339,7 +1339,10 @@ impl HostRoom {
             return Ok(None);
         }
         let author = Author::guest(&m.id, &m.name);
-        let sent = sous.send(&h.text, h.context.as_deref(), &author);
+        let sent = match &h.cook {
+            Some(cook) => sous.send_to(cook, &h.text, h.context.as_deref(), &author),
+            None => sous.send(&h.text, h.context.as_deref(), &author),
+        };
         match sent? {
             Event::Sent { id, .. } => {
                 Ok(Some(self.finish(&m.id, &h.id, Ack::Sent { message: id })))
