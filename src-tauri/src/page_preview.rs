@@ -78,8 +78,8 @@ fn host_only(url: &tauri::Url) -> bool {
     }
 }
 
-/// A public http(s) page anyone can reach, as Load live page accepts it: never one on this Mac
-/// or its network.
+/// An http(s) page whose address doesn't name this Mac or its network, by `host_only`'s reading
+/// of the address as written.
 pub fn public_page(text: &str) -> bool {
     target(text).is_ok_and(|url| !host_only(&url))
 }

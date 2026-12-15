@@ -147,8 +147,8 @@ pub fn list(
                 visibility: "public",
                 state: match relay(&id).as_deref() {
                     Some(s @ ("live" | "paused")) => s.to_string(),
-                    Some(_) => "down".to_string(),
-                    None => "unknown".to_string(),
+                    Some("none" | "down") => "down".to_string(),
+                    _ => "unknown".to_string(),
                 },
                 project: id,
                 url,
@@ -224,7 +224,8 @@ fn browser_args(url: &str, out: &Path, profile: &Path) -> Vec<String> {
     .collect()
 }
 
-/// Only a public https page: never a file, nor one on this Mac or its network.
+/// Only an https page whose address doesn't name this Mac or its network (a literal private
+/// address, `.local` and the like); a public name that resolves privately still passes.
 fn may_shoot(url: &str) -> bool {
     url.starts_with("https://") && crate::page_preview::public_page(url)
 }
@@ -504,6 +505,7 @@ mod tests {
             "L" => Some("live".to_string()),
             "P" => Some("paused".to_string()),
             "D" => Some("none".to_string()),
+            "U" => Some("deploying".to_string()),
             _ => None,
         };
         let states: Vec<_> = list(&store, &[], None, &relay)
