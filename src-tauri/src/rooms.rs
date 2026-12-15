@@ -234,6 +234,7 @@ impl Rooms {
                 bridge: &bridge,
                 threads: &threads,
                 project: project.clone(),
+                tickets: Default::default(),
             };
             let changed = || {
                 if let Some(n) = &notify {
@@ -437,6 +438,7 @@ impl Rooms {
             bridge: &self.bridge,
             threads: &self.threads,
             project: project.into(),
+            tickets: Default::default(),
         };
         let api = Api::new(&h.room);
         let (t, frames) = f(&mut h, &sous, &api);

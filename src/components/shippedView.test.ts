@@ -117,3 +117,77 @@ it("words each state and never offers Go to for a page that's down", () => {
   expect(canGo(product({ state: "down" }))).toBe(false);
   expect(canGo(product({ state: "unknown" }))).toBe(true);
 });
+
+it("moves focus into a product's panel when it opens, and back to its tile when Escape or the X closes it", async () => {
+  const { closeSidePanel } = await import("./sidePanel");
+  await shown(project(), [product(), product({ project: "p2", name: "Log viewer", url: "https://ydp-p2.yoke-is.workers.dev" })]);
+  const tile = (name: string) => document.querySelector<HTMLButtonElement>(`.shipped-open[aria-label="${name} details"]`)!;
+  tile("Log viewer").focus();
+  tile("Log viewer").click();
+  expect(document.activeElement).toBe(document.querySelector(".side-panel .side-panel-close"));
+  expect(closeSidePanel()).toBe(true);
+  expect(document.querySelector(".side-panel")).toBeNull();
+  expect(document.activeElement).toBe(tile("Log viewer"));
+  tile("Log viewer").click();
+  document.querySelector<HTMLButtonElement>(".side-panel .side-panel-close")!.click();
+  expect(document.activeElement).toBe(tile("Log viewer"));
+  // Pressing the open tile again closes the panel and leaves focus on that tile.
+  tile("Metrics dashboard").click();
+  tile("Metrics dashboard").click();
+  expect(document.querySelector(".side-panel")).toBeNull();
+  expect(document.activeElement).toBe(tile("Metrics dashboard"));
+});
+
+it("keeps focus on a tile, and on the panel's X, when a screenshot arrives and redraws the view", async () => {
+  const shots: ((v: string) => void)[] = [];
+  const late = (n: string) => product({ project: n, name: n, url: `https://ydp-${n}.yoke-is.workers.dev` });
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd === "products") return [late("late1"), late("late2")];
+    if (cmd === "product_thumbnail") return new Promise<string>((r) => shots.push(r));
+    return null;
+  });
+  const p = project();
+  const draw = () => { const m = shippedView(p); document.body.replaceChildren(m); return m; };
+  app.render.mockImplementation(draw);
+  draw();
+  await flush(); await flush();
+  expect(shots).toHaveLength(2);
+  const tile = () => document.querySelector<HTMLButtonElement>('.shipped-open[aria-label="late1 details"]')!;
+  const x = () => document.querySelector<HTMLButtonElement>(".side-panel .side-panel-close");
+  tile().focus();
+  shots[0]("data:image/png;base64,BBBB");
+  await flush();
+  expect(document.querySelectorAll('img.shipped-thumb[src="data:image/png;base64,BBBB"]')).toHaveLength(1);
+  expect(document.activeElement).toBe(tile());
+  tile().click();
+  expect(document.activeElement).toBe(x());
+  shots[1]("data:image/png;base64,CCCC");
+  await flush();
+  expect(document.querySelectorAll('img.shipped-thumb[src="data:image/png;base64,CCCC"]').length).toBeGreaterThan(0);
+  expect(document.activeElement).toBe(x());
+});
+
+it("hands focus to the panel's X when Go to, which had it, can't take it after a redraw", async () => {
+  const shots: ((v: string) => void)[] = [];
+  const pr = product({ project: "goes-down", name: "Goes down", url: "https://ydp-goes-down.yoke-is.workers.dev" });
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd === "products") return [pr];
+    if (cmd === "product_thumbnail") return new Promise<string>((r) => shots.push(r));
+    return null;
+  });
+  const p = project();
+  const draw = () => { const m = shippedView(p); document.body.replaceChildren(m); return m; };
+  app.render.mockImplementation(draw);
+  draw();
+  await flush(); await flush();
+  document.querySelector<HTMLButtonElement>(".shipped-open")!.click();
+  const go = document.querySelector<HTMLButtonElement>(".side-panel .shipped-go")!;
+  go.focus();
+  expect(document.activeElement).toBe(go);
+  // The page went down meanwhile: the redrawn Go to is disabled.
+  pr.state = "down";
+  shots.forEach((r) => r("data:image/png;base64,DDDD"));
+  await flush();
+  expect(document.querySelector<HTMLButtonElement>(".side-panel .shipped-go")!.disabled).toBe(true);
+  expect(document.activeElement).toBe(document.querySelector(".side-panel .side-panel-close"));
+});

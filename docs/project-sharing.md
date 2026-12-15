@@ -13,3 +13,19 @@ The relay serves /sign-in and /sign-up using a public Clerk publishable key. Unk
 Configure matching CLERK_PUBLISHABLE_KEY, CLERK_ISSUER and CLERK_AUDIENCE; set Clerk sign-in/up paths to the hosted page and route /auth-logo.svg. Production instance/domain activation remains separate. No DNS targets should be inferred from a development hostname. External browser S256 PKCE remains because the enabled Google provider rejects embedded browsers.
 
 A live verification must check the actual OAuth access token org_id, signature and kid against the configured issuer JWKS. Discovery advertising org_id is not evidence that a token carries it. Do not store or print tokens in evidence.
+
+## Rehearsing a guest on one Mac
+
+People run these steps; agents never launch the app. Host and guest need two Yoke sign-ins (two email addresses): the relay refuses to let a project's host join it as a guest, and Yoke says "This is your own project: open it from your projects instead."
+
+The simplest route is a second macOS user. It has its own Keychain, browser, data folder and `yoke://` link handling, and runs the same installed Yoke.app. The clipboard doesn't cross users, and the invite link carries the room key, so send it privately to the guest email and open it there, never through a shared folder. In the guest user, choose Join with a link, not Host on this Mac.
+
+The other route is a dev build beside the installed app, in the same user (see [README.md](../README.md), "A dev build …"):
+
+- A dev build keeps its own folder (`is.yoke.app.dev`) and its own Keychain sign-in. `YOKE_DATA_DIR` alone on the installed app moves only the folder: that copy still shares the host's Keychain sign-in, so it signs in as the host, and signing out in one signs out the other.
+- A dev build has no Clerk settings built in by default, so it can't sign in or join until `YOKE_CLERK_ISSUER` and `YOKE_CLERK_CLIENT_ID` are set when it starts (or written to `clerk.json`, as the README says).
+- Paste the original invite link into the dev build's Join with a link field. Don't click it in the browser: `yoke://` links open the installed app, which hosts and turns them away.
+- The browser still holds the host's Clerk session. On the sign-in page pick Use a different account, or sign in from a Private window.
+- Each instance has its own Stop and its own `stopped.json`: a guest's Stop halts only its own connection. Use the Stop button in the window you mean, since the two compete for ⌃⌥⌘.
+
+Not yet seen working: signing in as the guest live in this setup, which instance gets the Stop key, and whether one instance's Stop leaves the other running.

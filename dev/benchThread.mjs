@@ -17,6 +17,8 @@
 //   redrawP50Ms / buildP50Ms  median of 11 forced whole-window renders (with layout), and of
 //              11 builds of the chat view alone; the rest of a redraw is style and layout
 //   switchP50Ms  median of 5 switches into the thread's project from another, to the next frame
+//   keptTurns  "kept/drawn": chat turns that are the same element before and after the measured
+//              redraw. Read it before an A/B of keeping turns: a cache that misses gains nothing
 // --no-keep rebuilds every chat turn on each draw (keepTurns off), for a before/after in one build.
 // --no-batch redraws for each background read at the next frame (SOON_BATCH 0, the mock's ?nobatch).
 //   drawsWithMessages  of draws5s, those with messages in them (each a full build without kept turns)
@@ -88,12 +90,15 @@ try {
     return { rows, nodes: el.getElementsByTagName("*").length, total: document.getElementsByTagName("*").length };
   }, list);
   // The app module the page already loaded, so this render is the app's own.
-  const redrawMs = await page.evaluate(async () => {
+  const redraw = await page.evaluate(async () => {
     const { render } = await import("/src/app.ts");
+    const before = new Set(document.querySelectorAll(".thread .msg"));
     const start = performance.now();
     render();
     void document.body.offsetHeight;
-    return performance.now() - start;
+    const ms = performance.now() - start;
+    const after = [...document.querySelectorAll(".thread .msg")];
+    return { ms, keptTurns: `${after.filter((m) => before.has(m)).length}/${after.length}` };
   });
   const split = log ? {} : await page.evaluate(async () => {
     const app = await import("/src/app.ts");
@@ -124,7 +129,7 @@ try {
   const b = await metrics();
   if (profile) writeFileSync(profile, JSON.stringify((await cdp.send("Profiler.stop")).profile));
   const d = (k) => +(b[k] - a[k]).toFixed(2);
-  console.log(JSON.stringify({ log, openMs, keep: !flag("--no-keep"), batch: !flag("--no-batch"), redrawMs: +redrawMs.toFixed(1), ...split, ...launch, ...shape, idleS: idle, taskS: d("TaskDuration"), layoutS: d("LayoutDuration"), styleS: d("RecalcStyleDuration"), scriptS: d("ScriptDuration"), layouts: d("LayoutCount"), errors: errors.slice(0, 3) }));
+  console.log(JSON.stringify({ log, openMs, keep: !flag("--no-keep"), batch: !flag("--no-batch"), redrawMs: +redraw.ms.toFixed(1), keptTurns: redraw.keptTurns, ...split, ...launch, ...shape, idleS: idle, taskS: d("TaskDuration"), layoutS: d("LayoutDuration"), styleS: d("RecalcStyleDuration"), scriptS: d("ScriptDuration"), layouts: d("LayoutCount"), errors: errors.slice(0, 3) }));
 } finally {
   await browser.close();
   await server?.close();
