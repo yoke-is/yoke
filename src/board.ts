@@ -345,9 +345,8 @@ class Board {
     set(to);
     this.render();
     if ((await this.write(b.id, { kind: "assignee", assignee: to })) === null) {
-      // A later pick owns the field now; its own write settles it.
-      if ((this.beads?.find((x) => x.id === b.id)?.assignee ?? "") === to) set(before);
-      this.render();
+      // Show what bd holds, not a remembered value: other picks may have failed too.
+      await Promise.all([this.reread(), this.reload(b.id)]);
       return;
     }
     this.toast(to ? `Assigned to ${to}.` : "No one is assigned now.", () => void this.assign({ ...b, assignee: to || null }, before));
