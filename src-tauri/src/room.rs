@@ -1533,6 +1533,11 @@ impl HostRoom {
         }
     }
 
+    /// How many thread events were already broadcast.
+    pub fn shown(&self) -> usize {
+        self.room.shown
+    }
+
     /// Thread events not yet broadcast, as `event` frames.
     pub fn broadcast(&mut self, events: &[Event]) -> Vec<Frame> {
         let from = self.room.shown.min(events.len());
@@ -1614,6 +1619,27 @@ pub struct Gathered {
     snapshots: Vec<(&'static str, serde_json::Value)>,
 }
 
+impl Gathered {
+    /// Make the images in events from `from` on smaller where an event is too big for a frame
+    /// (`chat::shrink_images`). Slow, so it runs without the room locked; once `give_up` says
+    /// so it stops, and what is still too big gets `fit_event`'s notice.
+    pub fn shrink(&mut self, from: usize, give_up: &dyn Fn() -> bool) {
+        let size = |e: &Event| serde_json::to_string(e).map_or(usize::MAX, |s| s.len());
+        for e in self.events.iter_mut().flatten().skip(from) {
+            let excess = size(e).saturating_sub(MAX_PLAIN);
+            if let Event::Sent { text, .. }
+            | Event::Reply { text, .. }
+            | Event::Posted { text, .. }
+            | Event::Bot { text, .. } = e
+            {
+                if excess > 0 && !give_up() {
+                    *text = crate::chat::shrink_images(text, excess, give_up);
+                }
+            }
+        }
+    }
+}
+
 pub fn gather(sous: &dyn Sous, snapshots: bool) -> Gathered {
     let events = sous
         .thread()
@@ -1663,19 +1689,12 @@ fn fit_event(mut e: Event) -> Option<Event> {
     if size(&e) <= MAX_PLAIN {
         return Some(e);
     }
-    let excess = size(&e) - MAX_PLAIN;
     if let Event::Sent { text, .. }
     | Event::Reply { text, .. }
     | Event::Posted { text, .. }
     | Event::Bot { text, .. } = &mut e
     {
-        // Base64 needs no escaping, so what the images lose the JSON loses too.
-        let smaller = crate::chat::shrink_images(text, excess);
-        *text = if text.len().saturating_sub(smaller.len()) >= excess {
-            smaller
-        } else {
-            crate::chat::text_with_image_notice(text, "[Image not shown: too large to share]")
-        };
+        *text = crate::chat::text_with_image_notice(text, "[Image not shown: too large to share]");
     }
     if size(&e) <= MAX_PLAIN {
         return Some(e);
@@ -2816,7 +2835,7 @@ pub(crate) mod tests {
             text: format!("Here is the board.\n\n![Board](data:image/png;base64,{data})\n\nDone."),
         };
         assert!(serde_json::to_string(&event).unwrap().len() > MAX_PLAIN);
-        let fitted = fit_event(event).unwrap();
+        let fitted = fit_event(shrunk(vec![event], &|| false).remove(0)).unwrap();
         assert!(serde_json::to_string(&fitted).unwrap().len() <= MAX_PLAIN);
         let Event::Posted { text, .. } = fitted else {
             panic!("posted event");
@@ -2842,11 +2861,51 @@ pub(crate) mod tests {
                 "a".repeat(MAX_PLAIN - 5_000)
             ),
         };
+        let crowded = shrunk(vec![crowded], &|| false).remove(0);
         let Event::Posted { text, .. } = fit_event(crowded).unwrap() else {
             panic!("posted event");
         };
         assert!(text.ends_with("[Image not shown: too large to share]"));
         assert!(!text.contains("base64,"));
+    }
+
+    /// `events` after `Gathered::shrink` from the first.
+    fn shrunk(events: Vec<Event>, give_up: &dyn Fn() -> bool) -> Vec<Event> {
+        let mut g = Gathered {
+            events: Some(events),
+            snapshots: Vec::new(),
+        };
+        g.shrink(0, give_up);
+        g.events.unwrap()
+    }
+
+    #[test]
+    fn shrinking_screenshots_stops_at_its_deadline_and_the_rest_get_the_notice() {
+        use base64::Engine;
+        let png = include_bytes!("../../test-fixtures/room-screenshot.png");
+        let data = base64::engine::general_purpose::STANDARD.encode(png);
+        let shot = |id: &str| Event::Posted {
+            id: id.into(),
+            at: 1,
+            file: format!("{id}.md"),
+            text: format!("![Board](data:image/png;base64,{data})"),
+        };
+        let events: Vec<Event> = ["A", "B", "C", "D", "E"].map(shot).into();
+        // A deadline already spent (or a stop already pressed) starts no conversion at all.
+        assert_eq!(shrunk(events.clone(), &|| true), events);
+        // One that runs out mid-batch cuts the conversion short.
+        let start = std::time::Instant::now();
+        let deadline = start + std::time::Duration::from_millis(150);
+        let out = shrunk(events, &|| std::time::Instant::now() >= deadline);
+        assert!(
+            start.elapsed() < std::time::Duration::from_millis(800),
+            "{:?}",
+            start.elapsed()
+        );
+        let Event::Posted { text, .. } = fit_event(out[4].clone()).unwrap() else {
+            panic!("posted event");
+        };
+        assert_eq!(text, "[Image not shown: too large to share]");
     }
 
     #[test]
