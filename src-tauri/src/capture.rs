@@ -769,11 +769,23 @@ mod tests {
         fs::write(&txt, TWO_PAGES).unwrap();
         let broken = d.path().join("broken.pdf");
         fs::write(&broken, "not a pdf").unwrap();
+        // A link named .pdf to a file that isn't one (here holding PDF bytes, so only the name check stops it).
+        let link = d.path().join("link.pdf");
+        std::os::unix::fs::symlink(&txt, &link).unwrap();
+        // A relative path that does lead to the real PDF from here.
+        let depth = std::env::current_dir().unwrap().components().count() - 1;
+        let relative = PathBuf::from("../".repeat(depth)).join(pdf.strip_prefix("/").unwrap());
+        assert_eq!(
+            fs::canonicalize(&relative).unwrap(),
+            fs::canonicalize(&pdf).unwrap()
+        );
         for f in [
             txt,
             d.path().join("gone.pdf"),
             broken,
             d.path().to_path_buf(),
+            link,
+            relative,
         ] {
             assert!(
                 pdf_pages_in(&f, 0, 1, root.path(), PNG_MAX).is_err(),
