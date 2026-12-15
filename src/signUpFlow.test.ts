@@ -51,6 +51,13 @@ describe('hosted email sign-in', () => {
     const production = 'https://accounts.example.test/oauth-consent?client_id=desktop&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A50999%2Fcallback';
     expect(resumeUrl(production, 'https://clerk.example.test', 'desktop')).toBe(production);
   });
+  it("resumes the iPhone app's sign-in, which shares the client and returns to its own URL scheme", () => {
+    const issuer = 'https://accepted-rattler-8017.clerk.accounts.dev';
+    const ios = `${issuer}/oauth/authorize?client_id=desktop&response_type=code&redirect_uri=is.yoke.ios%3A%2Foauth%2Fcallback&state=s`;
+    expect(resumeUrl(ios, issuer, 'desktop')).toBe(ios);
+    for (const url of [ios.replace('is.yoke.ios', 'is.yoke.evil'), ios.replace('%2Foauth%2Fcallback', '%2Fother'), ios.replace('is.yoke.ios%3A', 'is.yoke.ios%3A%2F%2Fevil.test')])
+      expect(() => resumeUrl(url, issuer, 'desktop'), url).toThrow('invalid_resume');
+  });
   it('refuses every other resume target, so the page is not an open redirect', () => {
     const issuer = 'https://accepted-rattler-8017.clerk.accounts.dev';
     const consent = 'https://accepted-rattler-8017.accounts.dev/oauth-consent?client_id=desktop&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A50999%2Fcallback';
