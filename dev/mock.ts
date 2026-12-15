@@ -80,6 +80,8 @@ const savedAccounts: Record<string, unknown>[] = params.has("accounts")
       mockAccount("claude-default", "claude", "This Mac's Claude login", { email: "me@example.com", meter: meterOf(limitPct, 81), spend: spendOf }),
       ...(params.has("solo") ? [] : [mockAccount("01jwork", "claude", "work@example.com", { email: "work@example.com", meter: meterOf(12, 34), spend: params.has("spend") ? { used_percent: null, as_of: Math.floor(Date.now() / 1000) } : null })]),
       mockAccount("codex-default", "codex", "This Mac's Codex login"),
+      // `&dup`: a second sign-in to this Mac's login, flagged as a likely duplicate.
+      ...(params.has("dup") ? [mockAccount("01jdup", "claude", "Personal Max", { email: "me@example.com", duplicate_of: "This Mac's Claude login" })] : []),
     ]
   : [];
 // Updates: `?update=ready` (default), `?update=none` or `?update=error`; `?noauto=1` starts
@@ -1219,6 +1221,11 @@ mockIPC(async (cmd, args) => {
     case "set_auto_update":
       localStorage.setItem(AUTO_KEY, a.on ? "on" : "off");
       return a.on;
+    case "account_keep_duplicate": {
+      const acc = savedAccounts.find((x) => x.id === a.id);
+      if (acc) acc.duplicate_of = null;
+      return null;
+    }
     // Accounts: `dev/accounts.local.json` (a real `yoke-live accounts`, not in git), else none.
     case "accounts_list": {
       const r = await fetch(`/dev/accounts.local.json?t=${Date.now()}`).catch(() => null);

@@ -69,6 +69,20 @@ describe("accountsSection", () => {
     await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Added a status line to /a/w/settings.json."));
   });
 
+  it("warns about a likely duplicate and keeps it on request", async () => {
+    const list: AccountView[] = [base, { ...base, id: "d", label: "Personal Max", dir: "/a/d", duplicate_of: "This Mac's Claude login" }];
+    const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
+    const el = accountsSection(call, () => 1_000_000);
+    await vi.waitFor(() => expect(el.querySelectorAll(".account").length).toBe(2));
+    const [mine, dup] = [...el.querySelectorAll(".account")];
+    expect(mine.querySelector(".warn")).toBeNull();
+    expect(dup.querySelector(".warn")?.textContent).toBe("Looks like a duplicate of This Mac's Claude login.");
+    expect([...dup.querySelectorAll("button")].map((b) => b.textContent)).toContain("Remove");
+    [...dup.querySelectorAll("button")].find((b) => b.textContent === "Keep both")!.click();
+    await vi.waitFor(() => expect((call as unknown as { mock: { calls: unknown[][] } }).mock.calls).toContainEqual(["account_keep_duplicate", { id: "d" }]));
+    await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Kept Personal Max."));
+  });
+
   it("accepts a folder's new login from its warning", async () => {
     const list: AccountView[] = [{ ...base, email: "x@y.z", warning: "This folder now logs in as x@y.z, not me@example.com." }];
     const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
