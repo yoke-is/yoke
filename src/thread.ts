@@ -29,6 +29,9 @@ export type ChatEvent =
   | { type: "posted"; id: string; at: number; file: string; text: string }
   /** A line of an @-bot exchange over Plow: the message ("me"), a reply ("bot"), or a status "note". */
   | { type: "bot"; id: string; at: number; alias: string; role: "me" | "bot" | "note"; from: string; text: string; author?: Author }
+  /** The host typed `text` into `cook`'s live session mid-task instead of queueing it; no answer is
+   *  awaited. `entered`: false when Enter didn't go through, leaving the line in the agent's input. */
+  | { type: "steered"; id: string; at: number; text: string; to: string; label: string; cook: string; entered: boolean; author?: Author }
   /** The human cancelled message `id` before it was answered. */
   | { type: "cancelled"; id: string; at: number };
 
@@ -63,6 +66,8 @@ export interface Turn {
   posted?: boolean;
   /** Cancelled by the human before an answer came. */
   cancelled?: boolean;
+  /** Typed into the cook's live session mid-task: "entered", or "typed" when Enter didn't go through. */
+  steered?: "entered" | "typed";
 }
 
 /** Whether `viewer` wrote the turn, so it is drawn as "me". */
@@ -109,6 +114,9 @@ export function turns(events: ChatEvent[]): Turn[] {
       const t: Turn = { id: e.id, at: e.at, text: e.text, to: "", label: `@${e.alias}`, replies: [], answered: true, bot: e.alias, author: e.author ?? HOST };
       byId.set(e.id, t);
       out.push(t);
+    } else if (e.type === "steered") {
+      // No ticket, so no report: nothing waits on an answer.
+      out.push({ id: e.id, at: e.at, text: e.text, to: e.to, label: e.label, cook: e.cook, replies: [], answered: true, steered: e.entered ? "entered" : "typed", author: e.author ?? HOST });
     } else if (e.type === "posted") {
       const reply = { at: e.at, text: e.text, isFinal: true };
       out.push({ id: e.id, at: e.at, text: "", to: "", label: "", replies: [reply], answered: true, posted: true, author: HOST });

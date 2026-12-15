@@ -3,7 +3,7 @@ import { notePlace } from "./nav";
 import { limitBar, watchLimits } from "./components/limitBanner";
 import { installCommandPalette } from "./commandPalette";
 import { watchRelay, watchRooms } from "./room";
-import { call, loadProjects, onRender, refreshProject, selectedProject, state, type GuestView } from "./app";
+import { call, loadProjects, onRender, refreshProject, selectedProject, setMode, state, type GuestView } from "./app";
 import { becomeGuest, watchGuest, watchJoinLinks, welcome } from "./guest";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
 import { button, h, keepingFocus } from "./dom";
@@ -15,6 +15,7 @@ import { deployView } from "./components/deployView";
 import { shippedView } from "./components/shippedView";
 import { boardView } from "./components/boardView";
 import { leaveMemory, memoryView } from "./components/memoryView";
+import { leaveLibrary, libraryView } from "./components/libraryView";
 import { chatView, dropScrollers, tickClocks } from "./components/chatView";
 import { chatHidden } from "./components/readAloudSwitch";
 import { composerShown, dropComposers } from "./components/composer";
@@ -111,12 +112,14 @@ function draw(top: HTMLElement[]) {
       "main",
       { class: "empty" },
       h("p", {}, state.loaded ? "No projects." : "Loading…"),
+      state.loaded && state.role !== "guest" ? button("Add project", () => setMode({ kind: "add" }), "btn primary") : null,
       // The way back to installing tools and opening a first kitchen.
       state.loaded ? button("Host setup", () => void startSetup(), "link") : null,
     );
   else if (state.view === "deploy" && state.role !== "guest") main = deployView(p);
-  else if (state.view === "shipped" && state.role !== "guest") main = shippedView();
+  else if (state.view === "shipped" && state.role !== "guest") main = shippedView(p);
   else if (state.view === "board") main = boardView(p);
+  else if (state.view === "library" && state.role !== "guest") main = libraryView(p);
   else if (state.view === "memory" && state.role !== "guest") main = memoryView(p);
   else main = chatView(p);
   // Replies queued for reading aloud belong to the chat on screen; any other view drops them.
@@ -129,6 +132,7 @@ function draw(top: HTMLElement[]) {
   // The board polls bd only while it's on screen.
   if (!main.classList.contains("board") && !panel?.classList.contains("task-panel")) stopBoard();
   if (!main.classList.contains("memory")) leaveMemory();
+  if (!main.classList.contains("library")) leaveLibrary();
   if (state.mode.kind !== "kitchens") stopKitchens();
   const ids = new Set(state.projects.map((x) => x.id));
   dropComposers(ids);
