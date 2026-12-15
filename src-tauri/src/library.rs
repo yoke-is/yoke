@@ -289,10 +289,9 @@ impl Library {
 
     /// An item's media type and saved bytes.
     pub fn bytes(&self, item: &str) -> io::Result<(String, Vec<u8>)> {
-        let found = {
-            let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            self.read()?.items.into_iter().find(|i| i.id == item)
-        };
+        // Held through the read: an edit deletes a text item's old file once the index names the new.
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let found = self.read()?.items.into_iter().find(|i| i.id == item);
         let found = found.ok_or_else(|| not_found(item))?;
         let file = found
             .file

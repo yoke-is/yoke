@@ -1085,8 +1085,7 @@ impl HostRoom {
         }
         let by = self
             .member(member)
-            .map(|m| m.name.clone())
-            .unwrap_or_default();
+            .map_or_else(|| member.to_string(), |m| m.name.clone());
         match ask {
             Ask::List {} => Ok((
                 Reply::Items {
