@@ -170,6 +170,12 @@ describe('automatic first project organization', () => {
     expect(await ensureOrganization(racing(b, after))).toBe('org_a');
     expect(a.destroy).not.toHaveBeenCalled(); expect(b.destroy).toHaveBeenCalledTimes(1);
   });
+  it('breaks a tie by plain code-point order, as the relay does, in any locale', async () => {
+    for (const [after, first] of [[[own('org_2aB', 1000), own('org_2Ab', 1000)], 'org_2Ab'], [[own('org_b', 1000), own('org_aa', 1000)], 'org_aa']] as const) {
+      const mine = { id: 'org_mine', destroy: vi.fn() };
+      expect(await ensureOrganization(racing(mine, [...after, own('org_mine', 2000)]))).toBe(first);
+    }
+  });
   it('only weighs Yoke-made organizations the person runs, and still goes on if the take-back fails', async () => {
     const mine = { id: 'org_mine', destroy: vi.fn().mockRejectedValue(new Error('forbidden')) };
     const theirs = { role: 'org:member', organization: { id: 'org_company', name: 'Yoke project', createdAt: new Date(10) } };
