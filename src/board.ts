@@ -65,7 +65,7 @@ import { parseMarkdown, type Inline } from "./markdown";
 import { messageImage } from "./components/messageImage";
 import { messageReferences } from "./components/messageReference";
 import { memoryReferences } from "./components/memoryReference";
-import { decorateMessageReferences } from "./components/messageReference";
+import { decorateMessageReferences, messagePill } from "./components/messageReference";
 import { taskMedia, type TaskMedia } from "./taskMediaLogic";
 import { pageSummary } from "./pageMediaLogic";
 import { connectionsRunning } from "./stopSignal";
@@ -1407,8 +1407,9 @@ class Board {
           { class: "mentions-list" },
           ...found.map((m) => {
             const expanded = this.expandedMentions.has(m.key);
-            const jump = h("button", { type: "button", class: "mention-jump", "data-msg": m.key, title: "Show in chat", "aria-label": `Show ${m.who}'s message in chat` }, "msg");
-            jump.addEventListener("click", () => this.links.show(m.key));
+            const jump = messagePill(m.key, (key) => this.links.show(key));
+            jump.classList.add("mention-jump");
+            jump.dataset.msg = m.key;
             const snippet = h("span", { class: "snippet" }, ...pills(m.parts));
             const bodyId = `mention-${encodeURIComponent(id)}-${encodeURIComponent(m.key)}`;
             const item = h("button", { type: "button", class: "mention-expand", "data-msg": m.key, "aria-expanded": String(expanded), "aria-label": `Message from ${m.who}: ${snippet.textContent}`, "aria-controls": bodyId }, snippet);
