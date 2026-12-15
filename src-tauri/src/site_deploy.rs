@@ -49,8 +49,8 @@ const WEB: [&str; 14] = [
 ];
 
 /// Left out of every site, by name: private keys, certificates, keystores, password databases,
-/// SSH keys, files named as secrets or credentials, and source maps (which can carry the
-/// project's source). Anything else in the site folder is sent.
+/// SSH keys, files named as secrets or credentials, and separate source-map files (which can
+/// carry the project's source). Anything else in the site folder is sent.
 fn secret(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     let stem = lower.split('.').next().unwrap_or("");
@@ -63,7 +63,10 @@ fn secret(name: &str) -> bool {
         ".jks",
         ".keystore",
         ".kdbx",
-        ".map",
+        ".js.map",
+        ".mjs.map",
+        ".cjs.map",
+        ".css.map",
     ]
     .iter()
     .any(|e| lower.ends_with(e))
@@ -484,6 +487,7 @@ mod tests {
             ("credentials.csv", "a,b"),
             ("secrets.json.bak", "{}"),
             ("assets/app.js.map", "{}"),
+            ("world.map", "kept"),
             ("node_modules/x/index.js", "x"),
         ]);
         #[cfg(unix)]
@@ -503,7 +507,8 @@ mod tests {
                 "/assets/app.js",
                 "/env.js",
                 "/environment.html",
-                "/index.html"
+                "/index.html",
+                "/world.map"
             ]
         );
     }
