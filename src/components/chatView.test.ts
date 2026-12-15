@@ -318,8 +318,10 @@ describe("a project with an empty chat", () => {
     const labels = () => [...start()!.querySelectorAll("button")].map((b) => b.textContent);
     expect(start()?.querySelector("h2")?.textContent).toBe("Ask the Concierge for something");
     expect(labels()).toEqual(["Add agent"]);
+    expect(start()?.querySelector("p")?.textContent).toBe("Type below, or bring in agents.");
     (app.state as { relayUp?: boolean }).relayUp = true;
     expect(labels()).toEqual(["Add agent", "Invite people"]);
+    expect(start()?.querySelector("p")?.textContent).toBe("Type below, or bring in agents and people.");
     Object.assign(app.state, { role: "guest", joined: { room: "r", name: "Sam", access: "member", admitted: true, outbox: [] } });
     expect(start()).toBeNull();
     Object.assign(app.state, { role: "host", joined: undefined });

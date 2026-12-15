@@ -452,7 +452,7 @@ function startHere(p: Project): HTMLElement | null {
     "div",
     { class: "chat-start" },
     h("h2", {}, `Ask ${p.chief?.trim() || "the Concierge"} for something`),
-    h("p", { class: "muted" }, "Type below, or bring in agents and people."),
+    h("p", { class: "muted" }, state.relayUp ? "Type below, or bring in agents and people." : "Type below, or bring in agents."),
     h(
       "div",
       { class: "actions" },

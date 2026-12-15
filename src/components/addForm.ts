@@ -15,10 +15,14 @@ export function addForm(): HTMLElement {
   );
   const errors = h("ul", { class: "errors" });
   const submit = h("button", { type: "submit", class: "btn primary" }, "Add project");
-  // Preparing the swarm can take a while; show it, and don't add the same project twice.
+  const cancel = button("Cancel", () => setMode({ kind: "view" }), "btn");
+  // Preparing the swarm can take a while and can't be stopped: show it, keep the form as it was
+  // sent, and don't add the same project twice.
   const busy = (on: boolean) => {
-    submit.disabled = on;
+    submit.disabled = cancel.disabled = on;
     submit.textContent = on ? "Adding…" : "Add project";
+    for (const field of [name, folder, host]) field.readOnly = on;
+    pick.disabled = on || isRemote(host.value);
     form.setAttribute("aria-busy", String(on));
   };
 
@@ -53,7 +57,7 @@ export function addForm(): HTMLElement {
         "div",
         { class: "actions" },
         submit,
-        button("Cancel", () => setMode({ kind: "view" }), "btn"),
+        cancel,
       ),
     ),
     controlContext("Form for adding a project: name, Mac and folder; its own swarm is prepared automatically"),
