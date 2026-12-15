@@ -1,0 +1,242 @@
+import { env } from "cloudflare:test";
+import { importPKCS8, SignJWT } from "jose";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import worker, { type Env } from "../src/index";
+import { REPORT_URL, MAX_BODY_BYTES, MAX_BUNDLE_BYTES, MAX_FILES, extension, parseBundle, scriptName, typeOf } from "../src/deploy";
+
+const API = "https://cf.test/client/v4";
+const ACCOUNT = "acct123";
+let settings: Env;
+let subject: string;
+let bearer: string;
+let user = 0;
+let calls: { method: string; path: string; auth: string; body: unknown }[];
+let fail: ((path: string, method: string) => number | null) | null;
+let buckets: ((hashes: string[]) => string[][]) | null;
+let limited: string[];
+let allow: boolean;
+
+const b64 = (s: string) => btoa(s);
+const site = (extra: { path: string; data: string }[] = []) => ({ files: [{ path: "/index.html", data: b64("<h1>hi</h1>") }, ...extra] });
+
+beforeEach(async () => {
+  calls = [];
+  fail = null;
+  buckets = null;
+  limited = [];
+  allow = true;
+  subject = `user_deploy${user++}`;
+  settings = {
+    ...env,
+    DEPLOY_ENABLED: "1",
+    DEPLOY_ALLOWED_USERS: `user_other, ${subject}`,
+    CLOUDFLARE_ACCOUNT_ID: ACCOUNT,
+    CLOUDFLARE_DEPLOY_TOKEN: "cf_test_token",
+    CLOUDFLARE_API_URL: API,
+    ROOMS_RL: { limit: async ({ key }: { key: string }) => { limited.push(key); return { success: allow }; } },
+  } as Env;
+  bearer = await new SignJWT({ client_id: env.CLERK_AUDIENCE })
+    .setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
+    .setSubject(subject).setIssuer(env.CLERK_ISSUER).setExpirationTime("1h")
+    .sign(await importPKCS8(env.TEST_JWT_PRIVATE, "RS256"));
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = new URL(typeof input === "string" ? input : (input as Request).url);
+    const path = url.pathname.replace("/client/v4", "") + url.search;
+    const method = init?.method ?? "GET";
+    const auth = new Headers(init?.headers).get("authorization") ?? "";
+    let body: unknown = init?.body;
+    if (typeof body === "string") body = JSON.parse(body);
+    else if (body instanceof FormData) {
+      const form = body;
+      body = Object.fromEntries([...form.keys()].map((k) => {
+        const v = form.get(k);
+        return [k, k === "metadata" ? JSON.parse(String(v)) : path.includes("/workers/assets/upload") ? (v as unknown as Blob).type : k === "index.js" ? v : true];
+      }));
+    }
+    calls.push({ method, path, auth, body });
+    const status = fail?.(path, method);
+    if (status) return Response.json({ success: false, errors: [{ code: 10007 }] }, { status });
+    const ok = (result: unknown) => Response.json({ success: true, result });
+    if (path.endsWith("/assets-upload-session")) {
+      const manifest = (body as { manifest: Record<string, { hash: string }> }).manifest;
+      const hashes = Object.values(manifest).map((m) => m.hash);
+      return ok({ jwt: "upload-jwt", buckets: buckets ? buckets(hashes) : [hashes] });
+    }
+    if (path.includes("/workers/assets/upload")) {
+      // Cloudflare answers the completion token only for the upload that finishes the set.
+      const last = calls.filter((c) => c.path.includes("/workers/assets/upload")).length === (buckets ? buckets(["a", "b"]).length : 1);
+      return ok(last ? { jwt: "completion-jwt" } : null);
+    }
+    if (path === `/accounts/${ACCOUNT}/workers/subdomain`) return ok({ subdomain: "yoke-acct" });
+    return ok(null);
+  });
+});
+
+afterEach(() => vi.restoreAllMocks());
+
+function call(method: string, project: string, body?: unknown, auth: string | null = bearer, length?: string | null) {
+  const text = body === undefined ? undefined : JSON.stringify(body);
+  const headers: Record<string, string> = { ...(auth === null ? {} : { authorization: `Bearer ${auth}` }), "content-type": "application/json" };
+  if (text !== undefined && length !== null) headers["content-length"] = length ?? String(new TextEncoder().encode(text).length);
+  return worker.fetch(new Request(`https://relay.test/api/deploys/${project}`, { method, headers, ...(text === undefined ? {} : { body: text }) }), settings);
+}
+
+const metadataOf = () => (calls.find((c) => c.method === "PUT")!.body as { metadata: { assets: { jwt: string } } }).metadata;
+
+describe("POST /api/deploys/<project>", () => {
+  it("uploads the site as a ydp- Worker with its assets and answers its workers.dev URL", async () => {
+    const res = await call("POST", "proj_1", site([{ path: "/app.js", data: b64("console.log(1)") }]));
+    expect(res.status).toBe(200);
+    const name = await scriptName(subject, "proj_1");
+    expect(name).toMatch(/^ydp-[0-9a-f]{20}$/);
+    expect(await res.json()).toEqual({ url: `https://${name}.yoke-acct.workers.dev` });
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+      `POST /accounts/${ACCOUNT}/workers/scripts/${name}/assets-upload-session`,
+      `POST /accounts/${ACCOUNT}/workers/assets/upload?base64=true`,
+      `PUT /accounts/${ACCOUNT}/workers/scripts/${name}`,
+      `POST /accounts/${ACCOUNT}/workers/scripts/${name}/subdomain`,
+      `GET /accounts/${ACCOUNT}/workers/subdomain`,
+    ]);
+    // The upload is authorized by the session's JWT; every other call by the account token.
+    expect(calls.map((c) => c.auth)).toEqual(["Bearer cf_test_token", "Bearer upload-jwt", "Bearer cf_test_token", "Bearer cf_test_token", "Bearer cf_test_token"]);
+    const manifest = (calls[0]!.body as { manifest: Record<string, { size: number }> }).manifest;
+    expect(Object.keys(manifest).sort()).toEqual(["/app.js", "/index.html"]);
+    expect(manifest["/index.html"]!.size).toBe(11);
+    const { metadata } = calls[2]!.body as { metadata: Record<string, unknown> };
+    expect(Object.keys(calls[2]!.body as object)).toEqual(["metadata", "index.js"]);
+    expect(metadata).toMatchObject({
+      main_module: "index.js",
+      bindings: [{ type: "assets", name: "ASSETS" }],
+      // The Worker runs before assets are served, so every page carries Yoke's headers.
+      assets: { jwt: "completion-jwt", config: { run_worker_first: true } },
+    });
+    // The hosting Worker keeps pages out of search and says where to report them.
+    const put = calls.find((c) => c.method === "PUT")!;
+    const module = await ((put.body as Record<string, Blob>)["index.js"]!).text();
+    expect(module).toContain('out.headers.set("x-robots-tag", "noindex")');
+    expect(module).toContain(`out.headers.append("link", '<${REPORT_URL}>; rel="report"')`);
+    expect(module).toContain("new HTMLRewriter().onDocument({ end(end) { end.append(FOOTER");
+    expect(module).toContain("res.status !== 206");
+    expect(module).toContain("display:block !important");
+    expect(module).toContain(`href=\\"${REPORT_URL}\\"`);
+    expect(module).toContain("Report abuse");
+  });
+
+  it("gives each person and project its own Worker, never one named by the request", async () => {
+    const a = await scriptName("user_a", "p"), b = await scriptName("user_b", "p"), c = await scriptName("user_a", "q");
+    expect(new Set([a, b, c]).size).toBe(3);
+    expect((await call("POST", "yoke-relay", site())).status).toBe(200);
+    expect(calls.every((c) => !/scripts\/yoke-relay/.test(c.path))).toBe(true);
+    for (const bad of ["..", "a/b", "x".repeat(65), "a%2Fb"]) expect((await call("POST", bad, site())).status).toBe(404);
+  });
+
+  it("refuses unsigned callers, people not on the allowlist, and every caller while switched off", async () => {
+    expect((await call("POST", "p", site(), null)).status).toBe(401);
+    expect((await call("POST", "p", site(), "forged")).status).toBe(401);
+    settings.DEPLOY_ALLOWED_USERS = "user_other";
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const refused = await call("POST", "p", site());
+    expect(refused.status).toBe(403);
+    // The verified id is logged so it can be added, and never answered.
+    expect(log).toHaveBeenCalledWith("deploy refused: not on the allowlist", JSON.stringify({ user: subject }));
+    expect(await refused.text()).not.toContain(subject);
+    // Refused even while deploys are off, or with no allowlist at all, so the first try still logs.
+    settings.DEPLOY_ENABLED = "0";
+    settings.DEPLOY_ALLOWED_USERS = undefined;
+    expect((await call("POST", "p", site())).status).toBe(403);
+    expect(log).toHaveBeenCalledTimes(2);
+    log.mockRestore();
+    settings.DEPLOY_ENABLED = "1";
+    settings.DEPLOY_ALLOWED_USERS = subject;
+    settings.DEPLOY_ENABLED = "0";
+    expect((await call("POST", "p", site())).status).toBe(503);
+    settings.DEPLOY_ENABLED = "1";
+    settings.CLOUDFLARE_DEPLOY_TOKEN = undefined;
+    expect((await call("POST", "p", site())).status).toBe(503);
+    expect(calls).toEqual([]);
+    expect((await call("GET", "p")).status).toBe(405);
+  });
+
+  it("refuses bad bundles before calling Cloudflare, naming the file it couldn't take", async () => {
+    expect((await call("POST", "p", { files: [] })).status).toBe(400);
+    expect(await (await call("POST", "p", { files: [{ path: "/a.html", data: b64("x") }] })).json()).toEqual({ error: "no_index_html" });
+    const traversal = await call("POST", "p", site([{ path: "/../etc", data: b64("x") }]));
+    expect([traversal.status, await traversal.json()]).toEqual([400, { error: "invalid_path", path: "/../etc" }]);
+    expect(await (await call("POST", "p", site([{ path: "/my image.png", data: b64("x") }]))).json()).toEqual({ error: "invalid_path", path: "/my image.png" });
+    expect((await call("POST", "p", site([{ path: "/index.html", data: b64("dup") }]))).status).toBe(400);
+    // Only canonical, padded base64: what Cloudflare hashes is exactly what was checked.
+    for (const data of ["!!not base64", "aGk", "aG\nk=", "aGk=="]) {
+      expect(await (await call("POST", "p", site([{ path: "/x.js", data }]))).json()).toEqual({ error: "invalid_data", path: "/x.js" });
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it("caps the number of files and the bundle's size", async () => {
+    const many = { files: Array.from({ length: MAX_FILES + 1 }, (_, i) => ({ path: i ? `/f${i}.txt` : "/index.html", data: "" })) };
+    expect(await parseBundle(many)).toEqual({ error: "too_many_files", status: 413 });
+    const half = "A".repeat(Math.ceil(MAX_BUNDLE_BYTES / 2 / 3) * 4 + 4);
+    expect(await parseBundle(site([{ path: "/a.bin", data: half }, { path: "/b.bin", data: half }]))).toEqual({ error: "bundle_too_large", status: 413 });
+    expect("error" in (await parseBundle(site([{ path: "/a.bin", data: half }])))).toBe(false);
+  });
+
+  it("types each file by its last segment's extension, and nothing else", () => {
+    expect([extension("/a/b.HTML"), extension("/v1.2/readme"), extension("/assets.d/LICENSE"), extension("/x.tar.gz"), extension("/.htaccess"), extension("/a/.css")]).toEqual(["HTML", "", "", "gz", "", ""]);
+    expect([typeOf("HTML"), typeOf("css"), typeOf(""), typeOf("unknown")]).toEqual(["text/html", "text/css", "application/octet-stream", "application/octet-stream"]);
+    for (const inherited of ["constructor", "toString", "valueOf", "__proto__"]) expect(typeOf(inherited)).toBe("application/octet-stream");
+  });
+
+  it("refuses an oversized or unsized body before reading it", async () => {
+    for (const odd of ["-1", "", "0x10", "1e3"]) expect((await call("POST", "p", site(), bearer, odd)).status).toBe(411);
+    // A full bundle's JSON fits the cap: every file at the longest path, all bytes as base64.
+    const frame = JSON.stringify({ files: Array.from({ length: MAX_FILES }, (_, i) => ({ path: `/${String(i).padStart(511, "a")}`, data: "" })) });
+    expect(frame.length + Math.ceil(MAX_BUNDLE_BYTES / 3) * 4).toBeLessThanOrEqual(MAX_BODY_BYTES);
+    expect((await call("POST", "p", site(), bearer, String(MAX_BODY_BYTES + 1))).status).toBe(413);
+    expect((await call("POST", "p", site(), bearer, null)).status).toBe(411);
+    expect(calls).toEqual([]);
+  });
+
+  it("uses the session's token as the completion when Cloudflare already has every file", async () => {
+    buckets = () => [];
+    expect((await call("POST", "p", site())).status).toBe(200);
+    expect(calls.some((c) => c.path.includes("/workers/assets/upload"))).toBe(false);
+    expect(metadataOf().assets.jwt).toBe("upload-jwt");
+  });
+
+  it("uploads each bucket and takes the completion token from the last", async () => {
+    buckets = (h) => [[h[0]!], h.slice(1)];
+    expect((await call("POST", "p", site([{ path: "/a.css", data: b64("a{}") }]))).status).toBe(200);
+    const parts = calls.filter((c) => c.path.includes("/workers/assets/upload"));
+    expect(parts.length).toBe(2);
+    // Each part carries its file's type, which is what Cloudflare serves it as.
+    expect(parts.flatMap((c) => Object.values(c.body as object)).sort()).toEqual(["text/css", "text/html"]);
+    expect(metadataOf().assets.jwt).toBe("completion-jwt");
+  });
+
+  it("limits deploys per person", async () => {
+    allow = false;
+    expect((await call("POST", "p", site())).status).toBe(429);
+    expect(limited).toEqual([`deploy:${subject}`]);
+    expect(calls).toEqual([]);
+  });
+
+  it("answers 502 without Cloudflare's details when an upload fails", async () => {
+    for (const step of ["/assets-upload-session", "/workers/assets/upload", "/scripts/ydp-", "/subdomain"]) {
+      calls = [];
+      fail = (path, method) => (path.includes(step) && (step !== "/scripts/ydp-" || method === "PUT") ? 500 : null);
+      const res = await call("POST", "p", site());
+      expect([step, res.status, await res.json()]).toEqual([step, 502, { error: "cloudflare_failed" }]);
+    }
+  });
+});
+
+describe("DELETE /api/deploys/<project>", () => {
+  it("deletes that person's Worker for the project, and treats one already gone as done", async () => {
+    const name = await scriptName(subject, "p");
+    expect((await call("DELETE", "p")).status).toBe(200);
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([`DELETE /accounts/${ACCOUNT}/workers/scripts/${name}?force=true`]);
+    fail = () => 404;
+    expect((await call("DELETE", "p")).status).toBe(200);
+    fail = () => 500;
+    expect((await call("DELETE", "p")).status).toBe(502);
+  });
+});

@@ -969,6 +969,38 @@ describe("Push to talk", () => {
     expect(sent).toEqual(["typed by hand"]);
   });
 
+  it("a hold that hears nothing doesn't resend words a failed send handed back", async () => {
+    const fb = fakeBackend();
+    const attempts: string[] = [];
+    const c = new VoiceController({
+      backend: fb.backend,
+      send: (t) => {
+        attempts.push(t);
+        return Promise.reject(new Error("kitchen reply unreadable"));
+      },
+      prefs: prefs("ptt"),
+    });
+    await c.init();
+    await flush();
+    c.typed("https://chief.bot/shared/capture/e123");
+    c.sendNow();
+    await flush();
+    expect(c.view().draft).toBe("https://chief.bot/shared/capture/e123");
+    // ⌘ is also every shortcut's modifier: each quick ⌘-press is a hold that hears nothing.
+    for (let i = 0; i < 3; i++) {
+      c.pttDown();
+      await flush();
+      c.pttUp();
+      await flush();
+      fb.emit({ type: "final", text: "" });
+      await flush();
+      await flush();
+    }
+    expect(attempts).toHaveLength(1);
+    expect(c.view().draft).toBe("https://chief.bot/shared/capture/e123");
+    expect(fb.logged).toContain("ptt-skipped-handed-back");
+  });
+
   /** One hold that hears `words`, released; returns once the release has settled. */
   async function holdSaying(c: VoiceController, fb: ReturnType<typeof fakeBackend>, words: string, advance: (ms: number) => void, ms = 1_500) {
     c.pttDown();

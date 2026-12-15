@@ -35,10 +35,12 @@ pub struct Part {
     pub data: String,
 }
 
-/// A part the host took in, and the member it came from.
+/// A part the host took in, the member it came from, and that member's role: the window
+/// puts back what a Collaborator deleted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Incoming {
     pub from: String,
+    pub role: crate::room::RoomRole,
     #[serde(flatten)]
     pub part: Part,
 }

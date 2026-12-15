@@ -8,8 +8,9 @@
 //! Nothing runs until a voiceprint exists: the model is downloaded at enrollment, and loaded the
 //! first time a segment needs scoring.
 
-use super::model::{self, Pinned};
+use super::model;
 use super::transcribe::{cached_or_build, SAMPLE_RATE};
+use crate::pinned::{self, Pinned};
 use serde::{Deserialize, Serialize};
 use sherpa_onnx::{SpeakerEmbeddingExtractor, SpeakerEmbeddingExtractorConfig};
 use std::io::Write;
@@ -143,13 +144,19 @@ pub fn ensure_model(root: &Path) -> Result<PathBuf, String> {
 
 pub(crate) fn ensure_model_from(root: &Path, base: &str) -> Result<PathBuf, String> {
     let path = model_path(root);
-    if model::check_pinned(&path, MODEL).is_ok() {
+    if pinned::check_pinned(&path, MODEL).is_ok() {
         return Ok(path);
     }
     std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
     let tmp = root.join(format!(".incomplete-speaker-{}", std::process::id()));
     let got = model::with_retry("voice model download", || {
-        model::download(&format!("{base}/{}", MODEL.name), &tmp, MODEL, &|_, _| {})
+        pinned::download(
+            &format!("{base}/{}", MODEL.name),
+            &tmp,
+            MODEL,
+            model::SERVER,
+            &|_, _| {},
+        )
     });
     if let Err(e) = got {
         let _ = std::fs::remove_file(&tmp);
@@ -184,7 +191,7 @@ pub fn shared_extractor(root: &Path) -> Result<Arc<Extractor>, String> {
     cached_or_build(&EXTRACTOR, || {
         let path = model_path(root);
         // A malformed .onnx aborts the process inside ONNX Runtime, so check before loading.
-        model::check_pinned(&path, MODEL)?;
+        pinned::check_pinned(&path, MODEL)?;
         let cfg = SpeakerEmbeddingExtractorConfig {
             model: Some(path.to_string_lossy().into_owned()),
             num_threads: 1,

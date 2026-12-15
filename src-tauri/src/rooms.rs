@@ -52,10 +52,10 @@ fn saved(
 }
 
 /// The error `create` gives when a saved room exists but can't be read.
-pub const UNREADABLE: &str = "this project's saved room couldn't be read";
+pub const UNREADABLE: &str = "this project's saved sharing couldn't be read";
 /// The error `create` gives when a saved room is on a relay this app no longer uses.
 pub const UNTRUSTED: &str =
-    "this project's saved room is on a server Yoke no longer uses, so it can't reopen";
+    "this project's sharing is on a server Yoke no longer uses, so it can't reopen";
 
 /// A live room's state, outbox and online flag.
 type LiveHandles = (Arc<Mutex<HostRoom>>, Sender<Frame>, Arc<AtomicBool>);
@@ -251,8 +251,8 @@ impl Rooms {
         }
         let base = self.relay.clone();
         let shown = self.threads.load(project).map_err(|e| e.to_string())?.len();
-        let org = signed_in_org()?;
-        let id = relay::create_project(&base, &relay::clerk_token(), &org)?;
+        let picked = signed_in_org()?;
+        let (id, org) = relay::share_project(&base, &relay::clerk_token(), picked.as_deref())?;
         let h = HostRoom::new(&self.dir, room::new_room(project, &base, &id, &org, shown))
             .map_err(|e| e.to_string())?;
         self.start(h);
@@ -413,15 +413,22 @@ impl Rooms {
     }
 
     /// A single-use invite link for the room (it carries the room key), opening on
-    /// `bead`'s card when given.
-    pub fn invite(&self, project: &str, bead: Option<&str>) -> Result<String, String> {
+    /// `bead`'s card when given, and naming the project `name` for the join page.
+    pub fn invite(
+        &self,
+        project: &str,
+        bead: Option<&str>,
+        role: crate::room::RoomRole,
+        name: Option<&str>,
+    ) -> Result<String, String> {
         if let Some(b) = bead {
             crate::beads::check_bead_id(b).map_err(|e| e.to_string())?;
         }
         self.with(project, |h, _, api| {
-            let link = api.invite().and_then(|(id, secret)| {
+            let link = api.invite(role).and_then(|(id, secret)| {
                 h.add_invite(&id);
                 room::invite_link_on(&h.room, &secret, bead)
+                    .map(|l| room::invite_link_named(l, name.unwrap_or_default()))
             });
             (link, Vec::new())
         })
@@ -492,18 +499,15 @@ fn shut_saved(dir: &Path, relay: &str, mut h: HostRoom) -> Result<(), String> {
     }
 }
 
-/// The organization the signed-in person picked at sign-in: a room belongs to one.
-fn signed_in_org() -> Result<String, String> {
+/// The organization the signed-in person picked at sign-in, if any; sharing makes them one otherwise.
+fn signed_in_org() -> Result<Option<String>, String> {
     org_of(crate::auth::person().map_err(|e| e.to_string())?)
 }
 
-/// Room creation requires the organization granted during OAuth consent.
-fn org_of(p: Option<crate::auth::Person>) -> Result<String, String> {
+fn org_of(p: Option<crate::auth::Person>) -> Result<Option<String>, String> {
     match p {
         None => Err("Sign in first to share this project.".into()),
-        Some(p) => p.org.filter(|o| !o.is_empty()).ok_or_else(|| {
-            "Project access isn't set up for this account yet. Choose Invite someone to this project to sign in again and set it up.".into()
-        }),
+        Some(p) => Ok(p.org.filter(|o| !o.is_empty())),
     }
 }
 
@@ -547,15 +551,13 @@ mod tests {
     }
 
     #[test]
-    fn sharing_requires_organization_grant_without_an_ask_owner_dead_end() {
-        assert_eq!(org_of(Some(person(Some("org_1")))).unwrap(), "org_1");
+    fn sharing_needs_a_sign_in_but_not_an_organization() {
+        assert_eq!(
+            org_of(Some(person(Some("org_1")))).unwrap().as_deref(),
+            Some("org_1")
+        );
         for org in [None, Some("")] {
-            let error = org_of(Some(person(org))).unwrap_err();
-            assert!(error.contains("sign in again"), "{error}");
-            assert!(
-                !error.contains("team") && !error.contains("owner"),
-                "{error}"
-            );
+            assert_eq!(org_of(Some(person(org))).unwrap(), None);
         }
         assert!(org_of(None).unwrap_err().contains("Sign in first"));
     }

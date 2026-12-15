@@ -55,12 +55,33 @@ export function notTakingTickets(a: Pick<AgentState, "blocked">): boolean {
   return !!a.blocked && /stopped picking up tickets/i.test(blockReason(a));
 }
 
-/** The row's second line for a held agent: what kitchen says is wrong. */
+/** Reasons the runtime gives for holding an agent, and what the row says instead: what is
+ *  wrong and the one thing to do, in a few words. The runtime's own text stays in `heldDetails`. */
+const HELD_PLAINLY: [RegExp, (m: RegExpExecArray) => string][] = [
+  [/needs approval:\s*(.*)$/is, (m) => (m[1].trim() ? `Needs your OK: ${m[1].trim()}` : "Needs your OK on its live screen")],
+  [/delivery mod|startup check-in|waiting at a popup/i, () => "Didn't finish starting: it may be waiting at a one-time prompt on its live screen"],
+  [/could not confirm delivery of ticket/i, () => "A ticket may not have reached it: check its live screen"],
+];
+
+/** The row's second line for a held agent: what is wrong, in plain words when Yoke knows the
+ *  reason, else kitchen's own. */
 export function heldLine(a: Pick<AgentState, "blocked">): string {
   if (!a.blocked) return "";
   const reason = inYokeWords(blockReason(a));
   if (notTakingTickets(a)) return `Not taking tickets: ${reason}`;
+  for (const [known, say] of HELD_PLAINLY) {
+    const m = known.exec(reason);
+    if (m) return say(m);
+  }
   return reason ? `Blocked: ${reason}` : "";
+}
+
+/** The runtime's own words behind a plain `heldLine`, for whoever wants them; empty when the
+ *  line already shows them. */
+export function heldDetails(a: Pick<AgentState, "blocked">): string {
+  const reason = inYokeWords(blockReason(a));
+  const line = heldLine(a);
+  return reason && line && !line.includes(reason) ? reason : "";
 }
 
 /** A ticket in progress or queued: retiring it now loses work. */
