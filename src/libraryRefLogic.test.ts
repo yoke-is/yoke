@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { libraryRef, libraryRefsIn, splitLibraryRefs, withLibraryRef } from "./libraryRefLogic";
+import { libraryRef, libraryRefsIn, refState, splitLibraryRefs, withLibraryRef } from "./libraryRefLogic";
 
 const A = "01JFAB12CD34EF56GH78JK90MN";
 const B = "01JFZZ12CD34EF56GH78JK90MN";
@@ -36,5 +36,22 @@ describe("withLibraryRef", () => {
     expect(withLibraryRef("Look at", libraryRef(A))).toBe(`Look at lib-${A} `);
     expect(withLibraryRef("Look at   ", libraryRef(A))).toBe(`Look at lib-${A} `);
     expect(withLibraryRef("Notes:\n", libraryRef(A))).toBe(`Notes:\nlib-${A} `);
+  });
+});
+
+describe("refState", () => {
+  const items = [{ id: A }];
+  it("finds a listed item", () => {
+    expect(refState(items, A, false)).toEqual({ kind: "found", item: items[0] });
+  });
+  it("waits while the list is read", () => {
+    expect(refState("loading", A, false)).toEqual({ kind: "loading" });
+  });
+  it("never calls an item removed when the list couldn't be read", () => {
+    expect(refState("error", A, true)).toEqual({ kind: "unknown" });
+  });
+  it("reads the list again before calling a missing item removed", () => {
+    expect(refState(items, B, false)).toEqual({ kind: "recheck" });
+    expect(refState(items, B, true)).toEqual({ kind: "removed" });
   });
 });

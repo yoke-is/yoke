@@ -15,11 +15,13 @@ export function libraryPill(project: string, id: string): HTMLElement {
     gone.dataset.libraryItem = id;
     return gone;
   }
-  const label = item === "loading" ? "Library item" : item.title;
-  const pill = button([icon(item === "loading" ? Library : KIND_ICON(item), 13), h("span", { class: "lib-pill-title" }, label)], () => openLibraryItem(project, id), "chip lib-pill");
+  // Not read yet, or the list couldn't be read: the Library page says which, and offers Try again.
+  const known = typeof item === "string" ? null : item;
+  const label = known ? known.title : "Library item";
+  const pill = button([icon(known ? KIND_ICON(known) : Library, 13), h("span", { class: "lib-pill-title" }, label)], () => openLibraryItem(project, id), "chip lib-pill");
   pill.dataset.libraryItem = id;
   pill.setAttribute("aria-label", `Open ${label} in the Library`);
-  pill.title = item === "loading" ? "Open in the Library." : `${item.title}\n${kindWord(item)}. Open in the Library.`;
+  pill.title = known ? `${known.title}\n${kindWord(known)}. Open in the Library.` : "Open in the Library.";
   // Inside a message bubble or a memory row, the click opens the item and nothing else.
   pill.addEventListener("pointerdown", (e) => e.stopPropagation());
   pill.addEventListener("click", (e) => e.stopPropagation());
@@ -32,7 +34,7 @@ export function libraryTitles(project: string, text: string): (HTMLElement | str
   return splitLibraryRefs(text).map((r) => {
     if (!r.item) return r.text;
     const item = libraryItem(project, r.item);
-    return h("span", { class: "lib-ref", "data-library-item": r.item }, item === null ? "Removed Library item" : item === "loading" ? "Library item" : item.title);
+    return h("span", { class: "lib-ref", "data-library-item": r.item }, item === null ? "Removed Library item" : typeof item === "string" ? "Library item" : item.title);
   });
 }
 

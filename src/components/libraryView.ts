@@ -9,7 +9,7 @@ import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
 import { clock, DENSITIES, kindWord, loadsContent, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, sizeLabel, webAddress, type Density, type LibraryItem } from "../libraryLogic";
 import { icon, iconButton, type Icon } from "./icons";
-import { libraryRef } from "../libraryRefLogic";
+import { libraryRef, refState } from "../libraryRefLogic";
 import { addLibraryRef } from "./composer";
 
 const DENSITY_KEY = "yoke.library.view";
@@ -348,15 +348,24 @@ function meta(i: LibraryItem): HTMLElement {
   return h("span", { class: "lib-meta" }, bits.join(" · "));
 }
 
-/** An item as its project's Library lists it: null once it's gone, "loading" until the list is read. */
-export function libraryItem(project: string, item: string): LibraryItem | null | "loading" {
+/** Items read again after missing from the list, by project and id. */
+const rechecked = new Set<string>();
+
+/** An item as its project's Library lists it: null once it's gone, "loading" until the list is
+ *  read, "unknown" when the list couldn't be read. */
+export function libraryItem(project: string, item: string): LibraryItem | null | "loading" | "unknown" {
   const s = shelf(project);
-  if (s.items === "loading") {
-    const p = state.projects.find((x) => x.id === project);
-    if (p) loadOnce(p);
+  const p = state.projects.find((x) => x.id === project);
+  const key = `${project}/${item}`;
+  const got = refState(Array.isArray(s.items) ? s.items : s.items === "loading" ? "loading" : "error", item, rechecked.has(key));
+  if (got.kind === "loading" && p) loadOnce(p);
+  // Added since the list was read (on another device, or by the core): read it again once.
+  if (got.kind === "recheck") {
+    rechecked.add(key);
+    if (p) void load(p);
     return "loading";
   }
-  return Array.isArray(s.items) ? (s.items.find((i) => i.id === item) ?? null) : null;
+  return got.kind === "found" ? got.item : got.kind === "removed" ? null : got.kind;
 }
 
 /** Shows the item in its project's Library, scrolled to and highlighted. */
@@ -365,7 +374,7 @@ export function openLibraryItem(project: string, item: string) {
   // A search that hides the item would make the click look like it did nothing.
   const f = fields.get(project);
   const i = libraryItem(project, item);
-  if (f && i && i !== "loading" && !matching([i], f.search.value).length) f.search.value = "";
+  if (f && i && typeof i !== "string" && !matching([i], f.search.value).length) f.search.value = "";
   setView("library");
 }
 
@@ -433,15 +442,17 @@ function card(p: Project, i: LibraryItem): HTMLElement {
   const title = i.url ? button(i.title, () => openLink(i.url!), "lib-name link") : h("span", { class: "lib-name" }, i.title);
   title.setAttribute("title", i.title);
   const on = focused?.project === p.id && focused.item === i.id;
+  // Dragged by its head (not the previews, whose controls need the pointer) into the message
+  // box or a memory's text, the item goes in as its reference.
+  const head = h("div", { class: "lib-item-head", draggable: "true" }, icon(KIND_ICON(i)), title, actions(p, i));
+  head.addEventListener("dragstart", (ev) => ev.dataTransfer?.setData("text/plain", libraryRef(i.id)));
   const li = h(
     "li",
-    { class: on ? "lib-item lib-focus" : "lib-item", "data-kind": i.kind, "data-item": i.id, draggable: "true" },
-    h("div", { class: "lib-item-head" }, icon(KIND_ICON(i)), title, actions(p, i)),
+    { class: on ? "lib-item lib-focus" : "lib-item", "data-kind": i.kind, "data-item": i.id },
+    head,
     density === "compact" ? meta(i) : h("div", { class: "lib-item-body" }, meta(i), i.kind === "text" || i.kind === "url" ? h("p", { class: "lib-excerpt" }, i.excerpt) : null),
     density === "expanded" ? preview(p, i) : null,
   );
-  // Dropped in the message box or a memory's text, the item goes in as its reference.
-  li.addEventListener("dragstart", (ev) => ev.dataTransfer?.setData("text/plain", libraryRef(i.id)));
   if (on && focused && !focused.scrolled) {
     focused.scrolled = true;
     requestAnimationFrame(() => li.isConnected && li.scrollIntoView({ block: "center" }));
