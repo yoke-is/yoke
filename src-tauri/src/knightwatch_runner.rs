@@ -27,9 +27,9 @@ const FILE: &str = "knightwatch-queue.json";
 pub struct Entry {
     pub job: Job,
     pub state: State,
-    /// The person asked for this one: it starts first, and without Automatic.
+    /// The project the person asked for this one in: it starts first, and without Automatic.
     #[serde(default)]
-    pub requested: bool,
+    pub requested: Option<String>,
 }
 
 /// One open PR and what its review here is doing: waiting, running, failed, or nothing now.
@@ -55,11 +55,11 @@ struct Open {
     automatic: bool,
 }
 
-/// What a pass read. `off` is every repository whose projects are all Off.
+/// What a pass read. `on` is the id of every project that exists and isn't Off.
 #[derive(Default)]
 struct Read {
     open: Vec<Open>,
-    off: BTreeSet<String>,
+    on: BTreeSet<String>,
 }
 
 /// The saved queue. A review left Running by a quit runs again; an unreadable file starts
@@ -176,10 +176,11 @@ impl Runner {
             }
             let (automatic, asked) = match read {
                 Ok(Some(read)) => {
-                    // Turned Off since it was asked for: forget it, so turning reviews back on
-                    // later doesn't start it.
+                    // Its project was removed or turned Off since: forget the request, so it
+                    // can't start later when a project on this repository is turned on.
                     entries.retain(|e| {
-                        !e.requested || e.state != State::Pending || !read.off.contains(&e.job.repo)
+                        let asked_in = e.requested.as_ref();
+                        e.state != State::Pending || asked_in.is_none_or(|id| read.on.contains(id))
                     });
                     merge(entries, read.open)
                 }
@@ -199,10 +200,10 @@ impl Runner {
                     .filter(|e| {
                         e.state == State::Pending
                             && (automatic.contains(&e.job.repo)
-                                || e.requested && asked.contains(&e.job.repo))
+                                || e.requested.is_some() && asked.contains(&e.job.repo))
                     })
                     // The oldest the person asked for, else the oldest.
-                    .min_by_key(|e| !e.requested)
+                    .min_by_key(|e| e.requested.is_none())
                     .map(|e| e.job.clone())
             })
             .flatten()
@@ -231,7 +232,7 @@ impl Runner {
                     job.repo,
                     job.pr,
                     job.head,
-                    if entries[i].requested {
+                    if entries[i].requested.is_some() {
                         "requested"
                     } else {
                         "Automatic"
@@ -274,13 +275,17 @@ impl Runner {
         };
         let automatic = repos(&|m| m == Mode::Automatic);
         let allowed = repos(&|m| m != Mode::Off);
-        let off = &repos(&|m| m == Mode::Off) - &allowed;
+        let on = projects
+            .iter()
+            .filter(|p| settings.mode(&p.id) != Mode::Off)
+            .map(|p| p.id.clone())
+            .collect();
         let waiting: BTreeSet<String> = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let entries = inner.entries.get_or_insert_with(|| load(&self.dir));
             entries
                 .iter()
-                .filter(|e| e.requested && e.state == State::Pending)
+                .filter(|e| e.requested.is_some() && e.state == State::Pending)
                 .map(|e| e.job.repo.clone())
                 .collect()
         };
@@ -297,7 +302,7 @@ impl Runner {
                 })
             })
             .collect();
-        Ok(Some(Read { open, off }))
+        Ok(Some(Read { open, on }))
     }
 
     /// A project's repository and mode; None when it isn't a GitHub.com project on this Mac.
@@ -342,7 +347,7 @@ impl Runner {
             let e = of_pr().find(|e| e.job == job(&repo, pr))?;
             match e.state {
                 // Queued while Automatic, then the mode changed: it won't start.
-                State::Pending if mode == Mode::OnRequest && !e.requested => None,
+                State::Pending if mode == Mode::OnRequest && e.requested.is_none() => None,
                 State::Done => None,
                 state => Some(state),
             }
@@ -382,12 +387,12 @@ impl Runner {
             Some(e) if e.state == State::Running => {}
             Some(e) => {
                 e.state = State::Pending;
-                e.requested = true;
+                e.requested = Some(id.into());
             }
             None => entries.push(Entry {
                 job,
                 state: State::Pending,
-                requested: true,
+                requested: Some(id.into()),
             }),
         }
         self.save(entries);
@@ -438,7 +443,7 @@ fn merge(entries: &mut Vec<Entry>, read: Vec<Open>) -> (BTreeSet<String>, BTreeS
         for pr in &prs {
             let now = job(&repo, pr);
             let moved = entries.iter().position(|e| {
-                e.requested
+                e.requested.is_some()
                     && e.state == State::Pending
                     && e.job.repo == repo
                     && e.job.pr == pr.number
@@ -449,7 +454,7 @@ fn merge(entries: &mut Vec<Entry>, read: Vec<Open>) -> (BTreeSet<String>, BTreeS
                 Some(j) => {
                     if entries[j].state != State::Running {
                         entries[j].state = State::Pending;
-                        entries[j].requested = true;
+                        entries[j].requested = entries[i].requested.clone();
                     }
                     entries.remove(i);
                 }
@@ -466,7 +471,7 @@ fn merge(entries: &mut Vec<Entry>, read: Vec<Open>) -> (BTreeSet<String>, BTreeS
                     entries.push(Entry {
                         job,
                         state: State::Pending,
-                        requested: false,
+                        requested: None,
                     });
                 }
             }
@@ -929,6 +934,20 @@ mod tests {
     }
 
     #[test]
+    fn a_removed_projects_request_never_starts_for_another_project() {
+        let dir = tempfile::tempdir().unwrap();
+        on_request(dir.path());
+        let m = mac(vec![pr(1, "a")]);
+        let r = Runner::new(dir.path());
+        r.request(&m, "p", 1).unwrap();
+        *m.projects.lock().unwrap() = vec![("new".into(), Some("o/r".into()))];
+        knightwatch::set_mode(dir.path(), "new", Mode::OnRequest).unwrap();
+        r.tick(&m);
+        assert!(heads(&m).is_empty());
+        assert!(load(dir.path()).is_empty());
+    }
+
+    #[test]
     fn a_request_that_cant_run_says_why_and_queues_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let m = mac(vec![pr(1, "a")]);
@@ -962,7 +981,7 @@ mod tests {
         let old = r#"[{"job":{"repo":"o/r","pr":1,"head":"a","base":"base","post":false},"state":"done"}]"#;
         std::fs::write(dir.path().join(FILE), old).unwrap();
         let entries = load(dir.path());
-        assert_eq!((entries.len(), entries[0].requested), (1, false));
+        assert_eq!((entries.len(), entries[0].requested.is_none()), (1, true));
     }
 
     #[test]
