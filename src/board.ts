@@ -321,7 +321,7 @@ class Board {
     } catch (e) {
       if (this.detail?.id === id) this.detail.data = asUiError(e);
     }
-    this.render();
+    if (!this.stopped) this.render();
   }
 
   /** Read again at each card: someone may have joined the room since. */
@@ -333,7 +333,7 @@ class Board {
     ]);
     const members = Array.isArray(room?.members) ? room.members.filter((m) => typeof m?.name === "string") : [];
     this.people = { host: typeof host === "string" ? host : "", members, canInvite: relayUp };
-    if (this.detail) this.render();
+    if (this.detail && !this.stopped) this.render();
   }
 
   /** Tasks whose assignee is being saved: their picker waits, so the one before is always what bd holds. */
