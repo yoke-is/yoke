@@ -11,6 +11,8 @@ export interface DeployEnv {
   CLOUDFLARE_ACCOUNT_ID?: string;
   /** A Workers Scripts token for that account (a Worker secret). */
   CLOUDFLARE_DEPLOY_TOKEN?: string;
+  /** Clerk user ids who may block a person's deploys (the kill switch), separated like the allowlist. */
+  DEPLOY_ADMIN_USERS?: string;
   /** Tests point this at a fake; production uses Cloudflare's API. */
   CLOUDFLARE_API_URL?: string;
 }
@@ -65,8 +67,47 @@ export async function scriptName(user: string, project: string): Promise<string>
   return `ydp-${(await sha256(`${user}\n${project}`)).slice(0, 20)}`;
 }
 
-const allowed = (env: DeployEnv, user: string) =>
-  (env.DEPLOY_ALLOWED_USERS ?? "").split(/[\s,]+/).filter(Boolean).includes(user);
+const listed = (list: string | undefined, user: string) => (list ?? "").split(/[\s,]+/).filter(Boolean).includes(user);
+const allowed = (env: DeployEnv, user: string) => listed(env.DEPLOY_ALLOWED_USERS, user);
+
+type Account = { liveDeploys(): Promise<string[]>; setDeployLive(project: string, live: boolean): Promise<void> };
+
+/** Takes down every live preview of `user`, one at a time, and returns how many. A failure stops
+ * it with the rest still listed, so running it again finishes the job. */
+export async function takeDownAll(env: DeployEnv, user: string, account: Account): Promise<number> {
+  const live = await account.liveDeploys();
+  for (const project of live) {
+    await takeDown(env, await scriptName(user, project));
+    await account.setDeployLive(project, false);
+  }
+  return live.length;
+}
+
+/** POST /api/deploys/block/<user> blocks that person's deploys and takes down all their previews;
+ * DELETE unblocks them (their previews stay down). Only for DEPLOY_ADMIN_USERS. */
+async function block(request: Request, env: Env, user: string): Promise<Response> {
+  if (request.method !== "POST" && request.method !== "DELETE") return json({ error: "method_not_allowed" }, 405);
+  const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
+  const admin = await verifyToken(bearer, env);
+  if (!admin) return json({ error: "unauthorized" }, 401);
+  if (!listed(env.DEPLOY_ADMIN_USERS, admin.user)) return json({ error: "not_allowed" }, 403);
+  const account = env.CREDITS.get(env.CREDITS.idFromName(user));
+  if (request.method === "DELETE") {
+    await account.setDeployBlocked(false);
+    console.log("deploys unblocked", JSON.stringify({ admin: admin.user, user }));
+    return json({ blocked: false }, 200);
+  }
+  if (!env.CLOUDFLARE_ACCOUNT_ID || !env.CLOUDFLARE_DEPLOY_TOKEN) return json({ error: "deploys_off" }, 503);
+  await account.setDeployBlocked(true);
+  try {
+    const taken = await takeDownAll(env, user, account);
+    console.log("deploys blocked", JSON.stringify({ admin: admin.user, user, taken_down: taken }));
+    return json({ blocked: true, taken_down: taken }, 200);
+  } catch (e) {
+    console.error("block takedown failed", e instanceof CloudflareError ? e.message : e);
+    return json({ error: "cloudflare_failed", blocked: true }, 502);
+  }
+}
 
 interface File { path: string; size: number; base64: string; hash: string; type: string }
 
@@ -185,6 +226,8 @@ export async function takeDown(env: DeployEnv, name: string): Promise<void> {
 
 /** POST /api/deploys/<project> deploys a static bundle; DELETE takes it down. */
 export async function deploys(request: Request, env: Env, path: string): Promise<Response> {
+  const blocked = path.match(/^\/block\/(user_[A-Za-z0-9]{1,64})$/)?.[1];
+  if (blocked) return block(request, env, blocked);
   const project = path.match(/^\/([A-Za-z0-9_-]{1,64})$/)?.[1];
   if (!project) return json({ error: "not_found" }, 404);
   if (request.method !== "POST" && request.method !== "DELETE") return json({ error: "method_not_allowed" }, 405);
@@ -216,7 +259,7 @@ export async function deploys(request: Request, env: Env, path: string): Promise
     const parsed = await parseBundle(await request.json().catch(() => null));
     if ("error" in parsed) return json({ error: parsed.error, ...(parsed.path ? { path: parsed.path } : {}) }, parsed.status);
     const quota = await account.reserveDeploy(project, new Date().toISOString().slice(0, 10));
-    if (!quota.ok) return json({ error: quota.error }, 429);
+    if (!quota.ok) return json({ error: quota.error }, quota.error === "blocked" ? 403 : 429);
     let url: string;
     const made = { worker: false };
     try {
@@ -226,15 +269,23 @@ export async function deploys(request: Request, env: Env, path: string): Promise
       // place back; if the takedown fails too, the place stays taken rather than uncounted. Two
       // overlapping deploys of one new project could take down the other's Worker: the Mac sends
       // one at a time, so that race is accepted.
-      if (!quota.was_live) {
-        try {
+      // A redeploy keeps its place, unless a block landed during the upload: the sweep may have
+      // run before this upload re-created the Worker.
+      try {
+        if (!quota.was_live || (made.worker && await account.deployBlocked())) {
           if (made.worker) await takeDown(env, name);
           await account.setDeployLive(project, false);
-        } catch (cleanup) {
-          console.error("deploy cleanup failed", cleanup instanceof CloudflareError ? cleanup.message : cleanup);
         }
+      } catch (cleanup) {
+        console.error("deploy cleanup failed", cleanup instanceof CloudflareError ? cleanup.message : cleanup);
       }
       throw e;
+    }
+    // A block that landed while this upload ran: its sweep may have missed this Worker.
+    if (await account.deployBlocked()) {
+      await takeDown(env, name);
+      await account.setDeployLive(project, false);
+      return json({ error: "blocked" }, 403);
     }
     return json({ url }, 200);
   } catch (e) {
