@@ -140,7 +140,7 @@ export const SCENES = {
     },
   },
   'invite-people': {
-    alt: 'Invite people: an email address, and the role the person joins as',
+    alt: 'Share this Project: an email address, and the role the person joins as',
     query: 'relay=up',
     steps: [
       { text: 'Type the email address of the person to invite.', at: '[data-release-frame] input.room-email' },
@@ -148,7 +148,7 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await page.locator('.bar-act').filter({ hasText: 'Invite people' }).click();
-      const dialog = page.locator('[role="dialog"][aria-label="Invite people"]');
+      const dialog = page.locator('[role="dialog"][aria-label="Share this Project"]');
       await dialog.locator('select.room-role').selectOption('viewer');
       return { selector: await frame(dialog) };
     },
