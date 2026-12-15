@@ -10,6 +10,7 @@
 use crate::accounts::{self, AccountView};
 use crate::bridge::{BridgeError, KitchenBridge, Result};
 use crate::owners::Who;
+use crate::spend::Listed;
 use crate::store::Store;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -82,16 +83,21 @@ fn account_of(c: &Cook) -> String {
         .unwrap_or_else(|| accounts::default_id("claude"))
 }
 
-/// The share of its most-used window still running at `now`; `None` with no reading.
-fn used(a: &AccountView, now: i64) -> Option<f64> {
-    let m = a.meter.as_ref()?;
-    Some(
+/// The share of its most-used window still running at `now`, counting the monthly spend cap as
+/// one that never resets (as the banner does); `None` with neither a meter nor a spend reading.
+fn used(l: &Listed, now: i64) -> Option<f64> {
+    let meter = l.view.meter.as_ref().map(|m| {
         m.windows
             .iter()
             .filter(|w| w.resets_at > now)
             .map(|w| w.used_percent)
-            .fold(0.0, f64::max),
-    )
+            .fold(0.0, f64::max)
+    });
+    let spend = l.spend.and_then(|s| s.used_percent);
+    match (meter, spend) {
+        (Some(m), Some(s)) => Some(m.max(s)),
+        (m, s) => m.or(s),
+    }
 }
 
 /// The next agent to move and where, or `None`. A candidate is a Claude agent
@@ -99,7 +105,7 @@ fn used(a: &AccountView, now: i64) -> Option<f64> {
 /// account with room (most room first, an unread one last), never one whose
 /// agents are paused on a limit too, and never one whose signed-in email
 /// changed from the one Yoke first saw there (someone else's login).
-pub fn pick(cooks: &[Cook], accts: &[AccountView], me: Option<&Who>, now: i64) -> Option<Move> {
+pub fn pick(cooks: &[Cook], accts: &[Listed], me: Option<&Who>, now: i64) -> Option<Move> {
     let me = me?;
     let hit: Vec<&Cook> = cooks
         .iter()
@@ -108,12 +114,15 @@ pub fn pick(cooks: &[Cook], accts: &[AccountView], me: Option<&Who>, now: i64) -
     let full: BTreeSet<String> = hit.iter().map(|c| account_of(c)).collect();
     let mut targets: Vec<(&AccountView, f64)> = accts
         .iter()
-        .filter(|a| a.account.provider == "claude" && a.logged_in && a.warning.is_none())
-        .filter(|a| !full.contains(&a.account.id))
-        .filter_map(|a| match used(a, now) {
-            Some(u) if u < ROOM_BELOW => Some((a, u)),
+        .filter(|l| {
+            let a = &l.view;
+            a.account.provider == "claude" && a.logged_in && a.warning.is_none()
+        })
+        .filter(|l| !full.contains(&l.view.account.id))
+        .filter_map(|l| match used(l, now) {
+            Some(u) if u < ROOM_BELOW => Some((&l.view, u)),
             Some(_) => None,
-            None => Some((a, f64::INFINITY)),
+            None => Some((&l.view, f64::INFINITY)),
         })
         .collect();
     targets.sort_by(|x, y| x.1.total_cmp(&y.1));
@@ -125,8 +134,8 @@ pub fn pick(cooks: &[Cook], accts: &[AccountView], me: Option<&Who>, now: i64) -
     let from = account_of(cook);
     let from_label = accts
         .iter()
-        .find(|a| a.account.id == from)
-        .map_or_else(|| from.clone(), |a| a.account.label.clone());
+        .find(|l| l.view.account.id == from)
+        .map_or_else(|| from.clone(), |l| l.view.account.label.clone());
     Some(Move {
         project: cook.project.clone(),
         cook: cook.name.clone(),
@@ -157,7 +166,7 @@ pub trait Mover {
         Ok(BTreeSet::new())
     }
     /// The planner's inputs, read now.
-    fn read(&self) -> Result<(Vec<Cook>, Vec<AccountView>, Option<Who>)>;
+    fn read(&self) -> Result<(Vec<Cook>, Vec<Listed>, Option<Who>)>;
     /// Move one agent: kitchen's own move when it has one, else [`rehire`]. Returns the
     /// agent's new name when a replacement took over under one.
     fn apply(&self, m: &Move) -> Result<Option<String>>;
@@ -471,7 +480,7 @@ impl Mover for Live<'_> {
 
     /// Agents of this Mac's projects (saved accounts are for agents on this Mac), with the
     /// account and owner Yoke recorded for each. The Concierge never moves.
-    fn read(&self) -> Result<(Vec<Cook>, Vec<AccountView>, Option<Who>)> {
+    fn read(&self) -> Result<(Vec<Cook>, Vec<Listed>, Option<Who>)> {
         let store = self.b.store();
         let mut cooks = Vec::new();
         let projects = store.load_projects()?.unwrap_or_default();
@@ -499,7 +508,8 @@ impl Mover for Live<'_> {
                     }),
             );
         }
-        let accts = accounts::list(store, &self.b.cook_usage())?;
+        let accts =
+            crate::spend::annotate(accounts::list(store, &self.b.cook_usage())?, self.stopped());
         Ok((cooks, accts, crate::owners::current(self.b)))
     }
 
@@ -695,7 +705,14 @@ mod tests {
         }
     }
 
-    fn acct(id: &str, label: &str, used: Option<f64>) -> AccountView {
+    fn acct(id: &str, label: &str, used: Option<f64>) -> Listed {
+        Listed {
+            spend: None,
+            view: acct_view(id, label, used),
+        }
+    }
+
+    fn acct_view(id: &str, label: &str, used: Option<f64>) -> AccountView {
         AccountView {
             account: Account {
                 id: id.into(),
@@ -782,9 +799,31 @@ mod tests {
     }
 
     #[test]
+    fn counts_a_nearly_full_monthly_spend_cap_as_no_room() {
+        let spent = |id: &str, label: &str, meter: Option<f64>, spend: f64| {
+            let mut l = acct(id, label, meter);
+            l.spend = Some(crate::spend::Spend {
+                used_percent: Some(spend),
+                as_of: NOW,
+            });
+            l
+        };
+        let accts = [
+            acct("claude-default", "Main", Some(100.0)),
+            spent("w", "Work", Some(5.0), 99.0),
+            spent("u", "Unread meter", None, 95.0),
+            spent("s", "Spare", Some(30.0), 40.0),
+        ];
+        let paused = [cook("eng", None, Some(SPEND), Some(me()))];
+        let m = pick(&paused, &accts, Some(&me()), NOW).unwrap();
+        assert_eq!(m.to, "s");
+        assert_eq!(pick(&paused, &accts[..3], Some(&me()), NOW), None);
+    }
+
+    #[test]
     fn never_moves_to_another_persons_account_or_someone_elses_agent() {
         let mut other_login = acct("w", "Work", Some(5.0));
-        other_login.warning = Some("signed in as someone else".into());
+        other_login.view.warning = Some("signed in as someone else".into());
         let accts = [acct("claude-default", "Main", Some(100.0)), other_login];
         assert_eq!(
             pick(
@@ -875,7 +914,7 @@ mod tests {
         fn held(&self) -> Result<BTreeSet<(String, String)>> {
             Ok(self.held.clone())
         }
-        fn read(&self) -> Result<(Vec<Cook>, Vec<AccountView>, Option<Who>)> {
+        fn read(&self) -> Result<(Vec<Cook>, Vec<Listed>, Option<Who>)> {
             if self.stop_after_read {
                 self.stop.set(true);
             }
@@ -990,7 +1029,7 @@ mod tests {
         fn stopped(&self) -> bool {
             self.stop.get()
         }
-        fn read(&self) -> Result<(Vec<Cook>, Vec<AccountView>, Option<Who>)> {
+        fn read(&self) -> Result<(Vec<Cook>, Vec<Listed>, Option<Who>)> {
             Ok((
                 vec![cook("eng", Some("w"), None, self.owner.clone())],
                 vec![
@@ -1265,7 +1304,7 @@ mod tests {
         fn stopped(&self) -> bool {
             false
         }
-        fn read(&self) -> Result<(Vec<Cook>, Vec<AccountView>, Option<Who>)> {
+        fn read(&self) -> Result<(Vec<Cook>, Vec<Listed>, Option<Who>)> {
             Ok((
                 vec![cook("eng", None, Some(SPEND), Some(me()))],
                 vec![
