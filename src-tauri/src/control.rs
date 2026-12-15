@@ -252,9 +252,10 @@ fn look_while(host: &dyn Host, go: &dyn Fn() -> bool) -> Option<Look> {
             let mut unread = agents.is_err();
             for a in agents.iter().flatten().filter(|a| a.blocked.is_some()) {
                 match host.screen(&id, &a.name) {
-                    Ok(s) => {
-                        prompts.extend(asks::prompt(&s).map(|p| asks::prompt_ask(&id, &a.name, &p)))
-                    }
+                    Ok(s) => prompts.extend(asks::prompt(&s).map(|p| {
+                        let p = p.answerable(|| a.backend.clone());
+                        asks::prompt_ask(&id, &a.name, &p)
+                    })),
                     Err(_) => unread = true,
                 }
             }
@@ -699,6 +700,9 @@ impl Control {
                 };
                 match a.kind {
                     Kind::Prompt => {
+                        if a.options.is_empty() {
+                            return refuse("The start of this prompt is off the agent's screen. Answer it on the Mac, in the agent's own terminal.");
+                        }
                         let Some(n) = option.filter(|n| *n >= 1 && *n <= a.options.len()) else {
                             return refuse("Pick one of the options.");
                         };
@@ -707,7 +711,13 @@ impl Control {
                         let now = host
                             .screen(&a.project, &agent)
                             .ok()
-                            .and_then(|s| asks::prompt(&s));
+                            .and_then(|s| asks::prompt(&s))
+                            .map(|p| {
+                                p.answerable(|| {
+                                    let agents = host.agents(&a.project).ok()?;
+                                    agents.into_iter().find(|x| x.name == agent)?.backend
+                                })
+                            });
                         let Some(p) =
                             now.filter(|p| asks::prompt_ask(&a.project, &agent, p).id == a.id)
                         else {
@@ -3012,6 +3022,47 @@ mod tests {
         let out = c.on_frame(cmd(&c, 1, "g1", op), &h);
         assert_eq!(acks(&c, &out)[0]["status"], "done");
         assert_eq!(h.calls(), ["press P eng1 1 expect=git push origin main"]);
+    }
+
+    #[test]
+    fn a_prompt_whose_top_is_off_screen_reaches_the_phone_without_options() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        // No `backend` in this status: an agent of unknown kind counts as Claude Code.
+        h.blocked(" && git push origin main\n Do you want to proceed?\n ❯ 1. Yes\n   2. No");
+        let out = c.tick(&h);
+        let ask = out
+            .iter()
+            .find(|f| f.kind == "ask")
+            .map(|f| open(&c, f)["ask"].clone())
+            .unwrap();
+        assert_eq!(ask["question"], "Do you want to proceed?");
+        assert!(ask.get("options").is_none(), "{ask}");
+        let op = serde_json::json!({"op": "answer", "ask": ask["id"], "option": 1});
+        let out = c.on_frame(cmd(&c, 1, "c1", op), &h);
+        assert_eq!(acks(&c, &out)[0]["status"], "refused");
+        assert!(h.calls().is_empty());
+        assert_eq!(c.asks().len(), 1);
+    }
+
+    #[test]
+    fn a_prompt_cut_off_after_it_was_offered_is_not_pressed() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        // The lines in view are the same before and after the rule scrolls off.
+        let cut = " && git push origin main\n Do you want to proceed?\n ❯ 1. Yes\n   2. No";
+        h.blocked(&format!("{}\n{cut}", "─".repeat(40)));
+        let out = c.tick(&h);
+        let id = out
+            .iter()
+            .find(|f| f.kind == "ask")
+            .map(|f| open(&c, f)["ask"]["id"].clone())
+            .unwrap();
+        *h.screen.borrow_mut() = cut.into();
+        let op = serde_json::json!({"op": "answer", "ask": id, "option": 1});
+        let out = c.on_frame(cmd(&c, 1, "c2", op), &h);
+        assert_eq!(acks(&c, &out)[0]["status"], "already_handled");
+        assert!(h.calls().is_empty());
     }
 
     #[test]
