@@ -10,53 +10,80 @@ import { ROLE_CARDS, joinedText, linkFor, type LinkView } from "./shareLogic";
 
 const label = (r: RoomRole | undefined) => ROLES.find((x) => x.role === r)?.label ?? "Collaborator";
 
-let role: RoomRole = "collaborator";
-/** The room's people as the host's app last answered; null until asked. */
-let people: Member[] | null = null;
-let note: string | null = null;
-let busy = false;
-/** The person whose Remove was clicked once and awaits the second click. */
-let removing: string | null = null;
-/** The host's secret links as its app last answered; null until asked. */
-let links: LinkView[] | null = null;
-let linkNote: string | null = null;
+/** The project a guest's sharing controls are for: its room, and its name for the join page. */
+export interface At {
+  room: string;
+  name: string;
+}
 
-async function ask(f: () => Promise<void>, about: "people" | "links" = "people") {
-  if (busy) return;
-  busy = true;
-  note = linkNote = null;
-  removing = null;
+/** What one project's controls hold. Each project has its own: a link or list the host's app
+ *  gave for one project is never shown, or copied, in another's. */
+interface Sharing {
+  role: RoomRole;
+  /** The room's people as the host's app last answered; null until asked. */
+  people: Member[] | null;
+  note: string | null;
+  busy: boolean;
+  /** The person whose Remove was clicked once and awaits the second click. */
+  removing: string | null;
+  /** The host's secret links as its app last answered; null until asked. */
+  links: LinkView[] | null;
+  linkNote: string | null;
+}
+
+const rooms = new Map<string, Sharing>();
+
+function sharing(room: string): Sharing {
+  let s = rooms.get(room);
+  if (!s) {
+    s = { role: "collaborator", people: null, note: null, busy: false, removing: null, links: null, linkNote: null };
+    rooms.set(room, s);
+  }
+  return s;
+}
+
+/** Runs one ask of the host's app for `room`; what it answers lands in that room's state, even
+ *  when another project is showing by then. */
+async function ask(room: string, f: (s: Sharing) => Promise<void>, about: "people" | "links" = "people") {
+  const s = sharing(room);
+  if (s.busy) return;
+  s.busy = true;
+  s.note = s.linkNote = null;
+  s.removing = null;
   render();
   try {
-    await f();
+    await f(s);
   } catch (e) {
     const why = (e as UiError).message ?? String(e);
-    if (about === "links") linkNote = why;
-    else note = why;
+    if (about === "links") s.linkNote = why;
+    else s.note = why;
   } finally {
-    busy = false;
+    s.busy = false;
     render();
   }
 }
 
-const invite = (project: string) =>
-  ask(async () => {
-    await navigator.clipboard.writeText(await call<string>("guest_invite", { name: project, role }));
-    note = `Invite link copied. They join as ${label(role)}. Works once, within 7 days; you or the host admit whoever opens it.`;
+const invite = (at: At) =>
+  ask(at.room, async (s) => {
+    const role = s.role;
+    await navigator.clipboard.writeText(await call<string>("guest_invite", { name: at.name, role }));
+    s.note = `Invite link copied. They join as ${label(role)}. Works once, within 7 days; you or the host admit whoever opens it.`;
   });
 
-const members = (act: "list" | "admit" | "remove", member?: string) =>
-  ask(async () => {
-    people = await call<Member[]>("guest_members", member ? { act, member } : { act });
+const members = (at: At, act: "list" | "admit" | "remove", member?: string) =>
+  ask(at.room, async (s) => {
+    s.people = await call<Member[]>("guest_members", member ? { act, member } : { act });
   });
 
 /** The Owner's row in a guest's facts: a role, Copy invite link, and the people the host lists. */
-export function ownerPeople(project: string, me: string): HTMLElement {
+export function ownerPeople(at: At, me: string): HTMLElement {
+  const st = sharing(at.room);
+  const { people, note, busy, removing } = st;
   const pick = h("select", { class: "room-role", "aria-label": "Invite as" }, ...ROLES.map((r) => h("option", { value: r.role }, r.label))) as HTMLSelectElement;
-  pick.value = role;
-  pick.addEventListener("change", () => (role = pick.value as RoomRole));
-  const copy = button("Copy invite link", () => void invite(project), "link");
-  const show = button(people ? "Check again" : "See who's here", () => void members("list"), "link");
+  pick.value = st.role;
+  pick.addEventListener("change", () => (st.role = pick.value as RoomRole));
+  const copy = button("Copy invite link", () => void invite(at), "link");
+  const show = button(people ? "Check again" : "See who's here", () => void members(at, "list"), "link");
   copy.disabled = show.disabled = busy;
   return h(
     "div",
@@ -69,62 +96,63 @@ export function ownerPeople(project: string, me: string): HTMLElement {
           "div",
           {},
           `${m.name} · ${label(m.role)}${m.admitted ? "" : " · waiting"} · `,
-          m.admitted ? null : button(`Admit ${m.name}`, () => void members("admit", m.id), "link"),
+          m.admitted ? null : button(`Admit ${m.name}`, () => void members(at, "admit", m.id), "link"),
           m.admitted ? null : " · ",
           removing === m.id
             ? h(
                 "span",
                 {},
                 `Remove ${m.name}? They'd need a new invite to come back. `,
-                button(`Remove ${m.name}`, () => ((removing = null), void members("remove", m.id)), "link"),
+                button(`Remove ${m.name}`, () => ((st.removing = null), void members(at, "remove", m.id)), "link"),
                 " · ",
-                button("Keep", () => ((removing = null), render()), "link"),
+                button("Keep", () => ((st.removing = null), render()), "link"),
               )
-            : button("Remove…", () => ((removing = m.id), render()), "link"),
+            : button("Remove…", () => ((st.removing = m.id), render()), "link"),
         ),
       ),
     note ? h("div", { class: "room-note" }, note) : null,
   );
 }
 
-const linkAsk = (f: () => Promise<void>) => ask(f, "links");
+const linkAsk = (at: At, f: (s: Sharing) => Promise<void>) => ask(at.room, f, "links");
 
-const listLinks = (project: string) =>
-  linkAsk(async () => {
-    links = await call<LinkView[]>("guest_links", { name: project });
+const listLinks = (at: At) =>
+  linkAsk(at, async (s) => {
+    s.links = await call<LinkView[]>("guest_links", { name: at.name });
   });
 
-const createLink = (project: string, r: RoomRole) =>
-  linkAsk(async () => {
-    links = await call<LinkView[]>("guest_link", { name: project, role: r });
-    const l = linkFor(links, r);
+const createLink = (at: At, r: RoomRole) =>
+  linkAsk(at, async (s) => {
+    s.links = await call<LinkView[]>("guest_link", { name: at.name, role: r });
+    const l = linkFor(s.links, r);
     if (!l) throw new Error("The host's Yoke didn't make the link; try again.");
     await navigator.clipboard.writeText(l.url);
-    linkNote = `${label(r)} link copied. Anyone who opens it joins as ${label(r)} at once, until it's revoked.`;
+    s.linkNote = `${label(r)} link copied. Anyone who opens it joins as ${label(r)} at once, until it's revoked.`;
   });
 
-const copyLink = (l: LinkView) =>
-  linkAsk(async () => {
+const copyLink = (at: At, l: LinkView) =>
+  linkAsk(at, async (s) => {
     await navigator.clipboard.writeText(l.url);
-    linkNote = `${label(l.role)} link copied.`;
+    s.linkNote = `${label(l.role)} link copied.`;
   });
 
-const revokeLink = (project: string, l: LinkView) =>
-  linkAsk(async () => {
-    links = await call<LinkView[]>("guest_link_revoke", { name: project, link: l.id });
-    linkNote = `${label(l.role)} link revoked. No one else can join with it.`;
+const revokeLink = (at: At, l: LinkView) =>
+  linkAsk(at, async (s) => {
+    s.links = await call<LinkView[]>("guest_link_revoke", { name: at.name, link: l.id });
+    s.linkNote = `${label(l.role)} link revoked. No one else can join with it.`;
   });
 
 /** The Owner's row for the host's secret links: one per role, made, copied or revoked through
  *  the host's app. */
-export function ownerLinks(project: string): HTMLElement {
-  const show = button(links ? "Check again" : "See secret links", () => void listLinks(project), "link");
+export function ownerLinks(at: At): HTMLElement {
+  const { links, linkNote, busy } = sharing(at.room);
+  const show = button(links ? "Check again" : "See secret links", () => void listLinks(at), "link");
   show.disabled = busy;
   const row = (card: (typeof ROLE_CARDS)[number]) => {
     const l = linkFor(links ?? undefined, card.role);
     const acts = l
-      ? [button(`Copy ${card.label} link`, () => void copyLink(l), "link"), " · ", button(`Revoke ${card.label} link`, () => void revokeLink(project, l), "link"), l.joined === null ? null : ` · ${joinedText(l.joined)}`]
-      : [button(`Create ${card.label} link`, () => void createLink(project, card.role), "link")];
+      ? [button(`Copy ${card.label} link`, () => void copyLink(at, l), "link"), " · ", button(`Revoke ${card.label} link`, () => void revokeLink(at, l), "link"), l.joined === null ? null : ` · ${joinedText(l.joined)}`]
+      : [button(`Create ${card.label} link`, () => void createLink(at, card.role), "link")];
     for (const b of acts) if (b instanceof HTMLButtonElement) b.disabled = busy;
     return h("div", {}, `${card.label} · `, ...acts);
   };
