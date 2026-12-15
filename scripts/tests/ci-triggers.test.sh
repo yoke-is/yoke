@@ -67,23 +67,29 @@ output=$(mktemp)
 fetched=$(mktemp)
 export fetched
 trap 'rm -f "$output" "$fetched"' EXIT
-classify_case() { # event, changed paths, want
+classify_case() { # event, changed paths, want macOS build, want app-bar fit
   : > "$output"
   : > "$fetched"
   if BASE=base123 CHANGED="$2" GITHUB_EVENT_NAME="$1" GITHUB_OUTPUT="$output" \
-      bash -eu -c "$classify" > /dev/null && grep -qx "macos=$3" "$output"; then
-    echo "ok   $1 [$2] macos=$3"
+      bash -eu -c "$classify" > /dev/null && grep -qx "macos=$3" "$output" && grep -qx "app_bar_fit=$4" "$output"; then
+    echo "ok   $1 [$2] macos=$3 app_bar_fit=$4"
   else
-    echo "FAIL $1 [$2] must set macos=$3"
+    echo "FAIL $1 [$2] must set macos=$3 app_bar_fit=$4"
     fail=1
   fi
 }
 # A PR or merge group runs the macOS legs only when it changes something they check, compared
 # with the base commit, which the shallow clone has to fetch first.
 for event in pull_request merge_group; do
-  classify_case $event src-tauri/src/lib.rs true
-  classify_case $event "src/main.ts src-tauri/Cargo.lock" true
-  classify_case $event "src/main.ts docs/ci.md" false
+  classify_case $event src-tauri/src/lib.rs true false
+  classify_case $event "src/main.ts src-tauri/Cargo.lock" true true
+  classify_case $event "src/main.ts docs/ci.md" false true
+  classify_case $event src/styles.css false true
+  classify_case $event src/components/toolbar.ts false true
+  classify_case $event package-lock.json true true
+  classify_case $event scripts/check-app-bar-fit.mjs true true
+  classify_case $event docs/ci.md false false
+  classify_case $event relay/src/worker.ts false false
   if grep -qx 'fetch --no-tags --depth=1 origin base123' "$fetched"; then
     echo "ok   $event fetches its base commit"
   else
@@ -92,8 +98,8 @@ for event in pull_request merge_group; do
   fi
 done
 # Main runs seed caches, so they always run the macOS legs.
-classify_case workflow_dispatch src/main.ts true
-classify_case schedule "" true
+classify_case workflow_dispatch src/main.ts true true
+classify_case schedule "" true true
 
 # A cache saved from a PR or queue ref is visible only to that ref, so it fills the repository's
 # cache quota without warming any later run. Caches save only on main: setup-node's `cache:`

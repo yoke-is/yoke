@@ -38,6 +38,8 @@ export interface Part {
 /** A part the host took in: `from` names the guest. */
 export interface Incoming extends Part {
   from: string;
+  /** The sender's role in the room: what a Collaborator deletes is put back. */
+  role?: "owner" | "collaborator" | "viewer";
 }
 
 /** Base64 characters per part (the Rust side refuses more). */
@@ -51,9 +53,9 @@ export const SHARED_MAX = 8 * 1024 * 1024;
 export const BATCH_MS = 250;
 /** Messages being put back together at once; past this the oldest is dropped (the next sync fills the gap). */
 const ASSEMBLING_MAX = 64;
-export const TOO_BIG = "An image over 1 MB isn't shared live, so the room didn't get this change. A smaller image will go.";
+export const TOO_BIG = "An image over 1 MB isn't shared live, so others in the project didn't get this change. A smaller image will go.";
 /** A change past SHARED_MAX. */
-export const CHANGE_TOO_BIG = "This change is over 8 MB, so the room didn't get it. Paste fewer images at once.";
+export const CHANGE_TOO_BIG = "This change is over 8 MB, so others in the project didn't get it. Paste fewer images at once.";
 /** A whole canvas past SHARED_MAX can't be sent to someone catching up. */
 export const CANVAS_TOO_BIG = "This canvas is over 8 MB, so it can't be shared live. Large pasted images are usually why.";
 
@@ -116,6 +118,20 @@ export async function sha256(text: string): Promise<string> {
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/** Whether every delete in `update` names a struct `doc` or the update itself already holds. */
+export function deletesKnown(doc: Y.Doc, update: Uint8Array): boolean {
+  const { structs, ds } = Y.decodeUpdate(update);
+  const have = Y.decodeStateVector(Y.encodeStateVector(doc));
+  // Only structs that continue what is held count: past a gap they would wait in Yjs too.
+  const sorted = structs.filter((s) => !(s instanceof Y.Skip)).sort((x, y) => x.id.client - y.id.client || x.id.clock - y.id.clock);
+  for (const s of sorted) {
+    const at = have.get(s.id.client) ?? 0;
+    if (s.id.clock <= at) have.set(s.id.client, Math.max(at, s.id.clock + s.length));
+  }
+  for (const [client, items] of ds.clients) for (const d of items) if (d.clock + d.len > (have.get(client) ?? 0)) return false;
+  return true;
+}
+
 /** One canvas's document. */
 export class SharedCanvas {
   readonly doc = new Y.Doc();
@@ -176,6 +192,26 @@ export class SharedCanvas {
   text(): string {
     const { elements, files } = this.scene();
     return JSON.stringify({ type: "excalidraw", version: 2, source: "yoke", elements, appState: this.appState, files });
+  }
+
+  /** A peer's update that may add and change but not delete: in the same transaction, whatever
+   *  it deleted comes back with a version above the delete, so every peer takes it back too. */
+  applyKeeping(update: Uint8Array, origin: string) {
+    // A delete of something this document doesn't hold yet would wait in Yjs and land
+    // with a later peer's update, past this check: refuse the whole update.
+    if (!deletesKnown(this.doc, update)) throw new Error("a change deleting what the host doesn't have was refused");
+    const live = new Map([...this.elements.entries()].filter(([k, e]) => isElement(e, k) && !e.isDeleted));
+    const files = new Map(this.files.entries());
+    this.doc.transact(() => {
+      Y.applyUpdate(this.doc, update, origin);
+      for (const [id, was] of live) {
+        const now = this.elements.get(id);
+        if (isElement(now, id) && !now.isDeleted) continue;
+        const base = isElement(now, id) ? now : was;
+        this.elements.set(id, { ...base, isDeleted: false, version: Math.max(base.version, was.version) + 1, versionNonce: nonce() });
+      }
+      for (const [id, f] of files) if (!this.files.has(id)) this.files.set(id, f);
+    }, origin);
   }
 
   empty(): boolean {
@@ -274,7 +310,7 @@ interface Entry {
 
 /** How often the host checks the files of shared canvases no tab shows for edits made outside Yoke. */
 export const CHECK_MS = 5000;
-export const FILE_UNREADABLE = (bead: string) => `The canvas file of ${bead} was changed outside Yoke and can't be read, so the room keeps its own copy.`;
+export const FILE_UNREADABLE = (bead: string) => `The canvas file of ${bead} was changed outside Yoke and can't be read, so the shared project keeps its own copy.`;
 
 /** How long a guest waits for the host to say which canvases a bead has. */
 export const LIST_MS = 8000;
@@ -424,7 +460,8 @@ export class CanvasRoom {
           this.post(m.doc, "sync2", Y.encodeStateAsUpdate(canvas.doc, m.data), CANVAS_TOO_BIG, TOO_BIG);
           // So the guest sends back what the host lacks.
           if (this.role === "host") this.post(m.doc, "sync1", Y.encodeStateVector(canvas.doc));
-        } else Y.applyUpdate(canvas.doc, m.data, REMOTE);
+        } else if (this.role === "host" && "from" in p && p.role !== "owner") canvas.applyKeeping(m.data, REMOTE);
+        else Y.applyUpdate(canvas.doc, m.data, REMOTE);
       } catch (e) {
         const from = "from" in p ? p.from : "the host";
         if (!warned.has(`${p.doc}/${from}`)) console.warn(`yoke: a canvas part for ${p.doc} from ${from} couldn't be read and was dropped`, e);
@@ -511,7 +548,7 @@ export class CanvasRoom {
     return this.wire.send(parts).catch((err: unknown) => {
       // Lost: the next sync brings it. Say so only when the room refused it, not for a dropped connection.
       const message = err && typeof err === "object" && "message" in err ? String((err as { message: unknown }).message) : String(err);
-      if (!/no room|haven't joined/i.test(message)) this.problem(`The room didn't take a canvas change: ${message}`);
+      if (!/no room|haven't joined/i.test(message)) this.problem(`The shared project didn't take a canvas change: ${message}`);
     });
   }
 }

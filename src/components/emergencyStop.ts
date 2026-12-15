@@ -11,7 +11,7 @@ export function dismissEmergencyStop() { dismiss?.(); }
 /** The click path asks once; the native modal keeps focus and blocks the background. */
 export function confirmEmergencyStop(onStop: () => void) {
   if (dismiss) return;
-  const dialog = h("dialog", { class: "emergency-stop", "aria-labelledby": "emergency-stop-title", "aria-describedby": "emergency-stop-description" });
+  const dialog = h("dialog", { class: "emergency-stop", "aria-labelledby": "emergency-stop-title" });
   let finished = false;
   const finish = (confirmed: boolean) => {
     if (finished) return;
@@ -29,8 +29,7 @@ export function confirmEmergencyStop(onStop: () => void) {
   dialog.append(h("section", { class: "emergency-stop-card" },
     closeX(() => finish(false)),
     h("img", { src: illustration, alt: "", "aria-hidden": "true", draggable: "false" }),
-    h("h2", { id: "emergency-stop-title" }, "Emergency stop"),
-    h("p", { id: "emergency-stop-description" }, "This stops all work all agents are doing."),
+    h("h2", { id: "emergency-stop-title" }, "Stop all agent work?"),
     h("div", { class: "emergency-stop-actions" }, cancel, confirm),
   ));
   dialog.addEventListener("keydown", (event) => {

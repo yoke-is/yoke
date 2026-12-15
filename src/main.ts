@@ -109,7 +109,7 @@ function draw(top: HTMLElement[]) {
     main = h(
       "main",
       { class: "empty" },
-      h("p", {}, state.loaded ? "No projects yet. Add one to start." : "Loading…"),
+      h("p", {}, state.loaded ? "No projects." : "Loading…"),
       // The way back to installing tools and opening a first kitchen.
       state.loaded ? button("Host setup", () => void startSetup(), "link") : null,
     );

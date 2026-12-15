@@ -6,8 +6,8 @@ const ROOM = "0123456789abcdef0123456789abcdef";
 
 function fakeWindow(url: string) {
   const u = new URL(url);
-  const els: Record<string, { hidden: boolean; href: string; value: string }> = {};
-  for (const id of ["invite", "missing", "open", "link"]) els[id] = { hidden: true, href: "#", value: "" };
+  const els: Record<string, { hidden: boolean; href: string; textContent: string }> = {};
+  for (const id of ["invite", "missing", "open", "name", "mark"]) els[id] = { hidden: true, href: "#", textContent: "" };
   const replaced: string[] = [];
   const w = {
     location: { hash: u.hash, pathname: u.pathname, origin: u.origin },
@@ -48,9 +48,68 @@ describe("join page", () => {
     joinPage(w);
     expect(replaced).toEqual([`/join/${ROOM}`]);
     expect(els.open.href).toBe(`yoke://join/${ROOM}#k=KEY&i=INV`);
-    expect(els.link.value).toBe(`https://yoke.is/join/${ROOM}#k=KEY&i=INV`);
     expect(els.invite.hidden).toBe(false);
     expect(els.missing.hidden).toBe(true);
+  });
+
+  it("names the project from the link, as plain text, with its first letter as the icon", () => {
+    const { w, els } = fakeWindow(`https://yoke.is/join/${ROOM}#k=KEY&i=INV&n=Site%20%3Cb%3Ehost%3C%2Fb%3E&b=yoke-1`);
+    joinPage(w);
+    expect(els.name.textContent).toBe("Site <b>host</b>");
+    expect(els.mark.textContent).toBe("S");
+    expect(els.open.href).toBe(`yoke://join/${ROOM}#k=KEY&i=INV&n=Site%20%3Cb%3Ehost%3C%2Fb%3E&b=yoke-1`);
+  });
+
+  it("falls back to 'a Yoke project' when the link has no name or a broken one", () => {
+    for (const n of ["", "&n=", "&n=%E0%A4%A", "&n=%0A%20%09", "&n=%E2%80%8B%EF%BB%BF", "&n=%E2%80%AE", "&n=%F3%A0%81%81", "&n=%E1%9E%B4", "&n=%E2%80%8D%EF%B8%8F"]) {
+      const { w, els } = fakeWindow(`https://yoke.is/join/${ROOM}#k=KEY&i=INV${n}`);
+      joinPage(w);
+      expect(els.name.textContent).toBe("a Yoke project");
+      expect(els.mark.hidden).toBe(true);
+      expect(els.invite.hidden).toBe(false);
+    }
+  });
+
+  it("drops bidi overrides and zero-width spaces inside a name, as the app does", () => {
+    const { w, els } = fakeWindow(`https://yoke.is/join/${ROOM}#k=KEY&i=INV&n=S%E2%80%8Ba%E2%80%AEm`);
+    joinPage(w);
+    expect(els.name.textContent).toBe("Sam");
+  });
+
+  it("keeps joiners, so an emoji sequence stays whole in the name and the icon", () => {
+    const { w, els } = fakeWindow(`https://yoke.is/join/${ROOM}#k=KEY&i=INV&n=${encodeURIComponent("👩‍💻 Sam")}`);
+    joinPage(w);
+    expect(els.name.textContent).toBe("👩‍💻 Sam");
+    expect(els.mark.textContent).toBe("👩‍💻");
+  });
+
+  it("skips a leading joiner or selector for the icon, and caps by whole characters", () => {
+    for (const lead of ["%E2%80%8D", "%EF%B8%8F"]) {
+      const { w, els } = fakeWindow(`https://yoke.is/join/${ROOM}#k=KEY&i=INV&n=${lead}Sam`);
+      joinPage(w);
+      expect(els.mark.textContent).toBe("S");
+      expect(els.name.textContent).toBe("Sam");
+    }
+    const { w, els } = fakeWindow(`https://yoke.is/join/${ROOM}#k=KEY&i=INV&n=${encodeURIComponent("x".repeat(39) + "👩‍💻👩‍💻")}`);
+    joinPage(w);
+    expect(els.name.textContent).toBe("x".repeat(39) + "👩‍💻");
+  });
+
+  it("caps a long name and keeps emoji whole in the icon", () => {
+    const { w, els } = fakeWindow(`https://yoke.is/join/${ROOM}#k=KEY&i=INV&n=${encodeURIComponent("🚀" + "x".repeat(80))}`);
+    joinPage(w);
+    expect(Array.from(els.name.textContent)).toHaveLength(40);
+    expect(els.mark.textContent).toBe("🚀");
+    expect(els.mark.hidden).toBe(false);
+  });
+
+  it("offers only Open in Yoke and Download, with no paste-the-link instructions", () => {
+    expect(JOIN_HTML).toContain("You're invited to:");
+    expect(JOIN_HTML).toContain("Open in Yoke");
+    expect(JOIN_HTML).toContain("Download Yoke for Mac");
+    expect(JOIN_HTML).not.toMatch(/does nothing|Join with a link|Paste this link|id="link"/);
+    const shown = JOIN_HTML.replace(/<script>[\s\S]*?<\/script>|<style>[\s\S]*?<\/style>/g, "");
+    expect(shown).not.toMatch(/\broom\b/i);
   });
 
   it("says the link is incomplete when the fragment is missing or partial, and still clears it", () => {
