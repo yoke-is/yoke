@@ -179,6 +179,24 @@ describe('automatic first project organization', () => {
     expect(mine.destroy).toHaveBeenCalledTimes(1);
     expect(clerk.setActive).toHaveBeenCalledWith({ organization: 'org_other' });
   });
+  it('goes on with its new organization when the reread fails or does not list it yet', async () => {
+    const mine = { id: 'org_mine', destroy: vi.fn() };
+    const failing = { user: { getOrganizationMemberships: vi.fn().mockResolvedValueOnce({ data: [] }).mockRejectedValueOnce(new Error('rate limited')) },
+      createOrganization: vi.fn().mockResolvedValue(mine), setActive: vi.fn() };
+    expect(await ensureOrganization(failing)).toBe('org_mine');
+    expect(failing.setActive).toHaveBeenCalledWith({ organization: 'org_mine' });
+    expect(await ensureOrganization(racing(mine, []))).toBe('org_mine');
+    expect(mine.destroy).not.toHaveBeenCalled();
+  });
+  it('names the first organization as the relay does, so each recognizes the other\'s', async () => {
+    // Read from the relay's source: importing it here would typecheck Worker-only code.
+    const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'relay/src/clerk.ts'), 'utf8');
+    const OWN_ORG_NAME = source.match(/export const OWN_ORG_NAME = "([^"]+)";/)?.[1];
+    expect(OWN_ORG_NAME).toBeTruthy();
+    const clerk = racing({ id: 'org_first' }, []);
+    await ensureOrganization(clerk);
+    expect(clerk.createOrganization).toHaveBeenCalledWith({ name: OWN_ORG_NAME });
+  });
   it('fails closed instead of returning to OAuth if organization preparation fails', async () => {
     const clerk = { user: { getOrganizationMemberships: vi.fn().mockRejectedValue(new Error('unavailable')) }, createOrganization: vi.fn(), setActive: vi.fn() };
     await expect(ensureOrganization(clerk)).rejects.toThrow('unavailable');

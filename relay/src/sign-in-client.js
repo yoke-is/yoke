@@ -20,12 +20,13 @@ export async function ensureOrganization(clerk) {
   let org = data[0]?.organization;
   if (!org) {
     const made = await clerk.createOrganization({ name: OWN_ORG_NAME });
-    // Clerk can't make this atomic, so two tabs can each make one. Every tab then settles on the
-    // oldest, and one whose new organization isn't the oldest deletes it.
-    const { data: after } = await clerk.user.getOrganizationMemberships({ pageSize: 100 });
+    // Clerk can't make this atomic, so two tabs can each make one. As a best effort, each tab reads
+    // the memberships again, settles on the oldest, and deletes its own if that isn't the oldest.
+    // The new organization already exists, so a failed reread or delete never fails sign-in.
+    const after = await clerk.user.getOrganizationMemberships({ pageSize: 100 }).then((r) => r.data, () => []);
     const first = oldestOwn(after);
     org = first && first.id !== made.id ? first : made;
-    if (org !== made) await made.destroy().catch(() => {});
+    if (org !== made) await Promise.resolve().then(() => made.destroy()).catch(() => {});
   }
   await clerk.setActive({ organization: org.id });
   return org.id;
