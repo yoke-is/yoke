@@ -390,9 +390,34 @@ export function toggleFilter(current: string | null, epicId: string): string | n
   return current === epicId ? null : epicId;
 }
 
-/** Same board contents? Used to skip re-rendering on a poll that changed nothing. */
+/** Same board contents? Used to skip re-rendering on a poll that changed nothing. Walks the
+ *  lists instead of serializing them: a poll every few seconds of a thousand-task list would
+ *  otherwise make megabytes of garbage each time. */
 export function sameBeads(a: Bead[] | undefined, b: Bead[]): boolean {
-  return a !== undefined && JSON.stringify(a) === JSON.stringify(b);
+  return a !== undefined && sameJson(a, b);
+}
+
+/** Equal as JSON: a field set to undefined counts as absent, and field order doesn't matter. */
+function sameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) {
+    const other = b as unknown[];
+    if (a.length !== other.length) return false;
+    for (let i = 0; i < a.length; i++) if (!sameJson(a[i], other[i])) return false;
+    return true;
+  }
+  const x = a as Record<string, unknown>;
+  const y = b as Record<string, unknown>;
+  let fields = 0;
+  for (const key in x) {
+    if (!Object.hasOwn(x, key) || x[key] === undefined) continue;
+    if (!Object.hasOwn(y, key) || !sameJson(x[key], y[key])) return false;
+    fields++;
+  }
+  for (const key in y) if (Object.hasOwn(y, key) && y[key] !== undefined) fields--;
+  return fields === 0;
 }
 
 /** bd's error when the folder has no beads database. */
