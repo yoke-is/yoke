@@ -180,7 +180,8 @@ function suspendedPicks(): HTMLElement | null {
 /** The toolbar's Stop button (⌘.); hidden while stopped, where the bar has Resume. */
 export function stopButton(): HTMLElement | null {
   if (!stop.state || stop.state.stopped) return null;
-  const b = button([icon(OctagonX), "Stop"], () => confirmEmergencyStop(() => void stopAll("button")), "bar-act stop-act");
+  const b = button([icon(OctagonX), h("span", { class: "bar-word" }, "Stop")], () => confirmEmergencyStop(() => void stopAll("button")), "bar-act stop-act");
+  b.setAttribute("aria-label", "Stop");
   b.setAttribute("title", "Emergency stop — asks before stopping. ⌘. stops immediately.");
   return b;
 }

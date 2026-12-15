@@ -3,13 +3,14 @@
 // the reply's charge succeeds.
 import { listen } from "@tauri-apps/api/event";
 import { Square, Volume2, type IconNode } from "lucide";
-import { call, render } from "../app";
+import { call, render, state } from "../app";
 import { AI_STATUS_EVENT, type AiStatus } from "../aiSettings";
 import { chargeMeter, macSpeaker } from "../speech/macSpeaker";
-import { ensureVoices } from "../voices";
+import { ensureVoices, setVoicePreview } from "../voices";
 import { createPlayer, IDLE, type Player, type PlayerState, type Voice } from "../speech/player";
 import { readAloudOffered } from "../speech/speaker";
 import { onStop } from "../stopSignal";
+import { followAlong } from "../speech/followAlong";
 
 /** Undefined until first read; null when it couldn't be read. */
 let status: AiStatus | null | undefined;
@@ -17,6 +18,7 @@ let reading: Promise<boolean> | null = null;
 /** Counts reads, so only the newest one's answer is kept. */
 let reads = 0;
 let player: Player | null = null;
+const speaker = macSpeaker(call, listen);
 /** Each button's reply body, held only as long as the button is. */
 const bodies = new WeakMap<HTMLElement, () => Element | null>();
 /** Replies pressed whose reading hasn't started yet, so a double press charges once. */
@@ -25,14 +27,27 @@ const pending = new Set<string>();
  *  not announced, and each reply's notice is redrawn with the chat. */
 let announcer: HTMLElement | null = null;
 let announced: string | null = null;
+/** The newest body getter for the reply being read: a chat redraw rebuilds the reply. */
+let readingBody: { key: string; body: () => Element | null } | null = null;
 
-function shared(): Player {
+/** Every status read's answer, for controls gated on it. */
+const statusListeners = new Set<(s: AiStatus | null) => void>();
+export function onAiStatus(fn: (s: AiStatus | null) => void): () => void {
+  statusListeners.add(fn);
+  return () => void statusListeners.delete(fn);
+}
+/** The last AI Enabled status read: undefined before the first answer, null when unreadable. */
+export const aiStatusNow = (): AiStatus | null | undefined => status;
+
+/** The window's one read-aloud player. */
+export function shared(): Player {
   if (player) return player;
-  const p = createPlayer({ speaker: macSpeaker(call, listen), meter: chargeMeter(call) });
+  const p = createPlayer({ speaker, meter: chargeMeter(call) });
   p.bindKeys(document);
   onStop(() => p.stop());
   p.subscribe(redraw);
   p.subscribe(announce);
+  p.subscribe(followAlong((key) => (readingBody?.key === key ? readingBody.body() : null)));
   return (player = p);
 }
 
@@ -43,7 +58,7 @@ document.addEventListener(AI_STATUS_EVENT, () => void readStatus(true));
 
 /** Reads AI Enabled's status (joining a read under way unless `fresh`); turning it off stops any
  *  reading. */
-function readStatus(fresh = false): Promise<boolean> {
+export function readStatus(fresh = false): Promise<boolean> {
   if (reading && !fresh) return reading;
   const id = ++reads;
   const read: Promise<boolean> = call<AiStatus>("ai_status")
@@ -56,6 +71,7 @@ function readStatus(fresh = false): Promise<boolean> {
       const now = readAloudOffered(status);
       if (!now) player?.stop();
       if (was !== now) render();
+      for (const fn of [...statusListeners]) fn(s);
       return now;
     });
   return (reading = read);
@@ -64,15 +80,27 @@ function readStatus(fresh = false): Promise<boolean> {
 function announce(s: PlayerState) {
   if (s.notice === announced) return;
   announced = s.notice;
-  if (!s.notice) return;
+  if (s.notice) say(s.notice);
+}
+
+function say(text: string) {
   if (!announcer?.isConnected) {
     announcer = document.createElement("div");
     announcer.className = "visually-hidden";
     announcer.setAttribute("role", "status");
     document.body.append(announcer);
   }
-  announcer.textContent = s.notice;
+  // A live region doesn't announce text it already holds, so a repeat gets a trailing space.
+  announcer.textContent = announcer.textContent === text ? `${text}\u00a0` : text;
 }
+
+// ▶ and Test voice in the voice menus: a reading in progress stops, then the core says its fixed
+// preview line. A refusal (stopped, AI Enabled off, too many previews) is announced; the reading
+// has stopped all the same, as a press of Stop would.
+setVoicePreview((voice, rate) => {
+  shared().stop();
+  speaker.preview(voice, rate).catch((err: Error) => say(err.message));
+});
 
 const VOICES_WAIT_MS = 2000;
 
@@ -114,12 +142,15 @@ function redraw(s: PlayerState) {
 }
 
 /** A Listen button reading `body()` (the reply's own text, without its header), or null while
- *  AI Enabled is known to be off. `key` names the reply. */
+ *  AI Enabled is known to be off, and always for a guest (the host refuses a guest's credits
+ *  read and charge). `key` names the reply. */
 export function listenButton(key: string, body: () => Element | null, voice?: () => Voice): HTMLElement | null {
+  if (state.role === "guest") return null;
   if (status === undefined) void readStatus();
   if (!readAloudOffered(status)) return null;
   const button = document.createElement("button");
   bodies.set(button, body);
+  if (player?.state.key === key) readingBody = { key, body };
   button.type = "button";
   button.className = "listen-button";
   button.dataset.listen = key;
@@ -138,18 +169,20 @@ export function listenButton(key: string, body: () => Element | null, voice?: ()
     void Promise.all([readStatus(), voicesReady])
       .then(([ok]) => {
         const root = bodies.get(button)?.();
-        if (ok && root) return p.play(key, root, { voice });
+        if (!ok || !root) return;
+        readingBody = { key, body: () => bodies.get(button)?.() ?? null };
+        return p.play(key, root, { voice });
       })
       .finally(() => pending.delete(key));
   });
-  const state = (): PlayerState => player?.state ?? IDLE;
-  draw(button, state());
+  const current = (): PlayerState => player?.state ?? IDLE;
+  draw(button, current());
   // The notice sits beside the button, which a render puts on the page only after this returns:
   // draw again once it is there, so a redraw keeps a refusal's notice.
-  if (state().key === key && state().notice) {
+  if (current().key === key && current().notice) {
     queueMicrotask(() => {
-      if (button.isConnected) draw(button, state());
-      else requestAnimationFrame(() => button.isConnected && draw(button, state()));
+      if (button.isConnected) draw(button, current());
+      else requestAnimationFrame(() => button.isConnected && draw(button, current()));
     });
   }
   return button;

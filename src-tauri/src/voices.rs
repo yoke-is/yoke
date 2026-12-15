@@ -3,7 +3,7 @@
 //! Voices are kept per source ("system" for the Mac's own voices), so a paid service's voices
 //! can sit beside them later. Agents are keyed `<project id>/<agent name>`; the Concierge is an
 //! agent like any other. Nothing here is lost when a voice disappears from the Mac: the choice
-//! stays in the file and resolution falls back past it.
+//! stays in the file and resolution (in `src/voiceLogic.ts`) falls back past it.
 
 use crate::bridge::{BridgeError, Result};
 use crate::store::{read_json, write_json, Store};
@@ -125,36 +125,6 @@ pub fn set(store: &Store, change: Change) -> Result<Voices> {
     Ok(all)
 }
 
-impl Voices {
-    /// The voice for `agent` from `source`: its own, else the default, skipping any voice not in
-    /// `available` (no longer on this Mac). `None` means the system default voice.
-    pub fn voice_for(&self, source: &str, agent: &str, available: &[String]) -> Option<String> {
-        let src = self.voices.get(source)?;
-        [src.agents.get(agent), src.default.as_ref()]
-            .into_iter()
-            .flatten()
-            .find(|v| available.contains(v))
-            .cloned()
-    }
-
-    /// The speed for `agent`: its own, else the default, else 1x; held to the range, since the
-    /// file can be edited by hand.
-    pub fn speed_for(&self, agent: &str) -> f64 {
-        let s = self
-            .speed
-            .agents
-            .get(agent)
-            .copied()
-            .or(self.speed.default)
-            .unwrap_or(1.0);
-        if s.is_finite() {
-            s.clamp(MIN_SPEED, MAX_SPEED)
-        } else {
-            1.0
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,10 +133,6 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let s = Store::new(d.path().to_path_buf());
         (d, s)
-    }
-
-    fn ids(list: &[&str]) -> Vec<String> {
-        list.iter().map(|s| s.to_string()).collect()
     }
 
     fn voice(agent: Option<&str>, voice: Option<&str>) -> Change {
@@ -189,8 +155,6 @@ mod tests {
         let (_d, s) = store();
         let v = load(&s).unwrap();
         assert_eq!(v, Voices::default());
-        assert_eq!(v.voice_for("system", "p/ada", &ids(&["daniel"])), None);
-        assert_eq!(v.speed_for("p/ada"), 1.0);
     }
 
     #[test]
@@ -210,39 +174,6 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_agent_gets_the_default_then_the_system_voice() {
-        let (_d, s) = store();
-        let all = ids(&["daniel", "samantha"]);
-        set(&s, voice(Some("p/ada"), Some("daniel"))).unwrap();
-        let v = load(&s).unwrap();
-        assert_eq!(v.voice_for("system", "p/bob", &all), None);
-        let v = set(&s, voice(None, Some("samantha"))).unwrap();
-        assert_eq!(
-            v.voice_for("system", "p/bob", &all).as_deref(),
-            Some("samantha")
-        );
-        assert_eq!(
-            v.voice_for("system", "p/ada", &all).as_deref(),
-            Some("daniel")
-        );
-        assert_eq!(v.voice_for("elsewhere", "p/ada", &all), None);
-    }
-
-    #[test]
-    fn a_voice_no_longer_on_this_mac_falls_back_but_stays_saved() {
-        let (_d, s) = store();
-        set(&s, voice(None, Some("samantha"))).unwrap();
-        let v = set(&s, voice(Some("p/ada"), Some("daniel"))).unwrap();
-        assert_eq!(
-            v.voice_for("system", "p/ada", &ids(&["samantha"]))
-                .as_deref(),
-            Some("samantha")
-        );
-        assert_eq!(v.voice_for("system", "p/ada", &ids(&[])), None);
-        assert_eq!(load(&s).unwrap().voices["system"].agents["p/ada"], "daniel");
-    }
-
-    #[test]
     fn clearing_a_choice_follows_the_default_again() {
         let (_d, s) = store();
         set(&s, voice(Some("p/ada"), Some("daniel"))).unwrap();
@@ -254,9 +185,10 @@ mod tests {
             .voices
             .get("system")
             .is_none_or(|sys| !sys.agents.contains_key("p/ada")));
-        assert_eq!(v.speed_for("p/ada"), 1.5);
+        assert!(!v.speed.agents.contains_key("p/ada"));
+        assert_eq!(v.speed.default, Some(1.5));
         let v = set(&s, speed(None, None)).unwrap();
-        assert_eq!(v.speed_for("p/ada"), 1.0);
+        assert_eq!(v.speed, Speeds::default());
     }
 
     #[test]
@@ -267,19 +199,6 @@ mod tests {
         }
         assert!(set(&s, speed(Some("p/ada"), Some(0.75))).is_ok());
         assert!(set(&s, speed(Some("p/ada"), Some(2.0))).is_ok());
-    }
-
-    #[test]
-    fn a_hand_edited_speed_out_of_range_is_held_to_the_range() {
-        let (_d, s) = store();
-        std::fs::write(
-            s.dir().join(FILE),
-            r#"{"speed":{"default":0.1,"agents":{"p/ada":99}}}"#,
-        )
-        .unwrap();
-        let v = load(&s).unwrap();
-        assert_eq!(v.speed_for("p/ada"), MAX_SPEED);
-        assert_eq!(v.speed_for("p/bob"), MIN_SPEED);
     }
 
     #[test]

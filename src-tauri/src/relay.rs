@@ -776,6 +776,21 @@ mod tests {
     }
 
     #[test]
+    fn the_stand_in_reads_a_whole_post_before_it_answers() {
+        // A body the first read can't hold: replying and closing with it unread resets the
+        // connection on macOS, and the client then fails to read the reply.
+        let (base, rx) = reply_once(json_reply("200 OK", r#"{"ok":true}"#));
+        let reply: serde_json::Value = agent()
+            .post(&format!("{base}/api/rooms"))
+            .send_string(&"x".repeat(256 * 1024))
+            .unwrap()
+            .into_json()
+            .unwrap();
+        assert_eq!(reply["ok"], true);
+        assert_eq!(rx.recv().unwrap(), "POST /api/rooms HTTP/1.1");
+    }
+
+    #[test]
     fn project_rooms_keep_the_owner_organization_and_require_project_guest_scope() {
         for (body, ok) in [
             (
