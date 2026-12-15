@@ -1356,6 +1356,12 @@ mockIPC(async (cmd, args) => {
       }
       return { rates: [...rows.values()].sort((a, b) => a.kind.localeCompare(b.kind)), unavailable: [] };
     }
+    // ?othermemory: Memory from two other accounts is still on this Mac.
+    case "memory_others":
+      return new URLSearchParams(location.search).has("othermemory") && !sessionStorage.getItem("mock-other-memory-trashed") ? ["user_2old", "user_2gone"] : [];
+    case "memory_trash_others":
+      sessionStorage.setItem("mock-other-memory-trashed", "1");
+      return Array.isArray(a.users) ? a.users.length : 0;
     case "memory_feedback": {
       const project = String(a.id);
       if (!sparkle().projects.includes(project)) throw { kind: "invalid", message: "Memory is off for this project." };
