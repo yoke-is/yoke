@@ -568,6 +568,17 @@ button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--sid
 .message-image img { display: block; max-width: 100%; width: auto; max-height: 240px; object-fit: contain; }
 .message-image.loading img, .message-image.missing img { background: var(--rule); }
 .message-image:not(.sized).loading img, .message-image:not(.sized).missing img { width: 240px; height: 160px; }
+/* Feedback on an image: its toolbar sits over the image's top corner, shown on hover or keyboard focus. */
+.message-media:has(> .image-feedback) { position: relative; width: fit-content; max-width: 100%; }
+.image-tools { position: absolute; top: 6px; right: 6px; display: flex; gap: 2px; padding: 2px; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); opacity: 0; pointer-events: none; }
+.message-media:hover .image-tools, .image-tools:focus-within { opacity: 1; pointer-events: auto; }
+.image-tool { display: inline-grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--ink); cursor: pointer; }
+.image-tool:hover { background: var(--side-hover); }
+.image-tool[aria-pressed="true"] { background: var(--amber); }
+.image-tool:disabled { cursor: default; opacity: 0.5; }
+.image-reactions { display: inline-flex; align-items: center; gap: 4px; margin-top: 5px; padding: 1px 6px; border-radius: 4px; background: var(--side); color: var(--ink); font-size: 12px; font-variant-numeric: tabular-nums; }
+.image-reactions .icon + span { margin-right: 4px; }
+.image-reactions span:last-child { margin-right: 0; }
 .image-scrim { position: fixed; inset: 0; z-index: 10000; display: grid; place-items: center; background: #15140fcc; padding: 24px; }
 .image-dialog { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; max-width: 100%; max-height: 100%; }
 .image-dialog img { max-width: 100%; max-height: calc(100vh - 100px); object-fit: contain; border-radius: 6px; background: white; }

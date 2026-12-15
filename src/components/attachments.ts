@@ -4,7 +4,7 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { Paperclip, SquareDashed, X } from "lucide";
 import { loadAdapter, type CanvasAdapter, type CanvasEditor } from "../canvas/adapter";
-import { openInlineSketch, dropSketches } from "./inlineSketch";
+import { openInlineSketch, dropSketches, hasDrawing, hasSketch, type SketchDraft } from "./inlineSketch";
 import { connectionsRunning } from "../stopSignal";
 import { closeX } from "./closeX";
 import { call, render, state } from "../app";
@@ -127,16 +127,27 @@ export function useCanvasAdapter(a: () => Promise<CanvasAdapter>) {
   canvasAdapter = a;
 }
 
-/** Draw on a canvas; Done attaches the drawing to `p`'s next message, Cancel (or Escape) drops it after asking. */
-export async function draw(p: Project) {
+/** Draw on a canvas; Done attaches the drawing to `p`'s next message, Cancel (or Escape) drops it after asking.
+ *  `start` is a scene to draw over (a picture to annotate) in place of a blank canvas; a sketch
+ *  already under way is kept and shown instead. */
+export async function draw(p: Project, start?: string) {
   if(state.role !== "host") {
     notes.set(p.id,{kind:"error",text:"Only the host can attach sketches."});render();return;
   }
   if (document.querySelector(".composer-wrap")) {
     // `image` is kept once attached, so a retry after the editable half failed attaches only that half.
     let frozen: { key: string; path: string; image?: Attachment } | null = null;
+    const load = () => call<SketchDraft | null>("sketch_draft", { id: p.id, draft: null, clear: false });
+    let seed: SketchDraft | null = null;
+    if (start !== undefined) {
+      // A saved draft this window can't read is still someone's sketch: keep it.
+      const kept = hasSketch(p.id) || await load().then(hasDrawing, () => false).catch(() => true);
+      if (kept) notes.set(p.id, { kind: "error", text: "Attach or clear the sketch you started first, then annotate the image." });
+      else seed = { scene: start, note: "" };
+    }
     openInlineSketch(p.id, {
-      load: () => call("sketch_draft", { id: p.id, draft: null, clear: false }),
+      load: () => (seed ? Promise.resolve(seed) : load()),
+      seeded: !!seed,
       save: draft => call("sketch_draft", { id: p.id, draft, clear: draft === null }),
       adapter: () => canvasAdapter(),
       changed: render,
@@ -253,7 +264,8 @@ export async function draw(p: Project) {
     const adapter = await canvasAdapter();
     if (!scrim.isConnected) return;
     status.textContent = "";
-    editor = adapter.mount(host, null, (scene) => changed(scene.empty));
+    editor = adapter.mount(host, start ?? null, (scene) => changed(scene.empty));
+    if (start !== undefined) changed(false);
   } catch (e) {
     status.textContent = `Couldn't open the canvas: ${(e as Error).message ?? String(e)}`;
   }

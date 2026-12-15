@@ -25,6 +25,8 @@ import { helpCard, helpName } from "./helpCard";
 import { HELP, isHelpTurn, pendingTicket, withoutTicket } from "../help";
 import { markdown } from "./markdownView";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
+import { imageTools } from "./imageFeedback";
+import type { ImageTools } from "./messageImage";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { teamLine } from "./team";
 import { promptRail, type Rail, type RailPrompt } from "./promptRail";
@@ -225,7 +227,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
     h(
       "div",
       { class: "bubble" },
-      ...markdown(t.text, (run) => splitMentions(run, known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : agentRuns(p, unwrapPills(beadRuns(p, r.text))))), undefined, `${p.id}:${t.id}`),
+      ...markdown(t.text, (run) => splitMentions(run, known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : agentRuns(p, unwrapPills(beadRuns(p, r.text))))), undefined, `${p.id}:${t.id}`, imageTools(p, t.id)),
       mine ? copyButton(() => withImages(p.id, t.text), "Copy message") : null,
       ...(mine ? replyActions(t.id, () => withImages(p.id, t.text), replies) : []),
     ),
@@ -249,7 +251,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
       "div",
       { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}`, "data-msg": `${t.id}#${n}` },
       h("div", { class: "who" }, who === HELP ? helpName() : h("b", {}, who), h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`), copyButton(() => withImages(p.id, copyableReply(r.text)), "Copy message"), ...replyActions(`${t.id}#${n}`, () => withImages(p.id, copyableReply(r.text)), replies)),
-      ...paragraphs(p, withoutTicket(stripMarkers(r.text)), `${p.id}:${t.id}#${n}`),
+      ...paragraphs(p, withoutTicket(stripMarkers(r.text)), `${p.id}:${t.id}#${n}`, imageTools(p, `${t.id}#${n}`)),
       state.role === "host" && !t.bot && r.isFinal ? unblockDecision(r.text, summary => writeDecisionChange(p, `${t.id}#${n}`, summary)) : null,
     );
     f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: withoutTicket(stripMarkers(r.text)) }));
@@ -346,7 +348,7 @@ function agentRuns(p: Project, runs: (Node | string)[]): (Node | string)[] {
 
 /** Reply text as Markdown, with the project's bead ids as chips that open the card and
  *  `mem:<key>` as memory pills that open it in the Memory view. */
-function paragraphs(p: Project, text: string, scope: string): HTMLElement[] {
+function paragraphs(p: Project, text: string, scope: string, images?: ImageTools): HTMLElement[] {
   return markdown(
     text,
     (t) =>
@@ -357,6 +359,7 @@ function paragraphs(p: Project, text: string, scope: string): HTMLElement[] {
       ))),
     runAction(p),
     scope,
+    images,
   );
 }
 

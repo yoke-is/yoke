@@ -1,0 +1,108 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { decodeReply, encodeReply } from "../replyLogic";
+
+const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
+const app = { call: vi.fn(), render: vi.fn(), state: { role: "host" as "host" | "guest", projects: [p] } };
+vi.mock("../app", () => app);
+const sendMessage = vi.fn(async () => true);
+const chat = { threads: new Map<string, unknown[]>(), viewer: { name: "", role: "host" }, sendError: new Map<string, string>() };
+vi.mock("../chat", () => ({ chat, sendMessage }));
+const replyTo = vi.fn();
+vi.mock("./composer", () => ({ replyTo }));
+const draw = vi.fn(async () => {});
+vi.mock("./attachments", () => ({ draw }));
+
+const PNG = "data:image/png;base64,iVBORw0KGgo=";
+const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0)); };
+const source = "reply|m1|m1.1.md";
+const thread = (...more: unknown[]) => [
+  { type: "sent", id: "m1", at: 1, text: "Show me", to: "p", label: "AD", author: { name: "", role: "host" } },
+  { type: "reply", id: "m1", at: 2, file: "m1.1.md", seq: 1, is_final: true, text: `Before and after.\n\n![Before](${PNG})\n\n![After](${PNG})` },
+  ...more,
+];
+
+async function toolbar(index = 2) {
+  const { imageTools } = await import("./imageFeedback");
+  const { messageImage } = await import("./messageImage");
+  const el = messageImage(PNG, "After", imageTools(p as never, "m1#0"), index);
+  document.body.replaceChildren(el);
+  return el;
+}
+
+describe("an image's feedback toolbar", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    sendMessage.mockClear(); replyTo.mockClear(); draw.mockClear();
+    app.state.role = "host";
+    chat.threads.set("p", thread());
+    document.body.replaceChildren();
+  });
+
+  it("offers thumbs up, thumbs down and Annotate as labelled buttons on the image", async () => {
+    const el = await toolbar();
+    const bar = el.querySelector('[role="toolbar"]')!;
+    expect(bar.getAttribute("aria-label")).toBe("After: feedback");
+    expect([...bar.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"))).toEqual(["Thumbs up", "Thumbs down", "Annotate"]);
+    expect(bar.querySelectorAll('[aria-pressed="false"]')).toHaveLength(2);
+  });
+
+  it("sends a reaction to the agent as a quoted reply to that one image", async () => {
+    const el = await toolbar();
+    el.querySelector<HTMLButtonElement>('[aria-label="Thumbs up"]')!.click();
+    await flush();
+    expect(sendMessage).toHaveBeenCalledOnce();
+    const [project, text, context] = sendMessage.mock.calls[0] as unknown as [unknown, string, string];
+    expect(project).toBe(p);
+    expect(text).toBe("👍");
+    expect(decodeReply(context)).toMatchObject({ id: "m1", source, image: 2, text: "[Image 2: After]" });
+  });
+
+  it("shows the reactions already recorded on the image, with the viewer's own pressed", async () => {
+    const context = encodeReply({ id: "m1", source, from: "AD", text: "[Image 2: After]", image: 2 });
+    chat.threads.set("p", thread(
+      { type: "sent", id: "r1", at: 3, text: "👎", to: "p", label: "AD", context, author: { name: "Sam", role: "guest", id: "g1" } },
+      { type: "sent", id: "r2", at: 4, text: "👍", to: "p", label: "AD", context, author: { name: "", role: "host" } },
+    ));
+    const el = await toolbar();
+    const up = el.querySelector<HTMLButtonElement>('[aria-label="Thumbs up"]')!;
+    const down = el.querySelector<HTMLButtonElement>('[aria-label="Thumbs down"]')!;
+    expect(up.getAttribute("aria-pressed")).toBe("true");
+    expect(down.getAttribute("aria-pressed")).toBe("false");
+    expect(el.querySelector(".image-reactions")?.getAttribute("aria-label")).toBe("1 thumbs up, 1 thumbs down");
+    up.click();
+    await flush();
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("leaves another image in the same message without those reactions", async () => {
+    const context = encodeReply({ id: "m1", source, from: "AD", text: "[Image 2: After]", image: 2 });
+    chat.threads.set("p", thread({ type: "sent", id: "r2", at: 4, text: "👍", to: "p", label: "AD", context, author: { name: "", role: "host" } }));
+    const el = await toolbar(1);
+    expect(el.querySelector(".image-reactions")).toBeNull();
+  });
+
+  it("annotates: quotes the image in the reply and opens it on the canvas", async () => {
+    const el = await toolbar();
+    el.querySelector<HTMLButtonElement>('[aria-label="Annotate"]')!.click();
+    await flush();
+    expect(replyTo).toHaveBeenCalledWith(p, expect.objectContaining({ id: "m1", source, image: 2 }));
+    expect(draw).toHaveBeenCalledOnce();
+    const [project, scene] = draw.mock.calls[0] as unknown as [unknown, string];
+    expect(project).toBe(p);
+    expect(Object.values(JSON.parse(scene).files)).toMatchObject([{ dataURL: PNG }]);
+  });
+
+  it("gives a guest reactions but not Annotate, which attaches from the host's Mac", async () => {
+    app.state.role = "guest";
+    const el = await toolbar();
+    expect(el.querySelector('[aria-label="Annotate"]')).toBeNull();
+    expect(el.querySelector('[aria-label="Thumbs up"]')).not.toBeNull();
+  });
+
+  it("has no toolbar for an image whose message isn't in the thread", async () => {
+    chat.threads.set("p", []);
+    const el = await toolbar();
+    expect(el.querySelector('[role="toolbar"]')).toBeNull();
+  });
+});

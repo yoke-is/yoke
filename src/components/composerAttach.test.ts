@@ -146,3 +146,30 @@ it("keeps sketch attachment host-only without describing a guest as stopped",asy
   expect(at.attachmentNote(p as never)?.textContent).toContain("Only the host");
  }finally{app.state.role="host";at.resetAttachments();}
 });
+
+it("opens a picture to annotate on the canvas, in place of a blank sketch",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const seed=JSON.stringify({type:"excalidraw",elements:[{id:"picture",type:"image"}],files:{}});const initial:(string|null)[]=[];
+ at.useCanvasAdapter(async()=>({mount:(_host,first)=>{initial.push(first);return{destroy:vi.fn(),toScene:()=>seed,toPng:async()=>new Blob(["picture"])};},preview:async()=>new Blob(["picture"])}));
+ call.mockImplementation(async(cmd:string)=>cmd==="sketch_draft"?null:null);
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ try{
+  await at.draw(p as never,seed);await flush();
+  expect(initial).toEqual([seed]);
+  expect(document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.disabled).toBe(false);
+  expect(document.querySelector('.inline-sketch [role="status"]')!.textContent).not.toContain("reopened");
+ }finally{at.resetAttachments();}
+});
+
+it("keeps a sketch already in progress instead of replacing it with a picture to annotate",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const saved=JSON.stringify({type:"excalidraw",elements:[{id:"stroke"}],files:{}});const initial:(string|null)[]=[];
+ at.useCanvasAdapter(async()=>({mount:(_host,first)=>{initial.push(first);return{destroy:vi.fn(),toScene:()=>saved,toPng:async()=>new Blob(["picture"])};},preview:async()=>new Blob(["picture"])}));
+ call.mockImplementation(async(cmd:string)=>cmd==="sketch_draft"?{scene:saved,note:"half done"}:null);
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ try{
+  await at.draw(p as never,JSON.stringify({type:"excalidraw",elements:[{id:"picture"}],files:{}}));await flush();
+  expect(initial).toEqual([saved]);
+  expect(at.attachmentNote(p as never)?.textContent).toContain("Attach or clear the sketch you started first");
+ }finally{at.resetAttachments();}
+});
