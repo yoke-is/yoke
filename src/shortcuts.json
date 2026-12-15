@@ -20,6 +20,7 @@
   { "id": "new-project", "accel": "Cmd+N", "label": "New Project…", "group": "Project", "menu": "File" },
   { "id": "add-agent", "accel": "Cmd+Shift+A", "label": "Add Agent…", "group": "Project", "menu": "File" },
   { "id": "invite", "accel": "Cmd+Shift+I", "label": "Invite People…", "group": "Project", "menu": "File" },
+  { "id": "read-aloud", "accel": "Cmd+Shift+R", "label": "Read Aloud", "group": "App" },
   { "id": "emergency-stop", "accel": "Cmd+Shift+.", "label": "Emergency Stop…", "group": "App", "menu": "App" },
   { "id": "close-panel", "accel": "Escape", "label": "Close panel", "group": "App" },
   { "id": "shortcuts", "accel": "Cmd+/", "label": "Keyboard Shortcuts", "group": "Help", "menu": "Help" }
