@@ -38,7 +38,7 @@ pub struct Share {
 }
 
 impl Share {
-    fn preamble(&self) -> String {
+    pub fn preamble(&self) -> String {
         if self.percent == 0 {
             return "- The person set this project's share of agents to 0%, which pauses it: start
   no agents for it and hand out none of its work until they raise it. An agent

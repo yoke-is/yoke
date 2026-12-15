@@ -59,3 +59,21 @@ it("does not block non-project ids, Stop, history or closing access during setup
   await expect(call("room_act",{id:"unready",act:"close"})).resolves.toBeDefined();
  } finally {state.preparingSwarms=false;}
 });
+
+it("lets a project on a Mac that answered work while another Mac is still being checked",async()=>{
+ const here={...projects[0],id:"here"}, far={...projects[0],id:"far",kitchen:{host:"imac",name:"far"}};
+ const rows=[here,far];
+ let finish!: (value:unknown)=>void;
+ invoke.mockImplementation(async(cmd:string,a?:{host?:string})=>cmd==="list_projects"?rows:cmd==="ensure_project_swarms"?(a?.host==="imac"?new Promise(resolve=>{finish=resolve;}):{projects:rows,ready:[here],failed:[],blocked:[],message:null}):{agents:[]});
+ state.role="host";state.selected="here";
+ const loading=loadProjects();
+ const {call}=await import("./app");
+ try {
+  await vi.waitFor(()=>expect(state.preparingSwarms).toBe(true));
+  await vi.waitFor(()=>expect(call("chat_send",{id:"here"})).resolves.toEqual({agents:[]}));
+  await expect(call("chat_send",{id:"far"})).rejects.toMatchObject({kind:"preparing"});
+  expect(invoke.mock.calls.some(([cmd,a])=>cmd==="kitchen_status"&&a?.id==="here")).toBe(true);
+ } finally {finish({projects:rows,ready:[far],failed:[],blocked:[],message:null});}
+ await loading;
+ await expect(call("chat_send",{id:"far"})).resolves.toEqual({agents:[]});
+});

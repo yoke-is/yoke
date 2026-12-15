@@ -491,7 +491,7 @@ type History = (&'static str, &'static str, fn(&KitchenBridge) -> bool);
 fn repair_history(b: &KitchenBridge, target: &Target) -> Result<String> {
     let dir = b.store().dir();
     // Each history with the loader that reads it, so a file of the wrong shape counts as broken.
-    let histories: [History; 3] = [
+    let histories: [History; 4] = [
         ("worker-connections.json", "worker connections", |b| {
             load(b).is_ok()
         }),
@@ -501,6 +501,11 @@ fn repair_history(b: &KitchenBridge, target: &Target) -> Result<String> {
         ("worker-cleanup.json", "pending cleanups", |b| {
             cleanup_entries(b).is_ok()
         }),
+        (
+            "worker-attempts.json",
+            "unconfirmed supervisor starts",
+            |b| attempts(b).is_ok(),
+        ),
     ];
     let mut broken = vec![];
     for (name, label, reads) in histories {
@@ -537,6 +542,10 @@ fn repair_history(b: &KitchenBridge, target: &Target) -> Result<String> {
     if was_broken("worker-engines.json") {
         crate::store::write_json(&dir.join("worker-engines.json"), &Vec::<OwnedEngine>::new())?;
         lost.push("which swarm engines Yoke started, so none is treated as Yoke's");
+    }
+    if was_broken("worker-attempts.json") {
+        crate::store::write_json(&attempts_path(b), &Vec::<Attempt>::new())?;
+        lost.push("which supervisor starts hadn't reported back");
     }
     let mut pending = cleanup_entries(b)?;
     for key in load(b)?
@@ -615,6 +624,130 @@ fn cleanup_note(b: &KitchenBridge, target: &Target, id: Option<&str>) {
     }
 }
 
+/// One `kitchen open` whose new engine id Yoke may not have seen. The worker writes a receipt
+/// named after the attempt, so the exact id can be read back after a lost SSH reply.
+#[derive(Serialize, Deserialize, Clone)]
+struct Attempt {
+    host: String,
+    folder: String,
+    attempt: String,
+    /// Engine ids on that Mac before the open; none of them is ever this attempt's.
+    before: Vec<String>,
+}
+fn attempts_path(b: &KitchenBridge) -> std::path::PathBuf {
+    b.store().dir().join("worker-attempts.json")
+}
+fn attempts(b: &KitchenBridge) -> Result<Vec<Attempt>> {
+    match std::fs::read(attempts_path(b)) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|_| failed("Worker start history couldn't be read.")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(e.into()),
+    }
+}
+fn record_attempt(b: &KitchenBridge, attempt: Attempt) -> Result<()> {
+    let mut all = attempts(b)?;
+    all.push(attempt);
+    crate::store::write_json(&attempts_path(b), &all).map_err(Into::into)
+}
+fn forget_attempts(b: &KitchenBridge, keep: impl Fn(&Attempt) -> bool) -> Result<()> {
+    let mut all = attempts(b)?;
+    let before = all.len();
+    all.retain(keep);
+    if all.len() != before {
+        crate::store::write_json(&attempts_path(b), &all)?;
+    }
+    Ok(())
+}
+fn new_attempt_id() -> String {
+    let mut bytes = [0u8; 12];
+    getrandom::getrandom(&mut bytes).expect("the system random source failed");
+    bytes.iter().map(|x| format!("{x:02x}")).collect()
+}
+const RECEIPTS: &str = "receipts=\"$root/receipts\"";
+/// The open, wrapped so the worker records which engine it made even if SSH drops: an
+/// `.opening` marker first, then `kitchen status` from the folder once the open returns.
+fn open_with_receipt(target: &Target, attempt: &str, resume: bool) -> String {
+    format!(
+        "trap '' HUP\n{RECEIPTS}\nr=\"$receipts/\"{a}\nmkdir -p \"$receipts\" || exit 1\nfind \"$receipts\" -type f -mtime +30 -exec rm -f {{}} + 2>/dev/null\n: > \"$r.opening\" || exit 1\ncd {f} || exit 1\nkitchen open --detach {resume} </dev/null\nopened=$?\nkitchen status </dev/null > \"$r.tmp\" 2>/dev/null || : > \"$r.tmp\"\nmv -f \"$r.tmp\" \"$r\"\nexit $opened",
+        a = sh_quote(attempt),
+        f = sh_quote(&target.folder),
+        resume = if resume { "--resume" } else { "" }
+    )
+}
+enum Receipt {
+    /// The open never started on the worker, so it made nothing.
+    None,
+    /// The open started but hasn't finished (or was killed): its engine is unknown.
+    Opening,
+    /// The open finished; the folder's engine afterwards, if any.
+    Done(Option<String>),
+}
+fn read_receipt(b: &KitchenBridge, target: &Target, attempt: &str) -> Result<Receipt> {
+    let body = format!(
+        "{RECEIPTS}\nr=\"$receipts/\"{}\nif [ -f \"$r\" ]; then echo done; cat \"$r\"; elif [ -f \"$r.opening\" ]; then echo opening; else echo none; fi",
+        sh_quote(attempt)
+    );
+    let out = b.worker_script(
+        &target.host,
+        &script(target, &body),
+        Duration::from_secs(30),
+        &|| false,
+    )?;
+    if !out.success() {
+        return Err(failed("The worker's start receipt couldn't be read."));
+    }
+    let (head, rest) = out
+        .stdout
+        .split_once('\n')
+        .unwrap_or((out.stdout.trim(), ""));
+    Ok(match head.trim() {
+        "none" => Receipt::None,
+        "opening" => Receipt::Opening,
+        "done" => Receipt::Done(
+            serde_json::from_str::<serde_json::Value>(rest)
+                .ok()
+                .and_then(|v| v.get("kitchen_id")?.as_str().map(str::to_owned))
+                .filter(|id| !id.is_empty()),
+        ),
+        _ => return Err(failed("The worker's start receipt couldn't be read.")),
+    })
+}
+fn suspend_engine(b: &KitchenBridge, target: &Target, id: &str) -> bool {
+    let body = format!("kitchen --kitchen-id {} suspend </dev/null", sh_quote(id));
+    b.worker_script(
+        &target.host,
+        &script(target, &body),
+        Duration::from_secs(30),
+        &|| false,
+    )
+    .is_ok_and(|out| out.success())
+}
+/// Resolve this worker's unconfirmed opens from their receipts: an engine one of them made is
+/// remembered as Yoke's and suspended, like a failed start's. Engines listed before the open,
+/// or that no receipt names, are left alone. An open still in progress stays pending.
+fn settle_attempts(b: &KitchenBridge, target: &Target) -> Result<()> {
+    for a in attempts(b)?
+        .into_iter()
+        .filter(|a| a.host == target.host && a.folder == target.folder)
+    {
+        let made = match read_receipt(b, target, &a.attempt)? {
+            Receipt::Opening => continue,
+            Receipt::None | Receipt::Done(None) => None,
+            Receipt::Done(Some(id)) => Some(id).filter(|id| !a.before.contains(id)),
+        };
+        if let Some(id) = made {
+            remember_engine(b, target, &id)?;
+            if !suspend_engine(b, target, &id) {
+                cleanup_note(b, target, Some(&id));
+                return Err(failed("The supervisor this setup started didn't confirm it stopped. Existing agents were kept."));
+            }
+        }
+        forget_attempts(b, |other| other.attempt != a.attempt)?;
+    }
+    Ok(())
+}
+
 /// Failed setup must not strand a supervisor it just created. Suspending preserves its work.
 struct NewEngine<'a> {
     bridge: &'a KitchenBridge,
@@ -623,10 +756,21 @@ struct NewEngine<'a> {
     id: Option<String>,
     canonical: String,
     before: Vec<String>,
+    attempt: Option<String>,
 }
 impl Drop for NewEngine<'_> {
     fn drop(&mut self) {
         if self.armed {
+            if self.id.is_none() && self.attempt.is_some() {
+                let settled = settle_attempts(self.bridge, self.target).is_ok()
+                    && attempts(self.bridge).is_ok_and(|all| {
+                        !all.iter()
+                            .any(|a| Some(&a.attempt) == self.attempt.as_ref())
+                    });
+                if settled {
+                    return;
+                }
+            }
             let id = self.id.clone().or_else(|| {
                 let engines = self.bridge.list_kitchens(&self.target.host).ok()?;
                 select_engine(&engines, self.target, &self.canonical, None)
@@ -639,18 +783,10 @@ impl Drop for NewEngine<'_> {
             };
             if remember_engine(self.bridge, self.target, &id).is_err() {
                 cleanup_note(self.bridge, self.target, Some(&id));
+            } else if self.id.is_some() {
+                let _ = forget_attempts(self.bridge, |a| Some(&a.attempt) != self.attempt.as_ref());
             }
-            let body = format!("kitchen --kitchen-id {} suspend </dev/null", sh_quote(&id));
-            if !self
-                .bridge
-                .worker_script(
-                    &self.target.host,
-                    &script(self.target, &body),
-                    Duration::from_secs(30),
-                    &|| false,
-                )
-                .is_ok_and(|out| out.success())
-            {
+            if !suspend_engine(self.bridge, self.target, &id) {
                 cleanup_note(self.bridge, self.target, Some(&id));
             }
         }
@@ -1040,6 +1176,7 @@ pub fn act(
             if check.phase != "ready" {
                 return Ok(check);
             }
+            settle_attempts(&b, &target)?;
             // Distinguish an absent engine from a failed remote read; never open on an error.
             let kitchens = b.list_kitchens(&target.host)?;
             let matching = matching_engine(&b, &kitchens, &target, &check.folder)?;
@@ -1069,6 +1206,7 @@ pub fn act(
                 id: matching.filter(|_| owned).map(|k| k.id.clone()),
                 canonical: check.folder.clone(),
                 before: kitchens.iter().map(|k| k.id.clone()).collect(),
+                attempt: None,
             };
             let engine = if needs_open {
                 if !check.supervisor_signed_in {
@@ -1086,12 +1224,19 @@ pub fn act(
                 if stop.is_stopped() || cancel.load(Ordering::SeqCst) {
                     return Err(failed("Worker setup stopped."));
                 }
+                let attempt = new_attempt_id();
+                record_attempt(
+                    &b,
+                    Attempt {
+                        host: target.host.clone(),
+                        folder: target.folder.clone(),
+                        attempt: attempt.clone(),
+                        before: new_engine.before.clone(),
+                    },
+                )?;
+                new_engine.attempt = Some(attempt.clone());
                 new_engine.armed = created_engine;
-                let body = format!(
-                    "cd {} || exit 1\nkitchen open --detach {} </dev/null",
-                    sh_quote(&target.folder),
-                    if matching.is_some() { "--resume" } else { "" }
-                );
+                let body = open_with_receipt(&target, &attempt, matching.is_some());
                 if !remote
                     .run(&script(&target, &body), Duration::from_secs(90))?
                     .success()
@@ -1117,6 +1262,9 @@ pub fn act(
             new_engine.id = Some(engine.id.clone());
             if created_engine {
                 remember_engine(&b, &target, &engine.id)?;
+            }
+            if let Some(attempt) = &new_engine.attempt {
+                forget_attempts(&b, |a| &a.attempt != attempt)?;
             }
             let mut all = load(&b)?;
             let owned_before = all
@@ -1240,6 +1388,7 @@ pub fn act(
             {
                 Some(i) => i,
                 None => {
+                    settle_attempts(&b, &target)?;
                     let engines = owned_engines(&b)?;
                     let owned: Vec<_> = engines
                         .iter()
@@ -1279,6 +1428,9 @@ pub fn act(
                             }));
                         }
                         clear_cleanup(&b, &target)?;
+                        forget_attempts(&b, |a| {
+                            a.host != target.host || a.folder != target.folder
+                        })?;
                         return Ok(empty_check(&target, "Setup disconnected. No running supervisor was found for this folder; installed tools and project files were kept."));
                     }
                     return Err(failed("No worker connection is recorded for this folder."));
@@ -2671,6 +2823,109 @@ esac
             assert!(folder.is_dir());
         }
     }
+    /// SSH drops right after `kitchen open` runs, before Yoke learns the new engine's id. After
+    /// reconnecting, undo suspends exactly that engine and retry resumes it; engines that
+    /// existed before, or appeared later in the same folder, are never touched.
+    #[test]
+    fn a_lost_open_confirmation_is_undone_or_retried_from_the_workers_receipt() {
+        use std::os::unix::fs::PermissionsExt;
+        for mode in ["undo", "retry"] {
+            let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
+            let folder = dir.path().join("project");
+            std::fs::create_dir(&folder).unwrap();
+            let target = Target {
+                host: "box".into(),
+                folder: folder.display().to_string(),
+                name: "New worker".into(),
+                signin_code: None,
+            };
+            let path = |name: &str| sh_quote(&dir.path().join(name).display().to_string());
+            let k = |id: &str, running: bool, cwd: &str| {
+                serde_json::json!({"id":id,"name":id,"cwd":cwd,"running":running}).to_string()
+            };
+            let f = target.folder.as_str();
+            let status = serde_json::json!({"kitchen_id":"new","agents":[{"name":"sous","role":"sous","state":"idle","backend":"claude"},{"name":target.cook(),"role":"eng","state":"idle","backend":"codex"}]}).to_string();
+            let empty = serde_json::json!({"kitchen_id":"new","agents":[{"name":"sous","role":"sous","state":"idle","backend":"claude"}]}).to_string();
+            let body = format!(
+                r#"#!/bin/sh
+id=''
+if [ "$1" = --kitchen-id ]; then id="$2"; shift 2; fi
+printf '%s %s\n' "$1" "$id" >> {log}
+case "$1" in
+ls) printf '{{"kitchens":[%s' {other}
+   if [ -f {late} ]; then printf ',%s' {late_k}; fi
+   if [ -f {engine} ]; then printf ',%s' {new_on}; elif [ -f {registered} ]; then printf ',%s' {new_off}; fi
+   printf ']}}\n' ;;
+open) touch {registered} {engine} ;;
+status) [ -f {engine} ] || exit 44; if [ -f {cook} ]; then printf '%s\n' {status}; else printf '%s\n' {empty}; fi ;;
+hire) touch {cook} ;;
+clock-out) rm -f {cook} ;;
+suspend) [ "$id" = new ] && rm -f {engine} ;;
+esac
+"#,
+                log = path("actions"),
+                late = path("late.started"),
+                engine = path("engine.started"),
+                registered = path("engine.registered"),
+                cook = path("cook.started"),
+                other = sh_quote(&k("other", true, "/untouched")),
+                late_k = sh_quote(&k("late", true, f)),
+                new_on = sh_quote(&k("new", true, f)),
+                new_off = sh_quote(&k("new", false, f)),
+                status = sh_quote(&status),
+                empty = sh_quote(&empty),
+            );
+            std::fs::write(dir.path().join("kitchen"), body).unwrap();
+            let bin = dir.path().join(".local/bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::os::unix::fs::symlink(dir.path().join("kitchen"), bin.join("kitchen")).unwrap();
+            std::fs::write(bin.join("node"), "#!/bin/sh\ncat >/dev/null\n").unwrap();
+            std::fs::set_permissions(bin.join("node"), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+            // While `drop` exists, the open runs on the worker but its reply never arrives and the
+            // Mac stays unreachable until `down` is removed.
+            let ssh = format!(
+                "#!/bin/sh\n[ ! -f {down} ] || exit 255\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *'kitchen open'*) if [ -f {drop} ]; then printf '%s' \"$body\" | HOME={home} /bin/sh -s >/dev/null 2>&1; touch {down}; exit 255; fi; printf '%s' \"$body\" | HOME={home} /bin/sh -s ;; *) printf '%s' \"$body\" | HOME={home} /bin/sh -s ;; esac\n",
+                down = path("down"),
+                drop = path("drop"),
+                facts = sh_quote(&facts(true, true)),
+                home = sh_quote(&dir.path().display().to_string())
+            );
+            std::fs::write(dir.path().join("ssh"), ssh).unwrap();
+            std::fs::set_permissions(
+                dir.path().join("ssh"),
+                std::fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+            std::fs::write(dir.path().join("drop"), "").unwrap();
+            let b = Arc::new(bridge);
+            let stop = Arc::new(crate::stop::Stop::load(dir.path()));
+            let run = |action| act(Arc::clone(&b), Arc::clone(&stop), target.clone(), action);
+            assert!(run(Action::Start).is_err());
+            assert!(dir.path().join("engine.started").exists());
+            assert!(cleanup_detail(&b, &target).is_some());
+            std::fs::remove_file(dir.path().join("drop")).unwrap();
+            std::fs::remove_file(dir.path().join("down")).unwrap();
+            if mode == "undo" {
+                std::fs::write(dir.path().join("late.started"), "").unwrap();
+                run(Action::Disconnect).unwrap();
+                assert!(!dir.path().join("engine.started").exists());
+                assert!(cleanup_detail(&b, &target).is_none());
+            } else {
+                assert_eq!(run(Action::Start).unwrap().phase, "running");
+                assert!(load(&b).unwrap()[0].created_engine);
+                assert_eq!(load(&b).unwrap()[0].kitchen, "new");
+            }
+            let actions = std::fs::read_to_string(dir.path().join("actions")).unwrap();
+            assert!(actions.lines().any(|l| l == "suspend new"), "{actions}");
+            assert!(
+                !actions
+                    .lines()
+                    .any(|l| l.ends_with(" other") || l.ends_with(" late")),
+                "{actions}"
+            );
+        }
+    }
     #[test]
     fn private_node_probe_uses_the_worker_copy_ahead_of_an_existing_node() {
         use std::os::unix::fs::PermissionsExt;
@@ -3095,6 +3350,7 @@ esac
             "worker-connections.json",
             "worker-engines.json",
             "worker-cleanup.json",
+            "worker-attempts.json",
         ] {
             std::fs::write(dir.join(name), br#"{"not":"a list"}"#).unwrap();
         }
@@ -3103,12 +3359,14 @@ esac
             "worker-connections.json",
             "worker-engines.json",
             "worker-cleanup.json",
+            "worker-attempts.json",
         ] {
             assert_eq!(set_aside(dir, name), br#"{"not":"a list"}"#);
         }
         assert!(!detail.contains(".json"), "{detail}");
         assert!(!detail.contains(&dir.display().to_string()), "{detail}");
         assert!(cleanup_detail(&rig.bridge, &target()).is_some());
+        assert!(attempts(&rig.bridge).unwrap().is_empty());
     }
     #[test]
     fn repairing_unreadable_connections_says_what_yoke_can_no_longer_confirm() {

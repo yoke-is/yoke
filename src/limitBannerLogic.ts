@@ -1,7 +1,7 @@
 // The top-of-window warning when a Claude or Codex account nears a plan limit: which account,
 // which window, and what happens next in plain words. Readings come from Settings → Accounts'
 // meters, so this says nothing an account's meter doesn't show.
-import { span, type AccountView, type Window } from "./accounts";
+import { span, spendWindow, type AccountView, type Window } from "./accounts";
 import { toUiError } from "./logic";
 
 export type LimitLevel = "info" | "warn" | "danger";
@@ -23,10 +23,11 @@ export const LIMIT_LEVELS: [number, LimitLevel][] = [
 const WINDOW_NAMES: Record<string, string> = { "5h": "5-hour", "7d": "weekly" };
 const PROVIDER: Record<AccountView["provider"], string> = { claude: "Claude", codex: "Codex" };
 
-/** An account's most-used window that hasn't reset since it was read. */
+/** An account's most-used window that hasn't reset since it was read, its monthly spend included. */
 export function worstWindow(a: AccountView, nowSec: number): Window | null {
   let worst: Window | null = null;
-  for (const w of a.meter?.windows ?? []) if (w.resets_at > nowSec && (!worst || w.used_percent > worst.used_percent)) worst = w;
+  const spend = spendWindow(a);
+  for (const w of [...(a.meter?.windows ?? []), ...(spend ? [spend] : [])]) if (w.resets_at > nowSec && (!worst || w.used_percent > worst.used_percent)) worst = w;
   return worst;
 }
 
@@ -49,11 +50,12 @@ export function limitBanner(accounts: AccountView[], nowSec: number): LimitBanne
   const pct = Math.min(100, Math.round(w.used_percent));
   const head = `${kind} account “${a.label}” is at ${pct}% of its ${WINDOW_NAMES[w.name] ?? w.name} limit.`;
   // Kitchen un-pauses an agent only when someone releases or prompts it, not when the limit resets.
-  const resets = `${RESETS}${span(w.resets_at - nowSec)}.`;
+  // A spend cap's month has no reset time Yoke can read, so it gets no countdown.
+  const resets = Number.isFinite(w.resets_at) ? ` ${RESETS}${span(w.resets_at - nowSec)}.` : "";
   const next =
     level === "info"
-      ? `Agents keep working; at 100% they pause until someone resumes them. ${resets}`
-      : `Agents on it pause at 100% and stay paused until someone resumes them. ${resets}`;
+      ? `Agents keep working; at 100% they pause until someone resumes them.${resets}`
+      : `Agents on it pause at 100% and stay paused until someone resumes them.${resets}`;
   const other = otherAccount(accounts, a, nowSec, level === "info" ? "hint" : "stop");
   return { level, text: `${head} ${next} ${other}` };
 }
