@@ -297,15 +297,17 @@ fn invite_answer(
     r: &serde_json::Value,
     role: crate::room::RoomRole,
 ) -> Result<(String, String), String> {
-    let made = match r.get("role") {
-        None => Some(crate::room::RoomRole::Collaborator),
-        Some(v) => v.as_str().and_then(crate::room::RoomRole::parse),
-    };
-    if made != Some(role) {
-        return Err(format!(
-            "Sharing can't make {} invites yet. Try Collaborator.",
-            role.label()
-        ));
+    match r.get("role") {
+        None if role != crate::room::RoomRole::Collaborator => {
+            return Err(format!(
+                "Sharing can't make {} invites yet. Try Collaborator.",
+                role.label()
+            ))
+        }
+        Some(v) if v.as_str().and_then(crate::room::RoomRole::parse) != Some(role) => {
+            return Err("Sharing made a different invite than asked. Try again.".into())
+        }
+        _ => {}
     }
     match (r["id"].as_str(), r["secret"].as_str()) {
         (Some(id), Some(secret)) => Ok((id.into(), secret.into())),
@@ -340,7 +342,12 @@ impl Api {
             .map_err(identity)?
             .into_json()
             .map_err(|e| e.to_string())?;
-        invite_answer(&r, role)
+        invite_answer(&r, role).inspect_err(|_| {
+            // The relay made an invite nobody will hold the link to: withdraw it, best effort.
+            if let Some(id) = r["id"].as_str() {
+                let _ = self.drop_invite(id);
+            }
+        })
     }
 
     /// Withdraw an invite; one already gone is fine.
@@ -723,7 +730,11 @@ mod tests {
         );
         for other in ["owner", "admin"] {
             let v = serde_json::json!({"id": "i1", "secret": "s1", "role": other});
-            assert!(made(v, Viewer).is_err(), "{other}");
+            assert_eq!(
+                made(v, Viewer),
+                Err("Sharing made a different invite than asked. Try again.".into()),
+                "{other}"
+            );
         }
     }
 
