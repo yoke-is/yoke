@@ -1611,9 +1611,21 @@ mockIPC(async (cmd, args) => {
         : { agents: 12, complete: true, hosts: [{ host: "local", agents: 8 }, { host: "imac", agents: 4 }] };
     // `?site=none`: no built site; `?site=live`: a preview is up.
     case "site_deploy_state":
-      return { local: true, site: params.get("site") === "none" ? null : "dist", live: params.get("site") === "live" ? "https://ydp-3f2a9c41d07be5a1c8e2.yoke-is.workers.dev" : null, skipped: params.get("site") === "live" ? ["/credentials.js"] : [] };
+    {
+      const live = params.get("site") === "live";
+      const url = "https://ydp-3f2a9c41d07be5a1c8e2.yoke-is.workers.dev";
+      const now = Date.now() / 1000;
+      const history = live ? [
+        { at: now - 4 * 60, project: String(a.id ?? ""), action: "deploy", ok: true, url, by: "Wren Ito", commit: "3f2a9c4" },
+        { at: now - 3 * 3600, project: String(a.id ?? ""), action: "deploy", ok: true, url, by: "Wren Ito", commit: "a81d0e7" },
+        { at: now - 2 * 86400, project: String(a.id ?? ""), action: "take_down", ok: true, by: "Wren Ito" },
+      ] : [];
+      return { local: true, site: params.get("site") === "none" ? null : "dist", live: live ? url : null, skipped: live ? ["/credentials.js"] : [], history, can_roll_back: live };
+    }
     case "site_deploy":
       return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "deploy", ok: true, url: "https://ydp-3f2a9c41d07be5a1c8e2.yoke-is.workers.dev", undo: "take the preview down", skipped: ["/credentials.js"] };
+    case "site_roll_back":
+      return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "roll_back", ok: true, url: "https://ydp-3f2a9c41d07be5a1c8e2.yoke-is.workers.dev", undo: "roll back again", by: "Wren Ito" };
     case "site_take_down":
       return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "take_down", ok: true };
     case "deploy_inspect":

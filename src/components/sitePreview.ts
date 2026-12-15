@@ -1,10 +1,14 @@
 import { call, render } from "../app";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
+import { historyLine, type DeployEntry } from "./deployHistoryLogic";
 
-export interface SiteState { local: boolean; site: string | null; live: string | null; skipped?: string[] }
-export interface DeployEntry { at: number; project: string; action: "deploy" | "take_down"; url?: string; ok: boolean; reason?: string; undo?: string; skipped?: string[] }
-type Busy = "deploying" | "taking_down" | null;
+export type { DeployEntry };
+/** `history`: the project's deploys, rollbacks and takedowns, newest first. */
+export interface SiteState { local: boolean; site: string | null; live: string | null; skipped?: string[]; history?: DeployEntry[]; can_roll_back?: boolean }
+type Action = "deploying" | "taking_down" | "rolling_back";
+type Busy = Action | null;
+const COMMAND: Record<Action, string> = { deploying: "site_deploy", taking_down: "site_take_down", rolling_back: "site_roll_back" };
 /** `skipped`: the files the latest deploy left out because they look private. */
 export type Preview = { value?: SiteState; loading: boolean; busy: Busy; error?: string; skipped?: string[] };
 const previews = new Map<string, Preview>();
@@ -17,17 +21,29 @@ async function load(p: Project, s: Preview) {
   finally { s.loading = false; render(); }
 }
 
-async function act(p: Project, s: Preview, busy: "deploying" | "taking_down") {
+/** After an action: the history and whether Roll back has somewhere to go come from the log.
+ * The action's own answer already set the address. */
+async function refreshHistory(p: Project, s: Preview) {
+  try {
+    const { history, can_roll_back } = await call<SiteState>("site_deploy_state", { id: p.id });
+    if (s.value) s.value = { ...s.value, history, can_roll_back };
+    render();
+  } catch { /* the next Refresh reads it */ }
+}
+
+async function act(p: Project, s: Preview, busy: Action) {
   if (s.busy) return;
   s.busy = busy;
   s.error = undefined;
   render();
   try {
-    const entry = await call<DeployEntry>(busy === "deploying" ? "site_deploy" : "site_take_down", { id: p.id });
+    const entry = await call<DeployEntry>(COMMAND[busy], { id: p.id });
     if (!entry.ok) s.error = entry.reason ?? "That didn't go through. Try again.";
     else {
-      if (s.value) s.value = { ...s.value, live: entry.action === "deploy" ? entry.url ?? null : null };
+      if (s.value) s.value = { ...s.value, live: entry.action === "take_down" ? null : entry.url ?? null };
+      // A rollback's files are an earlier upload's, whose skipped list the log doesn't repeat.
       s.skipped = entry.action === "deploy" ? entry.skipped ?? [] : undefined;
+      void refreshHistory(p, s);
     }
   } catch (e) {
     const err = e as { kind?: string; message?: string } | null;
@@ -50,11 +66,11 @@ export function sitePreview(p: Project): HTMLElement | null {
     queueMicrotask(() => void load(p, current));
   }
   const state = s;
-  return previewSection(state, () => void act(p, state, "deploying"), () => void act(p, state, "taking_down"));
+  return previewSection(state, () => void act(p, state, "deploying"), () => void act(p, state, "taking_down"), () => void act(p, state, "rolling_back"));
 }
 
 /** Kept apart from loading so each state renders without a backend. */
-export function previewSection(s: Preview, deploy: () => void, takeDown: () => void): HTMLElement | null {
+export function previewSection(s: Preview, deploy: () => void, takeDown: () => void, rollBack: () => void = () => {}): HTMLElement | null {
   const v = s.value;
   if (!v) return s.error ? h("section", { class: "deploy-note deploy-preview", "aria-label": "Preview" }, h("h3", {}, "Preview"), h("p", { role: "alert" }, `${s.error} Refresh reads it again.`)) : null;
   if (!v.local) return null;
@@ -63,6 +79,14 @@ export function previewSection(s: Preview, deploy: () => void, takeDown: () => v
   deployBtn.disabled = !!s.busy || s.loading || v.site === null;
   const downBtn = live ? button(s.busy === "taking_down" ? "Taking down…" : "Take down", takeDown, "deploy-take-down") : null;
   if (downBtn) downBtn.disabled = !!s.busy || s.loading;
+  // Rolling back again returns to the newer upload, so after a rollback the button says so.
+  const undoing = v.history?.[0]?.action === "roll_back";
+  const backBtn = live && v.can_roll_back ? button(s.busy === "rolling_back" ? "Rolling back…" : undoing ? "Undo roll back" : "Roll back", rollBack, "deploy-roll-back") : null;
+  if (backBtn) backBtn.disabled = !!s.busy || s.loading;
+  const now = Date.now();
+  const history = v.history?.length
+    ? h("ol", { class: "deploy-history", "aria-label": "Deploy history" }, ...v.history.map(e => h("li", {}, historyLine(e, now))))
+    : null;
   const link = live ? h("a", { href: live, class: "deploy-live" }, live.replace(/^https:\/\//, "")) : null;
   link?.addEventListener("click", e => { e.preventDefault(); void call("open_url", { url: live }).catch(() => {}); });
   return h("section", { class: "deploy-note deploy-preview", "aria-label": "Preview" },
@@ -72,7 +96,9 @@ export function previewSection(s: Preview, deploy: () => void, takeDown: () => v
       : h("p", {}, live ? "Live at a public preview address, hidden from search engines." : `Publishes ${v.site ? `${v.site}/` : "the project folder"} to a public preview address.`),
     link ? h("p", {}, link) : null,
     live && s.skipped?.length ? h("p", { class: "deploy-skipped" }, `${s.skipped.length} ${s.skipped.length === 1 ? "file" : "files"} skipped because ${s.skipped.length === 1 ? "it looks" : "they look"} private: ${s.skipped.join(", ")}`) : null,
-    h("div", { class: "deploy-actions" }, deployBtn, downBtn),
+    h("div", { class: "deploy-actions" }, deployBtn, backBtn, downBtn),
     s.error ? h("p", { role: "alert" }, s.error) : null,
+    history ? h("h4", {}, "History") : null,
+    history,
   );
 }

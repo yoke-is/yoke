@@ -23,8 +23,11 @@
 .deploy-kw-probes { margin: 4px 0 0; padding-left: 18px; }
 .deploy-preview { margin: 20px 0 0; max-width: 720px; }
 .deploy-actions { display: flex; gap: 10px; flex-wrap: wrap; }
-.deploy-site, .deploy-take-down { border: 1px solid var(--rule); padding: 7px 12px; border-radius: 6px; }
+.deploy-site, .deploy-take-down, .deploy-roll-back { border: 1px solid var(--rule); padding: 7px 12px; border-radius: 6px; }
 .deploy-site { background: var(--amber); border-color: transparent; color: #15140f; }
-.deploy-site:disabled, .deploy-take-down:disabled { opacity: 0.6; }
+.deploy-site:disabled, .deploy-take-down:disabled, .deploy-roll-back:disabled { opacity: 0.6; }
 .deploy-live, .deploy-skipped { overflow-wrap: anywhere; }
+.deploy-preview h4 { margin: 18px 0 6px; font-size: 13px; }
+.deploy-history { list-style: none; padding: 0; margin: 0; color: var(--muted); font-size: 12px; }
+.deploy-history li { border-top: 1px solid var(--rule); padding: 6px 0; overflow-wrap: anywhere; }
 @media (max-width: 900px) { .deploy-view { padding: 20px; } }

@@ -224,13 +224,40 @@ export async function takeDown(env: DeployEnv, name: string): Promise<void> {
   });
 }
 
-/** POST /api/deploys/<project> deploys a static bundle; DELETE takes it down. */
+interface Deployment { created_on: string; versions: { version_id: string; percentage: number }[] }
+
+/** The version a deployment sends most traffic to. */
+const servedBy = (d: Deployment) => [...d.versions].sort((a, b) => b.percentage - a.percentage)[0]?.version_id;
+
+/** Re-points the Worker at the upload before the one it serves now, and answers its URL; `null`
+ * when there is no earlier upload. The newest deployment is what it serves; the target is the
+ * newest earlier deployment of a different version, so rolling back again returns to the newer
+ * upload. A version carries its own static assets, so the files go back with it. */
+export async function rollBack(env: DeployEnv, name: string): Promise<string | null> {
+  if (!SCRIPT.test(name)) throw new Error("refusing a script name outside ydp-*");
+  const account = `/accounts/${env.CLOUDFLARE_ACCOUNT_ID}`;
+  const path = `${account}/workers/scripts/${name}/deployments`;
+  const list = await cf<{ deployments?: Deployment[] }>(env, path, { method: "GET" });
+  const newest = [...(list?.deployments ?? [])].sort((a, b) => Date.parse(b.created_on) - Date.parse(a.created_on));
+  const current = newest[0] && servedBy(newest[0]);
+  const target = newest.slice(1).map(servedBy).find((v) => v && v !== current);
+  if (!target) return null;
+  await cf(env, path, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ strategy: "percentage", versions: [{ version_id: target, percentage: 100 }], annotations: { "workers/message": "Rolled back from Yoke" } }),
+  });
+  const { subdomain } = await cf<{ subdomain: string }>(env, `${account}/workers/subdomain`, { method: "GET" });
+  return `https://${name}.${subdomain}.workers.dev`;
+}
+
+/** POST /api/deploys/<project> deploys a static bundle; DELETE takes it down; POST
+ * /api/deploys/<project>/rollback re-points it to the upload before. */
 export async function deploys(request: Request, env: Env, path: string): Promise<Response> {
   const blocked = path.match(/^\/block\/(user_[A-Za-z0-9]{1,64})$/)?.[1];
   if (blocked) return block(request, env, blocked);
-  const project = path.match(/^\/([A-Za-z0-9_-]{1,64})$/)?.[1];
+  const [, project, rollback] = path.match(/^\/([A-Za-z0-9_-]{1,64})(\/rollback)?$/) ?? [];
   if (!project) return json({ error: "not_found" }, 404);
-  if (request.method !== "POST" && request.method !== "DELETE") return json({ error: "method_not_allowed" }, 405);
+  if (request.method !== "POST" && (rollback || request.method !== "DELETE")) return json({ error: "method_not_allowed" }, 405);
   const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
   const person = await verifyToken(bearer, env);
   if (!person) return json({ error: "unauthorized" }, 401);
@@ -246,6 +273,14 @@ export async function deploys(request: Request, env: Env, path: string): Promise
   const name = await scriptName(person.user, project);
   try {
     const account = env.CREDITS.get(env.CREDITS.idFromName(person.user));
+    if (rollback) {
+      // A rollback republishes earlier files, so a block refuses it as it does a deploy. It makes
+      // no new upload, so it isn't counted against the day's deploys.
+      if (await account.deployBlocked()) return json({ error: "blocked" }, 403);
+      if (!(await account.liveDeploys()).includes(project)) return json({ error: "nothing_live" }, 404);
+      const url = await rollBack(env, name);
+      return url ? json({ url }, 200) : json({ error: "no_previous" }, 409);
+    }
     if (request.method === "DELETE") {
       await takeDown(env, name);
       await account.setDeployLive(project, false);
