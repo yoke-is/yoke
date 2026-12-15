@@ -283,7 +283,9 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
     // A multi-select question draws a box before its labels: `1. [ ] Red`, ticked `1. [✔] Red`.
     // Option 1 decides, so a differently drawn row further down still can't bring back answers
     // that would only tick a box.
-    let multi_select = opts[0].1.starts_with("[ ] ") || opts[0].1.starts_with("[✔] ");
+    let multi_select = opts
+        .first()
+        .is_some_and(|(_, l)| l.starts_with("[ ] ") || l.starts_with("[✔] "));
     let options = if multi_select {
         Vec::new()
     } else {
@@ -699,7 +701,9 @@ Proceed with the deploy?
             .into_iter()
             .map(|l| l.replace("       Submit", "    5. Submit"))
             .collect();
-        assert!(prompt(&numbered).unwrap().multi_select);
+        assert!(numbered.iter().any(|l| l.contains("    5. Submit")));
+        let n = prompt(&numbered).unwrap();
+        assert!(n.multi_select && n.options.is_empty());
         // Options that merely start with a bracketed letter are an ordinary choice.
         for single in [
             "Pick one?\n❯ 1. Red\n  2. Blue",
