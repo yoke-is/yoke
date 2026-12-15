@@ -175,10 +175,11 @@ function addAgentForm(p: Project): HTMLElement {
   };
   const tile = (t: AgentType) => {
     const b = button(
-      [agentTypeIcon(t.key), h("span", { class: "label" }, t.label), h("span", { class: "blurb" }, t.blurb)],
+      [agentTypeIcon(t.key), h("span", { class: "label" }, t.label), ...(t.action.kind === "app" || t.action.kind === "soon" ? [h("span", { class: "blurb" }, t.action.kind === "app" ? "Own app" : "Planned")] : [])],
       () => choose(t, b),
       `type-tile type-${t.action.kind}`,
     );
+    b.setAttribute("aria-description", t.blurb);
     if (t.action.kind === "hire" && t.action.backend === "claude") addClaudeAccount = () => {
       choose(t, b);
       currentHire?.startSignin();
@@ -193,18 +194,20 @@ function addAgentForm(p: Project): HTMLElement {
     mark.append(icon(Plus, 12));
     mark.classList.add("account-icon");
     const accountTile = button(
-      [mark, h("span", { class: "label" }, "Add a Claude account"), h("span", { class: "blurb" }, "Sign in to another plan")],
+      [mark, h("span", { class: "label" }, "Claude account"), h("span", { class: "blurb" }, "Sign in")],
       addClaudeAccount,
       "type-tile type-account",
     );
     accountTile.setAttribute("aria-label", "Add a Claude account");
+    accountTile.setAttribute("aria-description", "Sign in to another plan");
     kinds.push(h("li", {}, accountTile));
   }
   return h(
     "div",
     { class: "add-agent" },
-    h("p", { class: "help" }, `Choose the kind of agent to add to ${p.name}.`),
+    h("p", { class: "help" }, `For ${p.name}.`),
     h("ul", { class: "agent-types", "aria-label": "Kinds of agent" }, ...kinds),
+    h("details", { class: "agent-type-help" }, h("summary", {}, "About"), h("dl", {}, ...AGENT_TYPES.flatMap(t => [h("dt", {}, t.label), h("dd", {}, t.blurb)]))),
     hireBox,
     advanced,
   );
