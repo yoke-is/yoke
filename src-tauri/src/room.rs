@@ -2613,7 +2613,11 @@ pub(crate) mod tests {
         assert!(h.room.members.is_empty() && h.room.held.is_empty());
         assert!(sous.sent.borrow().is_empty());
         // Not removed by the host: a new invite brings them back to wait again.
-        h.on_frame(relay_frame(&joined.replace("\"seq\":1", "\"seq\":4")), &sous, &none);
+        h.on_frame(
+            relay_frame(&joined.replace("\"seq\":1", "\"seq\":4")),
+            &sous,
+            &none,
+        );
         assert!(matches!(&h.room.members[..], [m] if m.id == "m8" && !m.admitted));
     }
 
