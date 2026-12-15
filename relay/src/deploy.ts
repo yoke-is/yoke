@@ -74,12 +74,15 @@ const allowed = (env: DeployEnv, user: string) => listed(env.DEPLOY_ALLOWED_USER
 type Account = { liveDeploys(): Promise<string[]>; setDeployLive(project: string, live: boolean): Promise<void> };
 
 /** Takes down every live preview of `user`, one at a time, and returns how many. A failure stops
- * it with the rest still listed, so running it again finishes the job. */
-export async function takeDownAll(env: DeployEnv, user: string, account: Account): Promise<number> {
+ * it with the rest still listed, so running it again finishes the job. Each preview's meter is
+ * marked down too, so its status stops saying live and its renewal is dropped. */
+export async function takeDownAll(env: Env, user: string, account: Account): Promise<number> {
   const live = await account.liveDeploys();
   for (const project of live) {
-    await takeDown(env, await scriptName(user, project));
+    const name = await scriptName(user, project);
+    await takeDown(env, name);
     await account.setDeployLive(project, false);
+    await env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(name)).takenDown();
   }
   return live.length;
 }
@@ -330,11 +333,15 @@ export async function deploys(request: Request, env: Env, path: string): Promise
       // A redeploy keeps its place, unless a block landed during the upload: the sweep may have
       // run before this upload re-created the Worker.
       try {
-        if (!quota.was_live || (made.worker && await account.deployBlocked())) {
+        const blocked = await account.deployBlocked();
+        if (!quota.was_live || (made.worker && blocked)) {
           if (made.worker) await takeDown(env, name);
           await account.setDeployLive(project, false);
-          // A blocked redeploy is down now: its renewal alarm finds it off the live list.
-          if (!quota.was_live) await revert();
+          if (quota.was_live) await meter.takenDown();
+          else await revert();
+        } else if (blocked) {
+          // The block's sweep takes the old Worker down; the meter mustn't be re-armed after it.
+          await meter.takenDown();
         } else if (!made.worker) await revert();
       } catch (cleanup) {
         console.error("deploy cleanup failed", cleanup instanceof CloudflareError ? cleanup.message : cleanup);
@@ -345,6 +352,7 @@ export async function deploys(request: Request, env: Env, path: string): Promise
     if (await account.deployBlocked()) {
       await takeDown(env, name);
       await account.setDeployLive(project, false);
+      await meter.takenDown();
       return json({ error: "blocked" }, 403);
     }
     return json({ url }, 200);

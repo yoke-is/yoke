@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
 import { DEPLOY_CREDITS_PER_MONTH, DEPLOY_PERIOD_MS, RENEW_RETRY_MS } from "../src/deployMeter";
 import { UNITS_PER_CREDIT } from "../src/credits";
-import { DEPLOYS_PER_DAY, LIVE_PREVIEWS, REPORT_URL, MAX_BODY_BYTES, MAX_BUNDLE_BYTES, MAX_FILES, extension, parseBundle, scriptName, typeOf } from "../src/deploy";
+import { DEPLOYS_PER_DAY, LIVE_PREVIEWS, REPORT_URL, MAX_BODY_BYTES, MAX_BUNDLE_BYTES, MAX_FILES, extension, parseBundle, scriptName, takeDownAll, typeOf } from "../src/deploy";
 
 const API = "https://cf.test/client/v4";
 const ACCOUNT = "acct123";
@@ -384,6 +384,13 @@ describe("the Deploy pack: 5 credits per live preview per month", () => {
     await state.storage.put("meter", { ...m, paid_until: Date.now() - 1000 });
   });
   const status = async (project: string) => (await call("GET", project)).json<{ state: string; paid_until: number | null; price_credits: number }>();
+  const alarmAt = async (project: string) => runInDurableObject(await meter(project), (_o, state) => state.storage.getAlarm());
+  // Credits can't be bought yet, so an entry written straight to the ledger stands in for a top-up.
+  const topUp = async (credits = 10) => runInDurableObject(ledger(), async (_o, state) => {
+    const last = state.storage.sql.exec<{ balance_units: number }>("SELECT balance_units FROM entries ORDER BY sequence DESC LIMIT 1").one();
+    state.storage.sql.exec("INSERT INTO entries (operation, delta_units, balance_units, feature, created_at) VALUES (?, ?, ?, ?, ?)",
+      `test:topup:${Math.random()}`, credits * UNITS_PER_CREDIT, last.balance_units + credits * UNITS_PER_CREDIT, "test", new Date().toISOString());
+  });
 
   it("shows the price before the first deploy, charges it once per period, and says until when", async () => {
     expect(await status("p")).toEqual({ state: "none", paid_until: null, price_credits: DEPLOY_CREDITS_PER_MONTH });
@@ -449,12 +456,7 @@ describe("the Deploy pack: 5 credits per live preview per month", () => {
     expect((await status("p")).state).toBe("paused");
     // Still paused at zero: redeploying is refused.
     expect((await call("POST", "p", site())).status).toBe(402);
-    // Credits can't be bought yet, so an entry written straight to the ledger stands in for a top-up.
-    await runInDurableObject(ledger(), async (_o, state) => {
-      const last = state.storage.sql.exec<{ balance_units: number }>("SELECT balance_units FROM entries ORDER BY sequence DESC LIMIT 1").one();
-      state.storage.sql.exec("INSERT INTO entries (operation, delta_units, balance_units, feature, created_at) VALUES (?, ?, ?, ?, ?)",
-        "test:topup", 10 * UNITS_PER_CREDIT, last.balance_units + 10 * UNITS_PER_CREDIT, "test", new Date().toISOString());
-    });
+    await topUp();
     expect((await call("POST", "p", site())).status).toBe(200);
     expect(await charges()).toHaveLength(2);
     expect((await status("p")).state).toBe("live");
@@ -503,11 +505,7 @@ describe("the Deploy pack: 5 credits per live preview per month", () => {
     await expire("p");
     await runDurableObjectAlarm(await meter("p"));
     expect((await status("p")).state).toBe("paused");
-    await runInDurableObject(ledger(), async (_o, state) => {
-      const last = state.storage.sql.exec<{ balance_units: number }>("SELECT balance_units FROM entries ORDER BY sequence DESC LIMIT 1").one();
-      state.storage.sql.exec("INSERT INTO entries (operation, delta_units, balance_units, feature, created_at) VALUES (?, ?, ?, ?, ?)",
-        "test:topup2", 10 * UNITS_PER_CREDIT, last.balance_units + 10 * UNITS_PER_CREDIT, "test", new Date().toISOString());
-    });
+    await topUp();
     fail = (path) => (path.endsWith("/assets-upload-session") ? 500 : null);
     expect((await call("POST", "p", site())).status).toBe(502);
     expect((await status("p")).state).toBe("paused");
@@ -526,23 +524,44 @@ describe("the Deploy pack: 5 credits per live preview per month", () => {
     await expire("p");
     await runDurableObjectAlarm(await meter("p"));
     expect((await status("p")).state).toBe("paused");
-    await runInDurableObject(ledger(), async (_o, state) => {
-      const last = state.storage.sql.exec<{ balance_units: number }>("SELECT balance_units FROM entries ORDER BY sequence DESC LIMIT 1").one();
-      state.storage.sql.exec("INSERT INTO entries (operation, delta_units, balance_units, feature, created_at) VALUES (?, ?, ?, ?, ?)",
-        "test:topup3", 10 * UNITS_PER_CREDIT, last.balance_units + 10 * UNITS_PER_CREDIT, "test", new Date().toISOString());
-    });
+    await topUp();
     during = async (path) => { if (path.endsWith("/subdomain")) await ledger().setDeployBlocked(true); };
     fail = (path, method) => (path.endsWith("/subdomain") && method === "POST" ? 500 : null);
     calls = [];
     expect((await call("POST", "p", site())).status).toBe(502);
     expect(calls.some((c) => c.method === "DELETE")).toBe(true);
     expect(await ledger().isDeployLive("p")).toBe(false);
-    // The Worker is gone, so the meter can't go back to paused with its renewal dropped: the
-    // renewal finds it off the live list and marks it down without charging.
-    await expire("p");
-    await runDurableObjectAlarm(await meter("p"));
+    // The Worker is gone: the meter says so at once and won't renew.
     expect((await status("p")).state).toBe("down");
+    expect(await alarmAt("p")).toBeNull();
     expect(await charges()).toHaveLength(2);
+  });
+
+  it("marks the meter down when a block lands during a deploy that then finishes", async () => {
+    during = async (path) => { if (path.endsWith("/subdomain")) await ledger().setDeployBlocked(true); };
+    expect((await call("POST", "p", site())).status).toBe(403);
+    expect((await status("p")).state).toBe("down");
+    expect(await alarmAt("p")).toBeNull();
+  });
+
+  it("marks each meter down when a block takes down every live preview", async () => {
+    expect((await call("POST", "p1", site())).status).toBe(200);
+    expect((await call("POST", "p2", site())).status).toBe(200);
+    expect(await takeDownAll(settings, subject, ledger())).toBe(2);
+    for (const p of ["p1", "p2"]) {
+      expect((await status(p)).state).toBe("down");
+      expect(await alarmAt(p)).toBeNull();
+    }
+  });
+
+  it("doesn't re-arm a live preview's renewal when a block lands before its redeploy's Worker is written", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect((await call("POST", "p", site())).status).toBe(200);
+    during = async (path) => { if (path.endsWith("/assets-upload-session")) await ledger().setDeployBlocked(true); };
+    fail = (path) => (path.endsWith("/assets-upload-session") ? 500 : null);
+    expect((await call("POST", "p", site())).status).toBe(502);
+    expect((await status("p")).state).toBe("down");
+    expect(await alarmAt("p")).toBeNull();
   });
 
   it("puts a new project's meter back once its half-made Worker is taken down", async () => {
