@@ -69,9 +69,10 @@ host 403 `host_only` on host routes, and Clerk being unreachable 503.
 | `POST /api/rooms` `{org, kind?}` | any member of `org` (rate-limited per IP) | 201 `{room, org, kind}`; the caller is the host. `kind` is `project` (the default) or `control`; anything else is 400 `bad_kind`. One account may own 50 project rooms across all its orgs (control rooms don't count); past that it is 403 `{error: "room_quota", message}`, where `message` is the copy the app shows |
 | `GET /api/rooms` | signed in (rate-limited per person) | 200 `{rooms: [{room, org, kind, created}], quota: 50}`: the rooms the caller created and hasn't deleted, oldest first. Rooms created before the quota existed aren't listed or counted |
 | `DELETE /api/rooms/<room>` | host | 204: the room is deleted for good (members, invites, devices, backlog), every socket closes with 4005, and its quota slot is free. The room's links stop working (404), and a websocket that connects later closes with 4005 at once |
-| `POST /api/rooms/<room>/invites` `{role?}` | host | 201 `{id, secret, expires, role}`; single use, 7 days. `role` is `owner`, `collaborator` (the default) or `viewer`; anything else is 400 `bad_role` |
-| `DELETE /api/rooms/<room>/invites/<id>` | host | 204 |
-| `POST /api/rooms/<room>/redeem` `{invite}` | an org member with the secret | 201 `{member, name, email, role}`; 403 used or unknown, 410 expired, 409 for the host. Any `name` or `role` sent is ignored: the member takes the invite's role, also when they were already a member |
+| `POST /api/rooms/<room>/invites` `{role?, reusable?}` | host | 201 `{id, secret, expires, role, reusable, created}`. `role` is `owner`, `collaborator` (the default) or `viewer`; anything else is 400 `bad_role`. Without `reusable` (or `false`) the invite is single use, for 7 days, and the member it lets in waits for Admit. With `reusable: true` it is a secret link that works for anyone who opens it until the host revokes it (`expires` is `null`), and adds each of them at once, admitted, with its role; anything but a boolean is 400 `bad_reusable` |
+| `GET /api/rooms/<room>/invites` | host | `{invites: [{id, role, created, reusable, expires, used, joined}]}`: every invite not yet cleaned up, oldest first. `joined` counts current members whose latest redeem was this invite; `created` is `null` for invites made before it was recorded |
+| `DELETE /api/rooms/<room>/invites/<id>` | host | 204; a revoked link lets no one else in, and the members it let in stay until the host removes them |
+| `POST /api/rooms/<room>/redeem` `{invite}` | an org member with the secret | 201 `{member, name, email, role, admitted}`; 403 used, revoked or unknown, 410 expired, 409 for the host. Any `name` or `role` sent is ignored: the member takes the invite's role, also when they were already a member. A member the host removed can join again through a reusable link until it is revoked |
 | `GET /api/rooms/<room>/members` | host | `{members: [{id, name, email, admitted, created, online, role}]}` |
 | `POST /api/rooms/<room>/members/<user>/admit` | host | 204 |
 | `DELETE /api/rooms/<room>/members/<user>` | host | 204; that member's sockets close with 4003, and their frames and `member` frame leave the backlog |
@@ -172,7 +173,11 @@ room key, so this frame is plain, and the details sit beside an empty body:
 
 `name` and `email` are Clerk's, from the membership lookup; `role` is the invite's.
 It is sent again when a member redeems another invite with a different role, and
-that member's open sockets get a new `hello` with the new `access` at once. A client can't send a `member` frame (`bad_type`), and `"relay"`
+that member's open sockets get a new `hello` with the new `access` at once. A member
+added through a reusable link is admitted already, so their frame also carries
+`"admitted":true` and the host has no Admit to offer; a guest still waiting for
+Admit who opens a reusable link is admitted then, gets the second `hello` and the
+backlog, and the host gets the frame again. A client can't send a `member` frame (`bad_type`), and `"relay"`
 is never a member id.
 
 A guest who has redeemed but not been admitted can send `send` frames (the host
@@ -192,7 +197,8 @@ The backlog keeps the last 500 frames or 24 hours, whichever is smaller, with
 can't push a guest's `send` out before the host replays it.
 Frames past the 24 hours are deleted by the room's alarm even when nobody
 connects again, and an expired invite is deleted 30 days after it expired
-(until then, redeeming it still answers 410).
+(until then, redeeming it still answers 410). A reusable link is never expired
+or cleaned up; only revoking it removes it.
 Revoking a member removes all their frames, including `yjs` updates. Replay can
 therefore miss updates, whether they expired or were removed by a revoke, so a
 future `yjs` client must exchange full state after every `hello`.
