@@ -1,3 +1,4 @@
+import { settingsHelp } from "./settingsDetails";
 // Settings > Accounts: the Claude and Codex subscriptions on this Mac, each with its plan usage as
 // the CLI last reported it: through kitchen for agents, or an opt-in status line for Claude
 // sessions outside kitchen. Yoke keeps folder paths only; the CLIs own every login.
@@ -160,7 +161,8 @@ export function accountsSection(call: Call, now = () => Date.now()): HTMLElement
     const nowSec = Math.floor(now() / 1000);
     const kids: (HTMLElement | null)[] = [
       h("h2", {}, "Accounts"),
-      h("p", { class: "help" }, "Your Claude and Codex subscriptions and how much of each is used. Each account signs in with its own CLI in its own folder; Yoke never reads a login. One sign-in at a time."),
+      h("p", { class: "help" }, "Sign in with each account’s CLI."),
+      settingsHelp("Your Claude and Codex subscriptions and how much of each is used. Each account signs in with its own CLI in its own folder; Yoke never reads a login. One sign-in at a time."),
       status ? h("p", { class: "notice" }, status) : null,
       h("ul", { class: "account-list" }, ...list.map((a) => card(a, act, nowSec))),
       add,

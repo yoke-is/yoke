@@ -202,7 +202,7 @@ describe("Settings: Memory", () => {
       expect(box.checked).toBe(false);
       expect(el.querySelector<HTMLInputElement>('input[name="sparkle_p2"]')!.checked).toBe(false);
       // The consent names everything that goes: agents' conversations are sent too, and only on opening Memory.
-      expect(box.closest("label")!.textContent).toMatch(/chat and agent conversations to Sparkle$/);
+      expect(box.closest("label")!.textContent).toMatch(/chat \+ agents$/);
       expect(el.textContent).toContain("including your agents' conversations, tickets and reports");
       expect(el.textContent).toContain("It sends only when someone opens Memory.");
       box.checked = true;
@@ -232,8 +232,8 @@ describe("Settings: Memory", () => {
     try {
       await flush();
       const label = (id: string) => el.querySelector<HTMLInputElement>(`input[name="sparkle_${id}"]`)!.closest("label")!.textContent;
-      expect(label("p1")).toMatch(/chat to Sparkle \(agents' conversations with each other wait for your OK in Memory\)$/);
-      expect(label("p2")).toMatch(/chat and agent conversations to Sparkle$/);
+      expect(label("p1")).toMatch(/chat \(approve agents in Memory\)$/);
+      expect(label("p2")).toMatch(/chat \+ agents$/);
     } finally {
       el.remove();
     }

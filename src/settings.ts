@@ -1,3 +1,4 @@
+import { settingsHelp, settingsDetails } from "./settingsDetails";
 // Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the toolbar's Add agent.
 import { capacitySection } from "./capacity";
 import { aiSettings } from "./aiSettings";
@@ -131,6 +132,9 @@ export function settingsView(call: Call): HTMLElement {
       highlight(label);
       const focus = target.querySelector<HTMLElement>("input:not([disabled]), textarea:not([disabled]), button:not([disabled]), select:not([disabled])") ?? target;
       if (focus === target) target.setAttribute("tabindex", "-1");
+      for (let parent = focus.parentElement; parent && parent !== target; parent = parent.parentElement) {
+        if (parent instanceof HTMLDetailsElement) parent.open = true;
+      }
       focus.focus({ preventScroll: true });
     });
   };
@@ -241,16 +245,16 @@ export function settingsView(call: Call): HTMLElement {
     finally { setRiskSaving(false); }
   }, "save-autonomy");
   const autonomySection = h("section", { class: "autonomy" },
-    h("h2", {}, "Autonomy"), h("label", { class: "field" }, "How autonomous should Yoke be?", autonomyTitle, track),
+    h("h2", {}, "Autonomy"), h("label", { class: "field" }, "Autonomy level", autonomyTitle, track),
     h("div", { class: "autonomy-levels", "aria-hidden": "true" }, ...AUTONOMY_LEVELS.map(p => h("span", {}, p.name))),
-    autonomyDescription, overrides,
+    settingsDetails("Permissions", autonomyDescription), overrides,
     h("details", {}, h("summary", {}, "Fine-tune this level"),
       h("label", { class: "field" }, "Ask before merging at", mergeThreshold),
       h("label", { class: "field" }, "Ask before other actions at", actionThreshold),
       h("label", { class: "check" }, automaticDeploys, "Automatic deploys"),
       h("p", { class: "help" }, "Risk thresholds still apply to automatic deploys. Overrides replace this level’s defaults.")),
     h("details", {}, h("summary", {}, "What each level means"), h("dl", {}, ...AUTONOMY_LEVELS.flatMap(p => [h("dt", {}, p.name), h("dd", {}, p.description)]))),
-    h("p", { class: "help" }, "Changes apply to agents' next ticket after Save. Checks, reviews and explicit instructions still apply. Unrecoverable loss always needs approval."),
+    settingsHelp("Changes apply to agents' next ticket after Save. Checks, reviews and explicit instructions still apply. Unrecoverable loss always needs approval."),
     h("div", { class: "row" }, autonomySave));
   let guidelinesLoaded = false;
   // The replacements table as edited; saved whole on each change.
@@ -406,7 +410,7 @@ export function settingsView(call: Call): HTMLElement {
       });
       // Ticked before agents' conversations with each other were sent: its chat goes without them until the host allows them in Memory.
       const chatOnly = box.checked && !(d?.sparkle?.agent_projects ?? []).includes(p.id);
-      return h("label", { class: "check" }, box, chatOnly ? `Send ${p.name}'s chat to Sparkle (agents' conversations with each other wait for your OK in Memory)` : `Send ${p.name}'s chat and agent conversations to Sparkle`);
+      return h("label", { class: "check" }, box, chatOnly ? `${p.name}: chat (approve agents in Memory)` : `${p.name}: chat + agents`);
     });
     const keyControl = d?.sparkle?.has_key
       ? h("div", { class: "field" }, "Legacy Sparkle key", h("div", { class: "row" },
@@ -424,15 +428,15 @@ export function settingsView(call: Call): HTMLElement {
         "section",
         {},
         h("h2", {}, "Guidelines"),
-        h("p", { class: "help" }, "How you like your Concierges to work and reply. Yoke adds these to every message you send from this Mac."),
+        settingsHelp("How you like your Concierges to work and reply. Yoke adds these to every message you send from this Mac."),
         guidelines,
         h("div", { class: "row" }, btn("Save", () => save(() => call("set_guidelines", { text: guidelines.value }), "Saved guidelines."))),
       ),
       h("section", {},
         h("h2", {}, "Risk levels"),
-        h("p", { class: "help" }, "Your Concierges use these definitions to rate every task they file. Changes apply to their next message."),
+        settingsHelp("Your Concierges use these definitions to rate every task they file. Changes apply to their next message."),
         d?.risk_levels_error ? h("p", { class: "notice" }, d.risk_levels_error) : null,
-        ...riskInputs.map(({ name, input }) => h("label", {}, name, input)),
+        settingsDetails("Definitions", ...riskInputs.map(({ name, input }) => h("label", {}, name, input)),
         h("div", { class: "row" }, btn("Save risk levels", async () => {
           if (risksSaving) return;
           setRiskSaving(true);
@@ -442,7 +446,7 @@ export function settingsView(call: Call): HTMLElement {
           } finally {
             setRiskSaving(false);
           }
-        }, "save-risk-levels")),
+        }, "save-risk-levels"))),
       ),
       accounts,
       phone,
@@ -451,11 +455,7 @@ export function settingsView(call: Call): HTMLElement {
         "section",
         {},
         h("h2", {}, "Text replacements"),
-        h(
-          "p",
-          { class: "help" },
-          "Words the dictation keeps getting wrong, such as a name. Yoke writes them your way in everything you dictate, as you speak. Matches whole words in any capitalization: Heard \u201cDrodeo\u201d, Write \u201cDROdio\u201d.",
-        ),
+        settingsHelp("Words the dictation keeps getting wrong, such as a name. Yoke writes them your way in everything you dictate, as you speak. Matches whole words in any capitalization: Heard \u201cDrodeo\u201d, Write \u201cDROdio\u201d."),
         replacementTable,
         h("div", { class: "row" }, btn("Add replacement", addReplacement)),
       ),
@@ -465,23 +465,20 @@ export function settingsView(call: Call): HTMLElement {
         "section",
         {},
         h("h2", {}, "Agents"),
-        h(
-          "p",
-          { class: "help" },
-          "Every agent you add from now on starts with these. Agents you already have keep theirs: to change one, use the ⋯ beside it in the Agents panel.",
-        ),
-        instructions,
+        settingsHelp("Every agent you add from now on starts with these. Agents you already have keep theirs: to change one, use the ⋯ beside it in the Agents panel."),
+        settingsDetails("Instructions", instructions,
         h("div", { class: "row" }, btn("Save", () => {
           const text = instructions.value;
           void save(() => call("set_default_instructions", { text }).then(() => (instructionsShown = text)), "Saved the instructions for new agents.");
-        })),
+        }))),
         instructionUpdates,
       ),
       h(
         "section",
         {},
         h("h2", {}, "Memory"),
-        h("p", { class: "help" }, "Memory sends a project's chat to Sparkle (sparkle.ai), including your agents' conversations, tickets and reports, and Sparkle finds the decisions, memories and actions in it. It sends only when someone opens Memory. Nothing is sent unless you turn a project on here, AI Enabled is on, and credits are available or you saved a Sparkle key in an earlier version. Memory costs 3 credits per minute of Sparkle's measured chat use; with your own key, Sparkle bills your own account instead. Sparkle keeps what it's sent."),
+        h("p", { class: "help" }, "Send selected projects to Sparkle."),
+        settingsHelp("Memory sends a project's chat to Sparkle (sparkle.ai), including your agents' conversations, tickets and reports, and Sparkle finds the decisions, memories and actions in it. It sends only when someone opens Memory. Nothing is sent unless you turn a project on here, AI Enabled is on, and credits are available or you saved a Sparkle key in an earlier version. Memory costs 3 credits per minute of Sparkle's measured chat use; with your own key, Sparkle bills your own account instead. Sparkle keeps what it's sent."),
         ...sendBoxes,
         keyControl,
         momentNoise(call, state.projects),
@@ -489,13 +486,14 @@ export function settingsView(call: Call): HTMLElement {
       onePassword,
       h("section", {},
         h("h2", {}, "What leaves the Mac"),
-        h("p", { class: "help" }, "Plow: messages and project work sent to a configured alias go through this Mac's Plow agent line to that chat's participants, including other people or agents. The Concierge may send work on its own. Yoke logs every Concierge handoff and its delivery outcome in the project thread. Delivery can be unknown; Yoke never automatically resends. Delivered messages cannot be recalled. Yoke never reads Plow's credential."),
+        h("p", { class: "help" }, "Plow sends to chat participants. Handoffs are logged; delivered messages cannot be recalled."),
+        settingsHelp("Plow: messages and project work sent to a configured alias go through this Mac's Plow agent line to that chat's participants, including other people or agents. The Concierge may send work on its own. Yoke logs every Concierge handoff and its delivery outcome in the project thread. Delivery can be unknown; Yoke never automatically resends. Delivered messages cannot be recalled. Yoke never reads Plow's credential."),
       ),
       h(
         "section",
         {},
         h("h2", {}, "Plow"),
-        h("p", { class: "help" }, "Bots in Plow chats (add them with Add agent in the toolbar) are reached through this Mac's Plow agent line. Yoke never reads or shows its credential."),
+        settingsHelp("Bots in Plow chats (add them with Add agent in the toolbar) are reached through this Mac's Plow agent line. Yoke never reads or shows its credential."),
         h(
           "label",
           { class: "field" },
@@ -513,23 +511,19 @@ export function settingsView(call: Call): HTMLElement {
             tryLog,
           )
         : null,
-      h("section", { class: "stop-note" }, h("h2", {}, "Stop everything"), ...stopNote(stop.state).map((line) => h("p", { class: "help" }, line))),
+      h("section", { class: "stop-note" }, h("h2", {}, "Stop everything"), h("p", { class: "help" }, "⌘. in Yoke; your terminals keep running."), settingsHelp(...stopNote(stop.state))),
       h(
         "section",
         {},
         h("h2", {}, "Updates"),
         h("label", { class: "check" }, autoBox, "Check for updates automatically"),
-        h(
-          "p",
-          { class: "help" },
-          "A new version downloads in the background, and Yoke asks before restarting into it. With this off, click the version number at the bottom of the sidebar to check.",
-        ),
+        settingsHelp("A new version downloads in the background, and Yoke asks before restarting into it. With this off, click the version number at the bottom of the sidebar to check."),
       ),
       h(
         "section",
         {},
         h("h2", {}, "Help"),
-        h("p", { class: "help" }, "Something wrong? Send a report to the Yoke team. You see exactly what's sent first."),
+        settingsHelp("Something wrong? Send a report to the Yoke team. You see exactly what's sent first."),
         btn("Report a problem", openReport),
       ),
       h(
@@ -537,14 +531,14 @@ export function settingsView(call: Call): HTMLElement {
         {},
         h("h2", {}, "Idle agents"),
         h("label", { class: "check" }, retireBox, "Retire an agent idle with nothing queued after ", delay),
-        h("p", { class: "help" }, "Its mark gets a thin ring that empties as the time runs out. Hover an agent and click Keep to pin it. The Concierge is never retired."),
+        settingsHelp("Its mark gets a thin ring that empties as the time runs out. Hover an agent and click Keep to pin it. The Concierge is never retired."),
       ),
       h(
         "section",
         {},
         h("h2", {}, "Tool paths on this Mac"),
-        h("p", { class: "help" }, "Found at startup. Clear one to look it up again."),
-        ...TOOLS.map((t) =>
+        settingsHelp("Found at startup. Clear one to look it up again."),
+        settingsDetails("Paths", ...TOOLS.map((t) =>
           h(
             "label",
             { class: "field" },
@@ -556,7 +550,7 @@ export function settingsView(call: Call): HTMLElement {
               btn("Save", () => save(() => call("set_tool_path", { tool: t, path: toolInputs[t].value.trim() || null }), `Saved ${t} path.`)),
             ),
           ),
-        ),
+        )),
       ),
     ];
     content.replaceChildren(...parts.filter((x): x is Node => x !== null));
