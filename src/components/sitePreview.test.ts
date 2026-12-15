@@ -16,6 +16,11 @@ it("can't deploy without a site, and says where to put one", () => {
   expect(view.textContent).toContain("index.html");
   expect(view.querySelector(".deploy-take-down")).toBeNull();
 });
+it("deploys a site at the project folder itself", () => {
+  const view = previewSection({ ...idle, value: { local: true, site: "", live: null } }, vi.fn(), vi.fn())!;
+  expect(view.textContent).toContain("Publishes the project folder");
+  expect(view.querySelector<HTMLButtonElement>(".deploy-site")!.disabled).toBe(false);
+});
 it("offers Take down only while a preview is live", () => {
   const deploy = vi.fn(), down = vi.fn();
   const view = previewSection({ ...idle, value: { local: true, site: "dist", live: "https://ydp-1.yoke-is.workers.dev" } }, deploy, down)!;

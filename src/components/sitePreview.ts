@@ -55,7 +55,7 @@ export function previewSection(s: Preview, deploy: () => void, takeDown: () => v
   if (!v.local) return null;
   const live = v.live;
   const deployBtn = button(s.busy === "deploying" ? "Deploying…" : live ? "Deploy again" : "Deploy preview", deploy, "deploy-site");
-  deployBtn.disabled = !!s.busy || s.loading || !v.site;
+  deployBtn.disabled = !!s.busy || s.loading || v.site === null;
   const downBtn = live ? button(s.busy === "taking_down" ? "Taking down…" : "Take down", takeDown, "deploy-take-down") : null;
   if (downBtn) downBtn.disabled = !!s.busy || s.loading;
   const link = live ? h("a", { href: live, class: "deploy-live" }, live.replace(/^https:\/\//, "")) : null;
