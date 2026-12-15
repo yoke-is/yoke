@@ -21,6 +21,14 @@ import type { AgentRequestState } from "../src/agentRequestLogic";
 
 const KEY = "yoke-mock-projects";
 const params = new URLSearchParams(location.search);
+// Declared before anything can draw: the project header reads its room at first paint.
+const rooms = new Map<string, unknown>();
+// `?members=N`: the first project's room is open with N admitted people and one still waiting.
+if (params.has("members")) {
+  const names = ["Sam Ortiz", "Priya Nair", "Bo Chen", "Ada Lovelace", "Kenji Sato", "Lena Fischer", "Omar Haddad"];
+  const n = Math.min(Number(params.get("members")) || 3, names.length);
+  rooms.set("01SEEDLOCAL", { online: true, hold: false, held: [], members: [...names.slice(0, n).map((name, i) => ({ id: `m${i}`, name, admitted: true })), { id: "mw", name: "Wren Ito", admitted: false }] });
+}
 const unreachable = params.has("unreachable");
 // `?slow=1`: kitchen_status takes 1.5s, to exercise late refreshes.
 const slow = params.has("slow");
@@ -322,7 +330,6 @@ if (params.has("remotecooks")) (window as unknown as { __remoteCookState: (name:
 };
 
 /** Each project's room, once Invite people opens one. */
-const rooms = new Map<string, unknown>();
 let phones = [{ id: "0123456789abcdef", name: "iPhone 16 Pro", env: "production", created: 1 }];
 let phonePaired = true;
 /** Set by `agent_move_paused`: `?limitpause` agents have moved to another account. */

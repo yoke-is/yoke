@@ -10,7 +10,7 @@ vi.mock("./context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLEle
 const auth = vi.hoisted(() => ({ signedIn: vi.fn((_what: string, then: () => void) => then()) }));
 vi.mock("./signin", () => auth);
 
-const { watchRelay, prepareInvite, roomFacts } = await import("./room");
+const { watchRelay, prepareInvite, roomFacts, memberAvatars, PEEK_RETRY_MS } = await import("./room");
 
 afterEach(() => vi.useRealTimers());
 
@@ -99,5 +99,43 @@ it("a later successful read clears an earlier read error", async () => {
   expect(roomFacts(p).textContent).toContain("Could not read this project's sharing state.");
   app.call.mockReset(); app.call.mockResolvedValue(null);
   await changed({ payload: p.id });
+  expect(roomFacts(p).textContent).not.toContain("Could not read");
+});
+
+describe("member avatars in the project header", () => {
+  const p = { id: "avatars", name: "Site" } as Parameters<typeof memberAvatars>[0];
+  it("draws nothing without a room, then one circle per admitted member, names on hover", async () => {
+    app.call.mockReset();
+    app.call.mockResolvedValueOnce({ online: true, hold: false, held: [], members: [
+      { id: "a", name: "Sam Ortiz", admitted: true }, { id: "b", name: "Wren Ito", admitted: false }, { id: "c", name: "Priya Nair", admitted: true },
+    ] });
+    app.state.relayUp = false;
+    expect(memberAvatars(p)).toBeNull();
+    expect(app.call).not.toHaveBeenCalled();
+    app.state.relayUp = true;
+    expect(memberAvatars(p)).toBeNull();
+    await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("room_view", { id: "avatars" }));
+    await Promise.resolve();
+    const row = memberAvatars(p)!;
+    const circles = [...row.querySelectorAll(".member-avatar")];
+    expect(circles.map((c) => [c.textContent, c.getAttribute("title")])).toEqual([["SO", "Sam Ortiz"], ["PN", "Priya Nair"]]);
+  });
+});
+
+it("a header read that fails while the swarm is prepared leaves Invite people's read alone and tries again later", async () => {
+  vi.useFakeTimers();
+  app.state.relayUp = true;
+  app.call.mockReset();
+  const p = { id: "preparing", name: "Site" } as Parameters<typeof memberAvatars>[0];
+  app.call.mockRejectedValueOnce({ kind: "preparing", message: "This project's swarm is being prepared. Try again shortly." });
+  app.call.mockResolvedValue({ online: true, hold: false, held: [], members: [{ id: "a", name: "Sam Ortiz", admitted: true }] });
+  expect(memberAvatars(p)).toBeNull();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(memberAvatars(p)).toBeNull();
+  expect(app.call).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(PEEK_RETRY_MS);
+  memberAvatars(p);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(memberAvatars(p)!.textContent).toBe("SO");
   expect(roomFacts(p).textContent).not.toContain("Could not read");
 });
