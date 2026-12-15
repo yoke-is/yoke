@@ -1011,6 +1011,14 @@ mockIPC(async (cmd, args) => {
       // A cook answers under its name, like the Concierge.
       const cook = a.cook as string | undefined;
       if (cook && !status.agents.some((x) => x.name === cook && x.role !== "sous") && !hiredCooks.some((x) => x.swarm === swarmOf(to) && x.name === cook)) throw { kind: "invalid", message: `${cook} isn't an agent in ${to?.name} any more.` };
+      // A steer is typed into the cook's session, as lib.rs's chat_send does: no ticket.
+      if (a.steer) {
+        if (params.get("mode") === "guest") throw { kind: "invalid", message: "Only the host can steer an agent. Your message can go to the Concierge instead." };
+        if (!cook || cook === "sous") throw { kind: "invalid", message: "Steer goes to one agent: start the message with its @name." };
+        const s: ChatEvent = { type: "steered", id: `01MSG${Date.now()}`, at: Date.now(), text: a.text.trim(), to: a.to, label: cook, cook, entered: !a.text.includes("FAILPRESS") };
+        record(a.id, s);
+        return s;
+      }
       const e: ChatEvent = { type: "sent", id: `01MSG${Date.now()}`, at: Date.now(), text: a.text, to: a.to, label: cook ?? (to?.chief || to?.name || "?"), ...(context ? { context } : {}), ...(cook ? { cook } : {}) };
       // As preamble::with_context places it after the preamble.
       tickets.push({ to: a.to, body: context ? `${context}\n\n${a.text.trimStart()}` : a.text });
