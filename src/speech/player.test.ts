@@ -127,6 +127,20 @@ describe("player", () => {
     expect(player.state).toMatchObject({ key: null, status: "idle", word: null });
   });
 
+  it("marks a reading ended by stop, but not one that finished or a stop while idle", async () => {
+    const speaker = fakeSpeaker();
+    const player = createPlayer({ speaker, meter: fakeMeter() });
+    player.stop();
+    expect(player.state.stopped).toBeUndefined();
+    await player.play("a", reply("<p>Only one.</p>"));
+    speaker.finish();
+    expect(player.state).toMatchObject({ status: "idle" });
+    expect(player.state.stopped).toBeUndefined();
+    await player.play("a", THREE);
+    player.stop();
+    expect(player.state.stopped).toBe(true);
+  });
+
   it("ignores a stale paragraph's events after switching replies", async () => {
     const speaker = fakeSpeaker();
     const player = createPlayer({ speaker, meter: fakeMeter() });

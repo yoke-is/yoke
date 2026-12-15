@@ -188,6 +188,30 @@ describe("readAloudSwitch", () => {
     expect(cmds().filter((c) => c === "ai_status").length).toBeLessThanOrEqual(2);
   });
 
+  it("hears each status read once", async () => {
+    await load();
+    const { onAiStatus, readStatus } = await import("./listenButton");
+    const heard = vi.fn();
+    onAiStatus(heard);
+    await readStatus(true);
+    expect(heard).toHaveBeenCalledTimes(1);
+  });
+
+  it("Escape on a Listen reply doesn't start the next queued reply", async () => {
+    const { toggle, readNewReply } = await load();
+    toggle().click();
+    await flush();
+    const { shared } = await import("./listenButton");
+    void shared().play("p:x#0", body("Chosen."));
+    await flush();
+    readNewReply("p:a@1", Date.now() + 1, "p:a#0", () => body("Queued."));
+    await flush();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await flush();
+    expect(spoken().map((x) => x.text)).toEqual(["Chosen."]);
+    expect(toggle().getAttribute("aria-pressed")).toBe("false");
+  });
+
   it("reads nothing while off", async () => {
     const { readNewReply } = await load();
     readNewReply("p:a@1", Date.now() + 1, "p:a#0", () => body("First."));

@@ -41,6 +41,8 @@ function set(next: boolean) {
   globalThis.localStorage?.setItem(KEY, next ? "1" : "0");
   queue.length = 0;
   heard.clear();
+  // A reply already paid for may finish, but it is no longer the switch's.
+  reading = false;
   if (next) since = Date.now();
 }
 
@@ -78,8 +80,8 @@ function watch() {
     const was = reading;
     // Done, refused, stopped, or another reply's Listen took the player over.
     if (s.key !== mine || (s.status !== "playing" && s.status !== "charging")) reading = false;
-    if (was && on && s.stopped) {
-      // Stop or Escape on the switch's reading ends the switch too, not just that reply.
+    if (on && s.stopped) {
+      // Stop or Escape ends the switch too, so the next queued reply doesn't start in its place.
       set(false);
       render();
       return;
@@ -132,9 +134,10 @@ async function press() {
   if (pressing) return;
   say(null);
   if (on) {
+    const own = reading;
     set(false);
     // Only the switch's own reading: a reply the person chose with Listen keeps playing.
-    if (reading) shared().stop();
+    if (own) shared().stop();
     render();
     return;
   }
