@@ -1,3 +1,4 @@
+import { settingsHelp } from "./settingsDetails";
 import type { Call } from "./settings";
 import { h } from "./dom";
 
@@ -14,7 +15,7 @@ export function momentNoise(call: Call, projects: readonly { id: string; name: s
       body.append(h("tr", {}, h("th", { scope: "row" }, row.kind), h("td", {}, String(row.fires)), h("td", {}, String(row.dismissed)), h("td", {}, row.fires ? `${Math.round(row.dismissed / row.fires * 100)}%` : "—"), h("td", {}, row.dismissed * 2 > row.fires ? "Consider switching this moment off in Sparkle." : "")));
     }
     table.append(body);
-    box.replaceChildren(h("h3", {}, "Moment noise"), h("p", { class: "help" }, "Unique finds kept on this Mac, across projects with Memory on. Dismiss a find in Memory to give feedback; Undo removes that dismissal from the rate. No moment is switched off automatically. Turning Memory off for a project clears its local history."), ...warnings, rows.length ? table : h("p", { class: "help" }, unavailable.length ? "No readable counts are available." : "No finds recorded yet."));
+    box.replaceChildren(h("h3", {}, "Moment noise"), settingsHelp("Unique finds kept on this Mac, across projects with Memory on. Dismiss a find in Memory to give feedback; Undo removes that dismissal from the rate. No moment is switched off automatically. Turning Memory off for a project clears its local history."), ...warnings, rows.length ? table : h("p", { class: "help" }, unavailable.length ? "No readable counts are available." : "No finds recorded yet."));
   }).catch(() => {
     box.replaceChildren(h("h3", {}, "Moment noise"), h("p", { class: "help" }, "Couldn't read local moment counts. Reopen Settings to try again."));
   });

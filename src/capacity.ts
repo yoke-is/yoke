@@ -1,3 +1,4 @@
+import { settingsHelp } from "./settingsDetails";
 import { button, h } from "./dom";
 import type { Call } from "./settings";
 
@@ -29,7 +30,7 @@ export function capacitySection(call: Call): HTMLElement {
   });
   return h("section", {},
     h("h2", {}, "Agent capacity"),
-    h("p", { class: "help" }, "Approximate room for additional agents from current CPU and memory headroom. Allows 2 GB and a quarter core per agent, with reserves for other work. Builds have their own queue. This does not start or stop agents."),
+    settingsHelp("Approximate room for additional agents from current CPU and memory headroom. Allows 2 GB and a quarter core per agent, with reserves for other work. Builds have their own queue. This does not start or stop agents."),
     refresh, result,
   );
 }
