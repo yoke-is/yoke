@@ -194,22 +194,30 @@ fn discover(
                 )),
             }
         }
-        let saved = read(&["sh", "-c", &crate::knightwatch::script(&repo)]).unwrap_or_default();
+        let saved = read(&["sh", "-c", &crate::knightwatch::script(&repo)]).unwrap_or_else(|_| {
+            out.warnings
+                .push("Could not read saved Knightwatch reviews on this project's Mac.".into());
+            String::new()
+        });
         if !saved.trim().is_empty() {
             let pulls = format!("repos/{repo}/pulls?state=open&per_page=100");
-            let heads = read(&["gh", "api", "--hostname", "github.com", &pulls])
-                .ok()
-                .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+            let heads = read(&[
+                "gh",
+                "api",
+                "--hostname",
+                "github.com",
+                "--paginate",
+                &pulls,
+            ])
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .map(|v| crate::knightwatch::open_heads(&v));
             if heads.is_none() {
                 out.warnings.push(
-                    "Could not read open pull requests, so a Knightwatch verdict may be for an older commit.".into(),
+                    "Could not read open pull requests, so Knightwatch verdicts are shown unchecked.".into(),
                 );
             }
-            let heads = heads
-                .as_ref()
-                .map(crate::knightwatch::open_heads)
-                .unwrap_or_default();
-            out.knightwatch = crate::knightwatch::parse(&saved, &heads);
+            out.knightwatch = crate::knightwatch::parse(&saved, heads.as_ref());
         }
     } else {
         out.warnings.push(
@@ -337,7 +345,7 @@ mod tests {
             }
         };
         let out = discover(&read, Ok(String::new()));
-        assert_eq!(out.warnings.len(), 5);
+        assert_eq!(out.warnings.len(), 6);
         assert_eq!(out.methods.len(), 1);
         assert!(out.needs_instructions);
         assert!(
