@@ -187,6 +187,20 @@ pub enum Event {
         #[serde(default)]
         author: Author,
     },
+    /// The host typed `text` into `cook`'s live session in `to`'s kitchen, mid-task, instead of
+    /// queueing it as a ticket. No ticket means no report, so nothing waits on an answer.
+    /// `entered`: Enter went through too; false leaves the line in the agent's input.
+    Steered {
+        id: String,
+        at: u64,
+        text: String,
+        to: String,
+        label: String,
+        cook: String,
+        entered: bool,
+        #[serde(default)]
+        author: Author,
+    },
     /// The human cancelled message `id` before it was answered; its Concierge was told to drop it.
     Cancelled { id: String, at: u64 },
 }
@@ -319,7 +333,8 @@ fn texts(e: &Event) -> Vec<&String> {
         Event::AgentChat { text, .. }
         | Event::Reply { text, .. }
         | Event::Posted { text, .. }
-        | Event::Bot { text, .. } => vec![text],
+        | Event::Bot { text, .. }
+        | Event::Steered { text, .. } => vec![text],
         Event::Cancelled { .. } => Vec::new(),
     }
 }
@@ -415,7 +430,8 @@ fn refer_images(e: &mut Event, thread: &str, at: u64) {
         Event::AgentChat { text, .. }
         | Event::Reply { text, .. }
         | Event::Posted { text, .. }
-        | Event::Bot { text, .. } => vec![text],
+        | Event::Bot { text, .. }
+        | Event::Steered { text, .. } => vec![text],
         Event::Cancelled { .. } => Vec::new(),
     };
     for text in fields {
@@ -800,13 +816,7 @@ impl Threads {
                 to.name
             )));
         }
-        let label = crate::agents::load_aliases(bridge.store())?
-            .projects
-            .get(&to.id)
-            .and_then(|names| names.get(cook))
-            .map(|n| n.trim().to_string())
-            .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| cook.to_string());
+        let label = cook_label(bridge, to, cook)?;
         let author = bridge.host_author();
         self.send_ticket(
             bridge,
@@ -818,6 +828,50 @@ impl Threads {
             context,
             &author,
         )
+    }
+
+    /// The host's `text` typed into `cook`'s live session now, mid-task, rather than queued as
+    /// a ticket behind its current work; recorded in `thread`. Each backend takes a line
+    /// entered while it works as input to the work under way. Only the host steers.
+    pub fn steer_cook(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        to: &Project,
+        cook: &str,
+        text: &str,
+    ) -> Result<Event> {
+        crate::agents::check_cook(cook)?;
+        let here = bridge.status(to)?;
+        if !here
+            .agents
+            .iter()
+            .any(|a| a.name == cook && a.role != "sous")
+        {
+            return Err(BridgeError::Invalid(format!(
+                "{cook} isn't an agent in {} any more.",
+                to.name
+            )));
+        }
+        let label = cook_label(bridge, to, cook)?;
+        let typed = crate::agents::type_line(bridge, to, cook, text)?;
+        let author = bridge.host_author();
+        let e = Event::Steered {
+            id: crate::store::new_id(),
+            at: now_ms(),
+            text: text.trim().to_string(),
+            to: to.id.clone(),
+            label,
+            cook: cook.to_string(),
+            entered: typed.sent,
+            author: Author {
+                name: display_name(&author.name),
+                ..author
+            },
+        };
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        self.append(thread, std::slice::from_ref(&e))?;
+        Ok(e)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1489,6 +1543,17 @@ fn check_name(thread: &str) -> io::Result<()> {
     }
 }
 
+/// How the thread names `cook` of `to`: the name the person gave it, else its kitchen name.
+fn cook_label(bridge: &KitchenBridge, to: &Project, cook: &str) -> Result<String> {
+    Ok(crate::agents::load_aliases(bridge.store())?
+        .projects
+        .get(&to.id)
+        .and_then(|names| names.get(cook))
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| cook.to_string()))
+}
+
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1718,6 +1783,68 @@ mod tests {
             );
         }
         assert_eq!(rig.calls().iter().filter(|c| c[0] == "ticket").count(), 1);
+    }
+
+    #[test]
+    fn a_steer_types_into_the_cook_now_and_is_recorded_without_a_ticket() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"eng1","role":"eng","state":"busy"}]}"#,
+        );
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let t = Threads::new(rig.bridge.store().dir());
+        crate::agents::set_alias(rig.bridge.store(), &p.id, "eng1", "Builder").unwrap();
+        let e = t
+            .steer_cook(&rig.bridge, &p.id, &p, "eng1", " use the v2 API ")
+            .unwrap();
+        let calls = rig.calls();
+        assert!(!calls.iter().any(|c| c[0] == "ticket"), "{calls:?}");
+        let typed = calls.iter().find(|c| c[0] == "type").unwrap();
+        assert_eq!(typed.last().unwrap(), "use the v2 API");
+        assert!(calls
+            .iter()
+            .any(|c| c[0] == "press" && c.last().unwrap() == "Enter"));
+        let Event::Steered {
+            text,
+            label,
+            cook,
+            to,
+            entered,
+            author,
+            ..
+        } = &e
+        else {
+            panic!("{e:?}")
+        };
+        assert_eq!(
+            (
+                text.as_str(),
+                label.as_str(),
+                cook.as_str(),
+                to.as_str(),
+                *entered
+            ),
+            ("use the v2 API", "Builder", "eng1", p.id.as_str(), true)
+        );
+        assert_eq!(author.role, Role::Host);
+        assert_eq!(t.load(&p.id).unwrap(), vec![e]);
+        // An Enter that fails is recorded as such: the line sits in the agent's input.
+        let e = t
+            .steer_cook(&rig.bridge, &p.id, &p, "eng1", "FAILPRESS now")
+            .unwrap();
+        assert!(matches!(e, Event::Steered { entered: false, .. }), "{e:?}");
+        // The sous, agents not in the kitchen, and text that isn't one line aren't steered.
+        for (cook, text) in [
+            ("sous", "hi"),
+            ("ghost", "hi"),
+            ("eng1", "two\nlines"),
+            ("eng1", "  "),
+        ] {
+            assert!(
+                t.steer_cook(&rig.bridge, &p.id, &p, cook, text).is_err(),
+                "{cook}: {text:?}"
+            );
+        }
+        assert_eq!(t.load(&p.id).unwrap().len(), 2);
     }
 
     #[test]
