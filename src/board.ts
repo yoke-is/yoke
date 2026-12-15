@@ -333,7 +333,8 @@ class Board {
     set(to);
     this.render();
     if ((await this.write(b.id, { kind: "assignee", assignee: to })) === null) {
-      set(before);
+      // A later pick owns the field now; its own write settles it.
+      if ((this.beads?.find((x) => x.id === b.id)?.assignee ?? "") === to) set(before);
       this.render();
       return;
     }

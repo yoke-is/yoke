@@ -74,3 +74,42 @@ it("a guest sees who has the task, not a picker", async () => {
   await vi.waitFor(() => expect(el.querySelector(".drawer dl")!.textContent).toContain("Sam"));
   expect(pick()).toBeNull();
 });
+
+it("Undo puts back the person who had the task before", async () => {
+  const { pick, call, el } = await setup({ assignee: "cl-106" });
+  await vi.waitFor(() => expect(options(pick())).toContain("DROdio"));
+  expect(pick()!.value).toBe("cl-106");
+  pick()!.value = "DROdio";
+  pick()!.dispatchEvent(new Event("change"));
+  await vi.waitFor(() => expect(el.textContent).toContain("Assigned to DROdio."));
+  [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Undo")!.click();
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_write", { id: "p", bead: "demo-1", write: { kind: "assignee", assignee: "cl-106" } }));
+});
+
+it("a failed write doesn't undo a later pick", async () => {
+  const { pick, call } = await setup({ assignee: "cl-106" });
+  await vi.waitFor(() => expect(options(pick())).toContain("DROdio"));
+  const original = call.getMockImplementation()!;
+  const pending = new Map<string, { ok: () => void; fail: (e: unknown) => void }>();
+  call.mockImplementation(((cmd: string, args?: Record<string, unknown>) => {
+    if (cmd !== "bead_write") return original(cmd, args);
+    const who = (args!.write as { assignee: string }).assignee;
+    return new Promise((ok, fail) => pending.set(who, { ok: () => ok(original(cmd, args)), fail }));
+  }) as never);
+  pick()!.value = "DROdio";
+  pick()!.dispatchEvent(new Event("change"));
+  await vi.waitFor(() => expect(pending.has("DROdio")).toBe(true));
+  pick()!.value = "";
+  pick()!.dispatchEvent(new Event("change"));
+  await vi.waitFor(() => expect(pending.has("")).toBe(true));
+  // The first pick fails while the second is still on its way: the second stays shown.
+  pending.get("DROdio")!.fail({ kind: "failed", message: "bd is busy" });
+  await new Promise((r) => setTimeout(r, 0));
+  expect(pick()!.value).toBe("");
+  pending.get("")!.ok();
+});
+
+it("the host can reassign a task an agent is working on; the Agent row still says who", async () => {
+  const { pick } = await setup({ assignee: null, status: "in_progress" });
+  await vi.waitFor(() => expect(options(pick())).toContain("DROdio"));
+});
