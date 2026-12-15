@@ -16,7 +16,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../l
 import { conciergeName } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, queuedBehind, type Mentionable, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, queuedBehind, type ChatEvent, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, pendingTurns } from "../guest";
 import { composer, replyTo, writeDecisionChange } from "./composer";
 import { unblockDecision } from "./unblockDecision";
@@ -372,7 +372,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
 
 /** What a steer did: typed into the agent's work under way, or left in its input when Enter failed. */
 function steeredNote(p: Project, t: Turn): HTMLElement {
-  if (t.steered === "entered") return h("div", { class: "working note steered" }, `Steered: typed into ${t.label}'s current work`, busy(t) ? interruptControl(p, t, t.label) : null);
+  if (t.steered === "entered") return h("div", { class: "working note steered" }, `Steered: typed into ${t.label}'s current work`);
   const look = t.cook && state.role === "host" ? button("Open live view", () => openLive(p, t.cook!), "link") : null;
   return h("div", { class: "working slow steered" }, `Typed into ${t.label}'s input, but Enter didn't go through. `, look);
 }
@@ -401,10 +401,22 @@ function interruptControl(p: Project, t: Turn, name: string): HTMLElement | null
   return h("span", { class: "interrupt" }, " · ", withContext(button("Interrupt", () => askInterrupt(t.id, true), "link"), controlContext(`Interrupt ${name}'s current turn`, p)));
 }
 
+/** Whether the cook `t` waits on was interrupted after `t` was sent and not steered since. */
+function stoppedSince(events: readonly ChatEvent[], t: Turn): boolean {
+  let stopped = false;
+  for (const e of events) {
+    if ((e.type !== "interrupted" && e.type !== "steered") || e.at <= t.at || e.cook !== t.cook || e.to !== t.to) continue;
+    if (e.type === "interrupted") stopped = true;
+    else if (e.type === "steered") stopped = false;
+  }
+  return stopped;
+}
+
 /** A recorded interrupt: what Escape cost, and the way back. */
 function interruptedNote(p: Project, t: Turn): HTMLElement {
   const who = isMine(t, chat.viewer) ? "You" : authorName(t.author);
-  const back = state.role === "host" ? button("Tell it to go on", () => void goOn(p, t.to, t.cook!), "link") : null;
+  // A busy agent is at work again: told to go on, or on its next task.
+  const back = state.role === "host" && !busy(t) ? button("Tell it to go on", () => void goOn(p, t.to, t.cook!), "link") : null;
   return h(
     "div",
     { class: "working note interrupted", "data-msg": t.id },
@@ -421,6 +433,9 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
   if (cancel && isCancelling(t.id)) (cancel as HTMLButtonElement).disabled = true;
   if (t.cook) {
     // A cook works its tickets in turn: busy may be on something else, so this says only that.
+    // Escape ended the turn this waits on, so no answer comes until the agent is told to go on.
+    if (stoppedSince(chat.threads.get(p.id) ?? [], t))
+      return h("div", { class: "working note" }, `${name} was interrupted, so no answer will come until it's told to go on.`);
     const cook = all?.find((a) => a.name === t.cook);
     const err = chat.pollError.get(t.id);
     const lead = !all ? `Waiting for ${name}` : !cook ? `${name} isn't in this project's swarm any more` : cook.state === "busy" ? `Waiting for ${name}, who is busy` : `Waiting for ${name} to pick it up`;

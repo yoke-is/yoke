@@ -943,7 +943,7 @@ impl Threads {
                 "{label} is waiting on a question or is blocked, and Escape would decline it. Answer it first."
             )));
         }
-        if !crate::agents::mid_turn(&screen.lines) {
+        if agent.state != "busy" || !crate::agents::mid_turn(&screen.lines) {
             return Err(BridgeError::Invalid(format!(
                 "{label} isn't in the middle of a turn, so there's nothing to interrupt."
             )));
@@ -2088,7 +2088,40 @@ mod tests {
                 .filter(|c| c[0] == "press")
                 .collect::<Vec<_>>()
         };
+        // An idle agent whose recent output quotes the hint isn't mid-turn.
+        let idle = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"eng1","role":"eng","state":"idle"},{"name":"eng2","role":"eng","state":"busy","blocked":{"reason":"permission prompt"}}]}"#,
+        );
+        let ip = idle.project(crate::store::LOCAL, "chef", "/work/chef");
+        let it = Threads::new(idle.bridge.store().dir());
+        fs::write(
+            idle.dir.path().join("peek.json"),
+            r#"{"agent":"eng1","state":"idle","lines":["✻ Working… (12s · esc to interrupt)","> "]}"#,
+        )
+        .unwrap();
+        let e = it
+            .interrupt_cook(&idle.bridge, &ip.id, &ip, "eng1")
+            .unwrap_err();
+        assert!(e.to_string().contains("nothing to interrupt"), "{e}");
+        // A blocked agent's Escape would decline what it waits on, working line or not.
+        let e = it
+            .interrupt_cook(&idle.bridge, &ip.id, &ip, "eng2")
+            .unwrap_err();
+        assert!(e.to_string().contains("Escape would decline it"), "{e}");
+        assert!(presses(&idle).is_empty());
         // The default screen shows output but no working line: the turn is over.
+        let e = t
+            .interrupt_cook(&rig.bridge, &p.id, &p, "eng1")
+            .unwrap_err();
+        assert!(e.to_string().contains("nothing to interrupt"), "{e}");
+        // The hint quoted in output above the last lines isn't a working line.
+        let mut old: Vec<String> = vec!["grep: esc to interrupt".into()];
+        old.extend((0..10).map(|i| format!("line {i}")));
+        fs::write(
+            rig.dir.path().join("peek.json"),
+            serde_json::json!({"agent":"eng1","state":"busy","lines":old}).to_string(),
+        )
+        .unwrap();
         let e = t
             .interrupt_cook(&rig.bridge, &p.id, &p, "eng1")
             .unwrap_err();

@@ -691,11 +691,16 @@ pub fn press_enter(b: &KitchenBridge, project: &Project, cook: &str, text: &str)
 /// The hint Claude Code and Codex both show on their working line while a turn runs.
 const INTERRUPT_HINT: &str = "esc to interrupt";
 
-/// Whether the screen shows an agent in the middle of a turn: its working line offers Escape.
+/// Whether the screen shows an agent in the middle of a turn: its working line, among the last
+/// lines (above the input box and footer), offers Escape. Older output that merely quotes the
+/// hint scrolls above them.
 pub fn mid_turn(lines: &[String]) -> bool {
     lines
         .iter()
-        .any(|l| l.to_ascii_lowercase().contains(INTERRUPT_HINT))
+        .rev()
+        .filter(|l| !l.trim().is_empty())
+        .take(8)
+        .any(|l| l.contains(INTERRUPT_HINT))
 }
 
 /// Press Escape in `cook` to end the turn it is in the middle of. Kitchen presses only while
