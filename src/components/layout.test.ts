@@ -315,6 +315,9 @@ describe("toolbar", () => {
     const [build, chat, board, deploy, shipped] = toggle.querySelectorAll("button");
     expect([await drawn(build, "Hammer"), await drawn(chat, "MessageSquare"), await drawn(board, "SquareKanban"), await drawn(deploy, "Rocket"), await drawn(shipped, "PackageCheck")]).toEqual([true, true, true, true, true]);
     expect(chat.parentElement?.getAttribute("aria-label")).toBe("Build views");
+    // Chat | Board sits inside Build's own segment, under its name.
+    const segment = build.parentElement!;
+    expect([segment.className, segment.firstElementChild, segment.lastElementChild]).toEqual(["build-seg", build, chat.parentElement]);
     expect(toggle.textContent).not.toContain("Memory");
     board.click();
     shipped.click();
