@@ -106,9 +106,7 @@ setVoicePreview((voice, rate) => {
   shared().stop();
   speaker.preview(voice, rate).catch((err: Error) => {
     say(err.message);
-    const shown = toast(err.message);
-    shown.removeAttribute("role");
-    shown.setAttribute("aria-hidden", "true");
+    toast(err.message, { silent: true });
   });
 });
 
