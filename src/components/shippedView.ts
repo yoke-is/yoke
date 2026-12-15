@@ -25,7 +25,7 @@ async function load(p: Project, s: Shelf) {
     // Kept tiles no longer vouch for their state.
     s.products = s.products?.map((pr) => ({ ...pr, state: "unknown" }));
   }
-  finally { s.loading = false; render(); }
+  finally { s.loading = false; redraw(); }
 }
 
 function thumbnail(pr: Product, big = false): HTMLElement {
@@ -34,7 +34,7 @@ function thumbnail(pr: Product, big = false): HTMLElement {
     thumbs.set(key, null);
     asking.add(key);
     void call<string | null>("product_thumbnail", { project: pr.project })
-      .then((url) => { if (url) { thumbs.set(key, url); render(); } }, () => {})
+      .then((url) => { if (url) { thumbs.set(key, url); redraw(); } }, () => {})
       .finally(() => asking.delete(key));
   }
   const url = thumbs.get(key);
@@ -65,10 +65,46 @@ function status(pr: Product, checking = false): HTMLElement {
   return h("span", { class: `shipped-state ${s.tone}` }, s.text);
 }
 
+/** The open product's panel, as sidePanel draws it. */
+const PANEL = '.side-panel[data-panel="shipped"]';
+/** The panel controls focus can be put back on after a redraw. */
+const PANEL_CONTROLS = [".side-panel-close", ".shipped-go", ".side-panel-resize"];
+
+/** Focus `control` in the open panel; false when it isn't there or can't take focus. */
+function focusInPanel(control: string): boolean {
+  const el = document.querySelector<HTMLElement>(`${PANEL} ${control}`);
+  el?.focus({ preventScroll: true });
+  return !!el && document.activeElement === el;
+}
+
+/** Redraw when the view's own data changes, and put focus back on the tile or panel control
+ *  that had it: the redraw replaces them, which would leave a keyboard user on the page. A
+ *  control that can't take focus now (Go to, while checking) hands it to the panel's X. */
+function redraw() {
+  const had = document.activeElement;
+  const key = had?.closest(".shipped-open")?.getAttribute("data-product");
+  const inPanel = had?.closest(PANEL) ? PANEL_CONTROLS.find((c) => had.matches(c)) : undefined;
+  render();
+  if (had?.isConnected) return;
+  if (key) focusTile(key);
+  else if (inPanel && !focusInPanel(inPanel)) focusInPanel(".side-panel-close");
+}
+
+/** Focus the tile of product `key` as now drawn, after a redraw replaced the one that had it. */
+function focusTile(key: string) {
+  document.querySelector<HTMLElement>(`.shipped-open[data-product="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+}
+
 function tile(pr: Product, s: Shelf, now: number): HTMLElement {
   const key = productKey(pr);
-  const open = h("button", { type: "button", class: "shipped-open", "aria-label": `${pr.name} details`, "aria-expanded": String(s.open === key) }, thumbnail(pr), h("strong", {}, pr.name));
-  open.addEventListener("click", () => { s.open = s.open === key ? undefined : key; render(); });
+  const open = h("button", { type: "button", class: "shipped-open", "data-product": key, "aria-label": `${pr.name} details`, "aria-expanded": String(s.open === key) }, thumbnail(pr), h("strong", {}, pr.name));
+  open.addEventListener("click", () => {
+    s.open = s.open === key ? undefined : key;
+    render();
+    // The redraw replaced this button: focus goes into the panel it opened, or stays on the tile.
+    if (s.open) focusInPanel(".side-panel-close");
+    else focusTile(key);
+  });
   return h("li", { class: s.open === key ? "shipped-tile open" : "shipped-tile" },
     open,
     pr.description ? h("p", { class: "shipped-desc" }, pr.description) : null,
@@ -79,7 +115,7 @@ function tile(pr: Product, s: Shelf, now: number): HTMLElement {
 function panel(pr: Product, s: Shelf, now: number): HTMLElement {
   const go = button([icon(ExternalLink, 14), "Go to"], () => void call("open_url", { url: pr.url }).catch(() => {}), "btn primary shipped-go");
   go.disabled = s.loading || !canGo(pr);
-  return sidePanel({ name: "shipped", label: `${pr.name} details`, title: pr.name, onClose: () => { s.open = undefined; render(); } },
+  return sidePanel({ name: "shipped", label: `${pr.name} details`, title: pr.name, onClose: () => { s.open = undefined; render(); focusTile(productKey(pr)); } },
     thumbnail(pr, true),
     pr.description ? h("p", {}, pr.description) : null,
     h("dl", { class: "shipped-facts" },
