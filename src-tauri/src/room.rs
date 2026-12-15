@@ -1737,6 +1737,8 @@ pub struct AppSous<'a> {
     pub bridge: &'a crate::bridge::KitchenBridge,
     pub threads: &'a crate::chat::Threads,
     pub project: String,
+    /// The first word of each active ticket, kept while the ticket is active.
+    pub tickets: std::sync::Mutex<TicketWords>,
 }
 
 impl AppSous<'_> {
@@ -1774,16 +1776,50 @@ impl Sous for AppSous<'_> {
         })
         .map_err(|e| e.to_string())?;
         // The tickets stay the host's; only the task a ticket names leaves, by its id.
-        let tickets = if st.agents.iter().any(|a| a.active.is_some()) && !beads.is_empty() {
-            crate::agents::brief(self.bridge, &p)
-                .map(|b| b.tickets)
-                .map_err(|e| eprintln!("yoke: room agents' tickets: {e}"))
-                .unwrap_or_default()
-        } else {
-            BTreeMap::new()
-        };
-        let tasks = task_beads(&st.agents, &tickets, beads);
+        let active: Vec<&str> = st
+            .agents
+            .iter()
+            .filter_map(|a| a.active.as_deref())
+            .collect();
+        let mut words = self.tickets.lock().unwrap_or_else(|e| e.into_inner());
+        if !beads.is_empty() {
+            words.refresh(&active, || {
+                crate::agents::brief(self.bridge, &p)
+                    .map(|b| b.tickets)
+                    .map_err(|e| eprintln!("yoke: room agents' tickets: {e}"))
+            });
+        }
+        let tasks = task_beads(&st.agents, &words, beads);
+        drop(words);
         Ok(shared_agents(st, &p.chief, &tasks))
+    }
+}
+
+/// Each active ticket's first word, read from kitchen's brief once per ticket: a busy
+/// room asks again only when an agent takes a ticket it hasn't seen, and a failed read
+/// keeps the words already known.
+#[derive(Default)]
+pub struct TicketWords(BTreeMap<String, String>);
+
+impl TicketWords {
+    fn refresh<E>(
+        &mut self,
+        active: &[&str],
+        read: impl FnOnce() -> Result<BTreeMap<String, String>, E>,
+    ) {
+        self.0.retain(|t, _| active.contains(&t.as_str()));
+        if active.iter().all(|t| self.0.contains_key(*t)) {
+            return;
+        }
+        let Ok(tickets) = read() else { return };
+        for t in active {
+            // A ticket the brief doesn't name is kept as no word, so it isn't asked about again.
+            let word = tickets
+                .get(*t)
+                .map(|line| first_word(line))
+                .unwrap_or_default();
+            self.0.insert((*t).to_string(), word);
+        }
     }
 }
 
@@ -1796,28 +1832,28 @@ fn bead_ids(list: &serde_json::Value) -> BTreeSet<String> {
         .collect()
 }
 
-/// The bead a ticket starts with ("yoke-131: Build it" names yoke-131), if it is one of `beads`.
-fn leading_bead(ticket: &str, beads: &BTreeSet<String>) -> Option<String> {
+/// The id-like word a ticket starts with ("yoke-131: Build it" gives yoke-131). The UI's
+/// `leadingBead` (agentLogic.ts) reads the host's own panel the same way.
+fn first_word(ticket: &str) -> String {
     let word: String = ticket
         .trim_start()
         .chars()
         .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
         .collect();
-    let word = word.trim_end_matches('.');
-    beads.contains(word).then(|| word.to_string())
+    word.trim_end_matches('.').to_string()
 }
 
-/// Agent name to the bead its active ticket names.
+/// Agent name to the bead its active ticket starts with, when that is one of `beads`.
 fn task_beads(
     agents: &[crate::bridge::AgentState],
-    tickets: &BTreeMap<String, String>,
+    words: &TicketWords,
     beads: &BTreeSet<String>,
 ) -> BTreeMap<String, String> {
     agents
         .iter()
         .filter_map(|a| {
-            let ticket = tickets.get(a.active.as_deref()?)?;
-            Some((a.name.clone(), leading_bead(ticket, beads)?))
+            let word = words.0.get(a.active.as_deref()?)?;
+            beads.contains(word).then(|| (a.name.clone(), word.clone()))
         })
         .collect()
 }
@@ -2214,6 +2250,20 @@ pub(crate) mod tests {
         assert!(v["agents"][0]["owner"].get("user_id").is_none());
     }
 
+    fn words(tickets: &[(&str, &str)]) -> TicketWords {
+        let mut w = TicketWords::default();
+        let active: Vec<&str> = tickets.iter().map(|(t, _)| *t).collect();
+        w.refresh(&active, || {
+            Ok::<_, ()>(
+                tickets
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+            )
+        });
+        w
+    }
+
     #[test]
     fn guests_see_the_task_a_ticket_names_by_its_bead_id_and_nothing_else_of_the_ticket() {
         let agent = |name: &str, active: Option<&str>| crate::bridge::AgentState {
@@ -2222,47 +2272,38 @@ pub(crate) mod tests {
             active: active.map(str::to_string),
             ..Default::default()
         };
-        let agents = vec![
-            agent("app", Some("T1")),
-            agent("mock", Some("T2")),
-            agent("ops", Some("T3")),
-            agent("idle", None),
-        ];
-        let tickets: BTreeMap<String, String> = [
+        let st = crate::bridge::KitchenStatus {
+            kitchen_id: "k".into(),
+            agents: vec![
+                agent("app", Some("T1")),
+                agent("mock", Some("T2")),
+                agent("ops", Some("T3")),
+                agent("idle", None),
+            ],
+        };
+        let words = words(&[
             ("T1", "yoke-7k2.4: Detect when speech starts and stops"),
             (
                 "T2",
                 "Write the mock data for the board, secret plan inside",
             ),
             ("T3", "yoke-gone: a bead the board doesn't have"),
-        ]
-        .into_iter()
-        .map(|(k, v)| (k.into(), v.into()))
-        .collect();
-        let beads: BTreeSet<String> = ["yoke-7k2.4", "yoke-7k2.7", "Write"]
+        ]);
+        let beads: BTreeSet<String> = ["yoke-7k2.4", "yoke-7k2.7"]
             .into_iter()
             .map(str::to_string)
             .collect();
-        let tasks = task_beads(&agents, &tickets, &beads);
+        let tasks = task_beads(&st.agents, &words, &beads);
         assert_eq!(
-            tasks.into_iter().collect::<Vec<_>>(),
-            vec![
-                ("app".to_string(), "yoke-7k2.4".to_string()),
-                ("mock".to_string(), "Write".to_string()),
-            ],
-            "only bead ids the board knows"
+            tasks.iter().collect::<Vec<_>>(),
+            vec![(&"app".to_string(), &"yoke-7k2.4".to_string())],
+            "only a bead id the board knows"
         );
-        let st = crate::bridge::KitchenStatus {
-            kitchen_id: "k".into(),
-            agents,
-        };
-        let v = shared_agents(
-            st,
-            "",
-            &task_beads(&[agent("app", Some("T1"))], &tickets, &beads),
-        );
+        let v = shared_agents(st, "", &tasks);
         assert_eq!(v["agents"][0]["task"], "yoke-7k2.4");
-        assert!(v["agents"][1].get("task").is_none());
+        for i in 1..4 {
+            assert!(v["agents"][i].get("task").is_none());
+        }
         let sent = v.to_string();
         assert!(
             !sent.contains("Detect when") && !sent.contains("secret"),
@@ -2272,25 +2313,48 @@ pub(crate) mod tests {
 
     #[test]
     fn a_ticket_names_a_bead_only_by_a_whole_leading_id() {
-        let beads: BTreeSet<String> = ["yoke-131", "yoke-131.2"]
-            .into_iter()
-            .map(str::to_string)
-            .collect();
+        assert_eq!(first_word("  yoke-131: Build it"), "yoke-131");
+        assert_eq!(first_word("yoke-131. Build it"), "yoke-131");
+        assert_eq!(first_word("yoke-131.2 — child"), "yoke-131.2");
+        assert_eq!(first_word("yoke-131.md has the plan"), "yoke-131.md");
+        assert_eq!(first_word("Fix yoke-131"), "Fix");
+        assert_eq!(first_word(""), "");
+    }
+
+    #[test]
+    fn the_brief_is_read_once_per_new_ticket_and_a_failed_read_keeps_what_is_known() {
+        let reads = std::cell::Cell::new(0);
+        let brief = |answer: Result<Vec<(&str, &str)>, ()>| {
+            reads.set(reads.get() + 1);
+            answer.map(|l| {
+                l.into_iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect()
+            })
+        };
+        let mut w = TicketWords::default();
+        w.refresh(&["T1"], || brief(Ok(vec![("T1", "yoke-1: a")])));
+        w.refresh(&["T1"], || brief(Ok(vec![])));
+        assert_eq!(reads.get(), 1, "a ticket already read isn't read again");
+        w.refresh(&["T1", "T2"], || brief(Err(())));
+        assert_eq!(reads.get(), 2);
         assert_eq!(
-            leading_bead("  yoke-131: Build it", &beads).as_deref(),
-            Some("yoke-131")
+            w.0.get("T1").map(String::as_str),
+            Some("yoke-1"),
+            "kept through a failed read"
         );
+        assert!(!w.0.contains_key("T2"), "asked again next time");
+        w.refresh(&["T2"], || brief(Ok(vec![])));
         assert_eq!(
-            leading_bead("yoke-131. Build it", &beads).as_deref(),
-            Some("yoke-131")
+            w.0.get("T2").map(String::as_str),
+            Some(""),
+            "a ticket the brief doesn't name"
         );
-        assert_eq!(
-            leading_bead("yoke-131.2 — child", &beads).as_deref(),
-            Some("yoke-131.2")
-        );
-        assert_eq!(leading_bead("yoke-1312: other", &beads), None);
-        assert_eq!(leading_bead("Fix yoke-131", &beads), None);
-        assert_eq!(leading_bead("", &beads), None);
+        assert!(!w.0.contains_key("T1"), "a finished ticket is forgotten");
+        w.refresh(&["T2"], || brief(Ok(vec![])));
+        assert_eq!(reads.get(), 3);
+        w.refresh(&[], || brief(Ok(vec![])));
+        assert_eq!(reads.get(), 3, "nothing active, nothing to read");
     }
 
     #[test]
@@ -2506,6 +2570,7 @@ pub(crate) mod tests {
             bridge: &rig.bridge,
             threads: &threads,
             project: p.id.clone(),
+            tickets: Default::default(),
         };
         let mut h = HostRoom::new(
             rig.bridge.store().dir(),
