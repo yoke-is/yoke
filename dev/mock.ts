@@ -1227,6 +1227,15 @@ mockIPC(async (cmd, args) => {
       if (acc) acc.duplicate_of = null;
       return null;
     }
+    // Knightwatch reviews: `?knightwatch=unreadable` fails to load; modes are kept in localStorage.
+    case "knightwatch_settings":
+      if (params.get("knightwatch") === "unreadable") throw { kind: "failed", message: "expected value at line 1 column 2" };
+      return { modes: JSON.parse(localStorage.getItem("yoke-mock-knightwatch") ?? "{}") };
+    case "set_knightwatch_mode": {
+      const modes = { ...JSON.parse(localStorage.getItem("yoke-mock-knightwatch") ?? "{}"), [a.project]: a.mode };
+      localStorage.setItem("yoke-mock-knightwatch", JSON.stringify(modes));
+      return { modes };
+    }
     // Accounts: `dev/accounts.local.json` (a real `yoke-live accounts`, not in git), else none.
     case "accounts_list": {
       const r = await fetch(`/dev/accounts.local.json?t=${Date.now()}`).catch(() => null);
