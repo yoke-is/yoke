@@ -37,3 +37,30 @@ export function signInPage(env: SignInEnv): Response {
     "content-security-policy": `default-src 'self'; script-src 'nonce-${nonce}' ${origin} https://challenges.cloudflare.com ${protect}; connect-src 'self' ${origin} ${protect}:*; worker-src 'self' blob:; style-src 'nonce-${nonce}'; img-src 'self' data:; frame-src https://challenges.cloudflare.com ${protect}; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`,
   } });
 }
+
+/** Where the app sends the browser once sign-in has handed it the code, so the tab left open
+ *  shows this one line rather than the app's loopback address. */
+export function signedInPage(): Response {
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Signed in to Yoke</title>
+<style>
+  body { font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; margin: 0; background: #faf9f6; color: #1d1d1b; }
+  main { max-width: 34rem; margin: 20vh auto; padding: 0 1.5rem; display: flex; align-items: center; gap: .75rem; font-size: 1.2rem; }
+  img { height: 2rem; width: auto; }
+</style>
+</head>
+<body>
+<main><img src="/auth-logo.svg" alt=""><p>Signed in. Back to Yoke.</p></main>
+</body>
+</html>
+`;
+  return new Response(html, { headers: {
+    "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff",
+    "content-security-policy": "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  } });
+}

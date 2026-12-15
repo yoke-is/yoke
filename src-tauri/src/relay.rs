@@ -376,6 +376,68 @@ fn member_segment(id: &str) -> Result<&str, String> {
     }
 }
 
+/// What a relay from before reusable links says when asked for one or for the list.
+const NO_LINKS: &str =
+    "Sharing can't make secret links yet. Try again after the sharing service is updated.";
+
+/// The relay's answer to a reusable link for `role`: its id, secret and creation time. A relay
+/// from before reusable links answers with a single-use invite instead, which is refused.
+fn link_answer(
+    r: &serde_json::Value,
+    role: crate::room::RoomRole,
+) -> Result<(String, String, u64), String> {
+    if r.get("reusable").and_then(|v| v.as_bool()) != Some(true) {
+        return Err(NO_LINKS.into());
+    }
+    let (id, secret) = invite_answer(r, role)?;
+    let created = r["created"].as_u64().unwrap_or_else(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64)
+    });
+    Ok((id, secret, created))
+}
+
+impl crate::room::Links for Api {
+    fn create_link(&self, role: crate::room::RoomRole) -> Result<(String, String, u64), String> {
+        let r: serde_json::Value = agent()
+            .post(&format!("{}/invites", self.url))
+            .set("Authorization", &bearer(&self.token)?)
+            .send_json(serde_json::json!({ "role": role, "reusable": true }))
+            .map_err(identity)?
+            .into_json()
+            .map_err(|e| e.to_string())?;
+        link_answer(&r, role).inspect_err(|_| {
+            // Nobody will hold this one's link: withdraw it, best effort.
+            if let Some(id) = r["id"].as_str() {
+                let _ = self.drop_invite(id);
+            }
+        })
+    }
+
+    fn invites(&self) -> Result<Vec<crate::room::RelayInvite>, String> {
+        #[derive(serde::Deserialize)]
+        struct List {
+            invites: Vec<crate::room::RelayInvite>,
+        }
+        let r = agent()
+            .get(&format!("{}/invites", self.url))
+            .set("Authorization", &bearer(&self.token)?)
+            .call();
+        if let Err(ureq::Error::Status(404, _)) = r {
+            return Err(match gone(r, &["no_room"]) {
+                Ok(_) => crate::room::ROOM_GONE.into(),
+                Err(_) => NO_LINKS.into(),
+            });
+        }
+        let r: List = r
+            .map_err(identity)?
+            .into_json()
+            .map_err(|e| e.to_string())?;
+        Ok(r.invites)
+    }
+}
+
 impl Members for Api {
     fn list(&self) -> Result<Vec<Member>, String> {
         #[derive(serde::Deserialize)]
@@ -734,6 +796,17 @@ mod tests {
     use crate::room::Ack;
     use std::net::TcpListener;
     use std::sync::mpsc;
+
+    #[test]
+    fn a_secret_link_is_kept_only_when_the_relay_made_a_reusable_one_of_the_role() {
+        use crate::room::RoomRole::*;
+        let ok = serde_json::json!({"id": "i1", "secret": "s1", "role": "viewer", "reusable": true, "created": 7});
+        assert_eq!(link_answer(&ok, Viewer), Ok(("i1".into(), "s1".into(), 7)));
+        // A relay from before reusable links makes a single-use invite instead.
+        let old = serde_json::json!({"id": "i1", "secret": "s1", "role": "viewer", "expires": 9});
+        assert_eq!(link_answer(&old, Viewer), Err(NO_LINKS.into()));
+        assert!(link_answer(&ok, Owner).is_err());
+    }
 
     #[test]
     fn an_invite_is_used_only_when_the_relay_made_the_role_asked_for() {
