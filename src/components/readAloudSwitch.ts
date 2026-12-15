@@ -25,9 +25,12 @@ const queue: Item[] = [];
  *  reading is still the player's. */
 let mine: string | null = null;
 let reading = false;
-/** The project whose chat is on screen, and when it came on: replies that finished before it
- *  did weren't seen arriving. */
-let shown: { project: string; at: number } | null = null;
+/** The chat being drawn and the replies in it, and the replies in its previous draw when it was
+ *  already on screen then: a reply is live only if it is new since that draw. */
+let drawn: { project: string; ids: Set<string> } | null = null;
+let before: Set<string> | null = null;
+/** When the open chat came on screen: a reply polled in after that may have finished before. */
+let onScreenSince = 0;
 let pressing = false;
 let notice: string | null = null;
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -112,17 +115,22 @@ function watch() {
   });
 }
 
-/** Called as `project`'s chat is drawn: replies that finished before it came on screen weren't
- *  seen arriving, so they aren't read. */
-export function chatShown(project: string) {
-  if (shown?.project !== project) shown = { project, at: Date.now() };
+/** Called as `project`'s chat is drawn; `onScreen` when it was already showing. A chat that has
+ *  just come on screen reads nothing from this draw: its replies finished while it was away. */
+export function chatShown(project: string, onScreen: boolean) {
+  before = onScreen && drawn?.project === project ? drawn.ids : null;
+  if (!before) onScreenSince = Date.now();
+  drawn = { project, ids: new Set() };
 }
 
-/** Queues reply `id` (finished at `at`) when the switch is on and it finished after the switch
- *  was turned on. `key` is its Listen key, so its Listen button shows the reading. */
+/** Queues reply `id` (finished at `at`) when the switch is on and the reply appeared in the open
+ *  chat since its last draw. `key` is its Listen key, so its Listen button shows the reading. */
 export function readNewReply(id: string, at: number, key: string, body: () => Element | null, voice?: () => Voice) {
-  if (!on || state.role === "guest" || !shown || !id.startsWith(`${shown.project}:`)) return;
-  if (at < Math.max(since, shown.at) || heard.has(id)) return;
+  if (!drawn || !id.startsWith(`${drawn.project}:`)) return;
+  drawn.ids.add(id);
+  // Older replies drawn for the first time (Show earlier), or ones that finished while the chat
+  // was away but arrived after it came back, finished before it was on screen.
+  if (!on || state.role === "guest" || !before || before.has(id) || at < Math.max(since, onScreenSince) || heard.has(id)) return;
   heard.add(id);
   watch();
   queue.push({ key, body, voice });
