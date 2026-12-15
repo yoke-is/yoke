@@ -7,8 +7,8 @@ import { agents } from "../agents";
 import { state } from "../app";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
-import { liveCook, openLive } from "./liveView";
 import type { AgentPrompt } from "../promptLogic";
+import { liveCook, openLive } from "./liveView";
 
 export function promptCards(p: Project): HTMLElement[] {
   if (state.role === "guest") return [];
