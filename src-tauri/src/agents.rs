@@ -266,6 +266,38 @@ pub fn hire(
         b,
         project,
         (name, folder, backend, account),
+        &Profile::default(),
+        &account_launch::kitchen_root(),
+        account_launch::has_token,
+    )
+}
+
+/// How a Claude cook starts besides its name, folder and account, when it takes over from
+/// another: the other's kitchen role, model and effort, or its own instructions.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Profile {
+    /// A role in kitchen's roles folder, which brings its own instructions.
+    pub role: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// Instructions to start with in place of the default, when there is no `role`.
+    pub instructions: Option<String>,
+}
+
+/// [`hire`] of a Claude cook started as `profile` says.
+pub fn hire_as(
+    b: &KitchenBridge,
+    project: &Project,
+    name: &str,
+    folder: &str,
+    account: Option<&str>,
+    profile: &Profile,
+) -> Result<Hire> {
+    hire_in(
+        b,
+        project,
+        (name, folder, "claude", account),
+        profile,
         &account_launch::kitchen_root(),
         account_launch::has_token,
     )
@@ -276,6 +308,7 @@ fn hire_in(
     b: &KitchenBridge,
     project: &Project,
     (name, folder, backend, account): (&str, &str, &str, Option<&str>),
+    profile: &Profile,
     root: &Path,
     has_token: fn(&str) -> bool,
 ) -> Result<Hire> {
@@ -382,10 +415,19 @@ fn hire_in(
     if let Some(p) = check_problem(out.code, backend, folder, &place, project.is_local()) {
         return Ok(p);
     }
-    let text = crate::instructions::default_text(b.store())?;
+    let text = match &profile.instructions {
+        Some(own) => own.clone(),
+        None => crate::instructions::default_text(b.store())?,
+    };
     let mut args = vec!["hire", "--cwd", folder];
     if backend != "claude" {
         args.extend(["--backend", backend]);
+    }
+    if let Some(model) = &profile.model {
+        args.extend(["--model", model]);
+    }
+    if let Some(effort) = &profile.effort {
+        args.extend(["--effort", effort]);
     }
     // A Claude cook on this Mac goes through its account's launcher: by kitchen's own
     // `--account` where kitchen has it, else through the `claude` shim in the kitchen's bin.
@@ -436,8 +478,18 @@ fn hire_in(
             None
         });
     }
-    args.extend(["--", name]);
-    if let Err(e) = crate::instructions::hire(b, &k, name, &args, &text) {
+    let started = match &profile.role {
+        // A kitchen role brings its own instructions.
+        Some(role) => {
+            args.extend(["--role", role, "--", name]);
+            b.kitchen_call(&k.host, &k.name, &args).map(drop)
+        }
+        None => {
+            args.extend(["--", name]);
+            crate::instructions::hire(b, &k, name, &args, &text)
+        }
+    };
+    if let Err(e) = started {
         // No cook started: its route goes back to what it was.
         if let Some(i) = &instance {
             if let Err(re) = account_launch::set_cook_account(b.store(), i, name, before.as_deref())
@@ -1323,9 +1375,79 @@ mod tests {
             &rig.bridge,
             p,
             (name, folder, backend, account),
+            &Profile::default(),
             &rig.dir.path().join("kroot"),
             |_| true,
         )
+    }
+
+    #[test]
+    fn a_replacement_starts_with_the_role_model_and_effort_it_was_given() {
+        let rig = Rig::new();
+        runtimes(&rig);
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let folder = rig.dir.path().to_str().unwrap().to_string();
+        let hire_p = |name: &str, profile: &Profile| {
+            hire_in(
+                &rig.bridge,
+                &p,
+                (name, &folder, "claude", None),
+                profile,
+                &rig.dir.path().join("kroot"),
+                |_| true,
+            )
+            .unwrap()
+        };
+        let role = Profile {
+            role: Some("eng".into()),
+            model: Some("opus".into()),
+            effort: Some("high".into()),
+            instructions: None,
+        };
+        assert_eq!(hire_p("eng-moved", &role), Hire::Hired);
+        // A kitchen role brings its own instructions, so none are sent with it.
+        assert_eq!(
+            rig.calls().last().unwrap(),
+            &[
+                "hire",
+                "--kitchen",
+                "chef",
+                "--cwd",
+                &folder,
+                "--model",
+                "opus",
+                "--effort",
+                "high",
+                "--role",
+                "eng",
+                "--",
+                "eng-moved"
+            ]
+        );
+        let own = Profile {
+            effort: Some("low".into()),
+            instructions: Some("Only docs.\n".into()),
+            ..Profile::default()
+        };
+        assert_eq!(hire_p("docs-moved", &own), Hire::Hired);
+        assert_eq!(
+            hired(&rig),
+            [
+                "hire",
+                "--kitchen",
+                "chef",
+                "--instructions",
+                "FILE",
+                "--cwd",
+                &folder,
+                "--effort",
+                "low",
+                "--",
+                "docs-moved"
+            ]
+        );
+        let seen = std::fs::read_to_string(rig.dir.path().join("instructions.seen")).unwrap();
+        assert_eq!(seen, "Only docs.\n");
     }
 
     #[test]

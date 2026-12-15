@@ -4,7 +4,8 @@
 //! CLIs themselves report. Claude Code reports to its status line, which kitchen shows per cook in
 //! `kitchen status`; for Claude sessions outside kitchen an opt-in tap copies it to
 //! `yoke-usage.json`. Codex reports into its session logs. Credentials, the CLIs' keychain items
-//! and `auth.json`'s contents are never read. A Claude account signed in from Add agent is a
+//! and `auth.json`'s contents are never read here; [`crate::spend`] alone reads a Claude login's
+//! access token, to ask for its monthly spend. A Claude account signed in from Add agent is a
 //! `claude setup-token` token that Yoke files in the Keychain itself ([`crate::account_launch`]);
 //! only the launcher reads it back, to start that account's agents.
 
@@ -447,7 +448,7 @@ pub fn list(store: &Store, readings: &[(Option<String>, Value)]) -> io::Result<V
 const PROVIDERS: [&str; 2] = ["claude", "codex"];
 
 /// The id of this Mac's own login for `provider`, listed among the accounts.
-fn default_id(provider: &str) -> String {
+pub fn default_id(provider: &str) -> String {
     format!("{provider}-default")
 }
 

@@ -30,6 +30,7 @@ pub mod instruction_scan;
 pub mod instruction_updates;
 pub mod instructions;
 pub mod kitchens;
+pub mod limit_move;
 pub mod links;
 mod memory_credits;
 pub mod memory_store;
@@ -59,6 +60,11 @@ pub mod shortcuts;
 pub mod sketch;
 pub mod sparkle;
 pub mod sparkle_live;
+#[cfg(feature = "voice")]
+pub mod speech;
+#[cfg(feature = "voice")]
+mod speech_meter;
+pub mod spend;
 pub mod stop;
 pub mod store;
 pub mod team;
@@ -67,6 +73,7 @@ pub mod unblocker;
 pub mod updater;
 #[cfg(feature = "voice")]
 pub mod voice;
+pub mod voices;
 pub mod whatsnew;
 pub mod worker;
 pub mod yoke_account;
@@ -169,6 +176,9 @@ const HOST_ONLY: &[&str] = &[
     "agent_answer",
     "agent_retire",
     "agent_hire",
+    "agent_move_paused",
+    "agent_last_move",
+    "agent_move_back",
     "agent_instructions",
     "agent_instructions_set",
     "agent_instructions_reset",
@@ -210,6 +220,13 @@ const HOST_ONLY: &[&str] = &[
     "allow_memory_agents",
     "ai_status",
     "set_ai_enabled",
+    // Read-aloud spends the signed-in person's credits.
+    "tts_charge",
+    "tts_voices",
+    "tts_speak",
+    // Read-aloud voices are chosen in the host's agent menus.
+    "voices_get",
+    "voices_set",
     // 1Password is the host's own account and vaults.
     "op_status",
     "op_vaults",
@@ -296,6 +313,8 @@ const GUEST_SAFE: &[&str] = &[
     "voice_voiceprint",
     "voice_enroll",
     "voice_forget",
+    // Silencing speech is always allowed; a guest can't start it.
+    "tts_stop",
 ];
 
 fn guest_may(cmd: &str) -> bool {
@@ -593,8 +612,8 @@ async fn auth_available() -> bool {
 
 /// Sign in through the system browser; returns once the person is back, or fails.
 #[tauri::command]
-async fn auth_sign_in() -> R<auth::Person> {
-    on_auth(auth::sign_in).await
+async fn auth_sign_in(prepare_organization: Option<bool>) -> R<auth::Person> {
+    on_auth(move || auth::sign_in(prepare_organization.unwrap_or(false))).await
 }
 
 /// Stop waiting for the browser: a pending `auth_sign_in` fails as cancelled.
@@ -1577,7 +1596,7 @@ async fn set_allocation(
     let stop = Arc::clone(s.inner());
     std::thread::spawn(move || {
         std::thread::sleep(SPLIT_SETTLE);
-        // Stopped: nothing is told, so the next change after Resume announces it all.
+        // Stopped: nothing is told now; SplitNotices announces it on Resume.
         if SPLIT_SAVES.load(Ordering::SeqCst) == mine && !stop.is_stopped() {
             b.announce_split();
         }
@@ -2235,8 +2254,16 @@ async fn set_plow_home(b: State<'_, Bridge>, path: Option<String>) -> R<bots::Bo
 }
 
 #[tauri::command]
-async fn accounts_list(b: State<'_, Bridge>) -> R<Vec<accounts::AccountView>> {
-    blocking(&b, |b| Ok(accounts::list(b.store(), &b.cook_usage())?)).await
+async fn accounts_list(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+) -> R<Vec<spend::Listed>> {
+    let stopped = s.is_stopped();
+    blocking(&b, move |b| {
+        let views = accounts::list(b.store(), &b.cook_usage())?;
+        Ok(spend::annotate(views, stopped))
+    })
+    .await
 }
 
 /// Make the account's folder and start its CLI login in Terminal.
@@ -2338,6 +2365,17 @@ async fn bot_poll(
         Ok(plow.replies(&chat, &after)?)
     })
     .await
+}
+
+/// Each agent's read-aloud voice and speed, and the defaults (`voices.json`).
+#[tauri::command]
+async fn voices_get(b: State<'_, Bridge>) -> R<voices::Voices> {
+    blocking(&b, |b| Ok(voices::load(b.store())?)).await
+}
+
+#[tauri::command]
+async fn voices_set(b: State<'_, Bridge>, change: voices::Change) -> R<voices::Voices> {
+    blocking(&b, move |b| Ok(voices::set(b.store(), change)?)).await
 }
 
 #[tauri::command]
@@ -2749,6 +2787,47 @@ async fn agent_retire(b: State<'_, Bridge>, id: String, cook: String, warned: bo
     .await
 }
 
+/// The red banner's button: move every agent paused on a usage limit to another signed-in
+/// account of the same person, one after another. Returns the moves made.
+#[tauri::command]
+async fn agent_move_paused(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+) -> R<Vec<limit_move::Move>> {
+    let s = Arc::clone(&s);
+    blocking(&b, move |b| {
+        let live = limit_move::Live { b, stop: &s };
+        Ok(limit_move::move_all(&live, limit_move::now_secs(), 50)?)
+    })
+    .await
+}
+
+/// The latest automatic or button move, for its Move back (none once it was moved back), and
+/// the agents the watcher leaves alone.
+#[tauri::command]
+async fn agent_last_move(b: State<'_, Bridge>) -> R<limit_move::MoveState> {
+    blocking(&b, |b| Ok(limit_move::move_state(b.store())?)).await
+}
+
+/// Move back: undo the latest move, if it is still the one the window showed.
+#[tauri::command]
+async fn agent_move_back(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    project: String,
+    cook: String,
+) -> R<limit_move::Outcome> {
+    let s = Arc::clone(&s);
+    blocking(&b, move |b| {
+        let last = limit_move::last_move(b.store())?
+            .filter(|l| l.moved.project == project && l.moved.cook == cook)
+            .ok_or_else(|| limit_move::failed("that move isn't the latest one any more"))?;
+        let live = limit_move::Live { b, stop: &s };
+        Ok(limit_move::move_back(&live, &last.moved)?)
+    })
+    .await
+}
+
 /// Add agent: start a new cook in the project's kitchen.
 #[tauri::command]
 async fn agent_hire(
@@ -3147,6 +3226,19 @@ pub fn run() {
     stop.set_kitchens(Arc::clone(&bridge) as Arc<dyn stop::Kitchens>);
     // Away copies and automatic Away tick here rather than on the window's timer, which a
     // hidden or napping window throttles. A failing tick is logged once until its error changes.
+    // Moves one agent paused on a usage limit per tick to another account of the same person.
+    let limit_watch = {
+        let (b, s, g) = (Arc::clone(&bridge), Arc::clone(&stop), Arc::clone(&guest));
+        presence::PresenceLoop::new(limit_move::WATCH_EVERY, move || {
+            if g.mode() != guest::Mode::Host {
+                return;
+            }
+            let live = limit_move::Live { b: &b, stop: &s };
+            if let Err(e) = limit_move::move_next(&live, limit_move::now_secs(), "auto") {
+                applog::write(&format!("Moving a limit-paused agent failed: {e}"));
+            }
+        })
+    };
     let presence_loop = {
         let (b, t, p) = (
             Arc::clone(&bridge),
@@ -3249,9 +3341,25 @@ pub fn run() {
             stop.govern(Arc::clone(&joined) as Arc<dyn stop::Halt>);
             stop.govern(Arc::clone(&presence_loop) as Arc<dyn stop::Halt>);
             presence_loop.start();
+            // A split saved while stopped, or just before the last quit, is told on Resume or now.
+            let split = Arc::clone(app.state::<Bridge>().inner());
+            stop.govern(
+                Arc::new(bridge::SplitNotices(Arc::clone(&split), Arc::clone(&stop)))
+                    as Arc<dyn stop::Halt>,
+            );
+            if !stop.is_stopped() {
+                // one-shot: tells each Concierge a split it hasn't heard yet
+                std::thread::spawn(move || split.announce_split());
+            }
+            stop.govern(Arc::clone(&limit_watch) as Arc<dyn stop::Halt>);
+            limit_watch.start();
             #[cfg(feature = "voice")]
             stop.govern(
                 Arc::clone(app.state::<Arc<voice::VoiceState>>().inner()) as Arc<dyn stop::Halt>
+            );
+            #[cfg(all(feature = "voice", target_os = "macos"))]
+            stop.govern(
+                Arc::clone(app.state::<Arc<speech::Speech>>().inner()) as Arc<dyn stop::Halt>
             );
             #[cfg(all(feature = "voice", target_os = "macos"))]
             voice::watch_lock_and_sleep(app.handle().clone());
@@ -3281,6 +3389,8 @@ pub fn run() {
         });
     #[cfg(feature = "voice")]
     let (builder, voice_handler) = (builder.manage(voice::state()), voice::handler());
+    #[cfg(all(feature = "voice", target_os = "macos"))]
+    let (builder, speech_handler) = (builder.manage(speech::state()), speech::handler());
     let core_handler: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![
             deploy_inspect,
@@ -3354,6 +3464,8 @@ pub fn run() {
             set_allocation,
             ai_status,
             set_ai_enabled,
+            voices_get,
+            voices_set,
             set_guidelines,
             set_risk_levels,
             set_replacements,
@@ -3415,6 +3527,9 @@ pub fn run() {
             agent_answer,
             agent_retire,
             agent_hire,
+            agent_move_paused,
+            agent_last_move,
+            agent_move_back,
             agent_instructions,
             agent_instructions_set,
             agent_instructions_reset,
@@ -3481,6 +3596,10 @@ pub fn run() {
             #[cfg(feature = "voice")]
             if invoke.message.command().starts_with("voice_") {
                 return voice_handler(invoke);
+            }
+            #[cfg(all(feature = "voice", target_os = "macos"))]
+            if invoke.message.command().starts_with("tts_") {
+                return speech_handler(invoke);
             }
             core_handler(invoke)
         })
@@ -3727,6 +3846,7 @@ mod tests {
     fn every_command_is_either_host_only_or_guest_safe() {
         let mut cmds = handled(include_str!("lib.rs"));
         cmds.extend(handled(include_str!("voice/mod.rs")));
+        cmds.extend(handled(include_str!("speech.rs")));
         for cmd in &cmds {
             assert!(
                 HOST_ONLY.contains(cmd) != GUEST_SAFE.contains(cmd),
@@ -3746,6 +3866,7 @@ mod tests {
         use crate::stop::{REFUSED, SAFE_WHILE_STOPPED};
         let mut cmds = handled(include_str!("lib.rs"));
         cmds.extend(handled(include_str!("voice/mod.rs")));
+        cmds.extend(handled(include_str!("speech.rs")));
         let refused: Vec<&str> = REFUSED.iter().map(|(c, _)| *c).collect();
         for cmd in &cmds {
             assert!(
@@ -3775,6 +3896,18 @@ mod tests {
     }
 
     #[test]
+    fn while_stopped_read_aloud_can_neither_charge_nor_speak_but_can_stop() {
+        for cmd in ["tts_charge", "tts_speak"] {
+            assert_eq!(
+                super::stopped_refusal(true, cmd).unwrap().message,
+                "Everything is stopped. Resume to read a reply aloud."
+            );
+        }
+        assert!(super::stopped_refusal(true, "tts_stop").is_none());
+        assert!(super::stopped_refusal(true, "tts_voices").is_none());
+    }
+
+    #[test]
     fn a_guest_may_only_run_what_is_listed_guest_safe() {
         for cmd in ["bead_write", "bead_set_priority", "bead_show", "agent_type"] {
             assert!(!guest_may(cmd), "{cmd}");
@@ -3782,6 +3915,8 @@ mod tests {
         assert!(!guest_may("a_command_nobody_classified"));
         assert!(guest_may("chat_send"));
         assert!(guest_may("guest_join"));
+        assert!(!guest_may("tts_speak"));
+        assert!(guest_may("tts_stop"));
     }
 
     #[test]
