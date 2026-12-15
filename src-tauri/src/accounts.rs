@@ -407,7 +407,6 @@ pub fn list(store: &Store, readings: &[(Option<String>, Value)]) -> io::Result<V
     let mut a = load(store)?;
     a.expire_pending();
     let mut views = Vec::new();
-    let mut ids = Vec::new();
     for acc in a.accounts.iter_mut() {
         let dir = cli_dir(acc);
         let (email, logged_in, meter, tap) = if acc.provider == "claude" {
@@ -453,11 +452,6 @@ pub fn list(store: &Store, readings: &[(Option<String>, Value)]) -> io::Result<V
             }
             _ => None,
         };
-        ids.push(if acc.provider == "claude" {
-            claude_identity(acc).or_else(|| email.as_ref().map(|e| (e.to_lowercase(), None)))
-        } else {
-            None
-        });
         if logged_in && a.pending.as_deref() == Some(acc.id.as_str()) {
             (a.pending, a.pending_at) = (None, None);
         }
@@ -472,6 +466,15 @@ pub fn list(store: &Store, readings: &[(Option<String>, Value)]) -> io::Result<V
             duplicate_of: None,
         });
     }
+    let ids: Vec<_> = views
+        .iter()
+        .map(|v| {
+            (v.account.provider == "claude")
+                .then(|| claude_identity(&v.account))
+                .flatten()
+                .or_else(|| v.email.as_ref().map(|e| (e.to_lowercase(), None)))
+        })
+        .collect();
     for i in 0..views.len() {
         views[i].pending = a.pending.as_deref() == Some(views[i].account.id.as_str());
         if !views[i].account.keep_duplicate {
@@ -649,6 +652,8 @@ pub fn accept(store: &Store, id: &str) -> io::Result<()> {
     } else {
         None
     };
+    // Keep both was said about the old login.
+    acc.keep_duplicate = false;
     write_json(&store.dir().join(FILE), &a)
 }
 
@@ -818,6 +823,9 @@ mod tests {
         assert_eq!(after[1], ("b".into(), None));
         assert_eq!(after[3], ("nameless".into(), Some("a".into())));
         assert!(keep_duplicate(&s, "missing").is_err());
+        // Taking a folder's new login forgets a Keep both said about the old one.
+        accept(&s, "b").unwrap();
+        assert_eq!(duplicates(&s)[1], ("b".into(), Some("a".into())));
     }
 
     #[test]
