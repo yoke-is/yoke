@@ -1,7 +1,9 @@
-import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
 // @ts-expect-error: plain .mjs script without type declarations
-import { authorizeUrl, checkSecret, checkTarget, claims, CLERK_JS_MAJOR, probeVerdict, SCOPES, signInStart, verdict, waiveCaptcha, withTestingToken } from "./clerk-sign-in-e2e.mjs";
+import { authorizeUrl, checkSecret, checkTokenOut, checkTarget, claims, CLERK_JS_MAJOR, probeVerdict, saveToken, SCOPES, signInStart, verdict, waiveCaptcha, withTestingToken } from "./clerk-sign-in-e2e.mjs";
 
 const jwt = (body: string) => ["h", Buffer.from(body).toString("base64url"), "s"].join(".");
 
@@ -107,5 +109,43 @@ describe("clerk sign-in e2e harness", () => {
     expect(JSON.parse(waiveCaptcha('{"client":{"captcha_bypass":false}}'))).toEqual({ client: { captcha_bypass: true } });
     const unchanged = ['{"response":{"captcha_bypass":true}}', '{"response":{"id":"x"}}', "not json", "null"];
     for (const body of unchanged) expect(waiveCaptcha(body)).toBe(body);
+  });
+
+  const dirs: string[] = [];
+  const tempDir = () => {
+    const d = mkdtempSync(join(tmpdir(), "clerk-e2e-"));
+    dirs.push(d);
+    return d;
+  };
+  afterEach(() => {
+    for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  });
+
+  it("saves a passing sign-in's org, access token and expiry to a new file only its owner can read", () => {
+    const out = join(tempDir(), "host.json");
+    saveToken(out, { org: "org_1", token: "tok", exp: 123 });
+    expect(JSON.parse(readFileSync(out, "utf8"))).toEqual({ org: "org_1", token: "tok", exp: 123 });
+    expect(statSync(out).mode & 0o777).toBe(0o600);
+  });
+
+  it("never writes through an existing file or link", () => {
+    const dir = tempDir();
+    const target = join(dir, "elsewhere");
+    writeFileSync(target, "keep");
+    symlinkSync(target, join(dir, "link.json"));
+    expect(() => saveToken(join(dir, "link.json"), { org: "o", token: "t" })).toThrow(/already exists/);
+    expect(() => saveToken(target, { org: "o", token: "t" })).toThrow(/already exists/);
+    expect(readFileSync(target, "utf8")).toBe("keep");
+  });
+
+  it("refuses an unusable output path before the sign-in starts", () => {
+    const dir = tempDir();
+    expect(() => checkTokenOut(join(dir, "new.json"))).not.toThrow();
+    writeFileSync(join(dir, "taken.json"), "");
+    expect(() => checkTokenOut(join(dir, "taken.json"))).toThrow(/already exists/);
+    symlinkSync(join(dir, "nowhere"), join(dir, "dangling.json"));
+    expect(() => checkTokenOut(join(dir, "dangling.json"))).toThrow(/already exists/);
+    expect(() => checkTokenOut(join(dir, "missing", "host.json"))).toThrow(/missing or not writable/);
+    expect(() => checkTokenOut(join(dir, "taken.json", "host.json"))).toThrow(/missing or not writable/);
   });
 });
