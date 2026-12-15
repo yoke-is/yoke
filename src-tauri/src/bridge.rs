@@ -2119,8 +2119,6 @@ fn ssh_name_not_found(host: &str, stderr: &str) -> bool {
         .any(|line| line.to_ascii_lowercase().starts_with(&prefix))
 }
 
-/// What to do when ssh refuses a Mac whose key this Mac hasn't saved, or saved differently:
-/// the person confirms it once, by the same address and key name Yoke checks it by.
 /// What `host_key_unconfirmed` says, for telling that failure apart from the rest.
 const HOST_KEY_UNCONFIRMED: &str = "Yoke couldn't confirm that the Mac answering is the one";
 
@@ -2129,6 +2127,8 @@ pub(crate) fn host_key_unconfirmed_error(e: &BridgeError) -> bool {
     matches!(e, BridgeError::Unreachable(d) if d.contains(HOST_KEY_UNCONFIRMED))
 }
 
+/// What to do when ssh refuses a Mac whose key this Mac hasn't saved, or saved differently:
+/// the person confirms it once, by the same address and key name Yoke checks it by.
 pub(crate) fn host_key_unconfirmed(host: &str, address: &str, alias: Option<&str>) -> String {
     let command = match alias {
         Some(alias) => format!("ssh -o HostKeyAlias={alias} {address}"),
@@ -2924,6 +2924,8 @@ HOME={root} exec /bin/sh -s
         fs::write(rig.dir.path().join("key-error"), "").unwrap();
         let err = rig.bridge.list_kitchens("box").unwrap_err();
         assert!(matches!(err, BridgeError::Unreachable(_)), "{err:?}");
+        // Resume's reopen retry tells this failure apart by it, and doesn't wait on it.
+        assert!(host_key_unconfirmed_error(&err), "{err:?}");
         // ssh's own wording doesn't say what to do; the message names the one command that
         // records this Mac's key under the name Yoke checks it by.
         let err = err.to_string();
