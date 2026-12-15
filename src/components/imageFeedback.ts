@@ -1,0 +1,79 @@
+// The toolbar on an image in a chat message: thumbs up, thumbs down and Annotate. Each one
+// answers with a reply quoting that image, so the thread keeps it and the agent gets it.
+import { ThumbsDown, ThumbsUp } from "lucide";
+import { render, state } from "../app";
+import { chat, sendMessage } from "../chat";
+import { imageData, imageRef } from "../chatImages";
+import { h } from "../dom";
+import { annotationScene, imageReactions, imageReference, REACTION_TEXT, type Reaction } from "../imageFeedbackLogic";
+import type { Project } from "../logic";
+import { encodeReply } from "../replyLogic";
+import { sourceAt } from "../replySources";
+import { turns } from "../thread";
+import { draw } from "./attachments";
+import { replyTo } from "./composer";
+import { CanvasIcon, icon, iconButton } from "./icons";
+import type { ImageTools } from "./messageImage";
+
+const NAMES: Record<Reaction, string> = { up: "thumbs up", down: "thumbs down" };
+
+/** The toolbar for each image of the message at `key` (a turn id, or `turn#n` for a reply) in `p`'s thread. */
+export function imageTools(p: Project, key: string): ImageTools {
+  return ({ src, alt, index, img }) => {
+    const events = chat.threads.get(p.id) ?? [];
+    const message = sourceAt(events, key);
+    if (!message) return null;
+    const ref = imageReference(message, index, alt);
+    const counts = imageReactions(turns(events), ref.source, index, chat.viewer);
+    let sending = false;
+    const react = (reaction: Reaction) => async () => {
+      if (sending || counts.mine === reaction) return;
+      sending = true;
+      buttons.forEach((b) => (b.disabled = true));
+      try {
+        await sendMessage(p, REACTION_TEXT[reaction], encodeReply(ref));
+      } catch (e) {
+        console.error("reaction failed", e);
+      } finally {
+        sending = false;
+        buttons.forEach((b) => (b.disabled = false));
+        render();
+      }
+    };
+    const buttons = (["up", "down"] as Reaction[]).map((r) => {
+      const b = iconButton(r === "up" ? ThumbsUp : ThumbsDown, r === "up" ? "Thumbs up" : "Thumbs down", () => void react(r)(), "image-tool");
+      b.setAttribute("aria-pressed", String(counts.mine === r));
+      return b;
+    });
+    // Attaching a drawing is the host's: a guest's window attaches nothing.
+    const annotate = state.role === "host"
+      ? iconButton(CanvasIcon, "Annotate", () => void annotateImage(p, ref, src, img), "image-tool")
+      : null;
+    const bar = h("div", { class: "image-tools", role: "toolbar", "aria-label": `${alt || "Image"}: feedback` }, ...buttons, annotate);
+    const shown = (["up", "down"] as Reaction[]).filter((r) => counts[r] > 0);
+    const badge = shown.length
+      ? h(
+          "span",
+          { class: "image-reactions", role: "img", "aria-label": shown.map((r) => `${counts[r]} ${NAMES[r]}`).join(", ") },
+          ...shown.flatMap((r) => [icon(r === "up" ? ThumbsUp : ThumbsDown, 14), h("span", {}, String(counts[r]))]),
+        )
+      : null;
+    return h("div", { class: "image-feedback" }, bar, badge);
+  };
+}
+
+/** Quote the image in the next reply and open it on the canvas to draw over. */
+async function annotateImage(p: Project, ref: Parameters<typeof replyTo>[1], src: string, img: HTMLImageElement) {
+  const size = imageRef(src)?.size;
+  try {
+    const data = imageRef(src) ? await imageData(src) : src;
+    const width = img.naturalWidth || size?.width || 800;
+    const height = img.naturalHeight || size?.height || 600;
+    replyTo(p, ref);
+    await draw(p, annotationScene(data, width, height));
+  } catch (e) {
+    chat.sendError.set(p.id, "Couldn't open that image to annotate. Try again once it has loaded.");
+    console.error("annotate failed", e);
+    render();
+  }
+}
