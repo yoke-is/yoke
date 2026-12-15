@@ -1,6 +1,7 @@
 // Multiplayer check against the staging relay with two real Clerk test-mode accounts on different
 // teams: a host shares a project room (guest_scope=project), a guest joins it as Viewer (its sends
-// are refused), is moved up to Collaborator on its open socket, and frames pass both ways.
+// are refused), is moved up to Collaborator on its open socket, and frames pass both ways. Then, in a
+// fresh room, a reusable Collaborator link lets the guest in at once, without Admit.
 //
 // 1. Sign in two Clerk test-mode addresses (name+clerk_test@domain, code 424242), each on its own
 //    team, with scripts/clerk-sign-in-e2e.mjs in `app` mode and YOKE_TOKEN_OUT=<new file>:
@@ -91,6 +92,27 @@ ok(members.status === 200 && members.data.members?.length === 1 && members.data.
 
 ok((await call(`/api/rooms/${room}/members/${red.data.member}`, { method: "DELETE", token: host.token })).status === 204, "host removes the guest");
 ok((await call(`/api/rooms/${room}`, { method: "DELETE", token: host.token })).status < 300, "host closes the room");
+room = null;
+h.ws.close();
+g.ws.close();
+
+// A reusable Collaborator link, in a fresh room: whoever opens it is in at once, with no Admit.
+const fresh = await call("/api/rooms", { token: host.token, body: { org: host.org, kind: "project", guest_scope: "project" } });
+room = fresh.data?.room;
+ok(fresh.status === 201, "host shares a second project room");
+const link = await call(`/api/rooms/${room}/invites`, { token: host.token, body: { role: "collaborator", reusable: true } });
+ok(link.status === 201 && link.data.reusable === true && link.data.expires === null, "host makes a reusable Collaborator link");
+const joined = await call(`/api/rooms/${room}/redeem`, { token: guest.token, body: { invite: link.data.secret } });
+ok(joined.status === 201 && joined.data.role === "collaborator" && joined.data.admitted === true, "guest from another team joins through it, admitted without Admit");
+h = socket(room, host.token);
+g = socket(room, guest.token);
+ok((await h.auth()).role === "host", "host socket authenticates as host");
+const linked = await g.auth();
+ok(linked.admitted === true && linked.access === "collaborator", "guest socket: admitted, access collaborator");
+g.send({ type: "send", body: "cmV1c2FibGUgbGluayBzYXlzIGhp" });
+const fromLink = await h.next((m) => m.type === "send");
+ok(fromLink.from === joined.data.member && fromLink.body === "cmV1c2FibGUgbGluayBzYXlzIGhp", "the guest's message reaches the host");
+ok((await call(`/api/rooms/${room}`, { method: "DELETE", token: host.token })).status < 300, "host closes the second room");
 room = null;
 console.log("project smoke passed");
 } finally {

@@ -43,8 +43,9 @@ Then re-check multiplayer with two Clerk test-mode accounts on different teams. 
 `YOKE_TOKEN_OUT=<new file> node scripts/clerk-sign-in-e2e.mjs app <name+clerk_test@…> <profileDir> <shotPrefix>`.
 Then, before the tokens expire, run `node relay/scripts/project-smoke.mjs <host file> <guest file>`
 and delete both files. It shares a project room, joins it as a Viewer whose sends are refused,
-moves the guest up to Collaborator on its open socket, and passes frames both ways. It targets
-staging only and prints no tokens. `relay/scripts/smoke.mjs` covers the older same-team flow.
+moves the guest up to Collaborator on its open socket, and passes frames both ways. Then, in a
+fresh room, a reusable Collaborator link lets the guest in without Admit. It targets staging only
+and prints no tokens. `relay/scripts/smoke.mjs` covers the older same-team flow.
 
 The Clerk and APNs settings live in the Cloudflare dashboard. `keep_vars = true` in `wrangler.toml` keeps
 them through a deploy; without it a deploy would replace them with the file's (none) and switch room
