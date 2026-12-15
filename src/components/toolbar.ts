@@ -13,6 +13,7 @@ import { needsYouReview, needsYouTasks } from "./needsYouReview";
 import { stopButton } from "../stop";
 import { withShortcut } from "../shortcuts";
 import { BotPlus, MessageSquare, Monitor, SquareKanban, UserPlus, Rocket } from "lucide";
+import { readAloudSwitch } from "./readAloudSwitch";
 import { AGENT_CHAT_LOG_TITLE, agentChatLogOpen, toggleAgentChatLog } from "./agentChatLogPanel";
 
 /** Shared by every view: the Concierge's mark + project, the Chat | Board | Memory icons, and the
@@ -73,6 +74,7 @@ export function toolbar(): HTMLElement {
     needsYouReview(p.id),
     availabilityControl(),
     agentChatLogButton(p),
+    readAloudSwitch(),
     // Rooms and bots are the host's (D9).
     state.role === "guest"
       ? null
