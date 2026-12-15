@@ -157,6 +157,7 @@ const HOST_ONLY: &[&str] = &[
     "bead_show",
     "bead_set_priority",
     "bead_write",
+    "host_name",
     "canvas_load",
     "canvas_stamp",
     "canvas_save",
@@ -1395,6 +1396,12 @@ async fn bead_set_priority(b: State<'_, Bridge>, id: String, bead: String, prior
         )?)
     })
     .await
+}
+
+/// The name the host's board writes are recorded under, so the board can offer the host as an assignee.
+#[tauri::command]
+fn host_name(b: State<'_, Bridge>) -> String {
+    b.host_author().name
 }
 
 /// Change a bead from the board as the host; returns the name it was recorded under.
@@ -3494,6 +3501,7 @@ pub fn run() {
             bead_show,
             bead_set_priority,
             bead_write,
+            host_name,
             canvas_load,
             canvas_stamp,
             canvas_save,
