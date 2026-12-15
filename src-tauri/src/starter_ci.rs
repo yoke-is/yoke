@@ -395,12 +395,13 @@ pub fn open(gh: Gh, plan: &Plan, seen: &str) -> Outcome {
         ])
     };
     let delete_branch = || {
-        let _ = gh(&[
+        gh(&[
             "api",
             "-X",
             "DELETE",
             &format!("repos/{repo}/git/refs/heads/{BRANCH}"),
-        ]);
+        ])
+        .is_ok()
     };
     let mut made = create();
     // A branch left from an earlier proposal that was closed or merged on GitHub is Yoke's own
@@ -410,8 +411,8 @@ pub fn open(gh: Gh, plan: &Plan, seen: &str) -> Outcome {
         .as_ref()
         .is_err_and(|e| e.contains("Reference already exists"))
         && open_prs(gh, repo) == Some(0)
+        && delete_branch()
     {
-        delete_branch();
         made = create();
     }
     if let Err(e) = made {
@@ -430,7 +431,7 @@ pub fn open(gh: Gh, plan: &Plan, seen: &str) -> Outcome {
         "-f",
         &format!("branch={BRANCH}"),
     ]) {
-        delete_branch();
+        let _ = delete_branch();
         return refused(why("add the workflow file", &e));
     }
     let body = format!(
@@ -461,12 +462,15 @@ pub fn open(gh: Gh, plan: &Plan, seen: &str) -> Outcome {
             },
             _ => {
                 // Without its number the pull request can't be undone from here, so take it back.
-                delete_branch();
-                refused("GitHub didn't confirm the pull request, so Yoke took its branch back. Try again.".into())
+                refused(if delete_branch() {
+                    "GitHub didn't confirm the pull request, so Yoke took its branch back. Try again.".into()
+                } else {
+                    "GitHub didn't confirm the pull request. Look for it in the repo's pull requests before trying again.".into()
+                })
             }
         },
         Err(e) => {
-            delete_branch();
+            let _ = delete_branch();
             refused(why("open the pull request", &e))
         }
     }
@@ -1070,6 +1074,24 @@ mod tests {
             fake.wrote("DELETE"),
             vec![format!("repos/o/r/git/refs/heads/{BRANCH}")]
         );
+    }
+
+    #[test]
+    fn an_unconfirmed_pull_request_whose_branch_cant_be_deleted_says_so() {
+        let p = sample();
+        let fake = Fake::new(|a| {
+            if a.contains(&"repos/o/r/pulls") {
+                Ok(r#"{"number":7}"#.into())
+            } else if a.contains(&"DELETE") {
+                Err("gh: HTTP 403".into())
+            } else {
+                github(a)
+            }
+        });
+        let Outcome::Refused { reason } = open(&|a| fake.gh(a), &p, &p.digest) else {
+            panic!("opened")
+        };
+        assert!(!reason.contains("took its branch back"), "{reason}");
     }
 
     #[test]

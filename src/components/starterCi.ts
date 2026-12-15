@@ -15,7 +15,7 @@ async function load(p: Project, s: Ci, keep?: string) {
   s.loading = true;
   render();
   try { s.value = await call<CiState>("starter_ci_state", { id: p.id }); s.error = keep; }
-  catch { s.error = "Couldn't read this project for CI. Refresh to try again."; }
+  catch { s.error = "Couldn't read this project for CI. Refresh to try again."; s.command = undefined; }
   finally { s.loading = false; render(); }
 }
 
