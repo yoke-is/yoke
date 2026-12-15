@@ -136,6 +136,22 @@ describe("a long paste in the composer", () => {
     expect(document.querySelector(".paste-title")!.textContent).toBe("Pasted text #1 · 30 lines");
   });
 
+  it("shown as regular text after the box moved to another project, goes into its own project's draft", async () => {
+    const { composer } = await import("./composer");
+    const { box } = await setup();
+    paste(LONG);
+    document.querySelector<HTMLButtonElement>(".paste-open")!.click();
+    document.body.append(composer(q as never));
+    await flush();
+    expect(box().value).toBe("");
+    [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent === "Show as regular text")!.click();
+    expect(box().value).toBe("");
+    document.body.replaceChildren(composer(p as never));
+    await flush();
+    expect(box().value).toBe(LONG);
+    expect(document.querySelector(".paste-pill")).toBeNull();
+  });
+
   it("turns Windows line endings into plain ones", async () => {
     await setup();
     paste(LONG.replace(/\n/g, "\r\n"));
