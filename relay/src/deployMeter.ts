@@ -7,7 +7,7 @@ export { DEPLOY_CREDITS_PER_MONTH, DEPLOY_PERIOD_MS };
 /** How soon a renewal that couldn't reach the ledger or Cloudflare tries again. */
 export const RENEW_RETRY_MS = 10 * 60 * 1000;
 
-/** live: up and paid for; paused: its credits ran out and it serves the paused page;
+/** live: up and paid for; paused: there weren't enough credits for its next period, so it serves the paused page;
  * down: taken down. none: this person never deployed the project. */
 export type MeterState = "none" | "live" | "paused" | "down";
 type Meter = { user: string; project: string; name: string; period: number; paid_until: number; state: MeterState };
@@ -80,7 +80,7 @@ export class DeployMeter extends DurableObject<MeterEnv> {
   }
 
   /** Points the preview back at the upload before, unless it is paused or down: the upload
-   * before a paused page is the site whose credits ran out. Held across the rollback so a renewal
+   * before a paused page is the site that went unpaid. Held across the rollback so a renewal
    * can't pause the preview between the check and Cloudflare. A preview from before the Deploy
    * pack has no meter and rolls back as before. */
   async rollBack(name: string): Promise<{ ok: true; url: string | null } | { ok: false; error: "paused" }> {
