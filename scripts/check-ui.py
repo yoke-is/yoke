@@ -51,6 +51,25 @@ def wait_ready(child, log, port, timeout):
     raise TimeoutError("Vite did not announce readiness before the startup deadline")
 
 
+def chromium_path(repo):
+    """The Chromium build the repo's pinned playwright-core launches, or "" when it can't say."""
+    probe = "import {chromium} from 'playwright-core'; console.log(chromium.executablePath())"
+    try:
+        found = subprocess.run(["node", "--input-type=module", "-e", probe], cwd=repo,
+                               capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return found.stdout.strip() if found.returncode == 0 else ""
+
+
+def browser_hint(path, env):
+    # `npx playwright install` fetches the latest Playwright's browsers, not this pin's.
+    if env.get("CHROME") or env.get("CHROME_PATH") or not path or Path(path).exists():
+        return None
+    return (f"playwright-core's Chromium is not installed ({path}). Headless checks that use it "
+            "will fail; install it with: npx playwright-core install chromium")
+
+
 def check(repo, command, timeout=120, startup_timeout=30, port=None, server_command=None):
     if not command or timeout <= 0 or startup_timeout <= 0:
         raise ValueError("a check command and positive timeouts are required")
@@ -105,6 +124,9 @@ def main():
         raise SystemExit(128 + signum)
     previous = {item: signal.signal(item, interrupted) for item in signals
                 if signal.getsignal(item) != signal.SIG_IGN}
+    hint = browser_hint(chromium_path(args.repo.resolve()), os.environ)
+    if hint:
+        print(hint, file=sys.stderr, flush=True)
     try:
         return check(args.repo.resolve(), command, args.timeout, args.startup_timeout)
     finally:
