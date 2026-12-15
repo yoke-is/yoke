@@ -177,10 +177,19 @@ pub fn trash_others(
     };
     let parent = trash.join(format!("Yoke Memory {at}"));
     let mut moved = 0;
+    let mut made = false;
     for user in others(store, me).iter().filter(|u| users.contains(u)) {
         let from = store.join(PEOPLE).join(user);
         let to = parent.join(user);
-        std::fs::create_dir_all(&parent).map_err(|e| fail(user, &from, e))?;
+        // Made once, before the first move: an existing one needs no look inside the Trash.
+        if !made {
+            match std::fs::create_dir(&parent) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(fail(user, &from, e)),
+            }
+            made = true;
+        }
         match std::fs::rename(&from, &to) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && !from.exists() => continue,
@@ -303,6 +312,15 @@ mod tests {
             44,
         )
         .unwrap_err();
+        assert!(err.contains("Go to Folder"), "{err}");
+        // A rename that fails (a full folder already in its place) says the same, and it stays.
+        keep(
+            &trash.path().join("Yoke Memory 44/user_old"),
+            "p1",
+            "in the way",
+        );
+        let err =
+            trash_others(s, Some("user_me"), &["user_old".into()], trash.path(), 44).unwrap_err();
         assert!(
             err.contains("Go to Folder") && err.contains("user_old"),
             "{err}"
