@@ -25,7 +25,8 @@ export function joinPage(w: JoinWindow): void {
   }
   d.getElementById("open")!.href = "yoke://join/" + room + "#" + frag;
   // The project's name, as the host's app put it in the link. It is shown as
-  // text only, so a hand-made link can't add markup.
+  // text only, so a hand-made link can't add markup, and without the invisible
+  // and bidi characters the app also strips, so it can't show blank or reordered.
   var name = "";
   var raw = (frag.match(/(?:^|&)n=([^&]*)/) || [])[1] || "";
   try {
@@ -33,7 +34,7 @@ export function joinPage(w: JoinWindow): void {
   } catch (e) {
     name = "";
   }
-  name = Array.from(name.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\s+/g, " ").trim())
+  name = Array.from(name.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u180b-\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\u2800\u3164\ufeff\uffa0]/g, " ").replace(/\s+/g, " ").trim())
     .slice(0, 40)
     .join("")
     .trim();
