@@ -67,24 +67,29 @@ async function main() {
     for (const id of ids) {
       const scene = SCENES[id];
       const page = await fresh(scene.query);
-      const { selector, pad = 16 } = await scene.run({ page });
-      const target = page.locator(selector).first();
-      await target.waitFor();
-      await page.evaluate(async () => { await document.fonts.ready; await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); });
-      const box = await target.boundingBox();
-      if (!box || box.width < 2 || box.height < 2) throw Error(`Nothing to capture for ${id}`);
-      // A 16:9 frame around the feature, inside the window.
-      const view = page.viewportSize();
-      const width = Math.min(view.width, Math.max(box.width + 2 * pad, (box.height + 2 * pad) * 16 / 9));
-      const height = Math.round(width * 9 / 16);
-      // Centred when the feature fits; otherwise from its top-left, where a feature starts.
-      const start = (at, size, frame, limit) => Math.max(0, Math.min(limit - frame, size + 2 * pad > frame ? at - pad : at + size / 2 - frame / 2));
-      const x = start(box.x, box.width, width, view.width);
-      const y = start(box.y, box.height, height, view.height);
-      const file = `${id}.png`;
-      await page.screenshot({ path: join(out, file), clip: { x, y, width, height } });
-      images.push({ id, file, alt: scene.alt });
-      await page.context().close();
+      try {
+        const { selector, pad = 16 } = await scene.run({ page });
+        const target = page.locator(selector).first();
+        await target.waitFor();
+        await page.evaluate(async () => { await document.fonts.ready; await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); });
+        const box = await target.boundingBox();
+        if (!box || box.width < 2 || box.height < 2) throw Error(`Nothing to capture for ${id}`);
+        // A 16:9 frame around the feature, inside the window.
+        const view = page.viewportSize();
+        const width = Math.min(view.width, Math.max(box.width + 2 * pad, (box.height + 2 * pad) * 16 / 9));
+        const height = Math.round(width * 9 / 16);
+        // Centred when the feature fits; otherwise from its top-left, where a feature starts.
+        const start = (at, size, frame, limit) => Math.max(0, Math.min(limit - frame, size + 2 * pad > frame ? at - pad : at + size / 2 - frame / 2));
+        const x = start(box.x, box.width, width, view.width);
+        const y = start(box.y, box.height, height, view.height);
+        const file = `${id}.png`;
+        await page.screenshot({ path: join(out, file), clip: { x, y, width, height } });
+        images.push({ id, file, alt: scene.alt });
+      } catch (e) {
+        throw Error(`Scene ${id}: ${e.message}`, { cause: e });
+      } finally {
+        await page.context().close();
+      }
     }
   } finally {
     await browser.close();
