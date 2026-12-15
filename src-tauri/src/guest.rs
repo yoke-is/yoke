@@ -2111,8 +2111,9 @@ mod tests {
         }
     }
 
-    /// The real host and guest connections through a running relay, signed in
-    /// as two members of one Clerk organization, e.g.
+    /// The real host and guest connections through a running relay, signed in as two people
+    /// (the guest needn't be in the host's organization: the room is shared as the app shares
+    /// a project), e.g.
     /// `YOKE_TEST_RELAY=http://127.0.0.1:8787 YOKE_TEST_ORG=org_… YOKE_TEST_HOST_TOKEN=… \
     ///  YOKE_TEST_GUEST_TOKEN=… cargo test -- --ignored through_a_live_relay`
     /// with `npx wrangler dev` in the relay's folder (`relay/scripts/fake-clerk.mjs`
@@ -2134,7 +2135,7 @@ mod tests {
             "the relay's health check names a protocol we speak"
         );
         let d = tempfile::tempdir().unwrap();
-        let room_id = relay::create(&base, &host_token, &org).unwrap();
+        let (room_id, org) = relay::share_project(&base, &host_token, Some(&org)).unwrap();
         let room = crate::room::new_room("P", &base, &room_id, &org, 0);
         let api = Api::with_token(&room, host_token.clone());
         let (_, secret) = api.invite(crate::room::RoomRole::default()).unwrap();
@@ -2168,6 +2169,7 @@ mod tests {
             });
             (t, tx)
         };
+        let guest_secret = guest_token().unwrap();
         // The guest joins and types before anyone is connected.
         let mut g = GuestRoom::join(
             &d.path().join("guest"),
@@ -2242,6 +2244,26 @@ mod tests {
             .filter(|e| matches!(e, Event::Sent { .. }))
             .count();
         assert_eq!(sent, 2, "each message ticketed once");
+        // The host makes them a Viewer: the guest's app learns it from the relay at once and
+        // takes nothing more to send, and the host lists them as one.
+        let (_, viewer) = api.invite(crate::room::RoomRole::Viewer).unwrap();
+        let again = parse_link(&invite_link(&host.lock().unwrap().room, &viewer), "").unwrap();
+        RelayRedeem.redeem(&again, "Sam", &guest_secret).unwrap();
+        wait_for("the guest told it is a Viewer", 30, || {
+            guest.lock().unwrap().j.access == crate::room::RoomRole::Viewer
+        });
+        assert_eq!(
+            guest.lock().unwrap().queue("as a Viewer", None),
+            Err("Viewers can only look.".into())
+        );
+        wait_for("the host listing a Viewer", 30, || {
+            host.lock()
+                .unwrap()
+                .room
+                .members
+                .iter()
+                .any(|m| m.id == member && m.role == crate::room::RoomRole::Viewer)
+        });
         hstop.store(true, Ordering::Relaxed);
         gstop.store(true, Ordering::Relaxed);
         ht.join().unwrap();
