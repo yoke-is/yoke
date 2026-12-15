@@ -364,10 +364,11 @@ class Board {
       ...people.map((name) => h("option", { value: name }, name)),
       invite ? h("option", { value: INVITE }, "+ Invite people") : null,
     );
-    pick.value = people.find((n) => n.toLowerCase() === (b.assignee ?? "").trim().toLowerCase()) ?? "";
+    const current = people.find((n) => n.toLowerCase() === (b.assignee ?? "").trim().toLowerCase()) ?? "";
+    pick.value = current;
     pick.addEventListener("change", () => {
       if (pick.value === INVITE) {
-        pick.value = b.assignee ?? "";
+        pick.value = current;
         void import("./components/dialogs").then((m) => m.openDialog("invite", this.project.id));
         return;
       }
