@@ -100,27 +100,47 @@ export function errorCode(error) {
   return typeof code === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(code) ? code : 'unknown';
 }
 
+/** Set just before this page sends the person on, so Clerk's bounce straight back here continues
+ *  without asking again. It is used once, for the same session, within two minutes. */
+const CONTINUE = 'yoke-sign-in-continue';
+function rememberContinue(clerk) {
+  try { sessionStorage.setItem(CONTINUE, JSON.stringify({ session: clerk.session?.id, at: Date.now() })); } catch { /* storage off: ask as before */ }
+}
+function takeContinue(clerk) {
+  let saved = null;
+  try { saved = JSON.parse(sessionStorage.getItem(CONTINUE) ?? 'null'); sessionStorage.removeItem(CONTINUE); } catch { return false; }
+  return !!clerk.session?.id && saved?.session === clerk.session.id && Date.now() - saved.at < 120000;
+}
+
 export function mountExistingSession(clerk, config, root = document) {
   const next = resumeUrl(resumeParam(location.search), config.issuer, config.client);
   const previous = root.querySelector('form'), form = previous.cloneNode(false);
   previous.replaceWith(form);
   const button = root.createElement('button'); button.type = 'submit'; button.textContent = 'Continue'; form.append(button);
-  root.querySelector('h1').textContent = `Continue as ${clerk.user.firstName || clerk.user.fullName || 'your signed-in account'}`;
+  const who = clerk.user.firstName || clerk.user.fullName || clerk.user.primaryEmailAddress?.emailAddress;
+  root.querySelector('h1').textContent = `Continue as ${who || 'your signed-in account'}`;
   const previousToggle = root.querySelector('.switch'), toggle = previousToggle.cloneNode(false);
   toggle.textContent = 'Use a different account'; previousToggle.replaceWith(toggle);
   const error = root.querySelector('[role="alert"]');
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault(); if (button.disabled) return;
+  const go = async (pressed) => {
+    if (button.disabled) return;
     button.disabled = true; error.textContent = '';
-    try { await ensureOrganization(clerk); await clerk.redirectWithAuth(next ?? config.home); }
+    try {
+      await ensureOrganization(clerk);
+      // An automatic continue never re-arms itself, so a bounce that keeps coming back stops at this screen.
+      if (pressed) rememberContinue(clerk);
+      await clerk.redirectWithAuth(next ?? config.home);
+    }
     catch { error.textContent = 'Could not prepare project access. Try again or use a different account.'; }
     finally { button.disabled = false; }
-  });
+  };
+  form.addEventListener('submit', (event) => { event.preventDefault(); go(true); });
   toggle.addEventListener('click', async (event) => {
     event.preventDefault();
     try { await clerk.signOut({ redirectUrl: location.href }); }
     catch { error.textContent = 'Could not switch accounts. Try again.'; }
   });
+  if (takeContinue(clerk)) go(false);
 }
 
 export function mountEmailPage(clerk, config, root = document) {
@@ -147,6 +167,7 @@ export function mountEmailPage(clerk, config, root = document) {
         error.textContent = 'Could not prepare project access. Try again or use a different account.';
         return;
       }
+      rememberContinue(clerk);
       await clerk.redirectWithAuth(next ?? config.home); return;
     }
     const missing = value.missingFields ?? [];
