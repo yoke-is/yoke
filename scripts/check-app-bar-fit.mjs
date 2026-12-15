@@ -28,7 +28,7 @@ try {
           actions: [...bar.querySelectorAll('.bar-act')].map((b) => b.getAttribute('aria-label')),
           invite: [...bar.querySelectorAll('.bar-act')].some((b) => b.getAttribute('aria-label') === 'Invite people'),
           stopWord: shown(bar.querySelector('.stop-act .bar-word')),
-          modeWords: [...bar.querySelectorAll('.availability-modes .mode-word')].every(shown),
+          modeWords: ((w) => w.length === 2 && w.every(shown))([...bar.querySelectorAll('.availability-modes .mode-word')]),
           needsWords: shown(bar.querySelector('.needs-you-review .needs-words')),
           needs: bar.querySelector('.review-needs-you')?.getAttribute('aria-label'),
           modes: [...bar.querySelectorAll('.availability-modes button')].map((b) => b.getAttribute('aria-label')),
@@ -43,9 +43,10 @@ try {
       assert.ok(m.actions.every(Boolean), `${at}: an action button has no name`);
       assert.deepEqual(m.modes, ['Here', 'Away'], `${at}: a Here/Away choice has no name`);
       assert.match(m.needs ?? '', /^\d+ tasks? needs? you$/, `${at}: the needs-you button has no name`);
-      // The narrowest and widest windows pin the collapse order's ends.
-      if (width <= 760) assert.ok(!m.stopWord && !m.modeWords && !m.needsWords, `${at}: a word that should have dropped still shows`);
-      if (width >= 1500) assert.ok(m.stopWord && m.modeWords && m.needsWords, `${at}: a word dropped with room to spare`);
+      // The narrowest, a mid-width and the widest window pin the collapse order: Stop keeps its word longest.
+      const shownWords = { stop: m.stopWord, hereAway: m.modeWords, needsYou: m.needsWords };
+      const expectWords = width <= 760 ? { stop: false, hereAway: false, needsYou: false } : width === 1000 ? { stop: true, hereAway: false, needsYou: false } : width >= 1500 ? { stop: true, hereAway: true, needsYou: true } : null;
+      if (expectWords) assert.deepEqual(shownWords, expectWords, `${at}: words shown`);
       if (width >= 1000) assert.ok(m.words, `${at}: the view tabs lost their words`);
       if (width >= 1000) assert.ok(m.stopWord, `${at}: the emergency Stop lost its word`);
       console.log(`${at}: app bar fits (${m.scroll}/${m.client}px), name ${Math.round(m.name)}px`);
