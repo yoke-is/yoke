@@ -30,6 +30,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       macos: ${{ steps.classify.outputs.macos }}
+      app_bar_fit: ${{ steps.classify.outputs.app_bar_fit }}
     steps:
       - uses: actions/checkout@v4
       - name: Classifier tests
@@ -37,6 +38,7 @@ jobs:
           bash scripts/tests/needs-macos.test.sh
           bash scripts/tests/ci-triggers.test.sh
           bash scripts/tests/cache-warm-plan.test.sh
+          bash scripts/tests/relay-staging-deploy.test.sh
       - id: classify
         env:
           # The base-branch commit a PR or merge group is compared with; the shallow clone lacks it.
@@ -54,11 +56,18 @@ jobs:
           if [ -n "$base" ]; then
             files=$(git diff --name-only --no-renames "$base" HEAD)
             printf '%s\n' "$files"
+            app_bar_fit=false
+            # Frontend sources include indirect toolbar dependencies and shared styles.
+            if printf '%s\n' "$files" | grep -E '^(src/|dev/|public/|index\.html$|package(-lock)?\.json$|vite\.config\.|scripts/check-(app-bar-fit\.mjs|ui\.py)$|\.github/workflows/ci\.yml$)' > /dev/null; then
+              app_bar_fit=true
+            fi
             macos=$(printf '%s\n' "$files" | scripts/ci/needs-macos.sh)
           else
             macos=true
+            app_bar_fit=true
           fi
           echo "macos=$macos" | tee -a "$GITHUB_OUTPUT"
+          echo "app_bar_fit=$app_bar_fit" | tee -a "$GITHUB_OUTPUT"
 
   relay:
     name: relay (Cloudflare Worker)
@@ -118,6 +127,29 @@ jobs:
         run: npm run build
       - name: UI tests
         run: npm test
+
+  # System font metrics affect toolbar geometry, so measure on the app's target OS.
+  app-bar-fit:
+    needs: changes
+    if: needs.changes.outputs.app_bar_fit == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Restore the npm cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: npm-${{ runner.os }}-${{ runner.arch }}-
+      - run: npm ci
+      - name: Install Chromium for layout checks
+        run: npx playwright-core install --with-deps chromium
+      - name: App bar fits with the relay down and up
+        run: python3 scripts/check-ui.py --timeout 180 -- node scripts/check-app-bar-fit.mjs
 
   build-and-test:
     name: build-and-test (${{ matrix.name }})
@@ -180,6 +212,7 @@ jobs:
           bash scripts/tests/no-app-window.test.sh
           bash scripts/tests/stop-cargo-check.test.sh
           bash scripts/tests/slot.test.sh
+          bash scripts/tests/cargo-slot.test.sh
           bash scripts/tests/cancel-superseded.test.sh
       - name: Restore bundled tmux
         if: matrix.ui
@@ -230,7 +263,7 @@ jobs:
   # merge group whose macOS legs were skipped because it changed nothing they check.
   ci-gate:
     if: always()
-    needs: [changes, web, relay, build-and-test]
+    needs: [changes, web, relay, build-and-test, app-bar-fit]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -239,6 +272,8 @@ jobs:
           WEB: ${{ needs.web.result }}
           RELAY: ${{ needs.relay.result }}
           MACOS: ${{ needs.build-and-test.result }}
+          APP_BAR_FIT: ${{ needs.app-bar-fit.result }}
+          WANT_APP_BAR_FIT: ${{ needs.changes.outputs.app_bar_fit }}
           WANT_MACOS: ${{ needs.changes.outputs.macos }}
         run: |
           echo "changes=$CHANGES web=$WEB relay=$RELAY macos=$MACOS (wanted: $WANT_MACOS)"
@@ -249,4 +284,9 @@ jobs:
             [ "$MACOS" = success ] || { echo "the macOS legs did not pass"; exit 1; }
           else
             [ "$MACOS" = skipped ] || { echo "the macOS legs should have been skipped"; exit 1; }
+          fi
+          if [ "$WANT_APP_BAR_FIT" = true ]; then
+            [ "$APP_BAR_FIT" = success ] || { echo "the app-bar fit check did not pass"; exit 1; }
+          else
+            [ "$APP_BAR_FIT" = skipped ] || { echo "the app-bar fit check should have been skipped"; exit 1; }
           fi

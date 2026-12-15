@@ -169,6 +169,14 @@ pub struct Sent {
     pub ticket: String,
 }
 
+/// Kitchen errors printed before a ticket is queued: a bad command line, or a kitchen or cook
+/// that doesn't exist. The message certainly wasn't delivered.
+fn refused_before_queueing(detail: &str) -> bool {
+    detail.contains("ERR_USAGE ")
+        || detail.contains("ERR_KITCHEN unknown kitchen")
+        || detail.contains("ERR_KITCHEN unknown cook ")
+}
+
 /// What the chief of staff is told when the human cancels message `id`: the
 /// message quoted (its start, if long) so it can tell which ticket that was.
 fn cancel_notice(id: &str, text: &str, cook: Option<&str>) -> String {
@@ -231,6 +239,9 @@ pub struct KitchenBridge {
     recovery_locks: Mutex<RecoveryLocks>,
     /// Whether each project was idle (`beads::is_idle`) at its latest bead read, and when.
     idle: Mutex<HashMap<String, (bool, Instant)>>,
+    /// Each local project's latest bead list, under the key of the bd store it was read from
+    /// (`beads::store_key`).
+    pub(crate) bead_lists: Mutex<crate::beads::ListCache>,
 }
 
 /// How long a bead read may say a project is idle before its share stops being lent.
@@ -285,6 +296,7 @@ impl KitchenBridge {
             canvas_lock: Mutex::new(()),
             recovery_locks: Mutex::new(HashMap::new()),
             idle: Mutex::new(HashMap::new()),
+            bead_lists: Mutex::new(HashMap::new()),
         }
     }
 
@@ -1203,6 +1215,7 @@ impl KitchenBridge {
         let out = self
             .kitchen_call(&k.host, &k.name, &["ticket", "--", agent, &body])
             .map_err(|e| match e {
+                BridgeError::Failed(d) if refused_before_queueing(&d) => BridgeError::Failed(d),
                 BridgeError::Failed(d) | BridgeError::Timeout(d) => BridgeError::Unconfirmed(d),
                 e => e,
             })?;
@@ -2110,16 +2123,24 @@ fn ssh_name_not_found(host: &str, stderr: &str) -> bool {
         .any(|line| line.to_ascii_lowercase().starts_with(&prefix))
 }
 
+/// What `host_key_unconfirmed` says, for telling that failure apart from the rest.
+const HOST_KEY_UNCONFIRMED: &str = "Yoke couldn't confirm that the Mac answering is the one";
+
+/// `e` is ssh refusing a Mac whose host key nobody has confirmed: only a person can fix it.
+pub(crate) fn host_key_unconfirmed_error(e: &BridgeError) -> bool {
+    matches!(e, BridgeError::Unreachable(d) if d.contains(HOST_KEY_UNCONFIRMED))
+}
+
 /// What to do when ssh refuses a Mac whose key this Mac hasn't saved, or saved differently:
 /// the person confirms it once, by the same address and key name Yoke checks it by.
-fn host_key_unconfirmed(host: &str, address: &str, alias: Option<&str>) -> String {
+pub(crate) fn host_key_unconfirmed(host: &str, address: &str, alias: Option<&str>) -> String {
     let command = match alias {
         Some(alias) => format!("ssh -o HostKeyAlias={alias} {address}"),
         None => format!("ssh {address}"),
     };
     format!(
-        "Yoke couldn't confirm that the Mac answering is the one this Mac knows as {}. If it \
-         is, connect once in Terminal with `{command}` and accept its key, then try again.",
+        "{HOST_KEY_UNCONFIRMED} this Mac knows as {}. If it is, connect once in Terminal with \
+         `{command}` and accept its key, then try again.",
         ssh_hostname(host)
     )
 }
@@ -2907,6 +2928,8 @@ HOME={root} exec /bin/sh -s
         fs::write(rig.dir.path().join("key-error"), "").unwrap();
         let err = rig.bridge.list_kitchens("box").unwrap_err();
         assert!(matches!(err, BridgeError::Unreachable(_)), "{err:?}");
+        // Resume's reopen retry tells this failure apart by it, and doesn't wait on it.
+        assert!(host_key_unconfirmed_error(&err), "{err:?}");
         // ssh's own wording doesn't say what to do; the message names the one command that
         // records this Mac's key under the name Yoke checks it by.
         let err = err.to_string();
@@ -3016,6 +3039,12 @@ for a; do
   case "$prev" in --instructions|--set) cp "$a" {dir}/instructions.seen ;; esac
   prev=$a
 done
+# For `ticket`, a `ticket-hook` script runs first with the same arguments, and a `ticket-fails`
+# file's text is then the error it fails with. Tests use these rather than editing this script.
+if [ "$1" = ticket ]; then
+  [ -e {dir}/ticket-hook ] && sh {dir}/ticket-hook "$@"
+  [ -e {dir}/ticket-fails ] && {{ cat {dir}/ticket-fails >&2; exit 1; }}
+fi
 case "$1" in
   instructions) cat {dir}/instructions.json 2>/dev/null || echo '{{"instructions":null}}' ;;
   ls) echo '{{"kitchens":[{{"id":"i0","name":"old","cwd":"/old","running":false}},{{"id":"i1","name":"chef","cwd":"/work/chef","running":true}}]}}' ;;
@@ -3025,7 +3054,8 @@ case "$1" in
       *failhire*) echo "no running kitchen" >&2; exit 1 ;;
     esac ;;
   # A `ticket-reply-unreadable` file makes ticket queue the message, then fail reading the reply.
-  ticket) echo '{{"status":"queued","ticket":"t1"}}'; if [ -e {dir}/ticket-reply-unreadable ]; then echo 'ERR_KITCHEN UNSUPPORTED: supervisor response uses kitchen format version 8, but this kitchen reads up to version 7' >&2; exit 1; fi ;;
+  # A `ticket-refused` file holds an error kitchen prints before it queues anything.
+  ticket) echo '{{"status":"queued","ticket":"t1"}}'; if [ -e {dir}/ticket-refused ]; then cat {dir}/ticket-refused >&2; exit 1; fi; if [ -e {dir}/ticket-reply-unreadable ]; then echo 'ERR_KITCHEN UNSUPPORTED: supervisor response uses kitchen format version 8, but this kitchen reads up to version 7' >&2; exit 1; fi ;;
   # A `peek.json` file is the screen every peek shows.
   peek) [ -e {dir}/peek.json ] && exec cat {dir}/peek.json
     case "$*" in
@@ -4722,6 +4752,91 @@ esac
             crate::beads::list(&rig.bridge, &down),
             Err(BridgeError::Unreachable(_))
         ));
+    }
+
+    #[test]
+    fn a_local_bead_list_reruns_bd_only_when_the_store_changes() {
+        let rig = Rig::new();
+        let folder = rig.dir.path().join("proj");
+        let noms = folder.join(".beads/embeddeddolt/proj/.dolt/noms");
+        fs::create_dir_all(&noms).unwrap();
+        fs::write(noms.join("manifest"), "root-1").unwrap();
+        fs::write(noms.join("journal"), "a").unwrap();
+        let embedded = r#"{"backend":"dolt","dolt_mode":"embedded"}"#;
+        fs::write(folder.join(".beads/metadata.json"), embedded).unwrap();
+        let p = rig.project(LOCAL, "chef", folder.to_str().unwrap());
+        let lists = || {
+            rig.calls()
+                .iter()
+                .filter(|c| c.first().is_some_and(|a| a == "list"))
+                .count()
+        };
+        let first = crate::beads::list(&rig.bridge, &p).unwrap();
+        assert_eq!(crate::beads::list(&rig.bridge, &p).unwrap(), first);
+        assert_eq!(lists(), 1, "an unchanged store reuses the last list");
+        rig.bridge.idle.lock().unwrap().clear();
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        assert!(
+            rig.bridge.idle.lock().unwrap().contains_key(&p.id),
+            "a reused list still records whether the project is idle"
+        );
+        // Dolt touches the manifest's mtime on plain reads; that alone isn't a change.
+        let f = fs::File::options()
+            .write(true)
+            .open(noms.join("manifest"))
+            .unwrap();
+        f.set_modified(std::time::SystemTime::now() + Duration::from_secs(60))
+            .unwrap();
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        assert_eq!(lists(), 1, "a new mtime alone is not a change");
+        fs::write(noms.join("journal.idx"), "reindexed").unwrap();
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        assert_eq!(lists(), 1, "a rewritten journal index is not a change");
+        fs::write(noms.join("manifest"), "root-2").unwrap();
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        assert_eq!(lists(), 2, "a new manifest runs bd");
+        fs::write(noms.join("journal"), "ab").unwrap();
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        assert_eq!(lists(), 3, "a longer journal runs bd");
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        assert_eq!(lists(), 3);
+        fs::write(folder.join(".beads/config.yaml"), "issue-prefix: p").unwrap();
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        assert_eq!(lists(), 4, "a config change runs bd");
+
+        // Moved to a Dolt server: the embedded folder left behind isn't the data any more.
+        let server = r#"{"backend":"dolt","dolt_mode":"server"}"#;
+        fs::write(folder.join(".beads/metadata.json"), server).unwrap();
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        assert_eq!(lists(), 6, "a server-mode store runs bd every time");
+        fs::write(folder.join(".beads/metadata.json"), embedded).unwrap();
+
+        let plain = rig.dir.path().join("plain");
+        fs::create_dir_all(&plain).unwrap();
+        let q = rig.project(LOCAL, "chef", plain.to_str().unwrap());
+        crate::beads::list(&rig.bridge, &q).unwrap();
+        crate::beads::list(&rig.bridge, &q).unwrap();
+        assert_eq!(lists(), 8, "without an embedded store bd runs every time");
+
+        fs::write(folder.join(".beads/redirect"), "../elsewhere/.beads").unwrap();
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        assert_eq!(lists(), 10, "a redirected store isn't the one read here");
+    }
+
+    #[test]
+    fn a_remote_bead_list_always_runs_bd() {
+        let rig = Rig::new();
+        let folder = rig.dir.path().join("proj");
+        let noms = folder.join(".beads/embeddeddolt/proj/.dolt/noms");
+        fs::create_dir_all(&noms).unwrap();
+        fs::write(noms.join("manifest"), "root-1").unwrap();
+        let p = rig.project("box", "chef", folder.to_str().unwrap());
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        let lists = rig.calls().iter().filter(|c| c[0] == "list").count();
+        assert_eq!(lists, 2, "a remote store can't be checked from here");
     }
 
     #[test]

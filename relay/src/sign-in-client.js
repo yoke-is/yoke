@@ -125,6 +125,9 @@ export function errorCode(error) {
   return typeof code === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(code) ? code : 'unknown';
 }
 
+/** Clerk codes that refuse this page or its SDK, whatever the person typed. */
+const BLOCKED = new Set(['action_blocked']);
+
 /** Set just before this page sends the person on, so Clerk's bounce straight back here continues
  *  without asking again. It is used once, for the same session, within two minutes. */
 const CONTINUE = 'yoke-sign-in-continue';
@@ -230,9 +233,11 @@ export function mountEmailPage(clerk, config, root = document) {
         toggle.textContent = 'Use another email'; form.querySelector('input')?.focus();
       }
     } catch (failure) {
-      console.warn('Yoke sign-in:', errorCode(failure));
+      const code = errorCode(failure);
+      console.warn('Yoke sign-in:', code);
       // SDK response bodies can contain identifiers or challenge details; show no raw error.
-      error.textContent = names ? 'Could not finish signing up. Try again.' : flow ? 'Could not complete sign-in. Check the code and try again.' : 'Could not send a code. Check your email address and try again.';
+      // Clerk refusing the page itself is no fault of what the person typed.
+      error.textContent = BLOCKED.has(code) ? 'Sign-in is unavailable right now. Try again shortly.' : names ? 'Could not finish signing up. Try again.' : flow ? 'Could not complete sign-in. Check the code and try again.' : 'Could not send a code. Check your email address and try again.';
     } finally { busy = false; if (button()) button().disabled = false; }
   });
 }

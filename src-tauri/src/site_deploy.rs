@@ -1,0 +1,807 @@
+//! Deploy a local project's static site to a preview URL through the relay's Deploy API
+//! (`relay/src/deploy.ts`). Only the files of the site's folder are sent, with the signed-in
+//! person's access token; each deploy and takedown is logged in `deploys.jsonl`, and Take down
+//! undoes a deploy.
+use crate::relay::Token;
+use crate::store::Store;
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// The relay's limits: more files or bytes than this are refused there, so they're refused here first.
+pub const MAX_FILES: usize = 2000;
+pub const MAX_BYTES: u64 = 10 * 1024 * 1024;
+const LOG: &str = "deploys.jsonl";
+/// Where a build usually puts a static site, in the order they're tried; "" is the project folder.
+const SITE_DIRS: [&str; 5] = ["dist", "build", "out", "public", ""];
+
+/// Files that mark a folder as a code project: its root is source, not a site, so it is never
+/// published whole.
+const CODE_MARKERS: [&str; 6] = [
+    "package.json",
+    "Cargo.toml",
+    "pyproject.toml",
+    "go.mod",
+    "Gemfile",
+    "composer.json",
+];
+
+/// The folder whose `index.html` is the site's front page, if the project has one. A linked
+/// folder is never used: it could point anywhere on the Mac.
+pub fn site_dir(folder: &Path) -> Option<PathBuf> {
+    let code = CODE_MARKERS.iter().any(|m| folder.join(m).exists());
+    SITE_DIRS
+        .iter()
+        .filter(|d| !(d.is_empty() && code))
+        .map(|d| folder.join(d))
+        .find(|d| {
+            std::fs::symlink_metadata(d).is_ok_and(|m| m.is_dir())
+                && std::fs::symlink_metadata(d.join("index.html")).is_ok_and(|m| m.is_file())
+        })
+}
+
+/// Media a page shows: a file named for secrets or credentials is sent only as one of these, or
+/// as a page (`html`, `htm`) or stylesheet (`css`).
+const MEDIA: [&str; 12] = [
+    "png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "ico", "woff", "woff2", "ttf", "otf",
+];
+/// What a page loads: an `env` file with one of these (`env.js`) is a site file.
+const WEB: [&str; 6] = ["js", "mjs", "cjs", "html", "htm", "css"];
+const SECRET_WORDS: [&str; 4] = ["secret", "secrets", "credential", "credentials"];
+
+/// Left out of every site, by file name: private keys, certificates, keystores, password
+/// databases, SSH keys; any file with the word secret(s) or credential(s) in its name (split on
+/// `-`, `_` and `.`: `client_secret.json`, `aws-credentials`, but not `secretary.json`) unless it
+/// is media, a page or a stylesheet; `env` files other than page assets; and separate source maps
+/// (`app.js.map`, `types.d.ts.map`), though a numbered data map (`level.1.map`) is sent. Folders
+/// are judged only by the files in them, so `credentials/index.html` is sent.
+fn secret(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    // "types.d.ts.map": stem "types", ext "map", inner "ts". "credentials": no ext, no inner.
+    let parts: Vec<&str> = lower.split('.').collect();
+    let stem = parts[0];
+    let ext = if parts.len() > 1 {
+        parts[parts.len() - 1]
+    } else {
+        ""
+    };
+    let inner = if parts.len() > 2 {
+        parts[parts.len() - 2]
+    } else {
+        ""
+    };
+    let worded = lower
+        .split(['-', '_', '.'])
+        .any(|w| SECRET_WORDS.contains(&w));
+    ["pem", "key", "p12", "pfx", "p8", "jks", "keystore", "kdbx"].contains(&ext)
+        || ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"]
+            .iter()
+            .any(|k| lower.starts_with(k))
+        || (worded && !MEDIA.contains(&ext) && !["html", "htm", "css"].contains(&ext))
+        || (stem == "env" && !WEB.contains(&ext) && !MEDIA.contains(&ext))
+        || (ext == "map" && !inner.is_empty() && !inner.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// A path the relay accepts: absolute, plain segments, no `.` or `..`.
+fn path_ok(p: &str) -> bool {
+    p.len() <= 512
+        && p.starts_with('/')
+        && p[1..].split('/').all(|s| {
+            !s.is_empty()
+                && s != "."
+                && s != ".."
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._~@+-".contains(c))
+        })
+}
+
+/// Folders left out whole, with everything under them.
+const PRIVATE_DIRS: [&str; 4] = ["secrets", "credentials", ".ssh", ".aws"];
+
+/// A site's files, and the ones left out because they look private.
+#[derive(Debug, Default)]
+pub struct Bundle {
+    /// (site path, bytes), sorted by path.
+    pub files: Vec<(String, Vec<u8>)>,
+    /// Site paths of files left out by name or by folder (`/credentials.js`,
+    /// `/secrets/token.txt`), sorted. Hidden files, `node_modules` and links aren't listed.
+    pub skipped: Vec<String>,
+}
+
+/// Every file under `dir`. Hidden files and folders (`.git`, `.env`) other than `.well-known`,
+/// `node_modules`, links, files named as keys or secrets and folders named in `PRIVATE_DIRS` are
+/// left out; a file the relay couldn't take is named in the error.
+pub fn bundle(dir: &Path) -> Result<Bundle, String> {
+    let mut out = Vec::new();
+    let mut skipped = Vec::new();
+    let mut total = 0u64;
+    // Each folder with whether it sits in a private one: those files are only listed.
+    let mut stack = vec![(dir.to_path_buf(), false)];
+    while let Some((d, private)) = stack.pop() {
+        let mut entries: Vec<_> = std::fs::read_dir(&d)
+            .map_err(|e| format!("Couldn't read {}: {e}", d.display()))?
+            .flatten()
+            .collect();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            let name = e.file_name().to_string_lossy().to_string();
+            let path = e.path();
+            // Links are skipped: one could point outside the site, at anything on the Mac.
+            let Ok(kind) = e.file_type() else { continue };
+            if kind.is_symlink() {
+                continue;
+            }
+            let private_dir =
+                kind.is_dir() && PRIVATE_DIRS.contains(&name.to_ascii_lowercase().as_str());
+            if !private_dir
+                && ((name.starts_with('.') && name != ".well-known") || name == "node_modules")
+            {
+                continue;
+            }
+            if kind.is_dir() {
+                stack.push((path, private || private_dir));
+                continue;
+            }
+            // Pipes, sockets and devices aren't site files, and reading a pipe would wait forever.
+            if !kind.is_file() {
+                continue;
+            }
+            let rel = path.strip_prefix(dir).unwrap_or(&path);
+            let site = format!("/{}", rel.to_string_lossy().replace('\\', "/"));
+            if private || secret(&name) {
+                skipped.push(site);
+                continue;
+            }
+            if !path_ok(&site) {
+                return Err(format!(
+                    "{site} can't be published: rename it using only letters, numbers and . _ ~ @ + -"
+                ));
+            }
+            if out.len() == MAX_FILES {
+                return Err(format!(
+                    "The site has more than {MAX_FILES} files, the most a preview can hold."
+                ));
+            }
+            let too_big = || "The site is over 10 MB, the most a preview can hold.".to_string();
+            // The listed size refuses a large file before it is read; the bounded read covers one
+            // that grows meanwhile.
+            if total + e.metadata().map(|m| m.len()).unwrap_or(0) > MAX_BYTES {
+                return Err(too_big());
+            }
+            let mut bytes = Vec::new();
+            std::fs::File::open(&path)
+                .and_then(|f| {
+                    std::io::Read::read_to_end(
+                        &mut std::io::Read::take(f, MAX_BYTES - total + 1),
+                        &mut bytes,
+                    )
+                })
+                .map_err(|e| format!("Couldn't read {site}: {e}"))?;
+            total += bytes.len() as u64;
+            if total > MAX_BYTES {
+                return Err(too_big());
+            }
+            out.push((site, bytes));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    skipped.sort();
+    Ok(Bundle {
+        files: out,
+        skipped,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum Outcome {
+    Deployed {
+        url: String,
+        /// Files left out because they look private, as `Bundle::skipped`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        skipped: Vec<String>,
+    },
+    TakenDown,
+    Refused {
+        reason: String,
+    },
+}
+
+fn refused(reason: impl Into<String>) -> Outcome {
+    Outcome::Refused {
+        reason: reason.into(),
+    }
+}
+
+/// Why a takedown didn't go through, in words a person can act on.
+fn takedown_reason(status: u16) -> String {
+    match status {
+        401 => "Sign in to Yoke to take the preview down.".into(),
+        403 => "This account can't take previews down.".into(),
+        429 => "Too many requests at once. Wait a minute and try again.".into(),
+        503 => "Deploys are switched off right now, so the preview can't be taken down yet. Try again later.".into(),
+        _ => "The preview wasn't taken down. Try again in a minute.".into(),
+    }
+}
+
+/// The relay's refusal in words a person can act on; never its raw error.
+fn reason(status: u16, error: &str, path: Option<&str>) -> String {
+    match (status, error) {
+        (401, _) => "Sign in to Yoke to deploy.".into(),
+        (403, _) => "Deploys are open to invited people only for now.".into(),
+        (503, _) => "Deploys are switched off right now. Try again later.".into(),
+        (429, _) => "Too many deploys at once. Wait a minute and try again.".into(),
+        (413, _) => "The site is too big for a preview (10 MB, 2,000 files at most).".into(),
+        (400, "no_index_html") => "The site needs an index.html.".into(),
+        (400, _) if path.is_some() => format!("{} couldn't be published.", path.unwrap_or("")),
+        (502, _) => "Cloudflare didn't take the site. Try again in a minute.".into(),
+        _ => "The deploy didn't go through. Try again in a minute.".into(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct Answer {
+    url: Option<String>,
+    error: Option<String>,
+    path: Option<String>,
+}
+
+fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(120))
+        .redirects(0)
+        .build()
+}
+
+fn read(response: ureq::Response) -> Answer {
+    let reader = std::io::Read::take(response.into_reader(), 64 * 1024);
+    serde_json::from_reader(reader).unwrap_or_default()
+}
+
+/// Deploy the site in `folder` for project `id`. `stopped` is asked again just before sending,
+/// since reading a large site takes a moment.
+pub fn deploy_at(
+    base: &str,
+    token: &Token,
+    id: &str,
+    folder: &Path,
+    stopped: &dyn Fn() -> bool,
+) -> Outcome {
+    let Some(dir) = site_dir(folder) else {
+        return refused(if CODE_MARKERS.iter().any(|m| folder.join(m).exists()) {
+            "This is a code project: build it into dist, build, out or public, then deploy."
+        } else {
+            "No site to deploy: add an index.html, or build into dist, build, out or public."
+        });
+    };
+    let Bundle { files, skipped } = match bundle(&dir) {
+        Ok(b) => b,
+        Err(e) => return refused(e),
+    };
+    let Ok(url) = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}")) else {
+        return refused("Yoke's relay address isn't one it can deploy through.");
+    };
+    let Ok(token) = token() else {
+        return refused("Sign in to Yoke to deploy.");
+    };
+    if stopped() {
+        return refused("Everything is stopped. Resume to deploy a preview.");
+    }
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let body = serde_json::json!({
+        "files": files.iter().map(|(p, b)| serde_json::json!({ "path": p, "data": b64.encode(b) })).collect::<Vec<_>>(),
+    });
+    match agent()
+        .post(&url)
+        .set("Authorization", &format!("Bearer {token}"))
+        .send_json(body)
+    {
+        Ok(r) => match read(r).url {
+            Some(url) if url.starts_with("https://") => Outcome::Deployed { url, skipped },
+            _ => refused(reason(0, "", None)),
+        },
+        Err(ureq::Error::Status(code, r)) => {
+            let a = read(r);
+            refused(reason(
+                code,
+                a.error.as_deref().unwrap_or(""),
+                a.path.as_deref(),
+            ))
+        }
+        Err(_) => refused("Couldn't reach Yoke's relay. Check the connection and try again."),
+    }
+}
+
+/// Take project `id`'s preview down.
+pub fn take_down_at(base: &str, token: &Token, id: &str) -> Outcome {
+    let Ok(url) = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}")) else {
+        return refused("Yoke's relay address isn't one it can deploy through.");
+    };
+    let Ok(token) = token() else {
+        return refused("Sign in to Yoke to take the preview down.");
+    };
+    match agent()
+        .delete(&url)
+        .set("Authorization", &format!("Bearer {token}"))
+        .call()
+    {
+        Ok(_) => Outcome::TakenDown,
+        Err(ureq::Error::Status(code, _)) => refused(takedown_reason(code)),
+        Err(_) => refused("Couldn't reach Yoke's relay. Check the connection and try again."),
+    }
+}
+
+/// One line of `deploys.jsonl`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Entry {
+    pub at: i64,
+    pub project: String,
+    /// `deploy` or `take_down`.
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// How to undo it, for a deploy that went through.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo: Option<String>,
+    /// Files a deploy left out because they look private.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<String>,
+}
+
+/// Log what was done for `project` and return the line written.
+pub fn log(store: &Store, project: &str, action: &str, outcome: &Outcome, at: i64) -> Entry {
+    let entry = Entry {
+        at,
+        project: project.into(),
+        action: action.into(),
+        url: match outcome {
+            Outcome::Deployed { url, .. } => Some(url.clone()),
+            _ => None,
+        },
+        ok: !matches!(outcome, Outcome::Refused { .. }),
+        reason: match outcome {
+            Outcome::Refused { reason } => Some(reason.clone()),
+            _ => None,
+        },
+        undo: matches!(outcome, Outcome::Deployed { .. }).then(|| "take the preview down".into()),
+        skipped: match outcome {
+            Outcome::Deployed { skipped, .. } => skipped.clone(),
+            _ => Vec::new(),
+        },
+    };
+    let _g = store.lock();
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(store.dir().join(LOG))
+    {
+        let _ = writeln!(f, "{}", serde_json::to_string(&entry).unwrap_or_default());
+    }
+    entry
+}
+
+/// The project's live preview: its newest successful deploy, unless a takedown came after it.
+pub fn live(store: &Store, project: &str) -> Option<String> {
+    live_deploy(store, project).and_then(|e| e.url)
+}
+
+/// The log line of `project`'s live preview, if it has one: its address and what it left out.
+pub fn live_deploy(store: &Store, project: &str) -> Option<Entry> {
+    let text = std::fs::read_to_string(store.dir().join(LOG)).unwrap_or_default();
+    let last = text
+        .lines()
+        .rev()
+        .filter_map(|l| serde_json::from_str::<Entry>(l).ok())
+        .find(|e| e.project == project && e.ok)?;
+    (last.action == "deploy").then_some(last)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    type Seen = Arc<Mutex<Vec<(String, String)>>>;
+
+    /// A fake relay answering each request in turn, recording its request line and body.
+    fn relay(answers: Vec<(&'static str, &'static str)>) -> (String, Seen) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        // one-shot: a stand-in relay that answers the test's requests, then ends
+        std::thread::spawn(move || {
+            for (code, body) in answers {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                let mut chunk = [0; 65536];
+                loop {
+                    let text = String::from_utf8_lossy(&request).to_string();
+                    if let Some(end) = text.find("\r\n\r\n") {
+                        let length = text[..end]
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse::<usize>().unwrap())
+                            })
+                            .unwrap_or(0);
+                        if request.len() >= end + 4 + length {
+                            break;
+                        }
+                    }
+                    let n = socket.read(&mut chunk).unwrap();
+                    assert!(n > 0);
+                    request.extend_from_slice(&chunk[..n]);
+                }
+                let text = String::from_utf8_lossy(&request).to_string();
+                assert!(text.contains("Bearer test-token"), "{text}");
+                let line = text.lines().next().unwrap_or("").to_string();
+                let body_text = text.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+                log.lock().unwrap().push((line, body_text));
+                let response = format!(
+                    "HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).unwrap();
+            }
+        });
+        (base, seen)
+    }
+
+    fn token() -> Token {
+        Arc::new(|| Ok("test-token".into()))
+    }
+
+    fn site(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for (p, text) in files {
+            let path = dir.path().join(p);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn finds_the_built_site_before_the_project_folder() {
+        let d = site(&[("index.html", "src"), ("dist/index.html", "built")]);
+        assert_eq!(site_dir(d.path()), Some(d.path().join("dist")));
+        let d = site(&[("index.html", "plain")]);
+        assert_eq!(site_dir(d.path()), Some(d.path().join("")));
+        let d = site(&[("README.md", "no site")]);
+        assert_eq!(site_dir(d.path()), None);
+        // A code project's root is its source, never a site.
+        let d = site(&[("index.html", "src"), ("package.json", "{}")]);
+        assert_eq!(site_dir(d.path()), None);
+        #[cfg(unix)]
+        {
+            let elsewhere = site(&[("index.html", "elsewhere")]);
+            let d = site(&[("README.md", "x")]);
+            std::os::unix::fs::symlink(elsewhere.path(), d.path().join("dist")).unwrap();
+            assert_eq!(
+                site_dir(d.path()),
+                None,
+                "a linked site folder is never used"
+            );
+        }
+    }
+
+    #[test]
+    fn knows_secret_names_from_site_files() {
+        for name in [
+            "credentials",
+            "secrets",
+            "secret",
+            "env",
+            "CREDENTIALS",
+            "secrets.json",
+            "Secrets.JSON",
+            "secrets.js",
+            "secrets.json.bak",
+            "env.development",
+            "env.cjs.bak",
+            "server.key",
+            "KEY.PEM",
+            "id_ed25519",
+            "id_rsa.pub",
+            "app.js.map",
+            "App.JS.MAP",
+            "app.mjs.map",
+            "app.css.map",
+            "types.d.ts.map",
+            "styles.scss.map",
+            "mod.wasm.map",
+            "page.vue.map",
+            "secrets.",
+            "client_secret.json",
+            "client_secret_123.json",
+            "credentials-prod.json",
+            "secrets_prod.yml",
+            "client_secret.txt",
+            "prod-credentials.csv",
+            "aws_credentials",
+            "secret.properties",
+            "app-secrets.cfg",
+        ] {
+            assert!(secret(name), "{name} should be left out");
+        }
+        for name in [
+            "env.js",
+            "ENV.JS",
+            "env.css",
+            "secrets.png",
+            "credentials.svg",
+            "environment.html",
+            "world.map",
+            "levels.map",
+            "index.html",
+            "keyboard.js",
+            "monkey.png",
+            "secretary.html",
+            "secretary.json",
+            "credentials-page.html",
+            "credentials.html",
+            "level.1.map",
+        ] {
+            assert!(!secret(name), "{name} should be sent");
+        }
+    }
+
+    #[test]
+    fn checks_stop_again_before_sending() {
+        let d = site(&[("index.html", "x")]);
+        assert_eq!(
+            deploy_at("http://127.0.0.1:9", &token(), "01P", d.path(), &|| true),
+            refused("Everything is stopped. Resume to deploy a preview.")
+        );
+    }
+
+    #[test]
+    fn says_a_failed_takedown_failed_in_its_own_words() {
+        let (base, _) = relay(vec![(
+            "502 Bad Gateway",
+            r#"{"error":"cloudflare_failed"}"#,
+        )]);
+        assert_eq!(
+            take_down_at(&base, &token(), "01PROJECT"),
+            refused("The preview wasn't taken down. Try again in a minute.")
+        );
+    }
+
+    #[test]
+    fn bundles_the_site_without_hidden_files_node_modules_or_links() {
+        let d = site(&[
+            ("index.html", "<h1>hi</h1>"),
+            ("assets/app.js", "1"),
+            (".env", "SECRET=1"),
+            (".git/config", "x"),
+            (".well-known/security.txt", "Contact: x"),
+            ("server.key", "PRIVATE"),
+            ("certs/site.pem", "PRIVATE"),
+            ("KEY.PEM", "PRIVATE"),
+            ("id_ed25519", "PRIVATE"),
+            ("secrets.json", "{}"),
+            ("env.production", "X=1"),
+            ("environment.html", "kept"),
+            ("env.js", "kept"),
+            ("credentials/index.html", "in a private folder"),
+            ("env/app.js", "kept"),
+            ("env.development", "X=1"),
+            ("secrets.env", "X=1"),
+            ("credentials.csv", "a,b"),
+            ("secrets.json.bak", "{}"),
+            ("assets/app.js.map", "{}"),
+            ("world.map", "kept"),
+            ("node_modules/x/index.js", "x"),
+        ]);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("/etc/hosts", d.path().join("hosts")).unwrap();
+        #[cfg(unix)]
+        assert!(std::process::Command::new("mkfifo")
+            .arg(d.path().join("pipe"))
+            .status()
+            .unwrap()
+            .success());
+        let b = bundle(d.path()).unwrap();
+        let paths: Vec<_> = b.files.iter().map(|f| f.0.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                "/.well-known/security.txt",
+                "/assets/app.js",
+                "/env.js",
+                "/env/app.js",
+                "/environment.html",
+                "/index.html",
+                "/world.map"
+            ]
+        );
+    }
+
+    #[test]
+    fn leaves_out_private_folders_whole_and_lists_what_it_skipped() {
+        let d = site(&[
+            ("index.html", "x"),
+            ("credentials.js", "PRIVATE"),
+            ("secrets/token.txt", "PRIVATE"),
+            ("secrets/nested/index.html", "PRIVATE"),
+            ("secrets/my token.txt", "a name the relay couldn't take"),
+            ("secrets/.git/HEAD", "hidden, not listed"),
+            ("Credentials/api-key", "PRIVATE"),
+            (".ssh/config", "PRIVATE"),
+            (".aws/credentials", "PRIVATE"),
+            ("docs/secrets.md", "PRIVATE"),
+            ("docs/secrets-guide/index.html", "kept"),
+            (".git/HEAD", "hidden, not listed"),
+            ("node_modules/x.js", "not listed"),
+        ]);
+        let b = bundle(d.path()).unwrap();
+        let paths: Vec<_> = b.files.iter().map(|f| f.0.as_str()).collect();
+        assert_eq!(paths, ["/docs/secrets-guide/index.html", "/index.html"]);
+        assert_eq!(
+            b.skipped,
+            [
+                "/.aws/credentials",
+                "/.ssh/config",
+                "/Credentials/api-key",
+                "/credentials.js",
+                "/docs/secrets.md",
+                "/secrets/my token.txt",
+                "/secrets/nested/index.html",
+                "/secrets/token.txt",
+            ]
+        );
+    }
+
+    #[test]
+    fn names_a_file_the_relay_couldnt_take_and_caps_the_size() {
+        let d = site(&[("index.html", "x"), ("my image.png", "x")]);
+        assert!(bundle(d.path())
+            .unwrap_err()
+            .starts_with("/my image.png can't be published"));
+        let d = site(&[("index.html", "x")]);
+        std::fs::write(d.path().join("big.bin"), vec![0u8; MAX_BYTES as usize + 1]).unwrap();
+        assert!(bundle(d.path()).unwrap_err().contains("over 10 MB"));
+    }
+
+    #[test]
+    fn deploys_the_site_files_in_base64_and_returns_the_url() {
+        let d = site(&[
+            ("dist/index.html", "<h1>hi</h1>"),
+            ("dist/a.css", "h1{}"),
+            ("dist/credentials.js", "PRIVATE"),
+        ]);
+        let (base, seen) = relay(vec![(
+            "200 OK",
+            r#"{"url":"https://ydp-0123.yoke-is.workers.dev"}"#,
+        )]);
+        assert_eq!(
+            deploy_at(&base, &token(), "01PROJECT", d.path(), &|| false),
+            Outcome::Deployed {
+                url: "https://ydp-0123.yoke-is.workers.dev".into(),
+                skipped: vec!["/credentials.js".into()]
+            }
+        );
+        let seen = seen.lock().unwrap();
+        assert!(
+            seen[0].0.starts_with("POST /api/deploys/01PROJECT "),
+            "{}",
+            seen[0].0
+        );
+        let body: serde_json::Value = serde_json::from_str(&seen[0].1).unwrap();
+        assert_eq!(
+            body["files"],
+            serde_json::json!([{ "path": "/a.css", "data": "aDF7fQ==" }, { "path": "/index.html", "data": "PGgxPmhpPC9oMT4=" }])
+        );
+    }
+
+    #[test]
+    fn says_why_in_plain_words_when_the_relay_refuses() {
+        let d = site(&[("index.html", "x")]);
+        for (answer, want) in [
+            (
+                ("403 Forbidden", r#"{"error":"not_allowed"}"#),
+                "Deploys are open to invited people only for now.",
+            ),
+            (
+                ("503 Service Unavailable", r#"{"error":"deploys_off"}"#),
+                "Deploys are switched off right now. Try again later.",
+            ),
+            (
+                (
+                    "400 Bad Request",
+                    r#"{"error":"invalid_path","path":"/a b"}"#,
+                ),
+                "/a b couldn't be published.",
+            ),
+            (
+                ("502 Bad Gateway", r#"{"error":"cloudflare_failed"}"#),
+                "Cloudflare didn't take the site. Try again in a minute.",
+            ),
+        ] {
+            let (base, _) = relay(vec![answer]);
+            assert_eq!(
+                deploy_at(&base, &token(), "01P", d.path(), &|| false),
+                Outcome::Refused {
+                    reason: want.into()
+                }
+            );
+        }
+        let none = site(&[("README.md", "x")]);
+        assert!(
+            matches!(deploy_at("http://127.0.0.1:9", &token(), "01P", none.path(), &|| false), Outcome::Refused { reason } if reason.starts_with("No site to deploy"))
+        );
+    }
+
+    #[test]
+    fn takes_the_preview_down_with_a_delete() {
+        let (base, seen) = relay(vec![("200 OK", r#"{"ok":true}"#)]);
+        assert_eq!(
+            take_down_at(&base, &token(), "01PROJECT"),
+            Outcome::TakenDown
+        );
+        assert!(seen.lock().unwrap()[0]
+            .0
+            .starts_with("DELETE /api/deploys/01PROJECT "));
+    }
+
+    #[test]
+    fn logs_each_deploy_with_its_undo_and_knows_what_is_live() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        assert_eq!(live(&store, "p1"), None);
+        let up = log(
+            &store,
+            "p1",
+            "deploy",
+            &Outcome::Deployed {
+                url: "https://a.workers.dev".into(),
+                skipped: vec!["/credentials.js".into()],
+            },
+            1,
+        );
+        assert_eq!(up.undo.as_deref(), Some("take the preview down"));
+        assert_eq!(up.skipped, ["/credentials.js"]);
+        log(
+            &store,
+            "p2",
+            "deploy",
+            &Outcome::Deployed {
+                url: "https://b.workers.dev".into(),
+                skipped: vec![],
+            },
+            2,
+        );
+        log(&store, "p1", "deploy", &refused("nope"), 3);
+        assert_eq!(
+            live(&store, "p1").as_deref(),
+            Some("https://a.workers.dev"),
+            "a failed deploy leaves the last one live"
+        );
+        assert_eq!(
+            live_deploy(&store, "p1").map(|e| e.skipped),
+            Some(vec!["/credentials.js".to_string()]),
+            "a fresh read still knows what the live preview left out"
+        );
+        log(&store, "p1", "take_down", &Outcome::TakenDown, 4);
+        assert_eq!(live(&store, "p1"), None);
+        assert_eq!(live(&store, "p2").as_deref(), Some("https://b.workers.dev"));
+        let text = std::fs::read_to_string(dir.path().join(LOG)).unwrap();
+        assert_eq!(text.lines().count(), 4);
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(
+            lines[0].contains(r#""skipped":["/credentials.js"]"#),
+            "{}",
+            lines[0]
+        );
+        assert!(!lines[1].contains("skipped"), "{}", lines[1]);
+    }
+}

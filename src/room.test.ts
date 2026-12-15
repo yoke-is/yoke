@@ -10,7 +10,7 @@ vi.mock("./context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLEle
 const auth = vi.hoisted(() => ({ signedIn: vi.fn((_what: string, then: () => void) => then()) }));
 vi.mock("./signin", () => auth);
 
-const { watchRelay, prepareInvite, roomFacts } = await import("./room");
+const { watchRelay, prepareInvite, roomFacts, memberAvatars, PEEK_RETRY_MS } = await import("./room");
 
 afterEach(() => vi.useRealTimers());
 
@@ -100,4 +100,70 @@ it("a later successful read clears an earlier read error", async () => {
   app.call.mockReset(); app.call.mockResolvedValue(null);
   await changed({ payload: p.id });
   expect(roomFacts(p).textContent).not.toContain("Could not read");
+});
+
+describe("member avatars in the project header", () => {
+  const p = { id: "avatars", name: "Site" } as Parameters<typeof memberAvatars>[0];
+  it("draws nothing without a room, then one circle per admitted member, names on hover", async () => {
+    app.call.mockReset();
+    app.call.mockResolvedValueOnce({ online: true, hold: false, held: [], members: [
+      { id: "a", name: "Sam Ortiz", admitted: true }, { id: "b", name: "Wren Ito", admitted: false }, { id: "c", name: "Priya Nair", admitted: true },
+    ] });
+    app.state.relayUp = false;
+    expect(memberAvatars(p)).toBeNull();
+    expect(app.call).not.toHaveBeenCalled();
+    app.state.relayUp = true;
+    expect(memberAvatars(p)).toBeNull();
+    const row = await vi.waitFor(() => { const el = memberAvatars(p); if (!el) throw new Error("no avatars yet"); return el; });
+    const circles = [...row.querySelectorAll(".member-avatar")];
+    expect(circles.map((c) => [c.textContent, c.getAttribute("title")])).toEqual([["SO", "Sam Ortiz"], ["PN", "Priya Nair"]]);
+  });
+});
+
+it("a header read that fails while the swarm is prepared leaves Invite people's read alone and tries again later", async () => {
+  vi.useFakeTimers();
+  app.state.relayUp = true;
+  app.call.mockReset();
+  const p = { id: "preparing", name: "Site" } as Parameters<typeof memberAvatars>[0];
+  app.call.mockRejectedValueOnce({ kind: "preparing", message: "This project's swarm is being prepared. Try again shortly." });
+  app.call.mockResolvedValue({ online: true, hold: false, held: [], members: [{ id: "a", name: "Sam Ortiz", admitted: true }] });
+  expect(memberAvatars(p)).toBeNull();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(memberAvatars(p)).toBeNull();
+  expect(app.call).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(PEEK_RETRY_MS);
+  memberAvatars(p);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(memberAvatars(p)!.textContent).toBe("SO");
+  expect(roomFacts(p).textContent).not.toContain("Could not read");
+});
+
+it("past five members, one more circle counts the rest and names them", async () => {
+  vi.useRealTimers();
+  app.state.relayUp = true;
+  app.call.mockReset();
+  const names = ["Sam Ortiz", "Priya Nair", "Bo Chen", "Ada Lovelace", "Kenji Sato", "Lena Fischer", "Omar Haddad"];
+  app.call.mockResolvedValue({ online: true, hold: false, held: [], members: names.map((name, i) => ({ id: `m${i}`, name, admitted: true })) });
+  const p = { id: "seven", name: "Site" } as Parameters<typeof memberAvatars>[0];
+  memberAvatars(p);
+  const row = await vi.waitFor(() => { const el = memberAvatars(p); if (!el) throw new Error("no avatars yet"); return el; });
+  const last = [...row.querySelectorAll(".member-avatar")].at(-1)!;
+  expect(row.querySelectorAll(".member-avatar")).toHaveLength(6);
+  expect([last.textContent, last.getAttribute("title"), last.getAttribute("aria-label")]).toEqual(["+2", "Lena Fischer, Omar Haddad", "2 more: Lena Fischer, Omar Haddad"]);
+});
+
+it("the header's read never holds off a room change's read", async () => {
+  vi.useRealTimers();
+  app.state.relayUp = true;
+  app.call.mockReset();
+  let answer!: (v: unknown) => void;
+  app.call.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+  app.call.mockResolvedValue({ online: true, hold: false, held: [], members: [{ id: "n", name: "New Person", admitted: true }] });
+  const p = { id: "racing", name: "Site" } as Parameters<typeof memberAvatars>[0];
+  memberAvatars(p);
+  // Invite people's read starts while the header's is still out, and is not dropped.
+  roomFacts(p);
+  await vi.waitFor(() => expect(app.call).toHaveBeenCalledTimes(2));
+  answer({ online: true, hold: false, held: [], members: [{ id: "o", name: "Old Read", admitted: true }] });
+  await vi.waitFor(() => expect(memberAvatars(p)!.textContent).toBe("NP"));
 });

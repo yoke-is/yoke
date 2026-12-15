@@ -1744,6 +1744,27 @@ mod tests {
     }
 
     #[test]
+    fn a_ticket_kitchen_refused_before_queueing_is_still_an_error() {
+        for refusal in [
+            "ERR_KITCHEN unknown kitchen: chef; run kitchen open from that project folder first",
+            "ERR_KITCHEN unknown kitchen id: i1; kitchen ls lists them",
+            "ERR_KITCHEN unknown cook sous; available: eng1. Use kitchen hire NAME --role ROLE",
+            "ERR_USAGE unexpected argument '--zz' found",
+        ] {
+            let rig = crate::bridge::tests::Rig::new();
+            let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+            let t = Threads::new(rig.bridge.store().dir());
+            fs::write(rig.dir.path().join("ticket-refused"), refusal).unwrap();
+            let sent = t.send_with(&rig.bridge, &p.id, &p, "ship it", None, &Author::default());
+            assert!(
+                matches!(sent, Err(BridgeError::Failed(_))),
+                "{refusal}: {sent:?}"
+            );
+            assert!(t.load(&p.id).unwrap().is_empty(), "{refusal}");
+        }
+    }
+
+    #[test]
     fn a_send_to_a_mac_yoke_cannot_reach_is_still_an_error() {
         let rig = crate::bridge::tests::Rig::new();
         let p = rig.project("down", "chef", "/work/chef");

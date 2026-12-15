@@ -92,6 +92,7 @@ export const adapter: CanvasAdapter = {
             : null,
           // A pasted video or page link stays a link: an embed would be an iframe the CSP refuses.
           validateEmbeddable: false,
+          viewModeEnabled: !!link?.viewOnly,
           onPointerUpdate: presence
             ? ({ pointer: p }) => {
                 pointer = { x: p.x, y: p.y };

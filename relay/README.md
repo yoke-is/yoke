@@ -30,9 +30,21 @@ npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/orgs/*, /api/m
                                        # /api/credits*, /api/health and /join/* (see wrangler.toml)
 ```
 
+A merge to main that changes `relay/` deploys staging by itself (`.github/workflows/relay-staging.yml`),
+once the `relay-staging` environment holds a `CLOUDFLARE_API_TOKEN` that can deploy only the
+staging Worker. Until then that run skips with a notice and staging is deployed by hand as above.
+Production is never deployed from CI.
+
 After a staging deploy, check the sign-in page the way the app reaches it, through Clerk's authorize
 URL, not the bare `/sign-in` (it can render while the real flow lands elsewhere). From the repo root:
 `YOKE_CLERK_ISSUER=… YOKE_CLERK_CLIENT_ID=… node scripts/clerk-sign-in-e2e.mjs probe <profileDir> <shotPrefix>`.
+
+Then re-check multiplayer with two Clerk test-mode accounts on different teams. Sign each in with
+`YOKE_TOKEN_OUT=<new file> node scripts/clerk-sign-in-e2e.mjs app <name+clerk_test@…> <profileDir> <shotPrefix>`.
+Then, before the tokens expire, run `node relay/scripts/project-smoke.mjs <host file> <guest file>`
+and delete both files. It shares a project room, joins it as a Viewer whose sends are refused,
+moves the guest up to Collaborator on its open socket, and passes frames both ways. It targets
+staging only and prints no tokens. `relay/scripts/smoke.mjs` covers the older same-team flow.
 
 The Clerk and APNs settings live in the Cloudflare dashboard. `keep_vars = true` in `wrangler.toml` keeps
 them through a deploy; without it a deploy would replace them with the file's (none) and switch room
@@ -69,10 +81,11 @@ host 403 `host_only` on host routes, and Clerk being unreachable 503.
 | `POST /api/rooms` `{org, kind?}` | any member of `org` (rate-limited per IP) | 201 `{room, org, kind}`; the caller is the host. `kind` is `project` (the default) or `control`; anything else is 400 `bad_kind`. One account may own 50 project rooms across all its orgs (control rooms don't count); past that it is 403 `{error: "room_quota", message}`, where `message` is the copy the app shows |
 | `GET /api/rooms` | signed in (rate-limited per person) | 200 `{rooms: [{room, org, kind, created}], quota: 50}`: the rooms the caller created and hasn't deleted, oldest first. Rooms created before the quota existed aren't listed or counted |
 | `DELETE /api/rooms/<room>` | host | 204: the room is deleted for good (members, invites, devices, backlog), every socket closes with 4005, and its quota slot is free. The room's links stop working (404), and a websocket that connects later closes with 4005 at once |
-| `POST /api/rooms/<room>/invites` | host | 201 `{id, secret, expires}`; single use, 7 days |
-| `DELETE /api/rooms/<room>/invites/<id>` | host | 204 |
-| `POST /api/rooms/<room>/redeem` `{invite}` | an org member with the secret | 201 `{member, name, email}`; 403 used or unknown, 410 expired, 409 for the host. Any `name` sent is ignored |
-| `GET /api/rooms/<room>/members` | host | `{members: [{id, name, email, admitted, created, online}]}` |
+| `POST /api/rooms/<room>/invites` `{role?, reusable?}` | host | 201 `{id, secret, expires, role, reusable, created}`. `role` is `owner`, `collaborator` (the default) or `viewer`; anything else is 400 `bad_role`. Without `reusable` (or `false`) the invite is single use, for 7 days, and the member it lets in waits for Admit. With `reusable: true` it is a secret link that works for anyone who opens it until the host revokes it (`expires` is `null`), and adds each of them at once, admitted, with its role; anything but a boolean is 400 `bad_reusable` |
+| `GET /api/rooms/<room>/invites` | host | `{invites: [{id, role, created, reusable, expires, used, joined}]}`: every invite not yet cleaned up, oldest first. `joined` counts current members whose latest redeem was this invite; `created` is `null` for invites made before it was recorded |
+| `DELETE /api/rooms/<room>/invites/<id>` | host | 204; a revoked link lets no one else in, and the members it let in stay until the host removes them |
+| `POST /api/rooms/<room>/redeem` `{invite}` | an org member with the secret | 201 `{member, name, email, role, admitted}`; 403 used, revoked or unknown, 410 expired, 409 for the host. Any `name` or `role` sent is ignored: the member takes the invite's role, also when they were already a member. A member the host removed can't come back through a reusable link (403 `removed`); a single-use invite redeemed after the removal lets them in again, and then reusable links work for them too |
+| `GET /api/rooms/<room>/members` | host | `{members: [{id, name, email, admitted, created, online, role}]}` |
 | `POST /api/rooms/<room>/members/<user>/admit` | host | 204 |
 | `DELETE /api/rooms/<room>/members/<user>` | host | 204; that member's sockets close with 4003, and their frames and `member` frame leave the backlog |
 | `POST /api/rooms/<room>/devices` `{token, name, env}` | host, control room only | 201 `{id}`. `token` is the APNs device token (hex), `env` is `sandbox` or `production`; re-registering a token keeps its id and updates `name` and `env`. The phone registers at every launch, and the relay keeps the 10 most recently registered |
@@ -138,9 +151,10 @@ refuses it. Alerts for one room replace each other on the phone
    not in this room; 4003 the host removed this member; 4004 not a member of the org; 4013 Clerk unreachable (retry); 4005 the host deleted the room (also sent at once, before auth, to a socket that connects after the delete).
    Final, so clients stop reconnecting and say why: 4003, 4004, 4005, and a 4001
    "unauthorized" (a removed member's token now names no member).
-2. The relay answers `{"v":1,"type":"hello","member","role","admitted","host","seq"}`
-   (`role` is `host`, `remote` or `guest`; `host` is the room creator's user id:
-   the `from` of the host's frames),
+2. The relay answers `{"v":1,"type":"hello","member","role","admitted","access"?,"host","seq"}`
+   (`role` is `host`, `remote` or `guest`; `access`, a guest's only, is `owner`,
+   `collaborator` or `viewer`, from the invite they redeemed; `host` is the room
+   creator's user id: the `from` of the host's frames),
    then replays every backlog frame after `since` that this socket may see.
 3. Then send frames `{"v":1,"type":…,"body":"<ciphertext>"}` (body ≤ 256 KiB).
    The relay sets `from` to the socket's Clerk user id (the host's too) and
@@ -150,7 +164,7 @@ refuses it. Alerts for one room replace each other on the phone
 
 | Type | Sent by | Delivered to | Stored |
 |---|---|---|---|
-| `send` | guest | host only | yes |
+| `send` | guest, not a Viewer | host only | yes |
 | `event`, `beads`, `agents`, `ack` | host only | admitted guests and the phone | yes |
 | `ask`, `notify` | host only | the phone, never a guest | yes |
 | `control` | the phone only | host only | yes |
@@ -166,24 +180,40 @@ the host reads `GET /members` once for anyone it missed. The relay has no
 room key, so this frame is plain, and the details sit beside an empty body:
 
 ```json
-{"v":1,"seq":7,"from":"relay","type":"member","body":"","member":"user_2abcDEF","name":"Ada Lovelace","email":"ada@example.com"}
+{"v":1,"seq":7,"from":"relay","type":"member","body":"","member":"user_2abcDEF","name":"Ada Lovelace","email":"ada@example.com","role":"collaborator"}
 ```
 
-`name` and `email` are Clerk's, from the membership lookup. A client can't send a `member` frame (`bad_type`), and `"relay"`
+`name` and `email` are Clerk's, from the membership lookup; `role` is the invite's.
+It is sent again when a member redeems another invite with a different role, and
+that member's open sockets get a new `hello` with the new `access` at once. A role
+that goes up through a single-use invite (Viewer to Collaborator, or to Owner) also
+undoes the member's admit: the `hello` says `admitted: false`, `/members` lists them
+as waiting, and they wait for the host's Admit again. A role that goes down keeps the
+admit. A member added through a reusable link is admitted already, whatever their role
+was, so their frame also carries `"admitted":true` and the host has no Admit to offer;
+a guest still waiting for Admit who opens a reusable link is admitted then, gets the
+second `hello` and the backlog, and the host gets the frame again. A client can't send a `member` frame (`bad_type`), and `"relay"`
 is never a member id.
 
 A guest who has redeemed but not been admitted can send `send` frames (the host
 holds them) and receives nothing else; on admit it gets a second `hello` with
 `admitted: true` and the backlog. A refused frame gets
-`{"v":1,"type":"error","error":"bad_type"|"bad_body"|"host_only"|"remote_only"|"not_admitted"|"held_full"}`;
+`{"v":1,"type":"error","error":"bad_type"|"bad_body"|"host_only"|"remote_only"|"not_admitted"|"held_full"|"viewer"}`;
 a held member may have at most 20 `send` frames waiting.
+
+Roles: the relay can't read sealed frames, so it holds a Viewer to `presence` and
+`yjs` (a Viewer's app asks for canvases over `yjs`), and the host's app, which
+holds the room key, enforces the rest: it takes only a Viewer's canvas reads
+(`sync1`, `list`), refuses a Viewer's messages, and puts back any canvas element a
+Collaborator deletes. An Owner guest may do everything a guest can.
 
 The backlog keeps the last 500 frames or 24 hours, whichever is smaller, with
 `yjs` updates counted apart: the last 500 of them, so a burst of canvas edits
 can't push a guest's `send` out before the host replays it.
 Frames past the 24 hours are deleted by the room's alarm even when nobody
 connects again, and an expired invite is deleted 30 days after it expired
-(until then, redeeming it still answers 410).
+(until then, redeeming it still answers 410). A reusable link is never expired
+or cleaned up; only revoking it removes it.
 Revoking a member removes all their frames, including `yjs` updates. Replay can
 therefore miss updates, whether they expired or were removed by a revoke, so a
 future `yjs` client must exchange full state after every `hello`.
@@ -255,6 +285,39 @@ starts playing, the app asks the relay to charge for it:
   valid token; 429 past the `speech:<user>` limit on `ROOMS_RL`.
 - A modified app could skip the request. That is accepted: the speech costs Yoke
   nothing, and the shipped app refuses to speak a reply it has not been charged for.
+
+### Static site deploys (staging only, allowlisted)
+
+A person deploys a project's static site to a preview URL on the account's `workers.dev`
+subdomain. Only staging serves this route; production has no `/api/deploys` route.
+
+- `POST /api/deploys/<project>` takes `{ "files": [{ "path": "/index.html", "data": "<base64>" }] }`
+  with a Clerk OAuth bearer token. `<project>` is the app's project id (1-64 of `A-Za-z0-9_-`).
+  Paths are absolute with plain segments, `/index.html` is required, `data` is canonical padded
+  base64, and a bundle holds at most 2,000 files and 10 MiB in all. A body without a
+  `Content-Length`, or one too long for that, is refused (411, 413) before it is read. A bad path
+  or data answers 400 with the file's `path`. Each file is served with the type its extension names. The site goes up as a Worker named
+  `ydp-` plus 20 hex characters of SHA-256(user id, project). The request never names the
+  Worker, so it can't reach `yoke-relay` or any other Worker on the account. Every response
+  carries `x-robots-tag: noindex` and `Link: <https://yoke.is/support/>; rel="report"`, and every
+  HTML page ends with a small "Hosted with Yoke · Report abuse" line linking to Yoke's support
+  form (each style `!important`, so the site's CSS doesn't restyle or hide it by accident; the header
+  is the part a site can't remove). Answers 200 `{ url }`.
+- `DELETE /api/deploys/<project>` deletes that Worker (one already gone counts as done) and
+  answers 200 `{ ok: true }`.
+- Refusals, all no-store, in this order: 401 without a valid token; 403 `not_allowed` for a
+  user id not in `DEPLOY_ALLOWED_USERS` (comma- or space-separated Clerk user ids), whose
+  verified id goes to the Worker's log (`deploy refused: not on the allowlist {"user":…}`) and
+  never into the answer, so a person is added from their first try, even while deploys are off
+  (`npx wrangler tail yoke-relay-staging`); 503 `deploys_off` unless `DEPLOY_ENABLED` is `1`
+  and `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_DEPLOY_TOKEN` are set;
+  429 past the `deploy:<user>` limit on `ROOMS_RL`; 400 or 413 for a bad bundle, before
+  Cloudflare is called; 502 `cloudflare_failed` (the log has Cloudflare's error codes, never the token).
+- Configure all four as Worker secrets, for example
+  `CLOUDFLARE_API_TOKEN='op://Yoke/Yoke Cloudflare API Token/credential' yoke-op run -- npx wrangler secret put DEPLOY_ENABLED --env=""`.
+  Setting `DEPLOY_ENABLED` to anything but `1` stops new deploys and takedowns at once.
+- User sites share the relay's Cloudflare account until they get an account and domain of
+  their own, so the allowlist names everyone who may deploy.
 
 ### Memory provisioning (routed, not configured)
 
