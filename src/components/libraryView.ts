@@ -1,0 +1,547 @@
+// The Library view: the files, pasted text, links and voice recordings a project keeps.
+// The core stores them on the host's Mac; this draws them as rows (Compact), cards (Normal)
+// or cards with each item's content (Expanded).
+import "../library.css";
+import { AudioLines, ClipboardPaste, Copy, ExternalLink, File, FileImage, FileText, Globe, MessageSquarePlus, Mic, Search, Square, Trash2, Upload } from "lucide";
+import { call, render, setView, state } from "../app";
+import { blobToBase64, fromBase64 } from "../base64";
+import { button, h } from "../dom";
+import type { Project, UiError } from "../logic";
+import { clock, DENSITIES, kindWord, loadsContent, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, sizeLabel, webAddress, type Density, type LibraryItem } from "../libraryLogic";
+import { icon, iconButton, type Icon } from "./icons";
+import { libraryRef, refState, type Reads } from "../libraryRefLogic";
+import { addLibraryRef } from "./composer";
+
+const DENSITY_KEY = "yoke.library.view";
+type Adder = "paste" | "url" | "record";
+
+interface Shelf {
+  items: LibraryItem[] | UiError | "loading";
+  adder: Adder | null;
+  /** Adds still being saved, by what they are called. */
+  saving: string[];
+  error?: string;
+  /** The item removed last, for Undo. */
+  removed?: LibraryItem;
+  /** The title of the item whose reference was copied last. */
+  copied?: string;
+  reads: Reads;
+}
+const shelves = new Map<string, Shelf>();
+const fields = new Map<string, { search: HTMLInputElement; paste: HTMLTextAreaElement; pasteTitle: HTMLInputElement; url: HTMLInputElement; file: HTMLInputElement }>();
+/** Each item's content as a data URL (or its text), once read; kept so a redraw doesn't reload it. */
+const contents = new Map<string, string | "loading" | { error: string }>();
+/** Built previews, reused across redraws so a playing recording keeps playing. */
+const previews = new Map<string, HTMLElement>();
+/** The item a pill opened, shown highlighted in its project's Library until the Library is left. */
+let focused: { project: string; item: string; scrolled: boolean } | null = null;
+
+let density: Density = readDensity(globalThis.localStorage?.getItem(DENSITY_KEY) ?? null);
+
+interface Recording {
+  project: string;
+  recorder: MediaRecorder;
+  stream: MediaStream;
+  chunks: Blob[];
+  started: number;
+  timer: number;
+  /** Ended without keeping what was recorded. */
+  dropped?: boolean;
+}
+let recording: Recording | null = null;
+/** Bumped whenever the Library is left, so a microphone granted afterwards isn't used. */
+let micTurn = 0;
+/** The project a microphone request is pending for. */
+let asking: string | null = null;
+/** A finished recording waiting for Save or Discard. */
+let take: { project: string; blob: Blob; url: string; length: number; at: Date } | null = null;
+
+function shelf(id: string): Shelf {
+  let s = shelves.get(id);
+  if (!s) {
+    s = { items: "loading", adder: null, saving: [], reads: { started: 0, applied: 0, failed: false } };
+    shelves.set(id, s);
+  }
+  return s;
+}
+
+const REFRESH_FAILED = "Couldn't refresh the Library:";
+
+async function load(p: Project) {
+  const s = shelf(p.id);
+  const r = s.reads;
+  const turn = ++r.started;
+  try {
+    const items = await call<LibraryItem[]>("library_list", { id: p.id });
+    // A read that began earlier but came back later has an older list.
+    if (turn > r.applied) {
+      r.applied = turn;
+      r.failed = false;
+      s.items = items;
+      if (s.error?.startsWith(REFRESH_FAILED)) s.error = undefined;
+    }
+  } catch (e) {
+    // A failed refresh keeps the list already shown, and says why; one older than the list
+    // shown says nothing about it.
+    if (turn > r.applied) {
+      r.failed = true;
+      if (Array.isArray(s.items)) s.error = `${REFRESH_FAILED} ${(e as UiError).message}`;
+      else s.items = e as UiError;
+    }
+  }
+  render();
+}
+
+async function add(p: Project, label: string, item: Record<string, unknown>): Promise<boolean> {
+  const s = shelf(p.id);
+  s.saving.push(label);
+  s.error = undefined;
+  s.copied = undefined;
+  render();
+  try {
+    const added = await call<LibraryItem>("library_add", { id: p.id, item });
+    if (Array.isArray(s.items)) s.items = [added, ...s.items.filter((i) => i.id !== added.id)];
+    else void load(p);
+    return true;
+  } catch (e) {
+    s.error = `Couldn't add ${label}: ${(e as UiError).message}`;
+    return false;
+  } finally {
+    s.saving.splice(s.saving.indexOf(label), 1);
+    render();
+  }
+}
+
+async function addFiles(p: Project, list: FileList | File[]) {
+  const problems: string[] = [];
+  for (const f of Array.from(list)) {
+    if (f.size > MAX_BYTES) problems.push(`${f.name} is too big for the Library (25 MB at most).`);
+    else if (!(await add(p, f.name, { kind: "file", title: f.name, mime: f.type, data: await blobToBase64(f) }))) problems.push(shelf(p.id).error ?? "");
+  }
+  if (problems.length) {
+    shelf(p.id).error = problems.filter(Boolean).join(" ");
+    render();
+  }
+}
+
+async function remove(p: Project, item: LibraryItem) {
+  const s = shelf(p.id);
+  try {
+    await call("library_remove", { id: p.id, item: item.id });
+    if (Array.isArray(s.items)) s.items = s.items.filter((i) => i.id !== item.id);
+    contents.delete(item.id);
+    previews.delete(item.id);
+    s.removed = item;
+    s.error = undefined;
+    s.copied = undefined;
+  } catch (e) {
+    s.error = `Couldn't remove ${item.title}: ${(e as UiError).message}`;
+  }
+  render();
+}
+
+async function undoRemove(p: Project) {
+  const s = shelf(p.id);
+  const item = s.removed;
+  if (!item) return;
+  try {
+    await call("library_restore", { id: p.id, item: item.id });
+    s.removed = undefined;
+    await load(p);
+  } catch (e) {
+    s.error = `Couldn't bring ${item.title} back: ${(e as UiError).message}`;
+    render();
+  }
+}
+
+function inputs(p: Project) {
+  let f = fields.get(p.id);
+  if (f) return f;
+  const search = h("input", { type: "search", class: "lib-search", placeholder: "Search the Library", "aria-label": "Search the Library" });
+  search.addEventListener("input", () => render());
+  const paste = h("textarea", { class: "lib-paste", rows: "6", placeholder: "Paste or type the content", "aria-label": "Content to add" });
+  const pasteTitle = h("input", { class: "lib-title", placeholder: "Title (optional)", "aria-label": "Title", maxlength: "200" });
+  const url = h("input", { class: "lib-url", type: "url", placeholder: "https://", "aria-label": "Web address" });
+  const file = h("input", { type: "file", multiple: "", hidden: "", "aria-hidden": "true" });
+  file.addEventListener("change", () => {
+    if (file.files?.length) void addFiles(p, Array.from(file.files)).finally(() => (file.value = ""));
+  });
+  url.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") void addUrl(p);
+  });
+  paste.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) void addPaste(p);
+  });
+  f = { search, paste, pasteTitle, url, file };
+  fields.set(p.id, f);
+  return f;
+}
+
+async function addPaste(p: Project) {
+  const f = inputs(p);
+  const text = f.paste.value;
+  if (!text.trim()) {
+    shelf(p.id).error = "Paste some text to add.";
+    render();
+    return;
+  }
+  if (await add(p, f.pasteTitle.value.trim() || "the pasted text", { kind: "text", title: f.pasteTitle.value, text })) {
+    f.paste.value = "";
+    f.pasteTitle.value = "";
+    shelf(p.id).adder = null;
+    render();
+  }
+}
+
+async function addUrl(p: Project) {
+  const f = inputs(p);
+  const url = webAddress(f.url.value);
+  if (!url) {
+    shelf(p.id).error = "Add a web address, like https://example.com.";
+    render();
+    return;
+  }
+  if (await add(p, "the link", { kind: "url", url })) {
+    f.url.value = "";
+    shelf(p.id).adder = null;
+    render();
+  }
+}
+
+async function startRecording(p: Project) {
+  const s = shelf(p.id);
+  if (asking || recording) return render();
+  discardTake();
+  const turn = micTurn;
+  asking = p.id;
+  let stream: MediaStream | null = null;
+  try {
+    const got = await navigator.mediaDevices.getUserMedia({ audio: true }).finally(() => (asking = null));
+    stream = got;
+    // The Library or its project may have been left while macOS asked for the microphone.
+    if (turn !== micTurn || state.view !== "library" || state.selected !== p.id) {
+      for (const t of got.getTracks()) t.stop();
+      render();
+      return;
+    }
+    const recorder = new MediaRecorder(got);
+    const r: Recording = { project: p.id, recorder, stream: got, chunks: [], started: Date.now(), timer: 0 };
+    recorder.addEventListener("dataavailable", (ev) => ev.data.size && r.chunks.push(ev.data));
+    recorder.addEventListener("stop", () => {
+      clearInterval(r.timer);
+      for (const t of got.getTracks()) t.stop();
+      const blob = new Blob(r.chunks, { type: recorder.mimeType || "audio/webm" });
+      if (recording === r) recording = null;
+      if (blob.size && !r.dropped) take = { project: r.project, blob, url: URL.createObjectURL(blob), length: Date.now() - r.started, at: new Date(r.started) };
+      render();
+    });
+    recorder.start(1000);
+    r.timer = window.setInterval(() => render(), 1000);
+    recording = r;
+    s.error = undefined;
+  } catch {
+    asking = null;
+    // Granted, but recording couldn't start: the microphone doesn't stay on.
+    if (stream && !recording) for (const t of stream.getTracks()) t.stop();
+    s.error = "Yoke couldn't use the microphone. Allow it in System Settings → Privacy & Security → Microphone.";
+  }
+  render();
+}
+
+function stopRecording() {
+  if (recording?.recorder.state === "recording") recording.recorder.stop();
+}
+
+function discardTake() {
+  if (take) URL.revokeObjectURL(take.url);
+  take = null;
+}
+
+async function saveTake(p: Project) {
+  const t = take;
+  if (!t || t.project !== p.id) return;
+  if (t.blob.size > MAX_BYTES) {
+    shelf(p.id).error = "That recording is too long for the Library (25 MB at most).";
+    render();
+    return;
+  }
+  if (await add(p, "the recording", { kind: "audio", title: recordingTitle(t.at), mime: t.blob.type, data: await blobToBase64(t.blob) })) {
+    if (take === t) discardTake();
+    shelf(p.id).adder = null;
+    render();
+  }
+}
+
+/** Ends a recording and drops an unsaved one when the Library leaves the screen. */
+export function leaveLibrary() {
+  micTurn++;
+  focused = null;
+  for (const s of shelves.values()) s.copied = undefined;
+  if (recording) {
+    clearInterval(recording.timer);
+    recording.dropped = true;
+    recording.recorder.stop();
+    for (const t of recording.stream.getTracks()) t.stop();
+    recording = null;
+  }
+  discardTake();
+}
+
+function adderBar(p: Project, s: Shelf): HTMLElement {
+  const f = inputs(p);
+  const toggle = (a: Adder) => () => {
+    s.adder = s.adder === a ? null : a;
+    s.error = undefined;
+    render();
+    queueMicrotask(() => (a === "paste" ? f.paste : a === "url" ? f.url : null)?.focus());
+  };
+  const tab = (a: Adder, ic: Icon, label: string) => {
+    const b = button([icon(ic), label], toggle(a), "lib-add");
+    b.setAttribute("aria-expanded", String(s.adder === a));
+    return b;
+  };
+  return h(
+    "div",
+    { class: "lib-adders", role: "group", "aria-label": "Add to the Library" },
+    button([icon(Upload), "Upload files"], () => f.file.click(), "lib-add primary"),
+    tab("paste", ClipboardPaste, "Paste content"),
+    tab("url", Globe, "Add a URL"),
+    tab("record", Mic, "Record audio"),
+    f.file,
+  );
+}
+
+function adderPanel(p: Project, s: Shelf): HTMLElement | null {
+  const f = inputs(p);
+  const close = button("Cancel", () => ((s.adder = null), render()), "lib-btn");
+  if (s.adder === "paste") {
+    return h("div", { class: "lib-panel" }, f.pasteTitle, f.paste, h("div", { class: "lib-row" }, button("Add to Library", () => void addPaste(p), "lib-btn primary"), close));
+  }
+  if (s.adder === "url") {
+    return h("div", { class: "lib-panel lib-panel-row" }, f.url, button("Add link", () => void addUrl(p), "lib-btn primary"), close);
+  }
+  if (s.adder === "record") {
+    const mine = recording?.project === p.id ? recording : null;
+    const done = take?.project === p.id ? take : null;
+    if (mine) {
+      return h(
+        "div",
+        { class: "lib-panel lib-panel-row" },
+        h("span", { class: "lib-rec-dot", "aria-hidden": "true" }),
+        h("span", { class: "lib-rec-time", role: "timer" }, `Recording ${clock(Date.now() - mine.started)}`),
+        button([icon(Square), "Stop recording"], stopRecording, "lib-btn primary"),
+      );
+    }
+    if (done) {
+      return h(
+        "div",
+        { class: "lib-panel lib-panel-row" },
+        h("audio", { controls: "", src: done.url, class: "lib-take" }),
+        h("span", { class: "lib-muted" }, clock(done.length)),
+        button("Save to Library", () => void saveTake(p), "lib-btn primary"),
+        button("Discard", () => (discardTake(), render()), "lib-btn"),
+      );
+    }
+    if (asking) return h("div", { class: "lib-panel lib-panel-row" }, h("span", { class: "lib-muted", role: "status" }, "Waiting for the microphone…"), close);
+    return h("div", { class: "lib-panel lib-panel-row" }, button([icon(Mic), "Start recording"], () => void startRecording(p), "lib-btn primary"), close);
+  }
+  return null;
+}
+
+export const KIND_ICON = (i: LibraryItem): Icon => {
+  const p = previewOf(i);
+  return i.kind === "url" ? Globe : i.kind === "audio" || p === "audio" ? AudioLines : p === "image" ? FileImage : i.kind === "text" || p === "text" || p === "pdf" ? FileText : File;
+};
+
+function when(ms: number): string {
+  return new Date(ms).toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
+function openLink(url: string) {
+  void call("open_url", { url }).catch(() => {});
+}
+
+function meta(i: LibraryItem): HTMLElement {
+  const bits = [kindWord(i), i.kind === "url" ? null : sizeLabel(i.size), i.added_by, when(i.added_at)].filter(Boolean);
+  return h("span", { class: "lib-meta" }, bits.join(" · "));
+}
+
+/** How many lists the project had read when an item was first missing from one, by project/id. */
+const missingAt = new Map<string, number>();
+
+/** An item as its project's Library lists it: null once it's gone, "loading" until the list is
+ *  read, "unknown" when the list couldn't be read. */
+export function libraryItem(project: string, item: string): LibraryItem | null | "loading" | "unknown" {
+  const s = shelf(project);
+  const p = state.projects.find((x) => x.id === project);
+  const key = `${project}/${item}`;
+  const since = missingAt.get(key);
+  const got = refState(Array.isArray(s.items) ? s.items : s.items === "loading" ? "loading" : "error", item, since, s.reads);
+  if (got.kind === "loading" && p) loadOnce(p);
+  if (got.kind === "found") missingAt.delete(key);
+  // Added since the list was read (on another device, or by the core): read it again first.
+  if (got.kind === "recheck") {
+    if (since === undefined) missingAt.set(key, s.reads.started);
+    if (p && got.read) void load(p);
+    return "loading";
+  }
+  return got.kind === "found" ? got.item : got.kind === "removed" ? null : got.kind;
+}
+
+/** Shows the item in its project's Library, scrolled to and highlighted. */
+export function openLibraryItem(project: string, item: string) {
+  focused = { project, item, scrolled: false };
+  // A search that hides the item would make the click look like it did nothing.
+  const f = fields.get(project);
+  const i = libraryItem(project, item);
+  if (f && i && typeof i !== "string" && !matching([i], f.search.value).length) f.search.value = "";
+  setView("library");
+}
+
+async function copyRef(p: Project, i: LibraryItem) {
+  const s = shelf(p.id);
+  try {
+    await navigator.clipboard.writeText(libraryRef(i.id));
+    s.error = undefined;
+    s.copied = i.title;
+  } catch {
+    s.copied = undefined;
+    s.error = `Couldn't copy the reference to ${i.title}.`;
+  }
+  render();
+}
+
+function actions(p: Project, i: LibraryItem): HTMLElement {
+  return h(
+    "span",
+    { class: "lib-actions" },
+    iconButton(MessageSquarePlus, `Add ${i.title} to the chat`, () => addLibraryRef(p, libraryRef(i.id)), "lib-icon"),
+    iconButton(Copy, `Copy a reference to ${i.title}, to paste in a memory`, () => void copyRef(p, i), "lib-icon"),
+    i.url ? iconButton(ExternalLink, `Open ${i.url}`, () => openLink(i.url!), "lib-icon") : null,
+    iconButton(Trash2, `Remove ${i.title}`, () => void remove(p, i), "lib-icon"),
+  );
+}
+
+function readContent(p: Project, i: LibraryItem) {
+  if (contents.has(i.id)) return;
+  contents.set(i.id, "loading");
+  void call<{ mime: string; data: string }>("library_content", { id: p.id, item: i.id })
+    .then((c) => {
+      contents.set(i.id, previewOf(i) === "text" ? new TextDecoder().decode(fromBase64(c.data)) : `data:${c.mime};base64,${c.data}`);
+    })
+    .catch((e) => contents.set(i.id, { error: (e as UiError).message }))
+    .finally(() => {
+      previews.delete(i.id);
+      render();
+    });
+}
+
+/** The item's content, for Expanded. */
+function preview(p: Project, i: LibraryItem): HTMLElement {
+  const kind = previewOf(i);
+  if (kind === "link") return h("div", { class: "lib-preview link" }, h("span", { class: "lib-url-text" }, i.url ?? ""));
+  if (kind === "none" || kind === "pdf") return h("div", { class: "lib-preview none" }, icon(KIND_ICON(i), 28), h("span", {}, kindWord(i)));
+  if (!loadsContent(i)) return h("div", { class: "lib-preview text" }, h("pre", {}, i.excerpt));
+  readContent(p, i);
+  const got = contents.get(i.id);
+  if (got === "loading" || got === undefined) return h("div", { class: "lib-preview loading" }, "Loading…");
+  if (typeof got !== "string") return h("div", { class: "lib-preview none" }, h("span", {}, "Couldn't show this item."));
+  const built = previews.get(i.id);
+  if (built) return built;
+  let el: HTMLElement;
+  if (kind === "image") el = h("div", { class: "lib-preview image" }, h("img", { src: got, alt: i.title, loading: "lazy" }));
+  else if (kind === "audio") el = h("div", { class: "lib-preview audio" }, h("audio", { controls: "", preload: "metadata", src: got }));
+  else if (kind === "video") el = h("div", { class: "lib-preview image" }, h("video", { controls: "", preload: "metadata", src: got }));
+  else if (kind === "text") el = h("div", { class: "lib-preview text" }, h("pre", {}, got.slice(0, 4000)));
+  else el = h("div", { class: "lib-preview none" }, icon(FileText, 28), h("span", {}, kindWord(i)));
+  previews.set(i.id, el);
+  return el;
+}
+
+function card(p: Project, i: LibraryItem): HTMLElement {
+  const title = i.url ? button(i.title, () => openLink(i.url!), "lib-name link") : h("span", { class: "lib-name" }, i.title);
+  title.setAttribute("title", i.title);
+  const on = focused?.project === p.id && focused.item === i.id;
+  // Dragged by its head (not the previews, whose controls need the pointer) into the message
+  // box or a memory's text, the item goes in as its reference.
+  const head = h("div", { class: "lib-item-head", draggable: "true" }, icon(KIND_ICON(i)), title, actions(p, i));
+  head.addEventListener("dragstart", (ev) => ev.dataTransfer?.setData("text/plain", libraryRef(i.id)));
+  const li = h(
+    "li",
+    { class: on ? "lib-item lib-focus" : "lib-item", "data-kind": i.kind, "data-item": i.id },
+    head,
+    density === "compact" ? meta(i) : h("div", { class: "lib-item-body" }, meta(i), i.kind === "text" || i.kind === "url" ? h("p", { class: "lib-excerpt" }, i.excerpt) : null),
+    density === "expanded" ? preview(p, i) : null,
+  );
+  if (on && focused && !focused.scrolled) {
+    focused.scrolled = true;
+    requestAnimationFrame(() => li.isConnected && li.scrollIntoView({ block: "center" }));
+  }
+  return li;
+}
+
+export function libraryView(p: Project): HTMLElement {
+  const s = shelf(p.id);
+  // Another project picked while recording: the microphone doesn't stay on for the first one.
+  if ((recording && recording.project !== p.id) || (take && take.project !== p.id) || (asking && asking !== p.id)) leaveLibrary();
+  if (s.items === "loading") loadOnce(p);
+  const f = inputs(p);
+  const views = h("div", { class: "lib-density", role: "group", "aria-label": "View" });
+  for (const d of DENSITIES) {
+    const b = button(d.label, () => {
+      density = d.key;
+      localStorage.setItem(DENSITY_KEY, d.key);
+      render();
+    });
+    b.setAttribute("aria-pressed", String(density === d.key));
+    views.append(b);
+  }
+  const all = Array.isArray(s.items) ? s.items : [];
+  const shown = matching(all, f.search.value);
+  let body: HTMLElement;
+  if (s.items === "loading") body = h("p", { class: "lib-note" }, "Loading the Library…");
+  else if (!Array.isArray(s.items)) body = h("div", { class: "lib-note" }, h("p", {}, `Couldn't read the Library: ${s.items.message}`), button("Try again", () => void load(p), "lib-btn"));
+  else if (!all.length) body = h("p", { class: "lib-note" }, "Nothing here yet. Upload files, paste text, add a link or record audio, or drop files here.");
+  else if (!shown.length) body = h("p", { class: "lib-note" }, "Nothing matches that search.");
+  else body = h("ul", { class: `lib-items ${density}`, "aria-label": "Library items" }, ...shown.map((i) => card(p, i)));
+  const status = [
+    s.saving.length ? h("p", { class: "lib-status", role: "status" }, `Adding ${s.saving[0]}…`) : null,
+    s.error ? h("p", { class: "lib-status error", role: "alert" }, s.error) : null,
+    s.removed ? h("p", { class: "lib-status", role: "status" }, `Removed ${s.removed.title}.`, button("Undo", () => void undoRemove(p), "lib-btn")) : null,
+    s.copied ? h("p", { class: "lib-status", role: "status" }, `Copied a reference to ${s.copied}. Paste it in a memory or a message to show it as a pill.`) : null,
+  ];
+  const missing = focused?.project === p.id && Array.isArray(s.items) && !s.items.some((i) => i.id === focused!.item);
+  if (missing) status.push(h("p", { class: "lib-status", role: "status" }, "That item isn't in this Library: it was removed, or belongs to another project."));
+  const main = h(
+    "main",
+    { class: "library", "aria-label": "Library" },
+    h(
+      "div",
+      { class: "lib-head" },
+      h("h1", {}, "Library"),
+      Array.isArray(s.items) ? h("span", { class: "lib-count" }, `${all.length} ${all.length === 1 ? "item" : "items"}`) : null,
+      h("label", { class: "lib-search-wrap" }, icon(Search), f.search),
+    ),
+    adderBar(p, s),
+    adderPanel(p, s),
+    ...status,
+    h("div", { class: "lib-tools" }, h("span", { class: "lib-muted" }, "View"), views),
+    body,
+  );
+  main.addEventListener("dragover", (ev) => {
+    if (ev.dataTransfer?.types.includes("Files")) ev.preventDefault();
+  });
+  main.addEventListener("drop", (ev) => {
+    if (!ev.dataTransfer?.files.length) return;
+    ev.preventDefault();
+    void addFiles(p, ev.dataTransfer.files);
+  });
+  return main;
+}
+
+const requested = new Set<string>();
+function loadOnce(p: Project) {
+  if (requested.has(p.id)) return;
+  requested.add(p.id);
+  void load(p);
+}

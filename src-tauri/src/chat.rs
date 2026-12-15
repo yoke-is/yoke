@@ -293,10 +293,10 @@ fn image_line(line: &str) -> Option<(std::ops::Range<usize>, std::ops::Range<usi
 }
 
 /// The lines markdown.ts draws as images: a line that is only `![alt](data:image/...)` in a
-/// format it shows, outside a code fence.
+/// format it shows, outside a code fence (three or more marks, closed by at least as many).
 fn shown_images(text: &str) -> Vec<ShownImage> {
     static FENCE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let fence = FENCE.get_or_init(|| regex::Regex::new(r"^\s*(```|~~~)").unwrap());
+    let fence = FENCE.get_or_init(|| regex::Regex::new(r"^\s*(`{3,}|~{3,})").unwrap());
     let mut found = Vec::new();
     if !text.contains("](data:image/") {
         return found;
@@ -359,7 +359,7 @@ fn base64_bytes(b64: &str, start: usize, len: usize) -> Option<Vec<u8>> {
 
 /// An image's width and height from its header, for `data` (a `data:image/...;base64,` URL)
 /// in a format the window shows; None when the header can't be read.
-fn image_size(data: &str) -> Option<(u32, u32)> {
+pub(crate) fn image_size(data: &str) -> Option<(u32, u32)> {
     let (kind, b64) = data.strip_prefix("data:image/")?.split_once(";base64,")?;
     let at = |start: usize, len: usize| base64_bytes(b64, start, len);
     let be16 = |b: &[u8], i: usize| u32::from(u16::from_be_bytes([b[i], b[i + 1]]));
@@ -459,6 +459,39 @@ fn refer_images(e: &mut Event, thread: &str, at: u64) {
     }
 }
 
+/// `text` with its shown images re-encoded smaller (`capture::shrink`) so they take `excess`
+/// fewer bytes in all, each getting an equal share of what is left. An image already within its
+/// share, one that won't get that small, a GIF (it may be animated), or one reached after
+/// `give_up` says so, stays as it was.
+pub fn shrink_images(text: &str, excess: usize, give_up: &dyn Fn() -> bool) -> String {
+    let images = shown_images(text);
+    let total: usize = images.iter().map(|i| i.data.len()).sum();
+    let Some(left) = total.checked_sub(excess).filter(|_| !images.is_empty()) else {
+        return text.to_string();
+    };
+    let share = left / images.len();
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for i in images {
+        let data = &text[i.data.clone()];
+        let gif = data.starts_with("data:image/gif");
+        let Some((w, h)) = image_size(data).filter(|_| data.len() > share && !gif) else {
+            continue;
+        };
+        let mut sides = [1600, 1280, 1024, 800, 640]
+            .map(|px| px.min(w.max(h)))
+            .to_vec();
+        sides.dedup();
+        if let Some(small) = crate::capture::shrink(data, &sides, share, give_up) {
+            out.push_str(&text[from..i.data.start]);
+            out.push_str(&small);
+            from = i.data.end;
+        }
+    }
+    out.push_str(&text[from..]);
+    out
+}
+
 /// Image bytes, including code examples, stay out of text-only exports and shell arguments.
 pub fn text_only(text: &str) -> String {
     text_with_image_notice(text, "[Image attached]")
@@ -476,10 +509,11 @@ pub fn text_with_image_notice(text: &str, notice: &str) -> String {
         .into_owned()
 }
 
-/// Keep the renderer's fence token and matching closer rules for text-only copies.
+/// Keep the renderer's fence token and matching closer rules for text-only copies: a fence of
+/// three or more marks closes on a line starting with at least as many.
 fn page_references(text: &str) -> String {
     static OPEN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let open = OPEN.get_or_init(|| regex::Regex::new(r"^\s*(```|~~~)\s*([^\s`]*)").unwrap());
+    let open = OPEN.get_or_init(|| regex::Regex::new(r"^\s*(`{3,}|~{3,})\s*([^\s`]*)").unwrap());
     let mut output = String::new();
     let mut fence: Option<(String, bool, String)> = None;
     for line in text.split_inclusive('\n') {
@@ -1650,6 +1684,58 @@ mod tests {
         }
         let mixed = format!("```preview\n{payload}\n~~~\n{payload}\n```");
         assert!(!text_only(&mixed).contains("aGVsbG8="));
+    }
+
+    #[test]
+    fn a_longer_fence_closes_only_on_a_fence_at_least_as_long() {
+        // A paste in a four-backtick fence, with an unclosed three-backtick line inside it.
+        let image = "![A](data:image/png;base64,aGVsbG8=)";
+        let text = format!("````pasted\n```sh\nls\n````\n{image}\n");
+        assert_eq!(
+            shown_images(&text).len(),
+            1,
+            "the image after the paste is drawn"
+        );
+        let inside = format!("````pasted\n```\n{image}\n````\n");
+        assert!(
+            shown_images(&inside).is_empty(),
+            "an image inside the paste is code"
+        );
+        let payload =
+            r#"{"url":"https://example.test/work","snapshot":"data:image/png;base64,aGVsbG8="}"#;
+        let preview = format!("````preview\n{payload}\n```\n{payload}\n````\nAfter");
+        let exported = text_only(&preview);
+        assert!(!exported.contains("aGVsbG8="), "{exported}");
+        assert!(exported.ends_with("After"), "{exported}");
+    }
+
+    /// markdown.ts runs the same cases (src/chatFences.test.ts): both sides must agree on which
+    /// image lines are drawn, or images after a fence go unswapped.
+    #[test]
+    fn shown_images_match_the_renderer_on_the_shared_fence_cases() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            name: String,
+            text: String,
+            drawn: Vec<String>,
+        }
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../../test-fixtures/chat-fences.json")).unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            let shown = shown_images(&case.text);
+            for s in &shown {
+                let (alt, data) = (&case.text[s.alt.clone()], &case.text[s.data.clone()]);
+                assert_eq!(
+                    case.text[s.line.clone()].trim(),
+                    format!("![{alt}]({data})"),
+                    "{}",
+                    case.name
+                );
+            }
+            let drawn: Vec<&str> = shown.into_iter().map(|s| &case.text[s.alt]).collect();
+            assert_eq!(drawn, case.drawn, "{}", case.name);
+        }
     }
 
     #[test]
