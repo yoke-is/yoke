@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beadIds, callCli, CATEGORIES, choreReason, chunks, lateCommits, leak, partition, prompt, readCommits, MODEL, sync, SYSTEM } from "./build-changelog.mjs";
+import { beadIds, callCli, CATEGORIES, choreReason, chunks, lateCommits, leak, onlyShas, partition, prompt, readCommits, MODEL, sync, SYSTEM } from "./build-changelog.mjs";
 
 const c = (o = {}) => ({ sha: "a".repeat(40), date: "2026-12-12T10:40:00-08:00", subject: "Board: drag cards (#42)", body: "", pr: 42, files: ["src/board.ts"], ...o });
 
@@ -40,6 +40,23 @@ describe("readCommits", () => {
       { sha: "b".repeat(40), date: "2026-12-12T10:40:00-08:00", subject: "Board: drag cards (#42)", body: "Line one\nLine two", pr: 42, files: ["src/board.ts", "src/board.test.ts"] },
       { sha: "c".repeat(40), date: "2026-12-11T09:00:00-08:00", subject: "First commit", body: "", pr: null, files: ["README.md"] },
     ]);
+  });
+});
+
+describe("--only", () => {
+  const a = "a".repeat(40), b = "b".repeat(40);
+  it("reads just the named commits, however deep in history, instead of the newest ones", () => {
+    let args;
+    readCommits((x) => { args = x; return ""; }, 10, [a, b]);
+    expect(args).toEqual(expect.arrayContaining(["--no-walk=unsorted", a, b]));
+    expect(args.some((x) => /^-n/.test(x))).toBe(false);
+  });
+  it("takes full shas separated by spaces or commas, and nothing else", () => {
+    expect(onlyShas(["--only", `${a}, ${b}`])).toEqual([a, b]);
+    expect(onlyShas(["--limit", "3"])).toEqual([]);
+    expect(() => onlyShas(["--only", "abc123"])).toThrow(/full/);
+    expect(() => onlyShas(["--only", `${a} --backfill`])).toThrow(/full/);
+    expect(() => onlyShas(["--only"])).toThrow(/full/);
   });
 });
 
