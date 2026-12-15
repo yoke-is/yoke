@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cooksOf, enterFailed, typedOutcome, agentName, retireQuestion, agentTone, blockReason, heldDetails, heldLine, inYokeWords, notTakingTickets, stateWord, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, toneColor, agentColor, colorWhy, unknownTickets, workingLine, leadingBead, taskBead, claimsOf } from "./agentLogic";
+import { cooksOf, enterFailed, typedOutcome, agentName, retireQuestion, agentTone, blockReason, heldDetails, heldLine, inYokeWords, notTakingTickets, stateWord, clockSeconds, conciergeName, displayName, duration, tickClock, kindOf, liveHeader, shouldFollow, statusLight, toneColor, agentColor, colorWhy, unknownTickets, workingLine, leadingBead, taskBead, claimsOf, guestWorkingLine } from "./agentLogic";
 import { readFileSync } from "node:fs";
 import type { AgentState } from "./logic";
 
@@ -356,6 +356,18 @@ describe("an agent's task bead", () => {
     expect(taskBead({ name: "other", active: "t2" }, tickets, known, claims)).toBeNull();
     // The brief hasn't named the ticket yet.
     expect(taskBead({ name: "other", active: "t9" }, tickets, known, undefined)).toBeNull();
+  });
+
+  it("takes the task a room shares for the agent first, when the board knows it", () => {
+    const claims = new Map([["panel", "yoke-9rp"]]);
+    expect(taskBead({ name: "panel", active: "t9", task: "yoke-131" }, undefined, known, claims)).toBe("yoke-131");
+    expect(taskBead({ name: "panel", active: "t9", task: "yoke-gone" }, undefined, known, claims)).toBe("yoke-9rp");
+  });
+
+  it("gives a guest the task's title, else just Working, never a ticket id", () => {
+    expect(guestWorkingLine({ state: "busy" }, " Detect speech ")).toBe("Detect speech");
+    expect(guestWorkingLine({ state: "busy" }, undefined)).toBe("Working");
+    expect(guestWorkingLine({ state: "idle" }, "Detect speech")).toBe("");
   });
 
   it("maps each assignee to the in-progress bead they updated last", () => {

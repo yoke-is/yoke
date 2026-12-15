@@ -582,6 +582,9 @@ function kindPicker(kinds: { key: string; label: string }[]): HTMLElement | null
 /** Each project's saved memories as last read, for the chat's pills; read again for a key it
  *  hasn't got, at most every PILL_MS. */
 const forPills = new Map<string, { list: SavedMemory[]; read: number }>();
+/** The project's saved memories as its pills last read them; a new read is a new list. */
+export const savedMemoryList = (project: string): readonly SavedMemory[] | undefined => forPills.get(project)?.list;
+
 const asking = new Set<string>();
 export const PILL_MS = 30_000;
 

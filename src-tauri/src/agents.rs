@@ -749,6 +749,11 @@ pub fn answer_prompt(
     else {
         return Ok(Answered::Gone);
     };
+    if p.multi_select {
+        return Err(BridgeError::Invalid(
+            "This question takes several answers. Answer it in the agent's terminal, from the live view.".into(),
+        ));
+    }
     let Some(label) = option.checked_sub(1).and_then(|i| p.options.get(i)) else {
         return Err(BridgeError::Invalid("Pick one of the options.".into()));
     };
@@ -1196,6 +1201,31 @@ mod tests {
             let presses = rig.calls().iter().filter(|c| c[0] == "press").count();
             assert_eq!(presses > 0, offered, "{backend}");
         }
+    }
+
+    #[test]
+    fn answer_refuses_a_multi_select_question_with_its_reason() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let rule = "─".repeat(60);
+        show(
+            &rig,
+            &[
+                &rule,
+                "  Which colours do you like?",
+                "  ❯ 1. [ ] Red",
+                "    2. [ ] Blue",
+            ],
+        );
+        let ask = prompts(&rig.bridge, &p, &["sous".into()]).unwrap()[0]
+            .id
+            .clone();
+        let err = answer_prompt(&rig.bridge, &p, "sous", &ask, 1).unwrap_err();
+        assert!(
+            matches!(&err, BridgeError::Invalid(m) if m.contains("several answers")),
+            "{err:?}"
+        );
+        assert!(!rig.calls().iter().any(|c| c[0] == "press"));
     }
 
     #[test]

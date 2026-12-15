@@ -26,6 +26,8 @@ export interface AgentState {
   role: string;
   state: string;
   active: string | null;
+  /** In a room, the bead the host's ticket for `active` names; the ticket itself stays the host's. */
+  task?: string;
   /** Seconds on the active ticket, when kitchen says. */
   active_seconds?: number | null;
   /** What runs it: "claude", "codex", … */
