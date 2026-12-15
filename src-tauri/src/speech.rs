@@ -342,6 +342,19 @@ fn on_event(inner: &Mutex<Inner>, generation: u64, ev: SynthEvent) {
     emit(out);
 }
 
+/// The global stop silences speech and spends any charge, like Stop on the player.
+impl crate::stop::Halt for Speech {
+    fn halt(&self) {
+        self.stop();
+    }
+
+    /// Nothing to wait for: the synth was stopped in `halt`.
+    fn settle(&self) {}
+
+    /// Speech stays silent until the person presses Listen again.
+    fn resume(&self) {}
+}
+
 /// The app's engine: AVSpeechSynthesizer.
 #[cfg(target_os = "macos")]
 pub fn state() -> Arc<Speech> {
@@ -608,6 +621,26 @@ mod tests {
         sink(SynthEvent::Done);
         assert_eq!(stub.calls(), vec!["speak one two", "stop"]);
         assert_eq!(*seen.lock().unwrap(), vec![word("u1", 0, 3)]);
+    }
+
+    #[test]
+    fn the_global_stop_silences_speech_and_spends_the_charge() {
+        use crate::stop::{Halt, Stop};
+        let (speech, stub, _seen, emit) = setup();
+        let speech = Arc::new(speech);
+        let d = tempfile::tempdir().unwrap();
+        let stop = Arc::new(Stop::load(d.path()));
+        stop.govern(Arc::clone(&speech) as Arc<dyn Halt>);
+        speech.record_charge("r1");
+        speech
+            .speak(req("u1", "one two", "r1"), true, Arc::clone(&emit))
+            .unwrap();
+        stop.stop("key");
+        assert_eq!(stub.calls(), vec!["speak one two", "stop"]);
+        assert_eq!(
+            speech.speak(req("u2", "three", "r1"), true, emit),
+            Err(Refusal::NotCharged)
+        );
     }
 
     #[test]
