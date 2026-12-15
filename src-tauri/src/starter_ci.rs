@@ -278,7 +278,7 @@ fn why(step: &str, err: &str) -> String {
     if err.contains("workflow` scope") || err.contains("workflow scope") {
         NO_WORKFLOW_SCOPE.into()
     } else if err.contains("Reference already exists") {
-        "An earlier starter-CI branch is still in the repo. Delete it under Branches on GitHub, then try again.".into()
+        "An earlier starter-CI pull request from Yoke may still be open in the repo. Close it, or delete its branch, on GitHub, then try again.".into()
     } else if err.contains("HTTP 403") || err.contains("HTTP 404") {
         format!("GitHub refused to {step}. Check that your GitHub sign-in can push to this repo.")
     } else {
@@ -294,7 +294,7 @@ fn already(on: &str) -> String {
 /// branch). Unknown (GitHub didn't answer) counts as no: `open` checks again before writing.
 pub fn on_github(gh: Gh, repo: &str, at: Option<&str>) -> bool {
     let path = match at {
-        Some(b) => format!("repos/{repo}/contents/{PATH}?ref={b}"),
+        Some(b) => format!("repos/{repo}/contents/{PATH}?ref={}", encode(b)),
         None => format!("repos/{repo}/contents/{PATH}"),
     };
     gh(&["api", &path, "--jq", ".path"]).is_ok_and(|p| p.trim() == PATH)
@@ -307,6 +307,36 @@ pub fn plan_on_github(gh: Gh, found: &Found) -> Result<Plan, String> {
         return Err(already("GitHub"));
     }
     Ok(plan)
+}
+
+/// How many open pull requests come from Yoke's branch, if GitHub says.
+fn open_prs(gh: Gh, repo: &str) -> Option<usize> {
+    let owner = repo.split('/').next().unwrap_or_default();
+    gh(&[
+        "api",
+        &format!(
+            "repos/{repo}/pulls?state=open&head={owner}:{}",
+            encode(BRANCH)
+        ),
+        "--jq",
+        "length",
+    ])
+    .ok()?
+    .trim()
+    .parse()
+    .ok()
+}
+
+/// Percent-encodes a query value (a branch name can hold `#`, `&`, `+` or `?`).
+fn encode(v: &str) -> String {
+    v.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 /// What happened on GitHub to the pull request Yoke opened: merged or closed there, or None
@@ -352,18 +382,18 @@ pub fn open(gh: Gh, plan: &Plan, seen: &str) -> Outcome {
         Ok(_) => return refused(format!("Couldn't read the head of {base}.")),
         Err(e) => return refused(why(&format!("read the head of {base}"), &e)),
     };
-    if let Err(e) = gh(&[
-        "api",
-        "-X",
-        "POST",
-        &format!("repos/{repo}/git/refs"),
-        "-f",
-        &format!("ref=refs/heads/{BRANCH}"),
-        "-f",
-        &format!("sha={sha}"),
-    ]) {
-        return refused(why("create a branch", &e));
-    }
+    let create = || {
+        gh(&[
+            "api",
+            "-X",
+            "POST",
+            &format!("repos/{repo}/git/refs"),
+            "-f",
+            &format!("ref=refs/heads/{BRANCH}"),
+            "-f",
+            &format!("sha={sha}"),
+        ])
+    };
     let delete_branch = || {
         let _ = gh(&[
             "api",
@@ -372,6 +402,21 @@ pub fn open(gh: Gh, plan: &Plan, seen: &str) -> Outcome {
             &format!("repos/{repo}/git/refs/heads/{BRANCH}"),
         ]);
     };
+    let mut made = create();
+    // A branch left from an earlier proposal that was closed or merged on GitHub is Yoke's own
+    // and has no open pull request: take it back and start again. One with an open pull request
+    // is left alone.
+    if made
+        .as_ref()
+        .is_err_and(|e| e.contains("Reference already exists"))
+        && open_prs(gh, repo) == Some(0)
+    {
+        delete_branch();
+        made = create();
+    }
+    if let Err(e) = made {
+        return refused(why("create a branch", &e));
+    }
     let content = base64::engine::general_purpose::STANDARD.encode(&plan.content);
     if let Err(e) = gh(&[
         "api",
@@ -542,7 +587,7 @@ pub fn read_project(
     // Only files git tracks count (an ignored lockfile isn't in the repo CI checks out), and
     // links (mode 120000) are skipped: a linked package.json could point anywhere on that Mac.
     let script = format!(
-        "cd {cwd} || exit 1; git remote get-url origin 2>/dev/null; echo '--yoke--'; git ls-files -s -- {list} | awk '$1 != \"120000\" {{ print $4 }}'; echo '--yoke--'; [ -f package.json ] && [ ! -L package.json ] && head -c 1048576 package.json; exit 0"
+        "cd {cwd} || exit 1; git remote get-url origin 2>/dev/null; echo '--yoke--'; git ls-files -s -- {list} | awk '$1 != \"120000\" {{ print $4 }}'; echo '--yoke--'; git ls-files --error-unmatch package.json >/dev/null 2>&1 && [ -f package.json ] && [ ! -L package.json ] && head -c 1048576 package.json; exit 0"
     );
     let out = bridge
         .run_script(&project.kitchen.host, &script)
@@ -869,11 +914,16 @@ mod tests {
     }
 
     #[test]
-    fn an_existing_branch_is_left_alone() {
+    fn a_branch_with_an_open_pull_request_is_left_alone() {
         let p = sample();
         let fake = Fake::new(|a| {
             if a.contains(&"repos/o/r/git/refs") {
                 Err("gh: Reference already exists (HTTP 422)".into())
+            } else if a
+                .iter()
+                .any(|s| s.starts_with("repos/o/r/pulls?state=open"))
+            {
+                Ok("1\n".into())
             } else {
                 github(a)
             }
@@ -882,7 +932,7 @@ mod tests {
             panic!("opened")
         };
         assert!(
-            reason.contains("starter-CI branch") && !reason.contains(BRANCH),
+            reason.contains("starter-CI pull request") && !reason.contains(BRANCH),
             "{reason}"
         );
         assert!(
@@ -890,6 +940,41 @@ mod tests {
             "someone else's branch is never deleted"
         );
         assert!(fake.wrote("PUT").is_empty());
+    }
+
+    #[test]
+    fn a_leftover_branch_without_an_open_pull_request_is_taken_back_once() {
+        let p = sample();
+        let tries = RefCell::new(0);
+        let fake = Fake::new(github);
+        let gh = |a: &[&str]| -> Result<String, String> {
+            if a.contains(&"repos/o/r/git/refs") {
+                *tries.borrow_mut() += 1;
+                if *tries.borrow() == 1 {
+                    fake.gh(a)?;
+                    return Err("gh: Reference already exists (HTTP 422)".into());
+                }
+            }
+            if a.iter()
+                .any(|s| s.starts_with("repos/o/r/pulls?state=open"))
+            {
+                fake.gh(a)?;
+                return Ok("0\n".into());
+            }
+            fake.gh(a)
+        };
+        assert!(matches!(open(&gh, &p, &p.digest), Outcome::Opened { .. }));
+        assert_eq!(*tries.borrow(), 2);
+        assert_eq!(
+            fake.wrote("DELETE"),
+            vec![format!("repos/o/r/git/refs/heads/{BRANCH}")]
+        );
+    }
+
+    #[test]
+    fn encode_escapes_what_a_query_would_misread() {
+        assert_eq!(encode("release/1.0"), "release/1.0");
+        assert_eq!(encode("a#b&c+d?"), "a%23b%26c%2Bd%3F");
     }
 
     #[test]
