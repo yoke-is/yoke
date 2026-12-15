@@ -119,7 +119,7 @@ export class Room extends DurableObject<RoomEnv> {
 
   /** Brings a room made by an older relay up to this schema: the invite expiry index, the
    *  invites' and members' `role` columns, the invites' `reusable` and `created` columns, the
-   *  members' `invite` column, and the frames table's `yjs` column. */
+   *  members' `invite` column and its index, the `removed` table, and the frames table's `yjs` column. */
   private upgrade() {
     if (!this.exists()) return;
     this.sql.exec("CREATE INDEX IF NOT EXISTS invites_by_expiry ON invites (expires)");
@@ -134,6 +134,8 @@ export class Room extends DurableObject<RoomEnv> {
       const cols = this.sql.exec<{ name: string }>(`SELECT name FROM pragma_table_info('${t}')`).toArray();
       if (!cols.some((c) => c.name === col)) this.sql.exec(`ALTER TABLE ${t} ADD COLUMN ${col} ${type}`);
     }
+    this.sql.exec("CREATE INDEX IF NOT EXISTS members_by_invite ON members (invite)");
+    this.sql.exec("CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY)");
     const table = this.sql.exec<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'frames'").toArray()[0];
     if (!table || /\byjs\b/.test(table.sql)) return;
     this.ctx.storage.transactionSync(() => {
@@ -165,6 +167,8 @@ export class Room extends DurableObject<RoomEnv> {
       CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, role TEXT NOT NULL DEFAULT '${DEFAULT_ROLE}', reusable INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS invites_by_expiry ON invites (expires);
       CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY, admitted INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, role TEXT NOT NULL DEFAULT '${DEFAULT_ROLE}', invite TEXT);
+      CREATE INDEX IF NOT EXISTS members_by_invite ON members (invite);
+      CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, role TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, checked INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS frames (seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, frame TEXT NOT NULL, yjs INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS frames_by_class ON frames (yjs, seq);
@@ -301,6 +305,8 @@ export class Room extends DurableObject<RoomEnv> {
     if (m && method === "DELETE") {
       const n = this.sql.exec("DELETE FROM members WHERE id = ?", m[1]).rowsWritten;
       if (!n) return error("no_member", 404);
+      // So a reusable link they still hold can't bring them back; an invite made for them can.
+      this.sql.exec("INSERT OR IGNORE INTO removed (id) VALUES (?)", m[1]);
       this.sql.exec("DELETE FROM people WHERE id = ?", m[1]);
       this.sql.exec(
         "DELETE FROM frames WHERE json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1",
@@ -358,12 +364,14 @@ export class Room extends DurableObject<RoomEnv> {
     if (caller instanceof Response) return caller;
     const member = caller.user;
     if (member === this.meta("owner")) return error("is_host", 409);
+    if (reusable && this.sql.exec("SELECT 1 FROM removed WHERE id = ?", member).toArray().length) return error("removed", 403);
     // Checked again: another redeem or a revoke may have landed while Clerk was being asked.
     // A reusable link stays valid until the host revokes it; a single-use invite is spent here.
     const won = reusable
       ? this.sql.exec("SELECT 1 FROM invites WHERE id = ?", invite.id).toArray().length
       : this.sql.exec("UPDATE invites SET used = 1 WHERE id = ? AND used = 0 AND expires > ?", invite.id, Date.now()).rowsWritten;
     if (!won) return error("invite_used_or_unknown", 403);
+    if (!reusable) this.sql.exec("DELETE FROM removed WHERE id = ?", member);
     this.remember(member, caller.person);
     const role = invite.role;
     const was = this.sql.exec<{ role: RoomRole; admitted: number }>("SELECT role, admitted FROM members WHERE id = ?", member).toArray()[0];
