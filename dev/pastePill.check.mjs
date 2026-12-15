@@ -72,42 +72,49 @@ try {
   assert.deepEqual(errors, []);
 
   // A paste whose first line is long stays inside the message box and the sent bubble, down
-  // to the narrowest window the app bar supports.
+  // to the narrowest window the app bar supports. At 760px the box is narrower than the pill's
+  // 320px limit; 1000px keeps the wide case.
   const LONG = `${'A first line long enough to need truncating in the pill, '.repeat(4)}\n${NOTES}`;
   for (const width of [760, 1000]) {
     const narrow = await browser.newPage({ viewport: { width, height: 860 }, deviceScaleFactor: 2 });
-    await narrow.goto(process.env.YOKE_MOCK_URL);
-    await narrow.locator('html[data-mock-ready]').waitFor();
-    const field = narrow.locator('.composer-wrap textarea');
-    await field.waitFor();
-    await field.click();
-    await field.evaluate((el, text) => {
-      const dt = new DataTransfer();
-      dt.setData('text/plain', text);
-      el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
-    }, LONG);
-    const inBox = narrow.locator('.composer-wrap .paste-pill');
-    await inBox.waitFor();
-    const within = async (inner, outer, what) => {
-      const [a, b] = [await inner.boundingBox(), await outer.boundingBox()];
-      assert.ok(a && b && a.x >= b.x && a.x + a.width <= b.x + b.width + 0.5, `${width}px: ${what} ${JSON.stringify(a)} inside ${JSON.stringify(b)}`);
-    };
-    await within(inBox, narrow.locator('.composer-wrap'), 'pill');
-    await within(inBox.locator('.attach-x'), narrow.locator('.composer-wrap'), 'its remove button');
-    await narrow.locator('.composer-wrap').screenshot({ path: `${out}/5-composer-pill-${width}.png` });
-    await narrow.locator('.vc-send').click();
-    const bubble = narrow.locator('.msg.me').last();
-    const pillSent = bubble.locator('.paste-pill');
-    await pillSent.waitFor();
-    await pillSent.scrollIntoViewIfNeeded();
-    await within(pillSent, bubble.locator('.bubble'), 'sent pill');
-    // Its text, not only its box: a line that can't wrap is cut off with an ellipsis instead.
-    for (const part of ['.paste-title', '.paste-start']) {
-      const [wide, room, cut] = await pillSent.locator(part).evaluate((el) => [el.scrollWidth, el.clientWidth, getComputedStyle(el).overflow]);
-      assert.ok(wide <= room + 1 || cut === 'hidden', `${width}px: sent pill's ${part} text is ${wide}px in ${room}px`);
+    try {
+      await narrow.goto(process.env.YOKE_MOCK_URL);
+      await narrow.locator('html[data-mock-ready]').waitFor();
+      const field = narrow.locator('.composer-wrap textarea');
+      await field.waitFor();
+      await field.click();
+      await field.evaluate((el, text) => {
+        const dt = new DataTransfer();
+        dt.setData('text/plain', text);
+        el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+      }, LONG);
+      const inBox = narrow.locator('.composer-wrap .paste-pill');
+      await inBox.waitFor();
+      const within = async (inner, outer, what) => {
+        const [a, b] = [await inner.boundingBox(), await outer.boundingBox()];
+        assert.ok(a && b && a.x >= b.x - 0.5 && a.x + a.width <= b.x + b.width + 0.5, `${width}px: ${what} ${JSON.stringify(a)} inside ${JSON.stringify(b)}`);
+      };
+      await within(inBox, narrow.locator('.composer-wrap'), 'pill');
+      await within(inBox.locator('.attach-x'), narrow.locator('.composer-wrap'), 'its remove button');
+      await narrow.locator('.composer-wrap').screenshot({ path: `${out}/5-composer-pill-${width}.png` });
+      await narrow.locator('.vc-send').click();
+      const bubble = narrow.locator('.msg.me').last();
+      const pillSent = bubble.locator('.paste-pill');
+      await pillSent.waitFor();
+      await pillSent.scrollIntoViewIfNeeded();
+      await within(pillSent, bubble.locator('.bubble'), 'sent pill');
+      // Its text, not only its box: a line that can't wrap is cut off with an ellipsis instead.
+      for (const part of ['.paste-title', '.paste-start']) {
+        const [wide, room, cut] = await pillSent.locator(part).evaluate((el) => {
+          const css = getComputedStyle(el);
+          return [el.scrollWidth, el.clientWidth, css.overflow === 'hidden' && css.textOverflow === 'ellipsis'];
+        });
+        assert.ok(wide <= room + 1 || cut, `${width}px: sent pill's ${part} text is ${wide}px in ${room}px, not cut off with an ellipsis`);
+      }
+      await bubble.screenshot({ path: `${out}/6-sent-pill-${width}.png` });
+    } finally {
+      await narrow.close();
     }
-    await bubble.screenshot({ path: `${out}/6-sent-pill-${width}.png` });
-    await narrow.close();
   }
   console.log('ok');
 } finally {
