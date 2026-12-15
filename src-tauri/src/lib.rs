@@ -41,6 +41,7 @@ pub mod nearby;
 pub mod onepassword;
 pub mod owners;
 pub mod page_preview;
+pub mod pinned;
 pub mod preamble;
 pub mod presence;
 mod presence_media;
@@ -3441,6 +3442,8 @@ pub fn run() {
     let (builder, voice_handler) = (builder.manage(voice::state()), voice::handler());
     #[cfg(all(feature = "voice", target_os = "macos"))]
     let (builder, speech_handler) = (builder.manage(speech::state()), speech::handler());
+    // A new command here must also be listed in HOST_ONLY or GUEST_SAFE (above) and in
+    // stop::REFUSED or stop::SAFE_WHILE_STOPPED; tests fail until it is.
     let core_handler: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![
             deploy_inspect,
