@@ -76,13 +76,13 @@ async function block(request: Request, env: Env, user: string): Promise<Response
   const admin = await verifyToken(bearer, env);
   if (!admin) return json({ error: "unauthorized" }, 401);
   if (!listed(env.DEPLOY_ADMIN_USERS, admin.user)) return json({ error: "not_allowed" }, 403);
-  if (!env.CLOUDFLARE_ACCOUNT_ID || !env.CLOUDFLARE_DEPLOY_TOKEN) return json({ error: "deploys_off" }, 503);
   const account = env.CREDITS.get(env.CREDITS.idFromName(user));
   if (request.method === "DELETE") {
     await account.setDeployBlocked(false);
     console.log("deploys unblocked", JSON.stringify({ admin: admin.user, user }));
     return json({ blocked: false }, 200);
   }
+  if (!env.CLOUDFLARE_ACCOUNT_ID || !env.CLOUDFLARE_DEPLOY_TOKEN) return json({ error: "deploys_off" }, 503);
   await account.setDeployBlocked(true);
   try {
     const taken = await takeDownAll(env, user, account);
@@ -263,6 +263,12 @@ export async function deploys(request: Request, env: Env, path: string): Promise
         }
       }
       throw e;
+    }
+    // A block that landed while this upload ran: its sweep may have missed this Worker.
+    if (await account.deployBlocked()) {
+      await takeDown(env, name);
+      await account.setDeployLive(project, false);
+      return json({ error: "blocked" }, 403);
     }
     return json({ url }, 200);
   } catch (e) {
