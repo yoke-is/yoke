@@ -118,9 +118,15 @@ describe("chargeMeter", () => {
     expect(r.calls).toEqual([["tts_charge", { replyKey: "p:t#0", chars: 1234 }]]);
   });
 
-  it.each(["ai_off", "no_credits", "unavailable", "superseded"] as const)("passes on a %s refusal", async (status) => {
+  it.each(["ai_off", "no_credits", "unavailable", "too_long"] as const)("passes on a %s refusal", async (status) => {
     const r = rig(() => ({ status }));
     expect(await chargeMeter(r.call).authorize({ speaker: "mac", operation: "read_reply", chars: 1, reply: "a" })).toEqual({ ok: false, reason: status });
+  });
+
+  it("passes on the stop's refusal with its words", async () => {
+    const message = "Everything is stopped. Resume to read a reply aloud.";
+    const r = rig(() => Promise.reject({ kind: "stopped", message }));
+    expect(await chargeMeter(r.call).authorize({ speaker: "mac", operation: "read_reply", chars: 1, reply: "a" })).toEqual({ ok: false, reason: "stopped", notice: message });
   });
 
   it("reads an unknown answer as unavailable, never as charged", async () => {

@@ -6,7 +6,8 @@ import { Square, Volume2, type IconNode } from "lucide";
 import { call, render } from "../app";
 import { AI_STATUS_CHANGED, type AiStatus } from "../aiSettings";
 import { chargeMeter, macSpeaker } from "../speech/macSpeaker";
-import { createPlayer, IDLE, type Player, type PlayerState } from "../speech/player";
+import { ensureVoices } from "../voices";
+import { createPlayer, IDLE, type Player, type PlayerState, type Voice } from "../speech/player";
 import { readAloudOffered } from "../speech/speaker";
 import { onStop } from "../stopSignal";
 
@@ -111,7 +112,7 @@ function redraw(s: PlayerState) {
 
 /** A Listen button reading `body()` (the reply's own text, without its header), or null while
  *  AI Enabled is known to be off. `key` names the reply. */
-export function listenButton(key: string, body: () => Element | null): HTMLElement | null {
+export function listenButton(key: string, body: () => Element | null, voice?: () => Voice): HTMLElement | null {
   if (status === undefined) void readStatus();
   if (!readAloudOffered(status)) return null;
   const button = document.createElement("button");
@@ -128,10 +129,12 @@ export function listenButton(key: string, body: () => Element | null): HTMLEleme
     }
     if (pending.has(key)) return;
     pending.add(key);
+    // The agent's saved voice is read per paragraph, after the charge; start loading it now.
+    ensureVoices();
     void readStatus()
       .then((ok) => {
         const root = bodies.get(button)?.();
-        if (ok && root) return p.play(key, root);
+        if (ok && root) return p.play(key, root, { voice });
       })
       .finally(() => pending.delete(key));
   });

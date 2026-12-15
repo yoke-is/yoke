@@ -20,9 +20,9 @@ export interface Speaker {
   stop(): void;
 }
 
-/** `superseded`: a stop or a newer start came while charging, so there is nothing to say. */
-export type MeterReason = "ai_off" | "no_credits" | "unavailable" | "superseded";
-export type MeterReply = { ok: true } | { ok: false; reason: MeterReason };
+/** `stopped`: everything is stopped, so the charge was refused with what Resume would allow. */
+export type MeterReason = "ai_off" | "no_credits" | "unavailable" | "too_long";
+export type MeterReply = { ok: true } | { ok: false; reason: MeterReason } | { ok: false; reason: "stopped"; notice: string };
 
 /** Asked once per reply, before its first paragraph, with the reply's spoken length. */
 export interface SpeechMeter {

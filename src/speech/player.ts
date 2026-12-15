@@ -3,6 +3,8 @@
 // word) drives the Listen buttons and the follow-along highlight.
 import { prepareSpeech, type SpokenParagraph } from "./prepare";
 import type { MeterReason, SpeakHandlers, Speaker, SpeechMeter } from "./speaker";
+import { AI_OFF_NOTICE, CREDITS_UNREADABLE_NOTICE, NO_CREDITS_NOTICE } from "../aiSettings";
+import { PLAY_FAILED_NOTICE, TOO_LONG_NOTICE } from "./charge";
 
 export type PlayerStatus = "idle" | "charging" | "playing" | "refused" | "error";
 
@@ -17,15 +19,20 @@ export type PlayerState = {
   notice: string | null;
 };
 
-export const NOTICES: Record<Exclude<MeterReason, "superseded"> | "failed", string> = {
-  ai_off: "AI Enabled is off on this Mac.",
-  no_credits: "Credit-based AI is paused: no credits left. It resumes when credits are added.",
-  unavailable: "Can't read your credits. Try again shortly.",
+export const NOTICES: Record<MeterReason | "failed", string> = {
+  ai_off: AI_OFF_NOTICE,
+  no_credits: NO_CREDITS_NOTICE,
+  unavailable: CREDITS_UNREADABLE_NOTICE,
+  too_long: TOO_LONG_NOTICE,
   // The charge is spent when speech fails partway, so the failure is always said.
-  failed: "Couldn't read this reply aloud.",
+  failed: PLAY_FAILED_NOTICE,
 };
 
-export type PlayOptions = { voice?: string | null; rate?: number };
+export type Voice = { voice: string | null; rate: number };
+/** `voice` is read before each paragraph, so a voice or speed changed mid-reply applies from the
+ *  next one. Without it, the speaker's default voice at normal speed. */
+export type PlayOptions = { voice?: () => Voice };
+const DEFAULT_VOICE = (): Voice => ({ voice: null, rate: 1 });
 
 export type Player = {
   readonly state: PlayerState;
@@ -56,7 +63,7 @@ export function createPlayer({ speaker, meter }: { speaker: Speaker; meter: Spee
     if (state.status === "playing" || state.status === "charging") speaker.stop();
   };
 
-  function speakFrom(gen: number, index: number, options: Required<PlayOptions>) {
+  function speakFrom(gen: number, index: number, voiceOf: () => Voice) {
     if (gen !== generation) return;
     if (index >= state.paragraphs.length) {
       set(IDLE);
@@ -74,7 +81,7 @@ export function createPlayer({ speaker, meter }: { speaker: Speaker; meter: Spee
         if (gen === generation && state.paragraph === index) set({ ...state, word: { start, len } });
       },
       done: () => {
-        if (gen === generation && state.paragraph === index) speakFrom(gen, index + 1, options);
+        if (gen === generation && state.paragraph === index) speakFrom(gen, index + 1, voiceOf);
       },
       error: (message) => {
         console.error("read aloud", message);
@@ -83,7 +90,8 @@ export function createPlayer({ speaker, meter }: { speaker: Speaker; meter: Spee
     };
     try {
       const last = index === state.paragraphs.length - 1;
-      speaker.speak({ text: state.paragraphs[index].text, voice: options.voice, rate: options.rate, reply: state.key ?? "", last }, on);
+      const { voice, rate } = voiceOf();
+      speaker.speak({ text: state.paragraphs[index].text, voice, rate, reply: state.key ?? "", last }, on);
     } catch (err) {
       console.error("read aloud", err);
       fail();
@@ -112,11 +120,10 @@ export function createPlayer({ speaker, meter }: { speaker: Speaker; meter: Spee
       }
       if (gen !== generation) return;
       if (!reply.ok) {
-        if (reply.reason === "superseded") set(IDLE);
-        else set({ ...state, status: "refused", notice: NOTICES[reply.reason] });
+        set({ ...state, status: "refused", notice: reply.reason === "stopped" ? reply.notice : NOTICES[reply.reason] });
         return;
       }
-      speakFrom(gen, 0, { voice: options.voice ?? null, rate: options.rate ?? 1 });
+      speakFrom(gen, 0, options.voice ?? DEFAULT_VOICE);
     },
     stop() {
       halt();

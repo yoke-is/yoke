@@ -68,10 +68,20 @@ describe("player", () => {
   it("passes voice, rate and the reply key to the speaker", async () => {
     const speaker = fakeSpeaker();
     const player = createPlayer({ speaker, meter: fakeMeter() });
-    await player.play("a", THREE, { voice: "com.apple.voice.Samantha", rate: 1.5 });
+    await player.play("a", THREE, { voice: () => ({ voice: "com.apple.voice.Samantha", rate: 1.5 }) });
     expect(speaker.spoken[0]).toEqual({ text: "First one.", voice: "com.apple.voice.Samantha", rate: 1.5, reply: "a", last: false });
     await player.play("b", THREE);
     expect(speaker.spoken[1]).toEqual({ text: "First one.", voice: null, rate: 1, reply: "b", last: false });
+  });
+
+  it("reads the voice before each paragraph, so a change applies from the next one", async () => {
+    const speaker = fakeSpeaker();
+    const player = createPlayer({ speaker, meter: fakeMeter() });
+    let chosen = { voice: "sam" as string | null, rate: 1 };
+    await player.play("a", THREE, { voice: () => chosen });
+    chosen = { voice: "dan", rate: 2 };
+    speaker.finish();
+    expect(speaker.spoken.map((u) => [u.voice, u.rate])).toEqual([["sam", 1], ["dan", 2]]);
   });
 
   it("marks only the reply's final paragraph as last", async () => {
@@ -194,6 +204,7 @@ describe("player", () => {
     ["no_credits", NOTICES.no_credits],
     ["ai_off", NOTICES.ai_off],
     ["unavailable", NOTICES.unavailable],
+    ["too_long", NOTICES.too_long],
   ] as const)("a meter refusing with %s shows its notice and never speaks", async (reason, notice) => {
     const speaker = fakeSpeaker();
     const player = createPlayer({ speaker, meter: fakeMeter({ ok: false, reason }) });
@@ -202,12 +213,13 @@ describe("player", () => {
     expect(player.state).toMatchObject({ key: "a", status: "refused", notice });
   });
 
-  it("a charge superseded by a stop or newer start ends quietly", async () => {
+  it("a charge refused while everything is stopped says what Resume allows", async () => {
     const speaker = fakeSpeaker();
-    const player = createPlayer({ speaker, meter: fakeMeter({ ok: false, reason: "superseded" }) });
+    const notice = "Everything is stopped. Resume to read a reply aloud.";
+    const player = createPlayer({ speaker, meter: fakeMeter({ ok: false, reason: "stopped", notice }) });
     await player.play("a", THREE);
     expect(speaker.spoken).toEqual([]);
-    expect(player.state).toMatchObject({ key: null, status: "idle", notice: null });
+    expect(player.state).toMatchObject({ key: "a", status: "refused", notice });
   });
 
   it("a meter that throws reads as unavailable", async () => {
