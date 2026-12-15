@@ -67,3 +67,11 @@ describe("annotation scene", () => {
     expect(other.elements[0].fileId).not.toBe(el.fileId);
   });
 });
+
+describe("reaction turns", () => {
+  it("are a bare reaction quoting an image", async () => {
+    const { isReaction } = await import("./imageFeedbackLogic");
+    const [reaction, words, plain] = turns([sent("s1", REACTION_TEXT.up, 2), sent("s2", "Bigger, please", 2), sent("s3", REACTION_TEXT.up, null)]);
+    expect([isReaction(reaction), isReaction(words), isReaction(plain)]).toEqual([true, false, false]);
+  });
+});
