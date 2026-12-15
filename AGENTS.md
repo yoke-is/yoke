@@ -7,6 +7,7 @@ Yoke is the open-source multiplayer harness: a team of people and a swarm of age
 ## Commands
 - Install: `npm ci` (needs Rust stable, Node 20+)
 - UI without the backend: `npm run dev`, then open `http://localhost:1420/dev/mock.html`. Agents use `python3 scripts/check-ui.py -- <headless check>` instead: it starts Vite on a free port and passes the URL in `YOKE_MOCK_URL`, because port 1420 may be another agent's server. After `page.goto`, wait for `html[data-mock-ready]` before calling into the app (`setView`, `setMode`): goto returns before the mock answers commands, and views opened earlier show their error state
+- Browsers for headless checks: launch the Chromium (and WebKit) builds the pinned `playwright-core` expects. Install them with `npx playwright-core install chromium webkit` (`npx playwright install` fetches the latest Playwright's builds instead); check-ui warns when Chromium is missing. Don't point `CHROME` or `CHROME_PATH` at another revision in the shared cache: any install can prune it mid-run. Keep the check script inside the repo (`dev/` or `scripts/`): Node resolves `playwright-core` from the script's own folder, and ESM ignores `NODE_PATH`
 - UI build (typecheck + bundle): `npm run build`
 - UI tests: `npm test`
 - Rust tests: `cd src-tauri && ../scripts/cargo-slot.sh test --features dev-tools,update-e2e`
@@ -117,7 +118,7 @@ YOKE_AGENT_JSON
 )
 ```
 
-- Yoke is a viewer and a messenger. Agents run through the `kitchen`, `bd` and `ssh` CLIs already on the Mac, on the user's own agent logins. Outside the explicit worker-setup flow, the automatic unblocking review and automatic swarm separation, Yoke doesn't start, nudge or revive agents itself. Worker setup starts only its named Codex worker through the existing engine. The unblocking review only tickets the existing Concierge under the Autonomy policy ([docs/automatic-unblocking.md](docs/automatic-unblocking.md)). Swarm separation opens one swarm in the folder of a project that shared another's, logged with an Undo that moves it back ([docs/project-swarms.md](docs/project-swarms.md)). One narrow exception, which the host asked for so agents never get stuck on a usage limit (msg-01M9SK7RAMXYTNN0VZ47N2FD5W, msg-01M9SKNAF01PZZV2227R0FQA2Y): Yoke may move an agent paused on a usage limit to another signed-in account the same person owns, starting a replacement there when the swarm runtime can't move it in place; the old agent is retired only after its replacement has started, so a failed start leaves it paused where it was. It moves one agent at a time, never an agent another person owns and never onto a login that isn't the owner's, logs each move with the old and new account labels in `limit-moves.jsonl`, offers Move back for the latest one (a moved-back agent stays put until the person moves it again), and stops when global Stop is on (`src-tauri/src/limit_move.rs`). Yoke doesn't call model APIs.
+- Yoke is a viewer and a messenger. Agents run through the `kitchen`, `bd` and `ssh` CLIs already on the Mac, on the user's own agent logins. Outside the explicit worker-setup flow, the automatic unblocking review and automatic swarm separation, Yoke doesn't start, nudge or revive agents itself. Worker setup starts only its named Codex worker through the existing engine. The unblocking review only tickets the existing Concierge under the Autonomy policy ([docs/automatic-unblocking.md](docs/automatic-unblocking.md)). Swarm separation opens one swarm in the folder of a project that shared another's, logged with an Undo that moves it back ([docs/project-swarms.md](docs/project-swarms.md)). One narrow exception, which the host asked for so agents never get stuck on a usage limit (msg-01M9SK7RAMXYTNN0VZ47N2FD5W, msg-01M9SKNAF01PZZV2227R0FQA2Y): Yoke may move an agent paused on a usage limit, or one still running once its account reaches the switch threshold the host set in Settings (default 90%, or off), to another signed-in account the same person owns that is under 80% used (or under the threshold, when that is lower and Yoke makes the move on its own), starting a replacement there when the swarm runtime can't move it in place; the old agent is retired only after its replacement has started, so a failed start leaves it where it was. A running agent is never cut off mid-work: when only a replacement is possible, it moves only while it is idle with nothing queued, and a busy one waits for a later check. It moves one agent at a time, never an agent another person owns and never onto a login that isn't the owner's, logs each move with the old and new account labels in `limit-moves.jsonl`, offers Move back for the latest one (a moved-back agent stays put until the person moves it again), and stops when global Stop is on (`src-tauri/src/limit_move.rs`). Yoke doesn't call model APIs.
 - API-key agents (xAI's Grok, models through OpenRouter) are planned as swarm agents too, not as API calls from the app. A key is a secret: it goes in the Keychain or the agent runtime's own config, never in Yoke's plain files, logs, the UI, a room frame or a report.
 - Model-agnostic. No feature may work with only one vendor. Vendor-specific behavior stays behind the swarm runtime's boundary.
 - Before building a feature, ask whether frontier models or the vendors' own apps will ship it natively within a year. If yes, flag it in the plan instead of building it.
@@ -162,3 +163,31 @@ Evidence: commands run and their results
 Beads: IDs opened, closed or updated
 Decisions I made: reversible defaults taken without asking
 Concerns: what a reviewer should look at first
+
+<!-- BEGIN BEADS INTEGRATION v:1 profile:minimal hash:6ffdf896 -->
+<!-- BEGIN BEADS CODEX SETUP: generated by bd setup codex -->
+## Beads Issue Tracker
+
+Use Beads (`bd`) for durable task tracking in repositories that include it. Use the `beads` skill at `.agents/skills/beads/SKILL.md` (project install) or `~/.agents/skills/beads/SKILL.md` (global install) for Beads workflow guidance, then use the `bd` CLI for issue operations.
+
+### Quick Reference
+
+```bash
+bd ready                # Find available work
+bd show <id>            # View issue details
+bd update <id> --claim  # Claim work
+bd close <id>           # Complete work
+bd prime                # Refresh Beads context
+```
+
+### Rules
+
+- Use `bd` for all task tracking; do not create markdown TODO lists.
+- Run `bd prime` when Beads context is missing or stale. Codex 0.129.0+ can load Beads context automatically through native hooks; use `/hooks` to inspect or toggle them.
+- Keep durable project facts in Beads via `bd remember` rather than in per-tool memory files, which fragment across accounts; per-operator preferences belong in your harness's own memory.
+
+**Architecture in one line:** issues live in a local Dolt DB; sync uses `refs/dolt/data` on your git remote; `.beads/issues.jsonl` is a passive export. See https://github.com/gastownhall/beads/blob/main/docs/core-concepts/sync-concepts.md for details and anti-patterns.
+<!-- END BEADS CODEX SETUP -->
+
+This section is task-tracking help, generated by `bd setup`. Where it or `bd prime` differs from the rest of this file, this file wins: commits, pushes, pull requests and merges follow How we work above.
+<!-- END BEADS INTEGRATION -->

@@ -200,6 +200,26 @@ server.serve_forever()
             for item, handler in original.items():
                 signal.signal(item, handler)
 
+    def test_a_missing_pinned_chromium_names_the_matching_install_command(self):
+        missing = str(self.repo / "chromium-1228" / "chrome")
+        self.assertIn("npx playwright-core install chromium", ui.browser_hint(missing, {}))
+        Path(missing).parent.mkdir()
+        Path(missing).touch()
+        self.assertIsNone(ui.browser_hint(missing, {}))
+        # A browser the caller chose, or no playwright-core to ask, is left to the check.
+        self.assertIsNone(ui.browser_hint(str(self.repo / "absent"), {"CHROME": "/opt/chrome"}))
+        self.assertIsNone(ui.browser_hint(str(self.repo / "absent"), {"CHROME_PATH": "/opt/chrome"}))
+        self.assertIsNone(ui.browser_hint("", {}))
+
+    def test_asks_the_repos_playwright_core_for_its_chromium(self):
+        repo = Path(ui.__file__).resolve().parent.parent
+        if not (repo / "node_modules/playwright-core").exists():
+            self.skipTest("needs npm ci")
+        path = ui.chromium_path(repo)
+        self.assertTrue(Path(path).is_absolute(), path)
+        self.assertIn("chromium", path.lower())
+        self.assertEqual(ui.chromium_path(self.repo), "")
+
     def test_missing_check_or_nonpositive_deadlines_are_refused(self):
         with self.assertRaises(ValueError):
             ui.check(self.repo, [])

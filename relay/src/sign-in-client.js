@@ -1,3 +1,15 @@
+/** The name the first organization gets; the relay's OWN_ORG_NAME is the same. */
+const OWN_ORG_NAME = 'Yoke project';
+
+/** The oldest first organization the person runs, ties broken by id: the one the relay picks too. */
+function oldestOwn(memberships) {
+  const time = (o) => new Date(o.createdAt ?? 0).getTime() || 0;
+  return memberships
+    .filter((m) => m.role === 'org:admin' && m.organization?.name === OWN_ORG_NAME)
+    .map((m) => m.organization)
+    .sort((a, b) => time(a) - time(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0];
+}
+
 /** Prepare the first project organization before OAuth fixes its organization grants. */
 export async function ensureOrganization(clerk) {
   if (!clerk.user) throw new Error('not_signed_in');
@@ -5,7 +17,17 @@ export async function ensureOrganization(clerk) {
   const { data } = await clerk.user.getOrganizationMemberships({ pageSize: 2 });
   // Several memberships are chosen on OAuth consent, never by API result ordering.
   if (data.length > 1) return undefined;
-  const org = data[0]?.organization ?? await clerk.createOrganization({ name: 'Yoke project' });
+  let org = data[0]?.organization;
+  if (!org) {
+    const made = await clerk.createOrganization({ name: OWN_ORG_NAME });
+    // Clerk can't make this atomic, so two tabs can each make one. As a best effort, each tab reads
+    // the memberships again, settles on the oldest, and deletes its own if that isn't the oldest.
+    // The new organization already exists, so a failed reread or delete never fails sign-in.
+    const after = await clerk.user.getOrganizationMemberships({ pageSize: 100 }).then((r) => r.data, () => []);
+    const first = oldestOwn(after);
+    org = first && first.id !== made.id ? first : made;
+    if (org !== made) await Promise.resolve().then(() => made.destroy()).catch(() => {});
+  }
   await clerk.setActive({ organization: org.id });
   return org.id;
 }

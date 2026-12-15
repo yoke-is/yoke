@@ -194,8 +194,9 @@ export async function ownOrg(env: ClerkEnv, user: string): Promise<{ id: string;
         // The sign-in page's first team carries no mark, only its name.
         return meta?.yoke_owner === user || name === OWN_ORG_NAME ? [{ id: o.id, name, created: Number(o.created_at) || 0 }] : [];
       })
-      // Ties on id, so two callers always agree on which is first.
-      .sort((a, b) => a.created - b.created || a.id.localeCompare(b.id));
+      // Ties on id by plain code-point order, which no runtime's locale changes, so every
+      // caller, the sign-in page included, agrees on which is first.
+      .sort((a, b) => a.created - b.created || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   };
   const found = (await owned())[0];
   if (found) return { id: found.id, name: found.name };
