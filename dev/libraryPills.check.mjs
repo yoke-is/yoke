@@ -76,6 +76,22 @@ try {
   assert.equal(await gone.evaluate((el) => el.tagName), 'SPAN');
   await page.screenshot({ path: `${out}/5-removed-pill.png` });
 
+  // An item added after the list was read (another device, the core) isn't called removed:
+  // the pill reads the list again and finds it.
+  const added = await page.evaluate(async () => {
+    const app = await import('/src/app.ts');
+    return (await app.call('library_add', { id: app.state.selected, item: { kind: 'text', title: 'Added elsewhere', text: 'hello' } })).id;
+  });
+  await box.fill(`see lib-${added}`);
+  await box.press('Enter');
+  await page.locator('.msg .lib-pill', { hasText: 'Added elsewhere' }).waitFor();
+
+  // Only the card's head starts a drag, so preview controls keep the pointer.
+  await openLibrary();
+  await page.locator('main.library .lib-item').first().waitFor();
+  assert.equal(await page.locator('main.library .lib-item[draggable]').count(), 0);
+  assert.ok(await page.locator('main.library .lib-item-head[draggable=true]').count() > 0);
+
   assert.deepEqual(errors, []);
   console.log('ok');
 } finally {

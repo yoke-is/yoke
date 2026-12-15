@@ -32,3 +32,24 @@ export function withLibraryRef(draft: string, ref: string): string {
   const before = draft.replace(/[ \t]+$/, "");
   return before ? `${before}${/\n$/.test(before) ? "" : " "}${ref} ` : `${ref} `;
 }
+
+/** What a reference's pill can say about its item, from what the Library list holds. */
+export type RefState<T> =
+  | { kind: "found"; item: T }
+  /** The list is being read. */
+  | { kind: "loading" }
+  /** The list couldn't be read: the item may well be there. */
+  | { kind: "unknown" }
+  /** Not in a list read before the item could have been added: read it again first. */
+  | { kind: "recheck" }
+  | { kind: "removed" };
+
+/** `items` is the project's Library list, "loading", or "error"; `rechecked` says the list was
+ *  read again since this item was last missing from it. */
+export function refState<T extends { id: string }>(items: T[] | "loading" | "error", id: string, rechecked: boolean): RefState<T> {
+  if (items === "loading") return { kind: "loading" };
+  if (items === "error") return { kind: "unknown" };
+  const item = items.find((i) => i.id === id);
+  if (item) return { kind: "found", item };
+  return rechecked ? { kind: "removed" } : { kind: "recheck" };
+}
