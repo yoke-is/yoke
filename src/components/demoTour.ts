@@ -7,6 +7,14 @@ import type { Step } from "./releaseCaptures";
 const CARD_WIDTH = 220;
 /** A picture narrower than this has no room for a card beside its target: the card goes under it. */
 const NARROW = 400;
+/** The ring with its halo, the card's gap from the picture's edge, and some line between the two. */
+const CLEARANCE = 13 + 8 + 8;
+
+/** Whether the card goes under the picture: over it, it would cover what it points at, `y` percent down. */
+export function cardGoesBelow(picture: { width: number; height: number }, cardHeight: number, y: number): boolean {
+  const at = (y / 100) * picture.height;
+  return picture.width < NARROW || cardHeight + CLEARANCE > Math.max(at, picture.height - at);
+}
 
 export function demoTour(stage: HTMLElement, picture: HTMLElement, steps: readonly Step[], close: () => void) {
   const target = h("span", { class: "demo-target", "aria-hidden": "true" });
@@ -29,13 +37,11 @@ export function demoTour(stage: HTMLElement, picture: HTMLElement, steps: readon
 
   /** Places the card where it doesn't cover its target, then draws the line between them. */
   function place() {
-    const picture = region.getBoundingClientRect();
-    if (!stage.isConnected || !picture.width || !picture.height) return;
+    const area = region.getBoundingClientRect();
+    if (!stage.isConnected || !area.width || !area.height) return;
     // The card's width never depends on where it goes, so neither does whether it fits.
-    card.style.width = `${Math.min(CARD_WIDTH, picture.width - 16)}px`;
-    const at = (steps[index].y / 100) * picture.height;
-    const room = Math.max(at, picture.height - at) - 16;
-    stage.classList.toggle("card-below", picture.width < NARROW || card.offsetHeight > room);
+    card.style.width = `${Math.min(CARD_WIDTH, area.width - 16)}px`;
+    stage.classList.toggle("card-below", cardGoesBelow(area, card.offsetHeight, steps[index].y));
     const box = stage.getBoundingClientRect(), to = target.getBoundingClientRect(), from = card.getBoundingClientRect();
     const tx = to.left + to.width / 2, ty = to.top + to.height / 2;
     const sx = Math.max(from.left + 12, Math.min(tx, from.right - 12));

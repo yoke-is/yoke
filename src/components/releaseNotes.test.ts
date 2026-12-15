@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { WHATS_NEW_NOTES } from "../../dev/whatsNewFixture";
 import { DEMO_MARK, notesParts } from "../whatsNewLogic";
 import { BUNDLED_CAPTURES, type Captures } from "./releaseCaptures";
+import { cardGoesBelow } from "./demoTour";
 import { closeDemo, releaseNotes } from "./releaseNotes";
 import { DEMO_IDS, demo, sectionBanner } from "./whatsNewDemos";
 
@@ -182,6 +183,9 @@ describe("real release captures", () => {
     expect(missing).toEqual([]);
     const ids = BUNDLED_CAPTURES.images.map((i) => i.id);
     expect(new Set(ids).size).toBe(ids.length);
+    const within = (n: number) => n >= 0 && n <= 100;
+    const steps = BUNDLED_CAPTURES.images.flatMap((i) => i.steps ?? []);
+    expect(steps.filter((s) => !s.text.trim() || !within(s.x) || !within(s.y))).toEqual([]);
   });
 });
 
@@ -292,6 +296,14 @@ describe("a capture's step cards", () => {
     expect(zoom.querySelector(".demo-step-card")).toBeNull();
     expect(zoom.querySelector("img")?.getAttribute("src")).toBe("/plain.png");
     expect(document.activeElement).toBe(button("Close"));
+  });
+
+  it("puts the card under the picture when it would reach the ring, or the picture is narrow", () => {
+    const wide = { width: 480, height: 270 };
+    // Pointing at the middle leaves 135px on either side; the ring and the gaps take 29 of them.
+    expect([106, 107].map((card) => cardGoesBelow(wide, card, 50))).toEqual([false, true]);
+    expect([10, 90].map((y) => cardGoesBelow(wide, 200, y))).toEqual([false, false]);
+    expect(cardGoesBelow({ width: 340, height: 191 }, 40, 10)).toBe(true);
   });
 
   it("works where the browser has no ResizeObserver", () => {
