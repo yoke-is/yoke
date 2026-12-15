@@ -237,15 +237,15 @@ async function clockOut(p: Project, cook: string, shown: string, warned: boolean
 // The rename box survives re-renders (status refreshes) while it's open.
 let editing: { project: string; cook: string; form: HTMLFormElement } | null = null;
 
-/**
- * The name, a button that renames it: a name kept in Yoke (the Concierge's is
- * the project's, any other agent's its own); kitchen's name stays in the tooltip.
- */
 /** The role and model beside an open agent's name; the whole text on hover when it's cut short. */
 function roleText(text: string): HTMLElement {
   return h("span", { class: "role", title: text }, text);
 }
 
+/**
+ * The name, a button that renames it: a name kept in Yoke (the Concierge's is
+ * the project's, any other agent's its own); kitchen's name stays in the tooltip.
+ */
 function nameCell(p: Project, cook: string, shown: string, sous: boolean): HTMLElement {
   if (editing && editing.project === p.id && editing.cook === cook) return editing.form;
   const kitchen = shown === cook ? "" : `Agent name: ${cook}`;
