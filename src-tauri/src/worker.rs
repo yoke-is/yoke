@@ -2660,8 +2660,8 @@ printf '%s\n' "$!" > "$1/helper""#,
             .is_empty());
     }
     /// Run each newly written fake script once, with no arguments or input, so macOS's
-    /// first-run check of a new file isn't counted against a test's deadline. Each fake does
-    /// nothing in that case and exits 0.
+    /// first-run check of a new file isn't counted against a test's deadline. Each fake must
+    /// exit 0 in that case; the caller clears anything it logged.
     fn warm_scripts(scripts: &[&std::path::Path]) {
         for script in scripts {
             let status = std::process::Command::new(script)
