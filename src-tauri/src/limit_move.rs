@@ -241,6 +241,10 @@ pub trait Mover {
     fn switch_at(&self) -> Option<f64> {
         None
     }
+    /// Whether `m`'s agent, running when read, has work now that moving it would cut off.
+    fn got_work(&self, _m: &Move) -> Result<bool> {
+        Ok(false)
+    }
     /// Move one agent: kitchen's own move when it has one, else [`rehire`]. Returns the
     /// agent's new name when a replacement took over under one.
     fn apply(&self, m: &Move) -> Result<Option<String>>;
@@ -275,6 +279,10 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
     let Some(mv) = pick_at(&cooks, &accts, me.as_ref(), now, switch_at) else {
         return Ok(Outcome::Nothing);
     };
+    // Not a failed move, so nothing is logged and a later check tries again.
+    if mv.at_percent.is_some() && m.got_work(&mv)? {
+        return Ok(Outcome::Nothing);
+    }
     if m.stopped() {
         return Ok(Outcome::Stopped);
     }
@@ -620,6 +628,15 @@ impl Mover for Live<'_> {
         let accts =
             crate::spend::annotate(accounts::list(store, &self.b.cook_usage())?, self.stopped());
         Ok((cooks, accts, crate::owners::current(self.b)))
+    }
+
+    fn got_work(&self, m: &Move) -> Result<bool> {
+        let p = self.b.store().get_project(&m.project)?;
+        let k = self.b.kitchen_of(&p)?;
+        let st = self.b.status(&p)?;
+        Ok(!st.agents.iter().any(|a| {
+            a.name == m.cook && free_to_move(a, || has_kitchen_move(self.b, &k.host, &k.name))
+        }))
     }
 
     fn apply(&self, m: &Move) -> Result<Option<String>> {
@@ -1203,6 +1220,7 @@ mod tests {
     /// A Mover whose only agent is running on a 95% account.
     struct Running {
         switch_at: Option<f64>,
+        got_work: bool,
         applied: RefCell<Vec<Move>>,
     }
 
@@ -1223,6 +1241,9 @@ mod tests {
         fn switch_at(&self) -> Option<f64> {
             self.switch_at
         }
+        fn got_work(&self, _: &Move) -> Result<bool> {
+            Ok(self.got_work)
+        }
         fn apply(&self, m: &Move) -> Result<Option<String>> {
             self.applied.borrow_mut().push(m.clone());
             Ok(None)
@@ -1236,6 +1257,7 @@ mod tests {
     fn only_the_watcher_moves_running_agents_and_only_while_the_threshold_is_on() {
         let on = Running {
             switch_at: Some(90.0),
+            got_work: false,
             applied: RefCell::default(),
         };
         assert!(matches!(
@@ -1247,8 +1269,20 @@ mod tests {
             Outcome::Moved { .. }
         ));
         assert_eq!(on.applied.borrow()[0].at_percent, Some(95));
+        // It got a ticket since it was read: it stays, and the next check looks again.
+        let busy = Running {
+            switch_at: Some(90.0),
+            got_work: true,
+            applied: RefCell::default(),
+        };
+        assert!(matches!(
+            move_next(&busy, NOW, "auto").unwrap(),
+            Outcome::Nothing
+        ));
+        assert!(busy.applied.borrow().is_empty());
         let off = Running {
             switch_at: None,
+            got_work: false,
             applied: RefCell::default(),
         };
         assert!(matches!(

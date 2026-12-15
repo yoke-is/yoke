@@ -4595,6 +4595,11 @@ esac
             assert!(b.set_switch_at(bad).is_err(), "{bad}");
         }
         assert_eq!(b.config().switch_at(), None);
+        let by_hand = Config {
+            switch_at: Some(60),
+            ..Config::default()
+        };
+        assert_eq!(by_hand.switch_at(), Some(90));
         let file = b.store().dir().join("config.json");
         fs::remove_file(&file).unwrap();
         fs::create_dir(&file).unwrap();
