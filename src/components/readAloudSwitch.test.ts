@@ -235,6 +235,28 @@ describe("readAloudSwitch", () => {
     expect(toggle().getAttribute("aria-pressed")).toBe("true");
   });
 
+  it("drops the queued replies when the chat gives way to another view, and doesn't bring them back", async () => {
+    const { toggle, readNewReply, chatShown, chatHidden } = await load();
+    toggle().click();
+    await flush();
+    readNewReply("p:a@1", Date.now() + 1, "p:a#0", () => body("First."));
+    readNewReply("p:b@1", Date.now() + 2, "p:b#0", () => body("Second."));
+    await flush();
+    expect(spoken()).toHaveLength(1);
+    chatHidden();
+    finish(spoken()[0].id);
+    await flush();
+    expect(spoken().map((x) => x.text)).toEqual(["First."]);
+    // Back to the same chat: the reply queued before leaving stays unread.
+    chatShown("p", false);
+    readNewReply("p:b@1", Date.now() + 2, "p:b#0", () => body("Second."));
+    chatShown("p", true);
+    readNewReply("p:b@1", Date.now() + 2, "p:b#0", () => body("Second."));
+    await flush();
+    expect(spoken().map((x) => x.text)).toEqual(["First."]);
+    expect(toggle().getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("keeps the queued replies when the same project's chat is drawn again", async () => {
     const { toggle, readNewReply, chatShown } = await load();
     toggle().click();
