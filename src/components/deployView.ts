@@ -33,14 +33,14 @@ export function knightwatchSection(reviews: KnightwatchReview[]): HTMLElement | 
     h("h3", {}, "Knightwatch reviews"),
     h("p", {}, "Saved by the Knightwatch CLI on this project's Mac. The newest review of each pull request."),
     h("ul", {}, ...reviews.map(r => h("li", { "data-pr": String(r.pr) },
-      h("div", {}, h("strong", {}, `PR #${r.pr}`),
+      h("div", { class: "deploy-kw-head" }, h("strong", {}, `PR #${r.pr}`),
         h("span", { class: `deploy-kw-state ${r.stale ? "stale" : r.unchecked ? "unchecked" : r.state}` }, r.stale ? "Stale" : r.unchecked ? "Unchecked" : KW_LABEL[r.state])),
       h("p", {}, r.stale && r.current_head
         ? `${KW_LABEL[r.state]} at ${short(r.reviewed_sha)}, but the pull request is now at ${short(r.current_head)}. Needs a new review.`
         : r.unchecked
           ? `${KW_LABEL[r.state]} at ${short(r.reviewed_sha)}. Couldn't check whether the pull request has moved on since.`
           : [`Reviewed ${short(r.reviewed_sha)}`, r.at].filter(Boolean).join(" · ")),
-      !r.stale && r.state !== "approved" && r.probes.length ? h("div", {}, h("p", {}, "Blocking probes"), h("ul", { class: "deploy-kw-probes" }, ...r.probes.map(p => h("li", {}, p)))) : null,
+      !r.stale && r.state !== "approved" && r.probes.length ? h("div", {}, h("p", { class: "deploy-kw-probes-label" }, "Blocking probes"), h("ul", { class: "deploy-kw-probes" }, ...r.probes.map(p => h("li", {}, p)))) : null,
       !r.stale && r.state !== "approved" && !r.probes.length ? h("p", {}, r.reasons.join(" ")) : null,
     ))));
 }
