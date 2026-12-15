@@ -375,9 +375,10 @@ export class CreditAccount extends DurableObject {
     else await this.ctx.storage.delete("deploys_blocked");
   }
 
-  /** Forgets this person's deploy count, live list and block, once their previews are down. */
+  /** Forgets this person's deploy count and live list, once their previews are down. A block
+   * stays: a deleted account's ids aren't reused, and it stops a still-valid token deploying. */
   async clearDeploys(): Promise<void> {
-    await this.ctx.storage.delete(["deploys_today", "deploys_live", "deploys_blocked"]);
+    await this.ctx.storage.delete(["deploys_today", "deploys_live"]);
   }
 
   async deployBlocked(): Promise<boolean> {
