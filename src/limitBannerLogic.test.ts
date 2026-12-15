@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AccountView } from "./accounts";
+import limitPauseCases from "./limitPauseCases.json";
 import { limitBanner, movedLine, moveProblem, pauseBanner, worstWindow } from "./limitBannerLogic";
 
 const NOW = 1_000_000;
@@ -146,14 +147,11 @@ describe("pauseBanner", () => {
 
   it("counts only limit errors as limit pauses: a spend or billing limit, not another error that mentions a limit", () => {
     const main = [acct("claude-default", "Main", [["5h", 6]])];
-    expect(pauseBanner(main, [{ paused: "invalid_request: input length and max_tokens exceed context limit" }], NOW)).toBeNull();
-    expect(pauseBanner(main, [{ paused: "server_error: rate limiter unavailable" }], NOW)).toBeNull();
-    expect(pauseBanner(main, [{ paused: "billing_error: Your credit balance is too low" }], NOW)!.text).toMatch(/^Agents paused: “Main” hit its limit\./);
-    expect(pauseBanner(main, [{ paused: '{"kind":"rate_limit"}' }], NOW)).not.toBeNull();
+    for (const paused of limitPauseCases.limit) expect(pauseBanner(main, [{ paused }], NOW)?.text, paused).toMatch(/^Agents paused: “Main” hit its limit\./);
+    for (const paused of limitPauseCases.notLimit) expect(pauseBanner(main, [{ paused, backend: "claude" }], NOW), paused).toBeNull();
     const codex = (said: string) => `${said}\nCodex error: {"message":"You've hit your usage limit. Try again at 3:00 PM."}`;
     expect(pauseBanner([], [{ paused: codex("Done."), backend: "codex" }], NOW)).not.toBeNull();
     expect(pauseBanner([], [{ paused: 'Fixed the usage limit banner.\nCodex error: {"message":"stream disconnected"}', backend: "codex" }], NOW)).toBeNull();
-    expect(pauseBanner([], [{ paused: "You've hit your usage limit.", backend: "claude" }], NOW)).toBeNull();
   });
 
   it("names a remote kitchen's own login, never this Mac's, for a cook with no saved account", () => {
