@@ -1,13 +1,13 @@
 /* A long paste as a pill, in the message box and in the thread, and the dialog that shows all of it. */
 .paste-strip { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px 0; }
-.paste-pill { display: inline-flex; align-items: center; gap: 2px; max-width: 320px; border-radius: 6px; background: var(--white); box-shadow: inset 0 0 0 1px var(--rule); color: var(--ink); }
+.paste-pill { display: inline-flex; align-items: center; gap: 2px; min-width: 0; max-width: min(320px, 100%); border-radius: 6px; background: var(--white); box-shadow: inset 0 0 0 1px var(--rule); color: var(--ink); }
 .paste-pill:hover { box-shadow: inset 0 0 0 1px var(--side-sel); background: var(--side); }
 .paste-pill .attach-x { margin-right: 4px; flex: none; }
 .paste-open { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 8px 6px 9px; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .paste-open:focus-visible { outline: 2px solid var(--amber); outline-offset: 1px; }
 .paste-open > .icon { flex: none; color: var(--muted); }
 .paste-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
-.paste-title { font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+.paste-title { overflow: hidden; text-overflow: ellipsis; font-size: 12.5px; font-weight: 600; white-space: nowrap; }
 .paste-lines { font-weight: 400; color: var(--muted); }
 .paste-start { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted); }
 
