@@ -367,7 +367,7 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
   const section = (ic: Parameters<typeof icon>[0], title: string, ...body: (Node | string | null)[]) =>
     h("section", { class: "share-card" }, h("h3", {}, icon(ic), title), ...body);
   if (r.cut_off) {
-    return h("div", { class: "room" }, "Yoke can't confirm this project's sharing is yours with the account you're signed in as, so guests can't reach it. Check you're signed in as the person who shared it, then reopen Yoke; if you are, use Report a problem.");
+    return h("div", { class: "room" }, "Guests can't reach this project: sharing doesn't recognize your signed-in account. Sign in as whoever shared it and reopen Yoke; if that's you, use Report a problem.");
   }
   return h(
     "div",

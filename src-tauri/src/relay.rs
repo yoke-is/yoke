@@ -248,7 +248,7 @@ pub fn create(base: &str, token: &Token, org: &str) -> Result<String, String> {
 /// The relay's 403 `not_member`, in words: the signed-in account isn't the owner the relay has
 /// for this project's sharing (a room made under the old team rules, or another sign-in).
 pub const NOT_MEMBER: &str =
-    "Yoke can't confirm this project's sharing is yours with the account you're signed in as. Check you're signed in as the person who shared it; if you are, use Report a problem.";
+    "Sharing for this project doesn't recognize your signed-in account. Sign in as whoever shared it; if that's you, use Report a problem.";
 
 /// The organization the signed-in person owns, which the relay makes (with them as its admin)
 /// when they own none.
