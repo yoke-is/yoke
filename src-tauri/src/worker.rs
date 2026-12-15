@@ -2341,10 +2341,7 @@ printf '%s\n' "$!" > "$1/helper""#,
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
         // macOS checks a newly written script the first time it runs, which can take over a
         // second under load; run it once (it exits at once without TEST_PID_FILE) before timing.
-        assert!(std::process::Command::new(&claude)
-            .status()
-            .unwrap()
-            .success());
+        warm_scripts(&[&claude]);
         // Arm the fixture deadline only after its fake CLI reports starting, independent of scheduling delay.
         let shell = include_str!("worker/supervisor-login.sh");
         let js = shell
@@ -2663,15 +2660,18 @@ printf '%s\n' "$!" > "$1/helper""#,
             .is_empty());
     }
     /// Run each newly written fake script once, with no arguments or input, so macOS's
-    /// first-run check of a new file isn't counted against a test's deadline.
+    /// first-run check of a new file isn't counted against a test's deadline. Each fake does
+    /// nothing in that case and exits 0.
     fn warm_scripts(scripts: &[&std::path::Path]) {
         for script in scripts {
-            std::process::Command::new(script)
+            let status = std::process::Command::new(script)
+                .env_remove("TEST_PID_FILE")
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .status()
                 .unwrap();
+            assert!(status.success(), "{script:?} warm-up: {status}");
         }
     }
     #[test]
@@ -2744,6 +2744,7 @@ esac
                 &dir.path().join("kitchen"),
                 &bin.join("node"),
             ]);
+            assert!(!engine.exists() && !registered.exists() && !cook.exists());
             let b = Arc::new(bridge);
             let stop = Arc::new(crate::stop::Stop::load(dir.path()));
             let stopper = if mode == "stopped" {
