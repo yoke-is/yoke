@@ -2,7 +2,7 @@ import { env } from "cloudflare:test";
 import { importPKCS8, SignJWT } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
-import { MAX_BODY_BYTES, MAX_BUNDLE_BYTES, MAX_FILES, parseBundle, scriptName } from "../src/deploy";
+import { MAX_BODY_BYTES, MAX_BUNDLE_BYTES, MAX_FILES, extension, parseBundle, scriptName, typeOf } from "../src/deploy";
 
 const API = "https://cf.test/client/v4";
 const ACCOUNT = "acct123";
@@ -157,7 +157,14 @@ describe("POST /api/deploys/<project>", () => {
     expect("error" in (await parseBundle(site([{ path: "/a.bin", data: half }])))).toBe(false);
   });
 
+  it("types each file by its last segment's extension, and nothing else", () => {
+    expect([extension("/a/b.HTML"), extension("/v1.2/readme"), extension("/assets.d/LICENSE"), extension("/x.tar.gz")]).toEqual(["HTML", "", "", "gz"]);
+    expect([typeOf("HTML"), typeOf("css"), typeOf(""), typeOf("unknown")]).toEqual(["text/html", "text/css", "application/octet-stream", "application/octet-stream"]);
+    for (const inherited of ["constructor", "toString", "valueOf", "__proto__"]) expect(typeOf(inherited)).toBe("application/octet-stream");
+  });
+
   it("refuses an oversized or unsized body before reading it", async () => {
+    expect((await call("POST", "p", site(), bearer, "-1")).status).toBe(411);
     expect((await call("POST", "p", site(), bearer, String(MAX_BODY_BYTES + 1))).status).toBe(413);
     expect((await call("POST", "p", site(), bearer, null)).status).toBe(411);
     expect(calls).toEqual([]);
