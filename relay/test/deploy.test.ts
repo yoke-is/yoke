@@ -165,7 +165,7 @@ describe("POST /api/deploys/<project>", () => {
     during = null;
     scanAnswer = { message: "no id" };
     expect((await call("POST", "p", site())).status).toBe(200);
-    expect(error).toHaveBeenLastCalledWith("deploy scan refused", "HTTP 200");
+    expect(error).toHaveBeenLastCalledWith("deploy scan answered without an id");
   });
 
   it("publishes the preview even when the scan is refused", async () => {

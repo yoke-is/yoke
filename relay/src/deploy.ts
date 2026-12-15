@@ -187,6 +187,7 @@ async function scanPreview(env: DeployEnv, url: string): Promise<void> {
     });
     const body = await res.json<{ uuid?: string }>().catch(() => null);
     if (res.ok && body?.uuid) console.log("deploy scan submitted", JSON.stringify({ url, scan: body.uuid }));
+    else if (res.ok) console.error("deploy scan answered without an id");
     else console.error("deploy scan refused", `HTTP ${res.status}`);
   } catch (e) {
     console.error("deploy scan failed", e instanceof Error ? e.name : "error");

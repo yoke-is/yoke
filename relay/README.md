@@ -329,7 +329,7 @@ subdomain. Only staging serves this route; production has no `/api/deploys` rout
   URL Scanner to scan the preview's address, unlisted (after the response, through the Worker's
   `waitUntil`, so it never slows the deploy), and logs `deploy scan submitted
   {"url":…,"scan":…}`, the id an operator reads the report by. A refused, failed or slow (over
-  5 s) scan is only logged (`deploy scan refused` / `deploy scan failed`); the deploy still
+  5 s) scan is only logged (`deploy scan refused`, `deploy scan failed` or `deploy scan answered without an id`); the deploy still
   answers 200.
 - Configure all four as Worker secrets, for example
   `CLOUDFLARE_API_TOKEN='op://Yoke/Yoke Cloudflare API Token/credential' yoke-op run -- npx wrangler secret put DEPLOY_ENABLED --env=""`.
