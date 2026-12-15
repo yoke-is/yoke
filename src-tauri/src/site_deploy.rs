@@ -43,7 +43,8 @@ pub fn site_dir(folder: &Path) -> Option<PathBuf> {
 }
 
 /// Left out of every site, by name: private keys, certificates, keystores, password databases,
-/// SSH keys and files named as secrets or credentials. Anything else in the site folder is sent.
+/// SSH keys, files named as secrets or credentials, and source maps (which can carry the
+/// project's source). Anything else in the site folder is sent.
 fn secret(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     let stem = lower.split('.').next().unwrap_or("");
@@ -56,6 +57,7 @@ fn secret(name: &str) -> bool {
         ".jks",
         ".keystore",
         ".kdbx",
+        ".map",
     ]
     .iter()
     .any(|e| lower.ends_with(e))
@@ -119,6 +121,10 @@ pub fn bundle(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
             }
             if kind.is_dir() {
                 stack.push(path);
+                continue;
+            }
+            // Pipes, sockets and devices aren't site files, and reading a pipe would wait forever.
+            if !kind.is_file() {
                 continue;
             }
             let rel = path.strip_prefix(dir).unwrap_or(&path);
@@ -477,10 +483,17 @@ mod tests {
             ("env.production", "X=1"),
             ("environment.html", "kept"),
             ("env.js", "kept"),
+            ("assets/app.js.map", "{}"),
             ("node_modules/x/index.js", "x"),
         ]);
         #[cfg(unix)]
         std::os::unix::fs::symlink("/etc/hosts", d.path().join("hosts")).unwrap();
+        #[cfg(unix)]
+        assert!(std::process::Command::new("mkfifo")
+            .arg(d.path().join("pipe"))
+            .status()
+            .unwrap()
+            .success());
         let files = bundle(d.path()).unwrap();
         let paths: Vec<_> = files.iter().map(|f| f.0.as_str()).collect();
         assert_eq!(
