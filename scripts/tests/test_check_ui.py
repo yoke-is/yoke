@@ -227,18 +227,20 @@ server.serve_forever()
         git("add", "server.py", "page.txt")
         git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
         (self.repo / "page.txt").write_text("new")
-        leftovers = lambda: sorted(Path(tempfile.gettempdir()).glob("check-ui-base-*"))
-        before = leftovers()
         code = ('import os,urllib.request; from pathlib import Path; tag=os.environ["SHOT_TAG"]; '
                 'Path(tag).write_bytes(urllib.request.urlopen(os.environ["YOKE_MOCK_URL"].replace("/dev/mock.html","/page.txt"),timeout=2).read()); '
                 'raise SystemExit(3 if tag == "before" else 0)')
-        result = ui.compare(self.repo, [sys.executable, "-c", code], "HEAD", port=self.port,
-                            server_command=self.command, startup_timeout=5)
+        # Its own temporary root, so other runs' folders can't hide a leftover.
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        with patch.object(ui.tempfile, "tempdir", scratch.name):
+            result = ui.compare(self.repo, [sys.executable, "-c", code], "HEAD", port=self.port,
+                                server_command=self.command, startup_timeout=5)
         # The after run's status is the result: a before run may fail where the change is missing.
         self.assertEqual(result, 0)
         self.assertEqual((self.repo / "after").read_text(), "new")
         self.assertEqual((self.repo / "before").read_text(), "old")
-        self.assertEqual(leftovers(), before)
+        self.assertEqual(list(Path(scratch.name).glob("check-ui-base-*")), [])
         self.assert_server_gone()
 
     def test_an_unknown_base_runs_nothing(self):
