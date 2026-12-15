@@ -352,6 +352,11 @@ pub const ASK_WAIT: Duration = Duration::from_secs(20);
 /// How long a Library ask waits with no part of the host's answer coming in.
 const LIBRARY_QUIET: Duration = Duration::from_secs(30);
 
+/// Why a Library ask ended with the host online but silent: a part lost, or a host's Yoke
+/// from before guests could see the Library.
+const LIBRARY_NO_ANSWER: &str =
+    "The host's Yoke didn't answer. It has to be open, online and up to date; try again.";
+
 /// Why a guest's Library can't be shown or added to.
 const LIBRARY_OFFLINE: &str =
     "The host's Yoke has to be open and online to show its Library; try again.";
@@ -1552,7 +1557,7 @@ impl Guest {
             let heard = self.with(id, |r| r.library_seen)?.filter(|&t| t > start);
             if heard.unwrap_or(start).elapsed() >= LIBRARY_QUIET {
                 let _ = self.with(id, |r| r.forget_library(&req));
-                return Err(LIBRARY_OFFLINE.into());
+                return Err(LIBRARY_NO_ANSWER.into());
             }
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -2282,6 +2287,50 @@ mod tests {
             assert!(h.on_frame(f, &sous, &collab).is_empty());
         }
         assert!(g.library_answer(&req).is_none());
+    }
+
+    #[test]
+    fn a_library_wait_ends_when_the_socket_drops_and_strangers_answers_are_ignored() {
+        use crate::library_room::{seal, Ask, Reply};
+        let d = tempfile::tempdir().unwrap();
+        let (h, mut g) = pair(d.path());
+        g.hello(true, None, Some(RoomRole::Owner));
+        for f in relayed(vec![h.presence()], HOST, &mut 0) {
+            g.on_frame(f, Instant::now());
+        }
+        let req = g.queue_library(&Ask::List {}, &[]).unwrap();
+        // An answer to someone else's ask, from the host: not kept.
+        let other = seal(
+            &g.key,
+            Sender::Host,
+            &g.j.room,
+            "other",
+            &Reply::Items { items: vec![] },
+            &[],
+        )
+        .unwrap();
+        for f in relayed(other, HOST, &mut 0) {
+            g.on_frame(f, Instant::now());
+        }
+        assert!(g.library_answer("other").is_none());
+        // One claiming to answer ours but sent by another guest: not the host's, so not read.
+        let forged = seal(
+            &g.key,
+            Sender::Host,
+            &g.j.room,
+            &req,
+            &Reply::Items { items: vec![] },
+            &[],
+        )
+        .unwrap();
+        for f in relayed(forged, "m2", &mut 0) {
+            g.on_frame(f, Instant::now());
+        }
+        assert!(g.library_answer(&req).is_none());
+        // The socket goes: the wait ends at once, and nothing queued is sent later.
+        g.disconnected();
+        assert_eq!(g.library_answer(&req), Some(Err(LIBRARY_OFFLINE.into())));
+        assert!(g.take_canvas_out().is_empty());
     }
 
     #[test]
