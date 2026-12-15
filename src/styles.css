@@ -127,11 +127,12 @@ input, select { font: inherit; color: inherit; }
 .app-bar h1 { font: 600 15px/1 var(--display); margin: 0; white-space: nowrap; flex-shrink: 0; max-width: 28%; overflow: hidden; text-overflow: ellipsis; }
 .app-bar .meta { color: var(--faint); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .app-bar .spacer { flex: 1; }
-/* A narrower bar drops the action buttons' words first, then the view tabs' words; each keeps its
-   name in its label and tooltip. */
+/* A narrower bar drops the action buttons' words first, then the emergency Stop's word (kept as long
+   as the bar has room for it), then the view tabs' words; each keeps its name in its label and tooltip. */
 .app-bar { container: app-bar / inline-size; }
-@container app-bar (max-width: 880px) { .app-bar .bar-act .bar-word { display: none; } }
-@container app-bar (max-width: 700px) { .view-toggle .view-word { display: none; } }
+@container app-bar (max-width: 930px) { .app-bar .bar-act:not(.stop-act) .bar-word { display: none; } .app-bar .view-toggle button { padding-inline: 7px; } }
+@container app-bar (max-width: 730px) { .app-bar .stop-act .bar-word { display: none; } }
+@container app-bar (max-width: 720px) { .view-toggle .view-word { display: none; } }
 .modes { display: inline-flex; padding: 2px; border-radius: var(--radius-control); background: rgba(21, 20, 15, 0.06); }
 .modes button { white-space: nowrap; padding: 4px 14px; border-radius: var(--radius-chip); font-weight: 500; color: var(--muted); }
 .view-toggle button { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; }
@@ -142,6 +143,7 @@ input, select { font: inherit; color: inherit; }
 .needs-you-review { display: flex; align-items: center; gap: 6px; }
 .needs-you-review button { padding: 4px 9px; border: 1px solid var(--rule); border-radius: 6px; background: transparent; font-size: 12px; white-space: nowrap; }
 .needs-you-review .review-needs-you { border-color: var(--bad, #a61b1b); color: var(--bad, #a61b1b); font-weight: 600; }
+@container app-bar (max-width: 1180px) { .needs-you-review .needs-words { display: none; } .needs-you-review .review-needs-you { min-width: 26px; } }
 .needs-you-review .review-step { display: inline-flex; padding: 3px 5px; }
 .needs-you-review button:disabled { opacity: .5; cursor: default; }
 .needs-you-review .review-position { font-size: 12px; color: var(--muted); white-space: nowrap; }
@@ -307,6 +309,11 @@ input, select { font: inherit; color: inherit; }
 .msg .listen-button.on::before { -webkit-mask-image: var(--listen-stop-icon); mask-image: var(--listen-stop-icon); }
 .msg .listen-button:hover { color: var(--ink); background: var(--side); }
 .msg:hover > .who .listen-button, .msg .listen-button:focus-visible, .msg .listen-button.on { opacity: 1; }
+/* Follow-along while a reply is read aloud: the word being said, and a faint tint on what was said. */
+::highlight(speaking) { background-color: rgba(255, 196, 0, 0.45); color: var(--ink); }
+::highlight(spoken) { background-color: rgba(21, 20, 15, 0.05); }
+/* Where the Highlight API is missing, the paragraph being read is outlined instead. */
+.speaking-block { outline: 2px solid rgba(255, 196, 0, 0.6); outline-offset: 2px; border-radius: var(--radius-chip); }
 .msg .listen-button.on { color: var(--ink); }
 .msg .listen-button:hover::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 2px 6px; border-radius: 4px; background: var(--ink); color: #fff; font: 11px/1.4 var(--text); white-space: nowrap; pointer-events: none; }
 .msg .listen-notice { color: var(--muted); font-size: 11.5px; }
@@ -586,6 +593,17 @@ button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--sid
 .message-image img { display: block; max-width: 100%; width: auto; max-height: 240px; object-fit: contain; }
 .message-image.loading img, .message-image.missing img { background: var(--rule); }
 .message-image:not(.sized).loading img, .message-image:not(.sized).missing img { width: 240px; height: 160px; }
+/* Feedback on an image: its toolbar sits over the image's top corner, shown on hover or keyboard focus. */
+.message-media:has(> .image-feedback) { position: relative; width: fit-content; max-width: 100%; }
+.image-tools { position: absolute; top: 6px; right: 6px; display: flex; gap: 2px; padding: 2px; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); opacity: 0; pointer-events: none; }
+.message-media:hover .image-tools, .image-tools:focus-within { opacity: 1; pointer-events: auto; }
+.image-tool { display: inline-grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--ink); cursor: pointer; }
+.image-tool:hover { background: var(--side-hover); }
+.image-tool[aria-pressed="true"] { background: var(--amber); }
+.image-tool:disabled { cursor: default; opacity: 0.5; }
+.image-reactions { display: inline-flex; align-items: center; gap: 4px; margin-top: 5px; padding: 1px 6px; border-radius: 4px; background: var(--side); color: var(--ink); font-size: 12px; font-variant-numeric: tabular-nums; }
+.image-reactions .icon + span { margin-right: 4px; }
+.image-reactions span:last-child { margin-right: 0; }
 .image-scrim { position: fixed; inset: 0; z-index: 10000; display: grid; place-items: center; background: #15140fcc; padding: 24px; }
 .image-dialog { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; max-width: 100%; max-height: 100%; }
 .image-dialog img { max-width: 100%; max-height: calc(100vh - 100px); object-fit: contain; border-radius: 6px; background: white; }

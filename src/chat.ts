@@ -205,11 +205,12 @@ export async function loadThreads(projects: Project[]) {
 
 /**
  * Send in `p`'s thread, to whoever the text @-mentions (default: p's chief of
- * staff). `context` (a selection's block) goes ahead of the text.
+ * staff). `context` (a selection's block) goes ahead of the text. With `help` false, an open Help
+ * conversation doesn't take the text (a reaction is for the Concierge, whatever was asked last).
  */
-export async function sendMessage(p: Project, text: string, context?: string): Promise<boolean> {
-  if (isBareHelp(text)) return startHelp(p);
-  text = continueHelp(text, threadTurns(p.id));
+export async function sendMessage(p: Project, text: string, context?: string, help = true): Promise<boolean> {
+  if (help && isBareHelp(text)) return startHelp(p);
+  if (help) text = continueHelp(text, threadTurns(p.id));
   // A guest's message goes to the room's own sous, whatever it @-mentions.
   if (state.role === "guest") return sendTo(p, p.id, text, context);
   const cooks = projectCooks(p);
