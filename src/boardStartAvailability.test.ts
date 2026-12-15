@@ -32,7 +32,7 @@ async function setup(over = {}, working = false) {
 
 it("explains current agent availability beside an unassigned task's start control", async () => {
   const { el } = await setup();
-  const assignee = [...el.querySelectorAll("dt")].find((dt) => dt.textContent === "Assignee")!.nextElementSibling!;
+  const assignee = el.querySelector(".task-assignee")!;
   expect(assignee.querySelector(".start-availability")?.textContent).toContain("All agents are busy");
 });
 
