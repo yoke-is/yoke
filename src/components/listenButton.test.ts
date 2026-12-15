@@ -313,13 +313,16 @@ describe("listenButton", () => {
     voicePreview()!(null, 1);
     await flush();
     await flush();
-    expect(document.querySelector('[role="status"]')?.textContent).toBe("Everything is stopped. Resume to preview a voice.");
-    // Seen too, not only heard: the live region is hidden.
+    expect(document.querySelector('.visually-hidden[role="status"]')?.textContent).toBe("Everything is stopped. Resume to preview a voice.");
+    // Seen too, not only heard: the live region is hidden. The toast doesn't say it a second time.
     expect(document.querySelector(".toast")?.textContent).toBe("Everything is stopped. Resume to preview a voice.");
+    expect(document.querySelectorAll('[role="status"]')).toHaveLength(1);
+    expect(document.querySelector(".toast")?.getAttribute("aria-hidden")).toBe("true");
     // Pressed again, the same refusal is announced again.
     voicePreview()!(null, 1);
     await flush();
     await flush();
-    expect(document.querySelector('[role="status"]')?.textContent).toBe("Everything is stopped. Resume to preview a voice.\u00a0");
+    expect(document.querySelector('.visually-hidden[role="status"]')?.textContent).toBe("Everything is stopped. Resume to preview a voice.\u00a0");
+    expect(document.querySelectorAll(".toast")).toHaveLength(1);
   });
 });
