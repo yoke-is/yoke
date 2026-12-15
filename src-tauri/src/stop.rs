@@ -945,6 +945,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("memory_read", "update Memory"),
     ("tts_charge", "read a reply aloud"),
     ("tts_speak", "read a reply aloud"),
+    ("tts_preview", "preview a voice"),
     ("update_check", "check for updates"),
     ("setup_install", "install setup tools"),
     ("account_add", "sign in an account"),
