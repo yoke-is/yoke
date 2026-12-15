@@ -21,7 +21,6 @@ pub const REOPEN_FILE: &str = "reopening.json";
 /// always keep running; agents stop with their kitchens, each shown in `StopState::kitchens`.
 pub const STILL_RUNNING: &[&str] = &["Terminals"];
 
-/// How long one kitchen gets to suspend before it counts as unreachable.
 use std::time::Duration;
 
 /// How long Resume waits before each new try at reopening a kitchen whose Mac couldn't be
@@ -34,6 +33,7 @@ const REOPEN_WAITS: [Duration; 4] = [
     Duration::from_secs(120),
 ];
 
+/// How long one kitchen gets to suspend before it counts as unreachable.
 pub const SUSPEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// What saved the stop: a key (⌘. in the window or ⌃⌥⌘. anywhere), the button, the menu, or
@@ -329,7 +329,9 @@ impl Stop {
 
     /// `kitchen open --resume` on `e`. With `patient`, a Mac that couldn't be reached is tried
     /// again after each of `reopen_waits`, until it answers or everything is stopped. Only
-    /// "couldn't reach" is retried: ssh never connected, so nothing ran on that Mac.
+    /// "couldn't reach" is retried, and not an unconfirmed host key, which waits on a person.
+    /// That is ssh's own failure (exit 255): usually it never connected, but a connection that
+    /// dropped mid-command ends the same way, so a retry may ask a kitchen to open again.
     fn reopen_one(&self, k: &dyn Kitchens, e: &KitchenStop, patient: bool) -> Result<(), String> {
         let waits = if patient {
             self.reopen_waits.lock().unwrap().clone()
@@ -339,7 +341,9 @@ impl Stop {
         let mut waits = waits.into_iter();
         loop {
             match k.reopen(&e.kitchen(), e.id.as_deref()) {
-                Err(err @ BridgeError::Unreachable(_)) => {
+                Err(err @ BridgeError::Unreachable(_))
+                    if !crate::bridge::host_key_unconfirmed_error(&err) =>
+                {
                     let Some(wait) = waits.next() else {
                         return Err(err.to_string());
                     };
@@ -1622,6 +1626,8 @@ mod tests {
         refuse_reopen: Mutex<Vec<String>>,
         /// How many reopens in a row fail as if ssh couldn't find the Mac.
         unresolved_reopens: Mutex<usize>,
+        /// When set, reopens fail on a host key nobody has confirmed.
+        unconfirmed_key: Mutex<bool>,
         /// When set, suspend panics.
         panic: Mutex<bool>,
         /// When set, finding the project kitchens panics.
@@ -1721,6 +1727,13 @@ mod tests {
                 return Err(BridgeError::Failed(format!(
                     "kitchen open on {}: no such folder",
                     k.host
+                )));
+            }
+            if *self.unconfirmed_key.lock().unwrap() {
+                return Err(BridgeError::Unreachable(format!(
+                    "{}: {}",
+                    k.host,
+                    crate::bridge::host_key_unconfirmed(&k.host, &k.host, None)
                 )));
             }
             {
@@ -2376,6 +2389,27 @@ mod tests {
         });
         assert!(pressed.elapsed() < Duration::from_secs(5));
         assert_eq!(fake.calls().len(), 1, "no retry after the stop");
+    }
+
+    #[test]
+    fn an_unconfirmed_host_key_is_named_without_waiting() {
+        let fake = Arc::new(Fake::with(
+            &[("imac", "yoke")],
+            &[("imac", vec![info("k1", "yoke", true)])],
+        ));
+        *fake.unconfirmed_key.lock().unwrap() = true;
+        let d = tempfile::tempdir().unwrap();
+        let s = stop_with(d.path(), &fake);
+        s.set_reopen_waits(&[Duration::from_secs(600)]);
+        s.stop("key");
+        until("every kitchen answered", || s.state().settled);
+        fake.calls.lock().unwrap().clear();
+        s.resume(&[]).unwrap();
+        until("the reopen ran", || {
+            !s.state().not_reopened.is_empty() && s.kitchen_turn_free()
+        });
+        assert_eq!(fake.calls().len(), 1);
+        assert!(s.state().not_reopened[0].contains("accept its key"));
     }
 
     #[test]

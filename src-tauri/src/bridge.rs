@@ -2121,14 +2121,22 @@ fn ssh_name_not_found(host: &str, stderr: &str) -> bool {
 
 /// What to do when ssh refuses a Mac whose key this Mac hasn't saved, or saved differently:
 /// the person confirms it once, by the same address and key name Yoke checks it by.
-fn host_key_unconfirmed(host: &str, address: &str, alias: Option<&str>) -> String {
+/// What `host_key_unconfirmed` says, for telling that failure apart from the rest.
+const HOST_KEY_UNCONFIRMED: &str = "Yoke couldn't confirm that the Mac answering is the one";
+
+/// `e` is ssh refusing a Mac whose host key nobody has confirmed: only a person can fix it.
+pub(crate) fn host_key_unconfirmed_error(e: &BridgeError) -> bool {
+    matches!(e, BridgeError::Unreachable(d) if d.contains(HOST_KEY_UNCONFIRMED))
+}
+
+pub(crate) fn host_key_unconfirmed(host: &str, address: &str, alias: Option<&str>) -> String {
     let command = match alias {
         Some(alias) => format!("ssh -o HostKeyAlias={alias} {address}"),
         None => format!("ssh {address}"),
     };
     format!(
-        "Yoke couldn't confirm that the Mac answering is the one this Mac knows as {}. If it \
-         is, connect once in Terminal with `{command}` and accept its key, then try again.",
+        "{HOST_KEY_UNCONFIRMED} this Mac knows as {}. If it is, connect once in Terminal with \
+         `{command}` and accept its key, then try again.",
         ssh_hostname(host)
     )
 }
