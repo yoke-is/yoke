@@ -1067,14 +1067,18 @@ impl KitchenBridge {
     fn list_kitchens_by(&self, host: &str, budget: Duration) -> Result<Vec<KitchenInfo>> {
         let deadline = Instant::now() + budget;
         let left = || deadline.saturating_duration_since(Instant::now());
-        self.tools_within(host, left().min(RESOLVE_TIMEOUT))?;
-        let left = left();
-        if left.is_zero() {
+        let tools = self.tools_within(host, left().min(RESOLVE_TIMEOUT))?;
+        // The listing would look again for a missing tool, with a deadline of its own.
+        if host != LOCAL && tools.kitchen.is_none() {
+            return Err(BridgeError::MissingTool(format!("kitchen on {host}")));
+        }
+        let remaining = left();
+        if remaining.is_zero() {
             return Err(BridgeError::Timeout(format!(
                 "{host}: finding its tools used the time to list its swarms"
             )));
         }
-        self.list_kitchens_within(host, left)
+        self.list_kitchens_within(host, remaining)
     }
 
     /// Plan usage that the cooks of this Mac's running kitchens report, as `(account, rate_limits)`:
@@ -3192,6 +3196,11 @@ host="$1"
 if [ "$host" = down ]; then echo "ssh: connect to host down: timed out" >&2; exit 255; fi
 # Hosts named slow… never answer, like a Mac that's asleep or on a bad link.
 case "$host" in slow*) exec sleep 60 ;; esac
+# Answers once, with no tools, and never again.
+if [ "$host" = bare ]; then
+  [ -e {home}/bare-asked ] && exec sleep 60
+  : >{home}/bare-asked; exit 0
+fi
 shift
 HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
 "#,
@@ -5078,5 +5087,25 @@ esac
             Some("Couldn't ask slow and slow2 which swarms they're running.")
         );
         assert!(STOP_LIST_TIMEOUT < CALL_TIMEOUT);
+    }
+
+    #[test]
+    fn stop_looks_once_for_the_tools_of_a_host_without_kitchen() {
+        let rig = Rig::new();
+        let bare = rig.project("bare", "", "/work/a");
+        let started = std::time::Instant::now();
+        let (targets, warning) = rig
+            .bridge
+            .stop_targets_within(Duration::from_secs(2))
+            .unwrap();
+        let took = started.elapsed();
+        assert!(rig.dir.path().join("bare-asked").exists());
+        // A second lookup would get RESOLVE_TIMEOUT, outside Stop's deadline.
+        assert!(took < Duration::from_secs(10), "took {took:?}");
+        assert!(targets.contains(&bare.kitchen), "{targets:?}");
+        assert_eq!(
+            warning.as_deref(),
+            Some("Couldn't ask bare which swarms it's running.")
+        );
     }
 }
