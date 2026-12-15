@@ -144,4 +144,13 @@ for wf in .github/workflows/*.yml; do
     fail=1
   fi
 done
+# The app bar's fit is browser geometry: unit tests cannot catch clipped controls.
+web=$(awk '/^  web:/ { inside = 1; next } inside && /^  [a-z]/ { exit } inside { print }' .github/workflows/ci.yml)
+if grep -qF 'npx playwright-core install --with-deps chromium' <<<"$web" &&
+   grep -qF 'python3 scripts/check-ui.py --timeout 180 -- node scripts/check-app-bar-fit.mjs' <<<"$web"; then
+  echo "ok   the web job installs Chromium and checks app-bar geometry"
+else
+  echo "FAIL the web job must install Chromium and run the app-bar fit check"
+  fail=1
+fi
 exit $fail
