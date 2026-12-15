@@ -603,7 +603,7 @@ class Board {
     if (this.canvas === c) this.canvas = null;
     // Its picture is redrawn from what was saved.
     this.forgetPreview(`${c.bead}/${c.canvas}`);
-    if (!this.stopped) this.render();
+    this.render();
     return true;
   }
 
