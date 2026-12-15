@@ -268,7 +268,7 @@ export async function sendMessage(p: Project, text: string, context?: string, he
  * them into the work under way, rather than queueing them as a ticket behind it. Host only.
  */
 export async function steerMessage(p: Project, text: string, context?: string): Promise<boolean> {
-  const why = steerRefusal(state.role, route(text, p, state.projects, chat.bots, projectCooks(p)), context);
+  const why = steerRefusal(state.role, route(text, p, state.projects, chat.bots, projectCooks(p)), context, state.joined?.access);
   if (typeof why === "string") {
     chat.sendError.set(p.id, why);
     render();

@@ -866,7 +866,7 @@ impl Threads {
 
     /// The host's `text` typed into `cook`'s live session now, mid-task, rather than queued as
     /// a ticket behind its current work; recorded in `thread`. Each backend takes a line
-    /// entered while it works as input to the work under way. Only the host steers.
+    /// entered while it works as input to the work under way.
     pub fn steer_cook(
         &self,
         bridge: &KitchenBridge,
@@ -874,6 +874,20 @@ impl Threads {
         to: &Project,
         cook: &str,
         text: &str,
+    ) -> Result<Event> {
+        self.steer_cook_as(bridge, thread, to, cook, text, &bridge.host_author())
+    }
+
+    /// `steer_cook` for `author`: the host, or an Owner guest whose steer the host's app runs
+    /// with every one of the host's checks.
+    pub fn steer_cook_as(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        to: &Project,
+        cook: &str,
+        text: &str,
+        author: &Author,
     ) -> Result<Event> {
         crate::agents::check_cook(cook)?;
         let here = bridge.status(to)?;
@@ -910,7 +924,6 @@ impl Threads {
             )));
         }
         let typed = crate::agents::type_line(bridge, to, cook, text)?;
-        let author = bridge.host_author();
         let e = Event::Steered {
             id: crate::store::new_id(),
             at: now_ms(),
@@ -921,7 +934,7 @@ impl Threads {
             entered: typed.sent,
             author: Author {
                 name: display_name(&author.name),
-                ..author
+                ..author.clone()
             },
         };
         let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
