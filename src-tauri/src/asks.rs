@@ -165,11 +165,15 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
         let below = screen[i + 1..].iter().find(|l| !l.trim().is_empty());
         // With the dashes off screen too, it's the rule with only the question under it: a real
         // top has a header there.
+        // A rule with an odd number of dashed lines under it is between the dashes, in what the
+        // prompt asks about (a plan can hold one): it never starts the prompt.
+        let enclosed = screen[i + 1..first].iter().filter(|l| dashes(l)).count() % 2 == 1;
         rule(&screen[i])
-            && above.map_or_else(
-                || below.is_some_and(|l| inner(l) == question),
-                |l| dashes(l),
-            )
+            && (enclosed
+                || above.map_or_else(
+                    || below.is_some_and(|l| inner(l) == question),
+                    |l| dashes(l),
+                ))
     };
     let top = (0..first)
         .rfind(|&i| {
@@ -479,6 +483,52 @@ Proceed with the deploy?
         // Cut inside the plan, at its closing dashes, below them, and at the second rule.
         let second = whole.iter().rposition(|l| super::rule(l)).unwrap();
         for from in [9, second - 2, second - 1, second, second + 1] {
+            let cut = prompt(&whole[from..]).unwrap().answerable(claude);
+            assert!(cut.options.is_empty(), "cut at {from}");
+            assert_eq!(cut.question, "Would you like to proceed?");
+        }
+    }
+
+    #[test]
+    fn a_rule_inside_a_plan_is_not_the_prompts_top() {
+        // Claude Code 2.1.347's plan prompt, captured 110 columns wide with the person's own
+        // settings (a ▔ top), for a plan that holds a line of 40 ─.
+        let (top, dashes, rule) = (
+            "▔".repeat(110),
+            format!("  {}", "╌".repeat(106)),
+            format!("  {}", "─".repeat(106)),
+        );
+        let steps: String = (1..=12).map(|i| format!("   {i}. step {i}\n")).collect();
+        let whole = lines(&format!(
+            "{top}
+   Ready to code?
+   Here is Claude's plan:
+
+{dashes}
+   Plan: add hello.txt
+
+   Context
+
+   The project needs a simple hello.txt file at the repo root.
+   It is a small, self-contained addition with no code impact.
+   {body}
+   Steps
+
+{steps}{dashes}
+
+{rule}
+   Would you like to proceed?
+
+   ❯ 1. Yes, and use auto mode
+     2. Yes, manually approve edits
+     3. Tell Claude what to change
+        shift+tab to approve with this feedback",
+            body = "─".repeat(40),
+        ));
+        let claude = || Some("claude".to_string());
+        // Once the top is off screen, whatever is left of the plan can't be answered from here,
+        // above the plan's own rule or below it.
+        for from in 1..whole.len() - 6 {
             let cut = prompt(&whole[from..]).unwrap().answerable(claude);
             assert!(cut.options.is_empty(), "cut at {from}");
             assert_eq!(cut.question, "Would you like to proceed?");
