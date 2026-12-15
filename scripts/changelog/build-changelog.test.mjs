@@ -68,6 +68,14 @@ describe("partition", () => {
     const r = partition('[{"commit":"aaaaaaaaaa","title":"Drag","summary":"Closes yoke-dqq."}]', named);
     expect(r.held).toEqual([{ sha: "a".repeat(40), why: "a bead id" }]);
   });
+  it("holds an entry that calls the swarm a kitchen, in any form", () => {
+    for (const text of ["Each project gets its own kitchen", "Kitchens restart faster", "The KITCHEN view"]) {
+      const r = partition(JSON.stringify([{ commit: "aaaaaaaaaa", title: "Swarms", summary: text }]), batch);
+      expect(r.held, text).toEqual([{ sha: "a".repeat(40), why: "the word kitchen" }]);
+    }
+    const ok = partition('[{"commit":"aaaaaaaaaa","title":"Swarms","summary":"Each project gets its own swarm."}]', batch);
+    expect(ok.held).toEqual([]);
+  });
   it("ignores a commit id under 7 characters rather than guess", () => {
     const { entries, skipped } = partition('[{"commit":"a","title":"x","summary":"y"},{"commit":"bbbbbb","skip":true}]', batch);
     expect([entries, skipped]).toEqual([[], []]);
@@ -271,6 +279,7 @@ describe("prompt and chunks", () => {
     expect(p).toContain("1. commit aaaaaaaaaa\nsubject: Board: drag cards (#42)\nbody: x y\nfiles: src/board.ts");
     for (const slug of CATEGORIES) expect(SYSTEM).toContain(`"${slug}"`);
     expect(SYSTEM).toMatch(/NO PII/);
+    expect(SYSTEM).toMatch(/say "swarm", never "kitchen"/);
   });
   it("splits entries and skips into posts of at most 100 items", () => {
     const parts = chunks(Array.from({ length: 150 }, (_, i) => ({ sha: String(i) })), [{ sha: "s" }]);
