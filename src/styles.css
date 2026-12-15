@@ -152,7 +152,7 @@ input, select { font: inherit; color: inherit; }
 .needs-you-stepper { position: absolute; top: calc(100% + 6px); left: 0; z-index: 30; display: flex; align-items: center; gap: 6px; padding: 6px; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); box-shadow: 0 4px 12px rgba(21, 20, 15, 0.12); }
 .needs-you-stepper button { padding: 4px 9px; border: 1px solid var(--rule); border-radius: 6px; background: transparent; font-size: 12px; white-space: nowrap; color: var(--ink); }
 .needs-you-stepper .review-step { display: inline-flex; padding: 3px 5px; }
-.needs-you-stepper button:disabled { opacity: .5; cursor: default; }
+.needs-you-stepper button[aria-disabled="true"] { opacity: .5; cursor: default; }
 .needs-you-stepper .review-position { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .bar-acts { display: inline-flex; gap: 4px; }
 .bar-act { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border-radius: var(--radius-control); color: var(--muted); font-weight: 500; white-space: nowrap; }
