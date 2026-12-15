@@ -232,6 +232,10 @@ impl Assembler {
     /// Takes `p` from `who`; the whole message once its last part is in.
     pub fn take(&mut self, who: &str, p: Part, now: Instant) -> Option<Result<Message, String>> {
         self.by.retain(|_, m| now.duration_since(m.at) < STALE);
+        // Whole in one part: nothing to keep, so nothing of the sender's is dropped for it.
+        if p.parts == 1 {
+            return Some(decode(&p.data));
+        }
         let key = (who.to_string(), p.req.clone());
         if !self.by.contains_key(&key) {
             let mine: Vec<_> = self
@@ -278,39 +282,39 @@ impl Assembler {
     }
 }
 
-/// How many Library parts a guest may send: a whole item at the cap in one go, then about
-/// one item's worth every ten seconds.
+/// How much of the host's Library a guest may move at once: four items at the cap, then
+/// about 2 MB a second. An open costs the item's size, an add its bytes, a list a little.
 pub struct Budget {
     left: f64,
     at: Instant,
 }
 
-const BURST: f64 = PARTS_MAX as f64 + 8.0;
-const REFILL_PER_SEC: f64 = BURST / 10.0;
+const BURST_BYTES: f64 = 4.0 * crate::library::MAX_BYTES as f64;
+const REFILL_BYTES_PER_SEC: f64 = 2.0 * 1024.0 * 1024.0;
+/// What a list costs.
+pub const LIST_COST: u64 = 64 * 1024;
+/// Why a guest's ask is turned down while their budget refills.
+pub const TOO_MUCH: &str = "That's a lot from the Library at once; try again in a few seconds";
 
 impl Default for Budget {
     fn default() -> Budget {
-        Budget::new()
+        Budget {
+            left: BURST_BYTES,
+            at: Instant::now(),
+        }
     }
 }
 
 impl Budget {
-    pub fn new() -> Budget {
-        Budget {
-            left: BURST,
-            at: Instant::now(),
-        }
-    }
-
-    /// Whether one more part may be taken in now.
-    pub fn spend(&mut self, now: Instant) -> bool {
-        let gained = now.saturating_duration_since(self.at).as_secs_f64() * REFILL_PER_SEC;
-        self.left = (self.left + gained).min(BURST);
+    /// Takes `cost` bytes if there are that many left now.
+    pub fn spend(&mut self, now: Instant, cost: u64) -> bool {
+        let gained = now.saturating_duration_since(self.at).as_secs_f64() * REFILL_BYTES_PER_SEC;
+        self.left = (self.left + gained).min(BURST_BYTES);
         self.at = now;
-        if self.left < 1.0 {
+        if self.left < cost as f64 {
             return false;
         }
-        self.left -= 1.0;
+        self.left -= cost as f64;
         true
     }
 }
@@ -319,7 +323,8 @@ impl Budget {
 pub const GUEST_ADD_MAX_BYTES: u64 = 1024 * 1024 * 1024;
 pub const GUEST_ADD_MAX_ITEMS: usize = 5_000;
 
-/// Whether a guest may add an item of `size` bytes to a Library holding `items`.
+/// Whether a guest may add an item of `size` bytes to a Library holding `items` (the listed
+/// ones: a removed item's file, kept a day for Undo, doesn't count).
 pub fn room_for_guest_add(items: &[crate::library::Item], size: usize) -> Result<(), String> {
     let held: u64 = items.iter().map(|i| i.size).sum();
     if items.len() >= GUEST_ADD_MAX_ITEMS || held + size as u64 > GUEST_ADD_MAX_BYTES {
@@ -452,11 +457,13 @@ mod tests {
         let p = parts_of(&key, Sender::Guest, &next).pop().unwrap();
         let (h, _) = a.take("g", p, t1 + ms * 2).unwrap().unwrap();
         assert_eq!(serde_json::from_slice::<Ask>(&h).unwrap(), Ask::List {});
-        // q2, the oldest, went; q3 still finishes.
+        // A one-part ask dropped nothing; a third message in parts drops the oldest, q2.
+        let q5 = big("q5");
+        assert!(a.take("g", q5[0].clone(), t1 + ms * 3).is_none());
         let mut rest = |q: &[Part]| {
             q[1..]
                 .iter()
-                .map(|p| a.take("g", p.clone(), t1 + ms * 3))
+                .map(|p| a.take("g", p.clone(), t1 + ms * 4))
                 .last()
                 .flatten()
         };
@@ -465,14 +472,14 @@ mod tests {
     }
 
     #[test]
-    fn a_guest_sending_parts_too_fast_is_held_back_and_a_full_library_takes_no_more() {
+    fn a_guest_moving_too_much_waits_and_a_full_library_takes_no_more() {
         let t0 = Instant::now();
-        let mut b = Budget::new();
-        // A whole item at the cap goes in one go; the next part waits for the budget to refill.
-        assert!((0..PARTS_MAX).all(|_| b.spend(t0)));
-        let spent = (0..100).take_while(|_| b.spend(t0)).count();
-        assert!(spent < 10, "{spent}");
-        assert!(b.spend(t0 + Duration::from_secs(1)));
+        let mut b = Budget::default();
+        let max = crate::library::MAX_BYTES as u64;
+        // Four items at the cap go at once; a fifth waits for the budget to refill.
+        assert!((0..4).all(|_| b.spend(t0, max)));
+        assert!(!b.spend(t0, max));
+        assert!(b.spend(t0 + Duration::from_secs(13), max));
         let item = |size: u64| crate::library::Item {
             id: "i".into(),
             kind: crate::library::Kind::File,
