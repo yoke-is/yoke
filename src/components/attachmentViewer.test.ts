@@ -47,25 +47,59 @@ describe("the attachment viewer", () => {
     expect(document.querySelector(".image-scrim")).toBeNull();
   });
 
-  it("shows a PDF's first page at once, then its next pages from this Mac", async () => {
-    openViewer({ name: "deck.pdf", picture: page(0), pdf: { path: "/Users/me/deck.pdf" } });
-    expect(shown()).toEqual([page(0)]);
+  it("shows a PDF's first page at once, then its pages from this Mac", async () => {
+    const kept = "data:image/png;base64,a2VwdA==";
+    openViewer({ name: "deck.pdf", picture: kept, pdf: { path: "/Users/me/deck.pdf" } });
+    expect(shown()).toEqual([kept]);
     await flush();
-    expect(call).toHaveBeenCalledWith("pdf_pages", { path: "/Users/me/deck.pdf", from: 1, count: 4 });
-    expect(shown()).toEqual([1, 2, 3, 4].reduce((a, n) => [...a, page(n)], [page(0)]));
+    expect(call).toHaveBeenCalledWith("pdf_pages", { path: "/Users/me/deck.pdf", from: 0, count: 4 });
+    // The sharper first page takes the kept picture's place.
+    expect(shown()).toEqual([page(0), page(1), page(2), page(3)]);
     expect(document.querySelector(".viewer-detail")?.textContent).toBe("PDF · 6 pages");
     // The rest load once the end of the pages comes near the view.
     expect(document.querySelector(".viewer-more")).not.toBeNull();
     near();
     await flush();
+    expect(call).toHaveBeenLastCalledWith("pdf_pages", { path: "/Users/me/deck.pdf", from: 4, count: 4 });
     expect(shown()).toHaveLength(6);
     expect(document.querySelector(".viewer-more")).toBeNull();
+    expect(document.querySelector<HTMLElement>(".viewer-note")!.hidden).toBe(true);
     // Tab stays inside: Close, then the scrollable pages.
     const dialog = document.querySelector<HTMLElement>(".image-dialog")!;
     dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
     expect(document.activeElement?.classList.contains("viewer-pages")).toBe(true);
     dialog.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
     expect(document.activeElement?.getAttribute("aria-label")).toBe("Close PDF");
+  });
+
+  it("says how much shows when a later batch fails, or comes back empty", async () => {
+    openViewer({ name: "deck.pdf", picture: page(0), pdf: { path: "/Users/me/deck.pdf" } });
+    await flush();
+    call.mockRejectedValueOnce({ kind: "invalid", message: "Couldn't read that PDF." });
+    near();
+    await flush();
+    expect(shown()).toHaveLength(4);
+    expect(document.querySelector(".viewer-note")?.textContent).toBe("Showing pages 1–4 of 6. Couldn't read that PDF.");
+    expect(document.querySelector(".viewer-more")).toBeNull();
+    document.body.replaceChildren();
+    openViewer({ name: "deck.pdf", picture: page(0), pdf: { path: "/Users/me/deck.pdf" } });
+    await flush();
+    call.mockResolvedValueOnce({ total: 6, pages: [] });
+    near();
+    await flush();
+    expect(document.querySelector(".viewer-note")?.textContent).toBe("Showing pages 1–4 of 6. The rest couldn't be drawn.");
+  });
+
+  it("drops pages that arrive after it closed", async () => {
+    let answer!: (p: unknown) => void;
+    call.mockReturnValueOnce(new Promise((r) => (answer = r)));
+    openViewer({ name: "deck.pdf", picture: page(0), pdf: { path: "/Users/me/deck.pdf" } });
+    await flush();
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    answer({ total: 6, pages: [page(0), page(1)] });
+    await flush();
+    expect(document.querySelector(".image-scrim")).toBeNull();
+    expect(call).toHaveBeenCalledTimes(1);
   });
 
   it("says why only the first page shows when the rest can't be read", async () => {

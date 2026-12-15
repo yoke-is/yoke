@@ -77,6 +77,14 @@ describe("a sent message's attachments", () => {
     ]);
   });
 
+  it("keep a picture that names no file as a file of its own", () => {
+    const text = "Attached:\n- /Users/me/notes.txt\n\n![Before](" + png + ")";
+    expect(sentAttachments(text)?.files).toEqual([
+      { path: "/Users/me/notes.txt", name: "notes.txt", pdf: false },
+      { name: "Before", picture: png, pdf: false },
+    ]);
+  });
+
   it("leave any other message alone", () => {
     for (const text of [
       "No attachments here",

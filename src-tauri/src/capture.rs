@@ -144,14 +144,17 @@ const PAGE_PX: u32 = 1400;
 pub const PAGES_AT_ONCE: u32 = 4;
 /// A drawn page bigger than this isn't sent to the window.
 const PAGE_MAX: usize = 4 << 20;
+/// A page whose PNG is bigger than this (a scan or photo) is sent as a JPEG instead.
+const PNG_MAX: usize = 2 << 20;
 
-/// Draws pages `from`..`from + count` of the PDF `argv[0]` as PNGs named by page index into
-/// folder `argv[1]`, `argv[2]` pixels on the longest side; prints the page count.
+/// Draws pages `from`..`from + count` of the PDF `argv[0]` into folder `argv[1]`, `argv[2]`
+/// pixels on the longest side, as it shows (rotated), and prints the page count. Each page is
+/// `<index>.png`, or `<index>.jpg` when its PNG would be over `argv[5]` bytes (a scan or photo).
 const PDF_PAGES_JS: &str = r#"
 ObjC.import('Quartz');
 ObjC.import('AppKit');
 function run(argv) {
-  const [file, dir, px, from, count] = argv;
+  const [file, dir, px, from, count, max] = argv;
   const doc = $.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(file));
   if (doc.isNil()) throw new Error('not a PDF');
   if (doc.isLocked) throw new Error('locked');
@@ -160,10 +163,15 @@ function run(argv) {
   for (let i = Number(from); i < last; i++) {
     const page = doc.pageAtIndex(i);
     const box = page.boundsForBox($.kPDFDisplayBoxCropBox);
-    const s = Number(px) / Math.max(box.size.width, box.size.height, 1);
-    const size = $.NSMakeSize(Math.max(1, Math.round(box.size.width * s)), Math.max(1, Math.round(box.size.height * s)));
+    const turned = Math.abs(page.rotation) % 180 === 90;
+    const w = turned ? box.size.height : box.size.width;
+    const h = turned ? box.size.width : box.size.height;
+    const s = Number(px) / Math.max(w, h, 1);
+    const size = $.NSMakeSize(Math.max(1, Math.round(w * s)), Math.max(1, Math.round(h * s)));
     const rep = $.NSBitmapImageRep.imageRepWithData(page.thumbnailOfSizeForBox(size, $.kPDFDisplayBoxCropBox).TIFFRepresentation);
-    rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $({})).writeToFileAtomically(dir + '/' + i + '.png', true);
+    const png = rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $({}));
+    if (png.length <= Number(max)) png.writeToFileAtomically(dir + '/' + i + '.png', true);
+    else rep.representationUsingTypeProperties($.NSBitmapImageFileTypeJPEG, $.NSDictionary.dictionaryWithObjectForKey($.NSNumber.numberWithDouble(0.8), $.NSImageCompressionFactor)).writeToFileAtomically(dir + '/' + i + '.jpg', true);
   }
   return String(total);
 }
@@ -179,28 +187,35 @@ pub struct PdfPages {
 }
 
 /// Pages `from`..`from + count` (at most `PAGES_AT_ONCE`) of the PDF at `file`, drawn by macOS's
-/// PDFKit. Only a `.pdf` file is read.
+/// PDFKit. Only a `.pdf` file at an absolute path is read.
 pub fn pdf_pages(file: &Path, from: u32, count: u32) -> Result<PdfPages> {
-    pdf_pages_in(file, from, count, &private_dir("yoke-pdf-pages")?)
+    pdf_pages_in(file, from, count, &private_dir("yoke-pdf-pages")?, PNG_MAX)
 }
 
-fn pdf_pages_in(file: &Path, from: u32, count: u32, root: &Path) -> Result<PdfPages> {
-    use base64::Engine;
-    let pdf = file
-        .extension()
+fn is_pdf(file: &Path) -> bool {
+    file.extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
-    if !pdf {
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+}
+
+/// `pdf_pages`, drawn in `root`; a page whose PNG is over `max` bytes comes as a JPEG.
+fn pdf_pages_in(file: &Path, from: u32, count: u32, root: &Path, max: usize) -> Result<PdfPages> {
+    use base64::Engine;
+    if !is_pdf(file) || !file.is_absolute() {
         return Err(BridgeError::Invalid(
             "Only a PDF's pages can be shown.".into(),
         ));
     }
-    if !fs::metadata(file).is_ok_and(|m| m.is_file()) {
-        return Err(BridgeError::Invalid(format!(
-            "{} isn't on this Mac.",
-            file.display()
-        )));
-    }
+    let file = match fs::canonicalize(file) {
+        // Checked again once resolved: a link named .pdf may lead elsewhere.
+        Ok(f) if f.is_file() && is_pdf(&f) => f,
+        _ => {
+            return Err(BridgeError::Invalid(format!(
+                "{} isn't on this Mac.",
+                file.display()
+            )))
+        }
+    };
     // Each call draws into its own folder, so two viewers never read each other's pages.
     let dir = root.join(ulid::Ulid::new().to_string());
     fs::DirBuilder::new().mode(0o700).create(&dir)?;
@@ -215,6 +230,7 @@ fn pdf_pages_in(file: &Path, from: u32, count: u32, root: &Path) -> Result<PdfPa
         PAGE_PX.to_string(),
         from.to_string(),
         count.to_string(),
+        max.to_string(),
     ];
     let ran = exec::run(Spec {
         program: "/usr/bin/osascript",
@@ -224,23 +240,28 @@ fn pdf_pages_in(file: &Path, from: u32, count: u32, root: &Path) -> Result<PdfPa
         stdin: None,
         timeout: Duration::from_secs(30),
     });
+    // Every page asked for comes back, or the call fails: a short batch would read as the end.
     let read = |i: u32| {
-        let bytes = fs::read(dir.join(format!("{i}.png"))).ok()?;
-        (!bytes.is_empty() && bytes.len() <= PAGE_MAX).then(|| {
-            format!(
-                "data:image/png;base64,{}",
-                base64::engine::general_purpose::STANDARD.encode(bytes)
-            )
-        })
+        [("png", "image/png"), ("jpg", "image/jpeg")]
+            .iter()
+            .find_map(|(ext, kind)| {
+                let bytes = fs::read(dir.join(format!("{i}.{ext}"))).ok()?;
+                (!bytes.is_empty() && bytes.len() <= PAGE_MAX).then(|| {
+                    format!(
+                        "data:{kind};base64,{}",
+                        base64::engine::general_purpose::STANDARD.encode(bytes)
+                    )
+                })
+            })
     };
     let total = ran
         .ok()
         .filter(|r| r.success())
         .and_then(|r| r.stdout.trim().parse::<u32>().ok());
-    let pages = total.map(|t| {
+    let pages = total.and_then(|t| {
         (from..t.min(from.saturating_add(count)))
-            .map_while(read)
-            .collect()
+            .map(read)
+            .collect::<Option<Vec<_>>>()
     });
     let _ = fs::remove_dir_all(&dir);
     match (total, pages) {
@@ -732,14 +753,14 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let pdf = d.path().join("two.pdf");
         fs::write(&pdf, TWO_PAGES).unwrap();
-        let all = pdf_pages_in(&pdf, 0, 10, root.path()).unwrap();
+        let all = pdf_pages_in(&pdf, 0, 10, root.path(), PNG_MAX).unwrap();
         assert_eq!(all.total, 2);
         let sizes: Vec<_> = all.pages.iter().map(|p| png_size(p)).collect();
         assert_eq!(sizes, [(PAGE_PX, PAGE_PX / 2), (PAGE_PX / 2, PAGE_PX)]);
-        let rest = pdf_pages_in(&pdf, 1, 1, root.path()).unwrap();
+        let rest = pdf_pages_in(&pdf, 1, 1, root.path(), PNG_MAX).unwrap();
         assert_eq!((rest.total, rest.pages.len()), (2, 1));
         assert_eq!(png_size(&rest.pages[0]), (PAGE_PX / 2, PAGE_PX));
-        assert!(pdf_pages_in(&pdf, 2, 4, root.path())
+        assert!(pdf_pages_in(&pdf, 2, 4, root.path(), PNG_MAX)
             .unwrap()
             .pages
             .is_empty());
@@ -755,13 +776,44 @@ mod tests {
             d.path().to_path_buf(),
         ] {
             assert!(
-                pdf_pages_in(&f, 0, 1, root.path()).is_err(),
+                pdf_pages_in(&f, 0, 1, root.path(), PNG_MAX).is_err(),
                 "{}",
                 f.display()
             );
         }
         // Each call's pages are gone once read.
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_pdf_page_is_drawn_as_it_shows_and_a_heavy_one_as_a_jpeg() {
+        use base64::Engine;
+        let d = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        // A wide page turned a quarter: it shows tall.
+        let turned = d.path().join("turned.pdf");
+        fs::write(
+            &turned,
+            TWO_PAGES.replace("/MediaBox[0 0 200 100]", "/MediaBox[0 0 200 100]/Rotate 90"),
+        )
+        .unwrap();
+        let got = pdf_pages_in(&turned, 0, 1, root.path(), PNG_MAX).unwrap();
+        assert_eq!(png_size(&got.pages[0]), (PAGE_PX / 2, PAGE_PX));
+        // Over the PNG limit: every page still comes, as a JPEG.
+        let pdf = d.path().join("two.pdf");
+        fs::write(&pdf, TWO_PAGES).unwrap();
+        let heavy = pdf_pages_in(&pdf, 0, 4, root.path(), 1).unwrap();
+        assert_eq!(heavy.pages.len(), 2);
+        for page in &heavy.pages {
+            let jpeg = base64::engine::general_purpose::STANDARD
+                .decode(
+                    page.strip_prefix("data:image/jpeg;base64,")
+                        .expect("a JPEG data URL"),
+                )
+                .unwrap();
+            assert_eq!(&jpeg[..3], b"\xff\xd8\xff");
+        }
     }
 
     #[test]
