@@ -3507,6 +3507,7 @@ pub fn run() {
     onepassword::follow(&stop, &onepassword::GATE);
     let gate = Arc::clone(&stop);
     let closing = Arc::clone(&terminals);
+    let quitting = Arc::clone(&knightwatch_runner);
     let previews = Arc::new(page_preview::Previews::default());
     let stopping_previews = Arc::clone(&previews);
     stop.subscribe(move |stopped| {
@@ -3859,8 +3860,14 @@ pub fn run() {
                 closing.close_window(w.label());
             }
         })
-        .run(context)
-        .expect("error while running Yoke");
+        .build(context)
+        .expect("error while running Yoke")
+        .run(move |_, event| {
+            // A review the CLI is running would outlive Yoke; it runs again at the next launch.
+            if let tauri::RunEvent::Exit = event {
+                stop::Halt::halt(&*quitting);
+            }
+        });
 }
 
 #[cfg(test)]

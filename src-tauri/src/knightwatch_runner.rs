@@ -3,7 +3,10 @@
 //! oldest queued review, one at a time, with the local Knightwatch CLI (`--no-post` until a
 //! posting account is set up). The queue is kept in `knightwatch-queue.json` so a head is
 //! reviewed once across restarts; a review that was running when Yoke quit runs again.
-//! Global Stop starts nothing and ends the review in flight.
+//! Global Stop starts nothing and ends the review in flight, as quitting Yoke does.
+//! Known limit: the CLI's `review pr` takes no commit, so it reviews the PR's head when it
+//! starts; a head that moved after it was queued is reviewed at the newer commit, which is
+//! then queued too.
 use crate::knightwatch::{self, Job, OpenPr, State};
 use crate::store::write_json;
 use serde::{Deserialize, Serialize};
@@ -13,6 +16,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 pub const EVERY: Duration = Duration::from_secs(60);
+/// How long a cancelled review has to stop before it is killed.
+const GRACE: Duration = Duration::from_secs(3);
 const FILE: &str = "knightwatch-queue.json";
 
 /// One queued review. Kept as a list, oldest first: JSON can't key a map by a `Job`.
@@ -63,6 +68,8 @@ pub trait World {
     /// Every project, or an error when the list couldn't be read.
     fn projects(&self) -> Result<Vec<Project>, String>;
     fn open_prs(&self, repo: &str) -> Result<Vec<OpenPr>, String>;
+    /// Whether the CLI is installed: until it is, no PRs are read.
+    fn installed(&self) -> bool;
     /// Whether the CLI is installed and everything it needs is signed in.
     fn ready(&self) -> bool;
     fn start(&self, job: &Job) -> Result<Box<dyn Review>, String>;
@@ -94,61 +101,85 @@ impl Runner {
     }
 
     /// One pass: note a finished review, queue new heads, forget closed ones, start the next.
+    /// The slow reads (git, `gh` and the setup check) happen without the lock, so a Stop that
+    /// lands mid-pass never waits behind them; the lock is held only to update the queue and
+    /// start. Stop sets its flag before it halts, so a start checked under the lock can't slip
+    /// past it.
     pub fn tick(&self, world: &dyn World) {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let inner = &mut *inner;
-        let entries = inner.entries.get_or_insert_with(|| load(&self.dir));
-        let before = entries.clone();
-        if let Some(ended) = inner.running.as_mut().and_then(|r| r.finished()) {
-            inner.running = None;
-            let state = if ended { State::Done } else { State::Failed };
-            for e in entries.iter_mut().filter(|e| e.state == State::Running) {
-                e.state = state;
-            }
-        }
-        let automatic = match self.plan(world, entries) {
-            Ok(repos) => repos,
-            Err(e) => {
-                crate::applog::write(&format!("Knightwatch: no reviews started: {e}"));
-                BTreeSet::new()
-            }
-        };
-        if inner.running.is_none() && !world.paused() {
-            let next = entries
-                .iter()
-                .position(|e| e.state == State::Pending && automatic.contains(&e.job.repo));
-            if let Some(i) = next.filter(|_| world.ready()) {
-                match world.start(&entries[i].job) {
-                    Ok(review) => {
-                        crate::applog::write(&format!(
-                            "Knightwatch: reviewing {} #{} at {} (Automatic)",
-                            entries[i].job.repo, entries[i].job.pr, entries[i].job.head
-                        ));
-                        inner.running = Some(review);
-                        entries[i].state = State::Running;
-                    }
-                    Err(e) => {
-                        crate::applog::write(&format!(
-                            "Knightwatch: couldn't start a review of {} #{}: {e}",
-                            entries[i].job.repo, entries[i].job.pr
-                        ));
-                        entries[i].state = State::Failed;
-                    }
+        let read = self.read(world);
+        let next = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let inner = &mut *inner;
+            let entries = inner.entries.get_or_insert_with(|| load(&self.dir));
+            let before = entries.clone();
+            if let Some(ended) = inner.running.as_mut().and_then(|r| r.finished()) {
+                inner.running = None;
+                let state = if ended { State::Done } else { State::Failed };
+                for e in entries.iter_mut().filter(|e| e.state == State::Running) {
+                    e.state = state;
                 }
             }
+            let automatic = match read {
+                Ok(open) => merge(entries, open),
+                Err(e) => {
+                    crate::applog::write(&format!("Knightwatch: no reviews started: {e}"));
+                    BTreeSet::new()
+                }
+            };
+            if *entries != before {
+                self.save(entries);
+            }
+            let idle = inner.running.is_none() && !world.paused();
+            idle.then(|| {
+                entries
+                    .iter()
+                    .find(|e| e.state == State::Pending && automatic.contains(&e.job.repo))
+                    .map(|e| e.job.clone())
+            })
+            .flatten()
+        };
+        let Some(job) = next else { return };
+        if !world.ready() {
+            return;
         }
-        if *entries != before {
-            self.save(entries);
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let inner = &mut *inner;
+        if inner.running.is_some() || world.paused() {
+            return;
         }
+        let entries = inner.entries.get_or_insert_with(|| load(&self.dir));
+        let Some(i) = entries
+            .iter()
+            .position(|e| e.job == job && e.state == State::Pending)
+        else {
+            return;
+        };
+        match world.start(&job) {
+            Ok(review) => {
+                crate::applog::write(&format!(
+                    "Knightwatch: reviewing {} #{} at {} (Automatic)",
+                    job.repo, job.pr, job.head
+                ));
+                inner.running = Some(review);
+                entries[i].state = State::Running;
+            }
+            Err(e) => {
+                crate::applog::write(&format!(
+                    "Knightwatch: couldn't start a review of {} #{}: {e}",
+                    job.repo, job.pr
+                ));
+                entries[i].state = State::Failed;
+            }
+        }
+        self.save(entries);
     }
 
-    /// Queue each Automatic repository's new heads and drop the heads that are no longer open;
-    /// the repositories that may start reviews. A mode file that can't be read starts none.
-    fn plan(
-        &self,
-        world: &dyn World,
-        entries: &mut Vec<Entry>,
-    ) -> Result<BTreeSet<String>, String> {
+    /// The open PRs of each Automatic repository whose list could be read. Nothing is read
+    /// until the CLI is installed. A mode file that can't be read starts no reviews.
+    fn read(&self, world: &dyn World) -> Result<Vec<(String, Vec<OpenPr>)>, String> {
+        if !world.installed() {
+            return Ok(Vec::new());
+        }
         let projects = world.projects()?;
         let ids: Vec<&str> = projects.iter().map(|p| p.id.as_str()).collect();
         if let Err(e) = knightwatch::forget_removed(&self.dir, &ids) {
@@ -161,66 +192,79 @@ impl Runner {
             .filter(|p| settings.mode(&p.id) == knightwatch::Mode::Automatic)
             .filter_map(|p| p.repo.clone())
             .collect();
-        let mut ready = BTreeSet::new();
-        for repo in repos {
-            let Ok(mut open) = world.open_prs(&repo) else {
-                continue;
-            };
-            open.sort_by_key(|pr| pr.number);
-            let mut queue: knightwatch::Queue =
-                entries.iter().map(|e| (e.job.clone(), e.state)).collect();
-            knightwatch::plan(
-                knightwatch::Mode::Automatic,
-                &repo,
-                &open,
-                false,
-                &mut queue,
-            );
-            for pr in &open {
-                let job = Job {
-                    repo: repo.clone(),
-                    pr: pr.number,
-                    head: pr.head_ref_oid.clone(),
-                    base: pr.base_ref_oid.clone(),
-                    post: false,
-                };
-                if queue.contains_key(&job) && !entries.iter().any(|e| e.job == job) {
-                    entries.push(Entry {
-                        job,
-                        state: State::Pending,
-                    });
-                }
-            }
-            // A head no longer open won't be reviewed; one under review finishes first.
-            entries.retain(|e| {
-                e.job.repo != repo
-                    || e.state == State::Running
-                    || open.iter().any(|pr| {
-                        pr.number == e.job.pr
-                            && pr.head_ref_oid == e.job.head
-                            && pr.base_ref_oid == e.job.base
-                    })
-            });
-            ready.insert(repo);
-        }
-        Ok(ready)
+        Ok(repos
+            .into_iter()
+            .filter_map(|repo| {
+                let mut open = world.open_prs(&repo).ok()?;
+                open.sort_by_key(|pr| pr.number);
+                Some((repo, open))
+            })
+            .collect())
     }
 
-    /// End the review in flight; it is queued again for after Resume.
+    /// End the review in flight; it is queued again for after Resume. The queue is updated
+    /// under the lock and the review is ended after it is released.
     fn cancel(&self) {
-        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(mut review) = inner.running.take() else {
-            return;
+        let mut review = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(review) = inner.running.take() else {
+                return;
+            };
+            if let Some(entries) = inner.entries.as_mut() {
+                for e in entries.iter_mut().filter(|e| e.state == State::Running) {
+                    e.state = State::Pending;
+                }
+                let entries = entries.clone();
+                self.save(&entries);
+            }
+            review
         };
         review.cancel();
-        if let Some(entries) = inner.entries.as_mut() {
-            for e in entries.iter_mut().filter(|e| e.state == State::Running) {
-                e.state = State::Pending;
-            }
-            let entries = entries.clone();
-            self.save(&entries);
-        }
     }
+}
+
+/// Queue each read repository's new heads and drop the heads that are no longer open; the
+/// repositories that may start reviews.
+fn merge(entries: &mut Vec<Entry>, read: Vec<(String, Vec<OpenPr>)>) -> BTreeSet<String> {
+    let mut ready = BTreeSet::new();
+    for (repo, open) in read {
+        let mut queue: knightwatch::Queue =
+            entries.iter().map(|e| (e.job.clone(), e.state)).collect();
+        knightwatch::plan(
+            knightwatch::Mode::Automatic,
+            &repo,
+            &open,
+            false,
+            &mut queue,
+        );
+        for pr in &open {
+            let job = Job {
+                repo: repo.clone(),
+                pr: pr.number,
+                head: pr.head_ref_oid.clone(),
+                base: pr.base_ref_oid.clone(),
+                post: false,
+            };
+            if queue.contains_key(&job) && !entries.iter().any(|e| e.job == job) {
+                entries.push(Entry {
+                    job,
+                    state: State::Pending,
+                });
+            }
+        }
+        // A head no longer open won't be reviewed; one under review finishes first.
+        entries.retain(|e| {
+            e.job.repo != repo
+                || e.state == State::Running
+                || open.iter().any(|pr| {
+                    pr.number == e.job.pr
+                        && pr.head_ref_oid == e.job.head
+                        && pr.base_ref_oid == e.job.base
+                })
+        });
+        ready.insert(repo);
+    }
+    ready
 }
 
 impl crate::stop::Halt for Runner {
@@ -244,10 +288,21 @@ impl Review for Cli {
         }
     }
 
+    /// SIGTERM lets the CLI stop its review; one that hasn't ended after `GRACE` is killed.
     fn cancel(&mut self) {
-        if matches!(self.0.try_wait(), Ok(None)) {
+        let group = self.0.id() as libc::pid_t;
+        let running = |c: &mut std::process::Child| matches!(c.try_wait(), Ok(None));
+        if running(&mut self.0) {
             // SAFETY: the child is not yet reaped, so its id still names its own process group.
-            unsafe { libc::killpg(self.0.id() as libc::pid_t, libc::SIGTERM) };
+            unsafe { libc::killpg(group, libc::SIGTERM) };
+            let deadline = std::time::Instant::now() + GRACE;
+            while running(&mut self.0) && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            if running(&mut self.0) {
+                // SAFETY: as above, checked again just now.
+                unsafe { libc::killpg(group, libc::SIGKILL) };
+            }
         }
         let _ = self.0.wait();
     }
@@ -308,6 +363,10 @@ impl World for Live<'_> {
         // A login shell's profile may print first; the list is the last line.
         let list = text.lines().rev().find(|l| l.trim_start().starts_with('['));
         serde_json::from_str(list.unwrap_or("")).map_err(|e| e.to_string())
+    }
+
+    fn installed(&self) -> bool {
+        crate::knightwatch_setup::tool_path(self.bridge.store().dir()).is_file()
     }
 
     fn ready(&self) -> bool {
@@ -373,6 +432,10 @@ mod tests {
         started: Mutex<Vec<Job>>,
         lists: AtomicUsize,
         review: Mutex<Arc<Flags>>,
+        uninstalled: AtomicBool,
+        /// Told when `open_prs` is entered; `open_prs` then waits for `hold` to be sent.
+        entered: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        hold: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     }
 
     impl World for Mac {
@@ -393,7 +456,17 @@ mod tests {
         }
         fn open_prs(&self, _: &str) -> Result<Vec<OpenPr>, String> {
             self.lists.fetch_add(1, Ordering::SeqCst);
+            if let Some(entered) = self.entered.lock().unwrap().take() {
+                entered.send(()).unwrap();
+            }
+            let hold = self.hold.lock().unwrap().take();
+            if let Some(hold) = hold {
+                let _ = hold.recv();
+            }
             Ok(self.open.lock().unwrap().clone())
+        }
+        fn installed(&self) -> bool {
+            !self.uninstalled.load(Ordering::SeqCst)
         }
         fn ready(&self) -> bool {
             !self.unready.load(Ordering::SeqCst)
@@ -582,5 +655,69 @@ mod tests {
         m.unready.store(false, Ordering::SeqCst);
         r.tick(&m);
         assert_eq!(heads(&m), ["#1 a"]);
+    }
+    #[test]
+    fn stop_never_waits_behind_a_pass_reading_prs() {
+        use crate::stop::Halt;
+        use std::sync::mpsc::channel;
+        let dir = tempfile::tempdir().unwrap();
+        let m = mac(vec![pr(1, "a")]);
+        let r = Runner::new(dir.path());
+        r.tick(&m);
+        let review = Arc::clone(&m.review.lock().unwrap());
+        let (entered, inside) = channel();
+        let (release, hold) = channel();
+        *m.entered.lock().unwrap() = Some(entered);
+        *m.hold.lock().unwrap() = Some(hold);
+        std::thread::scope(|s| {
+            s.spawn(|| r.tick(&m));
+            inside.recv().unwrap();
+            let (done, halted) = channel();
+            let (r, m) = (&r, &m);
+            s.spawn(move || {
+                m.paused.store(true, Ordering::SeqCst);
+                r.halt();
+                done.send(()).unwrap();
+            });
+            let waited = halted.recv_timeout(Duration::from_secs(5));
+            release.send(()).unwrap();
+            assert!(waited.is_ok(), "Stop waited for gh to answer");
+        });
+        assert!(review.cancelled.load(Ordering::SeqCst));
+        assert_eq!(heads(&m), ["#1 a"], "nothing started after the Stop");
+    }
+
+    #[test]
+    fn no_prs_are_read_until_the_cli_is_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = mac(vec![pr(1, "a")]);
+        m.uninstalled.store(true, Ordering::SeqCst);
+        let r = Runner::new(dir.path());
+        r.tick(&m);
+        assert_eq!(m.lists.load(Ordering::SeqCst), 0);
+        assert!(heads(&m).is_empty());
+        m.uninstalled.store(false, Ordering::SeqCst);
+        r.tick(&m);
+        assert_eq!(heads(&m), ["#1 a"]);
+    }
+
+    #[test]
+    fn a_review_that_ignores_sigterm_is_killed_after_the_grace() {
+        use std::os::unix::process::CommandExt;
+        let child = std::process::Command::new("/bin/sh")
+            .args(["-c", "trap '' TERM; sleep 60"])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut review = Cli(child);
+        std::thread::sleep(Duration::from_millis(300));
+        let started = std::time::Instant::now();
+        review.cancel();
+        assert!(
+            started.elapsed() < GRACE + Duration::from_secs(5),
+            "cancel waited {:?}",
+            started.elapsed()
+        );
+        assert_eq!(review.finished(), Some(false));
     }
 }
