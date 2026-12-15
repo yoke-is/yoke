@@ -218,6 +218,16 @@ describe("bare URLs", () => {
       expect(parse(plain).some(n => n.kind === "link"), plain).toBe(false);
   });
 
+  it("keep a port, and leave calls and member chains in code as text", () => {
+    const site = (shown: string): Inline => ({ kind: "link", href: `https://${shown}`, children: [text(shown)] });
+    expect(parse("try foo.com:8080/x now")).toEqual([text("try "), site("foo.com:8080/x"), text(" now")]);
+    expect(parse("at localhost.dev:1420")).toEqual([text("at "), site("localhost.dev:1420")]);
+    for (const plain of ["Object.is(a, b)", "api.co(x)", "cfg.info", "go.to", "x.info/y"])
+      expect(parse(plain).some(n => n.kind === "link"), plain).toBe(false);
+    expect(parse("yoke.is")).toEqual([site("yoke.is")]);
+    expect(parse("yoke.is: live")).toEqual([site("yoke.is"), text(": live")]);
+  });
+
   it("stay fast on long runs of dotted words", () => {
     expect(fast("a.".repeat(30000) + "com")).toBeLessThan(BUDGET_MS);
     expect(fast("a-".repeat(30000) + "a.com")).toBeLessThan(BUDGET_MS);
