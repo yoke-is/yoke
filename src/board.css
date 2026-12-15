@@ -14,9 +14,11 @@
 }
 
 .board-view .board-main { display: flex; flex: 1; min-height: 0; padding: 16px 22px 18px; gap: 18px; }
+/* The Epics column is shaded, so it reads apart from the task lanes. */
 .board-view .epics {
-  flex: none; width: 236px; display: flex; flex-direction: column; gap: 10px;
-  overflow-y: auto; padding: 1px 4px 4px 1px; min-height: 0;
+  flex: none; width: 251px; display: flex; flex-direction: column; gap: 10px;
+  overflow-y: auto; padding: 4px 10px 10px; min-height: 0;
+  background: var(--side); border-radius: var(--radius-control);
 }
 .board-view .epics h3, .board-view .lane h3 { margin: 6px 0; font: 600 12.5px/1 system-ui, sans-serif; color: var(--ink); }
 .board-view .epics h3 span, .board-view .lane h3 span { color: var(--ink); font-weight: 500; margin-left: 6px; }
@@ -29,19 +31,21 @@
 }
 .board-view .epic:hover { --edge: #cfccc4; }
 .board-view .epic.on { --edge: var(--ink); }
-.board-view .epic .kind {
-  display: flex; align-items: center; gap: 4px; margin: 0 0 5px;
-  font: 700 10px/1 system-ui, sans-serif; letter-spacing: 0.08em; text-transform: uppercase; color: var(--b-muted);
-}
+/* The epic's pill row on top; the right padding clears the rank badge. */
+.board-view .epic .head { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; margin: 0 0 6px; padding-right: 30px; }
 .board-view .epic .t { font: 700 14px/1.25 ui-rounded, "SF Pro Rounded", system-ui, sans-serif; margin: 0 0 8px; }
 /* An epic's tasks: a column per status side by side, a short bar per task stacked down it. */
 .board-view .epic-board { display: flex; gap: 5px; align-items: flex-start; }
 .board-view .epic-board .status-col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 /* Clear padding keeps each compact bar clickable. */
 .board-view .epic-board:not(.titled) .status-col { gap: 0; }
-.board-view .epic-board .task-bar { display: block; height: 2.5px; padding: 1px 0; box-sizing: content-box; background-clip: content-box; border-radius: 4px; cursor: pointer; }
+.board-view .epic-board .task-bar { display: block; height: 1.5px; padding: 0.5px 0; box-sizing: content-box; background-clip: content-box; border-radius: 4px; cursor: pointer; }
+/* Stacked lines sit 1px apart; the outer bars take an extra pixel outward, so a lone bar keeps a
+   4.5px target and no bar's target covers a neighbour's line. */
+.board-view .epic-board .task-bar:first-child { padding-top: 1.5px; }
+.board-view .epic-board .task-bar:last-child { padding-bottom: 1.5px; }
 .board-view .epic-board .task-bar:hover { opacity: 0.7; }
-.board-view .epic-board i.no-tasks { display: block; height: 2.5px; margin: 1px 0; border-radius: 2px; background: #e7e5df; }
+.board-view .epic-board i.no-tasks { display: block; height: 1.5px; margin: 1.5px 0; border-radius: 2px; background: #e7e5df; }
 .board-view .epic-board.titled { gap: 8px; margin: 14px 0 4px; }
 .board-view .epic-board.titled .status-col { gap: 1.5px; align-items: flex-start; }
 .board-view .epic-board.titled i.no-tasks { height: 4px; margin: 0; }
@@ -63,13 +67,13 @@
 .board-view .card:hover { box-shadow: 0 0 0 1px #cfccc4; }
 .board-view .card .t { margin: 0; font-size: 13px; line-height: 1.4; font-weight: 500; }
 /* Red text only when its person must act; a wait is ink with an amber mark (amber is never text). */
-.board-view .card .why { margin: 4px 0 0; font-size: 11.5px; color: var(--ink, #15140F); }
+.board-view .card .why { margin: 0 0 4px; font-size: 11.5px; color: var(--ink, #15140F); }
 .board-view .card .why::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 5px; border-radius: 50%; background: var(--warn, #e07b00); vertical-align: 1px; }
 .board-view .card .why.needs-you { color: var(--bad, #a61b1b); }
 .board-view .card .why.needs-you::before { background: var(--bad, #a61b1b); }
 /* On a narrow card the pill and size go to a second line rather than being cut at the edge.
    Each item (id, priority, agent, size) is short, so it stays on one line. */
-.board-view .card .s { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; font-size: 11.5px; color: var(--b-faint); }
+.board-view .card .s { margin-bottom: 6px; display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; font-size: 11.5px; color: var(--b-faint); }
 .board-view .card .s > * { white-space: nowrap; }
 /* A long owner's name ends in an ellipsis; the tooltip has it whole. */
 .board-view .card .s .worker { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
@@ -162,6 +166,7 @@
 .board-view .prio-menu button:hover, .board-view .prio-menu button:focus-visible { background: #f1f0ec; }
 .board-view .prio-menu button[aria-checked="true"] { font-weight: 600; }
 .board-view .board-flash { margin: 12px 22px 0; color: var(--bad); font-size: 12.5px; }
+.board-view .board-updating { margin: 12px 22px 0; color: var(--b-muted); font-size: 12.5px; }
 /* Cards drag between columns: a grab hand says so (drag-to-ask starts elsewhere, or anywhere with ⌥). */
 .board-view .card[data-drag] { cursor: grab; }
 .board-view .card.lifted { opacity: 0.35; }
@@ -232,7 +237,7 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
   background: #fff; border-radius: 0; padding: 10px 12px; box-shadow: 0 0 0 1px #cfccc4, 0 8px 20px rgba(21, 20, 15, 0.16);
 }
 .epic-ghost .t { margin: 0; font-size: 13px; font-weight: 600; }
-.epic-ghost .kind, .epic-ghost .epic-board, .epic-ghost .s, .epic-ghost .rank { display: none; }
+.epic-ghost .head, .epic-ghost .epic-board, .epic-ghost .s, .epic-ghost .rank { display: none; }
 .board-view .rank-menu {
   position: absolute; z-index: 5; display: flex; flex-direction: column; width: 190px; max-height: 320px; overflow-y: auto; padding: 4px;
   background: #fff; border-radius: var(--radius-control); box-shadow: 0 0 0 1px var(--b-rule), 0 8px 24px rgba(21, 20, 15, 0.12);
@@ -245,11 +250,6 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .board-view .rank-menu button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--b-muted); }
 .board-view .rank-menu button:hover, .board-view .rank-menu button:focus-visible { background: #f1f0ec; }
 .board-view .rank-menu button[aria-checked="true"] { background: rgba(255, 178, 0, 0.16); }
-/* An epic holding an open P0 shows first: this says why, in the blocked red. */
-.board-view .epic .kind .p0-inside {
-  margin-left: 6px; padding: 1px 4px; border: 1px solid var(--bad, #a61b1b); border-radius: var(--radius-chip);
-  color: var(--bad, #a61b1b); letter-spacing: 0.04em;
-}
 
 /* A card's added canvases, as pictures above its comments. */
 .board-view .drawer .canvas-thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 8px; }
@@ -306,3 +306,8 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 }
 .board-view .drawer .comment-box { margin: 0 0 10px; }
 .board-view .bead-tabs button { display: inline-flex; align-items: center; gap: 5px; }
+
+.board-view .task-more { margin: 10px 0; }
+.board-view .task-more > summary { cursor: pointer; color: var(--b-muted); font-size: 12.5px; }
+.board-view .task-more[open] > summary { margin-bottom: 8px; }
+.board-view .task-assignee { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
