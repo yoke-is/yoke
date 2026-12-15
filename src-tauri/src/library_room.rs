@@ -306,15 +306,17 @@ impl Default for Budget {
 }
 
 impl Budget {
-    /// Takes `cost` bytes if there are that many left now.
+    /// Takes `cost` bytes if there are that many left now. Every ask costs at least a list,
+    /// and at most a whole burst, so any ask can go once the budget is full again.
     pub fn spend(&mut self, now: Instant, cost: u64) -> bool {
+        let cost = (cost.max(LIST_COST) as f64).min(BURST_BYTES);
         let gained = now.saturating_duration_since(self.at).as_secs_f64() * REFILL_BYTES_PER_SEC;
         self.left = (self.left + gained).min(BURST_BYTES);
         self.at = now;
-        if self.left < cost as f64 {
+        if self.left < cost {
             return false;
         }
-        self.left -= cost as f64;
+        self.left -= cost;
         true
     }
 }
@@ -480,6 +482,14 @@ mod tests {
         assert!((0..4).all(|_| b.spend(t0, max)));
         assert!(!b.spend(t0, max));
         assert!(b.spend(t0 + Duration::from_secs(13), max));
+        // Asks that answer nothing big still cost something; one bigger than the burst costs
+        // a whole burst, so it goes once the budget is full again.
+        let mut b = Budget::default();
+        let free = (0..10_000).take_while(|_| b.spend(t0, 0)).count();
+        assert!(free < 2_000, "{free}");
+        let mut b = Budget::default();
+        assert!(b.spend(t0, u64::MAX));
+        assert!(!b.spend(t0, 1));
         let item = |size: u64| crate::library::Item {
             id: "i".into(),
             kind: crate::library::Kind::File,

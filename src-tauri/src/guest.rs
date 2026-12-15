@@ -2280,20 +2280,21 @@ mod tests {
             ("Sam", "Sam's")
         );
         assert_eq!(lib.bytes(&item.id).unwrap().1, b"their notes");
-        // A Library that already holds 1 GB: opening that item is more than a guest may move
-        // at once, and a guest's add is refused until the host makes room.
+        // A Library that already holds 1 GB: a guest's add is refused until the host makes
+        // room, and opening that item is more than this guest may move right now.
         let index = d.path().join("host/library/P/items.json");
         let mut v: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap();
         v["items"][0]["size"] = crate::library_room::GUEST_ADD_MAX_BYTES.into();
         std::fs::write(&index, serde_json::to_vec(&v).unwrap()).unwrap();
-        let get = Ask::Get {
-            item: v["items"][0]["id"].as_str().unwrap().into(),
-        };
-        let err = library_round(&mut h, &mut g, &collab, get, &[]).unwrap_err();
-        assert_eq!(err, crate::library_room::TOO_MUCH);
         let err = library_round(&mut h, &mut g, &collab, add(), b"more").unwrap_err();
         assert!(err.starts_with("The Library is full for guests"), "{err}");
+        let get = || Ask::Get {
+            item: v["items"][0]["id"].as_str().unwrap().into(),
+        };
+        // It costs a whole burst, and this guest's earlier asks spent some of it.
+        let err = library_round(&mut h, &mut g, &collab, get(), &[]).unwrap_err();
+        assert_eq!(err, crate::library_room::TOO_MUCH);
         // Removed by the host: their asks go unanswered.
         h.room.revoked.push("m1".into());
         let req = g.queue_library(&Ask::List {}, &[]).unwrap();
