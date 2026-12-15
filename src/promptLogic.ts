@@ -16,6 +16,8 @@ export interface AgentPrompt {
   excerpt?: string;
   /** None when the prompt's first lines may be off the agent's screen: it can't be answered from here. */
   options?: string[];
+  /** A question that takes several answers (its options are boxes to tick): no options either. */
+  multi_select?: boolean;
 }
 
 /**
