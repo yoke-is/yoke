@@ -213,32 +213,46 @@ pub fn open(key: &RoomKey, sender: Sender, room: &str, body: &str) -> Result<Par
 pub type Message = (Vec<u8>, Vec<u8>);
 
 struct Partial {
-    req: String,
     got: Vec<Option<String>>,
     left: u32,
     at: Instant,
 }
 
-/// Puts each sender's parts back together. One message at a time per sender: a part of a new
-/// request drops the one before, so no sender holds more than one message's worth.
+/// Messages one sender may have coming in at once: an upload and a paste, say.
+const PER_SENDER: usize = 2;
+
+/// Puts each sender's parts back together, a few messages at a time per sender: a part of
+/// one more drops that sender's oldest, so no sender holds more than a few messages' worth.
 #[derive(Default)]
 pub struct Assembler {
-    by: HashMap<String, Partial>,
+    by: HashMap<(String, String), Partial>,
 }
 
 impl Assembler {
     /// Takes `p` from `who`; the whole message once its last part is in.
     pub fn take(&mut self, who: &str, p: Part, now: Instant) -> Option<Result<Message, String>> {
         self.by.retain(|_, m| now.duration_since(m.at) < STALE);
-        let m = self.by.entry(who.to_string()).or_insert_with(|| Partial {
-            req: p.req.clone(),
+        let key = (who.to_string(), p.req.clone());
+        if !self.by.contains_key(&key) {
+            let mine: Vec<_> = self
+                .by
+                .iter()
+                .filter(|((w, _), _)| w == who)
+                .map(|(k, m)| (k.clone(), m.at))
+                .collect();
+            if mine.len() >= PER_SENDER {
+                if let Some((oldest, _)) = mine.into_iter().min_by_key(|(_, at)| *at) {
+                    self.by.remove(&oldest);
+                }
+            }
+        }
+        let m = self.by.entry(key.clone()).or_insert_with(|| Partial {
             got: vec![None; p.parts as usize],
             left: p.parts,
             at: now,
         });
-        if m.req != p.req || m.got.len() != p.parts as usize {
+        if m.got.len() != p.parts as usize {
             *m = Partial {
-                req: p.req.clone(),
                 got: vec![None; p.parts as usize],
                 left: p.parts,
                 at: now,
@@ -253,15 +267,68 @@ impl Assembler {
         if m.left > 0 {
             return None;
         }
-        let m = self.by.remove(who).expect("just filled");
+        let m = self.by.remove(&key).expect("just filled");
         let data: String = m.got.into_iter().map(Option::unwrap_or_default).collect();
         Some(decode(&data))
     }
 
-    /// Forgets `who`'s unfinished message.
+    /// Forgets `who`'s unfinished messages.
     pub fn forget(&mut self, who: &str) {
-        self.by.remove(who);
+        self.by.retain(|(w, _), _| w != who);
     }
+}
+
+/// How many Library parts a guest may send: a whole item at the cap in one go, then about
+/// one item's worth every ten seconds.
+pub struct Budget {
+    left: f64,
+    at: Instant,
+}
+
+const BURST: f64 = PARTS_MAX as f64 + 8.0;
+const REFILL_PER_SEC: f64 = BURST / 10.0;
+
+impl Default for Budget {
+    fn default() -> Budget {
+        Budget::new()
+    }
+}
+
+impl Budget {
+    pub fn new() -> Budget {
+        Budget {
+            left: BURST,
+            at: Instant::now(),
+        }
+    }
+
+    /// Whether one more part may be taken in now.
+    pub fn spend(&mut self, now: Instant) -> bool {
+        let gained = now.saturating_duration_since(self.at).as_secs_f64() * REFILL_PER_SEC;
+        self.left = (self.left + gained).min(BURST);
+        self.at = now;
+        if self.left < 1.0 {
+            return false;
+        }
+        self.left -= 1.0;
+        true
+    }
+}
+
+/// The most a project's Library may hold for a guest to add more: past it only the host adds.
+pub const GUEST_ADD_MAX_BYTES: u64 = 1024 * 1024 * 1024;
+pub const GUEST_ADD_MAX_ITEMS: usize = 5_000;
+
+/// Whether a guest may add an item of `size` bytes to a Library holding `items`.
+pub fn room_for_guest_add(items: &[crate::library::Item], size: usize) -> Result<(), String> {
+    let held: u64 = items.iter().map(|i| i.size).sum();
+    if items.len() >= GUEST_ADD_MAX_ITEMS || held + size as u64 > GUEST_ADD_MAX_BYTES {
+        return Err(
+            "The Library is full for guests (1 GB or 5,000 items); ask the host to make room."
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 fn decode(data: &str) -> Result<Message, String> {
@@ -364,11 +431,64 @@ mod tests {
         for p in &parts[1..] {
             assert!(a.take("g", p.clone(), t0 + STALE).is_none());
         }
-        // A new request from the same guest replaces an unfinished one.
-        let next = seal(&key, Sender::Guest, "r1", "q2", &Ask::List {}, b"").unwrap();
+        // Two of one guest's messages can come in at once; a third drops the oldest.
+        let big = |req: &str| {
+            let frames = seal(
+                &key,
+                Sender::Guest,
+                "r1",
+                req,
+                &Ask::List {},
+                &[1u8; 300_000],
+            );
+            parts_of(&key, Sender::Guest, &frames.unwrap())
+        };
+        let (q2, q3) = (big("q2"), big("q3"));
+        let t1 = t0 + STALE * 2;
+        let ms = Duration::from_millis(1);
+        assert!(a.take("g", q2[0].clone(), t1).is_none());
+        assert!(a.take("g", q3[0].clone(), t1 + ms).is_none());
+        let next = seal(&key, Sender::Guest, "r1", "q4", &Ask::List {}, b"").unwrap();
         let p = parts_of(&key, Sender::Guest, &next).pop().unwrap();
-        let (h, _) = a.take("g", p, t0 + STALE).unwrap().unwrap();
+        let (h, _) = a.take("g", p, t1 + ms * 2).unwrap().unwrap();
         assert_eq!(serde_json::from_slice::<Ask>(&h).unwrap(), Ask::List {});
+        // q2, the oldest, went; q3 still finishes.
+        let mut rest = |q: &[Part]| {
+            q[1..]
+                .iter()
+                .map(|p| a.take("g", p.clone(), t1 + ms * 3))
+                .last()
+                .flatten()
+        };
+        assert!(matches!(rest(&q3), Some(Ok(_))));
+        assert!(rest(&q2).is_none());
+    }
+
+    #[test]
+    fn a_guest_sending_parts_too_fast_is_held_back_and_a_full_library_takes_no_more() {
+        let t0 = Instant::now();
+        let mut b = Budget::new();
+        // A whole item at the cap goes in one go; the next part waits for the budget to refill.
+        assert!((0..PARTS_MAX).all(|_| b.spend(t0)));
+        let spent = (0..100).take_while(|_| b.spend(t0)).count();
+        assert!(spent < 10, "{spent}");
+        assert!(b.spend(t0 + Duration::from_secs(1)));
+        let item = |size: u64| crate::library::Item {
+            id: "i".into(),
+            kind: crate::library::Kind::File,
+            title: "t".into(),
+            mime: String::new(),
+            size,
+            excerpt: String::new(),
+            url: None,
+            file: None,
+            added_by: "Sam".into(),
+            added_at: 0,
+        };
+        assert!(room_for_guest_add(&[item(GUEST_ADD_MAX_BYTES - 10)], 10).is_ok());
+        assert!(room_for_guest_add(&[item(GUEST_ADD_MAX_BYTES - 10)], 11).is_err());
+        let many: Vec<_> = (0..GUEST_ADD_MAX_ITEMS).map(|_| item(1)).collect();
+        assert!(room_for_guest_add(&many, 1).is_err());
     }
 
     #[test]
