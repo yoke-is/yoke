@@ -5,6 +5,7 @@
 //! lands, or when it can't be taken, the product has none and the UI shows a placeholder.
 use crate::site_deploy::{self, Entry};
 use crate::store::{Project, Store};
+use base64::Engine;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -100,6 +101,21 @@ fn prune(store: &Store, project: &str) {
         }
     }
     let _ = std::fs::remove_dir(dir);
+}
+
+/// The largest screenshot the page is sent.
+const MAX_THUMBNAIL: u64 = 8 * 1024 * 1024;
+
+/// The live product's screenshot as a `data:` URL the page can show; None without one.
+pub fn thumbnail_data(store: &Store, project: &str) -> Option<String> {
+    let live = site_deploy::live_deploy(store, project)?;
+    let path = thumbnail_path(store, &live)?;
+    let small = std::fs::metadata(&path).ok()?.len() <= MAX_THUMBNAIL;
+    let bytes = std::fs::read(&path)
+        .ok()
+        .filter(|_| small && is_png(&path))?;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Some(format!("data:image/png;base64,{b64}"))
 }
 
 fn is_png(path: &Path) -> bool {
@@ -543,6 +559,30 @@ mod tests {
         assert_eq!(refresh(&store, &up, &|| true, &shoot), None);
         assert!(!called.get(), "the browser never starts");
         assert_eq!(listed(&store)[0].thumbnail, None);
+    }
+
+    #[test]
+    fn sends_only_the_live_products_screenshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let up = log(
+            &store,
+            "P1",
+            "deploy",
+            &deployed("https://p1.workers.dev"),
+            1,
+        );
+        assert_eq!(thumbnail_data(&store, "P1"), None, "no screenshot yet");
+        refresh(&store, &up, &|| false, &writes(PNG)).unwrap();
+        let data = thumbnail_data(&store, "P1").unwrap();
+        assert_eq!(data, "data:image/png;base64,iVBORw0KGgpmYWtl");
+        log(&store, "P1", "take_down", &Outcome::TakenDown, 2);
+        assert_eq!(
+            thumbnail_data(&store, "P1"),
+            None,
+            "a taken-down product has none"
+        );
+        assert_eq!(thumbnail_data(&store, "../P1"), None);
     }
 
     #[test]
