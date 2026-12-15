@@ -5,7 +5,7 @@
 // and commits that touch no product files are recorded as skips without a model call; the rest go to
 // Claude Haiku in batches, which writes an entry or judges the commit not user-facing.
 //
-//   node scripts/changelog/build-changelog.mjs [--limit 40] [--backfill] [--check]
+//   node scripts/changelog/build-changelog.mjs [--limit 40] [--backfill] [--check] [--only "SHA SHA ..."]
 //
 // The model runs through headless Claude Code (`claude -p`) on a Claude subscription, not an API key:
 // in CI from CLAUDE_CODE_OAUTH_TOKEN (minted with `claude setup-token`), locally from the CLI's own login.
@@ -13,6 +13,8 @@
 // (default `claude`). Entries for commits more than 3 days old are stored as already emailed, so history
 // never reaches subscribers as news; --backfill stores every entry that way.
 // --check makes no model call: it fails if a commit older than 2 hours is neither an entry nor a skip.
+// --only curates just the named commits (full shas), however far back, instead of the newest 600: for
+// rewriting entries deleted from yoke.is. Commits yoke.is still has are left alone, as on any run.
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
@@ -66,8 +68,9 @@ export function choreReason(c) {
   return null;
 }
 
-export function readCommits(git, limit = SCAN) {
-  const raw = git(["log", "--no-merges", `-n${limit}`, "--name-only", "--format=%x1e%H%x1f%cI%x1f%s%x1f%b%x1f"]);
+export function readCommits(git, limit = SCAN, only = []) {
+  const which = only.length ? ["--no-walk=unsorted", ...only] : [`-n${limit}`];
+  const raw = git(["log", "--no-merges", ...which, "--name-only", "--format=%x1e%H%x1f%cI%x1f%s%x1f%b%x1f"]);
   return raw.split("\x1e").filter((r) => r.trim()).map((r) => {
     const [sha, date, subject, body, files = ""] = r.split("\x1f");
     return {
@@ -76,6 +79,15 @@ export function readCommits(git, limit = SCAN) {
       files: files.split("\n").map((f) => f.trim()).filter(Boolean),
     };
   });
+}
+
+// The shas after --only, as full 40-hex shas; none when --only isn't given.
+export function onlyShas(argv) {
+  const i = argv.indexOf("--only");
+  if (i < 0) return [];
+  const shas = (argv[i + 1] ?? "").split(/[\s,]+/).filter(Boolean);
+  if (!shas.length || shas.some((x) => !/^[0-9a-f]{40}$/.test(x))) throw new Error("--only needs full 40-character commit shas, separated by spaces or commas");
+  return shas;
 }
 
 export function prompt(batch) {
@@ -260,7 +272,7 @@ async function main() {
   if (!process.env.CHANGELOG_TOKEN) throw new Error("CHANGELOG_TOKEN is not set");
   const git = (args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 64 << 20 });
   const known = await knownShas();
-  const all = readCommits(git);
+  const all = readCommits(git, SCAN, onlyShas(process.argv));
   const fresh = all.filter((c) => !known.has(c.sha));
 
   if (check) {
