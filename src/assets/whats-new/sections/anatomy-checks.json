@@ -1,0 +1,42 @@
+{
+  "rule": "README.md, Anatomy self-check (required)",
+  "images": {
+    "chat-graphite.webp": {
+      "sha256": "e24a180feaf2b2643bbc8aef12f4ad0bdd84b437366f28ad3132fee349aa7277",
+      "checked": "2026-12-15",
+      "by": "cl (kitchen ticket edcf0249), looked at at full size",
+      "figures": "2 people; each 2 arms, 2 hands; woman's right hand points at the chat picture, left forearm on the table; man's right hand points at the clipboard, left forearm on the table; every hand traced to its shoulder; 5 fingers each",
+      "verdict": "clean"
+    },
+    "memory-graphite.webp": {
+      "sha256": "875823166b160a01c1b38a3d598259fcd6249a385f4fc4300d281a5837aa1e3a",
+      "checked": "2026-12-15",
+      "by": "cl (kitchen ticket edcf0249), looked at at full size",
+      "figures": "1 person; 2 hands visible (chin, pointing at the notebook), both traced to her shoulders; 5 fingers each",
+      "verdict": "clean"
+    },
+    "settings-graphite.webp": {
+      "sha256": "eb0e2c0994e11ba48eb80f1f4aff9f0fefefc621a91cd45b6af8ca9f26ffd90a",
+      "checked": "2026-12-15",
+      "by": "cl (kitchen ticket edcf0249), looked at at full size",
+      "figures": "1 person; 2 hands visible (chin, pointing at the screen), both traced to his shoulders; 5 fingers each",
+      "verdict": "clean"
+    },
+    "swarm-graphite.webp": {
+      "sha256": "6ab96054264c2a0fd2a2b909dcb8ce2cfac7fb3173d9ff7f773042c04874b25e",
+      "checked": "2026-12-15",
+      "by": "cl (kitchen ticket edcf0249), looked at at full size",
+      "figures": "1 person; 2 hands visible (chin, on the laptop), both traced to her shoulders; 5 fingers each",
+      "verdict": "clean"
+    }
+  },
+  "rejected": [
+    {
+      "file": "chat-graphite.webp",
+      "sha256": "(v0.1.16 drawing, replaced)",
+      "checked": "2026-12-15",
+      "figures": "man: one hand on his chin, other forearm on the table, and a third hand entering from the bottom edge to point at the clipboard",
+      "verdict": "reject: third hand"
+    }
+  ]
+}

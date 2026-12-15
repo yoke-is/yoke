@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import {readFileSync} from "node:fs";
+import {readFileSync,readdirSync} from "node:fs";
 import {basename,join} from "node:path";
 import {createHash} from "node:crypto";
 import {afterEach,expect,it,vi} from "vitest";
@@ -32,4 +32,20 @@ it("shows each section's picture once: the Memory bullet gets no thumbnail of it
  const memory=sections()[0];expect(memory.querySelector('h3')?.textContent).toBe('Memory');
  expect(memory.querySelectorAll('img')).toHaveLength(1);
  expect(memory.querySelector('.demo-thumb')).toBeNull();
+});
+
+// Every bundled drawing has passed the anatomy self-check in sections/README.md, recorded against
+// its exact bytes: a replaced drawing fails here until someone has looked at it again.
+it("bundles only drawings with a clean anatomy check for their exact bytes",()=>{
+ const dir=join(process.cwd(),'src/assets/whats-new/sections');
+ const checks=JSON.parse(readFileSync(join(dir,'anatomy-checks.json'),'utf8')).images as Record<string,{sha256:string;verdict:string;checked:string;by:string;figures:string}>;
+ const images=readdirSync(dir).filter(f=>/\.(webp|png|jpe?g)$/.test(f));
+ expect(images.length).toBeGreaterThan(0);
+ for(const f of images){
+  const c=checks[f];expect(c,`${f}: no anatomy check recorded (sections/README.md, "Anatomy self-check")`).toBeTruthy();
+  expect(c.sha256,`${f}: changed since its anatomy check; look again and record a new check`).toBe(createHash('sha256').update(readFileSync(join(dir,f))).digest('hex'));
+  expect(c.verdict).toBe('clean');for(const k of ['checked','by','figures'] as const)expect(String(c[k]??'').trim(),`${f}: ${k}`).not.toBe('');
+ }
+ expect(Object.keys(checks).sort()).toEqual(images.sort());
+ expect(readFileSync(join(dir,'README.md'),'utf8')).toMatch(/## Anatomy self-check \(required\)/);
 });
