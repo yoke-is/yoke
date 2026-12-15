@@ -18,7 +18,7 @@ A live verification must check the actual OAuth access token org_id, signature a
 
 People run these steps; agents never launch the app. Host and guest need two Yoke sign-ins (two email addresses): the relay refuses to let a project's host join it as a guest, and Yoke says "This is your own project: open it from your projects instead."
 
-The simplest route is a second macOS user. It has its own Keychain, browser, data folder and `yoke://` link handling, and runs the same installed Yoke.app. The clipboard doesn't cross users, so pass the invite link through a file in `/Users/Shared/`. In the guest user, choose Join with a link, not Host on this Mac.
+The simplest route is a second macOS user. It has its own Keychain, browser, data folder and `yoke://` link handling, and runs the same installed Yoke.app. The clipboard doesn't cross users, and the invite link carries the room key, so send it privately to the guest email and open it there, never through a shared folder. In the guest user, choose Join with a link, not Host on this Mac.
 
 The other route is a dev build beside the installed app, in the same user (see [README.md](../README.md), "A dev build …"):
 
@@ -28,4 +28,4 @@ The other route is a dev build beside the installed app, in the same user (see [
 - The browser still holds the host's Clerk session. On the sign-in page pick Use a different account, or sign in from a Private window.
 - Each instance has its own Stop and its own `stopped.json`: a guest's Stop halts only its own connection. Use the Stop button in the window you mean, since the two compete for ⌃⌥⌘.
 
-Not yet seen working: signing in as the guest live in this setup, and which instance gets the Stop key.
+Not yet seen working: signing in as the guest live in this setup, which instance gets the Stop key, and whether one instance's Stop leaves the other running.
