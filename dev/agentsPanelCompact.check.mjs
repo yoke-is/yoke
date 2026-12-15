@@ -44,8 +44,10 @@ try {
       const role = who.querySelector('.role');
       const tall = (e) => e.getBoundingClientRect().height;
       const name = who.querySelector('.name');
+      if (!name) return { noName: true };
       return { nameCut: cut(name) || cut(name.querySelector('.label')), oneLine: !role || tall(role) < tall(name) * 1.5, role: role?.textContent };
     });
+    assert.ok(!fit.noName, `no name in the open row at ${width}px`);
     assert.ok(fit.role, `role shown at ${width}px`);
     assert.equal(fit.nameCut, false, `name cut at ${width}px`);
     assert.ok(fit.oneLine, `role wraps at ${width}px: ${fit.role}`);
