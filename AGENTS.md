@@ -6,7 +6,7 @@ Yoke is the open-source multiplayer harness: a team of people and a swarm of age
 
 ## Commands
 - Install: `npm ci` (needs Rust stable, Node 20+)
-- UI without the backend: `npm run dev`, then open `http://localhost:1420/dev/mock.html`. Agents use `python3 scripts/check-ui.py -- <headless check>` instead: it starts Vite on a free port and passes the URL in `YOKE_MOCK_URL`, because port 1420 may be another agent's server
+- UI without the backend: `npm run dev`, then open `http://localhost:1420/dev/mock.html`. Agents use `python3 scripts/check-ui.py -- <headless check>` instead: it starts Vite on a free port and passes the URL in `YOKE_MOCK_URL`, because port 1420 may be another agent's server. After `page.goto`, wait for `html[data-mock-ready]` before calling into the app (`setView`, `setMode`): goto returns before the mock answers commands, and views opened earlier show their error state
 - UI build (typecheck + bundle): `npm run build`
 - UI tests: `npm test`
 - Rust tests: `cd src-tauri && ../scripts/cargo-slot.sh test --features dev-tools,update-e2e`
