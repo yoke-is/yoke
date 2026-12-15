@@ -78,3 +78,13 @@ it("going back to Chat with no task beside it closes the one open now", () => {
   expect(goBack()).toBe(true);
   expect(chatPanel.task).toBeNull();
 });
+
+it("goes back to Settings in the project it was opened from", () => {
+  go(() => { app.state.selected = "a"; app.state.view = "chat"; app.state.mode = { kind: "settings" }; board.task = null; chatPanel.task = null; });
+  // ⌘2 from Settings: project b's view.
+  go(() => { app.state.selected = "b"; app.state.mode = { kind: "view" }; });
+  app.select.mockClear();
+  expect(goBack()).toBe(true);
+  expect(app.select).toHaveBeenCalledWith("a");
+  expect(app.state).toMatchObject({ selected: "a", mode: { kind: "settings" } });
+});

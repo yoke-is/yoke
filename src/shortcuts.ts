@@ -154,8 +154,9 @@ export function installShortcuts(): () => void {
     if (e.isComposing) return;
     const s = shortcutFor(e);
     if (!s || s.id === "close-panel") return;
-    // In a field or the terminal, ⌘← moves the caret to the start of the line.
-    if (s.id === "back" && editable(e.target)) return;
+    // In a field or the terminal, ⌘← moves the caret to the start of the line; behind a dialog or
+    // menu, nothing should move.
+    if (s.id === "back" && (editable(e.target) || shownPopup())) return;
     // A held key acts once; its repeats are swallowed only if that first press acted.
     if (e.repeat && !REPEATABLE.has(s.id)) return void (held === s.id && e.preventDefault());
     held = run(s.id, "key") ? s.id : null;

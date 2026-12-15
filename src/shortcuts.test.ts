@@ -379,3 +379,15 @@ it("lets ⌘← through when there's nowhere to go back to", () => {
   nav.goBack.mockReturnValueOnce(false);
   expect(press("ArrowLeft", { metaKey: true }).defaultPrevented).toBe(false);
 });
+
+it("doesn't move the screen behind an open dialog or menu with ⌘←", () => {
+  dispose = installShortcuts();
+  nav.goBack.mockClear();
+  for (const role of ["dialog", "menu"]) {
+    const popup = document.body.appendChild(document.createElement("div"));
+    popup.setAttribute("role", role);
+    expect(press("ArrowLeft", { metaKey: true }).defaultPrevented).toBe(false);
+    popup.remove();
+  }
+  expect(nav.goBack).not.toHaveBeenCalled();
+});

@@ -28,6 +28,8 @@ export function goBack(): boolean {
   const place = history.back((p) => p.project === null || projects.has(p.project), Date.now());
   if (!place) return false;
   if (place.mode !== "view") {
+    // A full-window screen opens over the project it was opened from.
+    if (place.project && state.selected !== place.project) select(place.project);
     setMode({ kind: place.mode });
     return true;
   }
