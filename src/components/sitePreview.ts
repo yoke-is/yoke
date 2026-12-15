@@ -55,7 +55,6 @@ export function sitePreview(p: Project, checks?: HeadChecks | null): HTMLElement
   return previewSection(state, () => void act(p, state, "deploying"), () => void act(p, state, "taking_down"), checks);
 }
 
-/** Kept apart from loading so each state renders without a backend. */
 /** A warning, never a block: Deploy stays available whatever the checks say. Passing checks need no line. */
 export function checksNotice(c: HeadChecks): string | null {
   const at = c.sha.slice(0, 7);
@@ -68,6 +67,7 @@ export function checksNotice(c: HeadChecks): string | null {
   }
 }
 
+/** Kept apart from loading so each state renders without a backend. */
 export function previewSection(s: Preview, deploy: () => void, takeDown: () => void, checks?: HeadChecks | null): HTMLElement | null {
   const v = s.value;
   if (!v) return s.error ? h("section", { class: "deploy-note deploy-preview", "aria-label": "Preview" }, h("h3", {}, "Preview"), h("p", { role: "alert" }, `${s.error} Refresh reads it again.`)) : null;

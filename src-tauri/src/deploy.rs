@@ -40,30 +40,57 @@ pub struct HeadChecks {
     pub pending: Vec<String>,
 }
 
-/// Pending is not failing: a run counts as failing only once it completed without success.
-fn head_checks(sha: String, runs: Option<&Value>) -> HeadChecks {
+/// Check runs and the commit statuses older CI services post. Pending is not failing: a run
+/// counts as failing only once it completed without success. A failure is reported even when a
+/// page is missing; anything else needs both lists read in full, or it is Unknown.
+fn head_checks(sha: String, runs: Option<&Value>, statuses: Option<&Value>) -> HeadChecks {
     let mut out = HeadChecks {
         sha,
         state: ChecksState::Unknown,
         failing: vec![],
         pending: vec![],
     };
-    let Some(rows) = runs.and_then(|v| v["check_runs"].as_array()) else {
-        return out;
+    let name = |v: &Value, key: &str| match text(v, key).trim() {
+        "" => "(unnamed check)".to_string(),
+        n => n.to_string(),
     };
-    for r in rows {
-        let name = text(r, "name").to_string();
+    let (mut complete, mut seen) = (true, 0);
+    let mut list = |v: Option<&Value>, key: &str| -> Vec<Value> {
+        match v.and_then(|v| v[key].as_array().map(|rows| (v, rows))) {
+            Some((v, rows)) => {
+                complete &= v["total_count"]
+                    .as_u64()
+                    .is_none_or(|n| n as usize <= rows.len());
+                seen += rows.len();
+                rows.clone()
+            }
+            None => {
+                complete = false;
+                vec![]
+            }
+        }
+    };
+    for r in list(runs, "check_runs") {
         if r["status"] != "completed" {
-            out.pending.push(name);
-        } else if !["success", "neutral", "skipped"].contains(&text(r, "conclusion")) {
-            out.failing.push(name);
+            out.pending.push(name(&r, "name"));
+        } else if !["success", "neutral", "skipped"].contains(&text(&r, "conclusion")) {
+            out.failing.push(name(&r, "name"));
+        }
+    }
+    for r in list(statuses, "statuses") {
+        match text(&r, "state") {
+            "success" => {}
+            "pending" => out.pending.push(name(&r, "context")),
+            _ => out.failing.push(name(&r, "context")),
         }
     }
     out.state = if !out.failing.is_empty() {
         ChecksState::Failing
+    } else if !complete {
+        ChecksState::Unknown
     } else if !out.pending.is_empty() {
         ChecksState::Pending
-    } else if rows.is_empty() {
+    } else if seen == 0 {
         ChecksState::None
     } else {
         ChecksState::Passing
@@ -249,11 +276,15 @@ fn discover(
             .map(|s| s.trim().to_string())
             .filter(|s| s.len() == 40 && s.chars().all(|c| c.is_ascii_hexdigit()));
         out.head_checks = sha.map(|sha| {
-            let endpoint = format!("repos/{repo}/commits/{sha}/check-runs?per_page=100");
-            let runs = read(&["gh", "api", "--hostname", "github.com", &endpoint])
-                .ok()
-                .and_then(|s| serde_json::from_str::<Value>(&s).ok());
-            head_checks(sha, runs.as_ref())
+            let get = |suffix: &str| {
+                let endpoint = format!("repos/{repo}/commits/{sha}/{suffix}");
+                read(&["gh", "api", "--hostname", "github.com", &endpoint])
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            };
+            let runs = get("check-runs?per_page=100");
+            let statuses = get("status?per_page=100");
+            head_checks(sha, runs.as_ref(), statuses.as_ref())
         });
         let saved =
             read(&["sh", "-c", &crate::knightwatch_reviews::script(&repo)]).unwrap_or_else(|_| {
@@ -455,41 +486,77 @@ mod tests {
     fn head_checks_tell_failing_pending_none_and_unreadable_apart() {
         let sha = || "a".repeat(40);
         let run = |name: &str, status: &str, conclusion: Value| json!({"name": name, "status": status, "conclusion": conclusion});
+        let runs = |rows: Vec<Value>| json!({"total_count": rows.len(), "check_runs": rows});
+        let no_statuses = json!({"state": "pending", "total_count": 0, "statuses": []});
         let failing = head_checks(
             sha(),
-            Some(&json!({"check_runs": [
+            Some(&runs(vec![
                 run("test", "completed", json!("failure")),
                 run("build", "in_progress", Value::Null),
                 run("lint", "completed", json!("success")),
                 run("docs", "completed", json!("skipped")),
                 run("deploy", "completed", json!("timed_out")),
-            ]})),
+                run(" ", "completed", json!("cancelled")),
+            ])),
+            Some(
+                &json!({"total_count": 2, "statuses": [{"context": "ci/jenkins", "state": "error"}, {"context": "ci/circle", "state": "pending"}]}),
+            ),
         );
         assert_eq!(failing.state, ChecksState::Failing);
-        assert_eq!(failing.failing, ["test", "deploy"]);
-        assert_eq!(failing.pending, ["build"]);
+        assert_eq!(
+            failing.failing,
+            ["test", "deploy", "(unnamed check)", "ci/jenkins"]
+        );
+        assert_eq!(failing.pending, ["build", "ci/circle"]);
         let pending = head_checks(
             sha(),
-            Some(
-                &json!({"check_runs": [run("build", "queued", Value::Null), run("lint", "completed", json!("neutral"))]}),
-            ),
+            Some(&runs(vec![
+                run("build", "queued", Value::Null),
+                run("lint", "completed", json!("neutral")),
+            ])),
+            Some(&no_statuses),
         );
         assert_eq!(pending.state, ChecksState::Pending);
         assert!(pending.failing.is_empty());
-        let passing = head_checks(
-            sha(),
-            Some(&json!({"check_runs": [run("lint", "completed", json!("success"))]})),
-        );
-        assert_eq!(passing.state, ChecksState::Passing);
+        let green = runs(vec![run("lint", "completed", json!("success"))]);
         assert_eq!(
-            head_checks(sha(), Some(&json!({"total_count": 0, "check_runs": []}))).state,
+            head_checks(sha(), Some(&green), Some(&no_statuses)).state,
+            ChecksState::Passing
+        );
+        let red_status =
+            json!({"total_count": 1, "statuses": [{"context": "ci/jenkins", "state": "failure"}]});
+        assert_eq!(
+            head_checks(sha(), Some(&runs(vec![])), Some(&red_status)).state,
+            ChecksState::Failing
+        );
+        assert_eq!(
+            head_checks(sha(), Some(&runs(vec![])), Some(&no_statuses)).state,
             ChecksState::None
         );
         assert_eq!(
-            head_checks(sha(), Some(&json!({"message": "No commit found for SHA"}))).state,
+            head_checks(
+                sha(),
+                Some(&json!({"message": "No commit found for SHA"})),
+                Some(&no_statuses)
+            )
+            .state,
             ChecksState::Unknown
         );
-        assert_eq!(head_checks(sha(), None).state, ChecksState::Unknown);
+        assert_eq!(
+            head_checks(sha(), None, Some(&no_statuses)).state,
+            ChecksState::Unknown
+        );
+        assert_eq!(
+            head_checks(sha(), Some(&green), None).state,
+            ChecksState::Unknown
+        );
+        // A second page could hold a failure, so a green first page of a longer list proves nothing.
+        let partial =
+            json!({"total_count": 150, "check_runs": [run("lint", "completed", json!("success"))]});
+        assert_eq!(
+            head_checks(sha(), Some(&partial), Some(&no_statuses)).state,
+            ChecksState::Unknown
+        );
     }
     #[test]
     fn checks_are_read_for_the_commit_the_folder_has_checked_out() {
@@ -502,6 +569,9 @@ mod tests {
                     Ok(r#"{"check_runs":[{"name":"test","status":"completed","conclusion":"failure"}]}"#.into())
                 }
                 (_, _, last) if last.contains("check-runs") => Ok(r#"{"check_runs":[]}"#.into()),
+                (_, _, last) if last == format!("repos/team/repo/commits/{sha}/status?per_page=100") => {
+                    Ok(r#"{"total_count":0,"statuses":[]}"#.into())
+                }
                 _ => Ok("[]".into()),
             }
         };
