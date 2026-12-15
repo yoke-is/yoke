@@ -11,6 +11,8 @@ import { parseMarkdown, type Inline } from "../markdown";
 import { markdownTable } from "./markdownTable";
 import { messageImage, type ImageTools } from "./messageImage";
 import { codeBlock, codeChip, codeText } from "./codeSnippet";
+import { PASTED } from "../pasteLogic";
+import { sentPaste } from "./pastedPill";
 
 /** Turns a run of plain text into nodes (e.g. bead chips); code and links are left alone. */
 export type Decorate = (text: string) => Child[];
@@ -25,7 +27,9 @@ export function markdown(text: string, decorate: Decorate = (t) => [t], codeActi
     return xs.flatMap(x => inline(x, t => prText(t, project, decorate, call, context)));
   };
   let images = 0;
+  let pastes = 0;
   const rendered = parseMarkdown(text).map((b, index) => {
+    if (b.kind === "code" && b.lang === PASTED) return sentPaste(b.text, ++pastes, scope || `${state.selected ?? "window"}:${index}`);
     if (b.kind === "table") return markdownTable(b, inl);
     if (b.kind === "image") return messageImage(b.src, b.alt, imageTools, ++images);
     if (b.kind === "p") return h("p", {}, ...inl(b.inline));
