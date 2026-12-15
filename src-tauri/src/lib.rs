@@ -196,6 +196,7 @@ const HOST_ONLY: &[&str] = &[
     "room_view",
     "room_create",
     "room_invite",
+    "room_invite_email",
     "room_owned",
     "room_delete",
     "room_act",
@@ -2665,6 +2666,34 @@ fn invite_role(role: Option<&str>) -> Result<room::RoomRole, UiError> {
     }
 }
 
+/// Email a single-use invite for `role` to `email`: a new message opens in the host's own mail
+/// app, addressed and filled in, for them to send. Nothing goes to the relay but the invite.
+#[tauri::command]
+async fn room_invite_email(
+    r: RoomsState<'_>,
+    id: String,
+    name: String,
+    email: String,
+    bead: Option<String>,
+    role: Option<String>,
+) -> R<()> {
+    let email = email.trim().to_string();
+    if !links::is_email(&email) {
+        return Err(BridgeError::Invalid("That isn't an email address.".into()).into());
+    }
+    let role = invite_role(role.as_deref())?;
+    let link = on_rooms(r, move |r| r.invite(&id, bead.as_deref(), role)).await?;
+    let (subject, body) = room::invite_mail(&name, role, &link);
+    // one-shot: hands one message to the mail app
+    tauri::async_runtime::spawn_blocking(move || links::open_mail(&email, &subject, &body))
+        .await
+        .map_err(|e| UiError {
+            kind: "failed".into(),
+            message: e.to_string(),
+        })?
+        .map_err(UiError::from)
+}
+
 /// Export a canvas for someone outside Yoke: a picture (`png`, base64) or the
 /// `.excalidraw` scene (`scene`), written where the person picks in the save panel,
 /// which opens here so only their choice names the file. None when they cancel.
@@ -3606,6 +3635,7 @@ pub fn run() {
             room_owned,
             room_delete,
             room_invite,
+            room_invite_email,
             room_act,
             app_mode,
             choose_host,

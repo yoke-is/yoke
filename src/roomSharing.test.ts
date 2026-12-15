@@ -135,3 +135,19 @@ it("invites with the role the host picked, keeps that pick across redraws, and s
   // A member listed before roles existed reads as Collaborator.
   expect(rows).toContain("Cy · Collaborator");
 });
+
+it("emails an invite with the picked role through the host's mail app, and asks for an address first", async () => {
+  app.call.mockImplementation(async (cmd: string) => (cmd === "room_view" ? openRoom : null));
+  const p = project("sharing-email");
+  mount(p, "card-2");
+  await vi.waitFor(() => expect(find("Email invite")).toBeDefined());
+  const pick = document.querySelector<HTMLSelectElement>("select.room-role")!;
+  pick.value = "owner";
+  pick.dispatchEvent(new Event("change"));
+  find("Email invite")!.click();
+  expect(app.call.mock.calls.some(([cmd]) => cmd === "room_invite_email")).toBe(false);
+  document.querySelector<HTMLInputElement>("input.room-email")!.value = " ada@example.com ";
+  find("Email invite")!.click();
+  await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent?.trim()).toBe("Invite for ada@example.com is open in your mail app. They join as Owner."));
+  expect(app.call).toHaveBeenCalledWith("room_invite_email", { id: p.id, name: "Site", email: "ada@example.com", role: "owner", bead: "card-2" });
+});
