@@ -6,6 +6,8 @@
 // that predates per-agent instructions, where only agents Yoke added can change theirs.
 
 const params = new URLSearchParams(location.search);
+// app's and ops's tickets start with their bead (the task pill); mock's doesn't, so its pill is the bead claimed under its name.
+export const MOCK_TICKETS: Record<string, string> = { "424d9c61": "yoke-7k2.4: Detect when speech starts and stops", a0ec9e61: "Write the mock data for the board", b17c0d2e: "yoke-7k2.5: Ask for microphone access on first use" };
 const NAMES = "yoke-mock-agent-names";
 const names = (): Record<string, Record<string, string>> => JSON.parse(localStorage.getItem(NAMES) ?? "{}");
 export const mockAgentAliases = names;
@@ -159,8 +161,7 @@ export async function agentMock(cmd: string, a: Record<string, string>): Promise
     }
     case "agent_brief":
       return {
-        // app's and ops's tickets start with their bead (the task pill); mock's doesn't, so its pill is the bead claimed under its name.
-        tickets: { "424d9c61": "yoke-7k2.4: Detect when speech starts and stops", a0ec9e61: "Write the mock data for the board", b17c0d2e: "yoke-7k2.5: Ask for microphone access on first use" },
+        tickets: MOCK_TICKETS,
         last_reports: { app: "Fixed the login page and added a test", reviewer: "Chunk 1 has no Critical or Important findings" },
       };
     case "agent_instructions": {

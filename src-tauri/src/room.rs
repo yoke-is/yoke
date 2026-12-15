@@ -14,7 +14,7 @@ use crate::seal::{valid_id, RoomKey, Sender};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -294,7 +294,9 @@ pub trait Sous {
     /// The room's thread after collecting replies.
     fn thread(&self) -> Result<Vec<Event>, String>;
     fn beads(&self) -> Result<serde_json::Value, String>;
-    fn agents(&self) -> Result<serde_json::Value, String>;
+    /// The agents snapshot. `beads`: the ids of the beads read just before it, so a busy
+    /// agent's ticket can name its task by one of them.
+    fn agents(&self, beads: &BTreeSet<String>) -> Result<serde_json::Value, String>;
 }
 
 /// The relay's host-only routes. Removing a member or invite that is already
@@ -1590,11 +1592,7 @@ impl HostRoom {
         let mut out = g.events.map(|e| self.broadcast(&e)).unwrap_or_default();
         for (kind, v) in g.snapshots {
             if kind == "beads" {
-                self.beads = v.as_array().map(|a| {
-                    a.iter()
-                        .filter_map(|b| b["id"].as_str().map(str::to_string))
-                        .collect()
-                });
+                self.beads = v.is_array().then(|| bead_ids(&v).into_iter().collect());
             }
             out.extend(self.snapshot(kind, &v));
         }
@@ -1621,7 +1619,10 @@ pub fn gather(sous: &dyn Sous, snapshots: bool) -> Gathered {
         .ok();
     let mut snaps = Vec::new();
     if snapshots {
-        for (kind, v) in [("beads", sous.beads()), ("agents", sous.agents())] {
+        let beads = sous.beads();
+        let ids = beads.as_ref().map(bead_ids).unwrap_or_default();
+        let agents = sous.agents(&ids);
+        for (kind, v) in [("beads", beads), ("agents", agents)] {
             match v {
                 Ok(v) => snaps.push((kind, v)),
                 Err(e) => eprintln!("yoke: room {kind} snapshot: {e}"),
@@ -1764,7 +1765,7 @@ impl Sous for AppSous<'_> {
         let list = crate::beads::list(self.bridge, &self.project()?).map_err(|e| e.to_string())?;
         serde_json::to_value(list).map_err(|e| e.to_string())
     }
-    fn agents(&self) -> Result<serde_json::Value, String> {
+    fn agents(&self, beads: &BTreeSet<String>) -> Result<serde_json::Value, String> {
         let p = self.project()?;
         let mut st = self.bridge.status(&p).map_err(|e| e.to_string())?;
         // Guests see whose agent each one is: the host's record, never a guest's say.
@@ -1772,8 +1773,53 @@ impl Sous for AppSous<'_> {
             crate::owners::current(self.bridge)
         })
         .map_err(|e| e.to_string())?;
-        Ok(shared_agents(st, &p.chief))
+        // The tickets stay the host's; only the task a ticket names leaves, by its id.
+        let tickets = if st.agents.iter().any(|a| a.active.is_some()) && !beads.is_empty() {
+            crate::agents::brief(self.bridge, &p)
+                .map(|b| b.tickets)
+                .map_err(|e| eprintln!("yoke: room agents' tickets: {e}"))
+                .unwrap_or_default()
+        } else {
+            BTreeMap::new()
+        };
+        let tasks = task_beads(&st.agents, &tickets, beads);
+        Ok(shared_agents(st, &p.chief, &tasks))
     }
+}
+
+/// The ids in a beads list.
+fn bead_ids(list: &serde_json::Value) -> BTreeSet<String> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|b| b["id"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// The bead a ticket starts with ("yoke-131: Build it" names yoke-131), if it is one of `beads`.
+fn leading_bead(ticket: &str, beads: &BTreeSet<String>) -> Option<String> {
+    let word: String = ticket
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .collect();
+    let word = word.trim_end_matches('.');
+    beads.contains(word).then(|| word.to_string())
+}
+
+/// Agent name to the bead its active ticket names.
+fn task_beads(
+    agents: &[crate::bridge::AgentState],
+    tickets: &BTreeMap<String, String>,
+    beads: &BTreeSet<String>,
+) -> BTreeMap<String, String> {
+    agents
+        .iter()
+        .filter_map(|a| {
+            let ticket = tickets.get(a.active.as_deref()?)?;
+            Some((a.name.clone(), leading_bead(ticket, beads)?))
+        })
+        .collect()
 }
 
 /// The agents snapshot guests see. It holds nothing that changes while an
@@ -1781,7 +1827,12 @@ impl Sous for AppSous<'_> {
 /// relay's backlog stays room for the thread.
 /// Being away longer than the backlog (500 frames or 24 h) still loses what scrolled out.
 /// `chief` is what the host calls the project's Concierge ("" for the default name).
-fn shared_agents(mut st: crate::bridge::KitchenStatus, chief: &str) -> serde_json::Value {
+/// `tasks`: the bead each agent's ticket names, shown to guests as `task`.
+fn shared_agents(
+    mut st: crate::bridge::KitchenStatus,
+    chief: &str,
+    tasks: &BTreeMap<String, String>,
+) -> serde_json::Value {
     st.agents.iter_mut().for_each(|a| {
         a.active_seconds = None;
         // Only the host uses the account id to hide its own local attribution.
@@ -1790,6 +1841,14 @@ fn shared_agents(mut st: crate::bridge::KitchenStatus, chief: &str) -> serde_jso
         }
     });
     let mut v = serde_json::to_value(st).unwrap_or_default();
+    if let Some(list) = v["agents"].as_array_mut() {
+        for a in list {
+            let task = a["name"].as_str().and_then(|n| tasks.get(n)).cloned();
+            if let (Some(task), Some(o)) = (task, a.as_object_mut()) {
+                o.insert("task".into(), task.into());
+            }
+        }
+    }
     if let Some(o) = v.as_object_mut() {
         o.insert("chief".into(), chief.trim().into());
     }
@@ -1907,7 +1966,7 @@ pub(crate) mod tests {
         fn beads(&self) -> Result<serde_json::Value, String> {
             Ok(self.beads.borrow().clone())
         }
-        fn agents(&self) -> Result<serde_json::Value, String> {
+        fn agents(&self, _: &BTreeSet<String>) -> Result<serde_json::Value, String> {
             Ok(serde_json::json!({"agents": []}))
         }
     }
@@ -2131,8 +2190,8 @@ pub(crate) mod tests {
             kitchen_id: "k".into(),
             agents: vec![],
         };
-        assert_eq!(shared_agents(st(), " AD ")["chief"], "AD");
-        assert_eq!(shared_agents(st(), "")["chief"], "");
+        assert_eq!(shared_agents(st(), " AD ", &BTreeMap::new())["chief"], "AD");
+        assert_eq!(shared_agents(st(), "", &BTreeMap::new())["chief"], "");
     }
 
     #[test]
@@ -2149,10 +2208,89 @@ pub(crate) mod tests {
                 ..Default::default()
             }],
         };
-        let v = shared_agents(st, "");
+        let v = shared_agents(st, "", &BTreeMap::new());
         assert_eq!(v["agents"][0]["owner"]["name"], "DROdio");
         assert_eq!(v["agents"][0]["owner"]["this_mac"], false);
         assert!(v["agents"][0]["owner"].get("user_id").is_none());
+    }
+
+    #[test]
+    fn guests_see_the_task_a_ticket_names_by_its_bead_id_and_nothing_else_of_the_ticket() {
+        let agent = |name: &str, active: Option<&str>| crate::bridge::AgentState {
+            name: name.into(),
+            state: "busy".into(),
+            active: active.map(str::to_string),
+            ..Default::default()
+        };
+        let agents = vec![
+            agent("app", Some("T1")),
+            agent("mock", Some("T2")),
+            agent("ops", Some("T3")),
+            agent("idle", None),
+        ];
+        let tickets: BTreeMap<String, String> = [
+            ("T1", "yoke-7k2.4: Detect when speech starts and stops"),
+            (
+                "T2",
+                "Write the mock data for the board, secret plan inside",
+            ),
+            ("T3", "yoke-gone: a bead the board doesn't have"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect();
+        let beads: BTreeSet<String> = ["yoke-7k2.4", "yoke-7k2.7", "Write"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let tasks = task_beads(&agents, &tickets, &beads);
+        assert_eq!(
+            tasks.into_iter().collect::<Vec<_>>(),
+            vec![
+                ("app".to_string(), "yoke-7k2.4".to_string()),
+                ("mock".to_string(), "Write".to_string()),
+            ],
+            "only bead ids the board knows"
+        );
+        let st = crate::bridge::KitchenStatus {
+            kitchen_id: "k".into(),
+            agents,
+        };
+        let v = shared_agents(
+            st,
+            "",
+            &task_beads(&[agent("app", Some("T1"))], &tickets, &beads),
+        );
+        assert_eq!(v["agents"][0]["task"], "yoke-7k2.4");
+        assert!(v["agents"][1].get("task").is_none());
+        let sent = v.to_string();
+        assert!(
+            !sent.contains("Detect when") && !sent.contains("secret"),
+            "no ticket text: {sent}"
+        );
+    }
+
+    #[test]
+    fn a_ticket_names_a_bead_only_by_a_whole_leading_id() {
+        let beads: BTreeSet<String> = ["yoke-131", "yoke-131.2"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(
+            leading_bead("  yoke-131: Build it", &beads).as_deref(),
+            Some("yoke-131")
+        );
+        assert_eq!(
+            leading_bead("yoke-131. Build it", &beads).as_deref(),
+            Some("yoke-131")
+        );
+        assert_eq!(
+            leading_bead("yoke-131.2 — child", &beads).as_deref(),
+            Some("yoke-131.2")
+        );
+        assert_eq!(leading_bead("yoke-1312: other", &beads), None);
+        assert_eq!(leading_bead("Fix yoke-131", &beads), None);
+        assert_eq!(leading_bead("", &beads), None);
     }
 
     #[test]
@@ -2186,9 +2324,12 @@ pub(crate) mod tests {
                 agents: vec![a],
             }
         };
-        assert!(h.snapshot("agents", &shared_agents(busy(10), "")).is_some());
+        assert!(h
+            .snapshot("agents", &shared_agents(busy(10), "", &BTreeMap::new()))
+            .is_some());
         assert!(
-            h.snapshot("agents", &shared_agents(busy(70), "")).is_none(),
+            h.snapshot("agents", &shared_agents(busy(70), "", &BTreeMap::new()))
+                .is_none(),
             "only the clock moved"
         );
     }
