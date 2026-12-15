@@ -170,7 +170,7 @@ export async function parseBundle(body: unknown): Promise<Parsed> {
   return { files };
 }
 
-class CloudflareError extends Error {}
+export class CloudflareError extends Error {}
 
 /** Asks Cloudflare's URL Scanner to scan a published preview, unlisted, and logs the scan's id so
  * an operator can read its report. A refused or slow scan is only logged: it is a record for

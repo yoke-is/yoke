@@ -38,6 +38,8 @@ const remoteLastSeen = Date.now() - 30 * 60_000;
 // Chat: a progress note after 2 s and the answer after 5 s; `?silent=1` never answers.
 const silent = params.has("silent");
 let shots = 0;
+// The starter-CI pull request the mock "opened", so Open pull request shows it.
+let mockCiOpen = false;
 /** The last drawing the Canvas saved, as base64 PNG. */
 let drawn: string | null = null;
 // `?grok=1`: a configured @grok alias. Bot replies are canned, like a stub plow.
@@ -160,6 +162,14 @@ async function beads(): Promise<unknown[]> {
   const r = await fetch(`/dev/beads.local.json?t=${Date.now()}`).catch(() => null);
   if (r && r.ok && (r.headers.get("content-type") ?? "").includes("json")) return r.json();
   return hooli ? [...HOOLI_BEADS, ...NEEDS_BEADS] : SAMPLE_BEADS;
+}
+/** The local list's version, as the backend gives one when asked with `known`: the dump's
+ *  ETag (no read of the file), or the built-in set itself, plus the priorities set here. */
+async function beadsVersion(): Promise<string> {
+  const r = await fetch("/dev/beads.local.json", { method: "HEAD", cache: "no-store" }).catch(() => null);
+  const dump = r && r.ok && (r.headers.get("content-type") ?? "").includes("json");
+  const list = dump ? `${r.headers.get("etag") ?? Date.now()}` : JSON.stringify(hooli ? [...HOOLI_BEADS, ...NEEDS_BEADS] : SAMPLE_BEADS);
+  return `${list}|${JSON.stringify([...priorities])}`;
 }
 const SAMPLE_BEADS: Record<string, unknown>[] = [
   { id: "yoke-7k2", title: "Voice composer", status: "open", issue_type: "epic" },
@@ -293,6 +303,11 @@ function mockHost() {
 // ?cutoff: the guest (mode=guest) or the host's first room is out of the host's organization.
 const cutOff = params.has("cutoff");
 // ?access=viewer (or owner): the guest's role in the room; Collaborator otherwise.
+let ownerGuests = [
+  { id: "user_sam", name: "Sam", admitted: true, role: "owner" },
+  { id: "user_kim", name: "Kim Lee", admitted: false, role: "viewer" },
+  { id: "user_ana", name: "Ana", admitted: true, role: "collaborator" },
+];
 const guestView = () => ({ room: load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff, left_org: cutOff, problem: null, omitted_beads: 0, outbox: [] });
 const SHARED = "01SEEDSHARED";
 const sharedBeads = (): unknown[] => {
@@ -1026,10 +1041,15 @@ mockIPC(async (cmd, args) => {
       if (remoteSample(a.id)) return remoteTasks;
       if (find(a.id)?.kitchen.host !== "local") throw { kind: "failed", message: "command failed: bd list: Error: no beads database found" };
       if (a.id === SHARED) return sharedBeads().map((b) => bead(b as Record<string, unknown>));
-      return (await beads()).map((b) => {
-        const x = b as Record<string, unknown>;
-        return bead(priorities.has(String(x.id)) ? { ...x, priority: priorities.get(String(x.id)) } : x);
-      });
+      {
+        const version = typeof a.known === "string" ? await beadsVersion() : null;
+        if (version !== null && version === a.known) return { version };
+        const list = (await beads()).map((b) => {
+          const x = b as Record<string, unknown>;
+          return bead(priorities.has(String(x.id)) ? { ...x, priority: priorities.get(String(x.id)) } : x);
+        });
+        return version === null ? list : { version, beads: list };
+      }
     case "bead_set_priority":
       priorities.set(a.bead, Number(a.priority));
       return null;
@@ -1202,6 +1222,16 @@ mockIPC(async (cmd, args) => {
     case "room_canvas_send_for":
     case "room_canvas_refuse":
       return null;
+    // As an Owner guest (?mode=guest&access=owner), the mock host's app answers: Kim waits for Admit.
+    case "guest_invite":
+      await new Promise((r) => setTimeout(r, 300));
+      return `https://yoke.is/join#mock-invite&r=${a.role}`;
+    case "guest_members": {
+      await new Promise((r) => setTimeout(r, 300));
+      if (a.act === "admit") ownerGuests = ownerGuests.map((m) => (m.id === a.member ? { ...m, admitted: true } : m));
+      if (a.act === "remove") ownerGuests = ownerGuests.filter((m) => m.id !== a.member);
+      return ownerGuests;
+    }
     // As a guest, a Send to agents: the mock host takes it like a message.
     case "guest_canvas_ask":
       await new Promise((r) => setTimeout(r, 300));
@@ -1646,6 +1676,18 @@ mockIPC(async (cmd, args) => {
       return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "deploy", ok: true, url: "https://ydp-3f2a9c41d07be5a1c8e2.yoke-is.workers.dev", undo: "take the preview down", skipped: ["/credentials.js"] };
     case "site_take_down":
       return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "take_down", ok: true };
+    // `?ci=none`: no GitHub origin; `?ci=pr`: Yoke's starter-CI pull request is open.
+    case "starter_ci_state": {
+      const content = "# Starter CI from Yoke: runs this project's tests and build on every push and pull request,\n# on GitHub's runners and your account's Actions minutes. Edit it freely.\nname: CI\non:\n  push:\n  pull_request:\npermissions:\n  contents: read\njobs:\n  test-and-build:\n    runs-on: macos-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: npm ci\n      - run: npm run test\n      - run: cargo test --manifest-path src-tauri/Cargo.toml\n";
+      if (params.get("ci") === "none") return { plan: null, reason: "Starter CI needs the project's origin on GitHub.com.", pending: null };
+      return { plan: { repo: "hooli/search", path: ".github/workflows/yoke-ci.yml", kind: "tauri", runner: "macos-latest", content, digest: "mock" }, reason: null, pending: params.get("ci") === "pr" || mockCiOpen ? { at: Date.now() / 1000, project: String(a.id ?? ""), action: "open", ok: true, repo: "hooli/search", pr: 142, url: "https://github.com/hooli/search/pull/142" } : null };
+    }
+    case "starter_ci_open":
+      mockCiOpen = true;
+      return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "open", ok: true, repo: "hooli/search", pr: 142, url: "https://github.com/hooli/search/pull/142", undo: "close the pull request" };
+    case "starter_ci_close":
+      mockCiOpen = false;
+      return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "close", ok: true, repo: "hooli/search", pr: 142 };
     case "deploy_inspect":
       if (params.get("shipping") === "error") throw { kind: "failed", message: "mock offline" };
       return {
@@ -1676,6 +1718,9 @@ function saveSignin(label: string) {
 
 if (params.get("deploy") === "1") (await import("./deployMock")).mountDeployMock();
 else await import("../src/main");
+// page.goto resolves on load, before mock.html's dynamic import reaches mockIPC above.
+// Headless checks wait for this mark; a command sent earlier fails and the view shows its error state.
+document.documentElement.dataset.mockReady = "";
 
 /** A stand-in for sips' thumbnail: a little window-like picture. */
 function mockThumb(size = 160): string {

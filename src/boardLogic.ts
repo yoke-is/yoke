@@ -390,6 +390,20 @@ export function toggleFilter(current: string | null, epicId: string): string | n
   return current === epicId ? null : epicId;
 }
 
+/** What `beads_list` answers when asked with `known`: the list with its version, or only the
+ *  version when the caller already holds it. A plain array comes from an answer without
+ *  versions (a guest's room snapshot). */
+export type BeadsAnswer = Bead[] | { version: string; beads?: Bead[] | null };
+
+/** The answer's version and list; the list is null only when it is the one held as `known`.
+ *  An answer missing the list for any other version throws, so the caller asks again in full. */
+export function readBeadsAnswer(answer: BeadsAnswer, known: string | null): { version: string | null; beads: Bead[] | null } {
+  if (Array.isArray(answer)) return { version: null, beads: answer };
+  if (answer.beads) return { version: answer.version, beads: answer.beads };
+  if (known !== null && answer.version === known) return { version: known, beads: null };
+  throw new Error("The task list came back without its tasks.");
+}
+
 /** Same board contents? Used to skip re-rendering on a poll that changed nothing. Walks the
  *  lists instead of serializing them: a poll every few seconds of a thousand-task list would
  *  otherwise make megabytes of garbage each time. */
