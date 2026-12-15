@@ -5,7 +5,7 @@ import { speech } from "./speech";
 import { deleteAccount } from "./account";
 import { joinResponse } from "./join";
 import { Directory, Mailbox, mail, type MailEnv } from "./mail";
-import { ClerkUnavailable, membership, verifyToken, type ClerkEnv } from "./clerk";
+import { ClerkUnavailable, OrgRefused, membership, ownOrg, verifyToken, type ClerkEnv } from "./clerk";
 import { Room, randomHex } from "./room";
 import { ROOM_QUOTA, ROOM_QUOTA_MESSAGE } from "./quota";
 
@@ -97,6 +97,22 @@ async function orgName(request: Request, env: Env, org: string): Promise<Respons
   return json({ org, name: person.org_name ?? null });
 }
 
+/** The caller's own org (they are its admin), made now if they own none: sharing never waits on someone else's team. */
+async function ownOrgFor(request: Request, env: Env): Promise<Response> {
+  const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
+  const token = await verifyToken(bearer, env);
+  if (!token) return json({ error: "unauthorized" }, 401);
+  if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `own-org:${token.user}` })).success) return json({ error: "rate_limited" }, 429);
+  try {
+    const org = await ownOrg(env, token.user);
+    return json({ org: org.id, name: org.name });
+  } catch (e) {
+    if (e instanceof OrgRefused) return json({ error: "org_refused" }, 403);
+    if (e instanceof ClerkUnavailable) return json({ error: "identity_unavailable" }, 503);
+    throw e;
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const { pathname } = new URL(request.url);
@@ -121,6 +137,8 @@ export default {
       url.pathname = "/";
       return env.ROOMS.get(env.ROOMS.idFromName(d[1])).fetch(new Request(url, request));
     }
+
+    if (pathname === "/api/orgs/own") return request.method === "POST" ? ownOrgFor(request, env) : json({ error: "method_not_allowed" }, 405);
 
     const o = pathname.match(/^\/api\/orgs\/(org_\w+)$/);
     if (o) return request.method === "GET" ? orgName(request, env, o[1]) : json({ error: "method_not_allowed" }, 405);

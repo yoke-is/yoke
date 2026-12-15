@@ -171,6 +171,19 @@ it.each([
   check();
 });
 
+it("⌘⇧R presses the Read aloud switch, and leaves the key to others where there's no switch (a guest)", () => {
+  dispose = installShortcuts();
+  const toggle = Object.assign(document.createElement("button"), { className: "bar-icon read-aloud-toggle" });
+  const pressed = vi.fn();
+  toggle.addEventListener("click", pressed);
+  document.body.append(toggle);
+  expect(press("KeyR", { metaKey: true, shiftKey: true }).defaultPrevented).toBe(true);
+  expect(pressed).toHaveBeenCalledTimes(1);
+  toggle.remove();
+  expect(press("KeyR", { metaKey: true, shiftKey: true }).defaultPrevented).toBe(false);
+  expect(pressed).toHaveBeenCalledTimes(1);
+});
+
 it("does nothing where the control isn't offered, and leaves the key to others", () => {
   dispose = installShortcuts();
   app.state.relayUp = false;

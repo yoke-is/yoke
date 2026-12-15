@@ -121,7 +121,7 @@ describe("read aloud in the agent ⋯ menu", () => {
     again();
     const items = texts(".agent-menu [role=menuitem]");
     expect(items).toContain("VoiceSamantha▸");
-    expect(items).not.toContain("Edit instructions");
+    expect(items).not.toContain("Instructions");
   });
 
   it("closes the Voice submenu once a voice is picked", async () => {
@@ -302,7 +302,7 @@ describe("read aloud in the agent ⋯ menu", () => {
     const { again } = await panel();
     await open("app", again);
     expect(document.querySelector(".voice-toggle")).toBeNull();
-    expect(texts(".agent-menu [role=menuitem]")).toContain("Edit instructions");
+    expect(texts(".agent-menu [role=menuitem]")).toContain("Instructions");
     app.state.role = "guest";
     again();
     expect(document.querySelector(".more-btn")).toBeNull();
