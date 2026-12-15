@@ -855,10 +855,17 @@ impl Threads {
         };
         let label = cook_label(bridge, to, cook)?;
         // A line and Enter typed over a question would answer it: a permission the person
-        // never read could be granted. A blocked agent isn't working to steer.
+        // never read could be granted. A blocked agent isn't working to steer. Best effort: a
+        // question drawn after this read and before the typing isn't seen.
+        let screen = crate::agents::peek(bridge, to, cook, false).map_err(|_| {
+            BridgeError::Invalid(format!(
+                "Couldn't read {label}'s screen, so the steer wasn't sent. Try again, or press Enter to queue the message."
+            ))
+        })?;
         let asking = agent.state == "blocked"
             || agent.blocked.is_some()
-            || crate::asks::prompt(&crate::agents::peek(bridge, to, cook, false)?.lines).is_some();
+            || crate::asks::prompt(&screen.lines).is_some()
+            || yes_no_question(&screen.lines);
         if asking {
             return Err(BridgeError::Invalid(format!(
                 "{label} is waiting on a question or is blocked, so a steer could answer it. Answer it first, or press Enter to queue the message."
@@ -1556,6 +1563,21 @@ fn check_name(thread: &str) -> io::Result<()> {
     }
 }
 
+/// A `(y/n)`-style question among the screen's last lines, which a typed line would answer.
+fn yes_no_question(lines: &[String]) -> bool {
+    lines
+        .iter()
+        .rev()
+        .filter(|l| !l.trim().is_empty())
+        .take(4)
+        .any(|l| {
+            let l = l.to_ascii_lowercase();
+            ["(y/n)", "[y/n]", "(yes/no)", "[yes/no]"]
+                .iter()
+                .any(|q| l.contains(q))
+        })
+}
+
 /// How the thread names `cook` of `to`: the name the person gave it, else its kitchen name.
 fn cook_label(bridge: &KitchenBridge, to: &Project, cook: &str) -> Result<String> {
     Ok(crate::agents::load_aliases(bridge.store())?
@@ -1881,11 +1903,29 @@ mod tests {
             .steer_cook(&rig.bridge, &p.id, &p, "eng1", "1")
             .unwrap_err();
         assert!(e.to_string().contains("waiting on a question"), "{e}");
+        fs::write(
+            rig.dir.path().join("peek.json"),
+            r#"{"agent":"eng1","state":"busy","lines":["Overwrite config.toml? [Y/n]",""]}"#,
+        )
+        .unwrap();
+        let e = t
+            .steer_cook(&rig.bridge, &p.id, &p, "eng1", "y")
+            .unwrap_err();
+        assert!(e.to_string().contains("waiting on a question"), "{e}");
         assert!(!rig
             .calls()
             .iter()
             .any(|c| c[0] == "type" || c[0] == "press"));
         assert!(t.load(&p.id).unwrap().is_empty());
+        // Ordinary numbered output, with no cursor on an option, isn't a question.
+        fs::write(
+            rig.dir.path().join("peek.json"),
+            r#"{"agent":"eng1","state":"busy","lines":["Plan:","1. Read the tests","2. Fix the bug","  k/eng1 | eng | t1"]}"#,
+        )
+        .unwrap();
+        assert!(t
+            .steer_cook(&rig.bridge, &p.id, &p, "eng1", "skip step 1")
+            .is_ok());
     }
 
     #[test]
