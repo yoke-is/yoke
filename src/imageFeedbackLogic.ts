@@ -16,6 +16,11 @@ const who = (a: Author) => (a.role === "host" ? "host" : a.id ? `guest:${a.id}` 
 const reactionIn = (text: string): Reaction | null =>
   (Object.keys(REACTION_TEXT) as Reaction[]).find((r) => REACTION_TEXT[r] === text.trim()) ?? null;
 
+/** A bare thumbs up or down quoting an image: feedback that needs no answer. */
+export function isReaction(t: Turn): boolean {
+  return !!reactionIn(t.text) && decodeReply(t.context)?.image !== undefined;
+}
+
 /** Each person's latest reaction to image `image` of the message `source` names, counted. */
 export function imageReactions(all: Turn[], source: string, image: number, viewer: Author): { up: number; down: number; mine: Reaction | null } {
   const latest = new Map<string, Reaction>();

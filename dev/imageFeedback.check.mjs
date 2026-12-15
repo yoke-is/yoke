@@ -28,8 +28,14 @@ try {
   await page.mouse.move(5, 5);
   await fresh.scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${out}/2-reaction-shown.png` });
-  const sent = await page.locator('.msg.me').last().textContent();
+  const reaction = page.locator('.msg.me').last();
+  const sent = await reaction.textContent();
   console.log('last sent message:', sent?.replace(/\s+/g, ' ').trim());
+  // A reaction is feedback: no "Waiting for", "No answer" or "Not filed yet" follows it.
+  const after = await reaction.evaluate((el) => { const out = []; for (let n = el.nextElementSibling; n && !n.hasAttribute('data-msg'); n = n.nextElementSibling) out.push(n.textContent); return out.join(' | '); });
+  assert.equal(after, '', `nothing waits on a reaction, got: ${after}`);
+  await reaction.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `${out}/5-reaction-no-waiting.png` });
 
   // Keyboard: focus reaches the toolbar and shows it without a pointer.
   await fresh.getByRole('button', { name: 'Thumbs down' }).focus();

@@ -26,6 +26,7 @@ import { HELP, isHelpTurn, pendingTicket, withoutTicket } from "../help";
 import { markdown } from "./markdownView";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
 import { imageTools } from "./imageFeedback";
+import { isReaction } from "../imageFeedbackLogic";
 import type { ImageTools } from "./messageImage";
 import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
 import { teamLine } from "./team";
@@ -279,6 +280,8 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
     if (chat.live.has(t.id) && !t.replies.some((r) => !r.note)) f.append(waitingLine(`Waiting for ${name}`, t.at, null));
     return f;
   }
+  // A reaction is feedback: an answer may come, but nobody waits on one.
+  if (isReaction(t)) return f;
   const wait = waitState(t, Date.now());
   if (!target) {
     if (!t.answered && inWindow(t)) f.append(h("div", { class: "working slow" }, `${t.label}'s project was removed from Yoke, so no answer will show here.`));
