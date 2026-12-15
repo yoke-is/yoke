@@ -1,5 +1,6 @@
 // Settings > Read aloud: the default voice and speed every agent follows unless its ⋯ menu
 // picks its own, and where to get better Mac voices. Shown only while AI Enabled is on.
+import { settingsHelp } from "./settingsDetails";
 import { AI_STATUS_EVENT, type AiStatus } from "./aiSettings";
 import type { Call } from "./settings";
 import { groupVoices, pickableVoices, resolveSpeed, SOURCE, SPEEDS, speedLabel, type MacVoice, type VoiceChoices } from "./voiceLogic";
@@ -78,11 +79,12 @@ export function readAloudSection(call: Call): { element: HTMLElement; dispose: (
 
     element.replaceChildren(
       h("h2", {}, "Read aloud"),
+      h("p", { class: "help" }, "Mac voices; text stays here. Uses credits."),
       h("label", { class: "field" }, "Default voice", h("div", { class: "row" }, voice, preview)),
       h("label", { class: "field" }, "Default reading speed", speed),
-      h("p", { class: "help" }, "Yoke reads replies with your Mac's built-in voices; the reply text stays on your Mac. Each reply read aloud uses credits. For more natural voices, download Enhanced or Premium voices in System Settings > Accessibility > Spoken Content > System Voice."),
+      settingsHelp("Yoke reads replies with your Mac's built-in voices; the reply text stays on your Mac. Each reply read aloud uses credits. For more natural voices, download Enhanced or Premium voices in System Settings > Accessibility > Spoken Content > System Voice."),
       open,
-      h("p", { class: "help" }, "To give one agent its own voice or speed, use the ⋯ menu on its row."),
+      settingsHelp("To give one agent its own voice or speed, use the ⋯ menu on its row."),
       ...(message ? [h("p", { role: "status" }, message)] : []),
     );
   }

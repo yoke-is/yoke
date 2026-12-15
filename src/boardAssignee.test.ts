@@ -71,7 +71,7 @@ it("lists the room's admitted people instead of the invite", async () => {
 
 it("a guest sees who has the task, not a picker", async () => {
   const { el, pick } = await setup({ assignee: "Sam" }, [], true);
-  await vi.waitFor(() => expect(el.querySelector(".drawer dl")!.textContent).toContain("Sam"));
+  await vi.waitFor(() => expect(el.querySelector(".drawer .task-assignee")?.textContent).toContain("Sam"));
   expect(pick()).toBeNull();
 });
 

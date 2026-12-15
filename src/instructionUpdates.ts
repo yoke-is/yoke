@@ -1,5 +1,6 @@
 // Settings > Agents: the weekly scan's recommended updates to agent instructions, each accepted or
 // skipped by the person. Yoke applies nothing on its own (src-tauri/src/instruction_updates.rs).
+import { keyedSettingsDetails } from "./settingsDetails";
 import type { Call } from "./settings";
 
 /** `instruction_updates`: one recommended update. */
@@ -83,11 +84,11 @@ export function instructionUpdatesSection(call: Call, defaultChanged: () => void
       "li",
       { class: u.state },
       h("p", {}, h("b", {}, u.target)),
-      change,
-      u.why ? h("p", { class: "help" }, `Why: ${u.why}`) : null,
-      source ? h("p", { class: "help" }, "Source: ", source) : null,
+      keyedSettingsDetails(`instruction-update:${u.id}`, "Review update", change,
+        ...(u.why ? [h("p", { class: "help" }, `Why: ${u.why}`)] : []),
+        ...(source ? [h("p", { class: "help" }, "Source: ", source)] : []),
+        h("div", { class: "row" }, ...buttons)),
       decided ? h("p", { class: "muted" }, decided) : null,
-      h("div", { class: "row" }, ...buttons),
     );
   };
 
