@@ -1,13 +1,15 @@
 //! Reviews new PR heads on their own for projects set to Automatic: about once a minute it
 //! reads each such repository's open PRs, queues every head it hasn't seen, and runs the
 //! oldest queued review, one at a time, with the local Knightwatch CLI (`--no-post` until a
-//! posting account is set up). The queue is kept in `knightwatch-queue.json` so a head is
+//! posting account is set up). A review the person asks for in the Deploy tab joins the same
+//! queue, ahead of the automatic ones, in Automatic and On request projects; Off refuses it and
+//! drops one still waiting. The queue is kept in `knightwatch-queue.json` so a head is
 //! reviewed once across restarts; a review that was running when Yoke quit runs again.
 //! Global Stop starts nothing and ends the review in flight, as quitting Yoke does.
 //! Known limit: the CLI's `review pr` takes no commit, so it reviews the PR's head when it
 //! starts; a head that moved after it was queued is reviewed at the newer commit, which is
 //! then queued too.
-use crate::knightwatch::{self, Job, OpenPr, State};
+use crate::knightwatch::{self, Job, Mode, OpenPr, State};
 use crate::store::write_json;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -25,6 +27,39 @@ const FILE: &str = "knightwatch-queue.json";
 pub struct Entry {
     pub job: Job,
     pub state: State,
+    /// The person asked for this one: it starts first, and without Automatic.
+    #[serde(default)]
+    pub requested: bool,
+}
+
+/// One open PR and what its review here is doing: waiting, running, failed, or nothing now.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct Pull {
+    pub number: u64,
+    pub title: String,
+    pub head: String,
+    pub review: Option<State>,
+}
+
+/// What the Deploy tab offers reviews of.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct Pulls {
+    pub mode: Mode,
+    pub pulls: Vec<Pull>,
+}
+
+/// One repository's open PRs, and whether its new heads are queued without being asked.
+struct Open {
+    repo: String,
+    prs: Vec<OpenPr>,
+    automatic: bool,
+}
+
+/// What a pass read. `allowed` is every repository whose project isn't Off.
+#[derive(Default)]
+struct Read {
+    open: Vec<Open>,
+    allowed: BTreeSet<String>,
 }
 
 /// The saved queue. A review left Running by a quit runs again; an unreadable file starts
@@ -139,11 +174,21 @@ impl Runner {
                     e.state = state;
                 }
             }
-            let automatic = match read {
-                Ok(open) => merge(entries, open),
+            let (automatic, asked) = match read {
+                Ok(Some(read)) => {
+                    // Turned Off (or the project is gone) since it was asked for: forget it, so
+                    // turning reviews back on later doesn't start it.
+                    entries.retain(|e| {
+                        !e.requested
+                            || e.state != State::Pending
+                            || read.allowed.contains(&e.job.repo)
+                    });
+                    merge(entries, read.open)
+                }
+                Ok(None) => Default::default(),
                 Err(e) => {
                     crate::applog::write(&format!("Knightwatch: no reviews started: {e}"));
-                    BTreeSet::new()
+                    Default::default()
                 }
             };
             if *entries != before {
@@ -153,7 +198,13 @@ impl Runner {
             idle.then(|| {
                 entries
                     .iter()
-                    .find(|e| e.state == State::Pending && automatic.contains(&e.job.repo))
+                    .filter(|e| {
+                        e.state == State::Pending
+                            && (automatic.contains(&e.job.repo)
+                                || e.requested && asked.contains(&e.job.repo))
+                    })
+                    // The oldest the person asked for, else the oldest.
+                    .min_by_key(|e| !e.requested)
                     .map(|e| e.job.clone())
             })
             .flatten()
@@ -178,8 +229,15 @@ impl Runner {
         match world.start(&job) {
             Ok(review) => {
                 crate::applog::write(&format!(
-                    "Knightwatch: reviewing {} #{} at {} (Automatic)",
-                    job.repo, job.pr, job.head
+                    "Knightwatch: reviewing {} #{} at {} ({})",
+                    job.repo,
+                    job.pr,
+                    job.head,
+                    if entries[i].requested {
+                        "requested"
+                    } else {
+                        "Automatic"
+                    }
                 ));
                 inner.running = Some(review);
                 entries[i].state = State::Running;
@@ -195,11 +253,12 @@ impl Runner {
         self.save(entries);
     }
 
-    /// The open PRs of each Automatic repository whose list could be read. Nothing is read
-    /// until the CLI is installed. A mode file that can't be read starts no reviews.
-    fn read(&self, world: &dyn World) -> Result<Vec<(String, Vec<OpenPr>)>, String> {
+    /// The open PRs of each repository that is Automatic or has a review the person asked for,
+    /// where the list could be read. None until the CLI is installed: nothing is read. A mode
+    /// file that can't be read starts no reviews.
+    fn read(&self, world: &dyn World) -> Result<Option<Read>, String> {
         if !world.installed() {
-            return Ok(Vec::new());
+            return Ok(None);
         }
         let projects = world.projects()?;
         let ids: Vec<&str> = projects.iter().map(|p| p.id.as_str()).collect();
@@ -208,19 +267,128 @@ impl Runner {
         }
         let settings = knightwatch::load(&self.dir).map_err(|e| e.to_string())?;
         // A repository two projects share is reviewed once, if either is Automatic.
-        let repos: BTreeSet<String> = projects
+        let repos = |wanted: &dyn Fn(Mode) -> bool| -> BTreeSet<String> {
+            projects
+                .iter()
+                .filter(|p| wanted(settings.mode(&p.id)))
+                .filter_map(|p| p.repo.clone())
+                .collect()
+        };
+        let automatic = repos(&|m| m == Mode::Automatic);
+        let allowed = repos(&|m| m != Mode::Off);
+        let waiting: BTreeSet<String> = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let entries = inner.entries.get_or_insert_with(|| load(&self.dir));
+            entries
+                .iter()
+                .filter(|e| e.requested && e.state == State::Pending)
+                .map(|e| e.job.repo.clone())
+                .collect()
+        };
+        let open = allowed
             .iter()
-            .filter(|p| settings.mode(&p.id) == knightwatch::Mode::Automatic)
-            .filter_map(|p| p.repo.clone())
-            .collect();
-        Ok(repos
-            .into_iter()
+            .filter(|repo| automatic.contains(*repo) || waiting.contains(*repo))
             .filter_map(|repo| {
-                let mut open = world.open_prs(&repo).ok()?;
-                open.sort_by_key(|pr| pr.number);
-                Some((repo, open))
+                let mut prs = world.open_prs(repo).ok()?;
+                prs.sort_by_key(|pr| pr.number);
+                Some(Open {
+                    repo: repo.clone(),
+                    prs,
+                    automatic: automatic.contains(repo),
+                })
             })
-            .collect())
+            .collect();
+        Ok(Some(Read { open, allowed }))
+    }
+
+    /// A project's repository and mode; None when it isn't a GitHub.com project on this Mac.
+    fn project(&self, world: &dyn World, id: &str) -> Result<Option<(String, Mode)>, String> {
+        let repo = world
+            .projects()?
+            .into_iter()
+            .find(|p| p.id == id)
+            .and_then(|p| p.repo);
+        let Some(repo) = repo else { return Ok(None) };
+        let settings = knightwatch::load(&self.dir).map_err(|_| {
+            "Can't read Knightwatch settings. Fix or delete knightwatch.json in Yoke's data folder."
+                .to_string()
+        })?;
+        Ok(Some((repo, settings.mode(id))))
+    }
+
+    /// The project's open PRs, newest first, with what each one's review here is doing.
+    pub fn pulls(&self, world: &dyn World, id: &str) -> Result<Option<Pulls>, String> {
+        let Some((repo, mode)) = self.project(world, id)? else {
+            return Ok(None);
+        };
+        let mut open = world.open_prs(&repo)?;
+        open.sort_by_key(|pr| std::cmp::Reverse(pr.number));
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let entries = inner.entries.get_or_insert_with(|| load(&self.dir));
+        let review = |pr: &OpenPr| {
+            let of_pr = || {
+                entries
+                    .iter()
+                    .filter(|e| e.job.repo == repo && e.job.pr == pr.number)
+            };
+            // One under review shows even after the head moved on.
+            if of_pr().any(|e| e.state == State::Running) {
+                return Some(State::Running);
+            }
+            let e = of_pr().find(|e| e.job == job(&repo, pr))?;
+            match e.state {
+                // Queued while Automatic, then the mode changed: it won't start.
+                State::Pending if mode == Mode::Off => None,
+                State::Pending if mode == Mode::OnRequest && !e.requested => None,
+                State::Done => None,
+                state => Some(state),
+            }
+        };
+        let pulls = open
+            .iter()
+            .map(|pr| Pull {
+                number: pr.number,
+                title: pr.title.clone(),
+                head: pr.head_ref_oid.clone(),
+                review: review(pr),
+            })
+            .collect();
+        Ok(Some(Pulls { mode, pulls }))
+    }
+
+    /// Queue the review the person asked for. The next pass starts it; a review that failed or
+    /// finished at this head is queued again, and one already running is left alone.
+    pub fn request(&self, world: &dyn World, id: &str, number: u64) -> Result<(), String> {
+        let Some((repo, mode)) = self.project(world, id)? else {
+            return Err("Reviews need a project on this Mac with its origin on GitHub.com.".into());
+        };
+        if mode == Mode::Off {
+            return Err("Knightwatch is off for this project. Change it in Settings first.".into());
+        }
+        let open = world.open_prs(&repo)?;
+        let Some(pr) = open.iter().find(|pr| pr.number == number) else {
+            return Err(format!("Pull request #{number} is no longer open."));
+        };
+        if !world.ready() {
+            return Err("Knightwatch isn't set up on this Mac yet.".into());
+        }
+        let job = job(&repo, pr);
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let entries = inner.entries.get_or_insert_with(|| load(&self.dir));
+        match entries.iter_mut().find(|e| e.job == job) {
+            Some(e) if e.state == State::Running => {}
+            Some(e) => {
+                e.state = State::Pending;
+                e.requested = true;
+            }
+            None => entries.push(Entry {
+                job,
+                state: State::Pending,
+                requested: true,
+            }),
+        }
+        self.save(entries);
+        Ok(())
     }
 
     /// End the review in flight; it is queued again for after Resume. The queue is updated
@@ -246,48 +414,70 @@ impl Runner {
     }
 }
 
-/// Queue each read repository's new heads and drop the heads that are no longer open; the
-/// repositories that may start reviews.
-fn merge(entries: &mut Vec<Entry>, read: Vec<(String, Vec<OpenPr>)>) -> BTreeSet<String> {
-    let mut ready = BTreeSet::new();
-    for (repo, open) in read {
-        let mut queue: knightwatch::Queue =
-            entries.iter().map(|e| (e.job.clone(), e.state)).collect();
-        knightwatch::plan(
-            knightwatch::Mode::Automatic,
-            &repo,
-            &open,
-            false,
-            &mut queue,
-        );
-        for pr in &open {
-            let job = Job {
-                repo: repo.clone(),
-                pr: pr.number,
-                head: pr.head_ref_oid.clone(),
-                base: pr.base_ref_oid.clone(),
-                post: false,
-            };
-            if queue.contains_key(&job) && !entries.iter().any(|e| e.job == job) {
-                entries.push(Entry {
-                    job,
-                    state: State::Pending,
-                });
+/// The review of `pr` at its current head and base.
+fn job(repo: &str, pr: &OpenPr) -> Job {
+    Job {
+        repo: repo.into(),
+        pr: pr.number,
+        head: pr.head_ref_oid.clone(),
+        base: pr.base_ref_oid.clone(),
+        post: false,
+    }
+}
+
+/// Queue each Automatic repository's new heads, move a waiting request to its PR's newest head,
+/// and drop the heads that are no longer open. Returns the repositories that may start reviews:
+/// the Automatic ones, then every one read, where only what the person asked for may start.
+fn merge(entries: &mut Vec<Entry>, read: Vec<Open>) -> (BTreeSet<String>, BTreeSet<String>) {
+    let (mut automatic, mut asked) = (BTreeSet::new(), BTreeSet::new());
+    for open in read {
+        let (repo, prs) = (open.repo, open.prs);
+        for pr in &prs {
+            let now = job(&repo, pr);
+            let moved = entries.iter().position(|e| {
+                e.requested
+                    && e.state == State::Pending
+                    && e.job.repo == repo
+                    && e.job.pr == pr.number
+                    && e.job != now
+            });
+            let Some(i) = moved else { continue };
+            match entries.iter().position(|e| e.job == now) {
+                Some(j) => {
+                    if entries[j].state != State::Running {
+                        entries[j].state = State::Pending;
+                        entries[j].requested = true;
+                    }
+                    entries.remove(i);
+                }
+                None => entries[i].job = now,
             }
+        }
+        if open.automatic {
+            let mut queue: knightwatch::Queue =
+                entries.iter().map(|e| (e.job.clone(), e.state)).collect();
+            knightwatch::plan(Mode::Automatic, &repo, &prs, false, &mut queue);
+            for pr in &prs {
+                let job = job(&repo, pr);
+                if queue.contains_key(&job) && !entries.iter().any(|e| e.job == job) {
+                    entries.push(Entry {
+                        job,
+                        state: State::Pending,
+                        requested: false,
+                    });
+                }
+            }
+            automatic.insert(repo.clone());
         }
         // A head no longer open won't be reviewed; one under review finishes first.
         entries.retain(|e| {
             e.job.repo != repo
                 || e.state == State::Running
-                || open.iter().any(|pr| {
-                    pr.number == e.job.pr
-                        && pr.head_ref_oid == e.job.head
-                        && pr.base_ref_oid == e.job.base
-                })
+                || prs.iter().any(|pr| job(&repo, pr) == e.job)
         });
-        ready.insert(repo);
+        asked.insert(repo);
     }
-    ready
+    (automatic, asked)
 }
 
 impl crate::stop::Halt for Runner {
@@ -305,7 +495,8 @@ struct Cli(std::process::Child);
 impl Review for Cli {
     fn finished(&mut self) -> Option<bool> {
         match self.0.try_wait() {
-            Ok(Some(status)) => Some(status.success()),
+            // 0 is approved and 1 is not approved: both are finished reviews.
+            Ok(Some(status)) => Some(matches!(status.code(), Some(0 | 1))),
             Ok(None) => None,
             Err(_) => Some(false),
         }
@@ -378,7 +569,7 @@ impl World for Live<'_> {
 
     fn open_prs(&self, repo: &str) -> Result<Vec<OpenPr>, String> {
         let cmd = format!(
-            "gh pr list -R {} --state open --limit 100 --json number,headRefOid,baseRefOid",
+            "gh pr list -R {} --state open --limit 100 --json number,title,headRefOid,baseRefOid",
             crate::quote::sh_quote(repo)
         );
         let out = login_shell(&cmd)
@@ -386,7 +577,9 @@ impl World for Live<'_> {
             .output()
             .map_err(|e| e.to_string())?;
         if !out.status.success() {
-            return Err(format!("gh pr list failed for {repo}"));
+            return Err(format!(
+                "Couldn't read the open pull requests of {repo}. Check this Mac's GitHub sign-in."
+            ));
         }
         let text = String::from_utf8_lossy(&out.stdout);
         // A login shell's profile may print first; the list is the last line.
@@ -432,7 +625,6 @@ fn origin(folder: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::knightwatch::Mode;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
 
@@ -517,6 +709,7 @@ mod tests {
     fn pr(number: u64, head: &str) -> OpenPr {
         OpenPr {
             number,
+            title: format!("PR {number}"),
             head_ref_oid: head.into(),
             base_ref_oid: "base".into(),
         }
@@ -635,6 +828,122 @@ mod tests {
         knightwatch::set_mode(dir.path(), "off", Mode::Automatic).unwrap();
         r.tick(&m);
         assert_eq!(heads(&m), ["#1 a"]);
+    }
+
+    fn on_request(dir: &Path) {
+        knightwatch::set_mode(dir, "p", Mode::OnRequest).unwrap();
+    }
+
+    fn shown(r: &Runner, m: &Mac) -> Vec<(u64, Option<State>)> {
+        let pulls = r.pulls(m, "p").unwrap().unwrap().pulls;
+        pulls.into_iter().map(|p| (p.number, p.review)).collect()
+    }
+
+    #[test]
+    fn on_request_reviews_only_the_pr_the_person_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        on_request(dir.path());
+        let m = mac(vec![pr(1, "a"), pr(2, "b")]);
+        let r = Runner::new(dir.path());
+        r.tick(&m);
+        assert!(heads(&m).is_empty());
+        r.request(&m, "p", 2).unwrap();
+        assert_eq!(shown(&r, &m), [(2, Some(State::Pending)), (1, None)]);
+        // The request outlives a restart that lands before it starts.
+        let r = Runner::new(dir.path());
+        r.tick(&m);
+        assert_eq!(heads(&m), ["#2 b"]);
+        r.request(&m, "p", 2).unwrap();
+        assert_eq!(shown(&r, &m), [(2, Some(State::Running)), (1, None)]);
+        finish(&m, true);
+        r.tick(&m);
+        r.tick(&m);
+        assert_eq!(heads(&m), ["#2 b"], "#1 was never asked for");
+        assert_eq!(shown(&r, &m), [(2, None), (1, None)]);
+    }
+
+    #[test]
+    fn a_request_goes_ahead_of_the_automatic_queue_and_reruns_a_failed_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = mac(vec![pr(1, "a"), pr(2, "b"), pr(3, "c")]);
+        let r = Runner::new(dir.path());
+        r.tick(&m);
+        finish(&m, false);
+        r.request(&m, "p", 3).unwrap();
+        r.tick(&m);
+        assert_eq!(heads(&m), ["#1 a", "#3 c"]);
+        assert_eq!(shown(&r, &m)[2], (1, Some(State::Failed)));
+        r.request(&m, "p", 1).unwrap();
+        finish(&m, true);
+        r.tick(&m);
+        assert_eq!(heads(&m), ["#1 a", "#3 c", "#1 a"]);
+    }
+
+    #[test]
+    fn a_request_follows_its_pr_to_a_new_head_and_ends_when_it_closes() {
+        let dir = tempfile::tempdir().unwrap();
+        on_request(dir.path());
+        let m = mac(vec![pr(1, "a"), pr(2, "b")]);
+        let r = Runner::new(dir.path());
+        r.request(&m, "p", 1).unwrap();
+        r.request(&m, "p", 2).unwrap();
+        *m.open.lock().unwrap() = vec![pr(1, "a2")];
+        r.tick(&m);
+        assert_eq!(heads(&m), ["#1 a2"]);
+        assert_eq!(load(dir.path()).len(), 1, "the closed #2 is dropped");
+    }
+
+    #[test]
+    fn off_refuses_a_request_and_forgets_one_still_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        on_request(dir.path());
+        let m = mac(vec![pr(1, "a")]);
+        let r = Runner::new(dir.path());
+        r.request(&m, "p", 1).unwrap();
+        knightwatch::set_mode(dir.path(), "p", Mode::Off).unwrap();
+        assert!(r.request(&m, "p", 1).unwrap_err().contains("off"));
+        assert_eq!(shown(&r, &m), [(1, None)]);
+        r.tick(&m);
+        on_request(dir.path());
+        r.tick(&m);
+        assert!(heads(&m).is_empty(), "turning it back on starts nothing");
+    }
+
+    #[test]
+    fn a_request_that_cant_run_says_why_and_queues_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = mac(vec![pr(1, "a")]);
+        let r = Runner::new(dir.path());
+        assert!(r
+            .request(&m, "p", 9)
+            .unwrap_err()
+            .contains("no longer open"));
+        assert!(r.request(&m, "gone", 1).unwrap_err().contains("GitHub.com"));
+        assert_eq!(r.pulls(&m, "gone").unwrap(), None);
+        m.unready.store(true, Ordering::SeqCst);
+        assert!(r.request(&m, "p", 1).unwrap_err().contains("set up"));
+        assert!(load(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn not_approved_is_a_finished_review_and_only_other_exits_failed() {
+        for (code, finished) in [(0, true), (1, true), (2, false), (127, false)] {
+            let mut child = std::process::Command::new("/bin/sh")
+                .args(["-c", &format!("exit {code}")])
+                .spawn()
+                .unwrap();
+            child.wait().unwrap();
+            assert_eq!(Cli(child).finished(), Some(finished), "exit {code}");
+        }
+    }
+
+    #[test]
+    fn a_queue_saved_before_requests_existed_still_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = r#"[{"job":{"repo":"o/r","pr":1,"head":"a","base":"base","post":false},"state":"done"}]"#;
+        std::fs::write(dir.path().join(FILE), old).unwrap();
+        let entries = load(dir.path());
+        assert_eq!((entries.len(), entries[0].requested), (1, false));
     }
 
     #[test]

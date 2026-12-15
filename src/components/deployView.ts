@@ -5,6 +5,8 @@ import { button, h } from "../dom";
 import type { Project } from "../logic";
 import { reloadPreview, sitePreview } from "./sitePreview";
 import { reloadCi, starterCi } from "./starterCi";
+import { COST } from "../knightwatchSettings";
+import { knightwatchAsk, reloadAsk, type Ask, type Pull } from "./knightwatchAsk";
 
 export interface DeployDiscovery {
   repository: string | null;
@@ -28,23 +30,75 @@ export interface KnightwatchReview {
 const KW_LABEL = { approved: "Approved", changes_requested: "Changes requested", failed: "Review failed" } as const;
 const short = (sha: string) => sha.slice(0, 7);
 
-/** A stale verdict is for an older commit, and an unchecked one may be: either shows as that, never as its old verdict. */
-export function knightwatchSection(reviews: KnightwatchReview[]): HTMLElement | null {
-  if (!reviews.length) return null;
-  return h("section", { class: "deploy-kw", "aria-label": "Knightwatch reviews" },
+/** A stale verdict is for an older commit, and an unchecked one may be: either shows as that, never as its old verdict.
+ *  With `ask`, every open pull request is listed, with what its review is doing and a way to ask for one. */
+export function knightwatchSection(reviews: KnightwatchReview[], ask: Ask | null = null): HTMLElement | null {
+  const pulls = ask?.pulls ?? null;
+  if (!reviews.length && !ask) return null;
+  const rows = pulls
+    ? pulls.map(pull => {
+      const saved = reviews.find(r => r.pr === pull.number);
+      // The pull request's head as just read decides whether the verdict is still about it.
+      return pullRow(pull, saved && { ...saved, current_head: pull.head, stale: saved.reviewed_sha !== pull.head, unchecked: false }, ask!);
+    })
+    : reviews.map(r => h("li", { "data-pr": String(r.pr) }, rowHead(r.pr, savedState(r)), ...verdict(r)));
+  return h("section", { class: "deploy-kw", "aria-label": "Knightwatch reviews", ...(ask ? { "data-project": ask.project } : {}) },
     h("h3", {}, "Knightwatch reviews"),
     h("p", {}, "Saved by the Knightwatch CLI on this project's Mac. The newest review of each pull request."),
-    h("ul", {}, ...reviews.map(r => h("li", { "data-pr": String(r.pr) },
-      h("div", { class: "deploy-kw-head" }, h("strong", {}, `PR #${r.pr}`),
-        h("span", { class: `deploy-kw-state ${r.stale ? "stale" : r.unchecked ? "unchecked" : r.state}` }, r.stale ? "Stale" : r.unchecked ? "Unchecked" : KW_LABEL[r.state])),
-      h("p", {}, r.stale && r.current_head
-        ? `${KW_LABEL[r.state]} at ${short(r.reviewed_sha)}, but the pull request is now at ${short(r.current_head)}. Needs a new review.`
-        : r.unchecked
-          ? `${KW_LABEL[r.state]} at ${short(r.reviewed_sha)}. Couldn't check whether the pull request has moved on since.`
-          : [`Reviewed ${short(r.reviewed_sha)}`, r.at].filter(Boolean).join(" · ")),
-      !r.stale && r.state !== "approved" && r.probes.length ? h("div", {}, h("p", { class: "deploy-kw-probes-label" }, "Blocking probes"), h("ul", { class: "deploy-kw-probes" }, ...r.probes.map(p => h("li", {}, p)))) : null,
-      !r.stale && r.state !== "approved" && !r.probes.length ? h("p", {}, r.reasons.join(" ")) : null,
-    ))));
+    ...(ask ? askNotes(ask) : []),
+    h("ul", {}, ...rows));
+}
+
+const rowHead = (pr: number, [cls, label]: [string, string], title?: string, action?: HTMLElement | null) =>
+  h("div", { class: "deploy-kw-head" }, h("strong", {}, `PR #${pr}`), title ? h("span", { class: "deploy-kw-title" }, title) : null,
+    h("span", { class: `deploy-kw-state ${cls}` }, label), action ?? null);
+const savedState = (r: KnightwatchReview): [string, string] => r.stale ? ["stale", "Stale"] : r.unchecked ? ["unchecked", "Unchecked"] : [r.state, KW_LABEL[r.state]];
+
+function verdict(r: KnightwatchReview): (HTMLElement | null)[] {
+  return [
+    h("p", {}, r.stale && r.current_head
+      ? `${KW_LABEL[r.state]} at ${short(r.reviewed_sha)}, but the pull request is now at ${short(r.current_head)}. Needs a new review.`
+      : r.unchecked
+        ? `${KW_LABEL[r.state]} at ${short(r.reviewed_sha)}. Couldn't check whether the pull request has moved on since.`
+        : [`Reviewed ${short(r.reviewed_sha)}`, r.at].filter(Boolean).join(" · ")),
+    !r.stale && r.state !== "approved" && r.probes.length ? h("div", {}, h("p", { class: "deploy-kw-probes-label" }, "Blocking probes"), h("ul", { class: "deploy-kw-probes" }, ...r.probes.map(p => h("li", {}, p)))) : null,
+    !r.stale && r.state !== "approved" && !r.probes.length ? h("p", {}, r.reasons.join(" ")) : null,
+  ];
+}
+
+/** A finished verdict on the current commit needs no button: the CLI would only answer it again. */
+function pullRow(pull: Pull, saved: KnightwatchReview | undefined, ask: Ask): HTMLElement {
+  const current = saved && !saved.stale && saved.state !== "failed";
+  const busy = pull.review === "pending" || pull.review === "running";
+  const state: [string, string] = pull.review === "running" ? ["running", "Reviewing"]
+    : pull.review === "pending" ? ["pending", "Waiting"]
+    : pull.review === "failed" && !current ? ["failed", KW_LABEL.failed]
+    : saved ? savedState(saved) : ["none", "No verdict"];
+  const sending = ask.asking === pull.number;
+  const go = !busy && !current && ask.mode !== "off" && ask.setup?.ready
+    ? button(sending ? "Asking…" : saved || pull.review === "failed" ? "Review again" : "Review now", () => ask.review(pull.number), "deploy-kw-review") : null;
+  if (go) { go.disabled = ask.asking !== null; go.setAttribute("aria-label", `${go.textContent} PR #${pull.number}`); }
+  return h("li", { "data-pr": String(pull.number) },
+    rowHead(pull.number, state, pull.title, go),
+    ...(pull.review === "running" ? [h("p", { role: "status" }, "Reviewing on this Mac. This usually takes a few minutes.")]
+      : pull.review === "pending" ? [h("p", { role: "status" }, ask.setup && !ask.setup.ready ? "Starts once setup is done." : "Waiting for its turn. Reviews run one at a time.")]
+      : pull.review === "failed" && !current ? [h("p", {}, "The last review of this commit didn't finish, so there is no verdict.")]
+      : saved ? verdict(saved) : [h("p", {}, `No saved review was found. The pull request is at ${short(pull.head)}.`)]));
+}
+
+function askNotes(ask: Ask): (HTMLElement | null)[] {
+  const error = ask.error ? h("p", { role: "alert" }, ask.error) : null;
+  if (!ask.pulls) return [error];
+  if (ask.mode === "off") return [h("p", {}, "Knightwatch is off for this project. Turn it on in Settings to ask for a review."), error];
+  const setup = ask.setup;
+  const install = button(ask.installing ? "Installing…" : "Install Knightwatch", ask.install, "deploy-kw-install");
+  install.disabled = ask.installing;
+  return [
+    h("p", {}, `${ask.mode === "automatic" ? "New commits are reviewed on their own." : "Reviews run only when you ask."} ${COST} Nothing is posted to GitHub.`),
+    setup && !setup.ready ? h("div", { class: "deploy-warning" }, h("strong", {}, "Setup needed"), h("ul", {}, ...setup.missing.map(m => h("li", {}, m))), setup.installed ? null : install) : null,
+    error,
+    ask.pulls.length ? null : h("p", {}, "No open pull requests."),
+  ];
 }
 type Loaded = { value?: DeployDiscovery; error?: string; loading: boolean; sending: boolean; sent: boolean; sendError?: string };
 const loaded = new Map<string, Loaded>();
@@ -53,6 +107,7 @@ const REQUEST = "Investigate how this project ships. Write a short .yoke/deploy.
 async function refresh(p: Project, state: Loaded) {
   reloadPreview(p);
   reloadCi(p);
+  reloadAsk(p, () => void refresh(p, state));
   state.loading = true;
   state.error = undefined;
   render();
@@ -78,6 +133,7 @@ export function deployView(p: Project): HTMLElement {
 /** Kept separate from loading so each visible state can be exercised without a backend. */
 export function discoveryView(p: Project, state: Loaded, refresh: () => void): HTMLElement {
   const value = state.value;
+  const reviews = knightwatchAsk(p, refresh);
   const retry = button(state.loading ? "Inspecting…" : "Refresh", refresh, "deploy-refresh");
   retry.disabled = state.loading || state.sending;
   const ask = button(state.sending ? "Sending…" : state.sent ? "View request in Chat" : "Ask Concierge to document deployment", () => {
@@ -105,7 +161,7 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
       h("p", { class: "deploy-explanation" }, "Recent GitHub evidence identifies shipping methods. It does not prove that a pull request is live. Candidates need verification."),
       ...value.warnings.map(w => h("p", { class: "deploy-warning" }, w)),
       value.methods.length ? h("ul", { class: "deploy-methods" }, ...value.methods.map(m => h("li", {}, h("div", {}, h("strong", {}, m.name), m.candidate ? h("span", { class: "deploy-candidate" }, "Candidate") : null), h("p", {}, m.evidence)))) : h("p", {}, "No shipping method was identified in the recent GitHub sample."),
-      knightwatchSection(value.knightwatch ?? []),
+      knightwatchSection(value.knightwatch ?? [], reviews),
       value.instructions ? h("section", { class: "deploy-note" }, h("h3", {}, "Project deployment note"), h("p", {}, ".yoke/deploy.md · project guidance, not an executed deployment"), h("pre", {}, value.instructions)) : null,
       value.needs_instructions ? h("section", { class: "deploy-note" }, h("h3", {}, "Document how this project ships"), h("p", {}, "The Concierge can investigate and write .yoke/deploy.md. This request does not deploy anything. Refresh after the agent reports the file is written."), ask, state.sendError ? h("p", { role: "alert" }, state.sendError) : null) : null,
     ) : null,

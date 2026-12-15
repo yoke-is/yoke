@@ -128,6 +128,8 @@ fn download(url: &str, dest: &Path, pin: Pinned) -> Result<(), String> {
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct Setup {
     pub ready: bool,
+    /// Whether the CLI itself is here; Yoke can install that part.
+    pub installed: bool,
     pub missing: Vec<String>,
 }
 
@@ -186,6 +188,7 @@ pub(crate) fn check(
     }
     Setup {
         ready: missing.is_empty(),
+        installed,
         missing,
     }
 }
