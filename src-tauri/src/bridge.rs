@@ -4787,6 +4787,9 @@ esac
             .unwrap();
         crate::beads::list(&rig.bridge, &p).unwrap();
         assert_eq!(lists(), 1, "a new mtime alone is not a change");
+        fs::write(noms.join("journal.idx"), "reindexed").unwrap();
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        assert_eq!(lists(), 1, "a rewritten journal index is not a change");
         fs::write(noms.join("manifest"), "root-2").unwrap();
         crate::beads::list(&rig.bridge, &p).unwrap();
         assert_eq!(lists(), 2, "a new manifest runs bd");
