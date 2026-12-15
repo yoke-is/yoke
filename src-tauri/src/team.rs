@@ -1191,6 +1191,24 @@ mod stop_lock_tests {
         );
     }
     #[test]
+    fn stop_names_every_place_it_couldnt_ask() {
+        let say = |p: &[&str]| {
+            crate::bridge::unasked_sentence(&p.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+        };
+        assert_eq!(
+            say(&["this Mac"]),
+            "Couldn't ask this Mac which swarms it's running."
+        );
+        assert_eq!(
+            say(&["this Mac", "box"]),
+            "Couldn't ask this Mac and box which swarms they're running."
+        );
+        assert_eq!(
+            say(&["a", "b", "c"]),
+            "Couldn't ask a, b and c which swarms they're running."
+        );
+    }
+    #[test]
     fn emergency_target_lookup_does_not_wait_for_the_provisioning_lock() {
         let rig = Rig::new();
         rig.project("local", "", "/work/chef");
