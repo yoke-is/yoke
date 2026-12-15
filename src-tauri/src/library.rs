@@ -301,8 +301,8 @@ impl Library {
     }
 
     /// Renames an item, and for a text item replaces its words; either can be left as it is.
-    /// The page's Undo is another edit back to what was there.
-    pub fn edit(&self, item: &str, change: Edit, now: u64) -> io::Result<Item> {
+    /// The page's Undo is another edit back to what was there. Logged under `by`'s name.
+    pub fn edit(&self, item: &str, change: Edit, by: &str, now: u64) -> io::Result<Item> {
         let title = match change.title {
             Some(t) if t.trim().is_empty() => return Err(invalid("Give it a title.")),
             Some(t) => Some(clip(t.trim(), TITLE)),
@@ -325,22 +325,18 @@ impl Library {
             .iter()
             .position(|i| i.id == item)
             .ok_or_else(|| not_found(item))?;
-        let mut next = index.items[at].clone();
+        let before = index.items[at].clone();
+        let mut next = before.clone();
+        // New words go in a new file the index then names, so until the index is written the old
+        // words and the index still agree; the old file goes once the new index is in.
+        let mut old_file = None;
         if let Some(text) = change.text {
-            let file = match (&next.kind, &next.file) {
-                (Kind::Text, Some(f)) => f.clone(),
-                _ => return Err(invalid("Only a text item's words can be changed.")),
-            };
-            // Written beside the old words and moved over them, so a failed write keeps them.
-            let path = self.files().join(&file);
-            let tmp = self
-                .files()
-                .join(format!("{file}.{}.tmp", crate::store::new_id()));
-            write_new(&tmp, text.as_bytes())?;
-            if let Err(e) = fs::rename(&tmp, &path) {
-                let _ = fs::remove_file(&tmp);
-                return Err(e);
+            if next.kind != Kind::Text || next.file.is_none() {
+                return Err(invalid("Only a text item's words can be changed."));
             }
+            let name = format!("{}.{}.txt", next.id, crate::store::new_id());
+            write_new(&self.files().join(&name), text.as_bytes())?;
+            old_file = next.file.replace(name);
             next.size = text.len() as u64;
             next.excerpt = clip(text.trim(), EXCERPT);
         }
@@ -348,12 +344,23 @@ impl Library {
             next.title = t;
         }
         index.items[at] = next.clone();
-        self.write(index, now)?;
+        if let Err(e) = self.write(index, now) {
+            if old_file.is_some() {
+                self.drop_file(&next);
+            }
+            return Err(e);
+        }
+        if let Some(f) = old_file {
+            if let Err(e) = fs::remove_file(self.files().join(f)) {
+                eprintln!("yoke: couldn't delete a Library item's old words: {e}");
+            }
+        }
+        self.log(now, by, "edit", &before);
         Ok(next)
     }
 
     /// Takes the item out of the list, keeping its file so [`Library::restore`] can undo it.
-    pub fn remove(&self, item: &str, now: u64) -> io::Result<Item> {
+    pub fn remove(&self, item: &str, by: &str, now: u64) -> io::Result<Item> {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut index = self.read()?;
         let at = index
@@ -367,11 +374,12 @@ impl Library {
             at: now,
         });
         self.write(index, now)?;
+        self.log(now, by, "remove", &gone);
         Ok(gone)
     }
 
     /// Puts a removed item back while its file is still kept.
-    pub fn restore(&self, item: &str, now: u64) -> io::Result<Item> {
+    pub fn restore(&self, item: &str, by: &str, now: u64) -> io::Result<Item> {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut index = self.read()?;
         let at = index
@@ -382,7 +390,22 @@ impl Library {
         let back = index.removed.remove(at).item;
         index.items.push(back.clone());
         self.write(index, now)?;
+        self.log(now, by, "restore", &back);
         Ok(back)
+    }
+
+    /// A line in `changes.jsonl`: who changed which item, how, and what it was called before.
+    fn log(&self, at: u64, by: &str, op: &str, before: &Item) {
+        use std::io::Write;
+        let line = serde_json::json!({ "at": at, "by": by, "op": op, "item": before.id, "title": before.title });
+        let done = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join("changes.jsonl"))
+            .and_then(|mut f| writeln!(f, "{line}"));
+        if let Err(e) = done {
+            eprintln!("yoke: couldn't log a Library change: {e}");
+        }
     }
 }
 
@@ -523,7 +546,9 @@ mod tests {
             text: Some(t.into()),
             ..Edit::default()
         };
-        let edited = l.edit(&note.id, words("second, longer words"), 3).unwrap();
+        let edited = l
+            .edit(&note.id, words("second, longer words"), "Ana", 3)
+            .unwrap();
         assert_eq!(l.bytes(&note.id).unwrap().1, b"second, longer words");
         assert_eq!(
             (edited.size, edited.excerpt.as_str(), edited.title.as_str()),
@@ -533,7 +558,7 @@ mod tests {
             title: Some("  Plan  ".into()),
             ..Edit::default()
         };
-        assert_eq!(l.edit(&link.id, named, 4).unwrap().title, "Plan");
+        assert_eq!(l.edit(&link.id, named, "Ana", 4).unwrap().title, "Plan");
         assert_eq!(
             l.list()
                 .unwrap()
@@ -546,16 +571,32 @@ mod tests {
         );
         // A link has no words to replace; a blank title or blank words are refused, and
         // nothing changes.
-        assert!(l.edit(&link.id, words("x"), 5).is_err());
-        assert!(l.edit(&note.id, words("  "), 5).is_err());
+        assert!(l.edit(&link.id, words("x"), "Ana", 5).is_err());
+        assert!(l.edit(&note.id, words("  "), "Ana", 5).is_err());
         let blank = Edit {
             title: Some(" ".into()),
             ..Edit::default()
         };
-        assert!(l.edit(&note.id, blank, 5).is_err());
-        assert!(l.edit("nope", words("x"), 5).is_err());
+        assert!(l.edit(&note.id, blank, "Ana", 5).is_err());
+        assert!(l.edit("nope", words("x"), "Ana", 5).is_err());
         assert_eq!(l.bytes(&note.id).unwrap().1, b"second, longer words");
+        // The old words' file is gone; the log names who changed what, before the change.
         assert_eq!(std::fs::read_dir(l.files()).unwrap().count(), 1);
+        let log = std::fs::read_to_string(l.dir.join("changes.jsonl")).unwrap();
+        let lines: Vec<serde_json::Value> = log
+            .lines()
+            .map(|x| serde_json::from_str(x).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(
+            (
+                lines[0]["by"].as_str(),
+                lines[0]["op"].as_str(),
+                lines[0]["title"].as_str()
+            ),
+            (Some("Ana"), Some("edit"), Some("first words"))
+        );
+        assert_eq!(lines[1]["title"], "example.com");
     }
 
     #[test]
@@ -727,16 +768,16 @@ mod tests {
             .path()
             .join("library/01PROJECT/files")
             .join(first.file.clone().unwrap());
-        l.remove(&first.id, 10).unwrap();
+        l.remove(&first.id, "Ana", 10).unwrap();
         assert!(l.list().unwrap().is_empty());
         assert!(path.exists(), "Undo needs the file");
-        assert_eq!(l.restore(&first.id, 20).unwrap().id, first.id);
+        assert_eq!(l.restore(&first.id, "Ana", 20).unwrap().id, first.id);
         assert_eq!(l.list().unwrap().len(), 1);
 
-        l.remove(&first.id, 30).unwrap();
+        l.remove(&first.id, "Ana", 30).unwrap();
         // A later change, past the keep window, deletes the file for good.
         add(30 + KEEP_REMOVED_MS);
         assert!(!path.exists());
-        assert!(l.restore(&first.id, 30 + KEEP_REMOVED_MS).is_err());
+        assert!(l.restore(&first.id, "Ana", 30 + KEEP_REMOVED_MS).is_err());
     }
 }

@@ -120,6 +120,7 @@ async function remove(p: Project, item: LibraryItem) {
     contents.delete(item.id);
     previews.delete(item.id);
     s.removed = item;
+    s.edited = undefined;
     s.error = undefined;
   } catch (e) {
     s.error = `Couldn't remove ${item.title}: ${(e as UiError).message}`;

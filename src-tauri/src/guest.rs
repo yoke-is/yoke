@@ -2262,6 +2262,15 @@ mod tests {
         };
         library_round(&mut h, &mut g, &owner, back, &[]).unwrap();
         assert_eq!(lib.list().unwrap()[0].title, "Renamed");
+        // Each change is logged under the guest's name.
+        let log = std::fs::read_to_string(d.path().join("host/library/P/changes.jsonl")).unwrap();
+        assert_eq!(log.lines().count(), 3);
+        assert!(log.lines().all(|l| l.contains(r#""by":"Sam""#)), "{log}");
+        // Made a Collaborator since: the host's record still says Owner, the relay doesn't, and
+        // the relay's word as of now is what counts.
+        let err = library_round(&mut h, &mut g, &collab, edit("Again"), b"x").unwrap_err();
+        assert_eq!(err, OWNERS_EDIT);
+        assert_eq!(lib.list().unwrap()[0].title, "Renamed");
         // A guest who knows they're a Collaborator isn't sent: their own Yoke says why.
         g.hello(true, None, Some(RoomRole::Collaborator));
         let err = g.queue_library(&edit("x"), b"").unwrap_err();

@@ -1066,14 +1066,6 @@ impl HostRoom {
             Ask::Add { .. } | Ask::Edit { .. } => payload.len() as u64,
             Ask::Remove { .. } | Ask::Restore { .. } => 0,
         };
-        if ask.owners_only() {
-            self.confirm_role(
-                member,
-                members,
-                |r| r == RoomRole::Owner,
-                crate::library_room::OWNERS_EDIT,
-            )?;
-        }
         if !self
             .library_budget
             .entry(member.to_string())
@@ -1082,6 +1074,19 @@ impl HostRoom {
         {
             return Err(crate::library_room::TOO_MUCH.into());
         }
+        // After the charge, so a refused ask still costs what checking it does.
+        if ask.owners_only() {
+            self.confirm_role(
+                member,
+                members,
+                |r| r == RoomRole::Owner,
+                crate::library_room::OWNERS_EDIT,
+            )?;
+        }
+        let by = self
+            .member(member)
+            .map(|m| m.name.clone())
+            .unwrap_or_default();
         match ask {
             Ask::List {} => Ok((
                 Reply::Items {
@@ -1107,10 +1112,6 @@ impl HostRoom {
                 )?;
                 let held = lib.list().map_err(|e| e.to_string())?;
                 crate::library_room::room_for_guest_add(&held, payload.len())?;
-                let by = self
-                    .member(member)
-                    .map(|m| m.name.clone())
-                    .unwrap_or_default();
                 let mut new = NewItem {
                     kind: Some(kind),
                     title,
@@ -1145,21 +1146,28 @@ impl HostRoom {
                 } else {
                     None
                 };
+                if let Some(t) = &text {
+                    // New words count against the cap guests' adds keep under, as far as they grow it.
+                    let held = lib.list().map_err(|e| e.to_string())?;
+                    let was = held.iter().find(|i| i.id == item).map_or(0, |i| i.size);
+                    let growth = (t.len() as u64).saturating_sub(was);
+                    crate::library_room::room_for_guest_bytes(&held, growth)?;
+                }
                 let change = crate::library::Edit { title, text };
                 let item = lib
-                    .edit(&item, change, crate::chat::now_ms())
+                    .edit(&item, change, &by, crate::chat::now_ms())
                     .map_err(|e| e.to_string())?;
                 Ok((Reply::Changed { item }, Vec::new()))
             }
             Ask::Remove { item } => {
                 let item = lib
-                    .remove(&item, crate::chat::now_ms())
+                    .remove(&item, &by, crate::chat::now_ms())
                     .map_err(|e| e.to_string())?;
                 Ok((Reply::Changed { item }, Vec::new()))
             }
             Ask::Restore { item } => {
                 let item = lib
-                    .restore(&item, crate::chat::now_ms())
+                    .restore(&item, &by, crate::chat::now_ms())
                     .map_err(|e| e.to_string())?;
                 Ok((Reply::Changed { item }, Vec::new()))
             }

@@ -2690,7 +2690,7 @@ async fn library_edit(
         return library_change_in_room(&b, &g, id, ask, payload).await;
     }
     blocking(&b, move |b| {
-        Ok(project_library(b, &id)?.edit(&item, change, chat::now_ms())?)
+        Ok(project_library(b, &id)?.edit(&item, change, &b.host_author().name, chat::now_ms())?)
     })
     .await
 }
@@ -2708,7 +2708,7 @@ async fn library_remove(
             .await;
     }
     blocking(&b, move |b| {
-        Ok(project_library(b, &id)?.remove(&item, chat::now_ms())?)
+        Ok(project_library(b, &id)?.remove(&item, &b.host_author().name, chat::now_ms())?)
     })
     .await
 }
@@ -2726,7 +2726,7 @@ async fn library_restore(
             .await;
     }
     blocking(&b, move |b| {
-        Ok(project_library(b, &id)?.restore(&item, chat::now_ms())?)
+        Ok(project_library(b, &id)?.restore(&item, &b.host_author().name, chat::now_ms())?)
     })
     .await
 }
