@@ -187,15 +187,19 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
 }
 
 /** A picture's stand-in takes its height only once decoded, and WebKit decodes even a data-URL
- *  SVG after the render, so the older turns above can still grow. Once they have, put the reader
- *  back the same distance from the bottom, unless they have scrolled since. */
+ *  SVG after the render, so the turns can still grow (the whole window is drawn anew, so below the
+ *  reader too). As each one does, put the reader back the same distance from the bottom, unless
+ *  they have scrolled since. */
 function keepFromBottom(el: HTMLElement, fromBottom: number) {
-  const stands = [...el.querySelectorAll<HTMLImageElement>(".message-image.sized img")].filter((img) => typeof img.decode === "function");
-  if (!stands.length) return;
-  const placed = el.scrollTop;
-  void Promise.allSettled(stands.map((img) => img.decode())).then(() => {
-    if (el.isConnected && el.scrollTop === placed) el.scrollTop = el.scrollHeight - fromBottom;
-  });
+  let placed = el.scrollTop;
+  const again = () => {
+    if (!el.isConnected || Math.abs(el.scrollTop - placed) >= 1) return;
+    el.scrollTop = el.scrollHeight - fromBottom;
+    placed = el.scrollTop;
+  };
+  for (const img of el.querySelectorAll<HTMLImageElement>(".message-image.sized img")) {
+    if (typeof img.decode === "function") img.decode().then(again, again);
+  }
 }
 
 /** Draw a page of older turns above, keeping the reader's place. */
