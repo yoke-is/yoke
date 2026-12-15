@@ -68,11 +68,11 @@ pub struct Prompt {
 impl Prompt {
     /// This prompt as it may be offered, with no options when what it asks about may start
     /// above the screen. Claude Code draws a rule over every prompt, so one without it is cut
-    /// off; Codex draws none. `backend` (asked only when no top is on screen) is the agent's, as
-    /// kitchen names it; an unknown one counts as Claude Code.
+    /// off; Codex draws none, so only its prompts keep their options then. `backend` (asked only
+    /// when no top is on screen) is the agent's, as kitchen names it.
     pub fn answerable(mut self, backend: impl FnOnce() -> Option<String>) -> Self {
         // No options also changes the ask's id, so an id from before the cut doesn't match.
-        if !self.topped && backend().is_none_or(|b| b == "claude") {
+        if !self.topped && backend().as_deref() != Some("codex") {
             self.options.clear();
         }
         self
@@ -434,7 +434,7 @@ Proceed with the deploy?
         // On a short screen the rule and the first lines are gone.
         let cut = prompt(&whole[8..]).unwrap();
         assert!(!cut.subject.contains("'part 1'"));
-        for backend in [claude(), None] {
+        for backend in [claude(), None, Some("new-harness".into())] {
             let p = cut.clone().answerable(|| backend.clone());
             assert!(p.options.is_empty(), "{backend:?}");
             assert_eq!(p.question, "Do you want to proceed?");
