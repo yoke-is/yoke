@@ -315,9 +315,18 @@ export async function interruptCook(p: Project, to: string, cook: string, key: s
 /** What "Tell it to go on" steers into an interrupted agent. */
 export const GO_ON = "Go on with what you were doing.";
 
-/** The way back from an interrupt: steer the agent to carry on where it stopped. */
-export function goOn(p: Project, to: string, cook: string): Promise<boolean> {
-  return sendTo(p, to, GO_ON, undefined, cook, true);
+const goingOn = new Set<string>();
+
+/** The way back from an interrupt: steer the agent to carry on where it stopped. One at a time per agent. */
+export async function goOn(p: Project, to: string, cook: string): Promise<boolean> {
+  const key = `${to}/${cook}`;
+  if (goingOn.has(key)) return false;
+  goingOn.add(key);
+  try {
+    return await sendTo(p, to, GO_ON, undefined, cook, true);
+  } finally {
+    goingOn.delete(key);
+  }
 }
 
 /**

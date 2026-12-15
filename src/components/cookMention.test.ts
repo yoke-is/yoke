@@ -254,6 +254,28 @@ describe("@ a cook", () => {
     expect(el.querySelectorAll(".working button").length).toBe(0);
   });
 
+  it("offers one way back after an interrupt, on the latest message, even past 10 minutes, and sends it once", async () => {
+    app.state.status = new Map([["p", idle("codex-1")]]);
+    const m = await load();
+    m.chat.threads.set("p", [
+      { type: "sent", id: "m1", at: Date.now() - 11 * 60_000, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" },
+      { type: "sent", id: "m2", at: Date.now() - 60_000, text: "@codex-1 and the docs", to: "p", label: "Builder", cook: "codex-1" },
+      { type: "interrupted", id: "i1", at: Date.now(), to: "p", label: "Builder", cook: "codex-1" },
+    ] as never);
+    const el = m.draw();
+    // The 11-minute-old message says it was interrupted, not "no answer after 10 minutes".
+    expect(el.textContent).not.toContain("No answer from");
+    expect(el.querySelectorAll(".interrupted-wait").length).toBe(2);
+    const backs = el.querySelectorAll<HTMLButtonElement>(".working button");
+    expect([...backs].map((b) => b.textContent)).toEqual(["Tell it to go on"]);
+    // Drawn under m2, its message: the waiting line follows the message it waits on.
+    expect(backs[0].parentElement!.previousElementSibling!.getAttribute("data-msg")).toBe("m2");
+    backs[0].click();
+    backs[0].click();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("chat_send", expect.objectContaining({ text: m.GO_ON })));
+    expect(call.mock.calls.filter(([c, a]) => c === "chat_send" && (a as { text: string }).text === m.GO_ON).length).toBe(1);
+  });
+
   it("asks the same cook again", async () => {
     const m = await load();
     m.chat.threads.set("p", [{ type: "sent", id: "m1", at: Date.now() - 11 * 60_000, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" }]);
