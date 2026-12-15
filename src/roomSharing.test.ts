@@ -76,7 +76,7 @@ it("retries a throttled invite with its original card and copies the resulting l
   find("Retry")!.click();
   await vi.waitFor(() => expect(copy).toHaveBeenCalledWith("https://example.test/invite"));
   expect(app.call.mock.calls.filter(([cmd]) => cmd === "room_invite")).toEqual([
-    ["room_invite", { id: p.id, bead: "card-7", role: "collaborator" }], ["room_invite", { id: p.id, bead: "card-7", role: "collaborator" }],
+    ["room_invite", { id: p.id, name: p.name, bead: "card-7", role: "collaborator" }], ["room_invite", { id: p.id, name: p.name, bead: "card-7", role: "collaborator" }],
   ]);
   await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("Invite link copied"));
   expect(find("Retry")).toBeUndefined();
@@ -98,7 +98,7 @@ it("does not offer a sharing Retry for an identity refusal", async () => {
 it("tells a host out of the room's organization that it is offline for good, with no invite to copy", async () => {
   app.call.mockImplementation(async (cmd: string) => (cmd === "room_view" ? { ...openRoom, online: false, cut_off: true } : null));
   mount(project("cut-off"));
-  await vi.waitFor(() => expect(document.body.textContent).toContain("You're no longer in this room's organization"));
+  await vi.waitFor(() => expect(document.body.textContent).toContain("You're no longer in this project's organization"));
   expect(document.body.textContent).not.toContain("Connecting");
   expect(find("Copy invite link")).toBeUndefined();
 });
@@ -127,7 +127,7 @@ it("invites with the role the host picked, keeps that pick across redraws, and s
   expect(pick().value).toBe("viewer");
   find("Copy invite link")!.click();
   await vi.waitFor(() => expect(copy).toHaveBeenCalledWith("https://example.test/i"));
-  expect(app.call).toHaveBeenCalledWith("room_invite", { id: p.id, role: "viewer" });
+  expect(app.call).toHaveBeenCalledWith("room_invite", { id: p.id, name: p.name, role: "viewer" });
   await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("They join as Viewer."));
   const rows = document.body.textContent!;
   expect(rows).toContain("Ada · Viewer");
@@ -148,7 +148,7 @@ it("emails an invite with the picked role through the host's mail app, and asks 
   expect(app.call.mock.calls.some(([cmd]) => cmd === "room_invite_email")).toBe(false);
   document.querySelector<HTMLInputElement>("input.room-email")!.value = " ada@example.com ";
   find("Email invite")!.click();
-  await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent?.trim()).toBe("Invite for ada@example.com is open in your mail app. They join as Owner."));
+  await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent?.trim()).toBe("Invite for ada@example.com is open in your mail app. They join as Owner. Whoever opens it first can join, so send it only to them."));
   expect(app.call).toHaveBeenCalledWith("room_invite_email", { id: p.id, name: "Site", email: "ada@example.com", role: "owner", bead: "card-2" });
 });
 
