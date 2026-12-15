@@ -294,7 +294,8 @@ impl Library {
 
     /// The saved file of an item that's safe to hand to its default app: a document, picture,
     /// recording or text. Yoke's own copies carry no quarantine flag, so anything that could run
-    /// (an app, a script, a shortcut, a web page) is refused here and can only be downloaded.
+    /// (an app, a script, a shortcut, a web page, a format that carries macros or script) is
+    /// refused here and can only be downloaded, where the copy is quarantined.
     pub fn openable(&self, item: &str) -> io::Result<PathBuf> {
         let (_, path) = self.stored(item)?;
         let ext = path
@@ -310,10 +311,12 @@ impl Library {
     }
 
     /// Copy an item's saved file into `dir` under its title, never over an existing file:
-    /// "deck.pdf", then "deck 2.pdf" and so on. Returns where it went.
+    /// "deck.pdf", then "deck 2.pdf" and so on, marked as downloaded (quarantined) the way a
+    /// browser marks its downloads, so macOS checks anything runnable before it opens and Office
+    /// opens documents in Protected View. Returns where it went.
     pub fn download(&self, item: &str, dir: &Path) -> io::Result<PathBuf> {
         let (found, path) = self.stored(item)?;
-        let bytes = fs::read(&path)?;
+        let mut source = fs::File::open(&path)?;
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("bin");
         let name = file_name(&found.title);
         let (stem, ext) = match name.rsplit_once('.') {
@@ -334,7 +337,12 @@ impl Library {
                 .open(&to)
             {
                 Ok(mut f) => {
-                    io::Write::write_all(&mut f, &bytes)?;
+                    // A copy that's partly written or can't be quarantined isn't left behind.
+                    let done = io::copy(&mut source, &mut f).and_then(|_| quarantine(&to));
+                    if let Err(e) = done {
+                        let _ = fs::remove_file(&to);
+                        return Err(e);
+                    }
                     return Ok(to);
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -448,14 +456,49 @@ fn clean_mime(mime: &str) -> String {
     }
 }
 
-/// The content file's extension: the uploaded name's own, else one for its media type.
-/// Saved-file extensions that open in their default app; see [`Library::openable`].
+/// Saved-file extensions that open in their default app; see [`Library::openable`]. Not the
+/// formats that can carry macros or script (legacy Office, OpenDocument, SVG): without a
+/// quarantine flag they would open with those enabled.
 const OPENS: &[&str] = &[
-    "pdf", "png", "jpg", "jpeg", "gif", "webp", "heic", "tif", "tiff", "bmp", "svg", "txt", "md",
-    "csv", "tsv", "json", "rtf", "log", "mp3", "m4a", "wav", "ogg", "webm", "aac", "flac", "mp4",
-    "mov", "m4v", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "key", "numbers", "pages", "odt",
-    "ods", "odp",
+    "pdf", "png", "jpg", "jpeg", "gif", "webp", "heic", "tif", "tiff", "bmp", "txt", "md", "csv",
+    "tsv", "json", "rtf", "log", "mp3", "m4a", "wav", "ogg", "webm", "aac", "flac", "mp4", "mov",
+    "m4v", "docx", "xlsx", "pptx", "key", "numbers", "pages",
 ];
+
+/// Mark a file as downloaded, with the attribute and value format browsers write.
+#[cfg(target_os = "macos")]
+fn quarantine(path: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let value = format!("0083;{secs:08x};Yoke;");
+    let file = std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| invalid("A file name can't hold a NUL."))?;
+    // SAFETY: both names are NUL-terminated C strings, and the value pointer and length
+    // describe one live buffer.
+    let rc = unsafe {
+        libc::setxattr(
+            file.as_ptr(),
+            c"com.apple.quarantine".as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+            0,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn quarantine(_: &Path) -> io::Result<()> {
+    Ok(())
+}
 
 /// A title made safe as one file name in a folder: no slashes, colons or control characters,
 /// not hidden, not empty.
@@ -463,7 +506,7 @@ fn file_name(title: &str) -> String {
     let clean: String = title
         .chars()
         .map(|c| {
-            if c == '/' || c == ':' || c == '\\' || c.is_control() {
+            if c == '/' || c == ':' || c == '\\' || c.is_control() || invisible(c) {
                 '-'
             } else {
                 c
@@ -472,13 +515,21 @@ fn file_name(title: &str) -> String {
         .collect();
     let clean = clean.trim().trim_start_matches('.').trim();
     let clean: String = clean.chars().take(120).collect();
+    let clean = clean.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
     if clean.is_empty() {
         "Library item".into()
     } else {
-        clean
+        clean.to_string()
     }
 }
 
+/// Format characters that change how a name reads without showing: direction overrides and
+/// isolates (which can make "exe.pdf" read as "fdp.exe"), and zero-width characters.
+fn invisible(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+}
+
+/// The content file's extension: the uploaded name's own, else one for its media type.
 fn extension(kind: Kind, title: &str, mime: &str) -> String {
     if kind == Kind::Text {
         return "txt".into();
@@ -543,7 +594,13 @@ mod tests {
         let sheet = add_file(&l, "Pricing model Q1.xlsx", "", b"PK");
         assert_eq!(fs::read(l.openable(&deck.id).unwrap()).unwrap(), b"%PDF");
         assert!(l.openable(&sheet.id).is_ok());
+        let shouty = add_file(&l, "SCAN.PDF", "", b"%PDF");
+        assert!(l.openable(&shouty.id).is_ok());
         for risky in [
+            "old.xls",
+            "memo.doc",
+            "sheet.ods",
+            "logo.svg",
             "run.command",
             "Tool.app",
             "x.sh",
@@ -586,6 +643,45 @@ mod tests {
         assert_eq!(to.parent().unwrap(), out.path());
         assert_eq!(to.file_name().unwrap(), "-..-.secret-plan-v2.png");
         assert_eq!(fs::read(to).unwrap(), b"PNG");
+    }
+
+    #[test]
+    fn a_download_skips_a_folder_with_its_name_and_reads_as_its_real_name() {
+        let (_dir, l) = lib();
+        let out = tempfile::tempdir().unwrap();
+        fs::create_dir(out.path().join("notes.txt")).unwrap();
+        let notes = add_file(&l, "notes.txt", "text/plain", b"hi");
+        assert_eq!(
+            l.download(&notes.id, out.path()).unwrap(),
+            out.path().join("notes 2.txt")
+        );
+        // A right-to-left override would make this read as "...fdp.command" in Finder.
+        let spoof = add_file(&l, "invoice\u{202E}fdp.command", "", b"#!");
+        let to = l.download(&spoof.id, out.path()).unwrap();
+        assert_eq!(to.file_name().unwrap(), "invoice-fdp.command");
+        let dotted = add_file(&l, "draft. . ", "image/png", b"PNG");
+        let to = l.download(&dotted.id, out.path()).unwrap();
+        assert_eq!(to.file_name().unwrap(), "draft.png");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_downloaded_copy_is_quarantined_like_a_browser_download() {
+        let (_dir, l) = lib();
+        let out = tempfile::tempdir().unwrap();
+        let script = add_file(&l, "run.command", "", b"#!/bin/sh");
+        let to = l.download(&script.id, out.path()).unwrap();
+        let got = std::process::Command::new("xattr")
+            .args(["-p", "com.apple.quarantine"])
+            .arg(&to)
+            .output()
+            .unwrap();
+        assert!(got.status.success(), "no quarantine flag on {to:?}");
+        let value = String::from_utf8(got.stdout).unwrap();
+        assert!(
+            value.starts_with("0083;") && value.trim_end().ends_with(";Yoke;"),
+            "{value}"
+        );
     }
 
     #[test]
