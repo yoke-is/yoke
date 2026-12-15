@@ -20,6 +20,7 @@ import { voiceprintSection } from "./voiceprint";
 import { instructionUpdatesSection } from "./instructionUpdates";
 import { stop } from "./stop";
 import { momentNoise } from "./momentNoise";
+import { otherMemory } from "./otherMemory";
 import { stopNote } from "./stopLogic";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -487,6 +488,7 @@ export function settingsView(call: Call): HTMLElement {
         ...sendBoxes,
         keyControl,
         momentNoise(call, state.projects),
+        otherMemory(call),
       ),
       knightwatch,
       onePassword,

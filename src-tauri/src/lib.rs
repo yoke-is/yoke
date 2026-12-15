@@ -32,6 +32,7 @@ pub mod instructions;
 pub mod kitchens;
 pub mod knightwatch;
 pub mod knightwatch_reviews;
+pub mod knightwatch_runner;
 pub mod knightwatch_setup;
 pub mod limit_move;
 pub mod links;
@@ -46,6 +47,7 @@ pub mod pinned;
 pub mod preamble;
 pub mod presence;
 mod presence_media;
+pub mod pull_requests;
 pub mod quote;
 pub mod relay;
 mod remote_recovery;
@@ -120,6 +122,7 @@ const HOST_ONLY: &[&str] = &[
     "capacity_estimate",
     "set_allocation",
     "set_risk_levels",
+    "pull_request",
     // The host's own project kitchens.
     "stop_suspended_kitchens",
     "stop_retry_reopen",
@@ -207,6 +210,9 @@ const HOST_ONLY: &[&str] = &[
     "room_create",
     "room_invite",
     "room_invite_email",
+    "room_link",
+    "room_links",
+    "room_link_revoke",
     "room_owned",
     "room_delete",
     "room_act",
@@ -223,6 +229,7 @@ const HOST_ONLY: &[&str] = &[
     "account_meter_on",
     "account_accept",
     "account_keep_duplicate",
+    "account_trust",
     // Sending a chat to Sparkle and its key are the host's choice.
     "memory_read",
     "memories_list",
@@ -231,6 +238,8 @@ const HOST_ONLY: &[&str] = &[
     "memory_restore",
     "memory_feedback",
     "memory_noise",
+    "memory_others",
+    "memory_trash_others",
     "set_sparkle",
     "set_sparkle_key",
     "allow_memory_agents",
@@ -878,12 +887,14 @@ async fn deploy_inspect(b: State<'_, Bridge>, id: String) -> R<deploy::Discovery
     .await
 }
 
-/// What the Deploy tab shows for a project's preview: whether it has a site, and its live URL.
+/// What the Deploy tab shows for a project's preview: whether it has a site, its live URL, and
+/// the files that preview left out because they look private.
 #[derive(serde::Serialize)]
 struct SiteState {
     local: bool,
     site: Option<String>,
     live: Option<String>,
+    skipped: Vec<String>,
 }
 
 #[tauri::command]
@@ -900,10 +911,12 @@ async fn site_deploy_state(b: State<'_, Bridge>, id: String) -> R<SiteState> {
                     .display()
                     .to_string()
             });
+        let live = site_deploy::live_deploy(b.store(), &id);
         Ok(SiteState {
             local,
             site,
-            live: site_deploy::live(b.store(), &id),
+            live: live.as_ref().and_then(|e| e.url.clone()),
+            skipped: live.map(|e| e.skipped).unwrap_or_default(),
         })
     })
     .await
@@ -1442,6 +1455,25 @@ async fn open_in_app(app: desktop::App, text: Option<String>) -> R<desktop::Open
         message: e.to_string(),
     })?
     .map_err(Into::into)
+}
+
+/// Read one PR through the host's GitHub login; shorthand uses the project's origin.
+#[tauri::command]
+async fn pull_request(
+    b: State<'_, Bridge>,
+    id: Option<String>,
+    repo: Option<String>,
+    number: u64,
+) -> R<pull_requests::PullRequest> {
+    blocking(&b, move |b| {
+        Ok(pull_requests::read(
+            b,
+            id.as_deref(),
+            repo.as_deref(),
+            number,
+        )?)
+    })
+    .await
 }
 
 /// Open an http(s) link from a reply in the default browser.
@@ -2201,6 +2233,55 @@ async fn memory_noise(b: State<'_, Bridge>) -> R<sparkle::Noise> {
     .await
 }
 
+/// The signed-in account's id, `None` signed out; an unloaded session is refused.
+fn memory_me(who: &auth::LocalUser) -> Result<Option<String>, String> {
+    match who {
+        auth::LocalUser::Known(u) => Ok(Some(u.clone())),
+        auth::LocalUser::SignedOut => Ok(None),
+        auth::LocalUser::Unresolved => Err(memory_store::UNRESOLVED.into()),
+    }
+}
+
+/// Accounts other than the signed-in one whose Memory is still on this Mac (one deleted
+/// elsewhere, say), for Settings to offer moving it to the Trash.
+#[tauri::command]
+async fn memory_others(b: State<'_, Bridge>) -> R<Vec<String>> {
+    blocking(&b, |b| {
+        let (_, who) = memory_store::current(b.store().dir()).map_err(BridgeError::Invalid)?;
+        let me = memory_me(&who).map_err(BridgeError::Invalid)?;
+        Ok(memory_store::others(b.store().dir(), me.as_deref()))
+    })
+    .await
+}
+
+/// Move the listed accounts' Memory folders to the Trash, never the signed-in person's.
+/// Held like Memory's writes, so a sign-in can't change whose folder is whose midway.
+#[tauri::command]
+async fn memory_trash_others(b: State<'_, Bridge>, users: Vec<String>) -> R<usize> {
+    blocking(&b, move |b| {
+        let store = b.store().dir().to_path_buf();
+        let (_, who) = memory_store::current(&store).map_err(BridgeError::Invalid)?;
+        let me = memory_me(&who).map_err(BridgeError::Invalid)?;
+        let home = std::env::var("HOME")
+            .map_err(|_| BridgeError::Invalid("Yoke couldn't find your Trash folder.".into()))?;
+        let trash = std::path::Path::new(&home).join(".Trash");
+        let mut moved = 0;
+        auth::while_user(&who, &mut || {
+            moved = memory_store::trash_others(
+                &store,
+                me.as_deref(),
+                &users,
+                &trash,
+                limit_move::now_secs(),
+            )?;
+            Ok(())
+        })
+        .map_err(|e| BridgeError::Invalid(e.to_string()))?;
+        Ok(moved)
+    })
+    .await
+}
+
 /// Hide or restore one found moment, with a durable human-attributed local log.
 #[tauri::command]
 async fn memory_feedback(
@@ -2497,6 +2578,24 @@ async fn account_accept(b: State<'_, Bridge>, id: String) -> R<()> {
     blocking(&b, move |b| Ok(accounts::accept(b.store(), &id)?)).await
 }
 
+/// Answer "Let agents on this account work in your projects?" for its Claude login: yes trusts
+/// every project folder on this Mac in that login's config, no takes Yoke's trust back.
+#[tauri::command]
+async fn account_trust(b: State<'_, Bridge>, id: String, allow: bool) -> R<()> {
+    blocking(&b, move |b| {
+        let folders: Vec<String> = b
+            .store()
+            .load_projects()?
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| p.is_local())
+            .map(|p| p.folder)
+            .collect();
+        Ok(accounts::set_trust(b.store(), &id, allow, &folders)?)
+    })
+    .await
+}
+
 /// Keep an account that looks like a duplicate of another.
 #[tauri::command]
 async fn account_keep_duplicate(b: State<'_, Bridge>, id: String) -> R<()> {
@@ -2789,6 +2888,27 @@ async fn room_invite(
         r.invite(&id, bead.as_deref(), role, name.as_deref())
     })
     .await
+}
+
+/// The project room's reusable secret link for `role`: anyone who opens it joins with that
+/// role at once, until it is revoked. Made on first ask, the same link after (it carries the
+/// room key: show it, never log it).
+#[tauri::command]
+async fn room_link(r: RoomsState<'_>, id: String, role: String) -> R<room::LinkView> {
+    let role = invite_role(Some(&role))?;
+    on_rooms(r, move |r| r.link(&id, role)).await
+}
+
+/// The project room's reusable secret links, with how many people joined through each.
+#[tauri::command]
+async fn room_links(r: RoomsState<'_>, id: String) -> R<Vec<room::LinkView>> {
+    on_rooms(r, move |r| r.links(&id)).await
+}
+
+/// Revoke one of the project room's secret links: nobody else joins through it.
+#[tauri::command]
+async fn room_link_revoke(r: RoomsState<'_>, id: String, link: String) -> R<()> {
+    on_rooms(r, move |r| r.revoke_link(&id, &link)).await
 }
 
 /// The role the window asked an invite for, Collaborator when it named none.
@@ -3463,6 +3583,22 @@ pub fn run() {
             }
         })
     };
+    // Reviews new PR heads of Automatic projects with the local Knightwatch CLI.
+    let knightwatch_runner = Arc::new(knightwatch_runner::Runner::new(bridge.store().dir()));
+    let knightwatch_loop = {
+        let (b, s, g) = (Arc::clone(&bridge), Arc::clone(&stop), Arc::clone(&guest));
+        let runner = Arc::clone(&knightwatch_runner);
+        presence::PresenceLoop::new(knightwatch_runner::EVERY, move || {
+            if g.mode() != guest::Mode::Host {
+                return;
+            }
+            let paused = || s.is_stopped() || g.mode() != guest::Mode::Host;
+            runner.tick(&knightwatch_runner::Live {
+                bridge: &b,
+                paused: &paused,
+            });
+        })
+    };
     let presence_loop = {
         let (b, t, p) = (
             Arc::clone(&bridge),
@@ -3498,6 +3634,7 @@ pub fn run() {
     onepassword::follow(&stop, &onepassword::GATE);
     let gate = Arc::clone(&stop);
     let closing = Arc::clone(&terminals);
+    let quitting = Arc::clone(&knightwatch_runner);
     let previews = Arc::new(page_preview::Previews::default());
     let stopping_previews = Arc::clone(&previews);
     stop.subscribe(move |stopped| {
@@ -3577,6 +3714,9 @@ pub fn run() {
             }
             stop.govern(Arc::clone(&limit_watch) as Arc<dyn stop::Halt>);
             limit_watch.start();
+            stop.govern(Arc::clone(&knightwatch_runner) as Arc<dyn stop::Halt>);
+            stop.govern(Arc::clone(&knightwatch_loop) as Arc<dyn stop::Halt>);
+            knightwatch_loop.start();
             #[cfg(feature = "voice")]
             stop.govern(
                 Arc::clone(app.state::<Arc<voice::VoiceState>>().inner()) as Arc<dyn stop::Halt>
@@ -3688,6 +3828,7 @@ pub fn run() {
             canvas_send,
             canvas_export,
             open_url,
+            pull_request,
             open_spoken_content,
             open_in_app,
             get_settings,
@@ -3724,6 +3865,8 @@ pub fn run() {
             memory_restore,
             memory_feedback,
             memory_noise,
+            memory_others,
+            memory_trash_others,
             remove_bot_alias,
             rename_bot_alias,
             list_plow_chats,
@@ -3734,6 +3877,7 @@ pub fn run() {
             account_add,
             account_remove,
             account_meter_on,
+            account_trust,
             account_accept,
             account_rename,
             account_keep_duplicate,
@@ -3789,6 +3933,9 @@ pub fn run() {
             room_delete,
             room_invite,
             room_invite_email,
+            room_link,
+            room_links,
+            room_link_revoke,
             room_act,
             app_mode,
             choose_host,
@@ -3847,8 +3994,14 @@ pub fn run() {
                 closing.close_window(w.label());
             }
         })
-        .run(context)
-        .expect("error while running Yoke");
+        .build(context)
+        .expect("error while running Yoke")
+        .run(move |_, event| {
+            // A review the CLI is running would outlive Yoke; it runs again at the next launch.
+            if let tauri::RunEvent::Exit = event {
+                quitting.quit();
+            }
+        });
 }
 
 #[cfg(test)]
