@@ -148,7 +148,7 @@ it("emails an invite with the picked role through the host's mail app, and asks 
   expect(app.call.mock.calls.some(([cmd]) => cmd === "room_invite_email")).toBe(false);
   document.querySelector<HTMLInputElement>("input.room-email")!.value = " ada@example.com ";
   find("Email invite")!.click();
-  await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent?.trim()).toBe("Invite for ada@example.com is open in your mail app. They join as Owner."));
+  await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent?.trim()).toBe("Invite for ada@example.com is open in your mail app. They join as Owner. Whoever opens it first can join, so send it only to them."));
   expect(app.call).toHaveBeenCalledWith("room_invite_email", { id: p.id, name: "Site", email: "ada@example.com", role: "owner", bead: "card-2" });
 });
 

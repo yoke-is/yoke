@@ -1427,7 +1427,7 @@ pub fn invite_mail(project: &str, role: RoomRole, link: &str) -> (String, String
     (
         format!("Join {project} on Yoke"),
         format!(
-            "You're invited to {project} on Yoke as {}.\n\nOpen this on your Mac (works once, within 7 days):\n{link}\n",
+            "You're invited to {project} on Yoke as {}.\n\nOpen this on your Mac (works once, within 7 days):\n{link}\n\nWhoever opens this first can join, so don't forward it.\n",
             role.label()
         ),
     )
@@ -2103,7 +2103,7 @@ pub(crate) mod tests {
         assert_eq!(subject, "Join Site host on Yoke");
         assert_eq!(
             body,
-            "You're invited to Site host on Yoke as Viewer.\n\nOpen this on your Mac (works once, within 7 days):\nhttps://yoke.is/join/r#k=a&i=b\n"
+            "You're invited to Site host on Yoke as Viewer.\n\nOpen this on your Mac (works once, within 7 days):\nhttps://yoke.is/join/r#k=a&i=b\n\nWhoever opens this first can join, so don't forward it.\n"
         );
     }
 
