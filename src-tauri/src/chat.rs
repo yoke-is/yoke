@@ -1606,6 +1606,28 @@ mod tests {
         assert!(exported.ends_with("After"), "{exported}");
     }
 
+    /// markdown.ts runs the same cases (src/chatFences.test.ts): both sides must agree on which
+    /// image lines are drawn, or images after a fence go unswapped.
+    #[test]
+    fn shown_images_match_the_renderer_on_the_shared_fence_cases() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            name: String,
+            text: String,
+            drawn: Vec<String>,
+        }
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../../test-fixtures/chat-fences.json")).unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            let drawn: Vec<&str> = shown_images(&case.text)
+                .into_iter()
+                .map(|s| &case.text[s.alt])
+                .collect();
+            assert_eq!(drawn, case.drawn, "{}", case.name);
+        }
+    }
+
     #[test]
     fn text_only_keeps_prose_and_line_endings_but_removes_image_bytes() {
         let image = "![A](data:image/png;base64,aGVsbG8=)";

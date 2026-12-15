@@ -1,0 +1,42 @@
+[
+  {
+    "name": "an image on its own line is drawn",
+    "text": "Here:\n![A](data:image/png;base64,aGVsbG8=)\n",
+    "drawn": ["A"]
+  },
+  {
+    "name": "an image inside a three-backtick fence is code",
+    "text": "```\n![A](data:image/png;base64,aGVsbG8=)\n```\n![B](data:image/png;base64,aGVsbG8=)",
+    "drawn": ["B"]
+  },
+  {
+    "name": "a four-backtick fence holds a three-backtick line",
+    "text": "````pasted\n```sh\n![A](data:image/png;base64,aGVsbG8=)\n````\n![B](data:image/png;base64,aGVsbG8=)",
+    "drawn": ["B"]
+  },
+  {
+    "name": "a longer closer closes a shorter fence",
+    "text": "```\n![A](data:image/png;base64,aGVsbG8=)\n`````\n![B](data:image/png;base64,aGVsbG8=)",
+    "drawn": ["B"]
+  },
+  {
+    "name": "a tilde fence closes only on tildes",
+    "text": "~~~\n```\n![A](data:image/png;base64,aGVsbG8=)\n~~~\n![B](data:image/png;base64,aGVsbG8=)",
+    "drawn": ["B"]
+  },
+  {
+    "name": "an unclosed fence runs to the end",
+    "text": "```\n![A](data:image/png;base64,aGVsbG8=)",
+    "drawn": []
+  },
+  {
+    "name": "an indented image line is drawn",
+    "text": "  ![A](data:image/jpeg;base64,aGVsbG8=)",
+    "drawn": ["A"]
+  },
+  {
+    "name": "an image in a format chat doesn't show stays text",
+    "text": "![A](data:image/svg+xml;base64,aGVsbG8=)",
+    "drawn": []
+  }
+]
