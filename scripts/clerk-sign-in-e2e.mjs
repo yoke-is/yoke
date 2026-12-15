@@ -27,7 +27,7 @@
 // Exit: 0 pass, 1 error, 2 no callback, 3 token refused, 4 signed in without an organization,
 // 5 probe did not reach the Yoke page.
 import http from "node:http";
-import { accessSync, constants, lstatSync, writeFileSync } from "node:fs";
+import { accessSync, constants, lstatSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import crypto from "node:crypto";
 import { pathToFileURL } from "node:url";
@@ -111,9 +111,12 @@ export function verdict(c) {
 /** Refuse an output path that saveToken would refuse, before any sign-in work is spent on it. */
 export function checkTokenOut(path) {
   let exists = true;
-  try { lstatSync(path); } catch (e) { if (e?.code === "ENOENT") exists = false; else throw e; }
+  try { lstatSync(path); } catch (e) { if (e?.code === "ENOENT" || e?.code === "ENOTDIR") exists = false; else throw e; }
   if (exists) throw new Error(`${path} already exists: delete it first`);
-  try { accessSync(dirname(path), constants.W_OK); } catch { throw new Error(`cannot create ${path}: its folder is missing or not writable`); }
+  try {
+    if (!statSync(dirname(path)).isDirectory()) throw new Error("not a folder");
+    accessSync(dirname(path), constants.W_OK | constants.X_OK);
+  } catch { throw new Error(`cannot create ${path}: its folder is missing or not writable`); }
 }
 
 /** Write {org, token, exp} to a file that must not exist yet ("wx" never follows a link), mode 0600. */
@@ -148,7 +151,8 @@ async function main([mode, ...rest]) {
   const relay = process.env.YOKE_RELAY ?? "https://relay-staging.yoke.is";
   checkTarget({ relay, issuer, email }, mode);
   if (!client) throw new Error("set YOKE_CLERK_CLIENT_ID");
-  const tokenOut = mode === "app" || mode === "join" ? process.env.YOKE_TOKEN_OUT : undefined;
+  const tokenOut = process.env.YOKE_TOKEN_OUT;
+  if (tokenOut && mode !== "app" && mode !== "join") throw new Error(`YOKE_TOKEN_OUT is for app and join runs, not ${mode}`);
   if (tokenOut) checkTokenOut(tokenOut);
 
   const { chromium } = await import("playwright-core");
