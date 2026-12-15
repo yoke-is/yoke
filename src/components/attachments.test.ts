@@ -510,6 +510,27 @@ describe("composer attachments", () => {
     expect(calls("screenshot_take")).toEqual([]);
   });
 
+  it("start no second capture while the first is still being dragged out", async () => {
+    let done = (_: string | null) => {};
+    call.mockImplementation(async (cmd: string, a: { path?: string }) => {
+      if (cmd === "screenshot_access") return "granted";
+      if (cmd === "screenshot_take") return new Promise((r) => (done = r));
+      if (cmd === "chat_attach") return { path: `/there${a.path}`, name: a.path!.split("/").pop() };
+      return null;
+    });
+    void at.screenshot(here as never);
+    await flush();
+    void at.screenshot(here as never);
+    await flush();
+    expect(calls("screenshot_take")).toHaveLength(1);
+    done("/tmp/yoke-shots/Screenshot-1.png");
+    await flush();
+    expect(chips()).toEqual(["Screenshot-1.png"]);
+    void at.screenshot(here as never);
+    await flush();
+    expect(calls("screenshot_take")).toHaveLength(2);
+  });
+
   it("attach nothing when the person presses Esc during the capture", async () => {
     shot = null;
     icons()[1].click();
