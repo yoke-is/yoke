@@ -51,7 +51,8 @@ pub struct Plan {
     /// The runner the workflow asks for: `macos-latest` for a Mac app, else `ubuntu-latest`.
     pub runner: String,
     pub content: String,
-    /// sha256 of `content`: `open` writes only the file the person saw.
+    /// sha256 of `repo` and `content`: `open` writes only the file the person saw, to the repo
+    /// they saw.
     pub digest: String,
 }
 
@@ -230,11 +231,14 @@ fn runner(kind: Kind) -> &'static str {
     }
 }
 
-pub fn digest(content: &str) -> String {
-    Sha256::digest(content.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+/// sha256 of the repo and the file together, so a click opens the pull request only in the repo
+/// the person was shown: if the project's origin changes in between, the digests differ.
+pub fn digest(repo: &str, content: &str) -> String {
+    let mut h = Sha256::new();
+    h.update(repo.as_bytes());
+    h.update([0]);
+    h.update(content.as_bytes());
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The workflow Yoke would propose for `repo`, or why it can't.
@@ -256,7 +260,7 @@ pub fn plan(
         path: PATH.into(),
         kind,
         runner: runner(kind).into(),
-        digest: digest(&content),
+        digest: digest(repo, &content),
         content,
     })
 }
@@ -512,13 +516,16 @@ pub fn close(gh: Gh, repo: &str, pr: u64) -> Outcome {
             }
         }
     }
-    // Gone already is fine: the branch only held the proposal.
-    let _ = gh(&[
-        "api",
-        "-X",
-        "DELETE",
-        &format!("repos/{repo}/git/refs/heads/{BRANCH}"),
-    ]);
+    // Gone already is fine: the branch only held the proposal. A branch someone pushed
+    // commits to is theirs now and stays, as it does when `open` finds one left over.
+    if yokes_own(gh, repo) {
+        let _ = gh(&[
+            "api",
+            "-X",
+            "DELETE",
+            &format!("repos/{repo}/git/refs/heads/{BRANCH}"),
+        ]);
+    }
     Outcome::Closed {
         repo: repo.into(),
         pr,
@@ -893,7 +900,7 @@ mod tests {
     fn open_refuses_a_file_other_than_the_one_shown_before_touching_github() {
         let p = sample();
         let fake = Fake::new(github);
-        let out = open(&|a| fake.gh(a), &p, &digest("something else"));
+        let out = open(&|a| fake.gh(a), &p, &digest("o/r", "something else"));
         assert!(matches!(out, Outcome::Refused { .. }));
         assert!(fake.calls.borrow().is_empty());
     }
@@ -1026,13 +1033,7 @@ mod tests {
 
     #[test]
     fn close_closes_an_open_pull_request_and_deletes_its_branch() {
-        let fake = Fake::new(|a| {
-            Ok(if a.contains(&"--jq") {
-                "open\tfalse\n".into()
-            } else {
-                "{}".into()
-            })
-        });
+        let fake = Fake::new(|a| closing(a, "open\tfalse", TITLE));
         assert_eq!(
             close(&|a| fake.gh(a), "o/r", 7),
             Outcome::Closed {
@@ -1045,6 +1046,45 @@ mod tests {
             fake.wrote("DELETE"),
             vec![format!("repos/o/r/git/refs/heads/{BRANCH}")]
         );
+    }
+
+    /// GitHub for `close`: the pull request's state, and the message of the branch's newest commit.
+    fn closing(a: &[&str], state: &str, newest: &str) -> Result<String, String> {
+        Ok(if a.iter().any(|s| s.starts_with("repos/o/r/commits/")) {
+            format!("{newest}\n")
+        } else if a.contains(&"--jq") {
+            format!("{state}\n")
+        } else {
+            "{}".into()
+        })
+    }
+
+    #[test]
+    fn close_keeps_a_branch_someone_pushed_commits_to() {
+        let fake = Fake::new(|a| closing(a, "open\tfalse", "Fix the test step"));
+        assert_eq!(
+            close(&|a| fake.gh(a), "o/r", 7),
+            Outcome::Closed {
+                repo: "o/r".into(),
+                pr: 7
+            }
+        );
+        assert_eq!(fake.wrote("PATCH"), vec!["repos/o/r/pulls/7".to_string()]);
+        assert!(
+            fake.wrote("DELETE").is_empty(),
+            "someone's commits are never deleted"
+        );
+    }
+
+    #[test]
+    fn open_refuses_when_the_repo_changed_since_the_file_was_shown() {
+        let shown = sample();
+        let now = plan(Some("o/other"), &files(&["Cargo.toml"]), None).unwrap();
+        assert_eq!(shown.content, now.content);
+        let fake = Fake::new(github);
+        let out = open(&|a| fake.gh(a), &now, &shown.digest);
+        assert!(matches!(out, Outcome::Refused { .. }), "{out:?}");
+        assert!(fake.calls.borrow().is_empty(), "nothing reaches GitHub");
     }
 
     #[test]
@@ -1166,13 +1206,7 @@ mod tests {
 
     #[test]
     fn close_of_a_pull_request_closed_on_github_only_deletes_the_branch() {
-        let fake = Fake::new(|a| {
-            Ok(if a.contains(&"--jq") {
-                "closed\tfalse\n".into()
-            } else {
-                "{}".into()
-            })
-        });
+        let fake = Fake::new(|a| closing(a, "closed\tfalse", TITLE));
         assert_eq!(
             close(&|a| fake.gh(a), "o/r", 7),
             Outcome::Closed {

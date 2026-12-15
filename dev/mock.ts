@@ -1715,6 +1715,13 @@ mockIPC(async (cmd, args) => {
           { name: "GitHub Actions", evidence: "Workflow candidate: Deploy search", candidate: true },
         ],
         instructions: null, warnings: [], needs_instructions: params.get("shipping") === "unknown",
+        // `?checks=failing|pending|none|unknown`: the head's GitHub checks (passing by default).
+        head_checks: params.get("shipping") === "unknown" ? null : {
+          sha: "c92d8104e1b7a3f5d60c4e9a8b21f37d5e0a6c11",
+          state: params.get("checks") ?? "passing",
+          failing: params.get("checks") === "failing" ? ["test", "build"] : [],
+          pending: params.get("checks") === "pending" ? ["build"] : params.get("checks") === "failing" ? ["lint"] : [],
+        },
         knightwatch: params.get("shipping") === "unknown" ? [] : [
           { pr: 131, state: "changes_requested", reviewed_sha: "c92d8104e1", at: "2026-12-14T09:12:00Z", current_head: "c92d8104e1", stale: false, unchecked: false, reasons: ["The final editor requested changes."], probes: ["The session token reaches the query log."] },
           { pr: 129, state: "approved", reviewed_sha: "a18e490b77", at: "2026-12-13T17:40:00Z", current_head: "f03b2c19d4", stale: true, unchecked: false, reasons: [], probes: [] },
