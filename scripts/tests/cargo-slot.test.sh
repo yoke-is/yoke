@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Tests for scripts/cargo-slot.sh, the machine-wide limit on cargo builds. A stub stands in for
+# cargo, and each test uses its own slot folder under a throwaway directory.
+# Run: bash scripts/tests/cargo-slot.test.sh
+set -uo pipefail
+script="$(cd "$(dirname "$0")/../.." && pwd)/scripts/cargo-slot.sh"
+slot="$(cd "$(dirname "$0")/../.." && pwd)/scripts/slot.sh"
+tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$tmp"' EXIT
+unset CI YOKE_SLOTS YOKE_SLOT_DIR YOKE_SLOT_HELD YOKE_SLOT_TIMEOUT YOKE_CARGO_SLOTS YOKE_CARGO_SLOT_DIR \
+  YOKE_CARGO_LOAD CARGO_BUILD_JOBS RUST_TEST_THREADS
+
+failures=0
+expect() { # name want got
+  if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: expected $2, got $3"; failures=$((failures + 1)); fi
+}
+n=0
+fresh() { n=$((n + 1)); export YOKE_CARGO_SLOT_DIR="$tmp/slots$n"; }
+
+# The stub cargo: prints its arguments and the build settings it got, and with STUB_DIR set,
+# records the most builds it saw running at once.
+stub="$tmp/cargo"
+cat > "$stub" <<'EOF'
+#!/usr/bin/env bash
+echo "args: $*"
+echo "jobs: ${CARGO_BUILD_JOBS:-unset} threads: ${RUST_TEST_THREADS:-unset}"
+if [ -n "${STUB_DIR:-}" ]; then
+  touch "$STUB_DIR/in.$$"
+  now=$(ls "$STUB_DIR" | grep -c '^in\.')
+  echo "$now" >> "$STUB_DIR/seen"
+  sleep 1
+  rm -f "$STUB_DIR/in.$$"
+fi
+exit "${STUB_EXIT:-0}"
+EOF
+chmod +x "$stub"
+export YOKE_CARGO="$stub"
+most() { sort -n "$1/seen" | tail -1; }
+
+fresh
+out=$(STUB_EXIT=5 bash "$script" clippy --all-targets -- -D warnings 2> "$tmp/err"); st=$?
+expect "cargo gets the arguments as given" "args: clippy --all-targets -- -D warnings" "$(echo "$out" | head -1)"
+expect "the exit status is cargo's" 5 "$st"
+expect "jobs and test threads default to 4" "jobs: 4 threads: 4" "$(echo "$out" | sed -n 2p)"
+expect "the slot is given back afterwards" "" "$(ls "$YOKE_CARGO_SLOT_DIR")"
+
+fresh
+out=$(CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=1 bash "$script" test 2>/dev/null)
+expect "settings the caller chose are kept" "jobs: 2 threads: 1" "$(echo "$out" | sed -n 2p)"
+
+fresh; d="$tmp/default"; mkdir -p "$d"
+for i in 1 2 3 4; do STUB_DIR="$d" bash "$script" build >/dev/null 2>&1 & done; wait
+expect "by default two builds run at once, never more" 2 "$(most "$d")"
+
+fresh; d="$tmp/one"; mkdir -p "$d"
+for i in 1 2 3; do YOKE_CARGO_SLOTS=1 STUB_DIR="$d" bash "$script" build >/dev/null 2>&1 & done; wait
+expect "YOKE_CARGO_SLOTS=1: builds never overlap" 1 "$(most "$d")"
+
+# Under scripts/slot.sh the general slot is held, but the cargo cap still applies.
+fresh; d="$tmp/nested"; mkdir -p "$d"
+for i in 1 2 3; do
+  YOKE_SLOT_DIR="$tmp/general" YOKE_SLOTS=3 YOKE_CARGO_SLOTS=1 STUB_DIR="$d" \
+    bash "$slot" -- bash "$script" build >/dev/null 2>&1 &
+done; wait
+expect "inside scripts/slot.sh the cargo cap still holds" 1 "$(most "$d")"
+
+fresh; mkdir -p "$YOKE_CARGO_SLOT_DIR/0"
+sleep 30 & live=$!
+printf '%s\n%s\ncargo build (somewhere)\n' "$live" "$(ps -o lstart= -p $live)" > "$YOKE_CARGO_SLOT_DIR/0/owner"
+out=$(bash "$script" --status)
+expect "--status names the cargo cap and its holders" "slots: 2 in $YOKE_CARGO_SLOT_DIR|  0: pid $live cargo build (somewhere)" "$(echo "$out" | paste -sd'|' -)"
+kill $live 2>/dev/null; wait $live 2>/dev/null
+
+fresh
+YOKE_CARGO_LOAD=90 bash "$script" check >/dev/null 2> "$tmp/err"
+expect "a load above the core count is noted" yes "$(grep -Eq 'cargo-slot: machine load reached 90 on [0-9]+ cores' "$tmp/err" && echo yes)"
+YOKE_CARGO_LOAD=0 bash "$script" check >/dev/null 2> "$tmp/err"
+expect "a calm machine gets no note" "" "$(cat "$tmp/err")"
+
+mkdir -p "$tmp/home"
+out=$(env -u YOKE_CARGO_SLOT_DIR HOME="$tmp/home" CI=1 bash "$script" test 2>/dev/null)
+expect "CI runs cargo unchanged" "jobs: unset threads: unset" "$(echo "$out" | sed -n 2p)"
+expect "CI takes no slot" "" "$(ls -A "$tmp/home")"
+fresh
+out=$(CI=1 bash "$script" test 2>/dev/null)
+expect "CI with YOKE_CARGO_SLOT_DIR set still caps builds" "jobs: 4 threads: 4" "$(echo "$out" | sed -n 2p)"
+
+[ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }
+echo "all passed"
