@@ -263,8 +263,10 @@ subdomain. Only staging serves this route; production has no `/api/deploys` rout
 
 - `POST /api/deploys/<project>` takes `{ "files": [{ "path": "/index.html", "data": "<base64>" }] }`
   with a Clerk OAuth bearer token. `<project>` is the app's project id (1-64 of `A-Za-z0-9_-`).
-  Paths are absolute with plain segments, `/index.html` is required, and a bundle holds at
-  most 2,000 files, 25 MiB per file and 20 MiB in all. The site goes up as a Worker named
+  Paths are absolute with plain segments, `/index.html` is required, `data` is canonical padded
+  base64, and a bundle holds at most 2,000 files and 10 MiB in all. A body without a
+  `Content-Length`, or one too long for that, is refused (411, 413) before it is read. A bad path
+  or data answers 400 with the file's `path`. Each file is served with the type its extension names. The site goes up as a Worker named
   `ydp-` plus 20 hex characters of SHA-256(user id, project). The request never names the
   Worker, so it can't reach `yoke-relay` or any other Worker on the account. Every response
   carries `x-robots-tag: noindex`. Answers 200 `{ url }`.

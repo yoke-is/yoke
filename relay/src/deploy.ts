@@ -16,8 +16,9 @@ export interface DeployEnv {
 }
 
 export const MAX_FILES = 2000;
-export const MAX_FILE_BYTES = 25 * 1024 * 1024;
-export const MAX_BUNDLE_BYTES = 20 * 1024 * 1024;
+export const MAX_BUNDLE_BYTES = 10 * 1024 * 1024;
+/** The request body a full bundle needs: its bytes as base64 (4/3), plus room for the JSON around them. */
+export const MAX_BODY_BYTES = Math.ceil(MAX_BUNDLE_BYTES / 3) * 4 + 1024 * 1024;
 const COMPATIBILITY_DATE = "2026-12-01";
 const SCRIPT = /^ydp-[0-9a-f]{20}$/;
 
@@ -49,24 +50,29 @@ export async function scriptName(user: string, project: string): Promise<string>
 const allowed = (env: DeployEnv, user: string) =>
   (env.DEPLOY_ALLOWED_USERS ?? "").split(/[\s,]+/).filter(Boolean).includes(user);
 
-interface File { path: string; bytes: Uint8Array; base64: string; hash: string }
+interface File { path: string; size: number; base64: string; hash: string; type: string }
+
+// Cloudflare serves each asset with the type its upload part carried.
+const TYPES: Record<string, string> = {
+  html: "text/html", htm: "text/html", css: "text/css", js: "text/javascript", mjs: "text/javascript",
+  json: "application/json", map: "application/json", webmanifest: "application/manifest+json",
+  txt: "text/plain", xml: "application/xml", svg: "image/svg+xml", png: "image/png", jpg: "image/jpeg",
+  jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif", ico: "image/x-icon",
+  woff: "font/woff", woff2: "font/woff2", ttf: "font/ttf", otf: "font/otf", wasm: "application/wasm",
+  pdf: "application/pdf", mp4: "video/mp4", webm: "video/webm", mp3: "audio/mpeg",
+};
 
 /** A site path: absolute, plain segments, no `.`/`..`, nothing a URL would rewrite. */
 const PATH = /^(\/[A-Za-z0-9._~@+-]+)+$/;
 const pathOk = (p: string) => p.length <= 512 && PATH.test(p) && !p.split("/").some((s) => s === "." || s === "..");
 
-function decode(b64: string): Uint8Array | null {
-  try {
-    const raw = atob(b64);
-    const out = new Uint8Array(raw.length);
-    for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
-    return out;
-  } catch {
-    return null;
-  }
-}
+/** Canonical, padded base64: what Cloudflare hashes and decodes, so it's checked, never decoded here. */
+// A flat character class, not a repeated group: a group recurses per match and overflows the stack on a large file.
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+const base64Ok = (b64: string) => b64.length % 4 === 0 && BASE64.test(b64);
+const decodedSize = (b64: string) => (b64.length / 4) * 3 - (b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0);
 
-type Parsed = { files: File[] } | { error: string; status: number };
+type Parsed = { files: File[] } | { error: string; status: number; path?: string };
 
 /** The bundle the app sends: `{ files: [{ path, data }] }` with `data` in base64. */
 export async function parseBundle(body: unknown): Promise<Parsed> {
@@ -78,15 +84,14 @@ export async function parseBundle(body: unknown): Promise<Parsed> {
   let total = 0;
   for (const f of list) {
     const path = (f as { path?: unknown })?.path, data = (f as { data?: unknown })?.data;
-    if (typeof path !== "string" || !pathOk(path) || seen.has(path) || typeof data !== "string") return { error: "invalid_bundle", status: 400 };
-    const bytes = decode(data);
-    if (!bytes) return { error: "invalid_bundle", status: 400 };
-    if (bytes.length > MAX_FILE_BYTES) return { error: "file_too_large", status: 413 };
-    total += bytes.length;
+    if (typeof path !== "string") return { error: "invalid_bundle", status: 400 };
+    if (!pathOk(path) || seen.has(path)) return { error: "invalid_path", status: 400, path: path.slice(0, 512) };
+    if (typeof data !== "string" || !base64Ok(data)) return { error: "invalid_data", status: 400, path };
+    total += decodedSize(data);
     if (total > MAX_BUNDLE_BYTES) return { error: "bundle_too_large", status: 413 };
     seen.add(path);
     const ext = path.includes(".") ? path.slice(path.lastIndexOf(".") + 1) : "";
-    files.push({ path, bytes, base64: data, hash: (await sha256(data + ext)).slice(0, 32) });
+    files.push({ path, size: decodedSize(data), base64: data, hash: (await sha256(data + ext)).slice(0, 32), type: TYPES[ext.toLowerCase()] ?? "application/octet-stream" });
   }
   if (!seen.has("/index.html")) return { error: "no_index_html", status: 400 };
   return { files };
@@ -107,7 +112,7 @@ async function cf<T>(env: DeployEnv, path: string, init: RequestInit & { auth?: 
 export async function upload(env: DeployEnv, name: string, files: File[]): Promise<string> {
   if (!SCRIPT.test(name)) throw new Error("refusing a script name outside ydp-*");
   const account = `/accounts/${env.CLOUDFLARE_ACCOUNT_ID}`;
-  const manifest = Object.fromEntries(files.map((f) => [f.path, { hash: f.hash, size: f.bytes.length }]));
+  const manifest = Object.fromEntries(files.map((f) => [f.path, { hash: f.hash, size: f.size }]));
   const session = await cf<{ jwt: string; buckets?: string[][] }>(env, `${account}/workers/scripts/${name}/assets-upload-session`, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ manifest }),
   });
@@ -117,7 +122,7 @@ export async function upload(env: DeployEnv, name: string, files: File[]): Promi
     const form = new FormData();
     for (const hash of bucket) {
       const f = byHash.get(hash);
-      if (f) form.append(hash, new Blob([f.base64]), hash);
+      if (f) form.append(hash, new Blob([f.base64], { type: f.type }), hash);
     }
     const done = await cf<{ jwt?: string } | null>(env, `${account}/workers/assets/upload?base64=true`, { method: "POST", body: form, auth: session.jwt });
     if (done?.jwt) completion = done.jwt;
@@ -164,8 +169,12 @@ export async function deploys(request: Request, env: Env, path: string): Promise
       await takeDown(env, name);
       return json({ ok: true }, 200);
     }
+    // Refused before the body is read, so an oversized upload never fills the Worker's memory.
+    const length = Number(request.headers.get("content-length") ?? NaN);
+    if (!Number.isFinite(length)) return json({ error: "length_required" }, 411);
+    if (length > MAX_BODY_BYTES) return json({ error: "bundle_too_large" }, 413);
     const parsed = await parseBundle(await request.json().catch(() => null));
-    if ("error" in parsed) return json({ error: parsed.error }, parsed.status);
+    if ("error" in parsed) return json({ error: parsed.error, ...(parsed.path ? { path: parsed.path } : {}) }, parsed.status);
     return json({ url: await upload(env, name, parsed.files) }, 200);
   } catch (e) {
     console.error("deploy failed", e instanceof CloudflareError ? e.message : e);
