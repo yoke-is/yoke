@@ -40,7 +40,7 @@ it("bundles only drawings with a clean anatomy check for their exact bytes",()=>
  const dir=join(process.cwd(),'src/assets/whats-new/sections');
  const checks=JSON.parse(readFileSync(join(dir,'anatomy-checks.json'),'utf8')).images as Record<string,{sha256:string;verdict:string;checked:string;by:string;figures:string}>;
  // Everything in the folder but its notes is artwork, whatever its extension.
- const images=readdirSync(dir).filter(f=>!['README.md','prompts.json','anatomy-checks.json'].includes(f));
+ const images=readdirSync(dir,{withFileTypes:true}).filter(e=>e.isFile()&&!e.name.startsWith('.')&&!['README.md','prompts.json','anatomy-checks.json'].includes(e.name)).map(e=>e.name);
  expect(images.length).toBeGreaterThan(0);
  for(const f of images){
   const c=checks[f];expect(c,`${f}: no anatomy check recorded (sections/README.md, "Anatomy self-check")`).toBeTruthy();
@@ -49,6 +49,7 @@ it("bundles only drawings with a clean anatomy check for their exact bytes",()=>
  }
  expect(Object.keys(checks).sort()).toEqual(images.sort());
  const rejected=JSON.parse(readFileSync(join(dir,'anatomy-checks.json'),'utf8')).rejected as {sha256:string}[];
+ for(const r of rejected)expect(r.sha256).toMatch(/^[0-9a-f]{64}$/);
  for(const f of images)expect(rejected.map(r=>r.sha256),`${f}: this exact drawing was rejected`).not.toContain(createHash('sha256').update(readFileSync(join(dir,f))).digest('hex'));
  expect(readFileSync(join(dir,'README.md'),'utf8')).toMatch(/## Anatomy self-check \(required\)/);
 });
