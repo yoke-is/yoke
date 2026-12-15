@@ -41,6 +41,11 @@ command per block; flag such a step where an in-app button would do.
    way to see whether it landed.
 4. **Text is readable.** Text colours meet WCAG 4.5:1 on their surfaces
    (`src/contrast.test.ts`). Amber is for marks and fills, never for text.
+5. **A precheck that can't tell doesn't block.** An optional check before an action (is the
+   person signed in, is a tool installed) stops the action only on clear evidence of the
+   problem. When the status is unknown, unreadable, or the check itself fails, the real
+   action runs and its own error is what the person sees. Test the signed-in, signed-out,
+   unreadable and failing-check cases with stub commands, never the person's machine.
 
 ## Checks
 
