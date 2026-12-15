@@ -1289,11 +1289,17 @@ impl KitchenBridge {
 }
 
 /// Announces a split the person saved while Yoke was stopped, once Resume lets it through.
-pub struct SplitNotices(pub std::sync::Arc<KitchenBridge>);
+pub struct SplitNotices(
+    pub std::sync::Arc<KitchenBridge>,
+    pub std::sync::Arc<crate::stop::Stop>,
+);
 
 impl crate::stop::Halt for SplitNotices {
     fn halt(&self) {}
-    fn settle(&self) {}
+    // A kitchen the stop suspended refuses tickets until Resume has reopened it.
+    fn settle(&self) {
+        self.1.wait_for_reopens();
+    }
     fn resume(&self) {
         self.0.announce_split();
     }
@@ -4151,7 +4157,10 @@ esac
         stop.stop("key");
         let Rig { dir: _dir, bridge } = rig;
         let bridge = Arc::new(bridge);
-        stop.govern(Arc::new(SplitNotices(Arc::clone(&bridge))) as Arc<dyn crate::stop::Halt>);
+        stop.govern(
+            Arc::new(SplitNotices(Arc::clone(&bridge), Arc::clone(&stop)))
+                as Arc<dyn crate::stop::Halt>,
+        );
         bridge.store().set_allocation(&even_split(&a, &b)).unwrap();
         assert_eq!(notices(), 0, "nothing is told while stopped");
         stop.resume(&[]).unwrap();
@@ -4160,6 +4169,64 @@ esac
             std::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(notices(), 2, "both Concierges learn the split on Resume");
+    }
+
+    #[test]
+    fn resume_tells_the_split_only_after_the_suspended_kitchen_reopens() {
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+        let rig = Rig::new();
+        let root = rig.dir.path().to_path_buf();
+        // A kitchen that refuses tickets while suspended and takes a moment to reopen.
+        fs::write(
+            root.join("kitchen"),
+            r#"#!/bin/sh
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+case "$1" in
+  ls) running=true; [ ! -e "$root/suspended" ] || running=false
+      printf '{"kitchens":[{"id":"i1","name":"chef","cwd":"/work/chef","running":%s}]}\n' "$running" ;;
+  suspend) : > "$root/suspended" ;;
+  open) sleep 0.5; rm -f "$root/suspended" ;;
+  ticket) if [ -e "$root/suspended" ]; then echo "kitchen suspended" >&2; exit 1; fi
+          case "$*" in *--notice*) echo told >> "$root/notices" ;; esac ;;
+  *) exit 2 ;;
+esac
+"#,
+        )
+        .unwrap();
+        let a = named_project(&rig, "Docs", LOCAL, "chef", "/work/chef");
+        let b = named_project(&rig, "Site", LOCAL, "chef", "/work/chef");
+        let told = || {
+            fs::read_to_string(root.join("notices"))
+                .unwrap_or_default()
+                .matches("told")
+                .count()
+        };
+        let Rig { dir: _dir, bridge } = rig;
+        let bridge = Arc::new(bridge);
+        let stop = Arc::new(crate::stop::Stop::load(&root.join("stop")));
+        stop.set_kitchens(Arc::clone(&bridge) as Arc<dyn crate::stop::Kitchens>);
+        stop.govern(
+            Arc::new(SplitNotices(Arc::clone(&bridge), Arc::clone(&stop)))
+                as Arc<dyn crate::stop::Halt>,
+        );
+        stop.stop("key");
+        let until = Instant::now() + Duration::from_secs(10);
+        while !(root.join("suspended").exists() && stop.state().settled) {
+            assert!(Instant::now() < until, "the kitchen was never suspended");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        bridge.store().set_allocation(&even_split(&a, &b)).unwrap();
+        stop.resume(&[]).unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while told() < 2 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            told(),
+            2,
+            "both Concierges hear the split once their kitchen is open"
+        );
     }
 
     #[test]
