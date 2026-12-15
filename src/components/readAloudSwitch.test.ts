@@ -73,7 +73,7 @@ describe("readAloudSwitch", () => {
   it("is off by default, turns on with a press, and stays on in the next window", async () => {
     const { toggle } = await load();
     expect(toggle().getAttribute("aria-label")).toBe("Read aloud");
-    expect(toggle().title).toBe("Read new replies aloud");
+    expect(toggle().title).toBe("Read new replies aloud (uses credits)");
     expect(toggle().getAttribute("aria-pressed")).toBe("false");
     toggle().click();
     await flush();

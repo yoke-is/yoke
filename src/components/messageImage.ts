@@ -20,8 +20,11 @@ function whenNear(el: Element, show: () => void) {
   watcher.observe(el);
 }
 
+/** Controls to show on a message's image (its `index`th, from 1), or null for none. */
+export type ImageTools = (image: { src: string; alt: string; index: number; img: HTMLImageElement }) => HTMLElement | null;
+
 /** Embedded raster images never fetch a remote URL or depend on the sender's filesystem. */
-export function messageImage(src: string, alt: string): HTMLElement {
+export function messageImage(src: string, alt: string, tools?: ImageTools, index = 1): HTMLElement {
   const ref = imageRef(src);
   const ready = ref ? loadedImage(src) : src;
   const lazy = ready === undefined;
@@ -58,5 +61,5 @@ export function messageImage(src: string, alt: string): HTMLElement {
     document.body.append(scrim);
     dismiss.focus();
   });
-  return h("div", { class: "message-media" }, button, alt ? h("span", { class: "media-caption" }, alt) : null);
+  return h("div", { class: "message-media" }, button, tools?.({ src, alt, index, img }) ?? null, alt ? h("span", { class: "media-caption" }, alt) : null);
 }

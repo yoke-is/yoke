@@ -11,7 +11,7 @@ import { iconButton } from "./icons";
 import { aiStatusNow, onAiStatus, readStatus, shared } from "./listenButton";
 
 const KEY = "yoke.readAloud";
-export const READ_ALOUD_TIP = "Read new replies aloud";
+export const READ_ALOUD_TIP = "Read new replies aloud (uses credits)";
 const NOTICE_MS = 8000;
 
 let on = globalThis.localStorage?.getItem(KEY) === "1";

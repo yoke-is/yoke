@@ -10,6 +10,7 @@ import { ensureVoices, setVoicePreview } from "../voices";
 import { createPlayer, IDLE, type Player, type PlayerState, type Voice } from "../speech/player";
 import { readAloudOffered } from "../speech/speaker";
 import { onStop } from "../stopSignal";
+import { followAlong } from "../speech/followAlong";
 
 /** Undefined until first read; null when it couldn't be read. */
 let status: AiStatus | null | undefined;
@@ -26,6 +27,8 @@ const pending = new Set<string>();
  *  not announced, and each reply's notice is redrawn with the chat. */
 let announcer: HTMLElement | null = null;
 let announced: string | null = null;
+/** The newest body getter for the reply being read: a chat redraw rebuilds the reply. */
+let readingBody: { key: string; body: () => Element | null } | null = null;
 
 /** Every status read's answer, for controls gated on it. */
 const statusListeners = new Set<(s: AiStatus | null) => void>();
@@ -44,6 +47,7 @@ export function shared(): Player {
   onStop(() => p.stop());
   p.subscribe(redraw);
   p.subscribe(announce);
+  p.subscribe(followAlong((key) => (readingBody?.key === key ? readingBody.body() : null)));
   return (player = p);
 }
 
@@ -146,6 +150,7 @@ export function listenButton(key: string, body: () => Element | null, voice?: ()
   if (!readAloudOffered(status)) return null;
   const button = document.createElement("button");
   bodies.set(button, body);
+  if (player?.state.key === key) readingBody = { key, body };
   button.type = "button";
   button.className = "listen-button";
   button.dataset.listen = key;
@@ -164,7 +169,9 @@ export function listenButton(key: string, body: () => Element | null, voice?: ()
     void Promise.all([readStatus(), voicesReady])
       .then(([ok]) => {
         const root = bodies.get(button)?.();
-        if (ok && root) return p.play(key, root, { voice });
+        if (!ok || !root) return;
+        readingBody = { key, body: () => bodies.get(button)?.() ?? null };
+        return p.play(key, root, { voice });
       })
       .finally(() => pending.delete(key));
   });
