@@ -62,25 +62,35 @@ pub fn refresh(store: &Store, entry: &Entry, shoot: Shoot) -> Option<PathBuf> {
     let dir = path.parent()?;
     let live = || site_deploy::live_deploy(store, &entry.project).as_ref() == Some(entry);
     let _one = SHOOTING.lock().unwrap_or_else(|e| e.into_inner());
-    if !live() {
-        return None;
-    }
-    std::fs::create_dir_all(dir).ok()?;
     let part = path.with_extension("png.part");
-    let _ = std::fs::remove_file(&part);
-    let shot = shoot(url, &part) && is_png(&part) && live();
-    if shot && std::fs::rename(&part, &path).is_ok() {
-        for old in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            if old.path() != path {
-                let _ = std::fs::remove_file(old.path());
-            }
+    let kept = live()
+        && std::fs::create_dir_all(dir).is_ok()
+        && shoot(url, &part)
+        && is_png(&part)
+        && live()
+        && std::fs::rename(&part, &path).is_ok();
+    prune(store, &entry.project);
+    kept.then_some(path)
+}
+
+/// Delete everything in the project's thumbnail folder but the live preview's screenshot: older
+/// thumbnails, a half-written one, a browser profile a quit or crash left behind.
+fn prune(store: &Store, project: &str) {
+    let Some(dir) = folder(store, project) else {
+        return;
+    };
+    let keep = site_deploy::live_deploy(store, project).and_then(|e| thumbnail_path(store, &e));
+    for old in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let p = old.path();
+        if Some(&p) != keep.as_ref() {
+            let _ = if p.is_dir() {
+                std::fs::remove_dir_all(p)
+            } else {
+                std::fs::remove_file(p)
+            };
         }
-        Some(path)
-    } else {
-        let _ = std::fs::remove_file(&part);
-        let _ = std::fs::remove_dir(dir);
-        None
     }
+    let _ = std::fs::remove_dir(dir);
 }
 
 fn is_png(path: &Path) -> bool {
@@ -284,8 +294,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path().to_path_buf());
         let url = "https://p1.workers.dev";
+        let older = dir.path().join("thumbnails/P1");
+        std::fs::create_dir_all(older.join("50.png.profile")).unwrap();
+        std::fs::write(older.join("50.png.profile/Cookies"), "x").unwrap();
+        std::fs::write(older.join("50.png"), PNG).unwrap();
         let up = log(&store, "P1", "deploy", &deployed(url), 100);
         assert_eq!(refresh(&store, &up, &|_, _| false), None);
+        assert!(
+            !older.exists(),
+            "an older shot and a left-behind profile go too"
+        );
         assert_eq!(refresh(&store, &up, &writes(b"<html>error</html>")), None);
         let products = list(&store, &[]);
         assert_eq!(products.len(), 1);

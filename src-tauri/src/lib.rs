@@ -1104,7 +1104,7 @@ fn screenshot(store: &Store, entry: &site_deploy::Entry, stop: &Arc<stop::Stop>)
     // one-shot: one screenshot of a fresh preview, ended by the global stop
     std::thread::spawn(move || {
         products::refresh(&store, &entry, &|url, out| {
-            products::shoot_with_browser(url, out, &|| stop.is_stopped())
+            !stop.is_stopped() && products::shoot_with_browser(url, out, &|| stop.is_stopped())
         });
     });
 }
