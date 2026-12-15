@@ -1,0 +1,221 @@
+//! Read-only view of the local Knightwatch CLI's saved reviews for one repository.
+//!
+//! The CLI saves each review at
+//! `~/.knightwatch/repos/<owner>/<repo>/pr-<N>/<head sha>/<review id>/verdict.json`, with the
+//! final editor's notes (one `### Probe` heading per blocking probe) in `accepted/aggregator.md`
+//! beside it. Nothing here runs a review; an incomplete run is reported as failed, never approved.
+use crate::quote::sh_quote;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Approved,
+    ChangesRequested,
+    Failed,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Review {
+    pub pr: u64,
+    pub state: State,
+    pub reviewed_sha: String,
+    pub at: String,
+    /// The PR's head now, when it is open; a different value makes the verdict stale.
+    pub current_head: Option<String>,
+    pub stale: bool,
+    pub reasons: Vec<String>,
+    pub probes: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Saved {
+    head_sha: String,
+    verdict: String,
+    #[serde(default)]
+    reasons: Vec<Reason>,
+    #[serde(default)]
+    at: String,
+}
+#[derive(Deserialize)]
+struct Reason {
+    #[serde(default)]
+    code: String,
+    #[serde(default)]
+    message: String,
+}
+
+const MAX_SHOWN: usize = 20;
+
+/// Prints `V<TAB>path<TAB>verdict json` and `P<TAB>path<TAB>probe heading` lines for `repo`.
+pub fn script(repo: &str) -> String {
+    let dir = format!("/.knightwatch/repos/{}", repo.to_lowercase());
+    format!(
+        r#"d="$HOME"{}; [ -d "$d" ] || exit 0; for f in "$d"/pr-*/*/*/verdict.json; do [ -f "$f" ] && [ ! -L "$f" ] || continue; printf 'V\t%s\t' "$f"; head -c 65536 "$f" | tr '\n\t' '  '; printf '\n'; a="${{f%/verdict.json}}/accepted/aggregator.md"; [ -f "$a" ] && grep -E '^### Probe' "$a" | head -n 20 | while IFS= read -r l; do printf 'P\t%s\t%s\n' "$f" "$l"; done; done; exit 0"#,
+        sh_quote(&dir)
+    )
+}
+
+/// `pr-N/<sha>/<id>` from a verdict path, as (N, sha, id).
+fn key(path: &str) -> Option<(u64, &str, &str)> {
+    let mut parts = path.rsplit('/').skip(1);
+    let id = parts.next()?;
+    let sha = parts.next()?;
+    let pr = parts.next()?.strip_prefix("pr-")?.parse().ok()?;
+    Some((pr, sha, id))
+}
+
+/// The newest saved review of each PR, newest PR first. `open_heads` maps open PRs to their head.
+pub fn parse(listing: &str, open_heads: &HashMap<u64, String>) -> Vec<Review> {
+    let mut probes: HashMap<&str, Vec<String>> = HashMap::new();
+    let mut newest: HashMap<u64, (&str, &str, &str, Saved)> = HashMap::new();
+    for line in listing.lines() {
+        let mut cols = line.splitn(3, '\t');
+        let (Some(kind), Some(path), Some(rest)) = (cols.next(), cols.next(), cols.next()) else {
+            continue;
+        };
+        if kind == "P" {
+            let heading = rest.trim_start_matches('#').trim();
+            probes.entry(path).or_default().push(heading.into());
+            continue;
+        }
+        let (Some((pr, sha, id)), Ok(saved)) = (key(path), serde_json::from_str::<Saved>(rest))
+        else {
+            continue;
+        };
+        // The CLI refuses a record filed under another commit; so does this view.
+        if saved.head_sha != sha {
+            continue;
+        }
+        // Same order as the CLI's history: review id, then sha.
+        if newest
+            .get(&pr)
+            .is_none_or(|(_, s, i, _)| (*i, *s) < (id, sha))
+        {
+            newest.insert(pr, (path, sha, id, saved));
+        }
+    }
+    let mut out: Vec<Review> = newest
+        .into_iter()
+        .map(|(pr, (path, _, _, saved))| {
+            let incomplete = saved
+                .reasons
+                .iter()
+                .any(|r| r.code == "review_incomplete" || r.code == "review_infra_failed");
+            let state = if incomplete {
+                State::Failed
+            } else if saved.verdict == "APPROVED" {
+                State::Approved
+            } else {
+                State::ChangesRequested
+            };
+            let current_head = open_heads.get(&pr).cloned();
+            Review {
+                pr,
+                stale: current_head.as_deref().is_some_and(|h| h != saved.head_sha),
+                current_head,
+                state,
+                reviewed_sha: saved.head_sha,
+                at: saved.at,
+                reasons: saved.reasons.into_iter().map(|r| r.message).collect(),
+                probes: probes.remove(path).unwrap_or_default(),
+            }
+        })
+        .collect();
+    out.sort_by_key(|a| std::cmp::Reverse(a.pr));
+    out.truncate(MAX_SHOWN);
+    out
+}
+
+/// Open PR numbers and heads from `gh api repos/.../pulls`.
+pub fn open_heads(pulls: &serde_json::Value) -> HashMap<u64, String> {
+    pulls
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| Some((p["number"].as_u64()?, p["head"]["sha"].as_str()?.into())))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const A: &str = "aaaaaaa1";
+    const B: &str = "bbbbbbb2";
+
+    fn line(pr: u64, sha: &str, id: &str, json: &str) -> String {
+        format!("V\t/h/.knightwatch/repos/team/app/pr-{pr}/{sha}/{id}/verdict.json\t{json}\n")
+    }
+
+    #[test]
+    fn newest_review_per_pr_with_its_blocking_probes() {
+        let path = format!("/h/.knightwatch/repos/team/app/pr-7/{B}/2/verdict.json");
+        let listing = line(
+            7,
+            A,
+            "1",
+            &format!(r#"{{"head_sha":"{A}","verdict":"APPROVED","reasons":[],"at":"t1"}}"#),
+        ) + &line(
+            7,
+            B,
+            "2",
+            &format!(
+                r#"{{"head_sha":"{B}","verdict":"NOT APPROVED","reasons":[{{"code":"needs_changes","message":"The final editor requested changes."}}],"at":"t2"}}"#
+            ),
+        ) + &format!("P\t{path}\t### Probe 1 Token leaks into logs\n");
+        let heads = HashMap::from([(7, B.to_string())]);
+        let got = parse(&listing, &heads);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].state, State::ChangesRequested);
+        assert_eq!(got[0].reviewed_sha, B);
+        assert!(!got[0].stale);
+        assert_eq!(got[0].probes, ["Probe 1 Token leaks into logs"]);
+        assert_eq!(got[0].reasons, ["The final editor requested changes."]);
+    }
+
+    #[test]
+    fn a_moved_head_is_stale_and_an_incomplete_run_is_never_approved() {
+        let listing = line(
+            3,
+            A,
+            "1",
+            &format!(r#"{{"head_sha":"{A}","verdict":"APPROVED","reasons":[],"at":"t"}}"#),
+        ) + &line(
+            4,
+            A,
+            "1",
+            &format!(
+                r#"{{"head_sha":"{A}","verdict":"APPROVED","reasons":[{{"code":"review_incomplete","message":"Missing accepted output for aggregator."}}],"at":"t"}}"#
+            ),
+        );
+        let got = parse(&listing, &HashMap::from([(3, B.to_string())]));
+        let pr3 = got.iter().find(|r| r.pr == 3).unwrap();
+        assert!(pr3.stale);
+        assert_eq!(pr3.current_head.as_deref(), Some(B));
+        let pr4 = got.iter().find(|r| r.pr == 4).unwrap();
+        assert_eq!(pr4.state, State::Failed);
+        assert!(
+            !pr4.stale,
+            "a closed PR has no known head, so it is not called stale"
+        );
+    }
+
+    #[test]
+    fn records_filed_under_another_commit_or_unreadable_are_skipped() {
+        let listing = line(
+            5,
+            A,
+            "1",
+            &format!(r#"{{"head_sha":"{B}","verdict":"APPROVED","at":"t"}}"#),
+        ) + &line(6, A, "1", "{not json")
+            + "garbage line\n";
+        assert!(parse(&listing, &HashMap::new()).is_empty());
+    }
+
+    #[test]
+    fn script_reads_the_lowercased_repository_folder_and_quotes_odd_names() {
+        assert!(script("Team/App").contains(r#"d="$HOME"/.knightwatch/repos/team/app;"#));
+        assert!(script("team/a b").contains(r#"d="$HOME"'/.knightwatch/repos/team/a b';"#));
+    }
+}

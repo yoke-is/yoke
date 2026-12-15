@@ -18,6 +18,7 @@ pub struct Discovery {
     pub instructions: Option<String>,
     pub warnings: Vec<String>,
     pub needs_instructions: bool,
+    pub knightwatch: Vec<crate::knightwatch::Review>,
 }
 
 /// GitHub.com origins only; credentials, alternate hosts and shell syntax never become API paths.
@@ -192,6 +193,23 @@ fn discover(
                     "Could not inspect GitHub {kind}; check GitHub access and try again."
                 )),
             }
+        }
+        let saved = read(&["sh", "-c", &crate::knightwatch::script(&repo)]).unwrap_or_default();
+        if !saved.trim().is_empty() {
+            let pulls = format!("repos/{repo}/pulls?state=open&per_page=100");
+            let heads = read(&["gh", "api", "--hostname", "github.com", &pulls])
+                .ok()
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+            if heads.is_none() {
+                out.warnings.push(
+                    "Could not read open pull requests, so a Knightwatch verdict may be for an older commit.".into(),
+                );
+            }
+            let heads = heads
+                .as_ref()
+                .map(crate::knightwatch::open_heads)
+                .unwrap_or_default();
+            out.knightwatch = crate::knightwatch::parse(&saved, &heads);
         }
     } else {
         out.warnings.push(

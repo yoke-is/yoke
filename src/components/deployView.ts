@@ -10,6 +10,36 @@ export interface DeployDiscovery {
   instructions: string | null;
   warnings: string[];
   needs_instructions: boolean;
+  knightwatch?: KnightwatchReview[];
+}
+export interface KnightwatchReview {
+  pr: number;
+  state: "approved" | "changes_requested" | "failed";
+  reviewed_sha: string;
+  at: string;
+  current_head: string | null;
+  stale: boolean;
+  reasons: string[];
+  probes: string[];
+}
+const KW_LABEL = { approved: "Approved", changes_requested: "Changes requested", failed: "Review failed" } as const;
+const short = (sha: string) => sha.slice(0, 7);
+
+/** A stale verdict is for an older commit, so it shows as stale rather than as its old verdict. */
+export function knightwatchSection(reviews: KnightwatchReview[]): HTMLElement | null {
+  if (!reviews.length) return null;
+  return h("section", { class: "deploy-kw", "aria-label": "Knightwatch reviews" },
+    h("h3", {}, "Knightwatch reviews"),
+    h("p", {}, "Saved by the Knightwatch CLI on this project's Mac. The newest review of each pull request."),
+    h("ul", {}, ...reviews.map(r => h("li", { "data-pr": String(r.pr) },
+      h("div", {}, h("strong", {}, `PR #${r.pr}`),
+        h("span", { class: `deploy-kw-state ${r.stale ? "stale" : r.state}` }, r.stale ? "Stale" : KW_LABEL[r.state])),
+      h("p", {}, r.stale && r.current_head
+        ? `${KW_LABEL[r.state]} at ${short(r.reviewed_sha)}, but the pull request is now at ${short(r.current_head)}. Needs a new review.`
+        : `Reviewed ${short(r.reviewed_sha)} · ${r.at}`),
+      !r.stale && r.state !== "approved" && r.probes.length ? h("ul", { class: "deploy-kw-probes" }, ...r.probes.map(p => h("li", {}, p))) : null,
+      !r.stale && r.state !== "approved" && !r.probes.length ? h("p", {}, r.reasons.join(" ")) : null,
+    ))));
 }
 type Loaded = { value?: DeployDiscovery; error?: string; loading: boolean; sending: boolean; sent: boolean; sendError?: string };
 const loaded = new Map<string, Loaded>();
@@ -66,6 +96,7 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
       h("p", { class: "deploy-explanation" }, "Recent GitHub evidence identifies shipping methods. It does not prove that a pull request is live. Candidates need verification."),
       ...value.warnings.map(w => h("p", { class: "deploy-warning" }, w)),
       value.methods.length ? h("ul", { class: "deploy-methods" }, ...value.methods.map(m => h("li", {}, h("div", {}, h("strong", {}, m.name), m.candidate ? h("span", { class: "deploy-candidate" }, "Candidate") : null), h("p", {}, m.evidence)))) : h("p", {}, "No shipping method was identified in the recent GitHub sample."),
+      knightwatchSection(value.knightwatch ?? []),
       value.instructions ? h("section", { class: "deploy-note" }, h("h3", {}, "Project deployment note"), h("p", {}, ".yoke/deploy.md · project guidance, not an executed deployment"), h("pre", {}, value.instructions)) : null,
       value.needs_instructions ? h("section", { class: "deploy-note" }, h("h3", {}, "Document how this project ships"), h("p", {}, "The Concierge can investigate and write .yoke/deploy.md. This request does not deploy anything. Refresh after the agent reports the file is written."), ask, state.sendError ? h("p", { role: "alert" }, state.sendError) : null) : null,
     ) : null,
