@@ -14,9 +14,11 @@
 }
 
 .board-view .board-main { display: flex; flex: 1; min-height: 0; padding: 16px 22px 18px; gap: 18px; }
+/* The Epics column is shaded, so it reads apart from the task lanes. */
 .board-view .epics {
-  flex: none; width: 236px; display: flex; flex-direction: column; gap: 10px;
-  overflow-y: auto; padding: 1px 4px 4px 1px; min-height: 0;
+  flex: none; width: 251px; display: flex; flex-direction: column; gap: 10px;
+  overflow-y: auto; padding: 4px 10px 10px; min-height: 0;
+  background: var(--side); border-radius: var(--radius-control);
 }
 .board-view .epics h3, .board-view .lane h3 { margin: 6px 0; font: 600 12.5px/1 system-ui, sans-serif; color: var(--ink); }
 .board-view .epics h3 span, .board-view .lane h3 span { color: var(--ink); font-weight: 500; margin-left: 6px; }
@@ -37,9 +39,13 @@
 .board-view .epic-board .status-col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 /* Clear padding keeps each compact bar clickable. */
 .board-view .epic-board:not(.titled) .status-col { gap: 0; }
-.board-view .epic-board .task-bar { display: block; height: 2.5px; padding: 1px 0; box-sizing: content-box; background-clip: content-box; border-radius: 4px; cursor: pointer; }
+.board-view .epic-board .task-bar { display: block; height: 1.5px; padding: 0.5px 0; box-sizing: content-box; background-clip: content-box; border-radius: 4px; cursor: pointer; }
+/* Stacked lines sit 1px apart; the outer bars take an extra pixel outward, so a lone bar keeps a
+   4.5px target and no bar's target covers a neighbour's line. */
+.board-view .epic-board .task-bar:first-child { padding-top: 1.5px; }
+.board-view .epic-board .task-bar:last-child { padding-bottom: 1.5px; }
 .board-view .epic-board .task-bar:hover { opacity: 0.7; }
-.board-view .epic-board i.no-tasks { display: block; height: 2.5px; margin: 1px 0; border-radius: 2px; background: #e7e5df; }
+.board-view .epic-board i.no-tasks { display: block; height: 1.5px; margin: 1.5px 0; border-radius: 2px; background: #e7e5df; }
 .board-view .epic-board.titled { gap: 8px; margin: 14px 0 4px; }
 .board-view .epic-board.titled .status-col { gap: 1.5px; align-items: flex-start; }
 .board-view .epic-board.titled i.no-tasks { height: 4px; margin: 0; }
