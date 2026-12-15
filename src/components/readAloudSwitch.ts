@@ -147,6 +147,14 @@ export function chatShown(project: string, onScreen: boolean) {
   drawn = { project, ids: new Set() };
 }
 
+/** Called when a view other than a chat is drawn: the chat left behind no longer reads its queued
+ *  replies, and coming back to it starts afresh. Its bodies can't be checked instead: a chat
+ *  rebuilds every message on each draw, so a detached body doesn't mean the chat has gone. */
+export function chatHidden() {
+  queue.length = 0;
+  drawn = null;
+}
+
 /** Queues reply `id` (finished at `at`) when the switch is on and the reply appeared in the open
  *  chat since its last draw. `key` is its Listen key, so its Listen button shows the reading. */
 export function readNewReply(id: string, at: number, key: string, body: () => Element | null, voice?: () => Voice) {
