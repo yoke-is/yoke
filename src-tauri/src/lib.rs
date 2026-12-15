@@ -225,7 +225,6 @@ const HOST_ONLY: &[&str] = &[
     "tts_voices",
     "tts_speak",
     "tts_preview",
-    "tts_stop",
     // Read-aloud voices are chosen in the host's agent menus.
     "voices_get",
     "voices_set",
@@ -315,6 +314,8 @@ const GUEST_SAFE: &[&str] = &[
     "voice_voiceprint",
     "voice_enroll",
     "voice_forget",
+    // Silencing speech is always allowed; a guest can't start it.
+    "tts_stop",
 ];
 
 fn guest_may(cmd: &str) -> bool {
@@ -3358,6 +3359,10 @@ pub fn run() {
                 Arc::clone(app.state::<Arc<voice::VoiceState>>().inner()) as Arc<dyn stop::Halt>
             );
             #[cfg(all(feature = "voice", target_os = "macos"))]
+            stop.govern(
+                Arc::clone(app.state::<Arc<speech::Speech>>().inner()) as Arc<dyn stop::Halt>
+            );
+            #[cfg(all(feature = "voice", target_os = "macos"))]
             voice::watch_lock_and_sleep(app.handle().clone());
             // one-shot: connects the saved control room, whose loop stop::spawn runs
             std::thread::spawn(move || paired.start_saved());
@@ -3915,7 +3920,9 @@ mod tests {
         assert!(!guest_may("a_command_nobody_classified"));
         assert!(guest_may("chat_send"));
         assert!(guest_may("guest_join"));
+        assert!(!guest_may("tts_speak"));
         assert!(!guest_may("tts_preview"));
+        assert!(guest_may("tts_stop"));
     }
 
     #[test]
