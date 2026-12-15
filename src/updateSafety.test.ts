@@ -34,6 +34,7 @@ describe("window update safety", () => {
     const context = encodeReply({ id: "m", source: "reply|m|r", from: "AD", text: "[Image 1: A]", image: 1 });
     chat.threads.set("q", [{ type: "sent", id: "r", at: 1, text: "👍", to: "q", label: "AD", context, author: HOST }]);
     expect(updateSafety().replying).toBe(false);
+    chat.pollError.set("r", "offline"); expect(updateSafety().replying).toBe(false);
   });
   it("does not mistake an unread conversation or failed poll for a safe moment", () => {
     chat.threads.delete("q"); expect(updateSafety().replying).toBe(true);
