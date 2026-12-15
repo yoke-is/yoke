@@ -1027,6 +1027,18 @@ mockIPC(async (cmd, args) => {
       record(a.id, e);
       return e;
     }
+    // As chat.rs's interrupt_cook: Escape only on a busy agent with no question up.
+    case "chat_interrupt": {
+      const { id, to, cook } = args as { id: string; to: string; cook: string };
+      if (params.get("mode") === "guest") throw { kind: "invalid", message: "Only the host can interrupt an agent." };
+      const agent = status.agents.find((x) => x.name === cook && x.role !== "sous");
+      if (!agent) throw { kind: "invalid", message: `${cook} isn't an agent in this swarm any more.` };
+      if (agent.state === "blocked" || agent.blocked) throw { kind: "invalid", message: `${cook} is waiting on a question or is blocked, and Escape would decline it. Answer it first.` };
+      if (agent.state !== "busy") throw { kind: "invalid", message: `${cook} isn't in the middle of a turn, so there's nothing to interrupt.` };
+      const e: ChatEvent = { type: "interrupted", id: `01MSG${Date.now()}`, at: Date.now(), to, label: cook, cook };
+      record(id, e);
+      return e;
+    }
     case "chat_cancel":
       record(a.id, { type: "cancelled", id: (args as { message: string }).message, at: Date.now() });
       return referImages(a.id, thread(a.id));

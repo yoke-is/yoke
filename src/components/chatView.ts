@@ -9,7 +9,7 @@ import { initBeads, render, setView, state } from "../app";
 import { drewAllAfterPress, earlierLabel, listWindow, showEarlier, windowStart, type ListWindow } from "../listWindow";
 import { beadIdsIn } from "../boardLogic";
 import { beadChip } from "./beadChip";
-import { askAgain, cancelMessage, chat, inWindow, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
+import { askAgain, askInterrupt, cancelMessage, chat, goOn, inWindow, interruptCook, interruptState, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
@@ -274,6 +274,10 @@ function time(at: number): string {
 
 function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]): DocumentFragment {
   const f = document.createDocumentFragment();
+  if (t.interrupted) {
+    f.append(interruptedNote(p, t));
+    return f;
+  }
   const replies: ReplyThread = {
     events: () => chat.threads.get(p.id) ?? [],
     choose: (ref) => replyTo(p, ref),
@@ -368,9 +372,45 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
 
 /** What a steer did: typed into the agent's work under way, or left in its input when Enter failed. */
 function steeredNote(p: Project, t: Turn): HTMLElement {
-  if (t.steered === "entered") return h("div", { class: "working note steered" }, `Steered: typed into ${t.label}'s current work`);
+  if (t.steered === "entered") return h("div", { class: "working note steered" }, `Steered: typed into ${t.label}'s current work`, busy(t) ? interruptControl(p, t, t.label) : null);
   const look = t.cook && state.role === "host" ? button("Open live view", () => openLive(p, t.cook!), "link") : null;
   return h("div", { class: "working slow steered" }, `Typed into ${t.label}'s input, but Enter didn't go through. `, look);
+}
+
+/** Whether the turn's cook is busy now, by its swarm's latest status. */
+function busy(t: Turn): boolean {
+  const st = state.status.get(t.to);
+  const all = st && st !== "loading" && !("kind" in st) ? (st as KitchenStatus).agents : undefined;
+  return !!t.cook && all?.find((a) => a.name === t.cook)?.state === "busy";
+}
+
+/** The host's Interrupt for the turn's busy cook: a first press asks, since Escape can't be taken back. */
+function interruptControl(p: Project, t: Turn, name: string): HTMLElement | null {
+  if (state.role !== "host" || !t.cook) return null;
+  const now = interruptState(t.id);
+  if (now === "pressing") return h("span", { class: "interrupt" }, ` · Interrupting ${name}…`);
+  if (now === "confirm")
+    return h(
+      "span",
+      { class: "interrupt confirm" },
+      `Escape ends ${name}'s current turn mid-step, and the step under way is lost. `,
+      button("Interrupt", () => void interruptCook(p, t.to, t.cook!, t.id), "link"),
+      " ",
+      button("Keep working", () => askInterrupt(t.id, false), "link"),
+    );
+  return h("span", { class: "interrupt" }, " · ", withContext(button("Interrupt", () => askInterrupt(t.id, true), "link"), controlContext(`Interrupt ${name}'s current turn`, p)));
+}
+
+/** A recorded interrupt: what Escape cost, and the way back. */
+function interruptedNote(p: Project, t: Turn): HTMLElement {
+  const who = isMine(t, chat.viewer) ? "You" : authorName(t.author);
+  const back = state.role === "host" ? button("Tell it to go on", () => void goOn(p, t.to, t.cook!), "link") : null;
+  return h(
+    "div",
+    { class: "working note interrupted", "data-msg": t.id },
+    `${who} interrupted ${t.label} at ${time(t.at)}. Escape ended its turn mid-step: what it was doing right then stopped unfinished, and it won't report on its task until it's told to go on. Changes it had already made stay. `,
+    back,
+  );
 }
 
 function working(p: Project, t: Turn, target: Project | undefined, mine: boolean, name: string): HTMLElement {
@@ -384,7 +424,7 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
     const cook = all?.find((a) => a.name === t.cook);
     const err = chat.pollError.get(t.id);
     const lead = !all ? `Waiting for ${name}` : !cook ? `${name} isn't in this project's swarm any more` : cook.state === "busy" ? `Waiting for ${name}, who is busy` : `Waiting for ${name} to pick it up`;
-    return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null, cancel);
+    return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null, cancel, cook?.state === "busy" ? interruptControl(p, t, name) : null);
   }
   const sous = all?.find((a) => a.role === "sous");
   // A guest sees what their message waits behind, when the thread shows it.
@@ -400,7 +440,7 @@ function working(p: Project, t: Turn, target: Project | undefined, mine: boolean
   return waitingLine(lead, t.at, err ? ` · can't check for a reply right now (${err})` : null, cancel);
 }
 
-function waitingLine(lead: string, since: number, problem: string | null, cancel: HTMLElement | null = null): HTMLElement {
+function waitingLine(lead: string, since: number, problem: string | null, cancel: HTMLElement | null = null, interrupt: HTMLElement | null = null): HTMLElement {
   const clock = h("span", { "data-since": String(since) }, elapsed(Date.now() - since));
   const dots = h("span", { class: "dots" }, h("i", {}), h("i", {}), h("i", {}));
   return h(
@@ -410,6 +450,7 @@ function waitingLine(lead: string, since: number, problem: string | null, cancel
     cancel ? h("span", { class: "dots-cancel" }, dots, cancel) : dots,
     h("span", {}, `${lead}, `, clock),
     problem ? h("span", { class: "poll-error" }, problem) : null,
+    interrupt,
   );
 }
 

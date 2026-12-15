@@ -197,6 +197,7 @@ const HOST_ONLY: &[&str] = &[
     "agent_brief",
     "agent_type",
     "agent_press",
+    "chat_interrupt",
     "agent_prompts",
     "agent_answer",
     "agent_retire",
@@ -1540,6 +1541,32 @@ async fn chat_send(
             context.as_deref(),
             &b.host_author(),
         )?))
+    })
+    .await
+}
+
+/// Press Escape on `cook` in project `to`'s kitchen, ending the turn it is in the middle of, and
+/// record that in project `id`'s thread. Host only: a guest's Yoke has no kitchen to press in.
+#[tauri::command]
+async fn chat_interrupt(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    g: GuestState<'_>,
+    id: String,
+    to: String,
+    cook: String,
+) -> R<Event> {
+    if g.mode() != guest::Mode::Host {
+        return Err(UiError {
+            kind: "invalid".into(),
+            message: "Only the host can interrupt an agent.".into(),
+        });
+    }
+    let t = Arc::clone(t.inner());
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        let to = b.store().get_project(&to)?;
+        Ok(t.interrupt_cook(b, &id, &to, &cook)?)
     })
     .await
 }
@@ -4254,6 +4281,7 @@ pub fn run() {
             chat_history,
             chat_image,
             chat_send,
+            chat_interrupt,
             presence_state,
             presence_set,
             presence_configure,

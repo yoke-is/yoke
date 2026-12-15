@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
+  if (cmd === "chat_interrupt") return { type: "interrupted", id: "i1", at: Date.now(), to: a!.to, label: "Builder", cook: a!.cook };
   if (cmd === "chat_send" && a!.steer) return { type: "steered", id: "s1", at: Date.now(), text: a!.text, to: "p", label: "Builder", cook: a!.cook, entered: true };
   if (cmd === "chat_send") return { type: "sent", id: "m1", at: Date.now(), text: a!.text, to: "p", label: a!.cook ? "Builder" : "AD", ...(a!.cook ? { cook: a!.cook } : {}) };
   return null;
@@ -155,11 +156,53 @@ describe("@ a cook", () => {
     const steered = (entered: boolean) => ({ type: "steered", id: "s1", at: Date.now(), text: "use the v2 API", to: "p", label: "Builder", cook: "codex-1", entered });
     m.chat.threads.set("p", [steered(true)] as never);
     let el = m.draw();
-    expect(el.querySelector(".working")!.textContent).toBe("Steered: typed into Builder's current work");
+    expect(el.querySelector(".working")!.textContent).toBe("Steered: typed into Builder's current work · Interrupt");
     expect(el.textContent).not.toContain("Waiting for");
     m.chat.threads.set("p", [steered(false)] as never);
     el = m.draw();
     expect(el.querySelector(".working")!.textContent).toBe("Typed into Builder's input, but Enter didn't go through. Open live view");
+  });
+
+  it("interrupts a busy cook only on a second press, and records what Escape cost with a way back", async () => {
+    const m = await load();
+    m.chat.threads.set("p", [{ type: "sent", id: "m1", at: Date.now(), text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" }]);
+    const press = (el: HTMLElement, label: string) => [...el.querySelectorAll<HTMLButtonElement>(".working button")].find((b) => b.textContent === label)!.click();
+    press(m.draw(), "Interrupt");
+    expect(call).not.toHaveBeenCalledWith("chat_interrupt", expect.anything());
+    let el = m.draw();
+    expect(el.querySelector(".interrupt.confirm")!.textContent).toBe("Escape ends Builder's current turn mid-step, and the step under way is lost. Interrupt Keep working");
+    press(el, "Keep working");
+    expect(m.draw().querySelector(".interrupt.confirm")).toBeNull();
+    press(m.draw(), "Interrupt");
+    press(m.draw(), "Interrupt");
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("chat_interrupt", { id: "p", to: "p", cook: "codex-1" }));
+    await vi.waitFor(() => expect(m.draw().querySelector(".interrupted")).not.toBeNull());
+    el = m.draw();
+    const note = el.querySelector(".interrupted")!;
+    expect(note.textContent).toMatch(/^You interrupted Builder at .+\. Escape ended its turn mid-step: what it was doing right then stopped unfinished, and it won't report on its task until it's told to go on\. Changes it had already made stay\. Tell it to go on$/);
+    note.querySelector("button")!.click();
+    await vi.waitFor(() => expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: m.GO_ON, cook: "codex-1", steer: true }));
+  });
+
+  it("offers Interrupt only to the host, and only while the cook is busy", async () => {
+    const m = await load();
+    m.chat.threads.set("p", [
+      { type: "sent", id: "m1", at: Date.now(), text: "@claude-1 fix it", to: "p", label: "claude-1", cook: "claude-1" },
+      { type: "interrupted", id: "i1", at: Date.now(), to: "p", label: "Builder", cook: "codex-1" },
+    ] as never);
+    let el = m.draw();
+    expect(el.querySelector(".interrupt")).toBeNull();
+    expect(el.querySelector(".interrupted button")!.textContent).toBe("Tell it to go on");
+    app.state.role = "guest";
+    m.chat.viewer = { id: "g", name: "Sam", role: "guest" } as never;
+    m.chat.threads.set("p", [
+      { type: "sent", id: "m2", at: Date.now(), text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" },
+      { type: "interrupted", id: "i1", at: Date.now(), to: "p", label: "Builder", cook: "codex-1", author: { id: "h", name: "Dana", role: "host" } },
+    ] as never);
+    el = m.draw();
+    expect(el.querySelector(".interrupt")).toBeNull();
+    expect(el.querySelector(".interrupted")!.textContent).toMatch(/^Dana interrupted Builder/);
+    expect(el.querySelector(".interrupted button")).toBeNull();
   });
 
   it("asks the same cook again", async () => {
