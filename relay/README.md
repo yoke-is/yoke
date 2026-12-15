@@ -172,7 +172,10 @@ room key, so this frame is plain, and the details sit beside an empty body:
 
 `name` and `email` are Clerk's, from the membership lookup; `role` is the invite's.
 It is sent again when a member redeems another invite with a different role, and
-that member's open sockets get a new `hello` with the new `access` at once. A client can't send a `member` frame (`bad_type`), and `"relay"`
+that member's open sockets get a new `hello` with the new `access` at once. A role
+that goes up (Viewer to Collaborator, or to Owner) also undoes the member's admit:
+the `hello` says `admitted: false`, `/members` lists them as waiting, and they wait
+for the host's Admit again. A role that goes down keeps the admit. A client can't send a `member` frame (`bad_type`), and `"relay"`
 is never a member id.
 
 A guest who has redeemed but not been admitted can send `send` frames (the host
