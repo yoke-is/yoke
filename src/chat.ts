@@ -16,6 +16,7 @@ import { hasCompactMemoryId, withMemoryKeys } from "./memoryIdLogic";
 import type { SavedMemory } from "./memoryLogic";
 import { agents } from "./agents";
 import { cooksOf } from "./agentLogic";
+import { steerRefusal } from "./steerLogic";
 import { HOST, mergePolled, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, turns, type Author, type ChatEvent, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
 
@@ -263,6 +264,20 @@ export async function sendMessage(p: Project, text: string, context?: string, he
 }
 
 /**
+ * Steer: type the words after a leading @cook into that cook's live session now, so it takes
+ * them into the work under way, rather than queueing them as a ticket behind it. Host only.
+ */
+export async function steerMessage(p: Project, text: string, context?: string): Promise<boolean> {
+  const why = steerRefusal(state.role, route(text, p, state.projects, chat.bots, projectCooks(p)), context);
+  if (typeof why === "string") {
+    chat.sendError.set(p.id, why);
+    render();
+    return false;
+  }
+  return sendTo(p, why.project, why.body.trim(), undefined, why.cook, true);
+}
+
+/**
  * "@help" in `p`'s thread, as the user, and Help's greeting. With no Concierge to answer (a fresh install,
  * a guest, a kitchen that's down), the "Report a problem" dialog opens instead.
  */
@@ -416,11 +431,11 @@ async function withSavedKeys(p: Project, text: string): Promise<string> {
   }
 }
 
-async function sendTo(p: Project, to: string, text: string, context?: string, cook?: string): Promise<boolean> {
+async function sendTo(p: Project, to: string, text: string, context?: string, cook?: string, steer = false): Promise<boolean> {
   chat.sendError.delete(p.id);
   try {
     text = await withSavedKeys(p, text);
-    const e = await call<ChatEvent | null>("chat_send", { id: p.id, to, text, ...(context ? { context } : {}), ...(cook ? { cook } : {}) });
+    const e = await call<ChatEvent | null>("chat_send", { id: p.id, to, text, ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(steer ? { steer } : {}) });
     // A guest's message waits in the room's outbox until the host has it.
     if (e) chat.threads.set(p.id, [...(chat.threads.get(p.id) ?? []), e]);
     else state.joined = (await call<GuestView | null>("guest_view")) ?? state.joined;
