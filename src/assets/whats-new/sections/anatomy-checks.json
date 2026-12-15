@@ -2,10 +2,10 @@
   "rule": "README.md, Anatomy self-check (required)",
   "images": {
     "chat-graphite.webp": {
-      "sha256": "e24a180feaf2b2643bbc8aef12f4ad0bdd84b437366f28ad3132fee349aa7277",
+      "sha256": "7982860b45e5d8f51946314101ac180ed48fe634b88a11cd82d7b4e98fbeb834",
       "checked": "2026-12-15",
-      "by": "cl (kitchen ticket edcf0249), looked at at full size",
-      "figures": "2 people; each 2 arms, 2 hands; woman's right hand points at the chat picture, left forearm on the table; man's right hand points at the clipboard, left forearm on the table; every hand traced to its shoulder; 5 fingers each",
+      "by": "cl (kitchen ticket 331f4864), looked at at full size and 2x crops; sous inspected the candidate (ticket b83f90fa)",
+      "figures": "2 people; each 2 arms, 2 hands; woman's right hand points at the chat picture on the laptop, left hand flat on the table (forearms crossed, each traced from its own cuff); man holds the clipboard up with both hands, one on each side edge, each traced through his sleeve to its shoulder; nothing in the bottom fifth or at the frame edges; 2 faces",
       "verdict": "clean"
     },
     "memory-graphite.webp": {
@@ -37,6 +37,13 @@
       "checked": "2026-12-15",
       "figures": "man: one hand on his chin, other forearm on the table, and a third hand entering from the bottom edge to point at the clipboard",
       "verdict": "reject: third hand"
+    },
+    {
+      "file": "chat-graphite.webp",
+      "sha256": "e24a180feaf2b2643bbc8aef12f4ad0bdd84b437366f28ad3132fee349aa7277",
+      "checked": "2026-12-15",
+      "figures": "man's pointing arm reaches down across the lower frame to the clipboard; DROdio read it as a hand rising from the bottom edge, so the composition is ambiguous",
+      "verdict": "reject: hand reads as entering from the frame edge"
     }
   ]
 }
