@@ -30,11 +30,9 @@ export function voicePreview(): Preview | null {
   return preview;
 }
 
+/** Rejects when the voices can't be read, so a failed read is retried rather than kept as none. */
 function macVoices(): Promise<MacVoice[]> {
-  return call<MacVoice[]>("tts_voices").then(
-    (l) => pickableVoices(l ?? []),
-    () => [],
-  );
+  return call<MacVoice[]>("tts_voices").then((l) => pickableVoices(l ?? []));
 }
 
 /** Load the choices and voices once (again a minute after a failure), and AI Enabled every
@@ -68,10 +66,15 @@ export function ensureVoices(now = Date.now()) {
   );
 }
 
-/** Read the Mac's voices again, so a voice added or removed since shows as it is. */
+let reads = 0;
+
+/** Read the Mac's voices again, so a voice added or removed since shows as it is. A failed or
+ *  overtaken read keeps the list as it was. */
 export async function refreshVoices() {
-  const list = await macVoices();
-  if (list.length || !voices.list?.length) voices.list = list;
+  const n = ++reads;
+  const list = await macVoices().catch(() => null);
+  if (n !== reads || !list) return;
+  voices.list = list;
   render();
 }
 
@@ -87,7 +90,8 @@ function change(c: Record<string, unknown>, shown: string): Promise<void> {
     }
     render();
   });
-  saving = next;
+  // A throw while saving fails that change only; the next one still runs.
+  saving = next.catch(() => {});
   return next;
 }
 
