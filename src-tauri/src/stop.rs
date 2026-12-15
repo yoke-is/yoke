@@ -1030,6 +1030,8 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("agent_hire", "hire an agent"),
     ("install_knightwatch", "install Knightwatch"),
     ("knightwatch_setup", "check Knightwatch setup"),
+    ("knightwatch_pulls", "read open pull requests"),
+    ("knightwatch_review", "review a pull request"),
     ("agent_retire", "retire an agent"),
     ("agent_move_paused", "move agents to another account"),
     ("agent_move_back", "move an agent back"),

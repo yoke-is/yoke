@@ -67,11 +67,13 @@ pub fn forget_removed(dir: &Path, projects: &[&str]) -> io::Result<()> {
     Ok(())
 }
 
-/// One open PR as `gh pr list --json number,headRefOid,baseRefOid` reports it.
+/// One open PR as `gh pr list --json number,title,headRefOid,baseRefOid` reports it.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenPr {
     pub number: u64,
+    #[serde(default)]
+    pub title: String,
     pub head_ref_oid: String,
     pub base_ref_oid: String,
 }
@@ -150,6 +152,7 @@ mod tests {
     fn pr(number: u64, head: &str) -> OpenPr {
         OpenPr {
             number,
+            title: String::new(),
             head_ref_oid: head.into(),
             base_ref_oid: "base1".into(),
         }
