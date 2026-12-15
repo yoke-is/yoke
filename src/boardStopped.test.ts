@@ -1,13 +1,9 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 import { boardView, openBead, stopBoard } from "./board";
-import { keepingScroll } from "./scroll";
 
-// Counts renders: a board draws through keepingScroll.
-vi.mock("./scroll", async (original) => {
-  const real = await original<typeof import("./scroll")>();
-  return { ...real, keepingScroll: vi.fn(real.keepingScroll) };
-});
+// The people read waits for this module; answer at once so only the held read decides timing.
+vi.mock("./app", () => ({ state: { relayUp: false } }));
 
 const project = { id: "p", name: "Project", folder: "/project", kitchen: { host: "local", name: "project" } };
 const task = { id: "demo-1", title: "A task", status: "open", issue_type: "task", assignee: null, labels: [], dependencies: [] };
@@ -19,14 +15,22 @@ function later<T>() {
   return { promise, settle };
 }
 
+async function settled() {
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+}
+
 // A board torn down while a card's reads are in flight must not draw when they answer: after a
 // test's environment is gone, that draw throws 'HTMLElement is not defined'.
-it.each(["host_name", "bead_show"])("does not draw after it stops when %s answers late", async (slow) => {
+it.each([
+  ["host_name", "Late Host", "Late Host"],
+  ["bead_show", { bead: { ...task, description: "Described late" }, comments: [] }, "Described late"],
+] as const)("does not draw after it stops when %s answers late", async (slow, answer, shown) => {
   const held = later<unknown>();
   const call = vi.fn(async (cmd: string) => {
     if (cmd === slow) return held.promise;
     if (cmd === "beads_list") return [task];
     if (cmd === "bead_show") return { bead: task, comments: [] };
+    if (cmd === "host_name") return "Host";
     return null;
   });
   const el = boardView(project as never, call as never, false, vi.fn(async () => true));
@@ -34,11 +38,10 @@ it.each(["host_name", "bead_show"])("does not draw after it stops when %s answer
   await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
   openBead("demo-1");
   await vi.waitFor(() => expect(call.mock.calls.some(([cmd]) => cmd === slow)).toBe(true));
+  await settled();
   stopBoard();
-  const drawn = vi.mocked(keepingScroll).mock.calls.length;
-  held.settle(slow === "host_name" ? "Host" : { bead: task, comments: [] });
-  // The card also waits for the app module to load before it draws the people it found.
-  await import("./app").catch(() => null);
-  await new Promise((r) => setTimeout(r, 50));
-  expect(vi.mocked(keepingScroll).mock.calls.length).toBe(drawn);
+  held.settle(answer);
+  await settled();
+  // A draw would show the late answer.
+  expect(el.textContent).not.toContain(shown);
 });
