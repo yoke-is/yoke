@@ -237,10 +237,20 @@ describe("POST /api/deploys/<project>", () => {
 
   it("gives the place back when a new project's upload fails", async () => {
     for (let i = 0; i < LIVE_PREVIEWS - 1; i++) expect((await call("POST", `p${i}`, site())).status).toBe(200);
-    fail = (path) => (path.endsWith("/assets-upload-session") ? 500 : null);
+    fail = (path, method) => (path.endsWith("/subdomain") && method === "POST" ? 500 : null);
+    calls = [];
     expect((await call("POST", "broken", site())).status).toBe(502);
+    expect(calls.some((c) => c.method === "DELETE" && c.path.includes("/scripts/ydp-")), "the half-made Worker is taken down").toBe(true);
     fail = null;
     expect((await call("POST", "last", site())).status).toBe(200);
+  });
+
+  it("keeps the place taken when the half-made Worker can't be taken down", async () => {
+    for (let i = 0; i < LIVE_PREVIEWS - 1; i++) expect((await call("POST", `p${i}`, site())).status).toBe(200);
+    fail = (path, method) => ((path.endsWith("/subdomain") && method === "POST") || method === "DELETE" ? 500 : null);
+    expect((await call("POST", "broken", site())).status).toBe(502);
+    fail = null;
+    expect(await (await call("POST", "next", site())).json()).toEqual({ error: "live_quota" });
   });
 
   it("answers 502 without Cloudflare's details when an upload fails", async () => {

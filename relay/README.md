@@ -291,7 +291,8 @@ subdomain. Only staging serves this route; production has no `/api/deploys` rout
   Cloudflare is called; 429 `daily_quota` past 20 deploys in a UTC day, and 429 `live_quota` for a
   new project while 10 of the person's previews are live (both kept in the person's
   `CreditAccount` object: the day's count and the ids of their live projects; a takedown frees a
-  place, and a deploy refused here isn't counted); 502 `cloudflare_failed` (the log has Cloudflare's error codes, never the token).
+  place; a deploy refused here isn't counted, one that fails at Cloudflare is, and a failed first
+  deploy's half-made Worker is taken down before its place is given back); 502 `cloudflare_failed` (the log has Cloudflare's error codes, never the token).
 - Configure all four as Worker secrets, for example
   `CLOUDFLARE_API_TOKEN='op://Yoke/Yoke Cloudflare API Token/credential' yoke-op run -- npx wrangler secret put DEPLOY_ENABLED --env=""`.
   Setting `DEPLOY_ENABLED` to anything but `1` stops new deploys and takedowns at once.

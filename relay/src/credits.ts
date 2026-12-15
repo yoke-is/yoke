@@ -351,7 +351,7 @@ export class CreditAccount extends DurableObject {
   /** Counts a deploy of `project` against this person's quotas before it is uploaded: at most
    * DEPLOYS_PER_DAY in the UTC `day`, and no project past LIVE_PREVIEWS live ones. The project
    * counts as live from here, so two deploys at once can't both take the last place; `was_live`
-   * lets a failed upload put it back. A refused deploy isn't counted. */
+   * lets a failed upload put it back. A refused deploy isn't counted; one that fails at Cloudflare is. */
   async reserveDeploy(project: string, day: string): Promise<{ ok: true; was_live: boolean } | { ok: false; error: "daily_quota" | "live_quota" }> {
     const used = await this.ctx.storage.get<{ day: string; count: number }>("deploys_today");
     const count = used?.day === day ? used.count : 0;
