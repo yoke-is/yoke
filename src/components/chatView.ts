@@ -227,7 +227,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
     h(
       "div",
       { class: "bubble" },
-      ...markdown(t.text, (run) => splitMentions(run, known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : agentRuns(p, unwrapPills(beadRuns(p, r.text))))), undefined, `${p.id}:${t.id}`, imageTools(p, t.id)),
+      ...markdown(t.text, (run) => splitMentions(run, known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : agentRuns(p, unwrapPills(beadRuns(p, r.text))))), undefined, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id)),
       mine ? copyButton(() => withImages(p.id, t.text), "Copy message") : null,
       ...(mine ? replyActions(t.id, () => withImages(p.id, t.text), replies) : []),
     ),

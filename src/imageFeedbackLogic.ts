@@ -12,7 +12,7 @@ export function imageReference(message: ReplyReference, image: number, alt: stri
   return { ...message, image, text: `[Image ${image}${alt.trim() ? `: ${alt.trim()}` : ""}]` };
 }
 
-const who = (a: Author) => (a.role === "host" ? "host" : `guest:${a.id ?? ""}`);
+const who = (a: Author) => (a.role === "host" ? "host" : a.id ? `guest:${a.id}` : `guest-named:${a.name}`);
 const reactionIn = (text: string): Reaction | null =>
   (Object.keys(REACTION_TEXT) as Reaction[]).find((r) => REACTION_TEXT[r] === text.trim()) ?? null;
 
@@ -31,13 +31,20 @@ export function imageReactions(all: Turn[], source: string, image: number, viewe
   return { up: values.filter((r) => r === "up").length, down: values.filter((r) => r === "down").length, mine: latest.get(who(viewer)) ?? null };
 }
 
+/** A short FNV-1a digest of `text`, so two different pictures don't share a canvas file id. */
+function fingerprint(text: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
+  return `${text.length.toString(36)}-${(hash >>> 0).toString(36)}`;
+}
+
 /** Widest an image opens on the canvas, so a large screenshot leaves room to draw around it. */
 const FIT = 560;
 
 /** A canvas scene holding the picture `dataUrl` as one locked image to draw over. */
 export function annotationScene(dataUrl: string, width: number, height: number): string {
   const scale = Math.min(1, FIT / Math.max(width, height, 1));
-  const fileId = `annotate-${dataUrl.length}-${Math.round(width)}x${Math.round(height)}`;
+  const fileId = `annotate-${fingerprint(dataUrl)}`;
   const mimeType = /^data:([^;,]+)/.exec(dataUrl)?.[1] ?? "image/png";
   const element = {
     type: "image", id: "annotated-image", fileId, status: "saved", scale: [1, 1], crop: null,

@@ -9,13 +9,21 @@ import { annotationScene, imageReactions, imageReference, REACTION_TEXT, type Re
 import type { Project } from "../logic";
 import { encodeReply } from "../replyLogic";
 import { sourceAt } from "../replySources";
-import { turns } from "../thread";
+import { turns, type ChatEvent, type Turn } from "../thread";
 import { draw } from "./attachments";
 import { replyTo } from "./composer";
 import { CanvasIcon, icon, iconButton } from "./icons";
 import type { ImageTools } from "./messageImage";
 
 const NAMES: Record<Reaction, string> = { up: "thumbs up", down: "thumbs down" };
+
+/** A thread's turns, folded once per thread update however many images it shows. */
+const foldedTurns = new WeakMap<object, Turn[]>();
+function folded(events: ChatEvent[]): Turn[] {
+  let all = foldedTurns.get(events);
+  if (!all) foldedTurns.set(events, (all = turns(events)));
+  return all;
+}
 
 /** The toolbar for each image of the message at `key` (a turn id, or `turn#n` for a reply) in `p`'s thread. */
 export function imageTools(p: Project, key: string): ImageTools {
@@ -24,7 +32,7 @@ export function imageTools(p: Project, key: string): ImageTools {
     const message = sourceAt(events, key);
     if (!message) return null;
     const ref = imageReference(message, index, alt);
-    const counts = imageReactions(turns(events), ref.source, index, chat.viewer);
+    const counts = imageReactions(folded(events), ref.source, index, chat.viewer);
     let sending = false;
     const react = (reaction: Reaction) => async () => {
       if (sending || counts.mine === reaction) return;
@@ -32,7 +40,7 @@ export function imageTools(p: Project, key: string): ImageTools {
       buttons.forEach((b) => (b.disabled = true));
       let sent = false;
       try {
-        sent = await sendMessage(p, REACTION_TEXT[reaction], encodeReply(ref));
+        sent = await sendMessage(p, REACTION_TEXT[reaction], encodeReply(ref), false);
       } catch (e) {
         console.error("reaction failed", e);
       } finally {
