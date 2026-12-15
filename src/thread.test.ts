@@ -449,6 +449,9 @@ describe("messages that wait on the person's answer", () => {
     const before = reads;
     expect([...askersWaiting(thread, HOST, new Set())]).toEqual(["app"]);
     expect(reads).toBeGreaterThan(before);
+    // Grown in place, it is read again too.
+    thread.push(sent("n", 3));
+    expect(askersWaiting(thread, HOST, new Set()).size).toBe(0);
   });
 
   it("counts marked answers, posts and bot replies newer than the viewer's last message", () => {
