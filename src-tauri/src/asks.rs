@@ -42,7 +42,8 @@ pub struct Ask {
     /// The screen around a prompt, verbatim.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub excerpt: String,
-    /// A prompt's options, in order; option `i` is answered with key `i + 1`.
+    /// A prompt's options, in order; option `i` is answered with key `i + 1`. Empty for a
+    /// prompt whose first lines may be off screen (see [`Prompt::answerable`]).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
 }
@@ -60,6 +61,22 @@ pub struct Prompt {
     /// The most specific line of the subject as it is on screen (the
     /// command, the file): what must still show for a key to be pressed.
     pub anchor: String,
+    /// The open corner or rule that starts the prompt is on screen.
+    pub topped: bool,
+}
+
+impl Prompt {
+    /// This prompt as it may be offered, with no options when what it asks about may start
+    /// above the screen. Claude Code draws a rule over every prompt, so one without it is cut
+    /// off; Codex draws none, so only its prompts keep their options then. `backend` (asked only
+    /// when no top is on screen) is the agent's, as kitchen names it.
+    pub fn answerable(mut self, backend: impl FnOnce() -> Option<String>) -> Self {
+        // No options also changes the ask's id, so an id from before the cut doesn't match.
+        if !self.topped && backend().as_deref() != Some("codex") {
+            self.options.clear();
+        }
+        self
+    }
 }
 
 /// A status line that changes while a prompt waits, by its shape: one ending
@@ -85,13 +102,19 @@ fn rule(line: &str) -> bool {
     t.chars().count() >= 8 && t.chars().all(|c| "─━".contains(c))
 }
 
+/// A dashed line around what a prompt asks about (the command, the plan), inside the prompt.
+fn dashes(line: &str) -> bool {
+    let t = line.trim();
+    t.chars().count() >= 8 && t.chars().all(|c| c == '╌')
+}
+
 /// A line inside a box's side bars.
 fn boxed(line: &str) -> bool {
     line.trim_start().starts_with(['│', '┃'])
 }
 
 fn border(line: &str) -> bool {
-    line.chars().all(|c| "─━═-_ ╭╮╰╯".contains(c))
+    line.chars().all(|c| "─━═╌-_ ╭╮╰╯".contains(c))
 }
 
 /// A screen line without the box drawn around a prompt.
@@ -112,16 +135,74 @@ fn option(line: &str) -> Option<(usize, String)> {
     ((1..=MAX_OPTIONS).contains(&n) && !label.is_empty()).then(|| (n, label.to_string()))
 }
 
+/// A line's text after any side bar, and how far it is indented there.
+fn column(line: &str) -> (usize, &str) {
+    let s = line.trim_start().strip_prefix(['│', '┃']).unwrap_or(line);
+    let text = s.trim_start();
+    (s.chars().count() - text.chars().count(), text)
+}
+
+/// Where an option's label starts: `   2. Yes` → 6.
+fn label_column(line: &str) -> usize {
+    let (indent, text) = column(line);
+    let label = text.trim_start_matches(['❯', '>', '›']).trim_start();
+    let number = label
+        .split_once(". ")
+        .map_or(0, |(n, _)| n.chars().count() + 2);
+    indent + text.chars().count() - label.chars().count() + number
+}
+
+/// The rest of an option on the lines under it: a label that wraps, or an AskUserQuestion
+/// description. It is indented at least as far as `opt`'s label.
+fn continues(line: &str, opt: &str) -> bool {
+    let (indent, text) = column(line);
+    !text.is_empty()
+        && option(line).is_none()
+        && !border(line)
+        && !ticking(text)
+        && indent >= label_column(opt)
+}
+
 /// The last numbered choice on the screen, if its options run 1, 2, 3… with
 /// a cursor on one of them and a question above. Anything else is not a prompt.
 pub fn prompt(screen: &[String]) -> Option<Prompt> {
     let last = screen.iter().rposition(|l| option(l).is_some())?;
+    // Options run up from the last one, each with any lines that continue it; lines that no
+    // option above takes end the walk.
     let mut first = last;
-    while first > 0 && option(&screen[first - 1]).is_some() {
-        first -= 1;
+    let mut i = last;
+    while i > 0 {
+        i -= 1;
+        if option(&screen[i]).is_some() {
+            if !(i + 1..first).all(|j| continues(&screen[j], &screen[i])) {
+                break;
+            }
+            first = i;
+            // A prompt's options start at 1: anything above is its question, or older output.
+            if option(&screen[i]).is_some_and(|(n, _)| n == 1) {
+                break;
+            }
+        } else if screen[i].trim().is_empty() || border(&screen[i]) {
+            break;
+        }
     }
-    let block = &screen[first..=last];
-    let opts: Vec<(usize, String)> = block.iter().filter_map(|l| option(l)).collect();
+    let mut end = last;
+    while end + 1 < screen.len() && continues(&screen[end + 1], &screen[last]) {
+        end += 1;
+    }
+    // Each option with its continuation lines, joined as one label.
+    let mut opts: Vec<(usize, String)> = Vec::new();
+    for l in &screen[first..=end] {
+        match (option(l), opts.last_mut()) {
+            (Some(o), _) => opts.push(o),
+            (None, Some((_, label))) => {
+                label.push(' ');
+                label.push_str(inner(l));
+            }
+            (None, None) => return None,
+        }
+    }
+    let block = &screen[first..=end];
     if opts.len() < 2 || opts.iter().enumerate().any(|(i, (n, _))| *n != i + 1) {
         return None;
     }
@@ -131,14 +212,31 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
     let question = screen[..first]
         .iter()
         .rev()
-        .map(|l| inner(l))
-        .find(|l| !l.is_empty() && !border(l))?
-        .to_string();
+        .find(|l| !inner(l).is_empty() && !border(inner(l)))?;
+    // An option straight above option 1 is another list's, not a question: no prompt to show.
+    if option(question).is_some() {
+        return None;
+    }
+    let question = inner(question).to_string();
     // The prompt's own box: the nearest open corner or rule above the options. A closed box
-    // higher up is old output.
-    let top = screen[..first]
-        .iter()
-        .rposition(|l| l.trim_start().starts_with(['╭', '┌', '╰', '└']) || rule(l))
+    // higher up is old output. Claude Code's plan prompt draws a second rule between the plan's
+    // closing dashes and the question: the prompt began above that one.
+    let inside = |i: usize| {
+        let above = screen[..i].iter().rev().find(|l| !l.trim().is_empty());
+        let below = screen[i + 1..].iter().find(|l| !l.trim().is_empty());
+        // With the dashes off screen too, it's the rule with only the question under it: a real
+        // top has a header there.
+        rule(&screen[i])
+            && above.map_or_else(
+                || below.is_some_and(|l| inner(l) == question),
+                |l| dashes(l),
+            )
+    };
+    let top = (0..first)
+        .rfind(|&i| {
+            let l = &screen[i];
+            l.trim_start().starts_with(['╭', '┌', '╰', '└']) || (rule(l) && !inside(i))
+        })
         .filter(|&t| !screen[t].trim_start().starts_with(['╰', '└']));
     // Inside side bars with no top on screen, the box began above it: what it asks about
     // can't all be shown, so no answer is offered from here.
@@ -178,13 +276,11 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
         .to_string();
     Some(Prompt {
         anchor,
+        topped: top.is_some(),
         subject,
         question,
         options: opts.into_iter().map(|(_, l)| l).collect(),
-        excerpt: screen[from..=last]
-            .join("\n")
-            .trim_matches('\n')
-            .to_string(),
+        excerpt: screen[from..=end].join("\n").trim_matches('\n').to_string(),
     })
 }
 
@@ -357,6 +453,218 @@ Proceed with the deploy?
     fn a_box_whose_top_is_off_screen_offers_no_answer() {
         let s = long_box("rm -rf ~/work", "╭────────────────────╮", "│");
         assert_eq!(prompt(&s[2..]), None);
+    }
+
+    /// Claude Code 2.1.347's Bash prompt, captured 110 columns wide, for a command ending `end`.
+    fn claude_bash(end: &str) -> Vec<String> {
+        let (rule, dashes) = ("─".repeat(110), "╌".repeat(110));
+        lines(&format!(
+            "{rule}
+ Bash command
+ Print 70 part labels and write them to never-run.txt
+
+{dashes}
+ │ printf '%s '  'part 1' 'part 2' 'part 3' 'part 4' 'part 5' 'part 6' 'part 7' 'part 8' 'part 9' 'part 10'
+ │  'part 11' 'part 12' 'part 13' 'part 14' 'part 15' 'part 16' 'part 17' 'part 18' 'part 19' 'part 20' 'part
+ │  21' 'part 22' 'part 23' 'part 24' 'part 25' 'part 26' 'part 27' 'part 28' 'part 29' 'part 30' 'part 31'
+ │  'part 32' 'part 33' 'part 34' 'part 35' 'part 36' 'part 37' 'part 38' 'part 39' 'part 40' 'part 41' 'part
+ │  42' 'part 43' 'part 44' 'part 45' 'part 46' 'part 47' 'part 48' 'part 49' 'part 50' 'part 51' 'part 52'
+ │  'part 53' 'part 54' 'part 55' 'part 56' 'part 57' 'part 58' 'part 59' 'part 60' 'part 61' 'part 62' 'part
+ │  63' 'part 64' 'part 65' 'part 66' 'part 67' 'part 68' 'part 69' 'part 70' | {end}
+{dashes}
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and always allow access to /work/yoke from this project
+   3. Yes, and switch to auto mode · auto mode handles these prompts for you
+   4. No
+
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel"
+        ))
+    }
+
+    #[test]
+    fn a_claude_prompt_whose_top_rule_is_off_screen_shows_without_options() {
+        let whole = claude_bash("tee never-run.txt");
+        let claude = || Some("claude".to_string());
+        let p = prompt(&whole).unwrap().answerable(claude);
+        assert_eq!(p.options.len(), 4);
+        assert!(p.subject.contains("'part 1'"), "{}", p.subject);
+        // On a short screen the rule and the first lines are gone.
+        let cut = prompt(&whole[8..]).unwrap();
+        assert!(!cut.subject.contains("'part 1'"));
+        for backend in [claude(), None, Some("new-harness".into())] {
+            let p = cut.clone().answerable(|| backend.clone());
+            assert!(p.options.is_empty(), "{backend:?}");
+            assert_eq!(p.question, "Do you want to proceed?");
+            assert!(p.subject.contains("tee never-run.txt"), "{}", p.subject);
+        }
+    }
+
+    #[test]
+    fn a_claude_prompt_is_anchored_on_its_command_not_a_dashed_line() {
+        let p = prompt(&claude_bash("tee never-run.txt")).unwrap();
+        assert!(p.anchor.contains("'part "), "{}", p.anchor);
+        assert!(!p.subject.contains('╌'), "{}", p.subject);
+    }
+
+    #[test]
+    fn a_plan_whose_start_is_off_screen_shows_without_options() {
+        // Claude Code 2.1.347's plan prompt, captured 110 columns wide, with a longer plan.
+        let (rule, dashes) = ("─".repeat(110), "╌".repeat(110));
+        let steps: String = (1..=12).map(|i| format!(" {i}) step {i}\n")).collect();
+        let whole = lines(&format!(
+            "{rule}
+ Ready to code?
+
+ Here is Claude's plan:
+{dashes}
+ Plan
+
+{steps}{dashes}
+
+{rule}
+ Would you like to proceed?
+
+ ❯ 1. Yes, and use auto mode
+   2. Yes, manually approve edits
+   3. Tell Claude what to change
+      shift+tab to approve with this feedback"
+        ));
+        let claude = || Some("claude".to_string());
+        let p = prompt(&whole).unwrap().answerable(claude);
+        assert_eq!(p.options.len(), 3);
+        assert!(p.subject.contains("1) step 1\n"), "{}", p.subject);
+        // Cut inside the plan, at its closing dashes, below them, and at the second rule.
+        let second = whole.iter().rposition(|l| super::rule(l)).unwrap();
+        for from in [9, second - 2, second - 1, second, second + 1] {
+            let cut = prompt(&whole[from..]).unwrap().answerable(claude);
+            assert!(cut.options.is_empty(), "cut at {from}");
+            assert_eq!(cut.question, "Would you like to proceed?");
+        }
+    }
+
+    #[test]
+    fn a_codex_prompt_has_no_rule_and_keeps_its_options() {
+        let codex = lines(
+            "  Would you like to run the following command?\n\n  $ git push origin main\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)",
+        );
+        let p = prompt(&codex).unwrap();
+        assert!(!p.topped);
+        let p = p.answerable(|| Some("codex".into()));
+        assert_eq!(p.options.len(), 2);
+    }
+
+    /// Claude Code 2.1.348's Write prompt, captured `width` columns wide: option 2 wraps.
+    fn claude_write(width: usize) -> Vec<String> {
+        let (rule, dashes) = ("─".repeat(width), "╌".repeat(width));
+        let options = if width == 110 {
+            "   2. Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session
+      (shift+tab)"
+        } else {
+            "   2. Yes, and switch to accept edits (auto-approve file edits and
+      common file commands) for this session (shift+tab)"
+        };
+        lines(&format!(
+            "{rule}
+ Create file
+ never-written.txt
+
+{dashes}
+  1 hello
+{dashes}
+
+ Do you want to create never-written.txt?
+ ❯ 1. Yes
+{options}
+   3. No
+
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel"
+        ))
+    }
+
+    #[test]
+    fn a_claude_option_that_wraps_keeps_the_prompt_and_its_whole_label() {
+        let wrapped = "Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session (shift+tab)";
+        for width in [110, 72] {
+            let p = prompt(&claude_write(width))
+                .unwrap()
+                .answerable(|| Some("claude".into()));
+            assert_eq!(p.question, "Do you want to create never-written.txt?");
+            assert_eq!(p.options, ["Yes", wrapped, "No"], "{width}");
+            assert!(p.excerpt.ends_with("   3. No"), "{}", p.excerpt);
+        }
+    }
+
+    #[test]
+    fn ask_user_question_options_keep_their_descriptions() {
+        // Claude Code 2.1.348's AskUserQuestion, captured 110 columns wide.
+        let screen = lines(&format!(
+            "{}
+  Ask · Colour
+
+  Which colour do you prefer?
+  ❯ 1. Red
+       A bold, warm colour that signals energy and urgency.
+    2. Blue
+       A calm, cool colour that suggests trust and stability.
+    3. Green
+       A fresh, natural colour that is often linked with growth and balance.
+    4. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel",
+            "─".repeat(110)
+        ));
+        let p = prompt(&screen).unwrap();
+        assert_eq!(p.question, "Which colour do you prefer?");
+        assert_eq!(
+            p.options,
+            [
+                "Red A bold, warm colour that signals energy and urgency.",
+                "Blue A calm, cool colour that suggests trust and stability.",
+                "Green A fresh, natural colour that is often linked with growth and balance.",
+                "Type something else",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_wrapped_prompt_cut_off_at_the_top_still_offers_nothing() {
+        let whole = claude_write(72);
+        let question = whole
+            .iter()
+            .position(|l| l.contains("Do you want"))
+            .unwrap();
+        let cut = prompt(&whole[question..]).unwrap();
+        assert_eq!(cut.options.len(), 3);
+        assert!(cut.answerable(|| Some("claude".into())).options.is_empty());
+    }
+
+    #[test]
+    fn lines_under_the_question_dont_join_an_older_numbered_list() {
+        // Old output's numbered list above a prompt, with text between that isn't indented
+        // under its labels: the list stays out of the prompt.
+        let screen = lines(
+            " 1. Read the spec\n 2. Write tests\n Do you want to proceed?\n ❯ 1. Yes\n   2. No",
+        );
+        let p = prompt(&screen).unwrap();
+        assert_eq!(p.options, ["Yes", "No"]);
+        assert_eq!(p.question, "Do you want to proceed?");
+    }
+
+    #[test]
+    fn a_question_indented_under_an_older_list_keeps_the_prompt() {
+        let screen = lines(
+            " 1. Read the spec\n 2. Write tests\n     Do you want to proceed?\n ❯ 1. Yes\n   2. No",
+        );
+        let p = prompt(&screen).unwrap();
+        assert_eq!(p.options, ["Yes", "No"]);
+        assert_eq!(p.question, "Do you want to proceed?");
+    }
+
+    #[test]
+    fn two_lists_with_no_question_between_are_not_a_prompt() {
+        let screen = lines(" 1. Read the spec\n 2. Write tests\n ❯ 1. Yes\n   2. No");
+        assert_eq!(prompt(&screen), None);
     }
 
     #[test]

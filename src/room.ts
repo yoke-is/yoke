@@ -8,7 +8,7 @@ import { controlContext, withContext } from "./context";
 import { button, h } from "./dom";
 import type { Project, UiError } from "./logic";
 import type { ChatEvent } from "./thread";
-import { signedIn } from "./signin";
+import { signedIn, signInAgain } from "./signin";
 import { avatarRow, initials } from "./memberAvatarsLogic";
 import { ROLE_CARDS, joinedText, linkFor, linkOn, type LinkView } from "./shareLogic";
 import { icon } from "./components/icons";
@@ -65,7 +65,12 @@ function readFailed(id: string, error: unknown) {
   if ((error as UiError)?.kind === "unreadable_room") unreadable.add(id);
 }
 
-async function run(p: Project, f: RoomAction) {
+/** The Sign in step's title for sharing `p`. */
+const sharing = (p: Project) => `share the ${p.name} project`;
+
+/** `retry`: when the saved session turns out not to work, the Sign in step comes up and runs it
+ *  once sign-in succeeds. A retried action passes none, so a second refusal shows its note. */
+async function run(p: Project, f: RoomAction, retry?: () => void) {
   notes.delete(p.id);
   retries.delete(p.id);
   unreadable.delete(p.id);
@@ -73,6 +78,10 @@ async function run(p: Project, f: RoomAction) {
     const v = await f();
     if (v !== undefined) rooms.set(p.id, v);
   } catch (e) {
+    if (retry && signInAgain(e, sharing(p), retry, true)) {
+      render();
+      return;
+    }
     notes.set(p.id, (e as UiError).message);
     if ((e as UiError).kind === "sharing_throttled") retries.set(p.id, f);
     if ((e as UiError).kind === "unreadable_room") unreadable.add(p.id);
@@ -83,6 +92,9 @@ async function run(p: Project, f: RoomAction) {
   failedReads.delete(p.id);
   render();
 }
+
+/** A sharing action that needs the person signed in: asks again once if the session stopped working. */
+const runSignedIn = (p: Project, f: RoomAction) => run(p, f, () => void run(p, f));
 
 async function load(id: string) {
   if (loading.has(id)) return;
@@ -153,8 +165,8 @@ async function loadLinks(p: Project) {
 
 /** Make (or show again) the role's secret link, and copy it. */
 function createLink(p: Project, role: RoomRole, bead?: string) {
-  signedIn(`share the ${p.name} project`, () =>
-    void run(p, async () => {
+  signedIn(sharing(p), () =>
+    void runSignedIn(p, async () => {
       const l = await call<LinkView>("room_link", { id: p.id, role, name: p.name });
       edited(p.id);
       links.set(p.id, [...(links.get(p.id) ?? []).filter((x) => x.role !== role), l]);
@@ -174,8 +186,8 @@ function copyLink(p: Project, l: LinkView, bead?: string) {
 }
 
 function revokeLink(p: Project, l: LinkView) {
-  signedIn(`share the ${p.name} project`, () =>
-    void run(p, async () => {
+  signedIn(sharing(p), () =>
+    void runSignedIn(p, async () => {
       await call("room_link_revoke", { id: p.id, link: l.id });
       edited(p.id);
       links.set(p.id, (links.get(p.id) ?? []).filter((x) => x.id !== l.id));
@@ -235,8 +247,8 @@ function emailInvite(p: Project, bead?: string): HTMLElement {
     const email = to.value.trim();
     if (!email) return to.focus();
     const role = inviteRoles.get(p.id) ?? "collaborator";
-    signedIn(`share the ${p.name} project`, () =>
-      void run(p, async () => {
+    signedIn(sharing(p), () =>
+      void runSignedIn(p, async () => {
         await call("room_invite_email", { id: p.id, name: p.name, email, role, ...(bead ? { bead } : {}) });
         emailDrafts.delete(key);
         notes.set(p.id, `Invite for ${email} is open in your mail app. They join as ${roleLabel(role)}. Whoever opens it first can join, so send it only to them.`);
@@ -296,11 +308,14 @@ export async function prepareInvite(p: Project) {
     return;
   }
   if (unreadable.has(p.id) || creating.has(p.id)) return;
-  signedIn(`share the ${p.name} project`, () => {
+  // A retry after signing in again goes through the same checks, so it never makes a second room.
+  const create = (again: boolean) => {
     if (rooms.get(p.id) || unreadable.has(p.id) || creating.has(p.id)) return;
     creating.add(p.id);
-    void run(p, () => call<RoomView>("room_create", { id: p.id })).finally(() => creating.delete(p.id));
-  }, true);
+    void run(p, () => call<RoomView>("room_create", { id: p.id }), again ? () => create(false) : undefined)
+      .finally(() => creating.delete(p.id));
+  };
+  signedIn(sharing(p), () => create(true), true);
 }
 
 /** A project's room: invite, members, Hold and held messages. Opened from `bead`'s canvas,
@@ -314,7 +329,7 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
   const retryButton: HTMLButtonElement | null = retry ? button("Retry", () => signedIn("share this project", () => {
     if (!retry || retries.get(p.id) !== retry) return;
     retryButton!.disabled = true;
-    void run(p, retry);
+    void runSignedIn(p, retry);
   }, true), "link") : null;
   const retryControl = retryButton ? tag(retryButton, "Retry sharing this project") : null;
   const noteAttrs: Record<string, string> = retry ? { class: "room-note", role: "alert" } : { class: "room-note" };
@@ -352,7 +367,7 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
   const section = (ic: Parameters<typeof icon>[0], title: string, ...body: (Node | string | null)[]) =>
     h("section", { class: "share-card" }, h("h3", {}, icon(ic), title), ...body);
   if (r.cut_off) {
-    return h("div", { class: "room" }, "You're no longer in this project's organization, so guests can't reach it. Rejoin it, then reopen Yoke.");
+    return h("div", { class: "room" }, "Guests can't reach this project: sharing doesn't recognize your signed-in account. Sign in as whoever shared it and reopen Yoke; if that's you, use Report a problem.");
   }
   return h(
     "div",

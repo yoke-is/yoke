@@ -20,6 +20,8 @@ import { HOST, mergePolled, saysSomething, takePolled, type Held, type Polled, r
 import { forgetList, keepList } from "./beadLists";
 
 export const chat = {
+  /** Each project's thread. A change always sets a new array, never edits one in place:
+   *  the chat keeps drawn turns while the array is the same (chatView.ts). */
   threads: new Map<string, ChatEvent[]>(),
   agentRequests: new Map<string, AgentRequestState[]>(),
   /** Why a message's replies couldn't be checked on the last poll, by message id. */
