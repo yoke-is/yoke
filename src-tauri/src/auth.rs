@@ -235,7 +235,8 @@ impl Auth {
         wait: Duration,
         cancel: &AtomicBool,
     ) -> Result<Person, AuthError> {
-        let grant = authorize(&self.cfg, open, wait, cancel)?;
+        let done = self.relay.as_deref().map(signed_in_page);
+        let grant = authorize(&self.cfg, open, wait, cancel, done.as_deref())?;
         self.exchange(grant)
     }
 
@@ -582,12 +583,20 @@ fn dec(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// The relay's "Signed in" page, where the browser goes once the callback has its code, so the
+/// tab it leaves open doesn't show this Mac's loopback address.
+fn signed_in_page(relay: &str) -> String {
+    format!("{}/signed-in", relay.trim_end_matches('/'))
+}
+
 /// Open the browser on Clerk and wait for the one callback: `(code, verifier, redirect_uri)`.
+/// `done`: where to send the browser after a good callback; `None` answers on the loopback page.
 fn authorize(
     cfg: &Config,
     open: impl FnOnce(&str) -> Result<(), String>,
     wait: Duration,
     cancel: &AtomicBool,
+    done: Option<&str>,
 ) -> Result<(String, String, String), AuthError> {
     let listener = TcpListener::bind("127.0.0.1:0")
         .map_err(|e| AuthError::Failed(format!("loopback: {e}")))?;
@@ -605,7 +614,7 @@ fn authorize(
         return Err(AuthError::Cancelled);
     }
     open(&url).map_err(AuthError::Failed)?;
-    let code = await_callback(&listener, &state, Instant::now() + wait, cancel)?;
+    let code = await_callback(&listener, &state, Instant::now() + wait, cancel, done)?;
     Ok((code, verifier, redirect))
 }
 
@@ -614,6 +623,7 @@ fn await_callback(
     state: &str,
     deadline: Instant,
     cancel: &AtomicBool,
+    done: Option<&str>,
 ) -> Result<String, AuthError> {
     l.set_nonblocking(true)
         .map_err(|e| AuthError::Failed(e.to_string()))?;
@@ -665,7 +675,12 @@ fn await_callback(
             return Err(AuthError::Refused("state mismatch".into()));
         }
         if let Some(code) = param("code").filter(|c| !c.is_empty()) {
-            reply("200 OK", "Signed in to Yoke. You can close this tab.");
+            match done {
+                Some(url) => {
+                    let _ = write!(stream, "HTTP/1.1 303 See Other\r\nLocation: {url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                }
+                None => reply("200 OK", "Signed in. Back to Yoke."),
+            }
             return Ok(code);
         }
         reply(
@@ -779,7 +794,8 @@ fn browser_grant(
     wait: Duration,
 ) -> Result<(String, String, String), AuthError> {
     let flag = take_pending();
-    let grant = cfg().and_then(|cfg| authorize(&cfg, open, wait, &flag));
+    let done = signed_in_page(&crate::relay::base());
+    let grant = cfg().and_then(|cfg| authorize(&cfg, open, wait, &flag, Some(&done)));
     release_pending(&flag);
     grant
 }
@@ -1114,6 +1130,47 @@ mod tests {
             chal
         );
         assert_eq!(vault.get().unwrap().as_deref(), Some("rt-1"));
+    }
+
+    #[test]
+    fn a_finished_sign_in_sends_the_browser_off_the_loopback_address() {
+        let full = |url: String| {
+            std::thread::spawn(move || {
+                let rest = url.strip_prefix("http://").unwrap();
+                let (host, path) = rest.split_once('/').unwrap();
+                let mut s = TcpStream::connect(host).unwrap();
+                write!(s, "GET /{path} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+                let mut out = String::new();
+                s.read_to_string(&mut out).unwrap();
+                out
+            })
+        };
+        let wait = || Instant::now() + Duration::from_secs(5);
+        // With a page to go to, the browser is sent there instead of staying on 127.0.0.1.
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let browser = full(format!(
+            "http://127.0.0.1:{port}/callback?code=c-1&state=s1"
+        ));
+        let done = Some("https://relay.test/signed-in");
+        let code = await_callback(&l, "s1", wait(), &AtomicBool::new(false), done).unwrap();
+        assert_eq!(code, "c-1");
+        let out = browser.join().unwrap();
+        assert!(out.starts_with("HTTP/1.1 303 See Other\r\n"), "{out}");
+        assert!(
+            out.contains("\r\nLocation: https://relay.test/signed-in\r\n"),
+            "{out}"
+        );
+        // Without one, a one-line page says so where it is.
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let browser = full(format!(
+            "http://127.0.0.1:{port}/callback?code=c-2&state=s2"
+        ));
+        await_callback(&l, "s2", wait(), &AtomicBool::new(false), None).unwrap();
+        let out = browser.join().unwrap();
+        assert!(out.starts_with("HTTP/1.1 200 OK"), "{out}");
+        assert!(out.contains("Signed in. Back to Yoke."), "{out}");
     }
 
     #[test]
