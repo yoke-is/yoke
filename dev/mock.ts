@@ -261,6 +261,17 @@ const seed: Project[] = [
   { id: "01SEEDREMOTE", name: "Pool House iMac", folder: "/Users/me/Plow/agents/pool-house-imac", kitchen: { host: "imac", name: "pool-house-imac" }, chief: "AP" },
   { id: "01SEEDREMOTEREPO", name: "Site", folder: "/Users/me/code/site", kitchen: { host: "imac", name: "site" } },
 ];
+// `?waiting=Site:2,Yoke:1`: that many people waiting to join each project (by name or id), in its
+// open room beside anyone `?members` admitted. With `?calm=1` Site's light is green, with no red
+// reason of its own, so waiting people there are the only thing that can turn it red.
+for (const [name, count] of (params.get("waiting") ?? "").split(",").filter(Boolean).map((s) => s.split(":"))) {
+  const id = seed.find((p) => p.name === name || p.id === name)?.id;
+  if (!id) continue;
+  const r = (rooms.get(id) ?? { online: true, hold: false, held: [], members: [] }) as { members: { id: string; name: string; admitted: boolean }[] };
+  const who = ["Mika Hart", "Theo Park", "Noor Aziz", "Iris Vale", "Juno Reyes"];
+  for (const [i, n] of who.slice(0, Number(count) || 1).entries()) r.members.push({ id: `w-${id}-${i}`, name: n, admitted: false });
+  rooms.set(id, r);
+}
 // `?shared`: a second project run by the same kitchen as Yoke, as projects added before each
 // got its own kitchen are, with nothing blocked on its board. Its own beads: none (its square
 // is gray), `&drodio=working` (a task in progress: green) or `&drodio=needs` (also a task
