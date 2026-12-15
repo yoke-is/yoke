@@ -158,13 +158,16 @@ describe("POST /api/deploys/<project>", () => {
   });
 
   it("types each file by its last segment's extension, and nothing else", () => {
-    expect([extension("/a/b.HTML"), extension("/v1.2/readme"), extension("/assets.d/LICENSE"), extension("/x.tar.gz")]).toEqual(["HTML", "", "", "gz"]);
+    expect([extension("/a/b.HTML"), extension("/v1.2/readme"), extension("/assets.d/LICENSE"), extension("/x.tar.gz"), extension("/.htaccess"), extension("/a/.css")]).toEqual(["HTML", "", "", "gz", "", ""]);
     expect([typeOf("HTML"), typeOf("css"), typeOf(""), typeOf("unknown")]).toEqual(["text/html", "text/css", "application/octet-stream", "application/octet-stream"]);
     for (const inherited of ["constructor", "toString", "valueOf", "__proto__"]) expect(typeOf(inherited)).toBe("application/octet-stream");
   });
 
   it("refuses an oversized or unsized body before reading it", async () => {
-    expect((await call("POST", "p", site(), bearer, "-1")).status).toBe(411);
+    for (const odd of ["-1", "", "0x10", "1e3"]) expect((await call("POST", "p", site(), bearer, odd)).status).toBe(411);
+    // A full bundle's JSON fits the cap: every file at the longest path, all bytes as base64.
+    const frame = JSON.stringify({ files: Array.from({ length: MAX_FILES }, (_, i) => ({ path: `/${String(i).padStart(511, "a")}`, data: "" })) });
+    expect(frame.length + Math.ceil(MAX_BUNDLE_BYTES / 3) * 4).toBeLessThanOrEqual(MAX_BODY_BYTES);
     expect((await call("POST", "p", site(), bearer, String(MAX_BODY_BYTES + 1))).status).toBe(413);
     expect((await call("POST", "p", site(), bearer, null)).status).toBe(411);
     expect(calls).toEqual([]);
