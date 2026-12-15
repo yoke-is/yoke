@@ -27,12 +27,12 @@ function room(file: string | null = null, stampOf: (text: string) => Promise<str
     async () => (file === null ? null : stampOf(file)),
     same,
   );
-  const join = (name: string, hostOnline = true) => {
+  const join = (name: string, hostOnline = true, role?: Incoming["role"]) => {
     const g: CanvasRoom = new CanvasRoom(
       {
         send: async (parts: Part[]) => {
           if (!online.has(g)) throw new Error("not connected");
-          queueMicrotask(() => void host.receive(parts.map((p): Incoming => ({ ...structuredClone(p), from: name }))));
+          queueMicrotask(() => void host.receive(parts.map((p): Incoming => ({ ...structuredClone(p), from: name, ...(role && { role }) }))));
         },
       },
       "guest",
@@ -104,6 +104,33 @@ describe("live canvas", () => {
     expect(host.elements.get("box")).toMatchObject({ version: 5 });
     expect(host.elements.get("box2")).toMatchObject({ version: 5 });
     expect([...host.elements.keys()].sort()).toEqual([...ca.elements.keys()].sort());
+  });
+
+  it("puts back what a Collaborator deletes, for everyone, and keeps what they add; an Owner's delete stays", async () => {
+    const r = room();
+    const [collab, owner] = [r.join("m1", true, "collaborator"), r.join("m2", true, "owner")];
+    const [cc, co] = [await collab.open("yoke-1"), await owner.open("yoke-1")];
+    await settle();
+    const [vc, vo] = [view(cc), view(co)];
+    vo.draw(el("keep", 1));
+    vo.draw(el("gone", 1));
+    vo.draw(el("dropped", 1));
+    await settle();
+    vc.draw(el("keep", 2, { isDeleted: true }));
+    vc.draw(el("mine", 1));
+    // Deleting the key outright, as a hostile client could, is put back too.
+    cc.doc.transact(() => cc.elements.delete("dropped"));
+    await settle();
+    const host = await r.host.open("yoke-1");
+    for (const c of [host, cc, co]) {
+      expect(c.elements.get("keep")).toMatchObject({ isDeleted: false, version: 3 });
+      expect(c.elements.get("dropped")).toMatchObject({ isDeleted: false });
+      expect(c.elements.get("mine")).toMatchObject({ version: 1 });
+    }
+    expect(vc.get("keep")).toMatchObject({ isDeleted: false });
+    vo.draw(el("gone", 2, { isDeleted: true }));
+    await settle();
+    for (const c of [host, cc, co]) expect(c.elements.get("gone")).toMatchObject({ isDeleted: true });
   });
 
   it("brings a late joiner up to date through sync1 and sync2", async () => {

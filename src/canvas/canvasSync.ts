@@ -38,6 +38,8 @@ export interface Part {
 /** A part the host took in: `from` names the guest. */
 export interface Incoming extends Part {
   from: string;
+  /** The sender's role in the room: what a Collaborator deletes is put back. */
+  role?: "owner" | "collaborator" | "viewer";
 }
 
 /** Base64 characters per part (the Rust side refuses more). */
@@ -176,6 +178,21 @@ export class SharedCanvas {
   text(): string {
     const { elements, files } = this.scene();
     return JSON.stringify({ type: "excalidraw", version: 2, source: "yoke", elements, appState: this.appState, files });
+  }
+
+  /** A peer's update that may add and change but not delete: in the same transaction, whatever
+   *  it deleted comes back with a version above the delete, so every peer takes it back too. */
+  applyKeeping(update: Uint8Array, origin: string) {
+    const live = new Map([...this.elements.entries()].filter(([k, e]) => isElement(e, k) && !e.isDeleted));
+    this.doc.transact(() => {
+      Y.applyUpdate(this.doc, update, origin);
+      for (const [id, was] of live) {
+        const now = this.elements.get(id);
+        if (isElement(now, id) && !now.isDeleted) continue;
+        const base = isElement(now, id) ? now : was;
+        this.elements.set(id, { ...base, isDeleted: false, version: Math.max(base.version, was.version) + 1, versionNonce: nonce() });
+      }
+    }, origin);
   }
 
   empty(): boolean {
@@ -424,7 +441,8 @@ export class CanvasRoom {
           this.post(m.doc, "sync2", Y.encodeStateAsUpdate(canvas.doc, m.data), CANVAS_TOO_BIG, TOO_BIG);
           // So the guest sends back what the host lacks.
           if (this.role === "host") this.post(m.doc, "sync1", Y.encodeStateVector(canvas.doc));
-        } else Y.applyUpdate(canvas.doc, m.data, REMOTE);
+        } else if (this.role === "host" && "role" in p && p.role !== "owner") canvas.applyKeeping(m.data, REMOTE);
+        else Y.applyUpdate(canvas.doc, m.data, REMOTE);
       } catch (e) {
         const from = "from" in p ? p.from : "the host";
         if (!warned.has(`${p.doc}/${from}`)) console.warn(`yoke: a canvas part for ${p.doc} from ${from} couldn't be read and was dropped`, e);

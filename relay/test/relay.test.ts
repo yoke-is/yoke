@@ -206,8 +206,8 @@ async function createRoom(org = newOrg(), host = seat(org, "Hal", "org:admin")) 
 }
 type Room_ = Awaited<ReturnType<typeof createRoom>>;
 
-async function invite(r: Room_): Promise<string> {
-  const res = await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken });
+async function invite(r: Room_, access?: string): Promise<string> {
+  const res = await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: access ? { role: access } : undefined });
   expect(res.status).toBe(201);
   return ((await res.json()) as Msg).secret;
 }
@@ -216,10 +216,10 @@ async function redeem(room: string, secret: string, tok: string, extra: Msg = {}
   return call(`/api/rooms/${room}/redeem`, { token: tok, body: { invite: secret, ...extra } });
 }
 
-async function guest(r: Room_, { admit = true, name = "Ada", role = "org:member" } = {}) {
+async function guest(r: Room_, { admit = true, name = "Ada", role = "org:member", access = undefined as string | undefined } = {}) {
   const member = seat(r.org, name, role);
   const tok = await token(member);
-  const res = await redeem(r.room, await invite(r), tok);
+  const res = await redeem(r.room, await invite(r, access), tok);
   expect(res.status).toBe(201);
   if (admit) expect((await call(`/api/rooms/${r.room}/members/${member}/admit`, { token: r.hostToken })).status).toBe(204);
   return { member, token: tok };
@@ -876,6 +876,41 @@ describe("sockets", () => {
     host.send({ v: 1, type: "event", from: g.member, device: "remote", body: "ZXZlbnQ=" });
     expect(await gc.next()).toEqual({ v: 1, seq: 3, from: r.host, device: "host", type: "event", body: "ZXZlbnQ=" });
     await host.quiet();
+  });
+
+  it("a Viewer may send presence and canvas frames but no message; the hello names each guest's role", async () => {
+    const r = await createRoom();
+    const v = await guest(r, { name: "Vi", access: "viewer" });
+    const c = await guest(r, { name: "Cy" });
+    const host = await authed(r.room, r.hostToken, 2);
+    const vc = await authed(r.room, v.token);
+    const cc = await authed(r.room, c.token);
+    expect([vc.hello.access, cc.hello.access, host.hello.access]).toEqual(["viewer", "collaborator", undefined]);
+    vc.send({ type: "send", body: "hi" });
+    expect(await vc.next()).toEqual({ v: 1, type: "error", error: "viewer" });
+    vc.send({ type: "yjs", body: "sync1" });
+    expect(await host.next()).toMatchObject({ type: "yjs", from: v.member, body: "sync1" });
+    vc.send({ type: "presence", body: "here" });
+    expect(await host.next()).toMatchObject({ type: "presence", from: v.member });
+    cc.send({ type: "send", body: "hi" });
+    expect(await host.next()).toMatchObject({ type: "send", from: c.member, body: "hi" });
+    await host.quiet();
+  });
+
+  it("a guest whose role changes while connected is told at once and held to it", async () => {
+    const r = await createRoom();
+    const v = await guest(r, { name: "Vi", access: "viewer" });
+    const host = await authed(r.room, r.hostToken, 2);
+    const vc = await authed(r.room, v.token);
+    expect((await redeem(r.room, await invite(r, "collaborator"), v.token)).status).toBe(201);
+    expect(await vc.next()).toMatchObject({ type: "hello", access: "collaborator", admitted: true });
+    expect(await host.next()).toMatchObject({ type: "member", member: v.member, role: "collaborator" });
+    vc.send({ type: "send", body: "now I can" });
+    expect(await host.next()).toMatchObject({ type: "send", body: "now I can" });
+    expect((await redeem(r.room, await invite(r, "viewer"), v.token)).status).toBe(201);
+    expect(await vc.next()).toMatchObject({ type: "hello", access: "viewer" });
+    vc.send({ type: "send", body: "not any more" });
+    expect(await vc.next()).toEqual({ v: 1, type: "error", error: "viewer" });
   });
 
   it("a guest can't send host frame types, and `send` reaches only the host", async () => {
