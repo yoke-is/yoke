@@ -2,6 +2,7 @@
 // the CLI last reported it: through kitchen for agents, or an opt-in status line for Claude
 // sessions outside kitchen. Yoke keeps folder paths only; the CLIs own every login.
 import type { Call } from "./settings";
+import { agentTypeIcon } from "./components/agentTypeIcon";
 
 export interface Window {
   name: string;
@@ -106,7 +107,7 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
   return h(
     "li",
     { class: "account" },
-    h("div", { class: "account-head" }, h("b", {}, a.label), h("span", { class: "tag" }, a.provider === "claude" ? "Claude" : "Codex"), who ? h("span", { class: "muted" }, who) : null),
+    h("div", { class: "account-head" }, agentTypeIcon(a.provider), h("b", {}, a.label), h("span", { class: "tag" }, a.provider === "claude" ? "Claude" : "Codex"), who ? h("span", { class: "muted" }, who) : null),
     a.warning ? h("p", { class: "warn" }, a.warning) : null,
     meters,
     spend ? h("p", { class: "muted spend" }, spend) : null,
