@@ -299,6 +299,9 @@ const GUEST_SAFE: &[&str] = &[
     "guest_view",
     "guest_leave",
     "guest_dismiss",
+    // An Owner guest asks the host's app; the host's app checks the role and does it.
+    "guest_invite",
+    "guest_members",
     "guest_canvas_take",
     "guest_canvas_send",
     "guest_canvas_ask",
@@ -785,6 +788,42 @@ fn guest_canvas_cursor(g: GuestState<'_>, cursor: canvas_room::Cursor) -> R<()> 
 #[tauri::command]
 fn guest_dismiss(g: GuestState<'_>, msg: String) -> R<()> {
     from_room(g.with("", |r| r.dismiss(&msg)))
+}
+
+/// An Owner guest's invite link for `role`, made by the host's app (it carries the room key:
+/// show it, never log it).
+#[tauri::command]
+async fn guest_invite(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    name: String,
+    role: Option<String>,
+) -> R<String> {
+    let role = invite_role(role.as_deref())?;
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| from_room(g.invite(role, &name))).await
+}
+
+/// An Owner guest lists the room's members (`act` "list"), or asks the host's app to admit or
+/// remove `member`; the members as the host knows them after it.
+#[tauri::command]
+async fn guest_members(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    act: String,
+    member: Option<String>,
+) -> R<Vec<room::Member>> {
+    let member = member.unwrap_or_default();
+    let ask = match act.as_str() {
+        "list" => room::OwnerAsk::Members,
+        "admit" => room::OwnerAsk::Admit { member },
+        "remove" => room::OwnerAsk::Remove { member },
+        other => {
+            return Err(BridgeError::Invalid(format!("unknown members action {other:?}")).into())
+        }
+    };
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| from_room(g.members(ask))).await
 }
 
 #[tauri::command]
@@ -4072,6 +4111,8 @@ pub fn run() {
             guest_view,
             guest_leave,
             guest_dismiss,
+            guest_invite,
+            guest_members,
             guest_canvas_take,
             guest_canvas_send,
             guest_canvas_ask,
