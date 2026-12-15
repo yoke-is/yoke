@@ -171,8 +171,13 @@ export async function deploys(request: Request, env: Env, path: string): Promise
   const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
   const person = await verifyToken(bearer, env);
   if (!person) return json({ error: "unauthorized" }, 401);
+  // The allowlist comes before the switch, so a person can be added from the log line of their
+  // first refused try, even while deploys are off. The id goes only to the Worker's log.
+  if (!allowed(env, person.user)) {
+    console.log("deploy refused: not on the allowlist", JSON.stringify({ user: person.user }));
+    return json({ error: "not_allowed" }, 403);
+  }
   if (env.DEPLOY_ENABLED !== "1" || !env.CLOUDFLARE_ACCOUNT_ID || !env.CLOUDFLARE_DEPLOY_TOKEN) return json({ error: "deploys_off" }, 503);
-  if (!allowed(env, person.user)) return json({ error: "not_allowed" }, 403);
   if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `deploy:${person.user}` })).success) return json({ error: "rate_limited" }, 429);
 
   const name = await scriptName(person.user, project);

@@ -281,9 +281,12 @@ subdomain. Only staging serves this route; production has no `/api/deploys` rout
   carries `x-robots-tag: noindex`. Answers 200 `{ url }`.
 - `DELETE /api/deploys/<project>` deletes that Worker (one already gone counts as done) and
   answers 200 `{ ok: true }`.
-- Refusals, all no-store: 401 without a valid token; 503 `deploys_off` unless `DEPLOY_ENABLED`
-  is `1` and `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_DEPLOY_TOKEN` are set; 403 `not_allowed`
-  for a user id not in `DEPLOY_ALLOWED_USERS` (comma- or space-separated Clerk user ids);
+- Refusals, all no-store, in this order: 401 without a valid token; 403 `not_allowed` for a
+  user id not in `DEPLOY_ALLOWED_USERS` (comma- or space-separated Clerk user ids), whose
+  verified id goes to the Worker's log (`deploy refused: not on the allowlist {"user":…}`) and
+  never into the answer, so a person is added from their first try, even while deploys are off
+  (`npx wrangler tail yoke-relay-staging`); 503 `deploys_off` unless `DEPLOY_ENABLED` is `1`
+  and `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_DEPLOY_TOKEN` are set;
   429 past the `deploy:<user>` limit on `ROOMS_RL`; 400 or 413 for a bad bundle, before
   Cloudflare is called; 502 `cloudflare_failed` (the log has Cloudflare's error codes, never the token).
 - Configure all four as Worker secrets, for example
