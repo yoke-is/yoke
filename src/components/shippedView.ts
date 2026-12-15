@@ -65,8 +65,17 @@ function status(pr: Product, checking = false): HTMLElement {
   return h("span", { class: `shipped-state ${s.tone}` }, s.text);
 }
 
+/** The open product's panel, as sidePanel draws it. */
+const PANEL = '.side-panel[data-panel="shipped"]';
 /** The panel controls focus can be put back on after a redraw. */
 const PANEL_CONTROLS = [".side-panel-close", ".shipped-go", ".side-panel-resize"];
+
+/** Focus `control` in the open panel; false when it isn't there or can't take focus. */
+function focusInPanel(control: string): boolean {
+  const el = document.querySelector<HTMLElement>(`${PANEL} ${control}`);
+  el?.focus({ preventScroll: true });
+  return !!el && document.activeElement === el;
+}
 
 /** Redraw when the view's own data changes, and put focus back on the tile or panel control
  *  that had it: the redraw replaces them, which would leave a keyboard user on the page. A
@@ -74,15 +83,11 @@ const PANEL_CONTROLS = [".side-panel-close", ".shipped-go", ".side-panel-resize"
 function redraw() {
   const had = document.activeElement;
   const key = had?.closest(".shipped-open")?.getAttribute("data-product");
-  const inPanel = had?.closest('.side-panel[data-panel="shipped"]') ? PANEL_CONTROLS.find((c) => had.matches(c)) : undefined;
+  const inPanel = had?.closest(PANEL) ? PANEL_CONTROLS.find((c) => had.matches(c)) : undefined;
   render();
   if (had?.isConnected) return;
   if (key) focusTile(key);
-  else if (inPanel) {
-    const panel = '.side-panel[data-panel="shipped"]';
-    document.querySelector<HTMLElement>(`${panel} ${inPanel}`)?.focus({ preventScroll: true });
-    if (!document.activeElement?.closest(panel)) document.querySelector<HTMLElement>(`${panel} .side-panel-close`)?.focus({ preventScroll: true });
-  }
+  else if (inPanel && !focusInPanel(inPanel)) focusInPanel(".side-panel-close");
 }
 
 /** Focus the tile of product `key` as now drawn, after a redraw replaced the one that had it. */
@@ -97,7 +102,7 @@ function tile(pr: Product, s: Shelf, now: number): HTMLElement {
     s.open = s.open === key ? undefined : key;
     render();
     // The redraw replaced this button: focus goes into the panel it opened, or stays on the tile.
-    if (s.open) document.querySelector<HTMLElement>('.side-panel[data-panel="shipped"] .side-panel-close')?.focus({ preventScroll: true });
+    if (s.open) focusInPanel(".side-panel-close");
     else focusTile(key);
   });
   return h("li", { class: s.open === key ? "shipped-tile open" : "shipped-tile" },
