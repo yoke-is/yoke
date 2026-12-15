@@ -54,13 +54,15 @@ export function ensureVoices(now = Date.now()) {
   }
   if (voices.loading || (voices.choices && voices.list) || now - voices.failedAt < RETRY_MS) return;
   voices.loading = true;
-  const n = ++reads;
   // Each part applies on its own; only a part that failed is read again.
   const choices = voices.choices ? Promise.resolve(voices.choices) : call<VoiceChoices>("voices_get");
-  Promise.allSettled([choices, macVoices()]).then(([c, l]) => {
+  const n = voices.list ? reads : ++reads;
+  const list = voices.list ? Promise.resolve(voices.list) : macVoices();
+  Promise.allSettled([choices, list]).then(([c, l]) => {
     voices.loading = false;
     if (c.status === "fulfilled") voices.choices = c.value ?? { voices: {}, speed: { agents: {} } };
-    if (l.status === "fulfilled" && n === reads) voices.list = l.value;
+    // An overtaken read still fills an empty list; it never replaces a newer one.
+    if (l.status === "fulfilled" && (n === reads || !voices.list)) voices.list = l.value;
     const failed = [c, l].filter((r) => r.status === "rejected");
     if (failed.length) {
       voices.failedAt = now;
