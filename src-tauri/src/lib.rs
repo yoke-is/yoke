@@ -47,6 +47,7 @@ pub mod pinned;
 pub mod preamble;
 pub mod presence;
 mod presence_media;
+pub mod pull_requests;
 pub mod quote;
 pub mod relay;
 mod remote_recovery;
@@ -122,6 +123,7 @@ const HOST_ONLY: &[&str] = &[
     "capacity_estimate",
     "set_allocation",
     "set_risk_levels",
+    "pull_request",
     // The host's own project kitchens.
     "stop_suspended_kitchens",
     "stop_retry_reopen",
@@ -209,6 +211,9 @@ const HOST_ONLY: &[&str] = &[
     "room_create",
     "room_invite",
     "room_invite_email",
+    "room_link",
+    "room_links",
+    "room_link_revoke",
     "room_owned",
     "room_delete",
     "room_act",
@@ -1494,6 +1499,25 @@ async fn open_in_app(app: desktop::App, text: Option<String>) -> R<desktop::Open
         message: e.to_string(),
     })?
     .map_err(Into::into)
+}
+
+/// Read one PR through the host's GitHub login; shorthand uses the project's origin.
+#[tauri::command]
+async fn pull_request(
+    b: State<'_, Bridge>,
+    id: Option<String>,
+    repo: Option<String>,
+    number: u64,
+) -> R<pull_requests::PullRequest> {
+    blocking(&b, move |b| {
+        Ok(pull_requests::read(
+            b,
+            id.as_deref(),
+            repo.as_deref(),
+            number,
+        )?)
+    })
+    .await
 }
 
 /// Open an http(s) link from a reply in the default browser.
@@ -2910,6 +2934,39 @@ async fn room_invite(
     .await
 }
 
+/// The project room's reusable secret link for `role`: anyone who opens it joins with that
+/// role at once, until it is revoked. Made on first ask, the same link after (it carries the
+/// room key: show it, never log it). Its link names the project `name` for the join page.
+#[tauri::command]
+async fn room_link(
+    r: RoomsState<'_>,
+    id: String,
+    role: String,
+    name: Option<String>,
+) -> R<room::LinkView> {
+    let role = invite_role(Some(&role))?;
+    let name = name.unwrap_or_default();
+    on_rooms(r, move |r| r.link(&id, role).map(|v| v.named(&name))).await
+}
+
+/// The project room's reusable secret links, with how many people joined through each, each
+/// naming the project `name` for the join page.
+#[tauri::command]
+async fn room_links(r: RoomsState<'_>, id: String, name: Option<String>) -> R<Vec<room::LinkView>> {
+    let name = name.unwrap_or_default();
+    on_rooms(r, move |r| {
+        r.links(&id)
+            .map(|vs| vs.into_iter().map(|v| v.named(&name)).collect())
+    })
+    .await
+}
+
+/// Revoke one of the project room's secret links: nobody else joins through it.
+#[tauri::command]
+async fn room_link_revoke(r: RoomsState<'_>, id: String, link: String) -> R<()> {
+    on_rooms(r, move |r| r.revoke_link(&id, &link)).await
+}
+
 /// The role the window asked an invite for, Collaborator when it named none.
 fn invite_role(role: Option<&str>) -> Result<room::RoomRole, UiError> {
     match role {
@@ -3828,6 +3885,7 @@ pub fn run() {
             canvas_send,
             canvas_export,
             open_url,
+            pull_request,
             open_spoken_content,
             open_in_app,
             get_settings,
@@ -3932,6 +3990,9 @@ pub fn run() {
             room_delete,
             room_invite,
             room_invite_email,
+            room_link,
+            room_links,
+            room_link_revoke,
             room_act,
             app_mode,
             choose_host,
@@ -4396,6 +4457,20 @@ mod tests {
         );
         assert!(super::stopped_refusal(true, "tts_stop").is_none());
         assert!(super::stopped_refusal(true, "tts_voices").is_none());
+    }
+
+    #[test]
+    fn while_stopped_the_host_can_still_cut_people_off_but_not_invite_them() {
+        for cmd in ["room_link_revoke", "room_delete", "room_links"] {
+            assert!(super::stopped_refusal(true, cmd).is_none(), "{cmd}");
+        }
+        for cmd in ["room_link", "room_invite", "room_invite_email"] {
+            assert_eq!(
+                super::stopped_refusal(true, cmd).unwrap().message,
+                "Everything is stopped. Resume to invite someone.",
+                "{cmd}"
+            );
+        }
     }
 
     #[test]

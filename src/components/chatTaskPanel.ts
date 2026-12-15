@@ -15,6 +15,11 @@ export function openChatTask(project: string, id: string, back: HTMLElement | nu
   render();
 }
 
+/** The task open beside `project`'s Chat. */
+export function chatTask(project: string): string | null {
+  return requested?.project === project ? requested.id : null;
+}
+
 /** Leaving Chat or its project disposes its open task; Board owns a fresh view. */
 export function clearChatTask() {
   requested = null;
