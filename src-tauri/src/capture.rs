@@ -24,7 +24,8 @@ pub struct Attachment {
     pub path: String,
     /// What the composer calls it.
     pub name: String,
-    /// A small PNG of an image, as a data URL, for the composer to show; none for other files.
+    /// A small PNG of an image (a PDF's first page), as a data URL, for the composer to show;
+    /// none for other files.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thumb: Option<String>,
     /// A readable PNG stored with the chat message, independent of the picked file.
@@ -36,11 +37,12 @@ pub struct Attachment {
 const THUMB_PX: u32 = 160;
 /// A thumbnail bigger than this isn't worth carrying to the UI.
 const THUMB_MAX: usize = 256 << 10;
-const IMAGE_EXTS: &[&str] = &[
-    "png", "jpg", "jpeg", "gif", "heic", "webp", "tif", "tiff", "bmp",
+/// Files sips draws a picture of: images, and a PDF's first page.
+const PICTURED_EXTS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "heic", "webp", "tif", "tiff", "bmp", "pdf",
 ];
 
-/// A small PNG of `file` as a data URL when it is an image macOS's sips can read; None otherwise.
+/// A small PNG of `file` (a PDF's first page) as a data URL when macOS's sips can read it; None otherwise.
 fn thumbnail(file: &Path) -> Option<String> {
     thumbnail_in(file, &private_dir("yoke-thumbs").ok()?)
 }
@@ -53,7 +55,7 @@ fn thumbnail_in(file: &Path, dir: &Path) -> Option<String> {
 fn image_in(file: &Path, dir: &Path, pixels: u32, max_bytes: usize) -> Option<String> {
     use base64::Engine;
     let ext = file.extension()?.to_str()?.to_ascii_lowercase();
-    if !IMAGE_EXTS.contains(&ext.as_str()) {
+    if !PICTURED_EXTS.contains(&ext.as_str()) {
         return None;
     }
     let out = dir.join(format!("{}.png", ulid::Ulid::new()));
@@ -88,7 +90,7 @@ fn image_in(file: &Path, dir: &Path, pixels: u32, max_bytes: usize) -> Option<St
 /// A readable preview, reducing dimensions if a lossless PNG is too large.
 fn message_preview(file: &Path) -> Option<String> {
     let ext = file.extension()?.to_str()?.to_ascii_lowercase();
-    if !IMAGE_EXTS.contains(&ext.as_str()) {
+    if !PICTURED_EXTS.contains(&ext.as_str()) {
         return None;
     }
     let dimensions = exec::run(Spec {
@@ -134,6 +136,119 @@ fn previews(file: &Path) -> (Option<String>, Option<String>) {
     let thumb = thumbnail(file);
     let image = message_preview(file).or_else(|| thumb.clone());
     (thumb, image)
+}
+
+/// The longest side of a PDF page in the viewer, in pixels: sharp at the viewer's width.
+const PAGE_PX: u32 = 1400;
+/// The most pages one call draws; the viewer asks for the next ones as the person scrolls.
+pub const PAGES_AT_ONCE: u32 = 4;
+/// A drawn page bigger than this isn't sent to the window.
+const PAGE_MAX: usize = 4 << 20;
+
+/// Draws pages `from`..`from + count` of the PDF `argv[0]` as PNGs named by page index into
+/// folder `argv[1]`, `argv[2]` pixels on the longest side; prints the page count.
+const PDF_PAGES_JS: &str = r#"
+ObjC.import('Quartz');
+ObjC.import('AppKit');
+function run(argv) {
+  const [file, dir, px, from, count] = argv;
+  const doc = $.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(file));
+  if (doc.isNil()) throw new Error('not a PDF');
+  if (doc.isLocked) throw new Error('locked');
+  const total = doc.pageCount;
+  const last = Math.min(total, Number(from) + Number(count));
+  for (let i = Number(from); i < last; i++) {
+    const page = doc.pageAtIndex(i);
+    const box = page.boundsForBox($.kPDFDisplayBoxCropBox);
+    const s = Number(px) / Math.max(box.size.width, box.size.height, 1);
+    const size = $.NSMakeSize(Math.max(1, Math.round(box.size.width * s)), Math.max(1, Math.round(box.size.height * s)));
+    const rep = $.NSBitmapImageRep.imageRepWithData(page.thumbnailOfSizeForBox(size, $.kPDFDisplayBoxCropBox).TIFFRepresentation);
+    rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $({})).writeToFileAtomically(dir + '/' + i + '.png', true);
+  }
+  return String(total);
+}
+"#;
+
+/// Some pages of a PDF, drawn for the viewer.
+#[derive(Debug, Serialize)]
+pub struct PdfPages {
+    /// How many pages the PDF has.
+    pub total: u32,
+    /// Pages `from` onward, each a PNG data URL.
+    pub pages: Vec<String>,
+}
+
+/// Pages `from`..`from + count` (at most `PAGES_AT_ONCE`) of the PDF at `file`, drawn by macOS's
+/// PDFKit. Only a `.pdf` file is read.
+pub fn pdf_pages(file: &Path, from: u32, count: u32) -> Result<PdfPages> {
+    pdf_pages_in(file, from, count, &private_dir("yoke-pdf-pages")?)
+}
+
+fn pdf_pages_in(file: &Path, from: u32, count: u32, root: &Path) -> Result<PdfPages> {
+    use base64::Engine;
+    let pdf = file
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+    if !pdf {
+        return Err(BridgeError::Invalid(
+            "Only a PDF's pages can be shown.".into(),
+        ));
+    }
+    if !fs::metadata(file).is_ok_and(|m| m.is_file()) {
+        return Err(BridgeError::Invalid(format!(
+            "{} isn't on this Mac.",
+            file.display()
+        )));
+    }
+    // Each call draws into its own folder, so two viewers never read each other's pages.
+    let dir = root.join(ulid::Ulid::new().to_string());
+    fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    let count = count.clamp(1, PAGES_AT_ONCE);
+    let args = [
+        "-l".to_string(),
+        "JavaScript".into(),
+        "-e".into(),
+        PDF_PAGES_JS.into(),
+        file.to_string_lossy().into_owned(),
+        dir.to_string_lossy().into_owned(),
+        PAGE_PX.to_string(),
+        from.to_string(),
+        count.to_string(),
+    ];
+    let ran = exec::run(Spec {
+        program: "/usr/bin/osascript",
+        args: &args,
+        cwd: Path::new("/"),
+        path: "/usr/bin:/bin",
+        stdin: None,
+        timeout: Duration::from_secs(30),
+    });
+    let read = |i: u32| {
+        let bytes = fs::read(dir.join(format!("{i}.png"))).ok()?;
+        (!bytes.is_empty() && bytes.len() <= PAGE_MAX).then(|| {
+            format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(bytes)
+            )
+        })
+    };
+    let total = ran
+        .ok()
+        .filter(|r| r.success())
+        .and_then(|r| r.stdout.trim().parse::<u32>().ok());
+    let pages = total.map(|t| {
+        (from..t.min(from.saturating_add(count)))
+            .map_while(read)
+            .collect()
+    });
+    let _ = fs::remove_dir_all(&dir);
+    match (total, pages) {
+        (Some(total), Some(pages)) => Ok(PdfPages { total, pages }),
+        _ => Err(BridgeError::Invalid(
+            "Couldn't read that PDF. It may be damaged or password-protected.".into(),
+        )),
+    }
 }
 
 /// A file name safe to put in a path on another Mac: letters, digits, `.`, `-` and `_`.
@@ -573,6 +688,80 @@ mod tests {
         assert!(thumbnail_in(&png, own.path()).is_some());
         assert!(thumbnail_in(&fake, own.path()).is_none());
         assert_eq!(fs::read_dir(own.path()).unwrap().count(), 0);
+    }
+
+    /// A PDF with two blank pages, 200x100 and 100x200 points.
+    #[cfg(target_os = "macos")]
+    const TWO_PAGES: &str = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]>>endobj\n4 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n";
+
+    /// Width and height from a PNG data URL's header.
+    #[cfg(target_os = "macos")]
+    fn png_size(url: &str) -> (u32, u32) {
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(
+                url.strip_prefix("data:image/png;base64,")
+                    .expect("a PNG data URL"),
+            )
+            .unwrap();
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+        let n = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+        (n(16), n(20))
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_pdf_comes_with_a_picture_of_its_first_page() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let d = tempfile::tempdir().unwrap();
+        let pdf = d.path().join("Report.PDF");
+        fs::write(&pdf, TWO_PAGES).unwrap();
+        let a = attach(&rig.bridge, &p, &pdf).unwrap();
+        // The first page is the wide one.
+        let (w, h) = png_size(a.thumb.as_deref().expect("a thumbnail"));
+        assert_eq!((w, h), (THUMB_PX, THUMB_PX / 2));
+        let (w, h) = png_size(a.image.as_deref().expect("a picture for the message"));
+        assert!(w > h, "{w}x{h}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_pdf_is_drawn_a_few_pages_at_a_time() {
+        let d = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let pdf = d.path().join("two.pdf");
+        fs::write(&pdf, TWO_PAGES).unwrap();
+        let all = pdf_pages_in(&pdf, 0, 10, root.path()).unwrap();
+        assert_eq!(all.total, 2);
+        let sizes: Vec<_> = all.pages.iter().map(|p| png_size(p)).collect();
+        assert_eq!(sizes, [(PAGE_PX, PAGE_PX / 2), (PAGE_PX / 2, PAGE_PX)]);
+        let rest = pdf_pages_in(&pdf, 1, 1, root.path()).unwrap();
+        assert_eq!((rest.total, rest.pages.len()), (2, 1));
+        assert_eq!(png_size(&rest.pages[0]), (PAGE_PX / 2, PAGE_PX));
+        assert!(pdf_pages_in(&pdf, 2, 4, root.path())
+            .unwrap()
+            .pages
+            .is_empty());
+        // Not a PDF, not there, or not readable as one: an error, never pages.
+        let txt = d.path().join("notes.txt");
+        fs::write(&txt, TWO_PAGES).unwrap();
+        let broken = d.path().join("broken.pdf");
+        fs::write(&broken, "not a pdf").unwrap();
+        for f in [
+            txt,
+            d.path().join("gone.pdf"),
+            broken,
+            d.path().to_path_buf(),
+        ] {
+            assert!(
+                pdf_pages_in(&f, 0, 1, root.path()).is_err(),
+                "{}",
+                f.display()
+            );
+        }
+        // Each call's pages are gone once read.
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
     }
 
     #[test]

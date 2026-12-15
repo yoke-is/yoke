@@ -14,6 +14,7 @@ import { button, h } from "../dom";
 import type { Project } from "../logic";
 import type { UiError } from "../logic";
 import { CanvasIcon, iconButton } from "./icons";
+import { attachmentTile } from "./attachmentTile";
 
 const files = new Map<string, Attachment[]>();
 /** What the strip says besides the files: why something failed, or the Screen Recording card. */
@@ -294,8 +295,8 @@ export function syncAttachIcons(icons: HTMLElement[]) {
   for (const b of icons) b.hidden = state.role === "guest";
 }
 
-/** What's attached to `p`'s next message, for inside the message box: a thumbnail for an image,
- *  a named chip for anything else. Null when nothing is. */
+/** What's attached to `p`'s next message, for inside the message box: a thumbnail for an image
+ *  or a PDF (its first page), which opens it large, and a named chip for anything else. Null when nothing is. */
 export function attachmentChips(p: Project): HTMLElement | null {
   const list = attached(p.id);
   if (!list.length) return null;
@@ -304,7 +305,7 @@ export function attachmentChips(p: Project): HTMLElement | null {
       files.set(p.id, attached(p.id).filter((x) => x !== f));
       render();
     }, "attach-x");
-    if (f.thumb) return h("span", { class: "attach-chip attach-image", title: f.path }, h("img", { class: "attach-thumb", src: f.thumb, alt: f.name }), remove);
+    if (f.thumb) return attachmentTile({ name: f.name, picture: f.thumb, large: f.image, pdf: /\.pdf$/i.test(f.path), path: f.path, remove });
     return h("span", { class: "attach-chip", title: f.path }, h("span", { class: "attach-name" }, f.name), remove);
   });
   return h("div", { class: "attach-strip" }, ...chips);
