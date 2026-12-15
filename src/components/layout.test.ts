@@ -340,6 +340,48 @@ describe("toolbar", () => {
     expect(bar.querySelectorAll(".needs-you-review, .review-needs-you").length).toBe(0);
   });
 
+  it("steps through the tasks that need you from the Board tab's red count, one per click", async () => {
+    const { noteBeads } = await import("../chat");
+    const task = (id: string, over = {}) => ({ id, title: id, description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: ["needs-you"], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...over });
+    noteBeads("p", [task("t-2"), task("t-10"), task("e", { issue_type: "epic" })]);
+    const { toolbar } = await import("./toolbar");
+    const board = await import("../board");
+    const opened = vi.spyOn(board, "openBead");
+    const count = () => toolbar().querySelector<HTMLElement>(".view-toggle .badge")!;
+    expect(toolbar().querySelector(".needs-you-stepper")).toBeNull();
+    count().click();
+    expect([opened.mock.lastCall?.[0], app.setView.mock.lastCall?.[0]]).toEqual(["t-2", "board"]);
+    let stepper = toolbar().querySelector(".needs-you-stepper")!;
+    expect([...stepper.children].map((c) => c.textContent || c.getAttribute("aria-label"))).toEqual(["1 of 2", "Previous task", "Next task", "Done"]);
+    expect(byLabel(stepper, "Previous task").hasAttribute("disabled")).toBe(true);
+    count().click();
+    expect(opened.mock.lastCall?.[0]).toBe("t-10");
+    // After the last task the count starts again from the first.
+    count().click();
+    expect(opened.mock.lastCall?.[0]).toBe("t-2");
+    byLabel(toolbar(), "Next task").click();
+    expect(opened.mock.lastCall?.[0]).toBe("t-10");
+    stepper = toolbar().querySelector(".needs-you-stepper")!;
+    expect(stepper.querySelector(".review-position")?.textContent).toBe("2 of 2");
+    withText(stepper, "Done")!.click();
+    expect(toolbar().querySelector(".needs-you-stepper")).toBeNull();
+    // Stepping stops once the task it was on no longer needs the person.
+    count().click();
+    noteBeads("p", [task("t-10")]);
+    expect(toolbar().querySelector(".needs-you-stepper")).toBeNull();
+  });
+
+  it("leaves an amber count to the tab: clicking it opens the board and steps through nothing", async () => {
+    const { noteBeads } = await import("../chat");
+    const blocked = { id: "a", title: "a", description: "", status: "blocked", issue_type: "task", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null };
+    noteBeads("p", [blocked]);
+    const { toolbar } = await import("./toolbar");
+    const opened = vi.spyOn(await import("../board"), "openBead");
+    toolbar().querySelector<HTMLElement>(".view-toggle .badge.waiting")!.click();
+    expect([app.setView.mock.lastCall?.[0], opened.mock.calls.length]).toEqual(["board", 0]);
+    expect(toolbar().querySelector(".needs-you-stepper")).toBeNull();
+  });
+
   it("opens the room from Invite people, and the project details no longer have a Room row", async () => {
     const bar = (await import("./toolbar")).toolbar();
     const invite = withText(bar, "Invite people")!;
