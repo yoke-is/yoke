@@ -40,16 +40,19 @@ export function joinPage(w: JoinWindow): void {
     .replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")
     .replace(/[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\u2800\u3164\ufeff\uffa0\ufff0-\ufff8\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e00ff}\u{e01f0}-\u{e0fff}]/gu, "")
     .replace(/\s+/g, " ");
-  name = Array.from(name.trim()).slice(0, 40).join("").trim();
-  // A name of only joiners and selectors would still show blank.
-  if (!/[^\s\u180b-\u180d\u180f\u200c\u200d\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/u.test(name)) name = "";
-  var first = "";
-  if (name) {
-    var seg = typeof Intl !== "undefined" && Intl.Segmenter ? new Intl.Segmenter().segment(name)[Symbol.iterator]().next().value : undefined;
-    first = seg ? seg.segment : Array.from(name)[0];
-  }
+  // Whole characters as people see them (an emoji sequence is one), so the cap
+  // never splits one; leading ones with nothing visible (a lone joiner) go.
+  var parts: string[] =
+    typeof Intl !== "undefined" && Intl.Segmenter
+      ? Array.from(new Intl.Segmenter().segment(name.trim()), function (s) {
+          return s.segment;
+        })
+      : Array.from(name.trim());
+  var visible = /[^\s\u180b-\u180d\u180f\u200c\u200d\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/u;
+  while (parts.length && !visible.test(parts[0])) parts.shift();
+  name = parts.slice(0, 40).join("").trim();
   var mark = d.getElementById("mark")!;
-  mark.textContent = first.toUpperCase();
+  mark.textContent = name ? parts[0].toUpperCase() : "";
   mark.hidden = !name;
   d.getElementById("name")!.textContent = name || "a Yoke project";
   d.getElementById("invite")!.hidden = false;
