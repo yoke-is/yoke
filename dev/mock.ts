@@ -18,6 +18,7 @@ import type { SavedMemory } from "../src/memoryLogic";
 import type { KitchenStatus, Project } from "../src/logic";
 import type { ChatEvent } from "../src/thread";
 import type { AgentRequestState } from "../src/agentRequestLogic";
+import { JOIN_ERRORS } from "./mockJoinErrors";
 
 const KEY = "yoke-mock-projects";
 const params = new URLSearchParams(location.search);
@@ -313,6 +314,8 @@ let ownerGuests = [
   { id: "user_kim", name: "Kim Lee", admitted: false, role: "viewer" },
   { id: "user_ana", name: "Ana", admitted: true, role: "collaborator" },
 ];
+/** Set once the Join form's link is redeemed: from then on the mock answers as Sam's room. */
+let joined = false;
 const guestView = () => ({ room: load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff, left_org: cutOff, problem: null, omitted_beads: 0, outbox: [] });
 const SHARED = "01SEEDSHARED";
 const sharedBeads = (): unknown[] => {
@@ -639,8 +642,8 @@ function mockAbout(block: string): string {
 const tickets: { to: string; body: string }[] = [];
 (window as unknown as { __yokeTickets: typeof tickets }).__yokeTickets = tickets;
 
-// `?mode=fresh`: a first run, with no projects until Host setup opens one.
-const load = (): Project[] => JSON.parse(localStorage.getItem(KEY) ?? "null") ?? (params.get("mode") === "fresh" ? [] : seed);
+// `?mode=fresh`: a first run, with no projects until Host setup opens one or a Join lands in the host's.
+const load = (): Project[] => JSON.parse(localStorage.getItem(KEY) ?? "null") ?? (params.get("mode") === "fresh" && !joined ? [] : seed);
 /** Projects added in the mock start as a new swarm would: its Concierge and no tasks. */
 const added = (id: unknown) => typeof id === "string" && id.startsWith("01MOCK");
 /** Host setup steps installed so far; on a first run, none. */
@@ -831,10 +834,18 @@ mockIPC(async (cmd, args) => {
       return (mockStop = { ...mockStop, not_reopened: [], not_reopened_at: undefined });
     // ?mode=guest: a guest in a room on the first project, as Sam.
     case "app_mode":
-      if (params.get("mode") === "guest") return { mode: "guest", room: guestView() };
+      if (params.get("mode") === "guest" || joined) return { mode: "guest", room: guestView() };
       return { mode: params.get("mode") === "fresh" ? "fresh" : "host", room: null };
     case "guest_view":
-      return params.get("mode") === "guest" ? guestView() : null;
+      return params.get("mode") === "guest" || joined ? guestView() : null;
+    // Join as Sam; `?joinerror=CODE` fails with the relay's CODE, worded as the core words it.
+    case "guest_join": {
+      await new Promise((r) => setTimeout(r, 400));
+      const code = params.get("joinerror");
+      if (code) throw { kind: "failed", message: JOIN_ERRORS[code] ?? `the relay answered ${code}` };
+      joined = true;
+      return guestView();
+    }
     // `?invite=1`: Yoke was opened with an invite link, which the window takes once.
     case "take_join_link": {
       const link = params.has("invite") && !inviteTaken ? `yoke://join/${"a".repeat(32)}#k=mock-key&i=mock-secret` : null;
