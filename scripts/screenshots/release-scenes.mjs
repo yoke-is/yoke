@@ -100,17 +100,9 @@ export const SCENES = {
     },
   },
   'needs-you': {
-    alt: 'The top bar’s count of tasks that need you, stepping through them',
+    alt: 'The Board tab’s red count of tasks that need you',
     query: 'needs=3',
-    steps: [
-      { text: 'This counts the tasks that need you. Click it to open the first one.', at: '.review-needs-you' },
-      { text: 'Step through them one at a time.', at: ".review-step[aria-label='Next task']" },
-    ],
-    run: async ({ page }) => {
-      await page.locator('.review-needs-you').click();
-      await page.locator('.review-stepper').waitFor();
-      return { selector: '.needs-you-review', pad: 140 };
-    },
+    run: async () => ({ selector: '.app-bar .view-toggle', pad: 40 }),
   },
   'swarm-share': {
     alt: 'Each project’s share of the agents, and the split between them',
@@ -133,6 +125,26 @@ export const SCENES = {
       await view(page, 'memory');
       await page.locator('.mem-kind-filter').waitFor();
       return { selector: '.mem-head', pad: 120 };
+    },
+  },
+  'invite-people': {
+    alt: 'Invite people: an email address, and the role the person joins as',
+    query: 'relay=up',
+    run: async ({ page }) => {
+      await page.locator('.bar-act').filter({ hasText: 'Invite people' }).click();
+      const dialog = page.locator('[role="dialog"][aria-label="Invite people"]');
+      await dialog.locator('select.room-role').selectOption('viewer');
+      return { selector: await frame(dialog) };
+    },
+  },
+  'task-assignee': {
+    alt: 'A task’s panel, with a picker for who it’s assigned to',
+    query: 'relay=up',
+    run: async ({ page }) => {
+      await view(page, 'board');
+      await page.locator('main.board .card').first().click();
+      const row = page.locator('.drawer select.assignee-pick').locator('xpath=ancestor::*[self::div or self::section][1]');
+      return { selector: await frame(row), pad: 120 };
     },
   },
   'account-usage': {

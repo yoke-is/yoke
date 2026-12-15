@@ -172,17 +172,17 @@ impl Redeem for RelayRedeem {
                     .unwrap_or_default();
                 return Err(match (code, err.as_str()) {
                     (400, "bad_name") => "That name can't be used. Use 1–40 characters, on one line, without brackets.".into(),
-                    (401, _) => "The room's relay didn't accept your sign-in. Sign out and sign in again.".into(),
+                    (401, _) => "Yoke's relay didn't accept your sign-in. Sign out and sign in again.".into(),
                     (403, "not_member") => "You aren't on the host's team yet. Ask the host to add the email you signed in with to their team, then open the link again.".into(),
-                    (409, _) => "This is your own room: open it from the project instead.".into(),
+                    (409, _) => "This is your own project: open it from your projects instead.".into(),
                     (503, _) => "Yoke's sign-in service can't be reached right now. Try again in a minute.".into(),
                     (403, _) => "This invite was already used, or isn't valid. Ask the host for a new link.".into(),
                     (410, _) => "This invite has expired. Ask the host for a new link.".into(),
-                    (404, "no_room") => "This room no longer exists. Ask the host for a new link.".into(),
+                    (404, "no_room") => "This project is no longer shared. Ask the host for a new link.".into(),
                     _ => format!("the relay answered {code} {err}"),
                 });
             }
-            Err(e) => return Err(format!("couldn't reach the room's relay ({e})")),
+            Err(e) => return Err(format!("couldn't reach Yoke's relay ({e})")),
         };
         match (v["member"].as_str(), v["name"].as_str()) {
             (Some(m), Some(n)) => Ok((m.into(), n.into())),
@@ -595,11 +595,11 @@ impl GuestRoom {
     /// Why nothing can be sent to a room this guest is out of.
     fn ended(&self) -> &'static str {
         if self.j.deleted {
-            "The host deleted this room."
+            "The host stopped sharing this project."
         } else if self.j.left_org {
             "You're no longer in the host's organization."
         } else {
-            "The host removed you from this room."
+            "The host removed you from this project."
         }
     }
 
@@ -624,7 +624,7 @@ impl GuestRoom {
             Err(e) => {
                 eprintln!("yoke: a {kind} frame couldn't be opened: {e}");
                 self.problem = Some(format!(
-                    "Messages in this room can't be opened: {e}. Ask the host for a new link."
+                    "Messages in this project can't be opened: {e}. Ask the host for a new link."
                 ));
                 None
             }
@@ -1137,7 +1137,7 @@ impl Guest {
     /// read is set aside first.
     pub fn choose_host(&self) -> Result<(), String> {
         if self.live.lock().unwrap().is_some() {
-            return Err("Leave the room first.".into());
+            return Err("Leave the project first.".into());
         }
         let saved = self.dir.join(FILE);
         if saved.exists() {
@@ -1207,10 +1207,12 @@ impl Guest {
 
     pub fn join(&self, link: &str, name: &str) -> Result<GuestView, String> {
         if self.mode() == Mode::Host {
-            return Err("This Yoke hosts projects; join a room from another Mac or user.".into());
+            return Err(
+                "This Yoke hosts projects; join a project from another Mac or user.".into(),
+            );
         }
         if self.live.lock().unwrap().is_some() {
-            return Err("Leave this room before joining another.".into());
+            return Err("Leave this project before joining another.".into());
         }
         let r = GuestRoom::join(
             &self.dir,
@@ -1245,7 +1247,7 @@ impl Guest {
     /// Run `f` on the joined room, if `id` names it.
     pub fn with<T>(&self, id: &str, f: impl FnOnce(&mut GuestRoom) -> T) -> Result<T, String> {
         let live = self.live.lock().unwrap();
-        let (room, _) = live.as_ref().ok_or("You haven't joined a room.")?;
+        let (room, _) = live.as_ref().ok_or("You haven't joined a project.")?;
         let mut r = room.lock().unwrap_or_else(|e| e.into_inner());
         if !id.is_empty() && r.j.room != id {
             return Err("not this room".into());
@@ -2111,9 +2113,10 @@ mod tests {
         }
     }
 
-    /// The real host and guest connections through a running relay, signed in
-    /// as two members of one Clerk organization, e.g.
-    /// `YOKE_TEST_RELAY=http://127.0.0.1:8787 YOKE_TEST_ORG=org_… YOKE_TEST_HOST_TOKEN=… \
+    /// The real host and guest connections through a running relay, signed in as two people
+    /// (the guest needn't be in the host's organization: the room is shared as the app shares
+    /// a project), e.g.
+    /// `YOKE_TEST_RELAY=http://127.0.0.1:8787 [YOKE_TEST_ORG=org_…] YOKE_TEST_HOST_TOKEN=… \
     ///  YOKE_TEST_GUEST_TOKEN=… cargo test -- --ignored through_a_live_relay`
     /// with `npx wrangler dev` in the relay's folder (`relay/scripts/fake-clerk.mjs`
     /// stands in for Clerk there).
@@ -2128,13 +2131,14 @@ mod tests {
             fixed(var("YOKE_TEST_HOST_TOKEN")),
             fixed(var("YOKE_TEST_GUEST_TOKEN")),
         );
-        let org = var("YOKE_TEST_ORG");
+        // Optional: without it (or when the host isn't in it) the room goes under the host's own.
+        let asked = std::env::var("YOKE_TEST_ORG").ok();
         assert!(
             relay::answers(&base),
             "the relay's health check names a protocol we speak"
         );
         let d = tempfile::tempdir().unwrap();
-        let room_id = relay::create(&base, &host_token, &org).unwrap();
+        let (room_id, org) = relay::share_project(&base, &host_token, asked.as_deref()).unwrap();
         let room = crate::room::new_room("P", &base, &room_id, &org, 0);
         let api = Api::with_token(&room, host_token.clone());
         let (_, secret) = api.invite(crate::room::RoomRole::default()).unwrap();
@@ -2168,6 +2172,7 @@ mod tests {
             });
             (t, tx)
         };
+        let guest_bearer = guest_token().unwrap();
         // The guest joins and types before anyone is connected.
         let mut g = GuestRoom::join(
             &d.path().join("guest"),
@@ -2242,6 +2247,27 @@ mod tests {
             .filter(|e| matches!(e, Event::Sent { .. }))
             .count();
         assert_eq!(sent, 2, "each message ticketed once");
+        // The host makes them a Viewer: the guest's app learns it from the relay at once and
+        // takes nothing more to send, and the host lists them as one. That the relay and the host
+        // refuse a Viewer's frame anyway is tested offline (relay tests; room.rs a_viewer_may_read_canvases_but_not_change_them_or_send_messages).
+        let (_, viewer) = api.invite(crate::room::RoomRole::Viewer).unwrap();
+        let again = parse_link(&invite_link(&host.lock().unwrap().room, &viewer), "").unwrap();
+        RelayRedeem.redeem(&again, "Sam", &guest_bearer).unwrap();
+        wait_for("the guest told it is a Viewer", 30, || {
+            guest.lock().unwrap().j.access == crate::room::RoomRole::Viewer
+        });
+        assert_eq!(
+            guest.lock().unwrap().queue("as a Viewer", None),
+            Err("Viewers can only look.".into())
+        );
+        wait_for("the host listing a Viewer", 30, || {
+            host.lock()
+                .unwrap()
+                .room
+                .members
+                .iter()
+                .any(|m| m.id == member && m.role == crate::room::RoomRole::Viewer)
+        });
         hstop.store(true, Ordering::Relaxed);
         gstop.store(true, Ordering::Relaxed);
         ht.join().unwrap();
@@ -2580,13 +2606,13 @@ mod tests {
         let tok: crate::relay::Token = Arc::new(|| Ok("host-tok".into()));
         let (base, t) = http_once(
             403,
-            r#"{"error":"room_quota","message":"You've reached 50 rooms. Delete a room you no longer use to make a new one."}"#,
+            r#"{"error":"room_quota","message":"You've reached 50 shared projects. Stop sharing one you no longer use to share another."}"#,
         );
         let err = crate::relay::create(&base, &tok, "org_1").unwrap_err();
         t.join().unwrap();
         assert_eq!(
             err,
-            "You've reached 50 rooms. Delete a room you no longer use to make a new one."
+            "You've reached 50 shared projects. Stop sharing one you no longer use to share another."
         );
         // A relay that gives no words still gets plain ones.
         let (base, t) = http_once(403, r#"{"error":"room_quota"}"#);

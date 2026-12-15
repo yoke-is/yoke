@@ -456,6 +456,8 @@ fn hire_in(
     let mut before = None;
     if let Some(acc) = &account {
         let launch = account_launch::launcher_for(b.store(), acc).map_err(fail)?;
+        // A project added after the person said yes is trusted here, before its first agent.
+        accounts::trust_folder(b.store(), folder);
         let help = b.kitchen_call(&k.host, &k.name, &["hire", "--help"])?;
         if account_launch::hire_help_has_account(&help) {
             account_launch::set_kitchen_account(root, &acc.id, &launch).map_err(fail)?;
@@ -1709,9 +1711,19 @@ mod tests {
                 "eng1"
             ]
         );
+        accounts::set_trust(rig.bridge.store(), "01dir", true, &[]).unwrap();
         assert_eq!(
             hire_t(&rig, &p, "eng2", &folder, "claude", Some("01dir")).unwrap(),
             Hire::Hired
+        );
+        // The person said yes for 01dir: the hire's folder is trusted in its own config.
+        let c: serde_json::Value = read_json(&Path::new(&dir).join(".claude.json"))
+            .unwrap()
+            .unwrap();
+        let key = std::fs::canonicalize(&folder).unwrap();
+        assert_eq!(
+            c["projects"][key.to_str().unwrap()]["hasTrustDialogAccepted"],
+            true
         );
         let v: serde_json::Value = read_json(&rig.dir.path().join("kroot/kitchen.json"))
             .unwrap()
@@ -1745,7 +1757,8 @@ mod tests {
         let remote = rig.project("box", "chef", "/work/chef");
         let folder = rig.dir.path().to_str().unwrap().to_string();
         saved(&rig, "01cdx", "codex", false, true);
-        saved(&rig, "01acc", "claude", false, true);
+        let acc = saved(&rig, "01acc", "claude", false, true);
+        accounts::set_trust(rig.bridge.store(), "01acc", true, &[]).unwrap();
         saved(&rig, "01out", "claude", false, false);
         let problem = |h: Result<Hire>| match h.unwrap() {
             Hire::Problem { message, .. } => message,
@@ -1790,6 +1803,11 @@ mod tests {
         ));
         assert!(hire_t(&rig, &local, "eng1", &folder, "claude", Some("nope")).is_err());
         assert_eq!(rig.calls().iter().filter(|c| c[0] == "hire").count(), 0);
+        // Refused before anything changed: not even the folder's trust on the account that said yes.
+        let c: serde_json::Value = read_json(&Path::new(&acc).join(".claude.json"))
+            .unwrap()
+            .unwrap();
+        assert!(c.get("projects").is_none(), "{c}");
     }
 
     #[test]
