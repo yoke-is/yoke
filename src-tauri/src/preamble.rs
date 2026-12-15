@@ -100,8 +100,8 @@ const IMPROVING: &str = "- Keep improving is on for this project. End every tick
   the work order leaves them out. Keep a cook named improver in this project's
   kitchen (skip it if it exists) and a schedule named improve that checks every
   10 minutes and wakes the improver while a retro bead is ready and its last
-  ticket is finished. Run exactly this: it does nothing when that schedule is
-  there, and replaces an older improve schedule:
+  ticket is finished. Run exactly this: it does nothing when improve already runs
+  every 10 minutes, and replaces any other improve schedule:
   {{schedule}}
 ";
 
@@ -121,7 +121,7 @@ fn improve_schedule(folder: &str) -> String {
     format!(
         "s=$(kitchen schedule ls) && \
 {{ printf %s \"$s\" | jq -e 'any(.[]; .name == \"improve\" and .when == \"every 10m\")' >/dev/null || \
-{{ ! printf %s \"$s\" | jq -e 'any(.[]; .name == \"improve\")' >/dev/null || kitchen schedule rm improve; \
+{{ {{ ! printf %s \"$s\" | jq -e 'any(.[]; .name == \"improve\")' >/dev/null || kitchen schedule rm improve; }} && \
 kitchen schedule add improve --every 10m --to improver --cwd {} --run {}; }}; }}",
         sh_quote(folder),
         sh_quote(IMPROVE_CHECK)
