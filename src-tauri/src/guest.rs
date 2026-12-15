@@ -1020,10 +1020,7 @@ fn session(
                                 serde_json::from_str::<serde_json::Value>(&t).unwrap_or_default();
                             let admitted = v["admitted"].as_bool().unwrap_or(false);
                             greeted = true;
-                            // Not `role` (host, remote or guest): `access` is the room role.
-                            let access =
-                                v["access"].as_str().and_then(crate::room::RoomRole::parse);
-                            if lock().hello(admitted, v["host"].as_str(), access) {
+                            if lock().hello(admitted, v["host"].as_str(), hello_access(&v)) {
                                 sent.clear();
                             }
                             changed();
@@ -1330,6 +1327,13 @@ impl crate::stop::Halt for Guest {
             self.connect_saved();
         }
     }
+}
+
+/// The room role a relay hello names, in `access` (its `role` is host, remote or guest). A role
+/// this build doesn't know reads as Viewer; a hello that names none (an older relay) gives None.
+fn hello_access(v: &serde_json::Value) -> Option<crate::room::RoomRole> {
+    v.get("access")
+        .and_then(|a| serde_json::from_value(a.clone()).ok())
 }
 
 #[cfg(test)]
@@ -1709,6 +1713,21 @@ mod tests {
         g.queue_cursor(&at(Some("yoke-1/c1"), 1.0)).unwrap();
         g.disconnected();
         assert!(g.take_canvas_out().is_empty());
+    }
+
+    #[test]
+    fn a_role_this_build_doesnt_know_reads_as_viewer_and_no_role_as_unchanged() {
+        use crate::room::RoomRole;
+        let v = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
+        assert_eq!(
+            hello_access(&v(r#"{"access":"owner"}"#)),
+            Some(RoomRole::Owner)
+        );
+        assert_eq!(
+            hello_access(&v(r#"{"access":"editor"}"#)),
+            Some(RoomRole::Viewer)
+        );
+        assert_eq!(hello_access(&v(r#"{"role":"guest"}"#)), None);
     }
 
     #[test]
