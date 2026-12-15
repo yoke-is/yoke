@@ -32,6 +32,7 @@ pub mod instructions;
 pub mod kitchens;
 pub mod knightwatch;
 pub mod knightwatch_reviews;
+pub mod knightwatch_setup;
 pub mod limit_move;
 pub mod links;
 mod memory_credits;
@@ -105,6 +106,8 @@ const HOST_ONLY: &[&str] = &[
     "deploy_inspect",
     "knightwatch_settings",
     "set_knightwatch_mode",
+    "knightwatch_setup",
+    "install_knightwatch",
     "presence_state",
     "presence_set",
     "presence_configure",
@@ -1660,6 +1663,25 @@ async fn set_knightwatch_mode(
 ) -> R<knightwatch::Settings> {
     blocking(&b, move |b| {
         Ok(knightwatch::set_mode(b.store().dir(), &project, mode)?)
+    })
+    .await
+}
+
+/// Whether Knightwatch reviews can run on this Mac, or what still needs setting up.
+#[tauri::command]
+async fn knightwatch_setup(b: State<'_, Bridge>) -> R<knightwatch_setup::Setup> {
+    blocking(&b, move |b| {
+        Ok(knightwatch_setup::check_this_mac(b.store().dir())?)
+    })
+    .await
+}
+
+/// Download the pinned Knightwatch CLI into Yoke's data folder, then check setup again.
+#[tauri::command]
+async fn install_knightwatch(b: State<'_, Bridge>) -> R<knightwatch_setup::Setup> {
+    blocking(&b, move |b| {
+        knightwatch_setup::install(b.store().dir()).map_err(BridgeError::Failed)?;
+        Ok(knightwatch_setup::check_this_mac(b.store().dir())?)
     })
     .await
 }
@@ -3549,6 +3571,8 @@ pub fn run() {
             set_risk_levels,
             knightwatch_settings,
             set_knightwatch_mode,
+            knightwatch_setup,
+            install_knightwatch,
             set_replacements,
             set_bot_alias,
             set_sparkle,
