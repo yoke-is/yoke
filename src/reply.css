@@ -14,3 +14,7 @@
 .msg-menu .draft-label { margin: 4px 8px 2px; color: var(--ink-2); font-size: 11px; }
 .msg-menu .draft-more { margin: 4px 8px; font-size: 12px; }
 .msg-menu .draft-more > summary { cursor: pointer; color: var(--ink-2); }
+/* A quoted image: a small thumbnail with its label under it. */
+.reply-quote-media .message-media { margin: 6px 0 0; width: fit-content; }
+.reply-quote-media .message-image img, .reply-quote-media .message-image:not(.sized).loading img { width: auto; height: 64px; max-width: 160px; object-fit: contain; }
+.reply-quote-media .media-caption { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; }
