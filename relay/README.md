@@ -30,6 +30,11 @@ npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/orgs/*, /api/m
                                        # /api/credits*, /api/health and /join/* (see wrangler.toml)
 ```
 
+A merge to main that changes `relay/` deploys staging by itself (`.github/workflows/relay-staging.yml`),
+once the `relay-staging` environment holds a `CLOUDFLARE_API_TOKEN` that can deploy only the
+staging Worker. Until then that run skips with a notice and staging is deployed by hand as above.
+Production is never deployed from CI.
+
 After a staging deploy, check the sign-in page the way the app reaches it, through Clerk's authorize
 URL, not the bare `/sign-in` (it can render while the real flow lands elsewhere). From the repo root:
 `YOKE_CLERK_ISSUER=… YOKE_CLERK_CLIENT_ID=… node scripts/clerk-sign-in-e2e.mjs probe <profileDir> <shotPrefix>`.

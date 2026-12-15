@@ -1,0 +1,58 @@
+name: Relay staging deploy
+
+# Shipped 0.1.x apps talk to relay-staging.yoke.is, so a relay change merged to main goes live
+# there from main itself instead of waiting for someone to deploy by hand. Staging only: the deploy
+# is relay/package.json's deploy:staging (the top-level, staging Worker), never --env production,
+# and the token in the relay-staging environment can deploy only the staging Worker.
+on:
+  push:
+    branches: [main]
+    paths:
+      - relay/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deploy at a time, in merge order; a newer merge replaces one still waiting.
+concurrency:
+  group: relay-staging-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # A manual run from another branch would put that branch's relay on staging.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: relay-staging
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      # Optional: wrangler finds the account itself when the token may list accounts.
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - id: token
+        name: Check for the staging deploy token
+        run: |
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
+            echo "::notice title=Relay staging not deployed::The relay-staging environment has no CLOUDFLARE_API_TOKEN secret yet, so this merge was not deployed. Deploy by hand (relay/README.md) until it is set."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.token.outputs.ready == 'true'
+        uses: actions/checkout@v4
+      - if: steps.token.outputs.ready == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - if: steps.token.outputs.ready == 'true'
+        working-directory: relay
+        run: npm ci
+      - if: steps.token.outputs.ready == 'true'
+        working-directory: relay
+        run: npm run deploy:staging
+      # The health route doesn't name the commit; this only shows staging still answers.
+      - if: steps.token.outputs.ready == 'true'
+        name: Staging answers after the deploy
+        run: curl -fsS --retry 6 --retry-all-errors --retry-delay 5 https://relay-staging.yoke.is/api/health
