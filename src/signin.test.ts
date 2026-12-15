@@ -107,7 +107,7 @@ describe("sign-in", () => {
       const form = welcome(() => {}).querySelector("form")!;
       form.querySelector("textarea")!.value = link;
       form.dispatchEvent(new Event("submit", { cancelable: true }));
-      if (signInOverlay()) await signInFromStep("Sign in to join this room");
+      if (signInOverlay()) await signInFromStep("Sign in to join this project");
       await vi.waitFor(() => expect(calls()).toContain("guest_join"));
       await settle();
     };
@@ -129,7 +129,7 @@ describe("sign-in", () => {
     expect(form.querySelector("input[name=name]")).toBeNull();
     form.dispatchEvent(new Event("submit", { cancelable: true }));
     expect(calls()).not.toContain("guest_join");
-    await signInFromStep("Sign in to join this room");
+    await signInFromStep("Sign in to join this project");
     expect(app.call).toHaveBeenCalledWith("guest_join", { link: "https://yoke.is/join/r#k=x&i=y", name: "Ana Lee" });
   });
 
@@ -143,7 +143,7 @@ describe("sign-in", () => {
     app.call.mockImplementationOnce(async () => "yoke://join/b#k=x&i=z").mockImplementation(answer);
     await takeJoinLink();
     expect(form.querySelector("textarea")!.value).toBe("yoke://join/b#k=x&i=z");
-    await signInFromStep("Sign in to join this room");
+    await signInFromStep("Sign in to join this project");
     expect(app.call).toHaveBeenCalledWith("guest_join", { link: "https://yoke.is/join/a#k=x&i=y", name: "Ana Lee" });
     expect(calls().filter((c) => c === "guest_join")).toHaveLength(1);
   });
@@ -159,7 +159,7 @@ describe("sign-in", () => {
       const form = welcome(() => {}).querySelector("form")!;
       form.querySelector("textarea")!.value = "https://yoke.is/join/r#k=x&i=y";
       form.dispatchEvent(new Event("submit", { cancelable: true }));
-      await signInFromStep("Sign in to join this room");
+      await signInFromStep("Sign in to join this project");
       await settle();
       expect(app.call).toHaveBeenLastCalledWith("guest_join", { link: "https://yoke.is/join/r#k=x&i=y", name });
     }
@@ -315,8 +315,8 @@ it("shares after a sign-in that brought no organization, and never says to sign 
 });
 it("only a sign-in for sharing goes through the page that sets up project access", async () => {
   const signIns = () => app.call.mock.calls.filter((c) => c[0] === "auth_sign_in").map((c) => c[1]);
-  signedIn("join this room", () => {});
-  await signInFromStep("Sign in to join this room");
+  signedIn("join this project", () => {});
+  await signInFromStep("Sign in to join this project");
   expect(signIns()).toEqual([{ prepareOrganization: false }]);
 
   app.call.mockReset(); resetSignIn();

@@ -172,17 +172,17 @@ impl Redeem for RelayRedeem {
                     .unwrap_or_default();
                 return Err(match (code, err.as_str()) {
                     (400, "bad_name") => "That name can't be used. Use 1–40 characters, on one line, without brackets.".into(),
-                    (401, _) => "The room's relay didn't accept your sign-in. Sign out and sign in again.".into(),
+                    (401, _) => "Yoke's relay didn't accept your sign-in. Sign out and sign in again.".into(),
                     (403, "not_member") => "You aren't on the host's team yet. Ask the host to add the email you signed in with to their team, then open the link again.".into(),
-                    (409, _) => "This is your own room: open it from the project instead.".into(),
+                    (409, _) => "This is your own project: open it from your projects instead.".into(),
                     (503, _) => "Yoke's sign-in service can't be reached right now. Try again in a minute.".into(),
                     (403, _) => "This invite was already used, or isn't valid. Ask the host for a new link.".into(),
                     (410, _) => "This invite has expired. Ask the host for a new link.".into(),
-                    (404, "no_room") => "This room no longer exists. Ask the host for a new link.".into(),
+                    (404, "no_room") => "This project is no longer shared. Ask the host for a new link.".into(),
                     _ => format!("the relay answered {code} {err}"),
                 });
             }
-            Err(e) => return Err(format!("couldn't reach the room's relay ({e})")),
+            Err(e) => return Err(format!("couldn't reach Yoke's relay ({e})")),
         };
         match (v["member"].as_str(), v["name"].as_str()) {
             (Some(m), Some(n)) => Ok((m.into(), n.into())),
@@ -569,11 +569,11 @@ impl GuestRoom {
     /// Why nothing can be sent to a room this guest is out of.
     fn ended(&self) -> &'static str {
         if self.j.deleted {
-            "The host deleted this room."
+            "The host stopped sharing this project."
         } else if self.j.left_org {
             "You're no longer in the host's organization."
         } else {
-            "The host removed you from this room."
+            "The host removed you from this project."
         }
     }
 
@@ -598,7 +598,7 @@ impl GuestRoom {
             Err(e) => {
                 eprintln!("yoke: a {kind} frame couldn't be opened: {e}");
                 self.problem = Some(format!(
-                    "Messages in this room can't be opened: {e}. Ask the host for a new link."
+                    "Messages in this project can't be opened: {e}. Ask the host for a new link."
                 ));
                 None
             }
@@ -1107,7 +1107,7 @@ impl Guest {
     /// read is set aside first.
     pub fn choose_host(&self) -> Result<(), String> {
         if self.live.lock().unwrap().is_some() {
-            return Err("Leave the room first.".into());
+            return Err("Leave the project first.".into());
         }
         let saved = self.dir.join(FILE);
         if saved.exists() {
@@ -1177,10 +1177,12 @@ impl Guest {
 
     pub fn join(&self, link: &str, name: &str) -> Result<GuestView, String> {
         if self.mode() == Mode::Host {
-            return Err("This Yoke hosts projects; join a room from another Mac or user.".into());
+            return Err(
+                "This Yoke hosts projects; join a project from another Mac or user.".into(),
+            );
         }
         if self.live.lock().unwrap().is_some() {
-            return Err("Leave this room before joining another.".into());
+            return Err("Leave this project before joining another.".into());
         }
         let r = GuestRoom::join(
             &self.dir,
@@ -1215,7 +1217,7 @@ impl Guest {
     /// Run `f` on the joined room, if `id` names it.
     pub fn with<T>(&self, id: &str, f: impl FnOnce(&mut GuestRoom) -> T) -> Result<T, String> {
         let live = self.live.lock().unwrap();
-        let (room, _) = live.as_ref().ok_or("You haven't joined a room.")?;
+        let (room, _) = live.as_ref().ok_or("You haven't joined a project.")?;
         let mut r = room.lock().unwrap_or_else(|e| e.into_inner());
         if !id.is_empty() && r.j.room != id {
             return Err("not this room".into());
@@ -2481,13 +2483,13 @@ mod tests {
         let tok: crate::relay::Token = Arc::new(|| Ok("host-tok".into()));
         let (base, t) = http_once(
             403,
-            r#"{"error":"room_quota","message":"You've reached 50 rooms. Delete a room you no longer use to make a new one."}"#,
+            r#"{"error":"room_quota","message":"You've reached 50 shared projects. Stop sharing one you no longer use to share another."}"#,
         );
         let err = crate::relay::create(&base, &tok, "org_1").unwrap_err();
         t.join().unwrap();
         assert_eq!(
             err,
-            "You've reached 50 rooms. Delete a room you no longer use to make a new one."
+            "You've reached 50 shared projects. Stop sharing one you no longer use to share another."
         );
         // A relay that gives no words still gets plain ones.
         let (base, t) = http_once(403, r#"{"error":"room_quota"}"#);

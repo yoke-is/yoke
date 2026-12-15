@@ -1797,7 +1797,7 @@ describe("room quota", () => {
     const refused = await make(tok, org);
     expect(refused.status).toBe(403);
     expect(await refused.json()).toEqual({ error: "room_quota", message: ROOM_QUOTA_MESSAGE });
-    expect(ROOM_QUOTA_MESSAGE).toBe("You've reached 50 rooms. Delete a room you no longer use to make a new one.");
+    expect(ROOM_QUOTA_MESSAGE).toBe("You've reached 50 shared projects. Stop sharing one you no longer use to share another.");
   });
 
   it("counts rooms per account across orgs, and never counts control rooms", async () => {

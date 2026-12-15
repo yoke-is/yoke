@@ -52,10 +52,10 @@ fn saved(
 }
 
 /// The error `create` gives when a saved room exists but can't be read.
-pub const UNREADABLE: &str = "this project's saved room couldn't be read";
+pub const UNREADABLE: &str = "this project's saved sharing couldn't be read";
 /// The error `create` gives when a saved room is on a relay this app no longer uses.
 pub const UNTRUSTED: &str =
-    "this project's saved room is on a server Yoke no longer uses, so it can't reopen";
+    "this project's sharing is on a server Yoke no longer uses, so it can't reopen";
 
 /// A live room's state, outbox and online flag.
 type LiveHandles = (Arc<Mutex<HostRoom>>, Sender<Frame>, Arc<AtomicBool>);
