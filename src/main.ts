@@ -12,6 +12,7 @@ import { addForm } from "./components/addForm";
 import { agentsPanel } from "./components/agentsPanel";
 import { agentChatLogPanel, dropAgentChatLogs } from "./components/agentChatLogPanel";
 import { deployView } from "./components/deployView";
+import { shippedView } from "./components/shippedView";
 import { boardView } from "./components/boardView";
 import { leaveMemory, memoryView } from "./components/memoryView";
 import { chatView, dropScrollers, tickClocks } from "./components/chatView";
@@ -114,6 +115,7 @@ function draw(top: HTMLElement[]) {
       state.loaded ? button("Host setup", () => void startSetup(), "link") : null,
     );
   else if (state.view === "deploy" && state.role !== "guest") main = deployView(p);
+  else if (state.view === "shipped" && state.role !== "guest") main = shippedView(p);
   else if (state.view === "board") main = boardView(p);
   else if (state.view === "memory" && state.role !== "guest") main = memoryView(p);
   else main = chatView(p);
