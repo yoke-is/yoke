@@ -14,7 +14,7 @@ use crate::seal::{valid_id, RoomKey, Sender};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -294,7 +294,9 @@ pub trait Sous {
     /// The room's thread after collecting replies.
     fn thread(&self) -> Result<Vec<Event>, String>;
     fn beads(&self) -> Result<serde_json::Value, String>;
-    fn agents(&self) -> Result<serde_json::Value, String>;
+    /// The agents snapshot. `beads`: the ids of the beads read just before it, so a busy
+    /// agent's ticket can name its task by one of them.
+    fn agents(&self, beads: &BTreeSet<String>) -> Result<serde_json::Value, String>;
 }
 
 /// The relay's host-only routes. Removing a member or invite that is already
@@ -1533,6 +1535,11 @@ impl HostRoom {
         }
     }
 
+    /// How many thread events were already broadcast.
+    pub fn shown(&self) -> usize {
+        self.room.shown
+    }
+
     /// Thread events not yet broadcast, as `event` frames.
     pub fn broadcast(&mut self, events: &[Event]) -> Vec<Frame> {
         let from = self.room.shown.min(events.len());
@@ -1590,11 +1597,7 @@ impl HostRoom {
         let mut out = g.events.map(|e| self.broadcast(&e)).unwrap_or_default();
         for (kind, v) in g.snapshots {
             if kind == "beads" {
-                self.beads = v.as_array().map(|a| {
-                    a.iter()
-                        .filter_map(|b| b["id"].as_str().map(str::to_string))
-                        .collect()
-                });
+                self.beads = v.is_array().then(|| bead_ids(&v).into_iter().collect());
             }
             out.extend(self.snapshot(kind, &v));
         }
@@ -1614,6 +1617,27 @@ pub struct Gathered {
     snapshots: Vec<(&'static str, serde_json::Value)>,
 }
 
+impl Gathered {
+    /// Make the images in events from `from` on smaller where an event is too big for a frame
+    /// (`chat::shrink_images`). Slow, so it runs without the room locked; once `give_up` says
+    /// so it stops, and what is still too big gets `fit_event`'s notice.
+    pub fn shrink(&mut self, from: usize, give_up: &dyn Fn() -> bool) {
+        let size = |e: &Event| serde_json::to_string(e).map_or(usize::MAX, |s| s.len());
+        for e in self.events.iter_mut().flatten().skip(from) {
+            let excess = size(e).saturating_sub(MAX_PLAIN);
+            if let Event::Sent { text, .. }
+            | Event::Reply { text, .. }
+            | Event::Posted { text, .. }
+            | Event::Bot { text, .. } = e
+            {
+                if excess > 0 && !give_up() {
+                    *text = crate::chat::shrink_images(text, excess, give_up);
+                }
+            }
+        }
+    }
+}
+
 pub fn gather(sous: &dyn Sous, snapshots: bool) -> Gathered {
     let events = sous
         .thread()
@@ -1621,7 +1645,10 @@ pub fn gather(sous: &dyn Sous, snapshots: bool) -> Gathered {
         .ok();
     let mut snaps = Vec::new();
     if snapshots {
-        for (kind, v) in [("beads", sous.beads()), ("agents", sous.agents())] {
+        let beads = sous.beads();
+        let ids = beads.as_ref().map(bead_ids).unwrap_or_default();
+        let agents = sous.agents(&ids);
+        for (kind, v) in [("beads", beads), ("agents", agents)] {
             match v {
                 Ok(v) => snaps.push((kind, v)),
                 Err(e) => eprintln!("yoke: room {kind} snapshot: {e}"),
@@ -1736,6 +1763,8 @@ pub struct AppSous<'a> {
     pub bridge: &'a crate::bridge::KitchenBridge,
     pub threads: &'a crate::chat::Threads,
     pub project: String,
+    /// The first word of each active ticket, kept while the ticket is active.
+    pub tickets: std::sync::Mutex<TicketWords>,
 }
 
 impl AppSous<'_> {
@@ -1764,7 +1793,7 @@ impl Sous for AppSous<'_> {
         let list = crate::beads::list(self.bridge, &self.project()?).map_err(|e| e.to_string())?;
         serde_json::to_value(list).map_err(|e| e.to_string())
     }
-    fn agents(&self) -> Result<serde_json::Value, String> {
+    fn agents(&self, beads: &BTreeSet<String>) -> Result<serde_json::Value, String> {
         let p = self.project()?;
         let mut st = self.bridge.status(&p).map_err(|e| e.to_string())?;
         // Guests see whose agent each one is: the host's record, never a guest's say.
@@ -1772,8 +1801,87 @@ impl Sous for AppSous<'_> {
             crate::owners::current(self.bridge)
         })
         .map_err(|e| e.to_string())?;
-        Ok(shared_agents(st, &p.chief))
+        // The tickets stay the host's; only the task a ticket names leaves, by its id.
+        let active: Vec<&str> = st
+            .agents
+            .iter()
+            .filter_map(|a| a.active.as_deref())
+            .collect();
+        let mut words = self.tickets.lock().unwrap_or_else(|e| e.into_inner());
+        words.refresh(&active, || {
+            // With no Board to name a task from, there's nothing to read the tickets for.
+            if beads.is_empty() {
+                return Err(());
+            }
+            crate::agents::brief(self.bridge, &p)
+                .map(|b| b.tickets)
+                .map_err(|e| eprintln!("yoke: room agents' tickets: {e}"))
+        });
+        let tasks = task_beads(&st.agents, &words, beads);
+        drop(words);
+        Ok(shared_agents(st, &p.chief, &tasks))
     }
+}
+
+/// Each active ticket's first word, read from kitchen's brief once per ticket: a busy
+/// room asks again only while an active ticket's word isn't known (a new ticket, or one
+/// the brief didn't list yet), and a failed or partial read keeps the words already known.
+/// A ticket keeps its word while it stays active.
+#[derive(Default)]
+pub struct TicketWords(BTreeMap<String, String>);
+
+impl TicketWords {
+    fn refresh<E>(
+        &mut self,
+        active: &[&str],
+        read: impl FnOnce() -> Result<BTreeMap<String, String>, E>,
+    ) {
+        self.0.retain(|t, _| active.contains(&t.as_str()));
+        if active.iter().all(|t| self.0.contains_key(*t)) {
+            return;
+        }
+        let Ok(tickets) = read() else { return };
+        for t in active {
+            if let (false, Some(line)) = (self.0.contains_key(*t), tickets.get(*t)) {
+                self.0.insert((*t).to_string(), first_word(line));
+            }
+        }
+    }
+}
+
+/// The ids in a beads list.
+fn bead_ids(list: &serde_json::Value) -> BTreeSet<String> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|b| b["id"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// The id-like word a ticket starts with ("yoke-131: Build it" gives yoke-131). The UI's
+/// `leadingBead` (agentLogic.ts) reads the host's own panel the same way.
+fn first_word(ticket: &str) -> String {
+    let word: String = ticket
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .collect();
+    word.trim_end_matches('.').to_string()
+}
+
+/// Agent name to the bead its active ticket starts with, when that is one of `beads`.
+fn task_beads(
+    agents: &[crate::bridge::AgentState],
+    words: &TicketWords,
+    beads: &BTreeSet<String>,
+) -> BTreeMap<String, String> {
+    agents
+        .iter()
+        .filter_map(|a| {
+            let word = words.0.get(a.active.as_deref()?)?;
+            beads.contains(word).then(|| (a.name.clone(), word.clone()))
+        })
+        .collect()
 }
 
 /// The agents snapshot guests see. It holds nothing that changes while an
@@ -1781,7 +1889,12 @@ impl Sous for AppSous<'_> {
 /// relay's backlog stays room for the thread.
 /// Being away longer than the backlog (500 frames or 24 h) still loses what scrolled out.
 /// `chief` is what the host calls the project's Concierge ("" for the default name).
-fn shared_agents(mut st: crate::bridge::KitchenStatus, chief: &str) -> serde_json::Value {
+/// `tasks`: the bead each agent's ticket names, shown to guests as `task`.
+fn shared_agents(
+    mut st: crate::bridge::KitchenStatus,
+    chief: &str,
+    tasks: &BTreeMap<String, String>,
+) -> serde_json::Value {
     st.agents.iter_mut().for_each(|a| {
         a.active_seconds = None;
         // Only the host uses the account id to hide its own local attribution.
@@ -1790,6 +1903,14 @@ fn shared_agents(mut st: crate::bridge::KitchenStatus, chief: &str) -> serde_jso
         }
     });
     let mut v = serde_json::to_value(st).unwrap_or_default();
+    if let Some(list) = v["agents"].as_array_mut() {
+        for a in list {
+            let task = a["name"].as_str().and_then(|n| tasks.get(n)).cloned();
+            if let (Some(task), Some(o)) = (task, a.as_object_mut()) {
+                o.insert("task".into(), task.into());
+            }
+        }
+    }
     if let Some(o) = v.as_object_mut() {
         o.insert("chief".into(), chief.trim().into());
     }
@@ -1907,7 +2028,7 @@ pub(crate) mod tests {
         fn beads(&self) -> Result<serde_json::Value, String> {
             Ok(self.beads.borrow().clone())
         }
-        fn agents(&self) -> Result<serde_json::Value, String> {
+        fn agents(&self, _: &BTreeSet<String>) -> Result<serde_json::Value, String> {
             Ok(serde_json::json!({"agents": []}))
         }
     }
@@ -2131,8 +2252,8 @@ pub(crate) mod tests {
             kitchen_id: "k".into(),
             agents: vec![],
         };
-        assert_eq!(shared_agents(st(), " AD ")["chief"], "AD");
-        assert_eq!(shared_agents(st(), "")["chief"], "");
+        assert_eq!(shared_agents(st(), " AD ", &BTreeMap::new())["chief"], "AD");
+        assert_eq!(shared_agents(st(), "", &BTreeMap::new())["chief"], "");
     }
 
     #[test]
@@ -2149,10 +2270,118 @@ pub(crate) mod tests {
                 ..Default::default()
             }],
         };
-        let v = shared_agents(st, "");
+        let v = shared_agents(st, "", &BTreeMap::new());
         assert_eq!(v["agents"][0]["owner"]["name"], "DROdio");
         assert_eq!(v["agents"][0]["owner"]["this_mac"], false);
         assert!(v["agents"][0]["owner"].get("user_id").is_none());
+    }
+
+    fn words(tickets: &[(&str, &str)]) -> TicketWords {
+        let mut w = TicketWords::default();
+        let active: Vec<&str> = tickets.iter().map(|(t, _)| *t).collect();
+        w.refresh(&active, || {
+            Ok::<_, ()>(
+                tickets
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+            )
+        });
+        w
+    }
+
+    #[test]
+    fn guests_see_the_task_a_ticket_names_by_its_bead_id_and_nothing_else_of_the_ticket() {
+        let agent = |name: &str, active: Option<&str>| crate::bridge::AgentState {
+            name: name.into(),
+            state: "busy".into(),
+            active: active.map(str::to_string),
+            ..Default::default()
+        };
+        let st = crate::bridge::KitchenStatus {
+            kitchen_id: "k".into(),
+            agents: vec![
+                agent("app", Some("T1")),
+                agent("mock", Some("T2")),
+                agent("ops", Some("T3")),
+                agent("idle", None),
+            ],
+        };
+        let words = words(&[
+            ("T1", "yoke-7k2.4: Detect when speech starts and stops"),
+            (
+                "T2",
+                "Write the mock data for the board, secret plan inside",
+            ),
+            ("T3", "yoke-gone: a bead the board doesn't have"),
+        ]);
+        let beads: BTreeSet<String> = ["yoke-7k2.4", "yoke-7k2.7"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let tasks = task_beads(&st.agents, &words, &beads);
+        assert_eq!(
+            tasks.iter().collect::<Vec<_>>(),
+            vec![(&"app".to_string(), &"yoke-7k2.4".to_string())],
+            "only a bead id the board knows"
+        );
+        let v = shared_agents(st, "", &tasks);
+        assert_eq!(v["agents"][0]["task"], "yoke-7k2.4");
+        for i in 1..4 {
+            assert!(v["agents"][i].get("task").is_none());
+        }
+        let sent = v.to_string();
+        assert!(
+            !sent.contains("Detect when") && !sent.contains("secret"),
+            "no ticket text: {sent}"
+        );
+    }
+
+    #[test]
+    fn a_ticket_names_a_bead_only_by_a_whole_leading_id() {
+        assert_eq!(first_word("  yoke-131: Build it"), "yoke-131");
+        assert_eq!(first_word("yoke-131. Build it"), "yoke-131");
+        assert_eq!(first_word("yoke-131.2 — child"), "yoke-131.2");
+        assert_eq!(first_word("yoke-131.md has the plan"), "yoke-131.md");
+        assert_eq!(first_word("Fix yoke-131"), "Fix");
+        assert_eq!(first_word(""), "");
+    }
+
+    #[test]
+    fn the_brief_is_read_once_per_new_ticket_and_a_failed_read_keeps_what_is_known() {
+        let reads = std::cell::Cell::new(0);
+        let brief = |answer: Result<Vec<(&str, &str)>, ()>| {
+            reads.set(reads.get() + 1);
+            answer.map(|l| {
+                l.into_iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect()
+            })
+        };
+        let mut w = TicketWords::default();
+        w.refresh(&["T1"], || brief(Ok(vec![("T1", "yoke-1: a")])));
+        w.refresh(&["T1"], || brief(Ok(vec![])));
+        assert_eq!(reads.get(), 1, "a ticket already read isn't read again");
+        w.refresh(&["T1", "T2"], || brief(Err(())));
+        assert_eq!(reads.get(), 2);
+        assert_eq!(
+            w.0.get("T1").map(String::as_str),
+            Some("yoke-1"),
+            "kept through a failed read"
+        );
+        assert!(!w.0.contains_key("T2"), "asked again next time");
+        // The brief doesn't list T2 yet and leaves T1 out: T1 keeps its word, T2 is asked again.
+        w.refresh(&["T1", "T2"], || brief(Ok(vec![("T1", "changed")])));
+        assert_eq!(w.0.get("T1").map(String::as_str), Some("yoke-1"));
+        assert!(!w.0.contains_key("T2"));
+        w.refresh(&["T2"], || {
+            brief(Ok(vec![("T2", "yoke-2 next"), ("T1", "changed")]))
+        });
+        assert_eq!(reads.get(), 4);
+        assert_eq!(w.0.get("T2").map(String::as_str), Some("yoke-2"));
+        assert!(!w.0.contains_key("T1"), "a finished ticket is forgotten");
+        w.refresh(&[], || brief(Ok(vec![])));
+        assert_eq!(reads.get(), 4, "nothing active, nothing to read");
     }
 
     #[test]
@@ -2186,9 +2415,12 @@ pub(crate) mod tests {
                 agents: vec![a],
             }
         };
-        assert!(h.snapshot("agents", &shared_agents(busy(10), "")).is_some());
+        assert!(h
+            .snapshot("agents", &shared_agents(busy(10), "", &BTreeMap::new()))
+            .is_some());
         assert!(
-            h.snapshot("agents", &shared_agents(busy(70), "")).is_none(),
+            h.snapshot("agents", &shared_agents(busy(70), "", &BTreeMap::new()))
+                .is_none(),
             "only the clock moved"
         );
     }
@@ -2365,6 +2597,7 @@ pub(crate) mod tests {
             bridge: &rig.bridge,
             threads: &threads,
             project: p.id.clone(),
+            tickets: Default::default(),
         };
         let mut h = HostRoom::new(
             rig.bridge.store().dir(),
@@ -2794,6 +3027,92 @@ pub(crate) mod tests {
         };
         assert!(text.contains("[Image not shown: too large to share]"));
         assert!(!text.contains("base64,"));
+    }
+
+    #[test]
+    fn a_full_window_screenshot_reaches_the_room_smaller() {
+        use base64::Engine;
+        // A real 2400x1350 screenshot of the board: about 194 KB as a data URL.
+        let png = include_bytes!("../../test-fixtures/room-screenshot.png");
+        let data = base64::engine::general_purpose::STANDARD.encode(png);
+        let event = Event::Posted {
+            id: "M".into(),
+            at: 1,
+            file: "M.md".into(),
+            text: format!("Here is the board.\n\n![Board](data:image/png;base64,{data})\n\nDone."),
+        };
+        assert!(serde_json::to_string(&event).unwrap().len() > MAX_PLAIN);
+        let fitted = fit_event(shrunk(vec![event], &|| false).remove(0)).unwrap();
+        assert!(serde_json::to_string(&fitted).unwrap().len() <= MAX_PLAIN);
+        let Event::Posted { text, .. } = fitted else {
+            panic!("posted event");
+        };
+        assert!(
+            !text.contains("[Image not shown"),
+            "{}",
+            &text[..200.min(text.len())]
+        );
+        assert!(text.starts_with("Here is the board.\n\n![Board](data:image/"));
+        assert!(text.ends_with(")\n\nDone."));
+        let url = &text[text.find("data:").unwrap()..text.rfind(')').unwrap()];
+        let (w, h) = crate::chat::image_size(url).expect("a readable image");
+        assert!(w >= 1280 && w * 1350 / 2400 == h, "{w}x{h}");
+
+        // With text leaving it a few kilobytes, no size fits: the guest is told plainly.
+        let crowded = Event::Posted {
+            id: "N".into(),
+            at: 1,
+            file: "N.md".into(),
+            text: format!(
+                "{}\n\n![Board](data:image/png;base64,{data})",
+                "a".repeat(MAX_PLAIN - 5_000)
+            ),
+        };
+        let crowded = shrunk(vec![crowded], &|| false).remove(0);
+        let Event::Posted { text, .. } = fit_event(crowded).unwrap() else {
+            panic!("posted event");
+        };
+        assert!(text.ends_with("[Image not shown: too large to share]"));
+        assert!(!text.contains("base64,"));
+    }
+
+    /// `events` after `Gathered::shrink` from the first.
+    fn shrunk(events: Vec<Event>, give_up: &dyn Fn() -> bool) -> Vec<Event> {
+        let mut g = Gathered {
+            events: Some(events),
+            snapshots: Vec::new(),
+        };
+        g.shrink(0, give_up);
+        g.events.unwrap()
+    }
+
+    #[test]
+    fn shrinking_screenshots_stops_at_its_deadline_and_the_rest_get_the_notice() {
+        use base64::Engine;
+        let png = include_bytes!("../../test-fixtures/room-screenshot.png");
+        let data = base64::engine::general_purpose::STANDARD.encode(png);
+        let shot = |id: &str| Event::Posted {
+            id: id.into(),
+            at: 1,
+            file: format!("{id}.md"),
+            text: format!("![Board](data:image/png;base64,{data})"),
+        };
+        let events: Vec<Event> = ["A", "B", "C", "D", "E"].map(shot).into();
+        // A deadline already spent (or a stop already pressed) starts no conversion at all.
+        assert_eq!(shrunk(events.clone(), &|| true), events);
+        // One that runs out mid-batch cuts the conversion short.
+        let start = std::time::Instant::now();
+        let deadline = start + std::time::Duration::from_millis(150);
+        let out = shrunk(events, &|| std::time::Instant::now() >= deadline);
+        assert!(
+            start.elapsed() < std::time::Duration::from_millis(800),
+            "{:?}",
+            start.elapsed()
+        );
+        let Event::Posted { text, .. } = fit_event(out[4].clone()).unwrap() else {
+            panic!("posted event");
+        };
+        assert_eq!(text, "[Image not shown: too large to share]");
     }
 
     #[test]
