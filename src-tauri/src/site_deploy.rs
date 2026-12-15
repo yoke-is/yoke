@@ -232,6 +232,9 @@ fn takedown_reason(status: u16) -> String {
 fn reason(status: u16, error: &str, path: Option<&str>) -> String {
     match (status, error) {
         (401, _) => "Sign in to Yoke to deploy.".into(),
+        (403, "blocked") => {
+            "Deploys are switched off for this account. Ask for help at yoke.is/support.".into()
+        }
         (403, _) => "Deploys are open to invited people only for now.".into(),
         (503, _) => "Deploys are switched off right now. Try again later.".into(),
         (429, "daily_quota") => {
@@ -725,6 +728,10 @@ mod tests {
             (
                 ("403 Forbidden", r#"{"error":"not_allowed"}"#),
                 "Deploys are open to invited people only for now.",
+            ),
+            (
+                ("403 Forbidden", r#"{"error":"blocked"}"#),
+                "Deploys are switched off for this account. Ask for help at yoke.is/support.",
             ),
             (
                 ("503 Service Unavailable", r#"{"error":"deploys_off"}"#),

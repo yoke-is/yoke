@@ -10,6 +10,7 @@ import { closeCommandPalette } from "./commandPalette";
 import { escapeReport } from "./components/reportProblem";
 import { closeSidePanel } from "./components/sidePanel";
 import { escapeWhatsNew } from "./components/versionLabel";
+import { goBack } from "./nav";
 import { stop, stopAll } from "./stop";
 import { ariaKeys, glyphs, sheetRows, shortcut, shortcutFor, stepProject } from "./shortcutsLogic";
 
@@ -60,6 +61,7 @@ function dialog(kind: "bots" | "invite"): boolean {
 const ACTIONS: Record<string, () => boolean> = {
   settings: () => host({ kind: "settings" }) && replacePalette(),
   swarms: () => host({ kind: "kitchens" }),
+  back: goBack,
   "previous-project": () => step(-1),
   "next-project": () => step(1),
   chat: () => show("chat"),
@@ -158,6 +160,9 @@ export function installShortcuts(): () => void {
     if (e.isComposing) return;
     const s = shortcutFor(e);
     if (!s || s.id === "close-panel") return;
+    // In a field or the terminal, ⌘← moves the caret to the start of the line; behind a dialog or
+    // menu, nothing should move.
+    if (s.id === "back" && (editable(e.target) || shownPopup())) return;
     // A held key acts once; its repeats are swallowed only if that first press acted.
     if (e.repeat && !REPEATABLE.has(s.id)) return void (held === s.id && e.preventDefault());
     held = run(s.id, "key") ? s.id : null;

@@ -1,4 +1,5 @@
 import { allocationOverlay } from "./components/allocation";
+import { notePlace } from "./nav";
 import { limitBar, watchLimits } from "./components/limitBanner";
 import { installCommandPalette } from "./commandPalette";
 import { watchRelay, watchRooms } from "./room";
@@ -20,7 +21,7 @@ import { startAvailability } from "./availability";
 import { chat, loadBots, startPolling } from "./chat";
 import { noteSeen, watchBanners } from "./attention";
 import { chatTaskPanel, clearChatTask } from "./components/chatTaskPanel";
-import { stopBoard } from "./board";
+import { onBoardTask, stopBoard } from "./board";
 import { closeSettings, settingsView } from "./settings";
 import { cachedForm, dropForms } from "./components/forms";
 import { sidebar } from "./components/sidebar";
@@ -137,12 +138,14 @@ function draw(top: HTMLElement[]) {
     ...top,
     h("div", { class: `window${panel ? "" : " no-panel"}${side ? " side-open" : ""}${panel?.classList.contains("task-panel") ? " with-task-panel" : ""}` }, sidebar(), toolbar(), main, panel, paneHandle("side"), panel && !side && !panel.classList.contains("task-panel") ? paneHandle("panel") : null, liveOverlay(), state.mode.kind === "settings" ? null : dialogOverlay(), allocationOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()), reportModal(), shortcutSheet(), signInOverlay()),
   );
+  notePlace();
 }
 
 installCommandPalette();
 logUiErrors();
 onRender(render);
 installShortcuts();
+onBoardTask(notePlace);
 loadPanes();
 
 /** Start the window as a host or a guest; nothing reaches for tools before the mode is known. */

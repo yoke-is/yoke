@@ -2892,17 +2892,29 @@ async fn room_invite(
 
 /// The project room's reusable secret link for `role`: anyone who opens it joins with that
 /// role at once, until it is revoked. Made on first ask, the same link after (it carries the
-/// room key: show it, never log it).
+/// room key: show it, never log it). Its link names the project `name` for the join page.
 #[tauri::command]
-async fn room_link(r: RoomsState<'_>, id: String, role: String) -> R<room::LinkView> {
+async fn room_link(
+    r: RoomsState<'_>,
+    id: String,
+    role: String,
+    name: Option<String>,
+) -> R<room::LinkView> {
     let role = invite_role(Some(&role))?;
-    on_rooms(r, move |r| r.link(&id, role)).await
+    let name = name.unwrap_or_default();
+    on_rooms(r, move |r| r.link(&id, role).map(|v| v.named(&name))).await
 }
 
-/// The project room's reusable secret links, with how many people joined through each.
+/// The project room's reusable secret links, with how many people joined through each, each
+/// naming the project `name` for the join page.
 #[tauri::command]
-async fn room_links(r: RoomsState<'_>, id: String) -> R<Vec<room::LinkView>> {
-    on_rooms(r, move |r| r.links(&id)).await
+async fn room_links(r: RoomsState<'_>, id: String, name: Option<String>) -> R<Vec<room::LinkView>> {
+    let name = name.unwrap_or_default();
+    on_rooms(r, move |r| {
+        r.links(&id)
+            .map(|vs| vs.into_iter().map(|v| v.named(&name)).collect())
+    })
+    .await
 }
 
 /// Revoke one of the project room's secret links: nobody else joins through it.
@@ -4400,6 +4412,20 @@ mod tests {
         );
         assert!(super::stopped_refusal(true, "tts_stop").is_none());
         assert!(super::stopped_refusal(true, "tts_voices").is_none());
+    }
+
+    #[test]
+    fn while_stopped_the_host_can_still_cut_people_off_but_not_invite_them() {
+        for cmd in ["room_link_revoke", "room_delete", "room_links"] {
+            assert!(super::stopped_refusal(true, cmd).is_none(), "{cmd}");
+        }
+        for cmd in ["room_link", "room_invite", "room_invite_email"] {
+            assert_eq!(
+                super::stopped_refusal(true, cmd).unwrap().message,
+                "Everything is stopped. Resume to invite someone.",
+                "{cmd}"
+            );
+        }
     }
 
     #[test]

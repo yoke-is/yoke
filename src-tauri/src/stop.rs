@@ -1039,7 +1039,6 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("room_invite", "invite someone"),
     ("room_invite_email", "invite someone"),
     ("room_link", "invite someone"),
-    ("room_link_revoke", "manage sharing"),
     ("guest_join", "join a project"),
     ("voice_start", "use voice"),
     ("voice_prepare", "use voice"),
@@ -1242,9 +1241,11 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "voice_forget",
     "phone_devices",
     "phone_unpair",
-    // Listing rooms reads only; deleting one, like unpairing, only cuts people off.
+    // Listing rooms reads only; deleting one or revoking a link, like unpairing, only cuts
+    // people off.
     "room_owned",
     "room_delete",
+    "room_link_revoke",
     "env_undo_restore",
     "env_delete_replaced",
 ];

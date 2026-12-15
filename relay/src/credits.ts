@@ -352,7 +352,8 @@ export class CreditAccount extends DurableObject {
    * DEPLOYS_PER_DAY in the UTC `day`, and no project past LIVE_PREVIEWS live ones. The project
    * counts as live from here, so two deploys at once can't both take the last place; `was_live`
    * lets a failed upload put it back. A refused deploy isn't counted; one that fails at Cloudflare is. */
-  async reserveDeploy(project: string, day: string): Promise<{ ok: true; was_live: boolean } | { ok: false; error: "daily_quota" | "live_quota" }> {
+  async reserveDeploy(project: string, day: string): Promise<{ ok: true; was_live: boolean } | { ok: false; error: "blocked" | "daily_quota" | "live_quota" }> {
+    if (await this.ctx.storage.get<boolean>("deploys_blocked")) return { ok: false, error: "blocked" };
     const used = await this.ctx.storage.get<{ day: string; count: number }>("deploys_today");
     const count = used?.day === day ? used.count : 0;
     if (count >= DEPLOYS_PER_DAY) return { ok: false, error: "daily_quota" };
@@ -365,6 +366,21 @@ export class CreditAccount extends DurableObject {
 
   async isDeployLive(project: string): Promise<boolean> {
     return ((await this.ctx.storage.get<string[]>("deploys_live")) ?? []).includes(project);
+  }
+
+  /** The ids of this person's live projects. */
+  async liveDeploys(): Promise<string[]> {
+    return (await this.ctx.storage.get<string[]>("deploys_live")) ?? [];
+  }
+
+  /** Blocks (or unblocks) this person's deploys; a takedown still works while blocked. */
+  async setDeployBlocked(blocked: boolean): Promise<void> {
+    if (blocked) await this.ctx.storage.put("deploys_blocked", true);
+    else await this.ctx.storage.delete("deploys_blocked");
+  }
+
+  async deployBlocked(): Promise<boolean> {
+    return (await this.ctx.storage.get<boolean>("deploys_blocked")) === true;
   }
 
   /** Records whether `project`'s preview is live: false after a takedown or a failed first upload. */
