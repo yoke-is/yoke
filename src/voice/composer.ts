@@ -164,6 +164,27 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     else ghostDraft.replaceChildren(...runs.map((r) => (r.mark ? Object.assign(el("span", "vc-mark"), { textContent: r.text }) : r.text)));
   };
 
+  /** Backspace with the caret just after a pill, or inside it, takes the whole name away. */
+  const takePill = (): boolean => {
+    const caret = text.selectionStart;
+    if (!opts.marks || caret === null || caret !== text.selectionEnd) return false;
+    let start = 0;
+    for (const run of opts.marks(text.value)) {
+      const end = start + run.text.length;
+      if (run.mark && start < caret && caret <= end) {
+        text.setSelectionRange(start, end);
+        // Through the editing command where there is one, so Undo brings the name back.
+        if (!document.execCommand?.("delete")) {
+          text.setRangeText("", start, end, "start");
+          text.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        return true;
+      }
+      start = end;
+    }
+    return false;
+  };
+
   const onScreen = () => !opts.onlyOnScreen || root.isConnected;
   const inFront = () => !document.hidden && document.hasFocus() && onScreen();
   const controller = new VoiceController({
@@ -247,6 +268,10 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   });
   text.addEventListener("pointerdown", () => controller.gesture());
   text.addEventListener("keydown", (e) => {
+    if (e.key === "Backspace" && !e.isComposing && takePill()) {
+      e.preventDefault();
+      return;
+    }
     if (CARET_KEYS.has(e.key) || ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a")) controller.gesture();
     if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
     e.preventDefault();

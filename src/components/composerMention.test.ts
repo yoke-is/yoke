@@ -54,4 +54,35 @@ describe("@-mentions in the composer", () => {
     expect(marks()).toEqual(["@improver", "@reviewer18"]);
     expect(document.querySelector(".vc-ghost-draft")!.textContent).toBe(text.value);
   });
+  it("takes a whole pill away with one Backspace, and sends the words as typed", async () => {
+    const { composer } = await import("./composer");
+    const draw = () => document.body.replaceChildren(composer(p as never));
+    app.render.mockImplementation(draw);
+    draw();
+    const text = document.querySelector("textarea")!;
+    const type = (value: string, caret = value.length) => {
+      text.value = value;
+      text.selectionStart = text.selectionEnd = caret;
+      text.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    const backspace = () => text.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true }));
+    const marks = () => [...document.querySelectorAll(".vc-ghost-draft .vc-mark")].map((m) => m.textContent);
+    // Right after the pill, or with the caret inside it: the whole name goes.
+    type("ask @improver now", "ask @improver".length);
+    backspace();
+    expect(text.value).toBe("ask  now");
+    expect(text.selectionStart).toBe(4);
+    expect(marks()).toEqual([]);
+    type("@reviewer18 hi", 3);
+    backspace();
+    expect(text.value).toBe(" hi");
+    // Elsewhere Backspace is the box's own, one character at a time.
+    type("@improver hi", "@improver hi".length);
+    expect(backspace()).toBe(true);
+    expect(text.value).toBe("@improver hi");
+    type("@improver please look");
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(call.mock.calls.find(([cmd]) => cmd === "chat_send")?.[1]?.text).toBe("@improver please look");
+  });
 });
