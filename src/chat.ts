@@ -4,7 +4,7 @@ import { call, refreshProject, render, state, type GuestView } from "./app";
 import type { AgentRequestState } from "./agentRequestLogic";
 import { agentActionError, requestActions } from "./agentRequestLogic";
 import type { Project, UiError } from "./logic";
-import { sizeOf, beadMark, citedMessages, columnOf, lightCounts, needsYou, type Bead, type BeadMark, type Column } from "./boardLogic";
+import { sizeOf, beadMark, citedMessages, columnOf, lightCounts, needsYou, readBeadsAnswer, type Bead, type BeadMark, type BeadsAnswer, type Column } from "./boardLogic";
 import { claimsOf } from "./agentLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import { conciergeUp, continueHelp, GREETING, HELP, isBareHelp } from "./help";
@@ -95,6 +95,9 @@ const loadingBeads = new Set<string>();
 /** Asked for while a load ran (which may predate a new bead): load once more after. */
 const beadsAgain = new Set<string>();
 
+/** Each project's last list from bd and its version, so an unchanged one isn't sent again. */
+const heldBeads = new Map<string, { version: string | null; beads: Bead[] }>();
+
 export async function loadBeadIds(projectId: string, needsVerdict = false) {
   if (needsVerdict) chat.beadReadPending.add(projectId);
   if (loadingBeads.has(projectId)) {
@@ -103,7 +106,11 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
   }
   loadingBeads.add(projectId);
   try {
-    const beads = await call<Bead[]>("beads_list", { id: projectId });
+    const known = heldBeads.get(projectId)?.version ?? null;
+    const answer = readBeadsAnswer(await call<BeadsAnswer>("beads_list", { id: projectId, known: known ?? "" }), known);
+    const beads = answer.beads ?? heldBeads.get(projectId)?.beads;
+    if (!beads) throw new Error("The task list came back without its tasks.");
+    heldBeads.set(projectId, { version: answer.version, beads });
     // The Board opens from this list instead of waiting on bd again (a guest's is the host's).
     const where = state.role === "guest" ? undefined : state.projects.find((p) => p.id === projectId);
     if (where) keepList(where, beads);
@@ -112,6 +119,8 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
     const verdictReady = !beadsAgain.has(projectId) && chat.beadReadPending.delete(projectId);
     if (changed || verdictReady) render();
   } catch {
+    heldBeads.delete(projectId);
+    noted.delete(projectId);
     const where = state.projects.find((p) => p.id === projectId);
     if (where) forgetList(where);
     // No beads (yet): replies show plain ids. What a bead is doing now (counts, columns,
@@ -131,6 +140,9 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
  *  (which ids are beads, their columns, the counts its status light reads, who has which in
  *  progress, which messages they cite). */
 export function noteBeads(projectId: string, beads: Bead[]): boolean {
+  // The very list read last time (an unchanged poll hands it back): nothing to do.
+  if (noted.get(projectId) === beads) return false;
+  noted.set(projectId, beads);
   const byId = new Map(beads.map((b) => [b.id, b]));
   const columns = new Map(beads.map((b) => [b.id, columnOf(b, byId)]));
   const counts = lightCounts(beads);
@@ -176,6 +188,9 @@ export function noteBeads(projectId: string, beads: Bead[]): boolean {
   chat.inProgress.set(projectId, counts.inProgress);
   return !same;
 }
+
+/** The list each project's facts were last taken from. */
+const noted = new Map<string, Bead[]>();
 
 /** Drop the counts the project's status light reads; true if there were any. */
 function forgetLightFacts(projectId: string): boolean {
