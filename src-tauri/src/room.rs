@@ -1240,8 +1240,7 @@ fn fit_event(mut e: Event) -> Option<Event> {
     | Event::Posted { text, .. }
     | Event::Bot { text, .. } = &mut e
     {
-        *text =
-            crate::chat::text_with_image_notice(text, "[Image not shown: too large for this room]");
+        *text = crate::chat::text_with_image_notice(text, "[Image not shown: too large to share]");
     }
     if size(&e) <= MAX_PLAIN {
         return Some(e);
@@ -1253,7 +1252,7 @@ fn fit_event(mut e: Event) -> Option<Event> {
     } = &mut e
     {
         *context = None;
-        notes.push_str("\n\n[Its context was too long to share with the room.]");
+        notes.push_str("\n\n[Its context was too long to share.]");
     }
     let (Event::Sent { text, .. }
     | Event::Reply { text, .. }
@@ -1283,7 +1282,7 @@ fn fit_event(mut e: Event) -> Option<Event> {
     if size(&e) <= MAX_PLAIN {
         return Some(e);
     }
-    notes.insert_str(0, "\n\n[Cut here: too long to share with the room.]");
+    notes.insert_str(0, "\n\n[Cut here: too long to share.]");
     with_notes(&mut e, "", &notes);
     // What each character adds to the JSON, escaped.
     let mut room = MAX_PLAIN.checked_sub(size(&e))?;
@@ -2219,7 +2218,7 @@ pub(crate) mod tests {
             .open(Sender::Host, "event", "r1", out[0].body.as_deref().unwrap())
             .unwrap();
         assert!(
-            matches!(serde_json::from_slice(&plain).unwrap(), Event::Reply { text, .. } if text.ends_with("[Cut here: too long to share with the room.]"))
+            matches!(serde_json::from_slice(&plain).unwrap(), Event::Reply { text, .. } if text.ends_with("[Cut here: too long to share.]"))
         );
     }
 
@@ -2280,9 +2279,7 @@ pub(crate) mod tests {
         // Cut by its escaped size: as much kept as fits, not emptied.
         assert!(
             texts[0].0.starts_with("\"\n\u{1}")
-                && texts[0]
-                    .0
-                    .ends_with("[Cut here: too long to share with the room.]")
+                && texts[0].0.ends_with("[Cut here: too long to share.]")
         );
         assert!(texts[0].2 > MAX_PLAIN - 20, "nearly full: {}", texts[0].2);
         // A whole text keeps itself; only the context goes, and says so.
@@ -2310,7 +2307,7 @@ pub(crate) mod tests {
         let Event::Posted { text, .. } = fit_event(event).unwrap() else {
             panic!("posted event");
         };
-        assert!(text.contains("[Image not shown: too large for this room]"));
+        assert!(text.contains("[Image not shown: too large to share]"));
         assert!(!text.contains("base64,"));
     }
 

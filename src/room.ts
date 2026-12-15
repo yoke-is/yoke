@@ -235,8 +235,8 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
             " · ",
             button("Keep it", () => (closing.delete(p.id), render()), "link"),
           )
-        : button("Forget saved room…", () => (closing.add(p.id), render()), "link");
-    return h("div", { class: "room" }, r === undefined && !failedReads.has(p.id) ? "…" : tag(start, "Open a room so a guest can join this project"), note ? h("div", noteAttrs, note, " ", retryControl, " ", forget) : null);
+        : button("Forget saved sharing…", () => (closing.add(p.id), render()), "link");
+    return h("div", { class: "room" }, r === undefined && !failedReads.has(p.id) ? "…" : tag(start, "Share this project so a guest can join it"), note ? h("div", noteAttrs, note, " ", retryControl, " ", forget) : null);
   }
   const hold = h("input", { type: "checkbox" });
   hold.checked = r.hold;
@@ -250,12 +250,12 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
       "div",
       {},
       ...(r.cut_off
-        ? ["You're no longer in this room's organization, so guests can't reach it. Rejoin it, then reopen Yoke. · "]
+        ? ["You're no longer in this project's organization, so guests can't reach it. Rejoin it, then reopen Yoke. · "]
         : [
             r.online ? "Open · " : "Connecting… · ",
             rolePicker(p),
             " ",
-            tag(button("Copy invite link", () => signedIn(`share the ${p.name} project`, () => void invite(p, bead)), "link"), "Copy a single-use invite link to this room"),
+            tag(button("Copy invite link", () => signedIn(`share the ${p.name} project`, () => void invite(p, bead)), "link"), "Copy a single-use invite link to this project"),
             " · ",
             button("Check for guests", () => act(p, "refresh"), "link"),
             " · ",
@@ -265,11 +265,11 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
             "span",
             {},
             "Close it for good? Guests are removed and the link stops working. ",
-            button("Close room", () => (closing.delete(p.id), act(p, "close")), "link"),
+            button("Stop sharing", () => (closing.delete(p.id), act(p, "close")), "link"),
             " · ",
             button("Keep it", () => (closing.delete(p.id), render()), "link"),
           )
-        : tag(button("Close room…", () => (closing.add(p.id), render()), "link"), "Close this room: remove its guests and forget its key"),
+        : tag(button("Stop sharing…", () => (closing.add(p.id), render()), "link"), "Stop sharing this project: remove its guests and forget its key"),
     ),
     r.cut_off ? null : emailInvite(p, bead),
     h("label", {}, hold, " Hold guest messages for my approval"),
