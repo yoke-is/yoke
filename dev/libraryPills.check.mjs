@@ -72,7 +72,7 @@ try {
   await page.evaluate(async () => (await import('/src/app.ts')).setView('chat'));
   const gone = page.locator('.msg .lib-pill.gone').last();
   await gone.waitFor();
-  assert.equal((await gone.textContent()).trim(), 'Removed Library item');
+  assert.equal((await gone.textContent()).trim(), 'Not in this Library');
   assert.equal(await gone.evaluate((el) => el.tagName), 'SPAN');
   await page.screenshot({ path: `${out}/5-removed-pill.png` });
 
