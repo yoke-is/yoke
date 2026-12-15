@@ -14,6 +14,7 @@ import { deployView } from "./components/deployView";
 import { boardView } from "./components/boardView";
 import { leaveMemory, memoryView } from "./components/memoryView";
 import { chatView, dropScrollers, tickClocks } from "./components/chatView";
+import { chatHidden } from "./components/readAloudSwitch";
 import { composerShown, dropComposers } from "./components/composer";
 import { startAvailability } from "./availability";
 import { chat, loadBots, startPolling } from "./chat";
@@ -115,6 +116,8 @@ function draw(top: HTMLElement[]) {
   else if (state.view === "board") main = boardView(p);
   else if (state.view === "memory" && state.role !== "guest") main = memoryView(p);
   else main = chatView(p);
+  // Replies queued for reading aloud belong to the chat on screen; any other view drops them.
+  if (!main.classList.contains("chat")) chatHidden();
   // The open agent-to-agent chat log takes the right-hand column in any project view; a task
   // open beside Chat stays requested and comes back when the log closes.
   const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) : null;
