@@ -98,7 +98,7 @@ it("does not offer a sharing Retry for an identity refusal", async () => {
 it("tells a host out of the room's organization that it is offline for good, with no invite to copy", async () => {
   app.call.mockImplementation(async (cmd: string) => (cmd === "room_view" ? { ...openRoom, online: false, cut_off: true } : null));
   mount(project("cut-off"));
-  await vi.waitFor(() => expect(document.body.textContent).toContain("You're no longer in this room's organization"));
+  await vi.waitFor(() => expect(document.body.textContent).toContain("You're no longer in this project's organization"));
   expect(document.body.textContent).not.toContain("Connecting");
   expect(find("Copy invite link")).toBeUndefined();
 });
