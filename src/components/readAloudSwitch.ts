@@ -7,6 +7,7 @@ import { AI_OFF_NOTICE, CREDITS_UNREADABLE_NOTICE, NO_CREDITS_NOTICE, type AiSta
 import { button, h } from "../dom";
 import { onStop } from "../stopSignal";
 import type { Voice } from "../speech/player";
+import { withShortcut } from "../shortcuts";
 import { iconButton } from "./icons";
 import { aiStatusNow, onAiStatus, readStatus, say as announce, shared } from "./listenButton";
 
@@ -203,7 +204,7 @@ export function readAloudSwitch(): HTMLElement | null {
   if (state.role === "guest") return null;
   if (aiStatusNow() === undefined) void readStatus();
   // Kept across redraws so keyboard focus stays on it.
-  toggle ??= iconButton(Volume2, "Read aloud", () => void press(), "bar-icon read-aloud-toggle");
+  toggle ??= withShortcut(iconButton(Volume2, "Read aloud", () => void press(), "bar-icon read-aloud-toggle"), "read-aloud");
   paint();
   const settings = notice === AI_OFF_NOTICE || notice === NO_CREDITS_NOTICE ? button("Open Settings", () => (say(null), render(), setMode({ kind: "settings" })), "primary") : null;
   return h("span", { class: "read-aloud" }, toggle, notice ? h("span", { class: "read-aloud-notice" }, notice, settings) : null);

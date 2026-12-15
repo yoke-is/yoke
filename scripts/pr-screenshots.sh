@@ -29,10 +29,13 @@ trap 'rm -f "$index"' EXIT
 
 # Build on the branch's current tip; a rejected push means another run got there first.
 for attempt in 1 2 3; do
-  parent=
-  if git ls-remote --exit-code -q "$remote" "refs/heads/$branch" >/dev/null; then
+  # Take the tip's id from ls-remote, not FETCH_HEAD: any other fetch in this checkout rewrites
+  # FETCH_HEAD. If the tip moves before the fetch, the older id is still fetched (an ancestor)
+  # and the push below is rejected and retried.
+  parent=$(git ls-remote "$remote" "refs/heads/$branch" | cut -f1)
+  if [ -n "$parent" ]; then
     git fetch -q "$remote" "refs/heads/$branch"
-    parent=$(git rev-parse FETCH_HEAD)
+    git cat-file -e "$parent^{commit}"
   fi
   rm -f "$index"
   if [ -n "$parent" ]; then GIT_INDEX_FILE=$index git read-tree "$parent"; fi

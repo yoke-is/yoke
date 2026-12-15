@@ -70,6 +70,12 @@ const ACTIONS: Record<string, () => boolean> = {
   "new-project": () => host({ kind: "add" }),
   "add-agent": () => dialog("bots"),
   invite: () => dialog("invite"),
+  // Pressing the switch itself: it isn't drawn for a guest, and it checks credits and AI as a click does.
+  "read-aloud": () => {
+    const toggle = document.querySelector<HTMLButtonElement>(".read-aloud-toggle");
+    toggle?.click();
+    return !!toggle;
+  },
   "emergency-stop": () => {
     if (!stop.state || stop.state.stopped) return false;
     confirmEmergencyStop(() => void stopAll("button"));

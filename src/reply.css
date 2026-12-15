@@ -10,3 +10,7 @@
 .reply-quote .msg-pill { display: inline-flex; align-items: center; gap: 4px; color: var(--ink); }
 .msg.me:has(> .reply-quote) { flex-direction: column; align-items: flex-end; }
 .msg.me > .reply-quote { box-sizing: border-box; width: 70%; margin-bottom: 6px; }
+
+.msg-menu .draft-label { margin: 4px 8px 2px; color: var(--ink-2); font-size: 11px; }
+.msg-menu .draft-more { margin: 4px 8px; font-size: 12px; }
+.msg-menu .draft-more > summary { cursor: pointer; color: var(--ink-2); }
