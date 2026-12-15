@@ -968,8 +968,7 @@ mockIPC(async (cmd, args) => {
       const resting = (x: KitchenStatus["agents"][number]) => (suspended ? { ...x, state: "stopped" } : x);
       // `?limitpause`: kitchen's pause on a spend limit, as the 2026-12 one read, for the red banner.
       const limitPaused = (x: KitchenStatus["agents"][number]) => (params.has("limitpause") && !limitMoved && x.role !== "sous" ? { ...x, state: "paused", paused: "rate_limit: You've hit your monthly spend limit · your weekly limit resets 3pm" } : x);
-      // A project added here starts with only its Concierge.
-      const listed = remoteSample(a.id) ? remoteStatus.agents : String(a.id).startsWith("01MOCK") ? [...status.agents.filter((x) => x.role === "sous"), ...joined] : [...status.agents, ...joined];
+      const listed = remoteSample(a.id) ? remoteStatus.agents : [...status.agents, ...joined];
       return { ...(remoteSample(a.id) ? remoteStatus : status), agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(atPrompt).map(resting).map(limitPaused) };
     }
     case "has_beads":
