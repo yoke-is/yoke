@@ -45,10 +45,18 @@ grep -q '^::notice title=Relay staging not deployed::' <<<"$missing" && ok "no t
 present=$(run_check "token-value")
 grep -qx 'ready=true' <<<"$present" && ok "token set: deploys" || bad "token set didn't deploy: $present"
 grep -q 'token-value' <<<"$present" && bad "the step printed the token" || ok "the token isn't printed"
+# Only the check and the deploy step get the token: not the job, so not npm ci's install scripts.
+grep -q '^    env:$' <<<"$code" && bad "the job passes env to every step" || ok "no job-wide env"
+# Each step as one line, so a step's env can be checked wherever it sits in the step.
+flat=$(sed -n '/^    steps:$/,$p' <<<"$code" | awk '/^      - /{ if (s) print s; s = "" } { s = s " " $0 } END { print s }')
+grep 'run: npm ci' <<<"$flat" | grep -q 'secrets\.' && bad "npm ci gets a secret" || ok "npm ci gets no secret"
+[ "$(grep -c 'secrets.CLOUDFLARE_API_TOKEN' <<<"$code")" -eq 2 ] && ok "the token is named twice" || bad "the token is named $(grep -c 'secrets.CLOUDFLARE_API_TOKEN' <<<"$code") times"
 # Every deploy step waits on the check, so none runs without the token.
 body=$(sed -n '/^    steps:$/,$p' <<<"$code")
 steps=$(grep -c '^      - ' <<<"$body")
 gated=$(grep -c "^      - if: steps.token.outputs.ready == 'true'" <<<"$body")
+first=$(grep -m1 '^      - ' <<<"$body")
+[ "$first" = "      - id: token" ] && ok "the token check runs first" || bad "the first step is: $first"
 [ "$gated" -eq $((steps - 1)) ] && ok "every step after the check is gated ($gated)" || bad "$gated of $((steps - 1)) steps after the check are gated"
 
 exit $fail
