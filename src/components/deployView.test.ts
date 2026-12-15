@@ -2,11 +2,12 @@
 import { afterEach, expect, it, vi } from "vitest";
 vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn(), setView: vi.fn() }));
 vi.mock("../chat", () => ({ sendMessage: vi.fn() }));
-vi.mock("./sitePreview", () => ({ sitePreview: () => null, reloadPreview: vi.fn() }));
+vi.mock("./sitePreview", () => ({ sitePreview: vi.fn(() => null), reloadPreview: vi.fn() }));
 vi.mock("./starterCi", () => ({ starterCi: () => null, reloadCi: vi.fn() }));
 import { discoveryView, deployView, knightwatchSection } from "./deployView";
 import { call, render, setView } from "../app";
 import { sendMessage } from "../chat";
+import { sitePreview } from "./sitePreview";
 import type { Project } from "../logic";
 const project = { id: "search", name: "Search" } as Project;
 afterEach(() => vi.clearAllMocks());
@@ -17,6 +18,13 @@ it("keeps deployment candidates and errors separate from any live claim", () => 
  expect(view.textContent).toContain("Checks unavailable");
  expect(view.querySelector("pre")?.textContent).toBe("Run the internal release playbook.");
  expect(view.textContent).toContain("does not prove");
+});
+it("hands the head's checks to the preview, and none while nothing is loaded", () => {
+ const head_checks = { sha: "a".repeat(40), state: "failing" as const, failing: ["test"], pending: [] };
+ discoveryView(project, { loading: false, sending: false, sent: false, value: { repository: "hooli/search", methods: [], instructions: null, warnings: [], needs_instructions: false, head_checks } }, vi.fn());
+ expect(sitePreview).toHaveBeenLastCalledWith(project, head_checks);
+ discoveryView(project, { loading: true, sending: false, sent: false }, vi.fn());
+ expect(sitePreview).toHaveBeenLastCalledWith(project, undefined);
 });
 it("asks the project's Concierge once and switches to Chat only after sending succeeds", async () => {
  let resolve!: (v: boolean) => void;

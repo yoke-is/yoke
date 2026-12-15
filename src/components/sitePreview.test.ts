@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 vi.mock("../app", () => ({ call: vi.fn(), render: vi.fn() }));
-import { previewSection, reloadPreview, sitePreview } from "./sitePreview";
+import { checksNotice, previewSection, reloadPreview, sitePreview, type HeadChecks } from "./sitePreview";
 import { call, render } from "../app";
 import type { Project } from "../logic";
 afterEach(() => vi.clearAllMocks());
@@ -99,17 +99,17 @@ it("shows a failed read, and reads again when Refresh asks", async () => {
 });
 it("offers Roll back only with an earlier upload live, and Undo roll back right after one", () => {
   const live = { local: true, site: "dist", live: "https://ydp-1.yoke-is.workers.dev" };
-  expect(previewSection({ ...idle, value: { ...live, can_roll_back: false } }, vi.fn(), vi.fn(), vi.fn())!.querySelector(".deploy-roll-back")).toBeNull();
-  expect(previewSection({ ...idle, value: { ...live, live: null, can_roll_back: true } }, vi.fn(), vi.fn(), vi.fn())!.querySelector(".deploy-roll-back")).toBeNull();
+  expect(previewSection({ ...idle, value: { ...live, can_roll_back: false } }, vi.fn(), vi.fn(), null, vi.fn())!.querySelector(".deploy-roll-back")).toBeNull();
+  expect(previewSection({ ...idle, value: { ...live, live: null, can_roll_back: true } }, vi.fn(), vi.fn(), null, vi.fn())!.querySelector(".deploy-roll-back")).toBeNull();
   const back = vi.fn();
-  const view = previewSection({ ...idle, value: { ...live, can_roll_back: true } }, vi.fn(), vi.fn(), back)!;
+  const view = previewSection({ ...idle, value: { ...live, can_roll_back: true } }, vi.fn(), vi.fn(), null, back)!;
   const btn = view.querySelector<HTMLButtonElement>(".deploy-roll-back")!;
   expect(btn.textContent).toBe("Roll back");
   btn.click();
   expect(back).toHaveBeenCalledTimes(1);
-  const after = previewSection({ ...idle, value: { ...live, can_roll_back: true, history: [{ at: 2, project: "p", action: "roll_back", ok: true, url: live.live }] } }, vi.fn(), vi.fn(), vi.fn())!;
+  const after = previewSection({ ...idle, value: { ...live, can_roll_back: true, history: [{ at: 2, project: "p", action: "roll_back", ok: true, url: live.live }] } }, vi.fn(), vi.fn(), null, vi.fn())!;
   expect(after.querySelector(".deploy-roll-back")!.textContent).toBe("Undo roll back");
-  expect(previewSection({ ...idle, busy: "rolling_back", value: { ...live, can_roll_back: true } }, vi.fn(), vi.fn(), vi.fn())!.querySelector<HTMLButtonElement>(".deploy-roll-back")!.disabled).toBe(true);
+  expect(previewSection({ ...idle, busy: "rolling_back", value: { ...live, can_roll_back: true } }, vi.fn(), vi.fn(), null, vi.fn())!.querySelector<HTMLButtonElement>(".deploy-roll-back")!.disabled).toBe(true);
 });
 it("lists the project's deploys newest first, with who, which commit, when and where", () => {
   const at = Date.now() / 1000;
@@ -144,4 +144,29 @@ it("rolls back through the relay, keeps the address, and reads the new history",
   sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-roll-back")!.click();
   await vi.waitFor(() => expect(sitePreview(p)!.querySelector("[role=alert]")?.textContent).toBe("There's no earlier upload to roll back to."));
   expect(sitePreview(p)!.querySelector(".deploy-live")?.textContent, "a refused rollback leaves the preview as it was").toBe("ydp-5.yoke-is.workers.dev");
+});
+const sha = "0123456789abcdef0123456789abcdef01234567";
+const checks = (c: Partial<HeadChecks>): HeadChecks => ({ sha, state: "passing", failing: [], pending: [], ...c });
+it("warns next to Deploy when the head's checks are failing, and still lets it deploy", () => {
+  const deploy = vi.fn();
+  const view = previewSection({ ...idle, value: { local: true, site: "dist", live: null } }, deploy, vi.fn(), checks({ state: "failing", failing: ["test", "build"], pending: ["lint"] }))!;
+  const note = view.querySelector(".deploy-checks")!;
+  expect(note.textContent).toBe("Checks on 0123456 are failing: test, build. Still running: lint.");
+  expect(note.nextElementSibling!.querySelector(".deploy-site")).not.toBeNull();
+  const btn = view.querySelector<HTMLButtonElement>(".deploy-site")!;
+  expect(btn.disabled).toBe(false);
+  btn.click();
+  expect(deploy).toHaveBeenCalledTimes(1);
+});
+it("says pending checks are running, not failing, and says when no checks ran", () => {
+  expect(checksNotice(checks({ state: "pending", pending: ["build"] }))).toBe("Checks on 0123456 are still running: build.");
+  expect(checksNotice(checks({ state: "none" }))).toBe("No checks ran on this commit (0123456).");
+  expect(checksNotice(checks({ state: "unknown" }))).toBe("Couldn't read GitHub checks for 0123456.");
+  expect(checksNotice(checks({ state: "passing" }))).toBeNull();
+});
+it("shows no checks line when they pass, before they load, or when there's no site to deploy", () => {
+  const site = { local: true, site: "dist", live: null };
+  expect(previewSection({ ...idle, value: site }, vi.fn(), vi.fn(), checks({}))!.querySelector(".deploy-checks")).toBeNull();
+  expect(previewSection({ ...idle, value: site }, vi.fn(), vi.fn())!.querySelector(".deploy-checks")).toBeNull();
+  expect(previewSection({ ...idle, value: { ...site, site: null } }, vi.fn(), vi.fn(), checks({ state: "failing", failing: ["t"] }))!.querySelector(".deploy-checks")).toBeNull();
 });
