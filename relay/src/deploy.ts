@@ -13,6 +13,8 @@ export interface DeployEnv {
   CLOUDFLARE_DEPLOY_TOKEN?: string;
   /** Clerk user ids who may block a person's deploys (the kill switch), separated like the allowlist. */
   DEPLOY_ADMIN_USERS?: string;
+  /** Optional: a token with URL Scanner edit on that account. Set, each new preview is scanned. */
+  URL_SCAN_TOKEN?: string;
   /** Tests point this at a fake; production uses Cloudflare's API. */
   CLOUDFLARE_API_URL?: string;
 }
@@ -170,6 +172,27 @@ export async function parseBundle(body: unknown): Promise<Parsed> {
 
 class CloudflareError extends Error {}
 
+/** Asks Cloudflare's URL Scanner to scan a published preview, unlisted, and logs the scan's id so
+ * an operator can read its report. A refused or slow scan is only logged: it is a record for
+ * review, not a gate on publishing. */
+async function scanPreview(env: DeployEnv, url: string): Promise<void> {
+  if (!env.URL_SCAN_TOKEN) return;
+  const base = env.CLOUDFLARE_API_URL ?? "https://api.cloudflare.com/client/v4";
+  try {
+    const res = await fetch(`${base}/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/urlscanner/v2/scan`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${env.URL_SCAN_TOKEN}`, "content-type": "application/json" },
+      body: JSON.stringify({ url, visibility: "Unlisted" }),
+      signal: AbortSignal.timeout(5000),
+    });
+    const body = await res.json<{ uuid?: string }>().catch(() => null);
+    if (res.ok && body?.uuid) console.log("deploy scan submitted", JSON.stringify({ url, scan: body.uuid }));
+    else console.error("deploy scan refused", `HTTP ${res.status}`);
+  } catch (e) {
+    console.error("deploy scan failed", e instanceof Error ? e.name : "error");
+  }
+}
+
 /** One Cloudflare API call; its errors carry only Cloudflare's codes, never the token. */
 async function cf<T>(env: DeployEnv, path: string, init: RequestInit & { auth?: string }): Promise<T> {
   const base = env.CLOUDFLARE_API_URL ?? "https://api.cloudflare.com/client/v4";
@@ -287,6 +310,7 @@ export async function deploys(request: Request, env: Env, path: string): Promise
       await account.setDeployLive(project, false);
       return json({ error: "blocked" }, 403);
     }
+    await scanPreview(env, url);
     return json({ url }, 200);
   } catch (e) {
     console.error("deploy failed", e instanceof CloudflareError ? e.message : e);
