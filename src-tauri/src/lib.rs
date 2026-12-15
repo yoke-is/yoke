@@ -224,6 +224,7 @@ const HOST_ONLY: &[&str] = &[
     "tts_charge",
     "tts_voices",
     "tts_speak",
+    "tts_preview",
     "tts_stop",
     // Read-aloud voices are chosen in the host's agent menus.
     "voices_get",
@@ -3898,6 +3899,10 @@ mod tests {
                 "Everything is stopped. Resume to read a reply aloud."
             );
         }
+        assert_eq!(
+            super::stopped_refusal(true, "tts_preview").unwrap().message,
+            "Everything is stopped. Resume to preview a voice."
+        );
         assert!(super::stopped_refusal(true, "tts_stop").is_none());
         assert!(super::stopped_refusal(true, "tts_voices").is_none());
     }
@@ -3910,6 +3915,7 @@ mod tests {
         assert!(!guest_may("a_command_nobody_classified"));
         assert!(guest_may("chat_send"));
         assert!(guest_may("guest_join"));
+        assert!(!guest_may("tts_preview"));
     }
 
     #[test]
