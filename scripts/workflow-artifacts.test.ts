@@ -9,12 +9,18 @@ function steps(text: string): string[] {
   return text.split(/\n(?=\s*- [a-z-]+:)/);
 }
 
-it("names every failure upload per run attempt, so a re-run doesn't clash with the first upload", () => {
+// The artifact's name is the `name:` under `with:`, not the step's own name.
+function artifactName(step: string): string {
+  const inputs = step.split(/^\s*with:\s*$/m)[1] ?? "";
+  return inputs.match(/^\s*name:\s*(.+)$/m)?.[1] ?? "(no name)";
+}
+
+it("names each upload that runs on failure per run attempt, so a re-run doesn't clash with the first upload", () => {
   const clashing: string[] = [];
   for (const file of readdirSync(dir).filter((f) => /\.ya?ml$/.test(f))) {
     for (const step of steps(readFileSync(dir + file, "utf8"))) {
-      if (!step.includes("actions/upload-artifact") || !/if:\s*failure\(\)/.test(step)) continue;
-      const name = step.match(/^\s*name:\s*(.+)$/m)?.[1] ?? "";
+      if (!step.includes("actions/upload-artifact") || !/^\s*if:.*\bfailure\(\)/m.test(step)) continue;
+      const name = artifactName(step);
       if (!name.includes("github.run_attempt")) clashing.push(`${file}: ${name}`);
     }
   }
