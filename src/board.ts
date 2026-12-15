@@ -42,10 +42,12 @@ import {
   undoRankWrites,
   priorityLabel,
   sameBeads,
+  readBeadsAnswer,
   plainLabels,
   sizeOf,
   toggleFilter,
   type Bead,
+  type BeadsAnswer,
   type BeadDetail,
   type Column,
   type EpicSummary,
@@ -68,7 +70,7 @@ import { parseMarkdown, type Inline } from "./markdown";
 import { messageImage } from "./components/messageImage";
 import { messageReferences } from "./components/messageReference";
 import { memoryReferences } from "./components/memoryReference";
-import { decorateMessageReferences } from "./components/messageReference";
+import { decorateMessageReferences, messagePill } from "./components/messageReference";
 import { taskMedia, type TaskMedia } from "./taskMediaLogic";
 import { pageSummary } from "./pageMediaLogic";
 import { connectionsRunning } from "./stopSignal";
@@ -188,6 +190,8 @@ class Board {
   private posting = false;
   /** Priorities set here and not yet settled by bd: a poll that ran before can't undo them. */
   private pending = new Map<string, number>();
+  /** bd's last list as it came, and its version: a poll that finds it unchanged reads it again. */
+  private listed: { version: string | null; beads: Bead[] } | null = null;
   /** The open rank menu: whose, and where in the board it sits. */
   private rankMenu: { id: string; top: number; left: number } | null = null;
   /** Epic ranks being written: shown over polls until the writes finish. */
@@ -262,10 +266,19 @@ class Board {
     this.inflight = token;
     const gen = this.generation;
     try {
-      const beads = (await this.call<Bead[]>("beads_list", { id: this.project.id })).map((b) => this.withPending(b));
+      const known = this.listed?.version ?? null;
+      const answer = readBeadsAnswer(await this.call<BeadsAnswer>("beads_list", { id: this.project.id, known: known ?? "" }), known);
       if (this.stopped || gen !== this.generation) return;
+      // Unchanged: the list already held, taken as if it had come again.
+      const listed = answer.beads ?? this.listed?.beads;
+      if (!listed) throw new Error("The task list came back without its tasks.");
+      this.listed = { version: answer.version, beads: listed };
+      let beads = listed.map((b) => this.withPending(b));
+      const same = sameBeads(this.beads, beads);
+      // The array already shown, kept: whoever reads it next (the chat) sees nothing changed.
+      if (same && this.beads) beads = this.beads;
       // An agent moving between cards redraws them too, not only a change in bd.
-      const changed = !sameBeads(this.beads, beads) || this.stale || this.error !== null || workersKey(this.workers()) !== this.onCardsKey || (!!this.detail && this.startReason() !== this.drawnStartReason);
+      const changed = !same || this.stale || this.error !== null || workersKey(this.workers()) !== this.onCardsKey || (!!this.detail && this.startReason() !== this.drawnStartReason);
       this.beads = beads;
       if (!this.room) keepList(this.project, beads);
       this.stale = false;
@@ -281,6 +294,7 @@ class Board {
       const err = asUiError(e);
       // A list bd can't confirm isn't offered to the next board either.
       forgetList(this.project);
+      this.listed = null;
       this.stale = false;
       const same = this.error !== null && this.error.kind === err.kind && this.error.message === err.message;
       this.error = err;
@@ -313,6 +327,7 @@ class Board {
     this.hostCanvases.delete(id);
     this.detail = { id, data: null };
     this.focusDrawer = true;
+    taskMoved();
     // A guest's card is drawn from the snapshot as it is at each render.
     if (this.room) return this.render();
     void this.loadPeople();
@@ -480,6 +495,14 @@ class Board {
     return bead ? { bead, comments: [] } : { kind: "failed", message: "This task isn't in what the host has shared." };
   }
 
+  get openTask(): string | null {
+    return this.detail?.id ?? null;
+  }
+
+  closeTask(): Promise<boolean> {
+    return this.detail ? this.close() : Promise.resolve(true);
+  }
+
   /** False when the canvas couldn't save, so the panel stays open. */
   private async close(): Promise<boolean> {
     if (!(await this.closeCanvas())) return false;
@@ -487,6 +510,7 @@ class Board {
     this.draft = "";
     this.render();
     this.presentation?.close();
+    taskMoved();
     return true;
   }
 
@@ -560,7 +584,7 @@ class Board {
     if (id === null || !beads.length) return;
     landing = null;
     if (!beads.some((b) => b.id === id)) return;
-    if (this.room) this.landingCanvas = id;
+    if (this.room && landingInvite) this.landingCanvas = id;
     void this.open(id);
   }
 
@@ -1482,8 +1506,9 @@ class Board {
           { class: "mentions-list" },
           ...found.map((m) => {
             const expanded = this.expandedMentions.has(m.key);
-            const jump = h("button", { type: "button", class: "mention-jump", "data-msg": m.key, title: "Show in chat", "aria-label": `Show ${m.who}'s message in chat` }, "msg");
-            jump.addEventListener("click", () => this.links.show(m.key));
+            const jump = messagePill(m.key, (key) => this.links.show(key));
+            jump.classList.add("mention-jump");
+            jump.dataset.msg = m.key;
             const snippet = h("span", { class: "snippet" }, ...pills(m.parts));
             const bodyId = `mention-${encodeURIComponent(id)}-${encodeURIComponent(m.key)}`;
             const item = h("button", { type: "button", class: "mention-expand", "data-msg": m.key, "aria-expanded": String(expanded), "aria-label": `Message from ${m.who}: ${snippet.textContent}`, "aria-controls": bodyId }, snippet);
@@ -1640,6 +1665,7 @@ class Board {
         if (ok) {
           this.error = null;
           this.beads = undefined;
+          this.listed = null;
           forgetList(this.project);
           this.generation += 1;
           // The stale poll's result is dropped; let a fresh one start now.
@@ -1663,11 +1689,30 @@ function when(iso: string): string {
 }
 
 let current: Board | null = null;
-/** The card the next board to list its beads opens on: from an invite link's `b=`. */
+/** The card the next board to list its beads opens on: from an invite link's `b=`, or ⌘← going back to it. */
 let landing: string | null = null;
+/** Whether `landing` came from an invite, whose canvas opens with the card. */
+let landingInvite = false;
 
-export function landOn(bead: string) {
+export function landOn(bead: string, invite = true) {
   landing = bead;
+  landingInvite = invite;
+}
+
+let taskMoved: () => void = () => {};
+/** Tell `fn` when the shown board opens or closes a card (⌘← records it as a place). */
+export function onBoardTask(fn: () => void) {
+  taskMoved = fn;
+}
+
+/** The card open on the shown board, for `project`. */
+export function boardTask(project: string): string | null {
+  return current?.project.id === project ? current.openTask : null;
+}
+
+/** Close the shown board's card, as its X does. */
+export function closeBoardTask() {
+  void current?.closeTask();
 }
 
 function sameMentions(found: BeadMention[], drawn: BeadMention[]): boolean {

@@ -67,7 +67,10 @@ it("stops the previous frame before a delayed reload",async()=>{
 
 it("returns a task's page to its exact source message",()=>{
  const show=vi.fn();const root=pagePreview({...page,source:{task:"task-1",message:"m1#2",author:"Sam"}},{...access(),show});document.body.append(root);
- expect(root.textContent).toContain("From Sam");action(root,"Show source message").click();expect(show).toHaveBeenCalledWith("m1#2");
+ expect(root.textContent).toContain("From Sam");
+ const source=root.querySelector<HTMLButtonElement>(".msg-pill")!;
+ expect(source).not.toBeNull();expect(source.textContent).toBe("msg-m1");
+ source.click();expect(show).toHaveBeenCalledWith("m1#2");
 });
 
 it("restores the conversation's scroll after expanded content leaves normal flow",()=>{

@@ -72,6 +72,7 @@ pub mod speech;
 #[cfg(feature = "voice")]
 mod speech_meter;
 pub mod spend;
+pub mod starter_ci;
 pub mod stop;
 pub mod store;
 pub mod team;
@@ -110,10 +111,16 @@ const HOST_ONLY: &[&str] = &[
     "site_deploy_state",
     "site_deploy",
     "site_take_down",
+    "site_roll_back",
+    "starter_ci_state",
+    "starter_ci_open",
+    "starter_ci_close",
     "knightwatch_settings",
     "set_knightwatch_mode",
     "knightwatch_setup",
     "install_knightwatch",
+    "knightwatch_pulls",
+    "knightwatch_review",
     "presence_state",
     "presence_set",
     "presence_configure",
@@ -295,6 +302,9 @@ const GUEST_SAFE: &[&str] = &[
     "guest_view",
     "guest_leave",
     "guest_dismiss",
+    // An Owner guest asks the host's app; the host's app checks the role and does it.
+    "guest_invite",
+    "guest_members",
     "guest_canvas_take",
     "guest_canvas_send",
     "guest_canvas_ask",
@@ -783,6 +793,42 @@ fn guest_dismiss(g: GuestState<'_>, msg: String) -> R<()> {
     from_room(g.with("", |r| r.dismiss(&msg)))
 }
 
+/// An Owner guest's invite link for `role`, made by the host's app (it carries the room key:
+/// show it, never log it).
+#[tauri::command]
+async fn guest_invite(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    name: String,
+    role: Option<String>,
+) -> R<String> {
+    let role = invite_role(role.as_deref())?;
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| from_room(g.invite(role, &name))).await
+}
+
+/// An Owner guest lists the room's members (`act` "list"), or asks the host's app to admit or
+/// remove `member`; the members as the host knows them after it.
+#[tauri::command]
+async fn guest_members(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    act: String,
+    member: Option<String>,
+) -> R<Vec<room::Member>> {
+    let member = member.unwrap_or_default();
+    let ask = match act.as_str() {
+        "list" => room::OwnerAsk::Members,
+        "admit" => room::OwnerAsk::Admit { member },
+        "remove" => room::OwnerAsk::Remove { member },
+        other => {
+            return Err(BridgeError::Invalid(format!("unknown members action {other:?}")).into())
+        }
+    };
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| from_room(g.members(ask))).await
+}
+
 #[tauri::command]
 async fn add_project(
     b: State<'_, Bridge>,
@@ -887,8 +933,9 @@ async fn deploy_inspect(b: State<'_, Bridge>, id: String) -> R<deploy::Discovery
     .await
 }
 
-/// What the Deploy tab shows for a project's preview: whether it has a site, its live URL, and
-/// the files that preview left out because they look private.
+/// What the Deploy tab shows for a project's preview: whether it has a site, its live URL, the
+/// files that preview left out because they look private, its history, and whether Roll back
+/// has an earlier upload to go to.
 #[derive(serde::Serialize)]
 struct SiteState {
     local: bool,
@@ -898,6 +945,8 @@ struct SiteState {
     /// The relay's billing for the preview: its price, and whether it is paused (`pack_at`).
     /// None while everything is stopped, for a project on another Mac, or when the relay can't say.
     pack: Option<site_deploy::Pack>,
+    history: Vec<site_deploy::Entry>,
+    can_roll_back: bool,
 }
 
 #[tauri::command]
@@ -929,6 +978,8 @@ async fn site_deploy_state(
             live: live.as_ref().and_then(|e| e.url.clone()),
             skipped: live.map(|e| e.skipped).unwrap_or_default(),
             pack,
+            history: site_deploy::history(b.store(), &id),
+            can_roll_back: site_deploy::can_roll_back(b.store(), &id),
         })
     })
     .await
@@ -957,10 +1008,140 @@ async fn site_deploy(
                 &|| stop.is_stopped(),
             )
         };
-        Ok(site_deploy::log(
+        let who = site_deploy::Who {
+            by: deployer(),
+            commit: site_deploy::commit_of(std::path::Path::new(&p.folder)),
+        };
+        Ok(site_deploy::log_by(
             b.store(),
             &id,
             "deploy",
+            &outcome,
+            limit_move::now_secs(),
+            &who,
+        ))
+    })
+    .await
+}
+
+/// The signed-in person's name (or email) for the deploy history; `None` when it can't be read.
+fn deployer() -> Option<String> {
+    let p = auth::person().ok().flatten()?;
+    Some(if p.name.trim().is_empty() {
+        p.email
+    } else {
+        p.name
+    })
+    .filter(|n| !n.is_empty())
+}
+
+/// Re-point a project's preview to the upload before the live one. Rolling back again undoes it.
+#[tauri::command]
+async fn site_roll_back(b: State<'_, Bridge>, id: String) -> R<site_deploy::Entry> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        let outcome = site_deploy::roll_back_at(&relay::base(), &relay::clerk_token(), &id);
+        let who = site_deploy::Who {
+            by: deployer(),
+            commit: None,
+        };
+        Ok(site_deploy::log_by(
+            b.store(),
+            &id,
+            "roll_back",
+            &outcome,
+            limit_move::now_secs(),
+            &who,
+        ))
+    })
+    .await
+}
+
+/// What Add CI would write into the project's repo (the whole file, shown before anything is
+/// sent), or why it can't, plus the starter-CI pull request Yoke opened and hasn't closed.
+#[derive(serde::Serialize)]
+struct CiState {
+    plan: Option<starter_ci::Plan>,
+    reason: Option<String>,
+    pending: Option<starter_ci::Entry>,
+}
+
+#[tauri::command]
+async fn starter_ci_state(b: State<'_, Bridge>, id: String) -> R<CiState> {
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        let gh = starter_ci::gh_on(b, &p);
+        let mut pending = starter_ci::pending(b.store(), &id);
+        // A pull request merged or closed on GitHub isn't Yoke's to show as open any more.
+        if let Some(starter_ci::Entry {
+            repo: Some(repo),
+            pr: Some(pr),
+            ..
+        }) = &pending
+        {
+            if let Some(done) = starter_ci::settled(&gh, repo, *pr) {
+                let action = match done {
+                    starter_ci::Outcome::Merged { .. } => "merged",
+                    _ => "closed",
+                };
+                starter_ci::log(b.store(), &id, action, &done, limit_move::now_secs());
+                pending = None;
+            }
+        }
+        let planned =
+            starter_ci::read_project(b, &p).and_then(|f| starter_ci::plan_on_github(&gh, &f));
+        let (plan, reason) = match planned {
+            Ok(plan) => (Some(plan), None),
+            Err(reason) => (None, Some(reason)),
+        };
+        Ok(CiState {
+            plan,
+            reason,
+            pending,
+        })
+    })
+    .await
+}
+
+/// Open the starter-CI pull request, only with the file whose digest the person was shown.
+#[tauri::command]
+async fn starter_ci_open(b: State<'_, Bridge>, id: String, digest: String) -> R<starter_ci::Entry> {
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        let outcome = match starter_ci::read_project(b, &p).and_then(|f| f.plan()) {
+            Ok(plan) => starter_ci::open(&starter_ci::gh_on(b, &p), &plan, &digest),
+            Err(reason) => starter_ci::Outcome::Refused { reason },
+        };
+        Ok(starter_ci::log(
+            b.store(),
+            &id,
+            "open",
+            &outcome,
+            limit_move::now_secs(),
+        ))
+    })
+    .await
+}
+
+/// Close the starter-CI pull request Yoke opened, and delete its branch: the undo for Add CI.
+#[tauri::command]
+async fn starter_ci_close(b: State<'_, Bridge>, id: String) -> R<starter_ci::Entry> {
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        let outcome = match starter_ci::pending(b.store(), &id) {
+            Some(starter_ci::Entry {
+                repo: Some(repo),
+                pr: Some(pr),
+                ..
+            }) => starter_ci::close(&starter_ci::gh_on(b, &p), &repo, pr),
+            _ => starter_ci::Outcome::Refused {
+                reason: "Yoke has no open starter-CI pull request for this project.".into(),
+            },
+        };
+        Ok(starter_ci::log(
+            b.store(),
+            &id,
+            "close",
             &outcome,
             limit_move::now_secs(),
         ))
@@ -1441,15 +1622,30 @@ async fn chat_outbox(
 }
 
 #[tauri::command]
-async fn beads_list(b: State<'_, Bridge>, g: GuestState<'_>, id: String) -> R<serde_json::Value> {
+async fn beads_list(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    known: Option<String>,
+) -> R<serde_json::Value> {
+    // A guest's list comes from the host's snapshot: always the whole list.
     if g.mode() != guest::Mode::Host {
         return from_room(g.with(&id, |r| r.beads()));
     }
     blocking(&b, move |b| {
-        Ok(
-            serde_json::to_value(beads::list(b, &b.store().get_project(&id)?)?)
-                .map_err(std::io::Error::other)?,
-        )
+        let project = b.store().get_project(&id)?;
+        // Without `known` the answer is the list itself, as it always was.
+        let Some(known) = known else {
+            return Ok(
+                serde_json::to_value(beads::list(b, &project)?).map_err(std::io::Error::other)?
+            );
+        };
+        let (version, beads) = beads::list_since(b, &project, Some(&known))?;
+        let mut answer = serde_json::json!({ "version": version });
+        if let Some(beads) = beads {
+            answer["beads"] = serde_json::to_value(beads).map_err(std::io::Error::other)?;
+        }
+        Ok(answer)
     })
     .await
 }
@@ -1813,6 +2009,57 @@ async fn install_knightwatch(b: State<'_, Bridge>) -> R<knightwatch_setup::Setup
     blocking(&b, move |b| {
         knightwatch_setup::install(b.store().dir()).map_err(BridgeError::Failed)?;
         Ok(knightwatch_setup::check_this_mac(b.store().dir())?)
+    })
+    .await
+}
+
+/// The project's open PRs and what Knightwatch is doing with each; None when the project has
+/// no GitHub.com origin on this Mac.
+#[tauri::command]
+async fn knightwatch_pulls(
+    b: State<'_, Bridge>,
+    runner: State<'_, Arc<knightwatch_runner::Runner>>,
+    id: String,
+) -> R<Option<knightwatch_runner::Pulls>> {
+    let runner = Arc::clone(runner.inner());
+    blocking(&b, move |b| {
+        let live = knightwatch_runner::Live {
+            bridge: b,
+            paused: &|| false,
+        };
+        Ok(runner.pulls(&live, &id).map_err(BridgeError::Failed)?)
+    })
+    .await
+}
+
+/// Review one open PR because the person asked, on their own Claude Code and Codex plans.
+#[tauri::command]
+async fn knightwatch_review(
+    b: State<'_, Bridge>,
+    runner: State<'_, Arc<knightwatch_runner::Runner>>,
+    stop: State<'_, Arc<stop::Stop>>,
+    id: String,
+    pr: u64,
+) -> R<()> {
+    let (runner, stop) = (Arc::clone(runner.inner()), Arc::clone(stop.inner()));
+    let bridge = Arc::clone(b.inner());
+    blocking(&b, move |b| {
+        let paused = move || stop.is_stopped();
+        let live = knightwatch_runner::Live {
+            bridge: b,
+            paused: &paused,
+        };
+        runner
+            .request(&live, &id, pr)
+            .map_err(BridgeError::Failed)?;
+        // one-shot: starts it now instead of at the next minute's pass
+        std::thread::spawn(move || {
+            runner.tick(&knightwatch_runner::Live {
+                bridge: &bridge,
+                paused: &paused,
+            });
+        });
+        Ok(())
     })
     .await
 }
@@ -2904,17 +3151,29 @@ async fn room_invite(
 
 /// The project room's reusable secret link for `role`: anyone who opens it joins with that
 /// role at once, until it is revoked. Made on first ask, the same link after (it carries the
-/// room key: show it, never log it).
+/// room key: show it, never log it). Its link names the project `name` for the join page.
 #[tauri::command]
-async fn room_link(r: RoomsState<'_>, id: String, role: String) -> R<room::LinkView> {
+async fn room_link(
+    r: RoomsState<'_>,
+    id: String,
+    role: String,
+    name: Option<String>,
+) -> R<room::LinkView> {
     let role = invite_role(Some(&role))?;
-    on_rooms(r, move |r| r.link(&id, role)).await
+    let name = name.unwrap_or_default();
+    on_rooms(r, move |r| r.link(&id, role).map(|v| v.named(&name))).await
 }
 
-/// The project room's reusable secret links, with how many people joined through each.
+/// The project room's reusable secret links, with how many people joined through each, each
+/// naming the project `name` for the join page.
 #[tauri::command]
-async fn room_links(r: RoomsState<'_>, id: String) -> R<Vec<room::LinkView>> {
-    on_rooms(r, move |r| r.links(&id)).await
+async fn room_links(r: RoomsState<'_>, id: String, name: Option<String>) -> R<Vec<room::LinkView>> {
+    let name = name.unwrap_or_default();
+    on_rooms(r, move |r| {
+        r.links(&id)
+            .map(|vs| vs.into_iter().map(|v| v.named(&name)).collect())
+    })
+    .await
 }
 
 /// Revoke one of the project room's secret links: nobody else joins through it.
@@ -3677,6 +3936,7 @@ pub fn run() {
         .manage(updater::Staged::default())
         .manage(Arc::clone(&terminals))
         .manage(Arc::clone(&stop))
+        .manage(Arc::clone(&knightwatch_runner))
         .setup(move |app| {
             use tauri::{Emitter, Manager};
             use tauri_plugin_deep_link::DeepLinkExt;
@@ -3775,6 +4035,10 @@ pub fn run() {
             site_deploy_state,
             site_deploy,
             site_take_down,
+            site_roll_back,
+            starter_ci_state,
+            starter_ci_open,
+            starter_ci_close,
             stop_state,
             stop_all,
             resume_all,
@@ -3856,6 +4120,8 @@ pub fn run() {
             set_knightwatch_mode,
             knightwatch_setup,
             install_knightwatch,
+            knightwatch_pulls,
+            knightwatch_review,
             set_replacements,
             set_bot_alias,
             set_sparkle,
@@ -3958,6 +4224,8 @@ pub fn run() {
             guest_view,
             guest_leave,
             guest_dismiss,
+            guest_invite,
+            guest_members,
             guest_canvas_take,
             guest_canvas_send,
             guest_canvas_ask,
@@ -4412,6 +4680,20 @@ mod tests {
         );
         assert!(super::stopped_refusal(true, "tts_stop").is_none());
         assert!(super::stopped_refusal(true, "tts_voices").is_none());
+    }
+
+    #[test]
+    fn while_stopped_the_host_can_still_cut_people_off_but_not_invite_them() {
+        for cmd in ["room_link_revoke", "room_delete", "room_links"] {
+            assert!(super::stopped_refusal(true, cmd).is_none(), "{cmd}");
+        }
+        for cmd in ["room_link", "room_invite", "room_invite_email"] {
+            assert_eq!(
+                super::stopped_refusal(true, cmd).unwrap().message,
+                "Everything is stopped. Resume to invite someone.",
+                "{cmd}"
+            );
+        }
     }
 
     #[test]

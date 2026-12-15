@@ -1,4 +1,5 @@
-// The host's controls for a project's room: invite, admit, hold, approve.
+// The host's Share this Project dialog: secret links per role, email invites, and the people in
+// the project's room.
 
 import { listen } from "@tauri-apps/api/event";
 import { call, render, state } from "./app";
@@ -9,6 +10,9 @@ import type { Project, UiError } from "./logic";
 import type { ChatEvent } from "./thread";
 import { signedIn } from "./signin";
 import { avatarRow, initials } from "./memberAvatarsLogic";
+import { ROLE_CARDS, joinedText, linkFor, linkOn, type LinkView } from "./shareLogic";
+import { icon } from "./components/icons";
+import { Link, Mail, Users } from "lucide";
 
 /** A guest's role in the room, set by the invite they opened. */
 export type RoomRole = "owner" | "collaborator" | "viewer";
@@ -114,16 +118,100 @@ const act = (p: Project, act: string, args: Record<string, unknown> = {}) =>
     return v;
   });
 
-/** The role the next invite for each project carries; Collaborator until the host picks another. */
+/** The role the next email invite for each project carries; Collaborator until the host picks another. */
 const inviteRoles = new Map<string, RoomRole>();
 
-async function invite(p: Project, bead?: string) {
-  const role = inviteRoles.get(p.id) ?? "collaborator";
-  await run(p, async () => {
-    await navigator.clipboard.writeText(await call<string>("room_invite", bead ? { id: p.id, name: p.name, bead, role } : { id: p.id, name: p.name, role }));
-    const opens = bead ? ` It opens on ${bead} and its canvases.` : "";
-    notes.set(p.id, `Invite link copied. They join as ${roleLabel(role)}.${opens} Works once, within 7 days; you admit whoever opens it.`);
+/** Project and member pairs whose held message led to a read of who has joined. A member id is
+ *  the person's, so the same person can be held in two projects. */
+const askedAbout = new Set<string>();
+
+/** Each project's secret links, once read. */
+const links = new Map<string, LinkView[]>();
+const loadingLinks = new Set<string>();
+/** Why the last read of a project's links failed; the links shown are the last ones read. */
+const linkErrors = new Map<string, string>();
+/** Bumped by each create or revoke, so a read that started before one doesn't undo it. */
+const linkEdits = new Map<string, number>();
+const edited = (id: string) => linkEdits.set(id, (linkEdits.get(id) ?? 0) + 1);
+
+async function loadLinks(p: Project) {
+  if (loadingLinks.has(p.id)) return;
+  loadingLinks.add(p.id);
+  const at = linkEdits.get(p.id) ?? 0;
+  try {
+    const got = await call<LinkView[] | null>("room_links", { id: p.id, name: p.name });
+    const read = Array.isArray(got) ? got : [];
+    if ((linkEdits.get(p.id) ?? 0) === at) links.set(p.id, read);
+    linkErrors.delete(p.id);
+  } catch (e) {
+    linkErrors.set(p.id, (e as UiError).message);
+  } finally {
+    loadingLinks.delete(p.id);
+  }
+  render();
+}
+
+/** Make (or show again) the role's secret link, and copy it. */
+function createLink(p: Project, role: RoomRole, bead?: string) {
+  signedIn(`share the ${p.name} project`, () =>
+    void run(p, async () => {
+      const l = await call<LinkView>("room_link", { id: p.id, role, name: p.name });
+      edited(p.id);
+      links.set(p.id, [...(links.get(p.id) ?? []).filter((x) => x.role !== role), l]);
+      await navigator.clipboard.writeText(linkOn(l.url, bead));
+      notes.set(p.id, copiedNote(role, bead));
+    }),
+  );
+}
+
+const copiedNote = (role: RoomRole, bead?: string) => `${roleLabel(role)} link copied.${bead ? ` It opens on ${bead}.` : ""}`;
+
+function copyLink(p: Project, l: LinkView, bead?: string) {
+  void run(p, async () => {
+    await navigator.clipboard.writeText(linkOn(l.url, bead));
+    notes.set(p.id, copiedNote(l.role, bead));
   });
+}
+
+function revokeLink(p: Project, l: LinkView) {
+  signedIn(`share the ${p.name} project`, () =>
+    void run(p, async () => {
+      await call("room_link_revoke", { id: p.id, link: l.id });
+      edited(p.id);
+      links.set(p.id, (links.get(p.id) ?? []).filter((x) => x.id !== l.id));
+      notes.set(p.id, `${roleLabel(l.role)} link revoked. No one else can join with it.`);
+    }),
+  );
+}
+
+/** One role's card: Create secret link, or the link with Copy and Revoke. */
+function roleCard(p: Project, card: (typeof ROLE_CARDS)[number], bead?: string): HTMLElement {
+  const l = linkFor(links.get(p.id), card.role);
+  const label = `${card.label} secret link`;
+  // Until the first read answers, a card can't tell whether its role has a link.
+  const unread = !links.has(p.id);
+  return h(
+    "div",
+    { class: `share-role${l ? " has-link" : ""}` },
+    h("div", { class: "share-role-name" }, card.label),
+    h("div", { class: "share-role-can" }, card.can),
+    l
+      ? h(
+          "div",
+          { class: "share-link" },
+          h("input", { class: "share-url", readonly: "", value: linkOn(l.url, bead), "aria-label": label }),
+          h(
+            "div",
+            { class: "share-link-acts" },
+            button("Copy", () => copyLink(p, l, bead), "btn"),
+            button("Revoke", () => revokeLink(p, l), "link"),
+            l.joined === null ? null : h("span", { class: "share-joined" }, joinedText(l.joined)),
+          ),
+        )
+      : unread
+        ? h("div", { class: "share-joined" }, "…")
+        : withContext(button("Create secret link", () => createLink(p, card.role, bead), "btn primary"), controlContext(`Create a ${card.label} secret link`, p)),
+  );
 }
 
 /** What the host has typed in each address box (per project and card), so a redraw keeps it. */
@@ -199,7 +287,15 @@ export async function prepareInvite(p: Project) {
     render();
     return;
   }
-  if (rooms.get(p.id) || unreadable.has(p.id) || creating.has(p.id)) return;
+  if (rooms.get(p.id)) {
+    // Opening the dialog reads who has joined and the links as they are now; the cards keep
+    // showing the links last read until the new read answers.
+    linkErrors.delete(p.id);
+    void loadLinks(p);
+    void act(p, "refresh");
+    return;
+  }
+  if (unreadable.has(p.id) || creating.has(p.id)) return;
   signedIn(`share the ${p.name} project`, () => {
     if (rooms.get(p.id) || unreadable.has(p.id) || creating.has(p.id)) return;
     creating.add(p.id);
@@ -239,52 +335,55 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
         : button("Forget saved sharing…", () => (closing.add(p.id), render()), "link");
     return h("div", { class: "room" }, r === undefined && !failedReads.has(p.id) ? "…" : tag(start, "Share this project so a guest can join it"), note ? h("div", noteAttrs, note, " ", retryControl, " ", forget) : null);
   }
-  const hold = h("input", { type: "checkbox" });
-  hold.checked = r.hold;
-  hold.addEventListener("change", () => act(p, "hold", { on: hold.checked }));
+  if (!links.has(p.id) && !loadingLinks.has(p.id) && !linkErrors.has(p.id) && !r.cut_off) void loadLinks(p);
+  // A held message from someone not listed yet: read who has joined, once per person.
+  // Once listed, forget the ask: someone removed who writes again is read again.
+  for (const m of r.members) askedAbout.delete(`${p.id} ${m.id}`);
+  for (const x of r.held) {
+    const asked = `${p.id} ${x.member}`;
+    if (!r.members.some((m) => m.id === x.member) && !askedAbout.has(asked)) {
+      askedAbout.add(asked);
+      void act(p, "refresh");
+    }
+  }
+  const linkError = linkErrors.get(p.id);
   const nameOf = (id: string) => r.members.find((m) => m.id === id)?.name || "A guest";
   const admitted = (id: string) => !!r.members.find((m) => m.id === id)?.admitted;
+  const section = (ic: Parameters<typeof icon>[0], title: string, ...body: (Node | string | null)[]) =>
+    h("section", { class: "share-card" }, h("h3", {}, icon(ic), title), ...body);
+  if (r.cut_off) {
+    return h("div", { class: "room" }, "You're no longer in this project's organization, so guests can't reach it. Rejoin it, then reopen Yoke.");
+  }
   return h(
     "div",
-    { class: "room" },
-    h(
-      "div",
-      {},
-      ...(r.cut_off
-        ? ["You're no longer in this project's organization, so guests can't reach it. Rejoin it, then reopen Yoke. · "]
-        : [
-            r.online ? "Open · " : "Connecting… · ",
-            rolePicker(p),
-            " ",
-            tag(button("Copy invite link", () => signedIn(`share the ${p.name} project`, () => void invite(p, bead)), "link"), "Copy a single-use invite link to this project"),
-            " · ",
-            button("Check for guests", () => act(p, "refresh"), "link"),
-            " · ",
-          ]),
-      closing.has(p.id)
-        ? h(
-            "span",
-            {},
-            "Close it for good? Guests are removed and the link stops working. ",
-            button("Stop sharing", () => (closing.delete(p.id), act(p, "close")), "link"),
-            " · ",
-            button("Keep it", () => (closing.delete(p.id), render()), "link"),
-          )
-        : tag(button("Stop sharing…", () => (closing.add(p.id), render()), "link"), "Stop sharing this project: remove its guests and forget its key"),
+    { class: "room share" },
+    r.online ? null : h("div", { class: "room-note" }, "Connecting…"),
+    section(
+      Link,
+      "Share a secret link",
+      h("p", { class: "share-lead" }, "Anyone with the link is added to this project as:"),
+      h("div", { class: "share-roles" }, ...ROLE_CARDS.map((c) => roleCard(p, c, bead))),
+      linkError ? h("div", { class: "room-note", role: "alert" }, linkError, " ", button("Try again", () => (linkErrors.delete(p.id), void loadLinks(p)), "link")) : null,
     ),
-    r.cut_off ? null : emailInvite(p, bead),
-    h("label", {}, hold, " Hold guest messages for my approval"),
-    ...r.members.map((m) =>
-      h(
-        "div",
-        {},
-        m.admitted ? `${m.name} · ${roleLabel(m.role)}` : `${m.name} · ${roleLabel(m.role)} · waiting · `,
-        m.admitted ? " · " : null,
-        m.admitted ? null : tag(button(`Admit ${m.name}`, () => act(p, "admit", { member: m.id }), "link"), `Let ${m.name} send messages to the Concierge`),
-        m.admitted ? null : " · ",
-        button("Remove", () => act(p, "revoke", { member: m.id }), "link"),
-      ),
-    ),
+    section(Mail, "Invite by email", h("div", { class: "share-email" }, rolePicker(p), " ", emailInvite(p, bead))),
+    r.members.length
+      ? section(
+          Users,
+          "People",
+          ...r.members.map((m) =>
+            h(
+              "div",
+              { class: "share-person" },
+              h("span", { class: "share-person-name" }, m.name),
+              h("span", { class: "share-person-role" }, roleLabel(m.role)),
+              m.admitted ? null : tag(button(`Admit ${m.name}`, () => act(p, "admit", { member: m.id }), "link"), `Let ${m.name} send messages to the Concierge`),
+              button("Remove", () => act(p, "revoke", { member: m.id }), "link"),
+            ),
+          ),
+        )
+      : null,
+    // A room from before Hold left the dialog keeps holding until the host stops it here.
+    r.hold ? h("div", { class: "room-note" }, "Guest messages wait for your approval. ", button("Stop holding", () => act(p, "hold", { on: false }), "link")) : null,
     ...r.held.map((x) =>
       h(
         "div",
@@ -294,12 +393,7 @@ export function roomFacts(p: Project, bead?: string): HTMLElement {
         // What goes to the sous ahead of the text: the host approves all of it.
         x.context ? h("pre", { class: "room-context" }, x.context) : null,
         " ",
-        admitted(x.member)
-          ? button("Send", () => act(p, "approve", { member: x.member, msg: x.id }), "link")
-          : r.members.some((m) => m.id === x.member)
-            ? "waiting for Admit"
-            : // Joined since the member list was last read.
-              h("span", {}, "waiting for Admit · ", button("Check for guests", () => act(p, "refresh"), "link")),
+        admitted(x.member) ? button("Send", () => act(p, "approve", { member: x.member, msg: x.id }), "link") : "waiting for Admit",
         " · ",
         button("Discard", () => act(p, "discard", { member: x.member, msg: x.id }), "link"),
       ),
@@ -313,7 +407,7 @@ const peekFailed = new Map<string, number>();
 /** How long the header waits before reading a room again after a failed read. */
 export const PEEK_RETRY_MS = 30_000;
 
-/** The header's read of a room: after a failure (a swarm still being prepared) the header is
+/** The header's read of a room: after a failure the header is
  *  drawn again, and so read again, PEEK_RETRY_MS later; the failure is never kept as the room's
  *  error, which is Invite people's to show. */
 const peeking = new Set<string>();
@@ -326,7 +420,9 @@ async function peek(id: string) {
     // A read that finished meanwhile is as new or newer: keep it.
     if (!rooms.has(id)) rooms.set(id, view);
     peekFailed.delete(id);
-  } catch {
+  } catch (e) {
+    // Refused before it was sent: the app redraws once the swarm is ready, and that reads again.
+    if ((e as UiError)?.kind === "preparing") return;
     peekFailed.set(id, Date.now());
     setTimeout(render, PEEK_RETRY_MS);
     return;
@@ -347,7 +443,7 @@ export function memberAvatars(p: Project): HTMLElement | null {
   const circle = (text: string, name: string, label = name) => h("span", { class: "member-avatar", title: name, role: "img", "aria-label": label }, text);
   return h(
     "span",
-    { class: "member-avatars", role: "group", "aria-label": "People in this project" },
+    { class: "member-avatars", role: "group", "aria-label": "People in this project", title: [...shown.map((m) => m.name), ...more].join(", ") },
     ...shown.map((m) => circle(initials(m.name), m.name)),
     more.length ? circle(`+${more.length}`, more.join(", "), `${more.length} more: ${more.join(", ")}`) : null,
   );

@@ -17,7 +17,7 @@ it("reads remote task claims initially and refreshes them with the existing poll
   const { ensureLights, startLights, LIGHT_MS, BEADS_EVERY } = await import('./statusLights');
   const { chat } = await import('./chat');
   ensureLights(); await vi.advanceTimersByTimeAsync(0);
-  expect(app.call).toHaveBeenCalledWith('beads_list', { id: 'remote' });
+  expect(app.call).toHaveBeenCalledWith('beads_list', { id: 'remote', known: '' });
   expect(chat.beadClaims.get('remote')?.get('ph-1')).toBe('yoke-ph1');
   task = 'yoke-ph2'; startLights(); await vi.advanceTimersByTimeAsync(LIGHT_MS * BEADS_EVERY);
   expect(chat.beadClaims.get('remote')?.get('ph-1')).toBe('yoke-ph2');
@@ -36,6 +36,6 @@ it("clears stale remote claims quietly when its bead database cannot be read", a
   app.call.mockRejectedValue({ kind: "failed", message: "no beads database found" });
   const { chat } = await import("./chat"); chat.beadClaims.set("remote", new Map([["ph-1", "yoke-old"]]));
   const { ensureLights } = await import("./statusLights"); ensureLights(); await vi.advanceTimersByTimeAsync(0);
-  expect(app.call).toHaveBeenCalledWith("beads_list", { id: "remote" });
+  expect(app.call).toHaveBeenCalledWith("beads_list", { id: "remote", known: "" });
   expect(chat.beadClaims.has("remote")).toBe(false);
 });

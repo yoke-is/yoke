@@ -116,7 +116,7 @@ async function ownOrgFor(request: Request, env: Env): Promise<Response> {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const { pathname } = new URL(request.url);
     if (pathname === "/sign-in" || pathname === "/sign-up") return request.method === "GET" ? signInPage(env) : json({ error: "method_not_allowed" }, 405);
     if (pathname === "/signed-in") return request.method === "GET" ? signedInPage() : json({ error: "method_not_allowed" }, 405);
@@ -156,7 +156,7 @@ export default {
 
     if (pathname.startsWith("/api/speech/")) return speech(request, env, pathname.slice("/api/speech".length));
 
-    if (pathname.startsWith("/api/deploys/")) return deploys(request, env, pathname.slice("/api/deploys".length));
+    if (pathname.startsWith("/api/deploys/")) return deploys(request, env, pathname.slice("/api/deploys".length), ctx);
 
     // Every other room route belongs to that room's Durable Object, which checks its own tokens.
     const m = pathname.match(/^\/api\/rooms\/([0-9a-f]{32})(\/.*)$/);

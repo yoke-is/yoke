@@ -12,6 +12,10 @@ export interface DeployEnv {
   CLOUDFLARE_ACCOUNT_ID?: string;
   /** A Workers Scripts token for that account (a Worker secret). */
   CLOUDFLARE_DEPLOY_TOKEN?: string;
+  /** Clerk user ids who may block a person's deploys (the kill switch), separated like the allowlist. */
+  DEPLOY_ADMIN_USERS?: string;
+  /** Optional: a token with URL Scanner edit on that account. Set, each deploy's preview is scanned. */
+  URL_SCAN_TOKEN?: string;
   /** Tests point this at a fake; production uses Cloudflare's API. */
   CLOUDFLARE_API_URL?: string;
 }
@@ -66,8 +70,51 @@ export async function scriptName(user: string, project: string): Promise<string>
   return `ydp-${(await sha256(`${user}\n${project}`)).slice(0, 20)}`;
 }
 
-const allowed = (env: DeployEnv, user: string) =>
-  (env.DEPLOY_ALLOWED_USERS ?? "").split(/[\s,]+/).filter(Boolean).includes(user);
+const listed = (list: string | undefined, user: string) => (list ?? "").split(/[\s,]+/).filter(Boolean).includes(user);
+const allowed = (env: DeployEnv, user: string) => listed(env.DEPLOY_ALLOWED_USERS, user);
+
+type Account = { liveDeploys(): Promise<string[]>; setDeployLive(project: string, live: boolean): Promise<void> };
+
+/** Takes down every live preview of `user`, one at a time, and returns how many. A failure stops
+ * it with the rest still listed, so running it again finishes the job. Each preview's meter is
+ * marked down too, so its status stops saying live and its renewal is dropped. */
+export async function takeDownAll(env: Env, user: string, account: Account): Promise<number> {
+  const live = await account.liveDeploys();
+  for (const project of live) {
+    const name = await scriptName(user, project);
+    await takeDown(env, name);
+    // Before leaving the live list, so a failure here leaves it listed for the next run.
+    await env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(name)).takenDown();
+    await account.setDeployLive(project, false);
+  }
+  return live.length;
+}
+
+/** POST /api/deploys/block/<user> blocks that person's deploys and takes down all their previews;
+ * DELETE unblocks them (their previews stay down). Only for DEPLOY_ADMIN_USERS. */
+async function block(request: Request, env: Env, user: string): Promise<Response> {
+  if (request.method !== "POST" && request.method !== "DELETE") return json({ error: "method_not_allowed" }, 405);
+  const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
+  const admin = await verifyToken(bearer, env);
+  if (!admin) return json({ error: "unauthorized" }, 401);
+  if (!listed(env.DEPLOY_ADMIN_USERS, admin.user)) return json({ error: "not_allowed" }, 403);
+  const account = env.CREDITS.get(env.CREDITS.idFromName(user));
+  if (request.method === "DELETE") {
+    await account.setDeployBlocked(false);
+    console.log("deploys unblocked", JSON.stringify({ admin: admin.user, user }));
+    return json({ blocked: false }, 200);
+  }
+  if (!env.CLOUDFLARE_ACCOUNT_ID || !env.CLOUDFLARE_DEPLOY_TOKEN) return json({ error: "deploys_off" }, 503);
+  await account.setDeployBlocked(true);
+  try {
+    const taken = await takeDownAll(env, user, account);
+    console.log("deploys blocked", JSON.stringify({ admin: admin.user, user, taken_down: taken }));
+    return json({ blocked: true, taken_down: taken }, 200);
+  } catch (e) {
+    console.error("block takedown failed", e instanceof CloudflareError ? e.message : e);
+    return json({ error: "cloudflare_failed", blocked: true }, 502);
+  }
+}
 
 interface File { path: string; size: number; base64: string; hash: string; type: string }
 
@@ -128,7 +175,29 @@ export async function parseBundle(body: unknown): Promise<Parsed> {
   return { files };
 }
 
-class CloudflareError extends Error {}
+export class CloudflareError extends Error {}
+
+/** Asks Cloudflare's URL Scanner to scan a published preview, unlisted, and logs the scan's id so
+ * an operator can read its report. A refused or slow scan is only logged: it is a record for
+ * review, not a gate on publishing. */
+async function scanPreview(env: DeployEnv, url: string): Promise<void> {
+  if (!env.URL_SCAN_TOKEN) return;
+  const base = env.CLOUDFLARE_API_URL ?? "https://api.cloudflare.com/client/v4";
+  try {
+    const res = await fetch(`${base}/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/urlscanner/v2/scan`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${env.URL_SCAN_TOKEN}`, "content-type": "application/json" },
+      body: JSON.stringify({ url, visibility: "Unlisted" }),
+      signal: AbortSignal.timeout(5000),
+    });
+    const body = await res.json<{ uuid?: string }>().catch(() => null);
+    if (res.ok && body?.uuid) console.log("deploy scan submitted", JSON.stringify({ url, scan: body.uuid }));
+    else if (res.ok) console.error("deploy scan answered without an id");
+    else console.error("deploy scan refused", `HTTP ${res.status}`);
+  } catch (e) {
+    console.error("deploy scan failed", e instanceof Error ? e.name : "error");
+  }
+}
 
 /** One Cloudflare API call; its errors carry only Cloudflare's codes, never the token. */
 async function cf<T>(env: DeployEnv, path: string, init: RequestInit & { auth?: string }): Promise<T> {
@@ -205,12 +274,41 @@ export async function takeDown(env: DeployEnv, name: string): Promise<void> {
   });
 }
 
+interface Deployment { created_on: string; versions: { version_id: string; percentage: number }[] }
+
+/** The version a deployment sends most traffic to. */
+const servedBy = (d: Deployment) => [...d.versions].sort((a, b) => b.percentage - a.percentage)[0]?.version_id;
+
+/** Re-points the Worker at the upload before the one it serves now, and answers its URL; `null`
+ * when there is no earlier upload. The newest deployment is what it serves; the target is the
+ * newest earlier deployment of a different version, so rolling back again returns to the newer
+ * upload. A version carries its own static assets, so the files go back with it. */
+export async function rollBack(env: DeployEnv, name: string): Promise<string | null> {
+  if (!SCRIPT.test(name)) throw new Error("refusing a script name outside ydp-*");
+  const account = `/accounts/${env.CLOUDFLARE_ACCOUNT_ID}`;
+  const path = `${account}/workers/scripts/${name}/deployments`;
+  const list = await cf<{ deployments?: Deployment[] }>(env, path, { method: "GET" });
+  const newest = [...(list?.deployments ?? [])].sort((a, b) => Date.parse(b.created_on) - Date.parse(a.created_on));
+  const current = newest[0] && servedBy(newest[0]);
+  const target = newest.slice(1).map(servedBy).find((v) => v && v !== current);
+  if (!target) return null;
+  await cf(env, path, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ strategy: "percentage", versions: [{ version_id: target, percentage: 100 }], annotations: { "workers/message": "Rolled back from Yoke" } }),
+  });
+  const { subdomain } = await cf<{ subdomain: string }>(env, `${account}/workers/subdomain`, { method: "GET" });
+  return `https://${name}.${subdomain}.workers.dev`;
+}
+
 /** POST /api/deploys/<project> deploys a static bundle; DELETE takes it down; GET says whether it
- * is live or paused, until when it is paid for, and the price. */
-export async function deploys(request: Request, env: Env, path: string): Promise<Response> {
-  const project = path.match(/^\/([A-Za-z0-9_-]{1,64})$/)?.[1];
+ * is live or paused, until when it is paid for, and the price; POST
+ * /api/deploys/<project>/rollback re-points it to the upload before. */
+export async function deploys(request: Request, env: Env, path: string, ctx?: ExecutionContext): Promise<Response> {
+  const blocked = path.match(/^\/block\/(user_[A-Za-z0-9]{1,64})$/)?.[1];
+  if (blocked) return block(request, env, blocked);
+  const [, project, rollback] = path.match(/^\/([A-Za-z0-9_-]{1,64})(\/rollback)?$/) ?? [];
   if (!project) return json({ error: "not_found" }, 404);
-  if (request.method !== "POST" && request.method !== "DELETE" && request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
+  if (rollback ? request.method !== "POST" : request.method !== "POST" && request.method !== "DELETE" && request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
   const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
   const person = await verifyToken(bearer, env);
   if (!person) return json({ error: "unauthorized" }, 401);
@@ -237,6 +335,17 @@ export async function deploys(request: Request, env: Env, path: string): Promise
   const name = await scriptName(person.user, project);
   try {
     const account = env.CREDITS.get(env.CREDITS.idFromName(person.user));
+    if (rollback) {
+      // A rollback republishes earlier files, so a block refuses it as it does a deploy. It makes
+      // no new upload, so it isn't counted against the day's deploys.
+      if (await account.deployBlocked()) return json({ error: "blocked" }, 403);
+      if (!(await account.liveDeploys()).includes(project)) return json({ error: "nothing_live" }, 404);
+      // Through the preview's meter: the upload before a paused page is the site it stopped
+      // serving, so a paused or taken-down preview is never rolled back onto it unpaid.
+      const back = await (await meterFor()).rollBack(name);
+      if (!back.ok) return json({ error: back.error, price_credits: DEPLOY_CREDITS_PER_MONTH }, 402);
+      return back.url ? json({ url: back.url }, 200) : json({ error: "no_previous" }, 409);
+    }
     if (request.method === "DELETE") {
       await takeDown(env, name);
       await account.setDeployLive(project, false);
@@ -251,7 +360,7 @@ export async function deploys(request: Request, env: Env, path: string): Promise
     const parsed = await parseBundle(await request.json().catch(() => null));
     if ("error" in parsed) return json({ error: parsed.error, ...(parsed.path ? { path: parsed.path } : {}) }, parsed.status);
     const quota = await account.reserveDeploy(project, new Date().toISOString().slice(0, 10));
-    if (!quota.ok) return json({ error: quota.error }, 429);
+    if (!quota.ok) return json({ error: quota.error }, quota.error === "blocked" ? 403 : 429);
     const meter = await meterFor();
     let paid;
     try {
@@ -284,17 +393,33 @@ export async function deploys(request: Request, env: Env, path: string): Promise
           console.error("deploy meter revert failed", failed instanceof Error ? failed.message : failed);
         }
       };
-      if (!quota.was_live) {
-        try {
-          if (made.worker) await takeDown(env, name);
+      // A redeploy keeps its place, unless a block landed during the upload: the sweep may have
+      // run before this upload re-created the Worker.
+      try {
+        const blocked = quota.was_live && await account.deployBlocked();
+        if (!quota.was_live || blocked) {
+          // A blocked redeploy's Worker is taken down whether or not this upload rewrote it.
+          if (made.worker || blocked) await takeDown(env, name);
+          if (blocked) await meter.takenDown();
           await account.setDeployLive(project, false);
-          await revert();
-        } catch (cleanup) {
-          console.error("deploy cleanup failed", cleanup instanceof CloudflareError ? cleanup.message : cleanup);
-        }
-      } else if (!made.worker) await revert();
+          if (!quota.was_live) await revert();
+        } else if (!made.worker) await revert();
+      } catch (cleanup) {
+        console.error("deploy cleanup failed", cleanup instanceof CloudflareError ? cleanup.message : cleanup);
+      }
       throw e;
     }
+    // A block that landed while this upload ran: its sweep may have missed this Worker.
+    if (await account.deployBlocked()) {
+      await takeDown(env, name);
+      await meter.takenDown();
+      await account.setDeployLive(project, false);
+      return json({ error: "blocked" }, 403);
+    }
+    // The scan never gates the deploy: with the Worker's context it runs after the response.
+    const scan = scanPreview(env, url);
+    if (ctx) ctx.waitUntil(scan);
+    else await scan;
     return json({ url }, 200);
   } catch (e) {
     console.error("deploy failed", e instanceof CloudflareError ? e.message : e);

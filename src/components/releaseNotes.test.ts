@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { WHATS_NEW_NOTES } from "../../dev/whatsNewFixture";
 import { DEMO_MARK, notesParts } from "../whatsNewLogic";
 import { BUNDLED_CAPTURES, type Captures } from "./releaseCaptures";
+import { cardGoesBelow } from "./demoTour";
 import { closeDemo, releaseNotes } from "./releaseNotes";
 import { DEMO_IDS, demo, sectionBanner } from "./whatsNewDemos";
 
@@ -182,6 +183,132 @@ describe("real release captures", () => {
     expect(missing).toEqual([]);
     const ids = BUNDLED_CAPTURES.images.map((i) => i.id);
     expect(new Set(ids).size).toBe(ids.length);
+    const within = (n: number) => n >= 0 && n <= 100;
+    const steps = BUNDLED_CAPTURES.images.flatMap((i) => i.steps ?? []);
+    expect(steps.filter((s) => !s.text.trim() || !within(s.x) || !within(s.y))).toEqual([]);
+  });
+});
+
+describe("a capture's step cards", () => {
+  const steps = [
+    { text: "Press Listen.", x: 20, y: 30 },
+    { text: "The word is highlighted.", x: 60, y: 70 },
+    { text: "Stop ends it.", x: 80, y: 10 },
+  ];
+  const captures: Captures = { version: "0.2.0", images: [{ id: "listen", src: "/listen.png", alt: "Listen", steps }, { id: "plain", src: "/plain.png", alt: "Plain" }] };
+  const notes = "### Chat\n- **Listen:** hear it. <!-- demo:listen -->\n- **Plain:** no notes. <!-- demo:plain -->";
+
+  function opened(which = 0) {
+    const scrim = document.createElement("div");
+    scrim.className = "whats-new-scrim";
+    const dialog = document.createElement("div");
+    dialog.className = "whats-new";
+    dialog.setAttribute("aria-modal", "true");
+    dialog.append(...releaseNotes(notes, "0.2.0", captures));
+    scrim.append(dialog);
+    document.body.replaceChildren(scrim);
+    const open = dialog.querySelectorAll<HTMLButtonElement>(".demo-open")[which];
+    open.click();
+    const zoom = scrim.querySelector<HTMLElement>(".demo-zoom")!;
+    const button = (name: string) => zoom.querySelector<HTMLButtonElement>(`button[aria-label^="${name}"]`)!;
+    const shows = () => [zoom.querySelector(".demo-step-note")?.textContent, zoom.querySelector(".demo-step-count")?.textContent, zoom.querySelector<HTMLElement>(".demo-target")?.style.left];
+    return { scrim, dialog, open, zoom, button, shows };
+  }
+  const press = (key: string, init: KeyboardEventInit = {}) => {
+    const e = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init });
+    (document.activeElement ?? document.body).dispatchEvent(e);
+    return e;
+  };
+  afterEach(() => {
+    closeDemo();
+    document.body.replaceChildren();
+    vi.unstubAllGlobals();
+  });
+
+  it("shows one note at a time, pointing at its part, and Back and Next stop at the ends", () => {
+    const { button, shows } = opened();
+    expect(shows()).toEqual(["Press Listen.", "1 of 3", "20%"]);
+    expect([button("Back").disabled, button("Next").disabled]).toEqual([true, false]);
+    button("Next").click();
+    expect(shows()).toEqual(["The word is highlighted.", "2 of 3", "60%"]);
+    expect([button("Back").disabled, button("Next").disabled]).toEqual([false, false]);
+    button("Next").click();
+    expect(shows()).toEqual(["Stop ends it.", "3 of 3", "80%"]);
+    expect([button("Back").disabled, button("Next").disabled]).toEqual([false, true]);
+    button("Back").click();
+    expect(shows()).toEqual(["The word is highlighted.", "2 of 3", "60%"]);
+  });
+
+  it("keeps the keyboard's place when Back or Next reaches its end", () => {
+    const { button } = opened();
+    button("Next").focus();
+    button("Next").click();
+    expect(document.activeElement).toBe(button("Next"));
+    button("Next").click();
+    expect(document.activeElement).toBe(button("Back"));
+    button("Back").click();
+    button("Back").click();
+    expect(document.activeElement).toBe(button("Next"));
+  });
+
+  it("the card's X closes the demo, gives focus back, and the next opening starts over", () => {
+    const { scrim, open, zoom, button } = opened();
+    expect(zoom.querySelectorAll('[aria-label="Close"]').length).toBe(1);
+    expect(document.activeElement).toBe(button("Close"));
+    button("Next").click();
+    button("Close").click();
+    expect(scrim.querySelector(".demo-zoom")).toBeNull();
+    expect(document.activeElement).toBe(open);
+    open.click();
+    expect(scrim.querySelector(".demo-step-count")?.textContent).toBe("1 of 3");
+  });
+
+  it("Tab goes round the demo's controls, also from the page's body, until it closes", () => {
+    const { dialog, button } = opened();
+    expect(dialog.hasAttribute("inert")).toBe(true);
+    press("Tab");
+    expect(document.activeElement).toBe(button("Next"));
+    press("Tab");
+    expect(document.activeElement).toBe(button("Close"));
+    press("Tab", { shiftKey: true });
+    expect(document.activeElement).toBe(button("Next"));
+    (document.activeElement as HTMLElement).blur();
+    press("Tab", { shiftKey: true });
+    expect(document.activeElement).toBe(button("Next"));
+    (document.activeElement as HTMLElement).blur();
+    press("Tab");
+    expect(document.activeElement).toBe(button("Close"));
+    closeDemo();
+    expect(dialog.hasAttribute("inert")).toBe(false);
+    expect(press("Tab").defaultPrevented).toBe(false);
+  });
+
+  it("leaves Tab to a dialog opened above it", () => {
+    opened();
+    const above = document.createElement("div");
+    above.setAttribute("aria-modal", "true");
+    document.body.append(above);
+    expect(press("Tab").defaultPrevented).toBe(false);
+  });
+
+  it("a capture with no notes opens as a plain picture with its own X", () => {
+    const { zoom, button } = opened(1);
+    expect(zoom.querySelector(".demo-step-card")).toBeNull();
+    expect(zoom.querySelector("img")?.getAttribute("src")).toBe("/plain.png");
+    expect(document.activeElement).toBe(button("Close"));
+  });
+
+  it("puts the card under the picture when it would reach the ring, or the picture is narrow", () => {
+    const wide = { width: 480, height: 270 };
+    // Pointing at the middle leaves 135px on either side; the ring and the gaps take 29 of them.
+    expect([106, 107].map((card) => cardGoesBelow(wide, card, 50))).toEqual([false, true]);
+    expect([10, 90].map((y) => cardGoesBelow(wide, 200, y))).toEqual([false, false]);
+    expect(cardGoesBelow({ width: 340, height: 191 }, 40, 10)).toBe(true);
+  });
+
+  it("works where the browser has no ResizeObserver", () => {
+    vi.stubGlobal("ResizeObserver", undefined);
+    expect(opened().shows()[0]).toBe("Press Listen.");
   });
 });
 
