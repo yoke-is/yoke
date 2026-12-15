@@ -16,6 +16,8 @@ it("quotes visible text and code without duplicating embedded image bytes", () =
 
 it("retains link destinations in the agent quote", () => {
   expect(quoteText("See [the PR](https://github.com/yoke-is/yoke/pull/325)")).toContain("the PR (https://github.com/yoke-is/yoke/pull/325)");
+  // A bare domain is its own address, so a quote keeps it as written.
+  expect(quoteText("Open yoke.is or https://x.test/a")).toBe("Open yoke.is or https://x.test/a");
 });
 
 it("does not let quoted text forge a context boundary or a fresh approval", () => {
