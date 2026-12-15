@@ -314,6 +314,8 @@ describe("listenButton", () => {
     await flush();
     await flush();
     expect(document.querySelector('[role="status"]')?.textContent).toBe("Everything is stopped. Resume to preview a voice.");
+    // Seen too, not only heard: the live region is hidden.
+    expect(document.querySelector(".toast")?.textContent).toBe("Everything is stopped. Resume to preview a voice.");
     // Pressed again, the same refusal is announced again.
     voicePreview()!(null, 1);
     await flush();
