@@ -71,7 +71,7 @@ export function toolbar(): HTMLElement {
     h("h1", {}, p.name),
     state.role === "guest" ? null : memberAvatars(p),
     toggle,
-    h("span", { class: "meta" }, state.role === "guest" ? `The host's ${conciergeName(p)}${state.joined ? ` · you're ${state.joined.name}, a guest` : ""}` : `${conciergeName(p)} · ${kitchenLabel(p)}`),
+    h("span", { class: "meta", ...(state.role === "guest" ? {} : { title: `${conciergeName(p)} · ${kitchenLabel(p)}` }) }, state.role === "guest" ? `The host's ${conciergeName(p)}${state.joined ? ` · you're ${state.joined.name}, a guest` : ""}` : conciergeName(p)),
     h("span", { class: "spacer" }),
     needsYouReview(p.id),
     availabilityControl(),

@@ -16,6 +16,7 @@ import type { SavedMemory } from "./memoryLogic";
 import { agents } from "./agents";
 import { cooksOf } from "./agentLogic";
 import { HOST, mergePolled, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, turns, type Author, type ChatEvent, type Turn } from "./thread";
+import { forgetList, keepList } from "./beadLists";
 
 export const chat = {
   threads: new Map<string, ChatEvent[]>(),
@@ -102,11 +103,17 @@ export async function loadBeadIds(projectId: string, needsVerdict = false) {
   }
   loadingBeads.add(projectId);
   try {
-    const changed = noteBeads(projectId, await call<Bead[]>("beads_list", { id: projectId }));
+    const beads = await call<Bead[]>("beads_list", { id: projectId });
+    // The Board opens from this list instead of waiting on bd again (a guest's is the host's).
+    const where = state.role === "guest" ? undefined : state.projects.find((p) => p.id === projectId);
+    if (where) keepList(where, beads);
+    const changed = noteBeads(projectId, beads);
     // Only this read can settle a reply's verdict; a queued successor may be fresher.
     const verdictReady = !beadsAgain.has(projectId) && chat.beadReadPending.delete(projectId);
     if (changed || verdictReady) render();
   } catch {
+    const where = state.projects.find((p) => p.id === projectId);
+    if (where) forgetList(where);
     // No beads (yet): replies show plain ids. What a bead is doing now (counts, columns,
     // needs-you, marks, priorities, who has which task) can't be read again, so pills and marks
     // go plain rather than show it stale. Which ids are beads and which asks they cite stay as

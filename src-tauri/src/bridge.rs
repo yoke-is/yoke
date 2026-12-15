@@ -50,6 +50,9 @@ pub enum BridgeError {
     Store(String),
     /// A refusal worded for the person; the UI may show it as is.
     Refused(String),
+    /// `kitchen ticket` ran but didn't confirm: it may have queued the message, so it must
+    /// not be sent again without checking.
+    Unconfirmed(String),
 }
 
 impl std::fmt::Display for BridgeError {
@@ -64,6 +67,7 @@ impl std::fmt::Display for BridgeError {
             BridgeError::NotDelivered(d) => write!(f, "{d}"),
             BridgeError::Store(d) => write!(f, "settings: {d}"),
             BridgeError::Refused(d) => write!(f, "{d}"),
+            BridgeError::Unconfirmed(d) => write!(f, "not confirmed: {d}"),
         }
     }
 }
@@ -163,6 +167,14 @@ pub struct Sent {
     pub message_id: String,
     /// What `kitchen ticket` printed (its ticket id, as JSON when it gives one).
     pub ticket: String,
+}
+
+/// Kitchen errors printed before a ticket is queued: a bad command line, or a kitchen or cook
+/// that doesn't exist. The message certainly wasn't delivered.
+fn refused_before_queueing(detail: &str) -> bool {
+    detail.contains("ERR_USAGE ")
+        || detail.contains("ERR_KITCHEN unknown kitchen")
+        || detail.contains("ERR_KITCHEN unknown cook ")
 }
 
 /// What the chief of staff is told when the human cancels message `id`: the
@@ -1194,7 +1206,15 @@ impl KitchenBridge {
             crate::remote_recovery::running(self)
                 .map_err(|e| BridgeError::NotDelivered(e.to_string()))?;
         }
-        let out = self.kitchen_call(&k.host, &k.name, &["ticket", "--", agent, &body])?;
+        // Once kitchen ran, a failure or timeout may come after the supervisor queued the
+        // ticket (an unreadable reply, a lost connection), so delivery is unknown, not refused.
+        let out = self
+            .kitchen_call(&k.host, &k.name, &["ticket", "--", agent, &body])
+            .map_err(|e| match e {
+                BridgeError::Failed(d) if refused_before_queueing(&d) => BridgeError::Failed(d),
+                BridgeError::Failed(d) | BridgeError::Timeout(d) => BridgeError::Unconfirmed(d),
+                e => e,
+            })?;
         if recovered {
             // Delivery already happened. A failed activity write must not invite a retry.
             if let Err(e) = crate::remote_recovery::note(
@@ -3005,6 +3025,12 @@ for a; do
   case "$prev" in --instructions|--set) cp "$a" {dir}/instructions.seen ;; esac
   prev=$a
 done
+# For `ticket`, a `ticket-hook` script runs first with the same arguments, and a `ticket-fails`
+# file's text is then the error it fails with. Tests use these rather than editing this script.
+if [ "$1" = ticket ]; then
+  [ -e {dir}/ticket-hook ] && sh {dir}/ticket-hook "$@"
+  [ -e {dir}/ticket-fails ] && {{ cat {dir}/ticket-fails >&2; exit 1; }}
+fi
 case "$1" in
   instructions) cat {dir}/instructions.json 2>/dev/null || echo '{{"instructions":null}}' ;;
   ls) echo '{{"kitchens":[{{"id":"i0","name":"old","cwd":"/old","running":false}},{{"id":"i1","name":"chef","cwd":"/work/chef","running":true}}]}}' ;;
@@ -3013,7 +3039,9 @@ case "$1" in
       *--help*) if [ -e {dir}/kitchen-accounts ]; then echo '      --account <ACCOUNT>  Run a Claude cook under a kitchen.json account'; fi ;;
       *failhire*) echo "no running kitchen" >&2; exit 1 ;;
     esac ;;
-  ticket) echo '{{"status":"queued","ticket":"t1"}}' ;;
+  # A `ticket-reply-unreadable` file makes ticket queue the message, then fail reading the reply.
+  # A `ticket-refused` file holds an error kitchen prints before it queues anything.
+  ticket) echo '{{"status":"queued","ticket":"t1"}}'; if [ -e {dir}/ticket-refused ]; then cat {dir}/ticket-refused >&2; exit 1; fi; if [ -e {dir}/ticket-reply-unreadable ]; then echo 'ERR_KITCHEN UNSUPPORTED: supervisor response uses kitchen format version 8, but this kitchen reads up to version 7' >&2; exit 1; fi ;;
   # A `peek.json` file is the screen every peek shows.
   peek) [ -e {dir}/peek.json ] && exec cat {dir}/peek.json
     case "$*" in
