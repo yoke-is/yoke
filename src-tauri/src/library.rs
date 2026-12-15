@@ -270,6 +270,16 @@ impl Library {
     }
 
     pub fn content(&self, item: &str) -> io::Result<Content> {
+        let (found, path) = self.stored(item)?;
+        let bytes = fs::read(path)?;
+        Ok(Content {
+            mime: found.mime,
+            data: base64::engine::general_purpose::STANDARD.encode(bytes),
+        })
+    }
+
+    /// A listed item and the path of its saved file.
+    fn stored(&self, item: &str) -> io::Result<(Item, PathBuf)> {
         let found = {
             let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
             self.read()?.items.into_iter().find(|i| i.id == item)
@@ -277,12 +287,61 @@ impl Library {
         let found = found.ok_or_else(|| not_found(item))?;
         let file = found
             .file
+            .clone()
             .ok_or_else(|| invalid("A link has no saved content."))?;
-        let bytes = fs::read(self.files().join(file))?;
-        Ok(Content {
-            mime: found.mime,
-            data: base64::engine::general_purpose::STANDARD.encode(bytes),
-        })
+        Ok((found, self.files().join(file)))
+    }
+
+    /// The saved file of an item that's safe to hand to its default app: a document, picture,
+    /// recording or text. Yoke's own copies carry no quarantine flag, so anything that could run
+    /// (an app, a script, a shortcut, a web page) is refused here and can only be downloaded.
+    pub fn openable(&self, item: &str) -> io::Result<PathBuf> {
+        let (_, path) = self.stored(item)?;
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if OPENS.contains(&ext.as_str()) {
+            Ok(path)
+        } else {
+            Err(invalid("This file can only be downloaded."))
+        }
+    }
+
+    /// Copy an item's saved file into `dir` under its title, never over an existing file:
+    /// "deck.pdf", then "deck 2.pdf" and so on. Returns where it went.
+    pub fn download(&self, item: &str, dir: &Path) -> io::Result<PathBuf> {
+        let (found, path) = self.stored(item)?;
+        let bytes = fs::read(&path)?;
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("bin");
+        let name = file_name(&found.title);
+        let (stem, ext) = match name.rsplit_once('.') {
+            Some((stem, e)) if !stem.is_empty() && e.eq_ignore_ascii_case(ext) => {
+                (stem.to_string(), e.to_string())
+            }
+            _ => (name, ext.to_string()),
+        };
+        for n in 1..1000 {
+            let to = dir.join(if n == 1 {
+                format!("{stem}.{ext}")
+            } else {
+                format!("{stem} {n}.{ext}")
+            });
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&to)
+            {
+                Ok(mut f) => {
+                    io::Write::write_all(&mut f, &bytes)?;
+                    return Ok(to);
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(invalid("Too many copies of this file in Downloads."))
     }
 
     /// Takes the item out of the list, keeping its file so [`Library::restore`] can undo it.
@@ -390,6 +449,36 @@ fn clean_mime(mime: &str) -> String {
 }
 
 /// The content file's extension: the uploaded name's own, else one for its media type.
+/// Saved-file extensions that open in their default app; see [`Library::openable`].
+const OPENS: &[&str] = &[
+    "pdf", "png", "jpg", "jpeg", "gif", "webp", "heic", "tif", "tiff", "bmp", "svg", "txt", "md",
+    "csv", "tsv", "json", "rtf", "log", "mp3", "m4a", "wav", "ogg", "webm", "aac", "flac", "mp4",
+    "mov", "m4v", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "key", "numbers", "pages", "odt",
+    "ods", "odp",
+];
+
+/// A title made safe as one file name in a folder: no slashes, colons or control characters,
+/// not hidden, not empty.
+fn file_name(title: &str) -> String {
+    let clean: String = title
+        .chars()
+        .map(|c| {
+            if c == '/' || c == ':' || c == '\\' || c.is_control() {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let clean = clean.trim().trim_start_matches('.').trim();
+    let clean: String = clean.chars().take(120).collect();
+    if clean.is_empty() {
+        "Library item".into()
+    } else {
+        clean
+    }
+}
+
 fn extension(kind: Kind, title: &str, mime: &str) -> String {
     if kind == Kind::Text {
         return "txt".into();
@@ -430,6 +519,73 @@ mod tests {
 
     fn b64(bytes: &[u8]) -> String {
         base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    fn add_file(l: &Library, title: &str, mime: &str, bytes: &[u8]) -> Item {
+        l.add(
+            NewItem {
+                kind: Some(Kind::File),
+                title: title.into(),
+                mime: mime.into(),
+                data: Some(b64(bytes)),
+                ..Default::default()
+            },
+            "AD",
+            1,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn documents_open_but_anything_that_could_run_only_downloads() {
+        let (_dir, l) = lib();
+        let deck = add_file(&l, "deck.pdf", "application/pdf", b"%PDF");
+        let sheet = add_file(&l, "Pricing model Q1.xlsx", "", b"PK");
+        assert_eq!(fs::read(l.openable(&deck.id).unwrap()).unwrap(), b"%PDF");
+        assert!(l.openable(&sheet.id).is_ok());
+        for risky in [
+            "run.command",
+            "Tool.app",
+            "x.sh",
+            "page.html",
+            "go.webloc",
+            "noext",
+        ] {
+            let i = add_file(&l, risky, "", b"#!");
+            assert!(l.openable(&i.id).is_err(), "{risky}");
+        }
+        let link = l
+            .add(
+                NewItem {
+                    kind: Some(Kind::Url),
+                    url: Some("https://example.com".into()),
+                    ..Default::default()
+                },
+                "AD",
+                2,
+            )
+            .unwrap();
+        assert!(l.openable(&link.id).is_err());
+        assert!(l.download(&link.id, Path::new("/nonexistent")).is_err());
+        assert!(l.openable("missing").is_err());
+    }
+
+    #[test]
+    fn a_download_is_named_by_its_title_and_never_overwrites() {
+        let (_dir, l) = lib();
+        let out = tempfile::tempdir().unwrap();
+        let deck = add_file(&l, "deck.pdf", "application/pdf", b"%PDF");
+        let first = l.download(&deck.id, out.path()).unwrap();
+        let second = l.download(&deck.id, out.path()).unwrap();
+        assert_eq!(first, out.path().join("deck.pdf"));
+        assert_eq!(second, out.path().join("deck 2.pdf"));
+        assert_eq!(fs::read(&second).unwrap(), b"%PDF");
+        // A title that's a path, hidden, or without the file's extension still lands as one file here.
+        let odd = add_file(&l, "../../.secret/plan:v2", "image/png", b"PNG");
+        let to = l.download(&odd.id, out.path()).unwrap();
+        assert_eq!(to.parent().unwrap(), out.path());
+        assert_eq!(to.file_name().unwrap(), "-..-.secret-plan-v2.png");
+        assert_eq!(fs::read(to).unwrap(), b"PNG");
     }
 
     #[test]
