@@ -96,10 +96,18 @@ fn ticking(line: &str) -> bool {
     hint.is_match(line) || spinner.is_match(line)
 }
 
-/// A line drawn across the screen to open a prompt that has no side bars.
+/// A line drawn across the screen to open a prompt that has no side bars. Claude Code's
+/// full-screen renderer (CLAUDE_CODE_NO_FLICKER) opens a plan prompt with ▔.
 fn rule(line: &str) -> bool {
     let t = line.trim();
-    t.chars().count() >= 8 && t.chars().all(|c| "─━".contains(c))
+    t.chars().count() >= 8 && t.chars().all(|c| "─━▔".contains(c))
+}
+
+/// An arrow that marks lines scrolled out of a frame: one at the end of a line ("… ↓"), or a
+/// count ("↑ 3 more lines").
+fn scrolled(line: &str) -> bool {
+    let t = line.trim();
+    t.ends_with(['↑', '↓']) || (t.starts_with(['↑', '↓']) && t.contains(" more line"))
 }
 
 /// A dashed line around what a prompt asks about (the command, the plan), inside the prompt.
@@ -223,7 +231,8 @@ pub fn prompt(screen: &[String]) -> Option<Prompt> {
         .to_string();
     Some(Prompt {
         anchor,
-        topped: top.is_some(),
+        // A frame that scrolls hides part of what it asks about, wherever the top seems to be.
+        topped: top.is_some() && !screen.iter().any(|l| scrolled(l)),
         subject,
         question,
         options: opts.into_iter().map(|(_, l)| l).collect(),
@@ -495,9 +504,9 @@ Proceed with the deploy?
 
     #[test]
     fn a_rule_inside_a_plan_is_not_the_prompts_top() {
-        // Claude Code 2.1.347's plan prompt, captured 110 columns wide with the person's own
-        // settings (a ▔ top), for a plan that holds a line of 40 ─. With other settings the top
-        // is a ─ rule, which is known as a top: that screen, whole, keeps its options.
+        // Claude Code 2.1.347's plan prompt, captured 110 columns wide, for a plan that holds a
+        // line of 40 ─. With CLAUDE_CODE_NO_FLICKER set its top is ▔, otherwise ─: either top,
+        // whole on screen, keeps its options.
         let plan = |top: &str| {
             let (dashes, rule) = (
                 format!("  {}", "╌".repeat(106)),
@@ -532,9 +541,11 @@ Proceed with the deploy?
             ))
         };
         let claude = || Some("claude".to_string());
-        let whole = plan(&"─".repeat(110));
-        assert_eq!(prompt(&whole).unwrap().answerable(claude).options.len(), 3);
-        for whole in [whole, plan(&"▔".repeat(110))] {
+        let tops = [plan(&"─".repeat(110)), plan(&"▔".repeat(110))];
+        for whole in &tops {
+            assert_eq!(prompt(whole).unwrap().answerable(claude).options.len(), 3);
+        }
+        for whole in tops {
             // Every cut from just under the top down to the second rule (the question and its
             // options stay on screen): whatever is left of the plan, above its own rule or below
             // it, can't be answered from here.
@@ -544,6 +555,45 @@ Proceed with the deploy?
                 assert!(cut.options.is_empty(), "cut at {from}");
                 assert_eq!(cut.question, "Would you like to proceed?");
             }
+        }
+    }
+
+    #[test]
+    fn a_plan_scrolled_inside_its_frame_shows_without_options() {
+        // Claude Code 2.1.347 with CLAUDE_CODE_NO_FLICKER, 110 columns by 34 rows: the plan
+        // scrolls inside its own frame and an arrow marks the lines it hides, so the ▔ top is on
+        // screen while the end of the plan isn't.
+        let (top, dashes, rule) = (
+            "▔".repeat(110),
+            format!("  {}", "╌".repeat(106)),
+            format!("  {}", "─".repeat(106)),
+        );
+        let steps: String = (1..=8).map(|i| format!("   {i}. step {i}\n")).collect();
+        let screen = |head: &str| {
+            lines(&format!(
+                "{top}
+   Ready to code?
+   Here is Claude's plan:
+
+{head}{steps}   9. Check that the file exists.{pad}↓
+{rule}
+   Would you like to proceed?
+
+   ❯ 1. Yes, and use auto mode
+     2. Yes, manually approve edits
+     3. Tell Claude what to change
+        shift+tab to approve with this feedback",
+                pad = " ".repeat(76),
+            ))
+        };
+        let claude = || Some("claude".to_string());
+        // As captured: the plan's start is in its frame and its end below it. Then scrolled
+        // into the middle of a longer plan, with neither of its dashed lines on screen.
+        let start = format!("{dashes}\n   Plan: add hello.txt\n\n   Steps\n\n");
+        for head in [start.as_str(), "   ↑ 4 more lines\n"] {
+            let p = prompt(&screen(head)).unwrap().answerable(claude);
+            assert!(p.options.is_empty(), "{head}");
+            assert_eq!(p.question, "Would you like to proceed?");
         }
     }
 
