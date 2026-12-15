@@ -332,7 +332,9 @@ pub struct HostRoom {
     cursor_at: std::collections::HashMap<String, (std::time::Instant, bool)>,
     /// The room's newest `seq` when this connection's `hello` came: frames up to it are the
     /// backlog of what was sent while the host's app wasn't reading.
-    backlog_until: u64,
+    /// None until a `hello` names it: then everything counts as backlog. The relay sends
+    /// `hello` before a connection's replay, so it always comes first.
+    backlog_until: Option<u64>,
     /// The Sends to agents handed to the window, by member and message id, and when.
     offered: std::collections::HashMap<(String, String), std::time::Instant>,
 }
@@ -381,7 +383,7 @@ impl HostRoom {
             on_canvas: None,
             cursors: Vec::new(),
             cursor_at: std::collections::HashMap::new(),
-            backlog_until: 0,
+            backlog_until: None,
             offered: std::collections::HashMap::new(),
         })
     }
@@ -483,7 +485,7 @@ impl HostRoom {
         // The relay's own frames: `hello`'s seq is the room's newest, not this frame's.
         match f.kind.as_str() {
             "hello" => {
-                self.backlog_until = f.seq.unwrap_or(0);
+                self.backlog_until = f.seq;
                 return Vec::new();
             }
             // Never stored, so nothing to persist; only a guest's is ours to read.
@@ -513,7 +515,11 @@ impl HostRoom {
         let from = f.from.clone().unwrap_or_default();
         let out = match f.kind.as_str() {
             "send" if from != HOST && !from.is_empty() => {
-                let backlog = f.seq.is_some_and(|s| s <= self.backlog_until);
+                // An ask with no place in the room's order counts as late: refused, not done.
+                let backlog = match (f.seq, self.backlog_until) {
+                    (Some(s), Some(until)) => s <= until,
+                    _ => true,
+                };
                 self.on_send(
                     &from,
                     f.body.as_deref().unwrap_or(""),

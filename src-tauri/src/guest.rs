@@ -1515,9 +1515,20 @@ mod tests {
         Arc::new(move || Ok(format!("guest-{}", n.fetch_add(1, Ordering::SeqCst) + 1)))
     }
 
-    /// A host room and a guest joined to it by the host's own invite link.
+    /// The relay's `hello` to the host's app, naming the room's newest seq.
+    fn host_hello(seq: Option<u64>) -> Frame {
+        Frame {
+            v: 1,
+            kind: "hello".into(),
+            seq,
+            ..Frame::default()
+        }
+    }
+
+    /// A host room, connected, and a guest joined to it by the host's own invite link.
     fn pair(d: &Path) -> (HostRoom, GuestRoom) {
         let mut h = host_room(&d.join("host"));
+        h.on_frame(host_hello(Some(0)), &FakeSous::default(), &sam());
         h.room.room = ROOM.into();
         h.room.relay = "https://relay.test".into();
         let link = invite_link(&h.room, "inv-secret");
@@ -3186,17 +3197,26 @@ mod tests {
             let f = g.asks.iter().find(|a| a.id == id).unwrap().frame.clone();
             (id, f)
         };
+        // A hello that names no seq leaves nothing known to be live: the ask is refused.
+        let (blind, f) = ask(&mut g);
+        assert!(h.on_frame(host_hello(None), &sous, &relay).is_empty());
+        let mut seq = 1;
+        for f in relayed(
+            h.on_frame(relayed(vec![f], "m1", &mut seq).remove(0), &sous, &relay),
+            HOST,
+            &mut seq,
+        ) {
+            g.on_frame(f, Instant::now());
+        }
+        assert_eq!(
+            g.answer(&blind),
+            Some(Err(format!("{}.", crate::room::ASK_MISSED)))
+        );
         let (old, f) = ask(&mut g);
         // Sent at seq 5 while the host's app was away; it connects when the room is at 6.
         let mut seq = 4;
         let sent = relayed(vec![f], "m1", &mut seq).remove(0);
-        let hello = Frame {
-            v: 1,
-            kind: "hello".into(),
-            seq: Some(6),
-            ..Frame::default()
-        };
-        assert!(h.on_frame(hello, &sous, &relay).is_empty());
+        assert!(h.on_frame(host_hello(Some(6)), &sous, &relay).is_empty());
         for f in relayed(h.on_frame(sent, &sous, &relay), HOST, &mut seq) {
             g.on_frame(f, Instant::now());
         }
