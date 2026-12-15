@@ -117,3 +117,27 @@ export function libraryRights(role: string, access: string | null | undefined): 
   if (role === "host" || access === "owner") return { add: true, edit: true, remove: true };
   return { add: access === "collaborator", edit: false, remove: false };
 }
+
+/** Where the editor's read of a text item's words stands. */
+export type WordsRead = "loading" | { saved: string } | { failed: string };
+
+/** What the editor decides from: the item it edits, which read it waits for, and what came back. */
+export interface EditState {
+  id: string;
+  /** The read started when this editor opened; a text item only. */
+  read?: number;
+  words?: WordsRead;
+  saving: boolean;
+}
+
+/** Whether read `read` of item `id` still answers the open editor: not closed, reopened or answered. */
+export function readAnswers(e: EditState | undefined, id: string, read: number): boolean {
+  return !!e && e.id === id && e.read === read && e.words === "loading";
+}
+
+/** Whether Save can be pressed: never while saving, and for a text item only once its words are read. */
+export function canSaveEdit(e: EditState): boolean {
+  if (e.saving) return false;
+  if (e.read === undefined) return true;
+  return typeof e.words === "object" && "saved" in e.words;
+}

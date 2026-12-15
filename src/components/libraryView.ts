@@ -7,7 +7,7 @@ import { call, render, state } from "../app";
 import { blobToBase64, fromBase64 } from "../base64";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { clock, DENSITIES, kindWord, libraryRights, loadsContent, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, sizeLabel, webAddress, type Density, type LibraryItem } from "../libraryLogic";
+import { canSaveEdit, clock, DENSITIES, kindWord, readAnswers, type EditState, libraryRights, loadsContent, matching, MAX_BYTES, previewOf, readDensity, recordingTitle, sizeLabel, webAddress, type Density, type LibraryItem } from "../libraryLogic";
 import { icon, iconButton, type Icon } from "./icons";
 
 const DENSITY_KEY = "yoke.library.view";
@@ -27,15 +27,13 @@ interface Shelf {
   edited?: { before: LibraryItem; words?: string };
 }
 
-interface Editing {
-  id: string;
+interface Editing extends EditState {
   title: HTMLInputElement;
-  /** A text item's words; absent for other kinds. */
-  words?: HTMLTextAreaElement;
-  /** The words as saved, once read; what Undo puts back. */
-  saved?: string;
-  saving: boolean;
+  /** A text item's words box; absent for other kinds. */
+  box?: HTMLTextAreaElement;
 }
+/** Numbers each read of words to edit, so a late answer can't fill a newer editor. */
+let editReads = 0;
 const shelves = new Map<string, Shelf>();
 const fields = new Map<string, { search: HTMLInputElement; paste: HTMLTextAreaElement; pasteTitle: HTMLInputElement; url: HTMLInputElement; file: HTMLInputElement }>();
 /** Each item's content as a data URL (or its text), once read; kept so a redraw doesn't reload it. */
@@ -134,16 +132,23 @@ function startEdit(p: Project, i: LibraryItem) {
   title.value = i.title;
   const e: Editing = { id: i.id, title, saving: false };
   if (i.kind === "text") {
-    e.words = h("textarea", { class: "lib-paste", rows: "8", "aria-label": "Words", disabled: "" }) as HTMLTextAreaElement;
+    const read = ++editReads;
+    e.read = read;
+    e.words = "loading";
+    e.box = h("textarea", { class: "lib-paste", rows: "8", "aria-label": "Words", disabled: "" }) as HTMLTextAreaElement;
     void call<{ mime: string; data: string }>("library_content", { id: p.id, item: i.id }).then(
       (c) => {
-        e.saved = new TextDecoder().decode(fromBase64(c.data));
-        e.words!.value = e.saved;
-        e.words!.disabled = false;
+        if (!readAnswers(s.editing, i.id, read)) return;
+        const saved = new TextDecoder().decode(fromBase64(c.data));
+        e.words = { saved };
+        e.box!.value = saved;
+        e.box!.disabled = false;
         render();
       },
       (err) => {
-        if (s.editing === e) s.editing = undefined;
+        if (!readAnswers(s.editing, i.id, read)) return;
+        e.words = { failed: (err as UiError).message };
+        s.editing = undefined;
         s.error = `Couldn't read ${i.title} to edit it: ${(err as UiError).message}`;
         render();
       },
@@ -158,10 +163,11 @@ function startEdit(p: Project, i: LibraryItem) {
 async function saveEdit(p: Project, i: LibraryItem) {
   const s = shelf(p.id);
   const e = s.editing;
-  if (!e || e.id !== i.id || e.saving) return;
+  if (!e || e.id !== i.id || !canSaveEdit(e)) return;
+  const saved = typeof e.words === "object" && "saved" in e.words ? e.words.saved : undefined;
   const change: { title?: string; text?: string } = {};
   if (e.title.value.trim() !== i.title) change.title = e.title.value;
-  if (e.words && e.saved !== undefined && e.words.value !== e.saved) change.text = e.words.value;
+  if (e.box && saved !== undefined && e.box.value !== saved) change.text = e.box.value;
   if (!("title" in change) && !("text" in change)) {
     s.editing = undefined;
     render();
@@ -176,7 +182,7 @@ async function saveEdit(p: Project, i: LibraryItem) {
       contents.delete(i.id);
       previews.delete(i.id);
     }
-    s.edited = { before: i, ...("text" in change ? { words: e.saved } : {}) };
+    s.edited = { before: i, ...("text" in change ? { words: saved } : {}) };
     s.removed = undefined;
     s.editing = undefined;
     s.error = undefined;
@@ -206,12 +212,12 @@ async function undoEdit(p: Project) {
 
 function editor(p: Project, i: LibraryItem, e: Editing): HTMLElement {
   const save = button(e.saving ? "Saving…" : "Save", () => void saveEdit(p, i), "lib-btn primary");
-  save.disabled = e.saving || (!!e.words && e.saved === undefined);
+  save.disabled = !canSaveEdit(e);
   const cancel = button("Cancel", () => {
     shelf(p.id).editing = undefined;
     render();
   }, "lib-btn");
-  const form = h("div", { class: "lib-panel lib-editor", role: "group", "aria-label": `Edit ${i.title}` }, e.title, e.words ?? null, h("div", { class: "lib-panel-row" }, save, cancel));
+  const form = h("div", { class: "lib-panel lib-editor", role: "group", "aria-label": `Edit ${i.title}` }, e.title, e.box ?? null, h("div", { class: "lib-panel-row" }, save, cancel));
   form.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape") {
       ev.stopPropagation();
