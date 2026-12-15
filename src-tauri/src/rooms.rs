@@ -502,7 +502,7 @@ fn org_of(p: Option<crate::auth::Person>) -> Result<String, String> {
     match p {
         None => Err("Sign in first to share this project.".into()),
         Some(p) => p.org.filter(|o| !o.is_empty()).ok_or_else(|| {
-            "Project access is not ready yet. Continue sign-in to finish preparing it.".into()
+            "Project access isn't set up for this account yet. Choose Invite someone to this project to sign in again and set it up.".into()
         }),
     }
 }
@@ -551,7 +551,7 @@ mod tests {
         assert_eq!(org_of(Some(person(Some("org_1")))).unwrap(), "org_1");
         for org in [None, Some("")] {
             let error = org_of(Some(person(org))).unwrap_err();
-            assert!(error.contains("Continue sign-in"), "{error}");
+            assert!(error.contains("sign in again"), "{error}");
             assert!(
                 !error.contains("team") && !error.contains("owner"),
                 "{error}"

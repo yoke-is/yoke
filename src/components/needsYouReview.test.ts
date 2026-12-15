@@ -1,0 +1,49 @@
+// @vitest-environment happy-dom
+import { afterEach, expect, it, vi } from "vitest";
+import { needsYouReview, needsYouTasks } from "./needsYouReview";
+const app = vi.hoisted(() => ({ render: vi.fn(), setView: vi.fn() }));
+const board = vi.hoisted(() => ({ landOn: vi.fn(), openBead: vi.fn() }));
+const data = vi.hoisted(() => ({ beadNeedsYou: new Map(), beadMarks: new Map() }));
+vi.mock("../app", () => app);
+vi.mock("../board", () => board);
+vi.mock("../chat", () => ({ chat: data }));
+afterEach(() => { data.beadNeedsYou.clear(); data.beadMarks.clear(); needsYouReview("p"); vi.clearAllMocks(); document.body.replaceChildren(); });
+
+const buttonText = (text: string) => [...document.querySelectorAll("button")].find((b) => b.textContent === text || b.getAttribute("aria-label") === text)!;
+
+it("counts only tasks labelled needs-you, never an epic, in id order", () => {
+  data.beadNeedsYou.set("p", new Set(["t-10", "epic", "t-2"]));
+  data.beadMarks.set("p", new Map([["t-10", { epic: false }], ["epic", { epic: true }], ["t-2", { epic: false }]]));
+  expect(needsYouTasks("p")).toEqual(["t-2", "t-10"]);
+  expect(needsYouTasks("other")).toEqual([]);
+});
+
+it("shows nothing when no task needs you", () => {
+  data.beadNeedsYou.set("p", new Set(["epic"]));
+  data.beadMarks.set("p", new Map([["epic", { epic: true }]]));
+  expect(needsYouReview("p")).toBeNull();
+});
+
+it("goes through the tasks one at a time in the task panel, stopping at each end", () => {
+  data.beadNeedsYou.set("p", new Set(["a", "epic", "b"]));
+  data.beadMarks.set("p", new Map([["a", { epic: false }], ["epic", { epic: true }], ["b", { epic: false }]]));
+  const draw = () => document.body.replaceChildren(needsYouReview("p")!);
+  draw();
+  expect(document.body.textContent).toBe("2 tasks need you");
+  buttonText("2 tasks need you").click(); draw();
+  expect(board.landOn).toHaveBeenLastCalledWith("a");
+  expect(board.openBead).toHaveBeenLastCalledWith("a");
+  expect(app.setView).toHaveBeenCalledWith("board");
+  expect(document.body.textContent).toContain("1 of 2");
+  expect(buttonText("Previous task").disabled).toBe(true);
+  buttonText("Next task").click(); draw();
+  expect(board.openBead).toHaveBeenLastCalledWith("b");
+  expect(document.body.textContent).toContain("2 of 2");
+  expect(buttonText("Next task").disabled).toBe(true);
+  buttonText("Previous task").click(); draw();
+  expect(board.openBead).toHaveBeenLastCalledWith("a");
+  buttonText("Done").click(); draw();
+  expect(document.body.textContent).toBe("2 tasks need you");
+  data.beadNeedsYou.set("p", new Set(["b"])); draw();
+  expect(document.body.textContent).toBe("1 task needs you");
+});

@@ -61,6 +61,7 @@ pub mod sparkle;
 pub mod sparkle_live;
 #[cfg(feature = "voice")]
 pub mod speech;
+pub mod spend;
 pub mod stop;
 pub mod store;
 pub mod team;
@@ -76,7 +77,9 @@ pub mod yoke_account;
 use bridge::{BridgeError, KitchenBridge, KitchenInfo};
 use chat::{Event, Polled, Threads};
 use serde::Serialize;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use store::{Project, Store};
 use tauri::State;
 
@@ -140,6 +143,7 @@ const HOST_ONLY: &[&str] = &[
     "team_offer",
     "give_own_team",
     "last_project_action",
+    "team_shared_choice",
     "undo_project_action",
     "dismiss_project_action",
     "bead_show",
@@ -592,8 +596,8 @@ async fn auth_available() -> bool {
 
 /// Sign in through the system browser; returns once the person is back, or fails.
 #[tauri::command]
-async fn auth_sign_in() -> R<auth::Person> {
-    on_auth(auth::sign_in).await
+async fn auth_sign_in(prepare_organization: Option<bool>) -> R<auth::Person> {
+    on_auth(move || auth::sign_in(prepare_organization.unwrap_or(false))).await
 }
 
 /// Stop waiting for the browser: a pending `auth_sign_in` fails as cancelled.
@@ -974,6 +978,12 @@ async fn give_own_team(b: State<'_, Bridge>, id: String) -> R<store::ProjectActi
 #[tauri::command]
 async fn last_project_action(b: State<'_, Bridge>, id: String) -> R<Option<store::ProjectAction>> {
     blocking(&b, move |b| Ok(team::last_undoable(b, &id)?)).await
+}
+
+/// The undone separation that left project `id` sharing its previous swarm by choice.
+#[tauri::command]
+async fn team_shared_choice(b: State<'_, Bridge>, id: String) -> R<Option<store::ProjectAction>> {
+    blocking(&b, move |b| Ok(team::shared_choice(b, &id)?)).await
 }
 
 #[tauri::command]
@@ -1558,9 +1568,29 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
 
 /// Save the person's split of agents across projects, which every sous's preamble reads.
 #[tauri::command]
-async fn set_allocation(b: State<'_, Bridge>, allocation: store::Allocation) -> R<()> {
-    blocking(&b, move |b| Ok(b.store().set_allocation(&allocation)?)).await
+async fn set_allocation(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    allocation: store::Allocation,
+) -> R<()> {
+    blocking(&b, move |b| Ok(b.store().set_allocation(&allocation)?)).await?;
+    // Dragging a divider saves on every step; tell the Concierges once the split settles.
+    let mine = SPLIT_SAVES.fetch_add(1, Ordering::SeqCst) + 1;
+    let b = Arc::clone(b.inner());
+    let stop = Arc::clone(s.inner());
+    std::thread::spawn(move || {
+        std::thread::sleep(SPLIT_SETTLE);
+        // Stopped: nothing is told, so the next change after Resume announces it all.
+        if SPLIT_SAVES.load(Ordering::SeqCst) == mine && !stop.is_stopped() {
+            b.announce_split();
+        }
+    });
+    Ok(())
 }
+
+/// Saves of the split so far; only the last one in a burst announces it.
+static SPLIT_SAVES: AtomicU64 = AtomicU64::new(0);
+const SPLIT_SETTLE: Duration = Duration::from_secs(3);
 
 #[tauri::command]
 async fn set_guidelines(b: State<'_, Bridge>, text: String) -> R<()> {
@@ -2208,8 +2238,16 @@ async fn set_plow_home(b: State<'_, Bridge>, path: Option<String>) -> R<bots::Bo
 }
 
 #[tauri::command]
-async fn accounts_list(b: State<'_, Bridge>) -> R<Vec<accounts::AccountView>> {
-    blocking(&b, |b| Ok(accounts::list(b.store(), &b.cook_usage())?)).await
+async fn accounts_list(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+) -> R<Vec<spend::Listed>> {
+    let stopped = s.is_stopped();
+    blocking(&b, move |b| {
+        let views = accounts::list(b.store(), &b.cook_usage())?;
+        Ok(spend::annotate(views, stopped))
+    })
+    .await
 }
 
 /// Make the account's folder and start its CLI login in Terminal.
@@ -3296,6 +3334,7 @@ pub fn run() {
             team_offer,
             give_own_team,
             last_project_action,
+            team_shared_choice,
             undo_project_action,
             dismiss_project_action,
             chat_history,
