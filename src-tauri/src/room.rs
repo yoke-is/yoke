@@ -1810,7 +1810,8 @@ impl Sous for AppSous<'_> {
         self.threads
             .steer_cook_as(self.bridge, &p.id, &p, cook, text, author)
             .map_err(|e| match e {
-                // Written for a person: the guest reads it as is.
+                // Written for a person: the guest reads it as is, so steer_cook_as's Invalid and
+                // Refused texts name only the project's agents, never the host's machines.
                 Invalid(d) | Refused(d) => d,
                 // The rest can name the host's machines and commands.
                 other => {
@@ -2443,6 +2444,11 @@ pub(crate) mod tests {
             gone,
             format!("ghost isn't an agent in {} any more.", p.name)
         );
+        // The Concierge and lines a steer can't be are refused on the host, whatever the guest sent.
+        for (cook, text) in [("sous", "hi"), ("", "hi"), ("eng1", "two\nlines")] {
+            assert!(sous.steer(cook, text, &sam).is_err(), "{cook:?} {text:?}");
+        }
+        assert_eq!(threads.load(&p.id).unwrap().len(), 1);
         // ...a failure from the swarm runtime doesn't.
         let failed = sous.steer("eng1", "FAILTYPE now", &sam).unwrap_err();
         assert_eq!(

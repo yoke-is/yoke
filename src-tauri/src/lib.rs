@@ -1512,7 +1512,11 @@ async fn chat_send(
         let g = Arc::clone(g.inner());
         return blocking(&b, move |_| match (steer, cook.as_deref()) {
             (true, Some(cook)) => from_room(g.steer(cook, &text)).map(Some),
-            _ => from_room(g.send(&id, &text, context.as_deref())).map(|()| None),
+            // Never quietly a queued message instead.
+            (true, None) => from_room(Err(
+                "Steer goes to one agent: start the message with its @name.".into(),
+            )),
+            (false, _) => from_room(g.send(&id, &text, context.as_deref())).map(|()| None),
         })
         .await;
     }

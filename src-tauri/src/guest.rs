@@ -323,6 +323,20 @@ fn sentence(s: String) -> String {
 
 /// How long an Owner's ask waits for the host's app before giving up.
 pub const ASK_WAIT: Duration = Duration::from_secs(20);
+/// An ask the host's app didn't answer in `ASK_WAIT`.
+const NO_ANSWER: &str =
+    "The host's Yoke didn't answer. It has to be open and online for this; try again.";
+/// A steer the host's app didn't answer: it may have typed it, so a resend could type it twice.
+pub const STEER_UNANSWERED: &str = "The host's Yoke didn't answer in time, so your steer may still have gone. Check the thread before sending it again.";
+
+/// Why a steer ask failed, as the guest should read it: an unanswered one may still have gone.
+fn steer_error(e: String) -> String {
+    if e == NO_ANSWER {
+        STEER_UNANSWERED.into()
+    } else {
+        e
+    }
+}
 
 /// What the guest says when the host answers an ask with the wrong kind of answer.
 const OTHER_ANSWER: &str = "The host answered with something else; try again.";
@@ -1439,7 +1453,7 @@ impl Guest {
             }
             if Instant::now() >= until {
                 let _ = self.with("", |r| r.forget_ask(&id));
-                return Err("The host's Yoke didn't answer. It has to be open and online for this; try again.".into());
+                return Err(NO_ANSWER.into());
             }
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -1461,7 +1475,8 @@ impl Guest {
             cook: cook.into(),
             text: text.into(),
         };
-        match self.ask_host(ask, ASK_WAIT)? {
+        let answer = self.ask_host(ask, ASK_WAIT).map_err(steer_error)?;
+        match answer {
             Answer::Steered(e) => Ok(*e),
             _ => Err(OTHER_ANSWER.into()),
         }
@@ -3128,6 +3143,17 @@ mod tests {
             "{log}"
         );
         assert!(!log.contains("secret"), "{log}");
+    }
+
+    #[test]
+    fn an_unanswered_steer_says_it_may_have_gone_rather_than_inviting_a_resend() {
+        assert_eq!(
+            super::steer_error(super::NO_ANSWER.into()),
+            super::STEER_UNANSWERED
+        );
+        assert!(!super::STEER_UNANSWERED.contains("try again"));
+        let held = crate::room::STEER_HELD.to_string();
+        assert_eq!(super::steer_error(held.clone()), held);
     }
 
     #[test]
