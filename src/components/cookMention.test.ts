@@ -72,6 +72,28 @@ describe("@ a cook", () => {
     expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "@sous hi" });
   });
 
+  it("promises a guest only the Concierge, the one their messages reach", async () => {
+    const line = (id: string, role: "host" | "guest") => ({ type: "sent", id, at: Date.now(), text: "@codex-1 and @AD, look", to: "p", label: "AD", author: { id: role, name: role, role } });
+    const open = async () => {
+      vi.resetModules();
+      const m = await load();
+      m.chat.threads.set("p", [line("h1", "host"), line("g1", "guest")] as never);
+      return m.draw();
+    };
+    const pills = (view: HTMLElement, id: string) => [...view.querySelectorAll(`[data-msg="${id}"] .mention`)].map((x) => x.textContent);
+    const asHost = await open();
+    expect(asHost.querySelector("textarea")!.placeholder).toBe("Message AD — @ to ask another");
+    expect(pills(asHost, "h1")).toEqual(["@codex-1", "@AD"]);
+    expect(pills(asHost, "g1")).toEqual(["@AD"]);
+    Object.assign(app.state, { role: "guest", joined: { name: "Sam", member: "guest", room: "p", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] } });
+    const asGuest = await open();
+    expect(asGuest.querySelector("textarea")!.placeholder).toBe("Message AD");
+    expect(pills(asGuest, "h1")).toEqual(["@codex-1", "@AD"]);
+    expect(pills(asGuest, "g1")).toEqual(["@AD"]);
+    const { knownMentions } = await import("./chatView");
+    expect(knownMentions(p as never).map((x) => x.handle)).toEqual(["AD", "yoke"]);
+  });
+
   it("shows the cook's reply under the cook's name, and what the cook is doing while it waits", async () => {
     const m = await load();
     m.chat.threads.set("p", [{ type: "sent", id: "m1", at: Date.now(), text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" }]);

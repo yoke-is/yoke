@@ -140,7 +140,7 @@ export const SCENES = {
     },
   },
   'invite-people': {
-    alt: 'Invite people: an email address, and the role the person joins as',
+    alt: 'Share this Project: an email address, and the role the person joins as',
     query: 'relay=up',
     steps: [
       { text: 'Type the email address of the person to invite.', at: '[data-release-frame] input.room-email' },
@@ -148,7 +148,7 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await page.locator('.bar-act').filter({ hasText: 'Invite people' }).click();
-      const dialog = page.locator('[role="dialog"][aria-label="Invite people"]');
+      const dialog = page.locator('[role="dialog"][aria-label="Share this Project"]');
       await dialog.locator('select.room-role').selectOption('viewer');
       return { selector: await frame(dialog) };
     },
@@ -167,6 +167,66 @@ export const SCENES = {
       await page.locator('.drawer .task-assignee select.assignee-pick').waitFor();
       return { selector: '.drawer .task-assignee', pad: 120 };
     },
+  },
+  'build-deploy-shipped': {
+    alt: 'The Build, Deploy and Shipped tabs in the top bar, with Chat and Board inside Build',
+    steps: [
+      { text: 'Build holds Chat and Board. Click either one to switch.', at: '.app-bar .build-seg .build-views' },
+      { text: 'Deploy shows how this project ships.', at: ".app-bar .view-toggle > button[aria-label='Deploy']" },
+      { text: 'Shipped is new. For now, it points you to your live previews in Deploy.', at: ".app-bar .view-toggle > button[aria-label='Shipped']" },
+    ],
+    run: async ({ page }) => {
+      await view(page, 'chat');
+      return { selector: '.app-bar .view-toggle', pad: 40 };
+    },
+  },
+  'memory-sidebar': {
+    alt: 'Memory in the sidebar, just above Search, with Memory open beside it',
+    steps: [
+      { text: 'Click Memory, or press ⌘⇧M, to open it.', at: "nav.side button.add[aria-current='page']" },
+      { text: 'It shows what this project’s chat decided and remembered.', at: '.mem-map .mem-thought-title' },
+    ],
+    run: async ({ page }) => {
+      await page.locator('nav.side button.add').filter({ hasText: /^Memory$/ }).click();
+      // The map shows before its moments load.
+      await page.locator('main').getByText(/^(Loading|Reading the chat)…$/).first().waitFor({ state: 'hidden' });
+      return { selector: "nav.side button.add[aria-current='page']", pad: 380 };
+    },
+  },
+  'share-project': {
+    alt: 'Share this Project: a secret link for each role, and the people in the project',
+    query: 'relay=up',
+    steps: [
+      { text: 'Create a secret link for the role you want. It’s copied for you.', at: ".share-role:not(.has-link) button:text-is('Create secret link')" },
+      { text: 'Anyone who opens the link joins with that role.', at: '.share-role.has-link .share-url' },
+      { text: 'Press Revoke to stop a link working.', at: ".share-role.has-link button:text-is('Revoke')" },
+    ],
+    run: async ({ page }) => {
+      await page.locator('.bar-act').filter({ hasText: 'Invite people' }).click();
+      await page.locator('.share-role', { hasText: 'Collaborator' }).getByRole('button', { name: 'Create secret link' }).click();
+      await page.locator('.share-role.has-link').waitFor();
+      return { selector: '.share-roles', pad: 60 };
+    },
+  },
+  'go-back': {
+    alt: 'The keyboard shortcuts list, with Back on ⌘←',
+    steps: [
+      { text: 'Press ⌘← to go back, for example from a message to the task you came from.', at: '[data-release-frame]' },
+      { text: 'Press ⌘/ any time to see every shortcut.', at: '.shortcut-sheet h2' },
+    ],
+    run: async ({ page }) => {
+      await page.keyboard.press('Meta+/');
+      await frame(page.locator('.shortcut-sheet').getByText('Back', { exact: true }));
+      return { selector: '.shortcut-sheet' };
+    },
+  },
+  'switch-accounts': {
+    alt: 'Settings → Usage limits, choosing when running agents move to another account',
+    steps: [
+      { text: 'Pick how full an account gets before its running agents move, or turn this off.', at: "select[name='switch_at']" },
+      { text: 'Agents move only to another of your own accounts.', at: '[data-release-frame] label' },
+    ],
+    run: async ({ page }) => ({ selector: await frame(await settings(page, 'Usage limits')) }),
   },
   'account-usage': {
     alt: 'Settings → Accounts, with each account’s usage and monthly spend',

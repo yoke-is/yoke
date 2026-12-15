@@ -116,7 +116,7 @@ function draw(top: HTMLElement[]) {
       state.loaded ? button("Host setup", () => void startSetup(), "link") : null,
     );
   else if (state.view === "deploy" && state.role !== "guest") main = deployView(p);
-  else if (state.view === "shipped" && state.role !== "guest") main = shippedView();
+  else if (state.view === "shipped" && state.role !== "guest") main = shippedView(p);
   else if (state.view === "board") main = boardView(p);
   else if (state.view === "library" && state.role !== "guest") main = libraryView(p);
   else if (state.view === "memory" && state.role !== "guest") main = memoryView(p);
