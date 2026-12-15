@@ -11,7 +11,7 @@ import { version } from "../package.json";
 import { WHATS_NEW_NOTES } from "./whatsNewFixture";
 import releasedNotes from "./whatsNewReleaseFixture.json";
 import { slugAlias } from "../src/addAgent";
-import { mockAgentAliases, registerMockAgent, agentMock, conciergeAtPrompt, defaultInstructions, instructionUpdates, setDefaultInstructions } from "./mockAgents";
+import { MOCK_TICKETS, mockAgentAliases, registerMockAgent, agentMock, conciergeAtPrompt, defaultInstructions, instructionUpdates, setDefaultInstructions } from "./mockAgents";
 import { terminalMock } from "./mockTerminal";
 import { libraryMock } from "./mockLibrary";
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
@@ -33,7 +33,7 @@ if (params.has("members")) {
   rooms.set("01SEEDLOCAL", { online: true, hold: false, held: [], members: [...names.slice(0, n).map((name, i) => ({ id: `m${i}`, name, admitted: true })), { id: "mw", name: "Wren Ito", admitted: false }] });
 }
 const unreachable = params.has("unreachable");
-// `?slow=1`: kitchen_status takes 1.5s, to exercise late refreshes.
+// `?slow=1`: kitchen_status takes 1.5s, to exercise late refreshes, and add_project 4s.
 const slow = params.has("slow");
 const remoteLastSeen = Date.now() - 30 * 60_000;
 // Chat: a progress note after 2 s and the answer after 5 s; `?silent=1` never answers.
@@ -866,6 +866,7 @@ mockIPC(async (cmd, args) => {
       return p;
     }
     case "add_project": {
+      if (slow) await new Promise((r) => setTimeout(r, 4000));
       // On this Mac the project gets its own kitchen, named after its folder.
       const kitchen = a.folder.split("/").filter(Boolean).pop() ?? "project";
       const p: Project = { id: `01MOCK${Date.now()}`, name: a.name, folder: a.folder, kitchen: { host: a.host, name: kitchen } };
@@ -987,7 +988,13 @@ mockIPC(async (cmd, args) => {
       const limitPaused = (x: KitchenStatus["agents"][number]) => (params.has("limitpause") && !limitMoved && x.role !== "sous" ? { ...x, state: "paused", paused: "rate_limit: You've hit your monthly spend limit · your weekly limit resets 3pm" } : x);
       const own = added(a.id) ? status.agents.filter((x) => x.role === "sous") : status.agents;
       const listed = remoteSample(a.id) ? remoteStatus.agents : [...own, ...joined];
-      return { ...(remoteSample(a.id) ? remoteStatus : status), agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(atPrompt).map(resting).map(limitPaused) };
+      // A guest's agents come from the host's room, which names each ticket's task by its bead (room.rs task_beads).
+      const shared = (x: KitchenStatus["agents"][number]) => {
+        if (params.get("mode") !== "guest") return x;
+        const task = /^\s*([A-Za-z0-9_.-]+)/.exec(MOCK_TICKETS[x.active ?? ""] ?? "")?.[1].replace(/\.+$/, "");
+        return task && SAMPLE_BEADS.some((b) => b.id === task) ? { ...x, task } : x;
+      };
+      return { ...(remoteSample(a.id) ? remoteStatus : status), agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(atPrompt).map(resting).map(limitPaused).map(shared) };
     }
     case "has_beads":
       return remoteSample(a.id) || find(a.id)?.kitchen.host === "local";
@@ -1250,7 +1257,8 @@ mockIPC(async (cmd, args) => {
     // As an Owner guest (?mode=guest&access=owner), the mock host's app answers: Kim waits for Admit.
     case "guest_invite":
       await new Promise((r) => setTimeout(r, 300));
-      return `https://yoke.is/join#mock-invite&r=${a.role}`;
+      // Shaped like the real single-use invite: the role is the host's record, not in the link.
+      return `https://yoke.is/join/mock#k=mock&i=invite-${a.role}&n=${encodeURIComponent(a.name)}`;
     case "guest_members": {
       await new Promise((r) => setTimeout(r, 300));
       if (a.act === "admit") ownerGuests = ownerGuests.map((m) => (m.id === a.member ? { ...m, admitted: true } : m));
