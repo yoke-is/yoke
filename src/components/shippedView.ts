@@ -12,11 +12,13 @@ interface Shelf { loading: boolean; products?: Product[]; error?: string; open?:
 const shelves = new Map<string, Shelf>();
 /** Screenshots by product, read once each: a data URL, or null for none. */
 const thumbs = new Map<string, string | null>();
+/** Screenshots asked for and not yet answered. */
+const asking = new Set<string>();
 
 async function load(p: Project, s: Shelf) {
   s.loading = true;
   // A screenshot taken since the last look is asked for again.
-  for (const [key, url] of thumbs) if (url === null) thumbs.delete(key);
+  for (const [key, url] of thumbs) if (url === null && !asking.has(key)) thumbs.delete(key);
   try { s.products = await call<Product[]>("products", { project: p.id }); s.error = undefined; }
   catch {
     s.error = "Couldn't list what this project shipped.";
@@ -30,7 +32,10 @@ function thumbnail(pr: Product, big = false): HTMLElement {
   const key = productKey(pr);
   if (!thumbs.has(key)) {
     thumbs.set(key, null);
-    void call<string | null>("product_thumbnail", { project: pr.project }).then((url) => { if (url) { thumbs.set(key, url); render(); } }, () => {});
+    asking.add(key);
+    void call<string | null>("product_thumbnail", { project: pr.project })
+      .then((url) => { if (url) { thumbs.set(key, url); render(); } }, () => {})
+      .finally(() => asking.delete(key));
   }
   const url = thumbs.get(key);
   return url

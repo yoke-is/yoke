@@ -589,6 +589,23 @@ mod tests {
             "a taken-down product has none"
         );
         assert_eq!(thumbnail_data(&store, "../P1"), None);
+
+        let up = log(
+            &store,
+            "P2",
+            "deploy",
+            &deployed("https://p2.workers.dev"),
+            3,
+        );
+        let file = thumbnail_path(&store, &up).unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let sized = |n: usize| [PNG, &vec![0u8; n - PNG.len()]].concat();
+        std::fs::write(&file, sized(MAX_THUMBNAIL as usize)).unwrap();
+        assert!(thumbnail_data(&store, "P2").is_some(), "at the cap");
+        std::fs::write(&file, sized(MAX_THUMBNAIL as usize + 1)).unwrap();
+        assert_eq!(thumbnail_data(&store, "P2"), None, "over the cap");
+        std::fs::write(&file, b"<html>not a png</html>").unwrap();
+        assert_eq!(thumbnail_data(&store, "P2"), None, "not a PNG");
     }
 
     #[test]
