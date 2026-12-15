@@ -207,6 +207,9 @@ const HOST_ONLY: &[&str] = &[
     "room_create",
     "room_invite",
     "room_invite_email",
+    "room_link",
+    "room_links",
+    "room_link_revoke",
     "room_owned",
     "room_delete",
     "room_act",
@@ -2787,6 +2790,27 @@ async fn room_invite(
     on_rooms(r, move |r| r.invite(&id, bead.as_deref(), role)).await
 }
 
+/// The project room's reusable secret link for `role`: anyone who opens it joins with that
+/// role at once, until it is revoked. Made on first ask, the same link after (it carries the
+/// room key: show it, never log it).
+#[tauri::command]
+async fn room_link(r: RoomsState<'_>, id: String, role: String) -> R<room::LinkView> {
+    let role = invite_role(Some(&role))?;
+    on_rooms(r, move |r| r.link(&id, role)).await
+}
+
+/// The project room's reusable secret links, with how many people joined through each.
+#[tauri::command]
+async fn room_links(r: RoomsState<'_>, id: String) -> R<Vec<room::LinkView>> {
+    on_rooms(r, move |r| r.links(&id)).await
+}
+
+/// Revoke one of the project room's secret links: nobody else joins through it.
+#[tauri::command]
+async fn room_link_revoke(r: RoomsState<'_>, id: String, link: String) -> R<()> {
+    on_rooms(r, move |r| r.revoke_link(&id, &link)).await
+}
+
 /// The role the window asked an invite for, Collaborator when it named none.
 fn invite_role(role: Option<&str>) -> Result<room::RoomRole, UiError> {
     match role {
@@ -3781,6 +3805,9 @@ pub fn run() {
             room_delete,
             room_invite,
             room_invite_email,
+            room_link,
+            room_links,
+            room_link_revoke,
             room_act,
             app_mode,
             choose_host,
