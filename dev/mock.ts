@@ -305,6 +305,9 @@ function mockHost() {
 // ?cutoff: the guest (mode=guest) or the host's first room is out of the host's organization.
 const cutOff = params.has("cutoff");
 // ?access=viewer (or owner): the guest's role in the room; Collaborator otherwise.
+let ownerLinks: { id: string; role: string; url: string; created: number; joined: number | null }[] = [
+  { id: "mock-collaborator", role: "collaborator", url: "https://yoke.is/join/mock#k=mock&i=collaborator&n=Yoke", created: 0, joined: 2 },
+];
 let ownerGuests = [
   { id: "user_sam", name: "Sam", admitted: true, role: "owner" },
   { id: "user_kim", name: "Kim Lee", admitted: false, role: "viewer" },
@@ -1233,6 +1236,15 @@ mockIPC(async (cmd, args) => {
       if (a.act === "admit") ownerGuests = ownerGuests.map((m) => (m.id === a.member ? { ...m, admitted: true } : m));
       if (a.act === "remove") ownerGuests = ownerGuests.filter((m) => m.id !== a.member);
       return ownerGuests;
+    }
+    case "guest_links":
+    case "guest_link":
+    case "guest_link_revoke": {
+      await new Promise((r) => setTimeout(r, 300));
+      if (cmd === "guest_link" && !ownerLinks.some((l) => l.role === a.role))
+        ownerLinks = [...ownerLinks, { id: `mock-${a.role}`, role: a.role, url: `https://yoke.is/join/mock#k=mock&i=${a.role}&n=${encodeURIComponent(a.name)}`, created: Date.now(), joined: 0 }];
+      if (cmd === "guest_link_revoke") ownerLinks = ownerLinks.filter((l) => l.id !== a.link);
+      return ownerLinks;
     }
     // As a guest, a Send to agents: the mock host takes it like a message.
     case "guest_canvas_ask":

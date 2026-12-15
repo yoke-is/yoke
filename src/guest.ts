@@ -16,7 +16,7 @@ import { SETUP_PENDING, startSetup } from "./setup";
 import { AUTO_KEY } from "./voice/controller";
 import { shownName, signedIn, signedInPerson } from "./signin";
 import { toast } from "./components/toast";
-import { ownerPeople } from "./guestOwner";
+import { ownerLinks, ownerPeople } from "./guestOwner";
 
 /** The card an invite link opens on: its `b=`, if it reads as a task id. */
 export function cardOf(link: string): string | null {
@@ -210,7 +210,7 @@ export function guestBanner(): HTMLElement | null {
 
 let leaving = false;
 
-/** The facts block of a guest's thread: who they are here, an Owner's sharing, and leaving. */
+/** The facts block of a guest's thread: who they are here, an Owner's sharing and secret links, and leaving. */
 export function guestFacts(p?: Project): HTMLElement {
   const v = state.joined!;
   const leave = leaving
@@ -232,7 +232,7 @@ export function guestFacts(p?: Project): HTMLElement {
     { class: "facts" },
     h("dt", {}, "You"),
     h("dd", {}, `${v.name}, a guest${v.access ? ` · ${v.access[0].toUpperCase()}${v.access.slice(1)}` : ""}`),
-    ...(owner ? [h("dt", {}, "People"), h("dd", {}, ownerPeople(p?.name ?? "", v.member))] : []),
+    ...(owner ? [h("dt", {}, "People"), h("dd", {}, ownerPeople(p?.name ?? "", v.member)), h("dt", {}, "Secret links"), h("dd", {}, ownerLinks(p?.name ?? ""))] : []),
     h("dt", {}, "Project"),
     h("dd", {}, leave),
   );

@@ -320,6 +320,9 @@ fn sentence(s: String) -> String {
 /// How long an Owner's ask waits for the host's app before giving up.
 pub const ASK_WAIT: Duration = Duration::from_secs(20);
 
+/// What the guest says when the host answers an ask with the wrong kind of answer.
+const OTHER_ANSWER: &str = "The host answered with something else; try again.";
+
 /// What the guest says when the host's Yoke predates Owners' asks and refuses one.
 pub const HOST_TOO_OLD: &str = "The host's Yoke needs an update before an Owner can do this.";
 
@@ -1437,18 +1440,37 @@ impl Guest {
     pub fn invite(&self, role: crate::room::RoomRole, name: &str) -> Result<String, String> {
         match self.ask_host(OwnerAsk::Invite { role }, ASK_WAIT)? {
             Answer::Link(l) => Ok(crate::room::invite_link_named(l, name)),
-            Answer::Members(_) => Err("The host answered with something else; try again.".into()),
+            _ => Err(OTHER_ANSWER.into()),
         }
     }
 
     /// The room's members as the host knows them, after this Owner's `ask` (list, admit, remove).
     pub fn members(&self, ask: OwnerAsk) -> Result<Vec<crate::room::Member>, String> {
-        if matches!(ask, OwnerAsk::Invite { .. }) {
+        if !matches!(
+            ask,
+            OwnerAsk::Members | OwnerAsk::Admit { .. } | OwnerAsk::Remove { .. }
+        ) {
             return Err("not a members ask".into());
         }
         match self.ask_host(ask, ASK_WAIT)? {
             Answer::Members(m) => Ok(m),
-            Answer::Link(_) => Err("The host answered with something else; try again.".into()),
+            _ => Err(OTHER_ANSWER.into()),
+        }
+    }
+
+    /// The host's secret links after this Owner's `ask` (list, make one, revoke one), each
+    /// naming the project `name` for the join page. Each url carries the room key: show it,
+    /// never log it.
+    pub fn links(&self, ask: OwnerAsk, name: &str) -> Result<Vec<crate::room::LinkView>, String> {
+        if !matches!(
+            ask,
+            OwnerAsk::Links | OwnerAsk::Link { .. } | OwnerAsk::RevokeLink { .. }
+        ) {
+            return Err("not a links ask".into());
+        }
+        match self.ask_host(ask, ASK_WAIT)? {
+            Answer::Links(ls) => Ok(ls.into_iter().map(|l| l.named(name)).collect()),
+            _ => Err(OTHER_ANSWER.into()),
         }
     }
 
@@ -2985,7 +3007,7 @@ mod tests {
     fn ask_through(
         h: &mut HostRoom,
         g: &mut GuestRoom,
-        relay: &crate::room::tests::FakeMembers,
+        relay: &dyn crate::room::Members,
         ask: OwnerAsk,
         seq: &mut u64,
     ) -> (String, Vec<Frame>) {
@@ -3160,6 +3182,186 @@ mod tests {
         );
         assert!(matches!(g.answer(&id), Some(Ok(Answer::Members(l))) if l.len() == 1));
         assert_eq!(h.room.revoked, ["m2"]);
+    }
+
+    /// A relay with `people`'s members that also makes and holds secret links.
+    struct LinkingRelay {
+        people: crate::room::tests::FakeMembers,
+        links: crate::room::tests::FakeLinks,
+    }
+
+    impl crate::room::Members for LinkingRelay {
+        fn list(&self) -> Result<Vec<crate::room::Member>, String> {
+            self.people.list()
+        }
+        fn admit(&self, m: &str) -> Result<(), String> {
+            self.people.admit(m)
+        }
+        fn revoke(&self, m: &str) -> Result<(), String> {
+            self.people.revoke(m)
+        }
+        fn drop_invite(&self, id: &str) -> Result<(), String> {
+            crate::room::Members::drop_invite(&self.links, id)
+        }
+        fn invite(&self, role: crate::room::RoomRole) -> Result<(String, String), String> {
+            self.people.invite(role)
+        }
+        fn links(&self) -> Option<&dyn crate::room::Links> {
+            Some(&self.links)
+        }
+    }
+
+    #[test]
+    fn an_owner_makes_lists_and_revokes_the_hosts_secret_links_through_its_app() {
+        use crate::room::Links;
+        use crate::room::RoomRole::{Collaborator, Owner, Viewer};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let relay = LinkingRelay {
+            people: people(Owner, Collaborator),
+            links: Default::default(),
+        };
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &FakeSous::default(), &relay).1.unwrap();
+        g.hello(true, None, Some(Owner));
+        let mut seq = 0;
+        let (id, back) = ask_through(
+            &mut h,
+            &mut g,
+            &relay,
+            OwnerAsk::Link { role: Viewer },
+            &mut seq,
+        );
+        let Some(Ok(Answer::Links(made))) = g.answer(&id) else {
+            panic!("no links");
+        };
+        assert_eq!(made.len(), 1);
+        assert_eq!((made[0].id.as_str(), made[0].role), ("l0", Viewer));
+        assert!(
+            made[0].url.contains("secret0") && made[0].url.contains(&g.j.key),
+            "the host's own link, with the room key"
+        );
+        assert_eq!(h.room.links.len(), 1, "kept as the host's link");
+        // Another guest can open the ack, but not the link inside it.
+        let (_, plain) = g
+            .key
+            .open(Sender::Host, "ack", ROOM, back[0].body.as_deref().unwrap())
+            .unwrap();
+        assert!(!String::from_utf8_lossy(&plain).contains("secret0"));
+        // The same role again is the same link, not a second one.
+        let (id, _) = ask_through(
+            &mut h,
+            &mut g,
+            &relay,
+            OwnerAsk::Link { role: Viewer },
+            &mut seq,
+        );
+        assert!(
+            matches!(g.answer(&id), Some(Ok(Answer::Links(l))) if l.len() == 1 && l[0].id == "l0")
+        );
+        let (id, _) = ask_through(&mut h, &mut g, &relay, OwnerAsk::Links, &mut seq);
+        assert!(
+            matches!(g.answer(&id), Some(Ok(Answer::Links(l))) if l.len() == 1 && l[0].joined == Some(0)),
+            "the list says how many joined"
+        );
+        let (id, _) = ask_through(
+            &mut h,
+            &mut g,
+            &relay,
+            OwnerAsk::RevokeLink { link: "l0".into() },
+            &mut seq,
+        );
+        assert!(matches!(g.answer(&id), Some(Ok(Answer::Links(l))) if l.is_empty()));
+        assert!(h.room.links.is_empty());
+        assert!(
+            relay.links.invites().unwrap().is_empty(),
+            "gone on the relay"
+        );
+        // The host's link log has both, naming who asked, never the link.
+        let log = std::fs::read_to_string(d.path().join("host/room-links.jsonl")).unwrap();
+        let lines: Vec<serde_json::Value> = log
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(
+            lines
+                .iter()
+                .map(|l| (l["action"].as_str().unwrap(), l["by"].as_str().unwrap()))
+                .collect::<Vec<_>>(),
+            [("create", "m1"), ("revoke", "m1")],
+            "{log}"
+        );
+        assert!(!log.contains("secret"), "{log}");
+    }
+
+    #[test]
+    fn an_owner_revokes_only_the_hosts_secret_links_and_others_get_none() {
+        use crate::room::Links;
+        use crate::room::RoomRole::{Collaborator, Owner, Viewer};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let relay = LinkingRelay {
+            people: people(Owner, Collaborator),
+            links: Default::default(),
+        };
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &FakeSous::default(), &relay).1.unwrap();
+        g.hello(true, None, Some(Owner));
+        h.link(Viewer, &relay.links).unwrap();
+        // A single-use invite the host holds is no secret link: its id isn't taken.
+        h.add_invite("00000000000000bb");
+        let mut seq = 0;
+        for other in ["00000000000000bb", "m2", "../members/m2"] {
+            let (id, _) = ask_through(
+                &mut h,
+                &mut g,
+                &relay,
+                OwnerAsk::RevokeLink { link: other.into() },
+                &mut seq,
+            );
+            assert_eq!(
+                g.answer(&id),
+                Some(Err(format!("{}.", crate::room::NOT_A_LINK))),
+                "{other}"
+            );
+        }
+        assert_eq!(relay.links.invites().unwrap().len(), 1, "nothing dropped");
+        assert_eq!(h.room.invites.len(), 2);
+        // A Collaborator is told no, and the host's link stays.
+        let relay = LinkingRelay {
+            people: people(Collaborator, Collaborator),
+            links: Default::default(),
+        };
+        h.refresh(&relay).unwrap();
+        for ask in [
+            OwnerAsk::Links,
+            OwnerAsk::Link { role: Owner },
+            OwnerAsk::RevokeLink { link: "l0".into() },
+        ] {
+            let (id, _) = ask_through(&mut h, &mut g, &relay, ask.clone(), &mut seq);
+            assert_eq!(
+                g.answer(&id),
+                Some(Err(format!("{}.", crate::room::OWNERS_ONLY))),
+                "{ask:?}"
+            );
+        }
+        assert_eq!(h.room.links.len(), 1);
+    }
+
+    #[test]
+    fn a_host_whose_relay_cant_make_links_says_so() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = owner_pair(d.path());
+        let relay = people(
+            crate::room::RoomRole::Owner,
+            crate::room::RoomRole::Collaborator,
+        );
+        let mut seq = 0;
+        let (id, _) = ask_through(&mut h, &mut g, &relay, OwnerAsk::Links, &mut seq);
+        assert_eq!(
+            g.answer(&id),
+            Some(Err(format!("{}.", crate::room::NO_LINKS)))
+        );
     }
 
     /// A host that admitted Sam as an Owner, and Sam's window, admitted.
