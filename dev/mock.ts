@@ -1639,9 +1639,12 @@ mockIPC(async (cmd, args) => {
       return params.has("nocapacity")
         ? { agents: null, complete: false, hosts: [{ host: "local", agents: null }] }
         : { agents: 12, complete: true, hosts: [{ host: "local", agents: 8 }, { host: "imac", agents: 4 }] };
-    // `?site=none`: no built site; `?site=live`: a preview is up.
-    case "site_deploy_state":
-      return { local: true, site: params.get("site") === "none" ? null : "dist", live: params.get("site") === "live" ? "https://ydp-3f2a9c41d07be5a1c8e2.yoke-is.workers.dev" : null, skipped: params.get("site") === "live" ? ["/credentials.js"] : [] };
+    // `?site=none`: no built site; `?site=live`: a preview is up; `?site=paused`: up, but its credits ran out.
+    case "site_deploy_state": {
+      const up = params.get("site") === "live" || params.get("site") === "paused";
+      const pack = { state: params.get("site") === "paused" ? "paused" : up ? "live" : "none", paid_until: up ? Date.now() + 21 * 86_400_000 : null, price_credits: 5 };
+      return { local: true, site: params.get("site") === "none" ? null : "dist", live: up ? "https://ydp-3f2a9c41d07be5a1c8e2.yoke-is.workers.dev" : null, skipped: up ? ["/credentials.js"] : [], pack };
+    }
     case "site_deploy":
       return { at: Date.now() / 1000, project: String(a.id ?? ""), action: "deploy", ok: true, url: "https://ydp-3f2a9c41d07be5a1c8e2.yoke-is.workers.dev", undo: "take the preview down", skipped: ["/credentials.js"] };
     case "site_take_down":

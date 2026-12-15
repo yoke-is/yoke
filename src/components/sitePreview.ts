@@ -1,8 +1,9 @@
 import { call, render } from "../app";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
+import { packLine, type Pack } from "./deployPackLogic";
 
-export interface SiteState { local: boolean; site: string | null; live: string | null; skipped?: string[] }
+export interface SiteState { local: boolean; site: string | null; live: string | null; skipped?: string[]; pack?: Pack | null }
 export interface DeployEntry { at: number; project: string; action: "deploy" | "take_down"; url?: string; ok: boolean; reason?: string; undo?: string; skipped?: string[] }
 type Busy = "deploying" | "taking_down" | null;
 /** `skipped`: the files the latest deploy left out because they look private. */
@@ -69,8 +70,9 @@ export function previewSection(s: Preview, deploy: () => void, takeDown: () => v
     h("h3", {}, "Preview"),
     v.site === null
       ? h("p", {}, "No site found. Add an index.html, or build into dist, build, out or public.")
-      : h("p", {}, live ? "Live at a public preview address, hidden from search engines." : `Publishes ${v.site ? `${v.site}/` : "the project folder"} to a public preview address.`),
+      : h("p", {}, live ? (v.pack?.state === "paused" ? "Paused at its public preview address." : "Live at a public preview address, hidden from search engines.") : `Publishes ${v.site ? `${v.site}/` : "the project folder"} to a public preview address.`),
     link ? h("p", {}, link) : null,
+    v.site !== null || live ? (({ text, paused }) => h("p", { class: paused ? "deploy-pack paused" : "deploy-pack", ...(paused ? { role: "status" } : {}) }, text))(packLine(v.pack, !!live)) : null,
     live && s.skipped?.length ? h("p", { class: "deploy-skipped" }, `${s.skipped.length} ${s.skipped.length === 1 ? "file" : "files"} skipped because ${s.skipped.length === 1 ? "it looks" : "they look"} private: ${s.skipped.join(", ")}`) : null,
     h("div", { class: "deploy-actions" }, deployBtn, downBtn),
     s.error ? h("p", { role: "alert" }, s.error) : null,
