@@ -1,0 +1,86 @@
+// The Library commands for the mock page, kept in memory for the page's life.
+// `?library=demo` starts each project with a few items of every kind.
+import type { LibraryItem } from "../src/libraryLogic";
+
+interface Stored {
+  item: LibraryItem;
+  data?: string;
+}
+const shelves = new Map<string, Stored[]>();
+const removed = new Map<string, Stored>();
+let seq = 0;
+
+const b64 = (text: string) => btoa(unescape(encodeURIComponent(text)));
+
+function demo(picture: string): Stored[] {
+  const at = Date.UTC(2026, 11, 15, 17);
+  const notes = "Launch checklist\n\n1. Freeze the release branch on Tuesday.\n2. Record the walkthrough video.\n3. Post the changelog and the Features page together.\n\nOwner: AD. Risks: the merge queue is slow before noon, so land the last PRs early.";
+  return [
+    { item: { id: "lib-1", kind: "file", title: "Onboarding screen.png", mime: "image/png", size: 18_400, excerpt: "", file: "lib-1.png", added_by: "AD", added_at: at }, data: picture.split(",")[1] },
+    { item: { id: "lib-2", kind: "text", title: "Launch checklist", mime: "text/plain", size: notes.length, excerpt: notes.slice(0, 280), file: "lib-2.txt", added_by: "AD", added_at: at - 3_600_000 }, data: b64(notes) },
+    { item: { id: "lib-3", kind: "url", title: "yoke.is", mime: "", size: 0, excerpt: "https://yoke.is/docs", url: "https://yoke.is/docs", added_by: "AD", added_at: at - 7_200_000 } },
+    { item: { id: "lib-4", kind: "audio", title: "Standup voice note", mime: "audio/wav", size: 44, excerpt: "", file: "lib-4.wav", added_by: "AD", added_at: at - 86_400_000 }, data: silentWav() },
+    { item: { id: "lib-5", kind: "file", title: "Pricing model Q1.xlsx", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", size: 48_210, excerpt: "", file: "lib-5.xlsx", added_by: "AD", added_at: at - 2 * 86_400_000 } },
+  ];
+}
+
+/** A valid, empty WAV, so the audio player has something to load. */
+function silentWav(): string {
+  const b = new Uint8Array(44);
+  const v = new DataView(b.buffer);
+  const s = (o: number, t: string) => [...t].forEach((c, i) => (b[o + i] = c.charCodeAt(0)));
+  s(0, "RIFF"); v.setUint32(4, 36, true); s(8, "WAVE"); s(12, "fmt ");
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 8000, true); v.setUint32(28, 16000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  s(36, "data"); v.setUint32(40, 0, true);
+  return btoa(String.fromCharCode(...b));
+}
+
+export function libraryMock(cmd: string, a: Record<string, unknown>, opts: { demo: boolean; picture: () => string }): unknown {
+  const id = String(a.id);
+  if (!shelves.has(id)) shelves.set(id, opts.demo ? demo(opts.picture()) : []);
+  const shelf = shelves.get(id)!;
+  switch (cmd) {
+    case "library_list":
+      return shelf.map((s) => s.item).sort((x, y) => y.added_at - x.added_at);
+    case "library_add": {
+      const n = a.item as { kind: LibraryItem["kind"]; title?: string; mime?: string; data?: string; text?: string; url?: string };
+      const itemId = `mock-${++seq}`;
+      const base = { id: itemId, kind: n.kind, added_by: "AD", added_at: Date.now() };
+      let s: Stored;
+      if (n.kind === "url") {
+        if (!/^https?:\/\/[^/\s]/.test(n.url ?? "")) throw { kind: "invalid", message: "Add a web address that starts with http:// or https://." };
+        s = { item: { ...base, title: n.title || new URL(n.url!).host, mime: "", size: 0, excerpt: n.url!, url: n.url } };
+      } else if (n.kind === "text") {
+        const text = n.text ?? "";
+        if (!text.trim()) throw { kind: "invalid", message: "Paste some text to add." };
+        s = { item: { ...base, title: n.title?.trim() || text.trim().split("\n")[0].slice(0, 80), mime: "text/plain", size: text.length, excerpt: text.trim().slice(0, 280), file: `${itemId}.txt` }, data: b64(text) };
+      } else {
+        const size = Math.floor(((n.data ?? "").length * 3) / 4);
+        s = { item: { ...base, title: n.title || (n.kind === "audio" ? "Voice recording" : "Untitled file"), mime: (n.mime ?? "").split(";")[0] || "application/octet-stream", size, excerpt: "", file: itemId }, data: n.data };
+      }
+      shelf.push(s);
+      return s.item;
+    }
+    case "library_content": {
+      const s = shelf.find((x) => x.item.id === a.item);
+      if (!s?.data) throw { kind: "invalid", message: "Nothing saved for that item." };
+      return { mime: s.item.mime, data: s.data };
+    }
+    case "library_remove": {
+      const at = shelf.findIndex((x) => x.item.id === a.item);
+      if (at < 0) throw { kind: "invalid", message: "no Library item" };
+      const [s] = shelf.splice(at, 1);
+      removed.set(s.item.id, s);
+      return s.item;
+    }
+    case "library_restore": {
+      const s = removed.get(String(a.item));
+      if (!s) throw { kind: "invalid", message: "That item can't be brought back any more." };
+      removed.delete(s.item.id);
+      shelf.push(s);
+      return s.item;
+    }
+  }
+  throw { kind: "invalid", message: `unknown ${cmd}` };
+}

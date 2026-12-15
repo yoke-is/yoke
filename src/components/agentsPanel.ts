@@ -4,8 +4,8 @@ import { remoteProblem } from "../remoteStatus";
 import { remoteProblemNote } from "./remoteProblem";
 import { agents, autoRetire, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, retiresIn } from "../autoRetire";
-import { agentName, agentTone, hasWork, heldDetails, heldLine, kindOf, leadingBead, retireQuestion, stateWord, taskBead, workingLine } from "../agentLogic";
-import { chat, ensureBeadIds, loadBeadIds } from "../chat";
+import { agentName, agentTone, guestWorkingLine, hasWork, heldDetails, heldLine, kindOf, leadingBead, retireQuestion, stateWord, taskBead, workingLine } from "../agentLogic";
+import { beadTitle, chat, ensureBeadIds, loadBeadIds } from "../chat";
 import { beadChip } from "./beadChip";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
@@ -47,7 +47,15 @@ export function agentsPanel(p: Project): HTMLElement {
   else if (st === undefined || st === "loading") body = h("p", { class: "note" }, "Checking…");
   else if ("kind" in st) body = h("p", { class: "note" }, isUnreachable(st) ? `Can't reach ${p.kitchen.host}.` : st.message);
   else {
-    if (state.role !== "guest") {
+    if (state.role === "guest") {
+      // The host's tickets stay the host's: the room's agents name each task by its bead,
+      // and the Board the room shares has the bead's title.
+      const last = beadsReadFor.get(p.id);
+      if (!last || Date.now() - last.at >= BEADS_MS) {
+        beadsReadFor.set(p.id, { key: "", at: Date.now() });
+        void loadBeadIds(p.id);
+      }
+    } else {
       ensureBrief(p.id, st.agents);
       ensureBeadIds(p.id);
       // New tickets may name a bead filed since the ids were read, and claims change: read
@@ -82,7 +90,8 @@ function row(p: Project, a: AgentState): HTMLElement {
   // held agent's reason stays above it.
   const preview = state.role === "guest" ? null : agentPreview(p.id, a.name);
   const previewing = !!preview && previewOf(p.id, a.name).length > 0;
-  const line = heldLine(a) || (previewing ? "" : named ? ticketWords(first!, bead!) : workingLine(a, tickets));
+  const doing = state.role === "guest" ? guestWorkingLine(a, bead ? beadTitle(p.id, bead) : undefined) : named ? ticketWords(first!, bead!) : workingLine(a, tickets);
+  const line = heldLine(a) || (previewing ? "" : doing);
   const open = liveCook();
   const watching = open?.project === p.id && open.cook === a.name;
   const details = heldDetails(a);

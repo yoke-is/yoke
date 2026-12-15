@@ -1086,6 +1086,12 @@ pub const REFUSED: &[(&str, &str)] = &[
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
 /// drawings, managing rooms (nothing is deleted on its own), and the stop itself.
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
+    // The Library is files on this Mac; adding a link fetches nothing.
+    "library_list",
+    "library_add",
+    "library_content",
+    "library_remove",
+    "library_restore",
     // Read-aloud: listing the Mac's voices and stopping speech start nothing.
     "tts_voices",
     "tts_stop",

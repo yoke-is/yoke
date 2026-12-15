@@ -1,0 +1,616 @@
+//! A project's Library: the files, pasted text, links and voice recordings people keep for it.
+//!
+//! Everything stays on the host Mac as plain files under the store folder:
+//! `library/<project id>/items.json` lists the items, and each item's content is
+//! `library/<project id>/files/<item id>.<ext>`, readable in Finder. A link is only its
+//! address: nothing is fetched. A removed item keeps its file for [`KEEP_REMOVED_MS`] so Undo
+//! can bring it back, then the next change deletes it for good.
+use crate::store::{read_json, write_json};
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// The largest item one add takes, after decoding.
+pub const MAX_BYTES: usize = 25 * 1024 * 1024;
+/// The longest link kept.
+pub const MAX_URL: usize = 2048;
+/// How long a removed item can still be brought back.
+pub const KEEP_REMOVED_MS: u64 = 24 * 60 * 60 * 1000;
+const EXCERPT: usize = 280;
+const TITLE: usize = 200;
+
+/// Serializes every read-modify-write of an `items.json`, across projects.
+static LOCK: Mutex<()> = Mutex::new(());
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    File,
+    Text,
+    Url,
+    Audio,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Item {
+    pub id: String,
+    pub kind: Kind,
+    pub title: String,
+    /// The content's media type; empty for a link.
+    pub mime: String,
+    /// The content's size in bytes; 0 for a link.
+    pub size: u64,
+    /// The start of a text item, or the link's address.
+    pub excerpt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// The content's file name under `files/`; absent for a link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    pub added_by: String,
+    pub added_at: u64,
+}
+
+/// What the window sends to add an item: base64 `data` for a file or recording, `text` for
+/// pasted content, `url` for a link.
+#[derive(Deserialize, Debug, Default)]
+pub struct NewItem {
+    pub kind: Option<Kind>,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub mime: String,
+    pub data: Option<String>,
+    pub text: Option<String>,
+    pub url: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+struct Removed {
+    item: Item,
+    at: u64,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct Index {
+    items: Vec<Item>,
+    #[serde(default)]
+    removed: Vec<Removed>,
+}
+
+/// An item's content for previewing.
+#[derive(Serialize, Debug)]
+pub struct Content {
+    pub mime: String,
+    pub data: String,
+}
+
+fn invalid(m: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, m.into())
+}
+
+/// A project's id names its folder, so only an id that can't climb out of `library/`.
+fn safe_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && !id.starts_with('.')
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+pub struct Library {
+    dir: PathBuf,
+}
+
+impl Library {
+    /// The Library of project `project` in the store folder `store`.
+    pub fn of(store: &Path, project: &str) -> io::Result<Self> {
+        if !safe_id(project) {
+            return Err(invalid("That project can't keep a Library."));
+        }
+        Ok(Library {
+            dir: store.join("library").join(project),
+        })
+    }
+
+    fn index_path(&self) -> PathBuf {
+        self.dir.join("items.json")
+    }
+
+    fn files(&self) -> PathBuf {
+        self.dir.join("files")
+    }
+
+    fn read(&self) -> io::Result<Index> {
+        Ok(read_json(&self.index_path())?.unwrap_or_default())
+    }
+
+    /// Writes the index after deleting the files of items removed longer ago than
+    /// [`KEEP_REMOVED_MS`].
+    fn write(&self, mut index: Index, now: u64) -> io::Result<()> {
+        let (gone, kept): (Vec<_>, Vec<_>) = index
+            .removed
+            .into_iter()
+            .partition(|r| now.saturating_sub(r.at) >= KEEP_REMOVED_MS);
+        index.removed = kept;
+        write_json(&self.index_path(), &index)?;
+        for r in gone {
+            if let Some(f) = r.item.file {
+                match fs::remove_file(self.files().join(f)) {
+                    Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                        eprintln!("yoke: couldn't delete a removed Library file: {e}")
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The items, newest first.
+    pub fn list(&self) -> io::Result<Vec<Item>> {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut items = self.read()?.items;
+        items.sort_by(|a, b| b.added_at.cmp(&a.added_at).then(b.id.cmp(&a.id)));
+        Ok(items)
+    }
+
+    pub fn add(&self, new: NewItem, by: &str, now: u64) -> io::Result<Item> {
+        let id = crate::store::new_id();
+        let kind = new
+            .kind
+            .ok_or_else(|| invalid("Say what kind of item this is."))?;
+        let title = clip(new.title.trim(), TITLE);
+        let mut item = Item {
+            id: id.clone(),
+            kind,
+            title,
+            mime: String::new(),
+            size: 0,
+            excerpt: String::new(),
+            url: None,
+            file: None,
+            added_by: by.to_string(),
+            added_at: now,
+        };
+        let bytes: Vec<u8> = match kind {
+            Kind::Url => {
+                let url = new.url.unwrap_or_default();
+                let url = url.trim();
+                if url.len() > MAX_URL || !is_web_address(url) {
+                    return Err(invalid(
+                        "Add a web address that starts with http:// or https://.",
+                    ));
+                }
+                if item.title.is_empty() {
+                    item.title = clip(host_of(url), TITLE);
+                }
+                item.excerpt = url.to_string();
+                item.url = Some(url.to_string());
+                Vec::new()
+            }
+            Kind::Text => {
+                let text = new.text.unwrap_or_default();
+                if text.trim().is_empty() {
+                    return Err(invalid("Paste some text to add."));
+                }
+                if text.len() > MAX_BYTES {
+                    return Err(invalid(
+                        "That text is too long for the Library (25 MB at most).",
+                    ));
+                }
+                if item.title.is_empty() {
+                    item.title = clip(first_line(&text), 80);
+                }
+                item.excerpt = clip(text.trim(), EXCERPT);
+                item.mime = "text/plain".into();
+                text.into_bytes()
+            }
+            Kind::File | Kind::Audio => {
+                let data = new.data.unwrap_or_default();
+                // Base64 is 4 characters for every 3 bytes: refuse before decoding a huge one.
+                if data.len() > MAX_BYTES / 3 * 4 + 4 {
+                    return Err(invalid(
+                        "That file is too big for the Library (25 MB at most).",
+                    ));
+                }
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(data.trim())
+                    .map_err(|_| invalid("That file couldn't be read."))?;
+                if bytes.is_empty() {
+                    return Err(invalid("That file is empty."));
+                }
+                if bytes.len() > MAX_BYTES {
+                    return Err(invalid(
+                        "That file is too big for the Library (25 MB at most).",
+                    ));
+                }
+                item.mime = clean_mime(&new.mime);
+                if item.title.is_empty() {
+                    item.title = if kind == Kind::Audio {
+                        "Voice recording".into()
+                    } else {
+                        "Untitled file".into()
+                    };
+                }
+                bytes
+            }
+        };
+        if kind != Kind::Url {
+            let name = format!("{id}.{}", extension(kind, &item.title, &item.mime));
+            fs::create_dir_all(self.files())?;
+            write_new(&self.files().join(&name), &bytes)?;
+            item.size = bytes.len() as u64;
+            item.file = Some(name);
+        }
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut index = match self.read() {
+            Ok(i) => i,
+            Err(e) => {
+                self.drop_file(&item);
+                return Err(e);
+            }
+        };
+        index.items.push(item.clone());
+        if let Err(e) = self.write(index, now) {
+            self.drop_file(&item);
+            return Err(e);
+        }
+        Ok(item)
+    }
+
+    fn drop_file(&self, item: &Item) {
+        if let Some(f) = &item.file {
+            let _ = fs::remove_file(self.files().join(f));
+        }
+    }
+
+    pub fn content(&self, item: &str) -> io::Result<Content> {
+        let found = {
+            let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            self.read()?.items.into_iter().find(|i| i.id == item)
+        };
+        let found = found.ok_or_else(|| not_found(item))?;
+        let file = found
+            .file
+            .ok_or_else(|| invalid("A link has no saved content."))?;
+        let bytes = fs::read(self.files().join(file))?;
+        Ok(Content {
+            mime: found.mime,
+            data: base64::engine::general_purpose::STANDARD.encode(bytes),
+        })
+    }
+
+    /// Takes the item out of the list, keeping its file so [`Library::restore`] can undo it.
+    pub fn remove(&self, item: &str, now: u64) -> io::Result<Item> {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut index = self.read()?;
+        let at = index
+            .items
+            .iter()
+            .position(|i| i.id == item)
+            .ok_or_else(|| not_found(item))?;
+        let gone = index.items.remove(at);
+        index.removed.push(Removed {
+            item: gone.clone(),
+            at: now,
+        });
+        self.write(index, now)?;
+        Ok(gone)
+    }
+
+    /// Puts a removed item back while its file is still kept.
+    pub fn restore(&self, item: &str, now: u64) -> io::Result<Item> {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut index = self.read()?;
+        let at = index
+            .removed
+            .iter()
+            .position(|r| r.item.id == item && now.saturating_sub(r.at) < KEEP_REMOVED_MS)
+            .ok_or_else(|| invalid("That item can't be brought back any more."))?;
+        let back = index.removed.remove(at).item;
+        index.items.push(back.clone());
+        self.write(index, now)?;
+        Ok(back)
+    }
+}
+
+fn not_found(item: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::NotFound,
+        format!("no Library item {}", clip(item, 40)),
+    )
+}
+
+/// Writes `bytes` to a path that must not exist yet.
+fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    let done = f.write_all(bytes).and_then(|()| f.sync_all());
+    if done.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    done
+}
+
+fn clip(s: &str, max: usize) -> String {
+    match s.char_indices().nth(max) {
+        Some((i, _)) => format!("{}…", s[..i].trim_end()),
+        None => s.to_string(),
+    }
+}
+
+fn first_line(s: &str) -> &str {
+    s.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("")
+}
+
+fn is_web_address(url: &str) -> bool {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"));
+    matches!(rest, Some(r) if !r.is_empty() && !r.starts_with('/'))
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+fn host_of(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    rest.split(['/', '?', '#']).next().unwrap_or(rest)
+}
+
+/// A media type as `type/subtype`, or `application/octet-stream` when it isn't one.
+fn clean_mime(mime: &str) -> String {
+    let base = mime
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let ok = base.split_once('/').is_some_and(|(t, s)| {
+        !t.is_empty()
+            && !s.is_empty()
+            && base
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "/.+-_".contains(c))
+    });
+    if ok {
+        base
+    } else {
+        "application/octet-stream".into()
+    }
+}
+
+/// The content file's extension: the uploaded name's own, else one for its media type.
+fn extension(kind: Kind, title: &str, mime: &str) -> String {
+    if kind == Kind::Text {
+        return "txt".into();
+    }
+    if kind == Kind::File {
+        if let Some((_, ext)) = title.rsplit_once('.') {
+            if (1..=8).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric()) {
+                return ext.to_ascii_lowercase();
+            }
+        }
+    }
+    match mime {
+        "audio/webm" => "webm",
+        "audio/mp4" | "audio/x-m4a" => "m4a",
+        "audio/ogg" => "ogg",
+        "audio/mpeg" => "mp3",
+        "audio/wav" | "audio/x-wav" => "wav",
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "application/pdf" => "pdf",
+        "text/plain" => "txt",
+        _ => "bin",
+    }
+    .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lib() -> (tempfile::TempDir, Library) {
+        let dir = tempfile::tempdir().unwrap();
+        let l = Library::of(dir.path(), "01PROJECT").unwrap();
+        (dir, l)
+    }
+
+    fn b64(bytes: &[u8]) -> String {
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    #[test]
+    fn a_project_id_that_could_leave_the_library_folder_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        for bad in ["", "..", "../x", "a/b", ".hidden"] {
+            assert!(Library::of(dir.path(), bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn each_kind_is_stored_as_a_readable_file_and_listed_newest_first() {
+        let (dir, l) = lib();
+        let file = l
+            .add(
+                NewItem {
+                    kind: Some(Kind::File),
+                    title: "plan.PDF".into(),
+                    mime: "application/pdf".into(),
+                    data: Some(b64(b"%PDF-1.4")),
+                    ..Default::default()
+                },
+                "AD",
+                1,
+            )
+            .unwrap();
+        let text = l
+            .add(
+                NewItem {
+                    kind: Some(Kind::Text),
+                    text: Some("\n  Launch notes\nsecond line".into()),
+                    ..Default::default()
+                },
+                "AD",
+                2,
+            )
+            .unwrap();
+        let link = l
+            .add(
+                NewItem {
+                    kind: Some(Kind::Url),
+                    url: Some(" https://yoke.is/docs?x=1 ".into()),
+                    ..Default::default()
+                },
+                "AD",
+                3,
+            )
+            .unwrap();
+        let voice = l
+            .add(
+                NewItem {
+                    kind: Some(Kind::Audio),
+                    mime: "audio/webm;codecs=opus".into(),
+                    data: Some(b64(b"OggS")),
+                    ..Default::default()
+                },
+                "AD",
+                4,
+            )
+            .unwrap();
+        let ids: Vec<_> = l.list().unwrap().into_iter().map(|i| i.id).collect();
+        assert_eq!(
+            ids,
+            [voice.id, link.id.clone(), text.id.clone(), file.id.clone()]
+        );
+
+        let files = dir.path().join("library/01PROJECT/files");
+        assert_eq!(file.file.as_deref(), Some(&*format!("{}.pdf", file.id)));
+        assert_eq!(
+            fs::read(files.join(file.file.unwrap())).unwrap(),
+            b"%PDF-1.4"
+        );
+        assert_eq!(text.title, "Launch notes");
+        assert_eq!(text.excerpt, "Launch notes\nsecond line");
+        assert_eq!(
+            fs::read_to_string(files.join(text.file.unwrap())).unwrap(),
+            "\n  Launch notes\nsecond line"
+        );
+        assert_eq!(link.title, "yoke.is");
+        assert_eq!(link.url.as_deref(), Some("https://yoke.is/docs?x=1"));
+        assert!(link.file.is_none());
+        assert_eq!(voice.title, "Voice recording");
+        assert_eq!(voice.mime, "audio/webm");
+        assert!(voice.file.unwrap().ends_with(".webm"));
+    }
+
+    #[test]
+    fn bad_input_is_refused_and_leaves_no_file() {
+        let (dir, l) = lib();
+        let refused = [
+            NewItem {
+                kind: Some(Kind::Url),
+                url: Some("javascript:alert(1)".into()),
+                ..Default::default()
+            },
+            NewItem {
+                kind: Some(Kind::Url),
+                url: Some("https://a b".into()),
+                ..Default::default()
+            },
+            NewItem {
+                kind: Some(Kind::Text),
+                text: Some("   ".into()),
+                ..Default::default()
+            },
+            NewItem {
+                kind: Some(Kind::File),
+                data: Some("not base64!".into()),
+                ..Default::default()
+            },
+            NewItem {
+                kind: Some(Kind::File),
+                data: Some("A".repeat(MAX_BYTES / 3 * 4 + 8)),
+                ..Default::default()
+            },
+        ];
+        for new in refused {
+            assert!(l.add(new, "AD", 1).is_err());
+        }
+        assert!(l.list().unwrap().is_empty());
+        assert!(
+            !dir.path().join("library/01PROJECT/files").exists()
+                || fs::read_dir(dir.path().join("library/01PROJECT/files"))
+                    .unwrap()
+                    .next()
+                    .is_none()
+        );
+    }
+
+    #[test]
+    fn content_reads_an_items_file_back() {
+        let (_dir, l) = lib();
+        let item = l
+            .add(
+                NewItem {
+                    kind: Some(Kind::File),
+                    title: "a.png".into(),
+                    mime: "image/png".into(),
+                    data: Some(b64(&[137, 80, 78, 71])),
+                    ..Default::default()
+                },
+                "AD",
+                1,
+            )
+            .unwrap();
+        let c = l.content(&item.id).unwrap();
+        assert_eq!(c.mime, "image/png");
+        assert_eq!(c.data, b64(&[137, 80, 78, 71]));
+        assert!(l.content("../items").is_err());
+    }
+
+    #[test]
+    fn a_removed_item_can_be_restored_until_its_file_is_deleted() {
+        let (dir, l) = lib();
+        let add = |at| {
+            l.add(
+                NewItem {
+                    kind: Some(Kind::Text),
+                    text: Some("keep me".into()),
+                    ..Default::default()
+                },
+                "AD",
+                at,
+            )
+            .unwrap()
+        };
+        let first = add(1);
+        let path = dir
+            .path()
+            .join("library/01PROJECT/files")
+            .join(first.file.clone().unwrap());
+        l.remove(&first.id, 10).unwrap();
+        assert!(l.list().unwrap().is_empty());
+        assert!(path.exists(), "Undo needs the file");
+        assert_eq!(l.restore(&first.id, 20).unwrap().id, first.id);
+        assert_eq!(l.list().unwrap().len(), 1);
+
+        l.remove(&first.id, 30).unwrap();
+        // A later change, past the keep window, deletes the file for good.
+        add(30 + KEEP_REMOVED_MS);
+        assert!(!path.exists());
+        assert!(l.restore(&first.id, 30 + KEEP_REMOVED_MS).is_err());
+    }
+}

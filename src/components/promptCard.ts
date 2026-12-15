@@ -42,7 +42,9 @@ function card(p: Project, ask: AgentPrompt): HTMLElement {
     ) : h(
       "div",
       { class: "options" },
-      h("p", { class: "cut-off" }, `The start of this prompt is off the agent's screen, so it can't be answered from here. Open ${who}'s terminal from the live view to read all of it and answer.`),
+      h("p", { class: "cut-off" }, ask.multi_select
+        ? `This question takes several answers, so it can't be answered from here. Open ${who}'s terminal from the live view to tick them and submit.`
+        : `The start of this prompt is off the agent's screen, so it can't be answered from here. Open ${who}'s terminal from the live view to read all of it and answer.`),
       button("Open live view", () => {
         // openLive closes the view that's already open.
         const live = liveCook();

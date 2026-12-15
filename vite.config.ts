@@ -69,12 +69,22 @@ function canvasFonts(): Plugin {
   };
 }
 
+/** Every checkout's dev server takes port 1420, so a dev build asks which checkout it serves (src-tauri/src/devserver.rs). */
+function checkoutRoot(): Plugin {
+  return {
+    name: "yoke-checkout-root",
+    configureServer(server) {
+      server.middlewares.use("/__yoke/checkout", (_req, res) => res.end(server.config.root));
+    },
+  };
+}
+
 // Tauri expects a fixed dev port and serves the built files from dist/.
 export default defineConfig({
   clearScreen: false,
   server: { port: 1420, strictPort: true },
   build: { target: "safari16", outDir: "dist" },
-  plugins: [canvasFonts()],
+  plugins: [canvasFonts(), checkoutRoot()],
   optimizeDeps: { esbuildOptions: { plugins: [noCdnPrebundle] } },
   test: {
     // relay/ is a Cloudflare Worker with its own package and test runner.
