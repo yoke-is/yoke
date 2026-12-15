@@ -28,6 +28,7 @@ const INSTRUCTIONS = [
   "AGENTS.md",
   "REVIEW.md",
   "README.md",
+  "docs/development.md",
   "docs/local-agent-activity.md",
   ...readdirSync(join(ROOT, "src-tauri/preamble")).map((f) => `src-tauri/preamble/${f}`),
 ];
