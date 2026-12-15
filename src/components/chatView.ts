@@ -160,11 +160,12 @@ function chatMessages(p: Project, turns: Turn[], known: Mentionable[], prompts: 
   const rows: { at: number; node: Node }[] = [];
   const roster = rosterOf(p);
   const world = worldKey(p, known, roster);
-  const last = kept.get(p.id);
+  // Anything else changed: every turn is drawn anew.
+  const last = kept.get(p.id)?.world === world ? kept.get(p.id)!.turns : undefined;
   const now = new Map<string, Kept>();
   for (const t of turns) {
     let at = t.at;
-    const key = keepTurns.on && settled(t) ? `${world}\n${JSON.stringify(t)}` : null;
+    const key = keepTurns.on && settled(t) ? JSON.stringify(t) : null;
     let k = key === null ? undefined : last?.get(t.id);
     if (k && k.key === key) repaintAgentPills(p, k.nodes, roster);
     else {
@@ -174,15 +175,16 @@ function chatMessages(p: Project, turns: Turn[], known: Mentionable[], prompts: 
     if (key !== null) now.set(t.id, k);
     for (const replay of k.after) replay(prompts);
     for (const node of k.nodes) {
-      const key = node instanceof HTMLElement ? node.dataset.msg : undefined;
-      if (key?.startsWith(`${t.id}#`)) at = t.replies[Number(key.slice(t.id.length + 1))]?.at ?? at;
+      const msgKey = node instanceof HTMLElement ? node.dataset.msg : undefined;
+      if (msgKey?.startsWith(`${t.id}#`)) at = t.replies[Number(msgKey.slice(t.id.length + 1))]?.at ?? at;
       rows.push({ at, node });
     }
   }
   // Routine agent traffic lives in the agent-to-agent chat log; only lines waiting on this viewer stay here.
   const stored = chat.threads.get(p.id) ?? [];
   const asks = agentChatLog(projectChatEvents(stored, chat.viewer, writableAgents(p)));
-  kept.set(p.id, now);
+  kept.set(p.id, { world, turns: now });
+  for (const id of kept.keys()) if (!state.projects.some((x) => x.id === id)) kept.delete(id);
   return interleaveByTime(rows, asks.map((e) => ({ at: e.at, node: agentMessage(p, e, true) }))).map((r) => r.node);
 }
 
@@ -192,9 +194,9 @@ export const keepTurns = { on: true };
 /** What a turn's build did besides making nodes, done again each draw it is kept. */
 type Replay = (prompts: RailPrompt[]) => void;
 interface Kept { key: string | null; nodes: Node[]; after: Replay[] }
-/** Each project's settled turns from its last draw, by turn id. A turn is kept only while its
- *  key (everything its nodes were drawn from) is the same; agent pill colours are repainted. */
-const kept = new Map<string, Map<string, Kept>>();
+/** Each project's settled turns from its last draw, by turn id, and the world they were drawn in.
+ *  A turn is kept only while it and its world are the same; agent pill colours are repainted. */
+const kept = new Map<string, { world: string; turns: Map<string, Kept> }>();
 
 const ids = new WeakMap<object, number>();
 let nextId = 0;
@@ -215,8 +217,8 @@ function rosterOf(p: Project): AgentState[] {
 function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): string {
   const beadMaps = [chat.beadIds, chat.beadColumns, chat.beadNeedsYou, chat.beadMarks, chat.beadPriority, chat.beadSizes, chat.filedFor];
   return JSON.stringify([
-    // Image reactions and replies are events elsewhere in the thread.
-    (chat.threads.get(p.id) ?? []).length,
+    // Image reactions and replies are events elsewhere in the thread. Each change sets a new array.
+    identity(chat.threads.get(p.id)),
     chat.viewer,
     state.role,
     state.projects,
