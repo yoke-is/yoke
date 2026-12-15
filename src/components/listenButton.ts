@@ -68,9 +68,10 @@ export function readStatus(fresh = false): Promise<boolean> {
       status = s;
       reading = null;
       const now = readAloudOffered(status);
+      // Before the stop, so a control turned off by this status can say why.
+      for (const fn of [...statusListeners]) fn(s);
       if (!now) player?.stop();
       if (was !== now) render();
-      for (const fn of [...statusListeners]) fn(s);
       return now;
     });
   return (reading = read);

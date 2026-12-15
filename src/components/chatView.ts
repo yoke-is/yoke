@@ -32,7 +32,7 @@ import { teamLine } from "./team";
 import { promptRail, type Rail, type RailPrompt } from "./promptRail";
 import { promptCards } from "./promptCard";
 import { listenButton } from "./listenButton";
-import { readNewReply } from "./readAloudSwitch";
+import { chatShown, readNewReply } from "./readAloudSwitch";
 import { copyButton, copyableReply } from "./copyButton";
 import { withImages } from "../chatImages";
 import { iconButton } from "./icons";
@@ -92,6 +92,7 @@ export function chatView(p: Project): HTMLElement {
   const refocus = drewAllAfterPress(s.win, start);
   const guest = state.role === "guest";
   const prompts: RailPrompt[] = [];
+  chatShown(p.id, s.el.isConnected);
   s.el.replaceChildren(h("div", { class: "col" }, noticeLine(), h("div", { class: "facts-box" }, guest ? guestFacts() : facts(p)), ...(start ? [s.earlier] : []), ...chatMessages(p, turns.slice(start), known, prompts), ...pendingTurns(p), ...promptCards(p), sendProblem(p)));
   const rail = s.rail;
   rail.update(prompts);

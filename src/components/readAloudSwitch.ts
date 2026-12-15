@@ -21,8 +21,17 @@ let since = Date.now();
 const heard = new Set<string>();
 type Item = { key: string; body: () => Element | null; voice?: () => Voice };
 const queue: Item[] = [];
-/** The reply this switch started, so only its refusal turns the switch off. */
+/** The reply this switch started (only its refusal turns the switch off), and whether its
+ *  reading is still the player's. */
 let mine: string | null = null;
+let reading = false;
+/** The chat being drawn and the replies in it, and the replies in its previous draw when it was
+ *  already on screen then: a reply is live only if it is new since that draw. */
+let drawn: { project: string; ids: Set<string> } | null = null;
+let before: Set<string> | null = null;
+/** When the open chat came on screen: a reply polled in after that may have finished before. */
+let onScreenSince = 0;
+let pressing = false;
 let notice: string | null = null;
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 let subscribed = false;
@@ -34,6 +43,9 @@ function set(next: boolean) {
   on = next;
   globalThis.localStorage?.setItem(KEY, next ? "1" : "0");
   queue.length = 0;
+  heard.clear();
+  // A reply already paid for may finish, but it is no longer the switch's.
+  reading = false;
   if (next) since = Date.now();
 }
 
@@ -58,6 +70,7 @@ function next() {
     const root = item.body();
     if (!root) continue;
     mine = item.key;
+    reading = true;
     void shared().play(item.key, root, { voice: item.voice });
     return;
   }
@@ -67,7 +80,16 @@ function watch() {
   if (subscribed) return;
   subscribed = true;
   shared().subscribe((s) => {
-    if (s.status === "refused" && s.key === mine && on) {
+    const was = reading;
+    // Done, refused, stopped, or another reply's Listen took the player over.
+    if (s.key !== mine || (s.status !== "playing" && s.status !== "charging")) reading = false;
+    if (on && s.stopped) {
+      // Stop or Escape ends the switch too, so the next queued reply doesn't start in its place.
+      set(false);
+      render();
+      return;
+    }
+    if (was && s.status === "refused" && s.key === mine && on) {
       // The charge refused (no credits, AI Enabled off): stop reading new replies until asked.
       set(false);
       say(s.notice);
@@ -84,7 +106,8 @@ function watch() {
   });
   onAiStatus((s) => {
     // Out of credits, the reply already paid for finishes; AI Enabled off has stopped it already.
-    if (on && refusal(s)) {
+    // An unreadable status is no answer: only AI Enabled off or no credits turn the switch off.
+    if (on && s && refusal(s)) {
       set(false);
       say(refusal(s));
       render();
@@ -92,10 +115,22 @@ function watch() {
   });
 }
 
-/** Queues reply `id` (finished at `at`) when the switch is on and it finished after the switch
- *  was turned on. `key` is its Listen key, so its Listen button shows the reading. */
+/** Called as `project`'s chat is drawn; `onScreen` when it was already showing. A chat that has
+ *  just come on screen reads nothing from this draw: its replies finished while it was away. */
+export function chatShown(project: string, onScreen: boolean) {
+  before = onScreen && drawn?.project === project ? drawn.ids : null;
+  if (!before) onScreenSince = Date.now();
+  drawn = { project, ids: new Set() };
+}
+
+/** Queues reply `id` (finished at `at`) when the switch is on and the reply appeared in the open
+ *  chat since its last draw. `key` is its Listen key, so its Listen button shows the reading. */
 export function readNewReply(id: string, at: number, key: string, body: () => Element | null, voice?: () => Voice) {
-  if (!on || state.role === "guest" || at < since || heard.has(id)) return;
+  if (!drawn || !id.startsWith(`${drawn.project}:`)) return;
+  drawn.ids.add(id);
+  // Older replies drawn for the first time (Show earlier), or ones that finished while the chat
+  // was away but arrived after it came back, finished before it was on screen.
+  if (!on || state.role === "guest" || !before || before.has(id) || at < Math.max(since, onScreenSince) || heard.has(id)) return;
   heard.add(id);
   watch();
   queue.push({ key, body, voice });
@@ -104,14 +139,18 @@ export function readNewReply(id: string, at: number, key: string, body: () => El
 }
 
 async function press() {
+  if (pressing) return;
   say(null);
   if (on) {
+    const own = reading;
     set(false);
-    if (busy()) shared().stop();
+    // Only the switch's own reading: a reply the person chose with Listen keeps playing.
+    if (own) shared().stop();
     render();
     return;
   }
-  await readStatus(true);
+  pressing = true;
+  await readStatus(true).finally(() => (pressing = false));
   const why = refusal(aiStatusNow());
   if (why) say(why);
   else {
@@ -125,7 +164,7 @@ function paint() {
   if (!toggle) return;
   const s = aiStatusNow();
   toggle.setAttribute("aria-pressed", String(on));
-  toggle.classList.toggle("speaking", on && busy());
+  toggle.classList.toggle("speaking", on && reading);
   toggle.title = s && !s.enabled ? "Read-aloud is part of AI Enabled." : READ_ALOUD_TIP;
 }
 
