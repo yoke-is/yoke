@@ -376,7 +376,7 @@ export function askersWaiting(events: ChatEvent[], viewer: Author, reachable: Re
 const askedOf = new WeakMap<ChatEvent[], { asked: string; length: number; who: ReadonlySet<string> }>();
 
 function scanAskers(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): Set<string> {
-  const to =new Map(events.flatMap((e) => (e.type === "sent" ? [[e.id, e.cook ?? CONCIERGE] as const] : [])));
+  const to = new Map(events.flatMap((e) => (e.type === "sent" ? [[e.id, e.cook ?? CONCIERGE] as const] : [])));
   const who = new Set<string>();
   for (const e of waitingAsks(events, viewer, reachable)) {
     if (e.type === "posted") who.add(CONCIERGE);
