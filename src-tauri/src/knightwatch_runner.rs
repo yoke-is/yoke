@@ -105,6 +105,13 @@ impl Runner {
         self.quitting
             .store(true, std::sync::atomic::Ordering::SeqCst);
         self.cancel();
+        // A Stop may be ending a review on another thread: let it finish before Yoke exits.
+        let deadline = std::time::Instant::now() + GRACE + Duration::from_secs(1);
+        while self.inner.lock().unwrap_or_else(|e| e.into_inner()).ending
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     fn save(&self, entries: &[Entry]) {
@@ -312,13 +319,19 @@ impl Review for Cli {
         if running(&mut self.0) {
             // SAFETY: the child is not yet reaped, so its id still names its own process group.
             unsafe { libc::killpg(group, libc::SIGTERM) };
+            // The whole group gets the grace: signal 0 only asks whether any member is left.
             let deadline = std::time::Instant::now() + GRACE;
-            while running(&mut self.0) && std::time::Instant::now() < deadline {
+            // SAFETY: as above, and a group id isn't reused while a member is left.
+            let left =
+                |c: &mut std::process::Child| running(c) || unsafe { libc::killpg(group, 0) } == 0;
+            while left(&mut self.0) && std::time::Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(50));
             }
-            // SAFETY: a process group's id isn't given to a new process while any member is
-            // left, so this reaches only what the review started; an empty group gets ESRCH.
-            unsafe { libc::killpg(group, libc::SIGKILL) };
+            // SAFETY: as above. Once the group is empty its id could in principle be reused,
+            // so the kill is sent only while members are left.
+            if unsafe { libc::killpg(group, 0) } == 0 {
+                unsafe { libc::killpg(group, libc::SIGKILL) };
+            }
         }
         let _ = self.0.wait();
     }
@@ -735,7 +748,12 @@ mod tests {
             .spawn()
             .unwrap();
         let mut review = Cli(child);
+        let waited = std::time::Instant::now();
         while !trapped.exists() {
+            assert!(
+                waited.elapsed() < Duration::from_secs(10),
+                "the shell never set its trap"
+            );
             std::thread::sleep(Duration::from_millis(20));
         }
         let started = std::time::Instant::now();
