@@ -1,9 +1,15 @@
 // How to show each release feature in dev/mock.html, by the demo id its bullet names. A scene
 // gets the mock already loaded (with `query` added to its URL), brings the feature on screen,
 // and returns the selector to frame. Add one for each new feature bullet before a release.
+// `steps` are the notes that walk through the enlarged picture, in order: each is what to say and
+// the control it's about (`at`: a Playwright selector; the first match inside the picture counts).
 const view = (page, name) => page.evaluate(async (v) => (await import('/src/app.ts')).setView(v), name);
 
-/** Marks the element a locator finds as the one to frame, and returns the selector for it. */
+/**
+ * Marks the element a locator finds as the one to frame, and returns the selector for it. Only for
+ * something that stays put: a panel or dialog that redraws once its data loads replaces the marked
+ * element, so return a stable class selector for those, after waiting for what loads.
+ */
 const frame = async (locator) => {
   await locator.evaluate((el) => el.setAttribute('data-release-frame', ''));
   return '[data-release-frame]';
@@ -20,6 +26,10 @@ const settings = async (page, section) => {
 export const SCENES = {
   'board-view': {
     alt: 'The Board, with tasks in columns',
+    steps: [
+      { text: 'Each column holds the tasks in one state.', at: 'main.board .lane-in_progress h3' },
+      { text: 'Click a task to read its details.', at: 'main.board .lane .card .t' },
+    ],
     run: async ({ page }) => {
       await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
       return { selector: 'main.board' };
@@ -27,6 +37,10 @@ export const SCENES = {
   },
   'chat-thread': {
     alt: 'Chat with your team and agents',
+    steps: [
+      { text: 'People and agents write in one thread.', at: 'main.chat .msg .who b' },
+      { text: 'Click a task’s pill to read the task.', at: 'main.chat .msg .task-id-pill' },
+    ],
     run: async ({ page }) => {
       await page.evaluate(async () => (await import('/src/app.ts')).setView('chat'));
       return { selector: 'main.chat .thread', pad: 0 };
@@ -34,6 +48,10 @@ export const SCENES = {
   },
   listen: {
     alt: 'Listen beside an agent’s reply, to hear it read aloud',
+    steps: [
+      { text: 'Press Listen to hear this reply in one of your Mac’s voices.', at: '[data-release-frame] .listen-button' },
+      { text: 'The word being read is highlighted, so you can follow along.', at: '[data-release-frame] p' },
+    ],
     run: async ({ page }) => {
       await view(page, 'chat');
       const reply = page.locator('main.chat .msg:not(.them):not(:has(.message-media)):has(.listen-button)').last();
@@ -44,6 +62,10 @@ export const SCENES = {
   'read-aloud': {
     alt: 'The Read aloud switch, on, in the top bar',
     query: 'voice',
+    steps: [
+      { text: 'Read aloud is on: each new reply is read to you as it finishes.', at: '.read-aloud-toggle' },
+      { text: 'Click it again, or press ⌘⇧R, to turn it off.', at: '.read-aloud-toggle' },
+    ],
     run: async ({ page }) => {
       await view(page, 'chat');
       await page.locator('.read-aloud-toggle').click();
@@ -54,6 +76,10 @@ export const SCENES = {
   'image-feedback': {
     alt: 'Thumbs up, thumbs down and Annotate on an image in chat',
     query: 'media',
+    steps: [
+      { text: 'Give an image a thumbs up or down.', at: "[data-release-frame] .image-tool[aria-label='Thumbs up']" },
+      { text: 'Choose Annotate to draw on it and send it back.', at: "[data-release-frame] .image-tool[aria-label='Annotate']" },
+    ],
     run: async ({ page }) => {
       await view(page, 'chat');
       const media = page.locator('main.chat .message-media:has(.image-feedback)').last();
@@ -64,6 +90,10 @@ export const SCENES = {
   },
   reply: {
     alt: 'Replying to one message: the composer quotes it',
+    steps: [
+      { text: 'Your reply quotes the message you chose.', at: 'main.chat .reply-quote-text' },
+      { text: 'Write your answer, then press Send.', at: 'main.chat .vc-send' },
+    ],
     run: async ({ page }) => {
       await view(page, 'chat');
       const message = page.locator('main.chat .msg:not(.them):not(:has(.message-media)):has(.msg-menu)').last();
@@ -74,12 +104,24 @@ export const SCENES = {
     },
   },
   'needs-you': {
-    alt: 'The Board tab’s red count of tasks that need you',
+    alt: 'The Board tab’s red count, stepping through the tasks that need you',
     query: 'needs=3',
-    run: async () => ({ selector: '.app-bar .view-toggle', pad: 40 }),
+    steps: [
+      { text: 'This counts the tasks that need you. Click it to open the first one.', at: '.app-bar .needs-step' },
+      { text: 'Step through them with Previous and Next, and press Done when you’re finished.', at: ".needs-you-stepper [data-step='next']" },
+    ],
+    run: async ({ page }) => {
+      await page.locator('.app-bar .needs-step').click();
+      await page.locator('.needs-you-stepper').waitFor();
+      return { selector: '.app-bar .view-toggle', pad: 40 };
+    },
   },
   'swarm-share': {
     alt: 'Each project’s share of the agents, and the split between them',
+    steps: [
+      { text: 'Drag a divider to give a project a bigger share of the agents.', at: '.alloc-divider' },
+      { text: 'Set how many agents your Macs can run at once.', at: '.alloc-total' },
+    ],
     run: async ({ page }) => {
       await page.locator('.alloc-badge').first().click();
       return { selector: '.alloc' };
@@ -87,6 +129,10 @@ export const SCENES = {
   },
   'memory-kinds': {
     alt: 'Memory, with a label and icon for each kind of moment, filtered by kind',
+    steps: [
+      { text: 'Pick a kind to see only those moments.', at: '.mem-kind-filter' },
+      { text: 'Each kind has its own label and icon, like Decisions.', at: ".mem-map .mem-thought-title:text-is('Decisions')" },
+    ],
     run: async ({ page }) => {
       await view(page, 'memory');
       await page.locator('.mem-kind-filter').waitFor();
@@ -96,6 +142,10 @@ export const SCENES = {
   'invite-people': {
     alt: 'Invite people: an email address, and the role the person joins as',
     query: 'relay=up',
+    steps: [
+      { text: 'Type the email address of the person to invite.', at: '[data-release-frame] input.room-email' },
+      { text: 'Choose the role they join as.', at: '[data-release-frame] select.room-role' },
+    ],
     run: async ({ page }) => {
       await page.locator('.bar-act').filter({ hasText: 'Invite people' }).click();
       const dialog = page.locator('[role="dialog"][aria-label="Invite people"]');
@@ -106,16 +156,25 @@ export const SCENES = {
   'task-assignee': {
     alt: 'A task’s panel, with a picker for who it’s assigned to',
     query: 'relay=up',
+    steps: [
+      { text: 'Each task shows who it’s assigned to.', at: '.drawer .task-assignee .assignee-label .muted' },
+      { text: 'Pick someone from the list, or Invite people to add someone new.', at: '.drawer .task-assignee select.assignee-pick' },
+    ],
     run: async ({ page }) => {
       await view(page, 'board');
       await page.locator('main.board .card').first().click();
-      const row = page.locator('.drawer select.assignee-pick').locator('xpath=ancestor::*[self::div or self::section][1]');
-      return { selector: await frame(row), pad: 120 };
+      // The panel redraws once the task loads, so a marked row can be replaced; frame it by class.
+      await page.locator('.drawer .task-assignee select.assignee-pick').waitFor();
+      return { selector: '.drawer .task-assignee', pad: 120 };
     },
   },
   'account-usage': {
     alt: 'Settings → Accounts, with each account’s usage and monthly spend',
     query: 'accounts&spend=82',
+    steps: [
+      { text: 'The bar shows how much of the limit is used, and when it resets.', at: '[data-release-frame] .meter .bar' },
+      { text: 'Monthly spend shows how close the account is to its cap.', at: '[data-release-frame] .spend' },
+    ],
     run: async ({ page }) => {
       const account = (await settings(page, 'Accounts')).locator('.account').first();
       await account.scrollIntoViewIfNeeded();

@@ -41,6 +41,9 @@ fn refused(status: u16, code: Option<&str>) -> &'static str {
         (502, Some("memory_purge_failed")) => {
             "Yoke couldn't delete your Memory, so your account was kept. Try again."
         }
+        (502, Some("previews_takedown_failed")) => {
+            "Your Memory was deleted, but your preview sites couldn't all be taken down, so your account was kept. Try again."
+        }
         (502, Some("account_deletion_failed")) => {
             "Your Memory was deleted, but your sign-in account wasn't yet. Try again to finish."
         }
@@ -118,6 +121,11 @@ mod tests {
                 "502 Bad Gateway",
                 r#"{"error":"memory_purge_failed"}"#,
                 "your account was kept",
+            ),
+            (
+                "502 Bad Gateway",
+                r#"{"error":"previews_takedown_failed"}"#,
+                "preview sites couldn't all be taken down",
             ),
             (
                 "502 Bad Gateway",

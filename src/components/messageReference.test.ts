@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from "vitest";
-import { decorateMessageReferences, messageReferences } from "./messageReference";
+import { decorateMessageReferences, messageReferences, messagePill } from "./messageReference";
 
 it("preserves existing controls and code while decorating multiple prose citations", () => {
   const id = "01M9R1DFEHMFYJGSZP7BT3DPGM";
@@ -36,4 +36,12 @@ it("resolves full msg- ids while leaving malformed tokens and paths unchanged", 
   pill.click();
   expect(show).toHaveBeenCalledWith(id);
   for (const text of [`xmsg-${id}`, `msg-${id}-extra`, `src/msg-${id}`, "msg-short"]) expect(messageReferences(text, show)).toEqual([text]);
+});
+
+it("names a source pill with its visible id and the full reply destination", () => {
+  const id = "01M9MAJBPEPKKS6V7RJBGMYF46";
+  const pill = messagePill(`${id}#2`, vi.fn());
+  expect(pill.getAttribute("aria-label")?.startsWith(pill.textContent!)).toBe(true);
+  expect(pill.getAttribute("aria-label")).toContain(id);
+  expect(pill.getAttribute("aria-label")).toContain("reply 3");
 });
