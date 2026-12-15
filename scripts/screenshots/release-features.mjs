@@ -38,6 +38,28 @@ export function pointIn(box, clip) {
   return x === null || y === null ? null : { x, y };
 }
 
+/**
+ * Waits for what a scene framed and for every control its steps point at, before the picture is
+ * taken: measured() reads the steps with locator.all(), which doesn't wait. An element frame()
+ * marked can be replaced when the page redraws (a panel that loads its task, a dialog that
+ * fetches), and the mark goes with it, so that case says to frame by a stable selector instead.
+ */
+export async function ready(page, selector, steps = []) {
+  try {
+    await page.locator(selector).first().waitFor();
+  } catch (e) {
+    if (!selector.includes('[data-release-frame]')) throw e;
+    throw Error(`The element frame() marked is gone: the page redrew it after the scene marked it. Return a stable selector (a class) instead of frame(), and wait for what loads. (${e.message})`, { cause: e });
+  }
+  for (const { text, at } of steps) {
+    try {
+      await page.locator(at).first().waitFor();
+    } catch (e) {
+      throw Error(`"${text}" (${at}) never showed: ${e.message}`, { cause: e });
+    }
+  }
+}
+
 /** A scene's notes, each with the point in the picture where the control it's about was found. */
 async function measured(page, steps, clip) {
   const out = [];
@@ -109,8 +131,8 @@ async function main() {
       try {
         page = await fresh(scene.query);
         const { selector, pad = 16 } = await scene.run({ page });
+        await ready(page, selector, scene.steps);
         const target = page.locator(selector).first();
-        await target.waitFor();
         await page.evaluate(async () => { await document.fonts.ready; await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); });
         const box = await target.boundingBox();
         if (!box || box.width < 2 || box.height < 2) throw Error(`Nothing to capture for ${id}`);
