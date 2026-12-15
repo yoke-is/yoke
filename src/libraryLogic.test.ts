@@ -1,0 +1,56 @@
+import { describe, expect, it } from "vitest";
+import { clock, kindWord, loadsContent, matching, previewOf, readDensity, sizeLabel, webAddress, type LibraryItem } from "./libraryLogic";
+
+const item = (over: Partial<LibraryItem>): LibraryItem => ({ id: "1", kind: "file", title: "", mime: "", size: 10, excerpt: "", added_by: "AD", added_at: 0, ...over });
+
+describe("library logic", () => {
+  it("keeps a saved view and falls back to Normal", () => {
+    expect(readDensity("expanded")).toBe("expanded");
+    expect(readDensity("huge")).toBe("normal");
+    expect(readDensity(null)).toBe("normal");
+  });
+
+  it("searches titles, text and addresses for every word", () => {
+    const items = [item({ id: "a", title: "Launch plan" }), item({ id: "b", kind: "text", excerpt: "the launch is Tuesday" }), item({ id: "c", kind: "url", url: "https://yoke.is/plan", excerpt: "https://yoke.is/plan" })];
+    expect(matching(items, "").map((i) => i.id)).toEqual(["a", "b", "c"]);
+    expect(matching(items, "LAUNCH").map((i) => i.id)).toEqual(["a", "b"]);
+    expect(matching(items, "plan yoke").map((i) => i.id)).toEqual(["c"]);
+  });
+
+  it("previews each kind by what it holds", () => {
+    expect(previewOf(item({ mime: "image/png" }))).toBe("image");
+    expect(previewOf(item({ kind: "audio", mime: "audio/webm" }))).toBe("audio");
+    expect(previewOf(item({ mime: "application/pdf" }))).toBe("pdf");
+    expect(previewOf(item({ mime: "text/markdown" }))).toBe("text");
+    expect(previewOf(item({ kind: "url" }))).toBe("link");
+    expect(previewOf(item({ mime: "application/zip" }))).toBe("none");
+    // An SVG file is not drawn from a data URL that could carry script elsewhere; only listed image types are.
+    expect(previewOf(item({ mime: "image/x-icon" }))).toBe("none");
+  });
+
+  it("reads content only when the preview needs more than the list has", () => {
+    expect(loadsContent(item({ kind: "text", mime: "text/plain", excerpt: "short", size: 5 }))).toBe(false);
+    expect(loadsContent(item({ kind: "text", mime: "text/plain", excerpt: "long…", size: 900 }))).toBe(true);
+    expect(loadsContent(item({ kind: "url" }))).toBe(false);
+    expect(loadsContent(item({ mime: "image/png" }))).toBe(true);
+  });
+
+  it("turns what someone typed into a web address, or refuses it", () => {
+    expect(webAddress("yoke.is/docs")).toBe("https://yoke.is/docs");
+    expect(webAddress(" http://localhost:1420/x ")).toBe("http://localhost:1420/x");
+    expect(webAddress("javascript:alert(1)")).toBeNull();
+    expect(webAddress("file:///etc/passwd")).toBeNull();
+    expect(webAddress("not a url")).toBeNull();
+    expect(webAddress("plain")).toBeNull();
+  });
+
+  it("labels kinds, sizes and lengths", () => {
+    expect(kindWord(item({ title: "notes.pdf" }))).toBe("PDF");
+    expect(kindWord(item({ title: "notes" }))).toBe("File");
+    expect(kindWord(item({ kind: "text" }))).toBe("Pasted text");
+    expect(sizeLabel(512)).toBe("512 B");
+    expect(sizeLabel(2048)).toBe("2 KB");
+    expect(sizeLabel(3 * 1024 * 1024)).toBe("3.0 MB");
+    expect(clock(65_400)).toBe("1:05");
+  });
+});

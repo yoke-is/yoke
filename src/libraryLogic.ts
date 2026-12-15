@@ -1,0 +1,105 @@
+// What the Library view decides, apart from the DOM.
+
+export type LibraryKind = "file" | "text" | "url" | "audio";
+
+/** One item as the core lists it. */
+export interface LibraryItem {
+  id: string;
+  kind: LibraryKind;
+  title: string;
+  /** The content's media type; empty for a link. */
+  mime: string;
+  size: number;
+  /** The start of a text item, or the link's address. */
+  excerpt: string;
+  url?: string;
+  /** The content's file name in the project's Library folder; absent for a link. */
+  file?: string;
+  added_by: string;
+  added_at: number;
+}
+
+export type Density = "compact" | "normal" | "expanded";
+export const DENSITIES: { key: Density; label: string }[] = [
+  { key: "compact", label: "Compact" },
+  { key: "normal", label: "Normal" },
+  { key: "expanded", label: "Expanded" },
+];
+
+/** The largest item the core keeps; checked here too so a huge file is never read into memory. */
+export const MAX_BYTES = 25 * 1024 * 1024;
+
+export function readDensity(saved: string | null): Density {
+  return DENSITIES.some((d) => d.key === saved) ? (saved as Density) : "normal";
+}
+
+/** Items whose title, text or address contains every word of `query`, case ignored. */
+export function matching(items: LibraryItem[], query: string): LibraryItem[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return items;
+  return items.filter((i) => {
+    const hay = `${i.title}\n${i.excerpt}\n${i.url ?? ""}`.toLowerCase();
+    return words.every((w) => hay.includes(w));
+  });
+}
+
+export type Preview = "image" | "audio" | "video" | "pdf" | "text" | "link" | "none";
+
+/** How the Expanded view shows an item's content. */
+export function previewOf(i: LibraryItem): Preview {
+  if (i.kind === "url") return "link";
+  if (i.kind === "text") return "text";
+  if (i.kind === "audio" || i.mime.startsWith("audio/")) return "audio";
+  if (/^image\/(png|jpeg|gif|webp|svg\+xml|avif|bmp)$/.test(i.mime)) return "image";
+  if (i.mime.startsWith("video/")) return "video";
+  if (i.mime === "application/pdf") return "pdf";
+  if (i.mime.startsWith("text/") || i.mime === "application/json") return "text";
+  return "none";
+}
+
+/** Whether Expanded reads the item's saved content to show it. */
+export function loadsContent(i: LibraryItem): boolean {
+  const p = previewOf(i);
+  return p !== "link" && p !== "none" && (p !== "text" || i.kind !== "text" || i.excerpt.length < i.size);
+}
+
+export function sizeLabel(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** What the item is, in a word or two: "PDF", "Pasted text", "Link", "Voice recording". */
+export function kindWord(i: LibraryItem): string {
+  if (i.kind === "url") return "Link";
+  if (i.kind === "text") return "Pasted text";
+  if (i.kind === "audio") return "Voice recording";
+  const ext = /\.([a-z0-9]{1,8})$/i.exec(i.title)?.[1];
+  return ext ? ext.toUpperCase() : "File";
+}
+
+/** A web address from what someone typed: a bare domain gets https://; anything else that
+ *  isn't http(s) is refused (null). */
+export function webAddress(typed: string): string | null {
+  const t = typed.trim();
+  if (!t || /\s/.test(t)) return null;
+  const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(t) ? t : /^[^/]+\.[a-z]{2,}(?:[/:?#]|$)/i.test(t) ? `https://${t}` : null;
+  if (!withScheme) return null;
+  try {
+    const u = new URL(withScheme);
+    return (u.protocol === "https:" || u.protocol === "http:") && u.hostname ? withScheme : null;
+  } catch {
+    return null;
+  }
+}
+
+/** mm:ss for a recording's length. */
+export function clock(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+/** The recording's title: when it was made, in the person's own clock. */
+export function recordingTitle(at: Date): string {
+  return `Voice recording, ${at.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`;
+}

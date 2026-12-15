@@ -20,7 +20,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src 'self' yoke-preview: http://yoke-preview.localhost https://yoke-preview.localhost"
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' data: blob:; frame-src 'self' yoke-preview: http://yoke-preview.localhost https://yoke-preview.localhost"
     }
   },
   "bundle": {

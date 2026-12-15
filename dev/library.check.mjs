@@ -1,0 +1,72 @@
+// Headless check of the Library page in the mock: the three views, each way to add, remove and Undo.
+//   python3 scripts/check-ui.py -- node dev/library.check.mjs OUT_DIR
+import { chromium } from 'playwright-core';
+import assert from 'node:assert/strict';
+
+const out = process.argv[2] ?? '.';
+// A fake microphone, granted without a prompt, so Record audio makes a real recording.
+const browser = await chromium.launch({ headless: true, args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'], ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
+try {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto(`${process.env.YOKE_MOCK_URL}?library=demo`);
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  const side = page.locator('nav.side');
+  const labels = await side.locator(':scope > button').allTextContents();
+  assert.ok(labels.indexOf('Library') >= 0 && labels.indexOf('Library') === labels.indexOf('Memory') - 1, `Library sits just above Memory: ${labels}`);
+  await side.getByRole('button', { name: 'Library', exact: true }).click();
+  const items = page.locator('main.library .lib-item');
+  await items.first().waitFor();
+  assert.equal(await items.count(), 5);
+  await page.getByRole('button', { name: 'Normal', exact: true }).click();
+  await page.screenshot({ path: `${out}/1-normal.png` });
+  await page.getByRole('button', { name: 'Compact', exact: true }).click();
+  assert.ok(await page.locator('.lib-items.compact').count());
+  await page.screenshot({ path: `${out}/2-compact.png` });
+  await page.getByRole('button', { name: 'Expanded', exact: true }).click();
+  await page.locator('.lib-preview.image img').waitFor();
+  await page.locator('.lib-preview.audio audio').waitFor();
+  await page.screenshot({ path: `${out}/3-expanded.png` });
+
+  await page.getByRole('button', { name: 'Paste content' }).click();
+  await page.getByLabel('Title').fill('Meeting notes');
+  await page.getByLabel('Content to add').fill('We agreed to ship the Library first.\nThen sharing.');
+  await page.screenshot({ path: `${out}/4-paste.png` });
+  await page.getByRole('button', { name: 'Add to Library' }).click();
+  await page.locator('.lib-item', { hasText: 'Meeting notes' }).waitFor();
+
+  await page.getByRole('button', { name: 'Add a URL' }).click();
+  await page.getByLabel('Web address').fill('github.com/yoke-is/yoke');
+  await page.keyboard.press('Enter');
+  await page.locator('.lib-item', { hasText: 'github.com' }).waitFor();
+
+  await page.locator('main.library input[type=file]').setInputFiles({ name: 'brief.md', mimeType: 'text/markdown', buffer: Buffer.from('# Brief\n\nThe Library keeps files on the host Mac.') });
+  await page.locator('.lib-item', { hasText: 'brief.md' }).waitFor();
+
+  await page.getByRole('button', { name: 'Record audio' }).click();
+  await page.getByRole('button', { name: 'Start recording' }).click();
+  await page.getByRole('timer').waitFor();
+  await page.waitForTimeout(1500);
+  await page.screenshot({ path: `${out}/5-recording.png` });
+  await page.getByRole('button', { name: 'Stop recording' }).click();
+  await page.getByRole('button', { name: 'Save to Library' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.lib-item[data-kind=audio]').length === 2);
+  assert.equal(await items.count(), 9);
+  await page.locator('main.library').evaluate((m) => m.scrollTo(0, 0));
+  await page.screenshot({ path: `${out}/6-added.png` });
+
+  await page.getByRole('button', { name: 'Remove Meeting notes' }).click();
+  await page.getByText('Removed Meeting notes.').waitFor();
+  assert.equal(await items.count(), 8);
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await page.locator('.lib-item', { hasText: 'Meeting notes' }).waitFor();
+
+  await page.getByLabel('Search the Library').fill('checklist');
+  await page.waitForFunction(() => document.querySelectorAll('.lib-item').length === 1);
+  await page.screenshot({ path: `${out}/7-search.png` });
+  assert.deepEqual(errors, []);
+  console.log('ok');
+} finally {
+  await browser.close();
+}

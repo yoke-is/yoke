@@ -32,6 +32,7 @@ function destinations(): PaletteEntry[] {
   const p = selectedProject();
   if (p) {
     action("chat", "Open Chat", p.name); action("board", "Open Board", p.name, "tasks");
+    if (state.role === "host") action("library", "Open Library", p.name, "files links recordings");
     if (state.role === "host") action("memory", "Open Memory", p.name);
     action("message", "Focus message box", p.name, "compose send chat");
     if (state.role === "host") {
@@ -133,7 +134,7 @@ function activate(entry: PaletteEntry) {
   else if (t.kind === "setting") { setMode({ kind: "settings" }); focusSettingsSection(t.section); }
   else {
     const p = selectedProject();
-    if (["chat", "board", "memory"].includes(t.action)) { setMode({ kind: "view" }); setView(t.action as "chat" | "board" | "memory"); }
+    if (["chat", "board", "library", "memory"].includes(t.action)) { setMode({ kind: "view" }); setView(t.action as "chat" | "board" | "library" | "memory"); }
     else if (t.action === "settings") setMode({ kind: "settings" });
     else if (t.action === "swarms") setMode({ kind: "kitchens" });
     else if (t.action === "add-project") setMode({ kind: "add" });
