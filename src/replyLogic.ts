@@ -44,7 +44,8 @@ export function quoteText(text: string): string {
   const inline = (parts: Inline[]): string => parts.map((part) => {
     if ("text" in part) return part.text;
     const label = inline(part.children);
-    return part.kind === "link" && label !== part.href ? `${label} (${part.href})` : label;
+    if (part.kind !== "link" || label === part.href || `https://${label}` === part.href) return label;
+    return `${label} (${part.href})`;
   }).join("");
   return parseMarkdown(stripMarkers(text)).map((block) => {
     if (block.kind === "image") return `[Image: ${block.alt || "image"}]`;
