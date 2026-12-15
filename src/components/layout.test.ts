@@ -321,6 +321,15 @@ describe("toolbar", () => {
     expect(app.setView.mock.calls.slice(-2)).toEqual([["board"], ["shipped"]]);
   });
 
+  it("keeps the view switch right after the project name, ahead of the members' circles", async () => {
+    vi.doMock("../room", async (real) => ({ ...(await real<typeof import("../room")>()), memberAvatars: () => Object.assign(document.createElement("span"), { className: "member-avatars" }) }));
+    try {
+      const bar = (await import("./toolbar")).toolbar();
+      const toggle = bar.querySelector("h1")!.nextElementSibling!;
+      expect([toggle.className, toggle.nextElementSibling?.className]).toEqual(["modes view-toggle", "member-avatars"]);
+    } finally { vi.doUnmock("../room"); }
+  });
+
   it("gives a guest Build alone: Deploy and Shipped are the host's", async () => {
     app.state.role = "guest";
     const bar = (await import("./toolbar")).toolbar();
