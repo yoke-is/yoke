@@ -249,6 +249,14 @@ pub struct LinkView {
     pub joined: Option<u32>,
 }
 
+impl LinkView {
+    /// The view with the project's display name in its link, for the join page to show.
+    pub fn named(mut self, project: &str) -> Self {
+        self.url = invite_link_named(self.url, project);
+        self
+    }
+}
+
 /// An invite as the relay lists it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct RelayInvite {
@@ -2230,6 +2238,25 @@ pub(crate) mod tests {
         let key = RoomKey::random().encode();
         let plain = format!("https://yoke.is/join/{}#k={key}&i=abc", "0".repeat(32));
         let invite = crate::guest::parse_link(&invite_link_named(plain, "Yoke"), "").unwrap();
+        assert_eq!((invite.key, invite.secret.as_str()), (key, "abc"));
+    }
+
+    #[test]
+    fn a_secret_link_names_the_project_and_still_reads_as_its_invite() {
+        let key = RoomKey::random().encode();
+        let view = LinkView {
+            id: "abc".into(),
+            role: RoomRole::Viewer,
+            url: format!("https://yoke.is/join/{}#k={key}&i=abc", "0".repeat(32)),
+            created: 1,
+            joined: Some(2),
+        };
+        let named = view.clone().named("Site & co");
+        assert_eq!(named.url, format!("{}&n=Site%20%26%20co", view.url));
+        assert_eq!((named.id.as_str(), named.joined), ("abc", Some(2)));
+        assert_eq!(view.clone().named("").url, view.url);
+        // The window adds the card after the name; the guest's app still reads the invite.
+        let invite = crate::guest::parse_link(&format!("{}&b=t-1", named.url), "").unwrap();
         assert_eq!((invite.key, invite.secret.as_str()), (key, "abc"));
     }
 
