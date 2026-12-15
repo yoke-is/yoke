@@ -42,40 +42,40 @@ pub fn site_dir(folder: &Path) -> Option<PathBuf> {
         })
 }
 
-/// What a page loads; a secret-sounding name with one of these (`env.js`) is a site file.
-const WEB: [&str; 14] = [
-    ".js", ".mjs", ".html", ".htm", ".css", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp",
-    ".ico", ".woff", ".woff2",
+/// Media a page shows: the only files named `secrets`, `secret` or `credentials` that are sent.
+const MEDIA: [&str; 12] = [
+    "png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "ico", "woff", "woff2", "ttf", "otf",
+];
+/// What a page loads: an `env` file with one of these (`env.js`) is a site file.
+const WEB: [&str; 6] = ["js", "mjs", "cjs", "html", "htm", "css"];
+/// Source a separate source map (`app.js.map`, `types.d.ts.map`) can carry.
+const MAPPED: [&str; 11] = [
+    "js", "mjs", "cjs", "jsx", "ts", "tsx", "css", "scss", "sass", "less", "wasm",
 ];
 
 /// Left out of every site, by name: private keys, certificates, keystores, password databases,
-/// SSH keys, files named as secrets or credentials, and separate source-map files (which can
-/// carry the project's source). Anything else in the site folder is sent.
+/// SSH keys, anything named `secrets`, `secret` or `credentials` but media (with or without an
+/// extension), `env` files other than page assets, and separate source maps. Anything else in the
+/// site folder is sent.
 fn secret(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    let stem = lower.split('.').next().unwrap_or("");
-    [
-        ".pem",
-        ".key",
-        ".p12",
-        ".pfx",
-        ".p8",
-        ".jks",
-        ".keystore",
-        ".kdbx",
-        ".js.map",
-        ".mjs.map",
-        ".cjs.map",
-        ".css.map",
-    ]
-    .iter()
-    .any(|e| lower.ends_with(e))
+    let parts: Vec<&str> = lower.split('.').collect();
+    let (stem, ext) = (
+        parts[0],
+        parts.get(1..).and_then(|p| p.last()).copied().unwrap_or(""),
+    );
+    let inner = if parts.len() > 2 {
+        parts[parts.len() - 2]
+    } else {
+        ""
+    };
+    ["pem", "key", "p12", "pfx", "p8", "jks", "keystore", "kdbx"].contains(&ext)
         || ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"]
             .iter()
             .any(|k| lower.starts_with(k))
-        || (["secrets", "secret", "credentials", "env"].contains(&stem)
-            && lower.contains('.')
-            && !WEB.iter().any(|e| lower.ends_with(e)))
+        || (["secrets", "secret", "credentials"].contains(&stem) && !MEDIA.contains(&ext))
+        || (stem == "env" && !WEB.contains(&ext) && !MEDIA.contains(&ext))
+        || (ext == "map" && MAPPED.contains(&inner))
 }
 
 /// A path the relay accepts: absolute, plain segments, no `.` or `..`.
@@ -442,6 +442,53 @@ mod tests {
                 None,
                 "a linked site folder is never used"
             );
+        }
+    }
+
+    #[test]
+    fn knows_secret_names_from_site_files() {
+        for name in [
+            "credentials",
+            "secrets",
+            "secret",
+            "env",
+            "CREDENTIALS",
+            "secrets.json",
+            "Secrets.JSON",
+            "secrets.js",
+            "credentials.html",
+            "secrets.json.bak",
+            "env.development",
+            "env.cjs.bak",
+            "server.key",
+            "KEY.PEM",
+            "id_ed25519",
+            "id_rsa.pub",
+            "app.js.map",
+            "App.JS.MAP",
+            "app.mjs.map",
+            "app.css.map",
+            "types.d.ts.map",
+            "styles.scss.map",
+            "mod.wasm.map",
+        ] {
+            assert!(secret(name), "{name} should be left out");
+        }
+        for name in [
+            "env.js",
+            "ENV.JS",
+            "env.css",
+            "secrets.png",
+            "credentials.svg",
+            "environment.html",
+            "world.map",
+            "levels.map",
+            "index.html",
+            "keyboard.js",
+            "monkey.png",
+            "secretary.html",
+        ] {
+            assert!(!secret(name), "{name} should be sent");
         }
     }
 
