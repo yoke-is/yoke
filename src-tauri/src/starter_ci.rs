@@ -327,6 +327,17 @@ fn open_prs(gh: Gh, repo: &str) -> Option<usize> {
     .ok()
 }
 
+/// Whether the branch's newest commit is the one Yoke wrote (its message is `TITLE`).
+fn yokes_own(gh: Gh, repo: &str) -> bool {
+    gh(&[
+        "api",
+        &format!("repos/{repo}/commits/{BRANCH}"),
+        "--jq",
+        ".commit.message",
+    ])
+    .is_ok_and(|m| m.trim() == TITLE)
+}
+
 /// Percent-encodes a query value (a branch name can hold `#`, `&`, `+` or `?`).
 fn encode(v: &str) -> String {
     v.bytes()
@@ -404,13 +415,14 @@ pub fn open(gh: Gh, plan: &Plan, seen: &str) -> Outcome {
         .is_ok()
     };
     let mut made = create();
-    // A branch left from an earlier proposal that was closed or merged on GitHub is Yoke's own
-    // and has no open pull request: take it back and start again. One with an open pull request
-    // is left alone.
+    // A branch left from an earlier proposal that was closed or merged on GitHub, with no open
+    // pull request and still only Yoke's own commit on top: take it back and start again. A
+    // branch with an open pull request, or with someone's commits on it, is left alone.
     if made
         .as_ref()
         .is_err_and(|e| e.contains("Reference already exists"))
         && open_prs(gh, repo) == Some(0)
+        && yokes_own(gh, repo)
         && delete_branch()
     {
         made = create();
@@ -965,6 +977,10 @@ mod tests {
                 fake.gh(a)?;
                 return Ok("0\n".into());
             }
+            if a.iter().any(|s| s.starts_with("repos/o/r/commits/")) {
+                fake.gh(a)?;
+                return Ok(format!("{TITLE}\n"));
+            }
             fake.gh(a)
         };
         assert!(matches!(open(&gh, &p, &p.digest), Outcome::Opened { .. }));
@@ -972,6 +988,33 @@ mod tests {
         assert_eq!(
             fake.wrote("DELETE"),
             vec![format!("repos/o/r/git/refs/heads/{BRANCH}")]
+        );
+    }
+
+    #[test]
+    fn a_leftover_branch_with_someone_elses_commit_on_top_is_left_alone() {
+        let p = sample();
+        let fake = Fake::new(|a| {
+            if a.contains(&"repos/o/r/git/refs") {
+                Err("gh: Reference already exists (HTTP 422)".into())
+            } else if a
+                .iter()
+                .any(|s| s.starts_with("repos/o/r/pulls?state=open"))
+            {
+                Ok("0\n".into())
+            } else if a.iter().any(|s| s.starts_with("repos/o/r/commits/")) {
+                Ok("Tweak the workflow\n".into())
+            } else {
+                github(a)
+            }
+        });
+        assert!(matches!(
+            open(&|a| fake.gh(a), &p, &p.digest),
+            Outcome::Refused { .. }
+        ));
+        assert!(
+            fake.wrote("DELETE").is_empty(),
+            "someone's commits are never deleted"
         );
     }
 
