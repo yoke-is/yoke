@@ -32,6 +32,9 @@ if (params.has("members")) {
   const n = Math.min(Number(params.get("members")) || 3, names.length);
   rooms.set("01SEEDLOCAL", { online: true, hold: false, held: [], members: [...names.slice(0, n).map((name, i) => ({ id: `m${i}`, name, admitted: true })), { id: "mw", name: "Wren Ito", admitted: false }] });
 }
+// Wren has written already: the host's app holds a message from someone not admitted yet.
+if (params.has("members"))
+  (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.push({ member: "mw", id: "held-wren-1", text: "Hi! Could the Concierge add me to the launch checklist?" });
 const unreachable = params.has("unreachable");
 // `?slow=1`: kitchen_status takes 1.5s, to exercise late refreshes, and add_project 4s.
 const slow = params.has("slow");
@@ -723,6 +726,12 @@ mockIPC(async (cmd, args) => {
     if (cmd === "worker_login_code" && params.has("worker-code-fail") && !workerCodeFailed) { workerCodeFailed = true; throw new Error("exchange failed"); }
   }
   const a = (args ?? {}) as Record<string, string>;
+  // Held messages, as the host's app treats them with Hold off: Send and Discard take one,
+  // Admit sends the member's, Remove drops them. The switch below answers the act itself.
+  if (cmd === "room_act" && ["approve", "discard", "admit", "revoke"].includes(a.act)) {
+    const r = rooms.get(a.id) as { held: { member: string; id: string }[] } | undefined;
+    if (r) r.held = r.held.filter((x) => x.member !== a.member || (a.msg !== undefined && x.id !== a.msg));
+  }
   const availability = availabilityMock(cmd, a);
   if (availability !== undefined) return availability;
   if (cmd.startsWith("tts_")) return ttsMock(cmd, args as Record<string, unknown>);
