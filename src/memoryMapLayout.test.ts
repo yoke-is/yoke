@@ -147,12 +147,18 @@ it("keeps an upper link's run out of the next column and apart from its neighbou
   expect(toDecisions).toBeLessThan(516);
 });
 
-it("keeps a run off a title that abuts its column", () => {
+it("keeps a run between its column and a title close beside it", () => {
   const right = { left: 500, right: 580, top: 100, bottom: 124 };
   const child = { left: 480, right: 600, top: 140, bottom: 164 };
   const abutting = { left: 400, right: 480, top: 140, bottom: 164 };
   const source = { left: 300, right: 380, top: 300, bottom: 324 };
-  expect(runX(routeUpperLink(source, right, [right, child, abutting], { x: 0, y: 0 }))).toBe(474);
+  // Touching: the run follows the shared edge, never inside the title.
+  expect(runX(routeUpperLink(source, right, [right, child, abutting], { x: 0, y: 0 }))).toBe(480);
+  // A narrow gutter: its middle.
+  expect(runX(routeUpperLink(source, right, [right, child, { ...abutting, right: 472 }], { x: 0, y: 0 }))).toBe(476);
+  // Wide enough for thirds: the third nearest the column, at least 6px from it.
+  expect(runX(routeUpperLink(source, right, [right, child, { ...abutting, right: 468 }], { x: 0, y: 0 }))).toBe(474);
+  expect(runX(routeUpperLink(source, right, [right, child, { ...abutting, right: 450 }], { x: 0, y: 0 }))).toBe(470);
 });
 
 it("moves a link's label along its link to the nearest place clear of titles and labels", () => {
@@ -174,7 +180,7 @@ it("moves a link's label along its link to the nearest place clear of titles and
   expect(free(other, [...all, placed])).toBe(true);
   // Where nothing is free, the spot on the link it overlaps least; with nowhere to go, where it was asked to be.
   const tight = placeTag({ x: 0, y: 0 }, [[0, 0, 200, 0]], { width: 40, height: 10 }, [{ left: -30, right: 150, top: -5, bottom: 5 }, { left: 150, right: 230, top: -2, bottom: 2 }]);
-  expect(tight.y).toBe(0);
-  expect(tight.x).toBeGreaterThan(150);
+  // Clear of the first title from x = 173; from there every spot covers the thin one alike, and the nearest sample wins.
+  expect(tight).toEqual({ x: 176, y: 0 });
   expect(placeTag({ x: 5, y: 6 }, [], size, [])).toEqual({ x: 5, y: 6 });
 });
