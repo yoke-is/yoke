@@ -111,10 +111,13 @@ describe("POST /api/deploys/<project>", () => {
       assets: { jwt: "completion-jwt", config: { run_worker_first: true } },
     });
     // The hosting Worker keeps pages out of search and says where to report them.
-    const module = await ((calls[2]!.body as Record<string, Blob>)["index.js"]!).text();
+    const put = calls.find((c) => c.method === "PUT")!;
+    const module = await ((put.body as Record<string, Blob>)["index.js"]!).text();
     expect(module).toContain('out.headers.set("x-robots-tag", "noindex")');
     expect(module).toContain(`out.headers.append("link", '<${REPORT_URL}>; rel="report"')`);
-    expect(module).toContain('new HTMLRewriter().on("body"');
+    expect(module).toContain("new HTMLRewriter().onDocument({ end(end) { end.append(FOOTER");
+    expect(module).toContain("res.status !== 206");
+    expect(module).toContain("display:block !important");
     expect(module).toContain(`href=\\"${REPORT_URL}\\"`);
     expect(module).toContain("Report abuse");
   });

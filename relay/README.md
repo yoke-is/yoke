@@ -271,7 +271,8 @@ subdomain. Only staging serves this route; production has no `/api/deploys` rout
   Worker, so it can't reach `yoke-relay` or any other Worker on the account. Every response
   carries `x-robots-tag: noindex` and `Link: <https://yoke.is/support/>; rel="report"`, and every
   HTML page ends with a small "Hosted with Yoke · Report abuse" line linking to Yoke's support
-  form (styled `all: initial`, so the site's CSS can't hide or restyle it). Answers 200 `{ url }`.
+  form (each style `!important`, so the site's CSS doesn't restyle or hide it by accident; the header
+  is the part a site can't remove). Answers 200 `{ url }`.
 - `DELETE /api/deploys/<project>` deletes that Worker (one already gone counts as done) and
   answers 200 `{ ok: true }`.
 - Refusals, all no-store: 401 without a valid token; 503 `deploys_off` unless `DEPLOY_ENABLED`
