@@ -39,18 +39,17 @@ it("deploys once, shows the new address, and shows the relay's reason when refus
   vi.mocked(call).mockResolvedValue({ at: 2, project: "site-one", action: "deploy", ok: false, reason: "Deploys are open to invited people only for now." });
   sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.click();
   await vi.waitFor(() => expect(sitePreview(p)!.querySelector("[role=alert]")?.textContent).toBe("Deploys are open to invited people only for now."));
-  expect(sitePreview(p)!.querySelector(".deploy-live")?.textContent).toBe("ydp-2.yoke-is.workers.dev");  vi.mocked(call).mockRejectedValue({ kind: "stopped", message: "Everything is stopped. Resume to deploy a preview." });
+  expect(sitePreview(p)!.querySelector(".deploy-live")?.textContent).toBe("ydp-2.yoke-is.workers.dev");
+  vi.mocked(call).mockRejectedValue({ kind: "stopped", message: "Everything is stopped. Resume to deploy a preview." });
   sitePreview(p)!.querySelector<HTMLButtonElement>(".deploy-site")!.click();
   await vi.waitFor(() => expect(sitePreview(p)!.querySelector("[role=alert]")?.textContent).toBe("Everything is stopped. Resume to deploy a preview."));
 });
-it("reads the site again after a failed first read, once Refresh asks", async () => {
+it("shows a failed read, and reads again when Refresh asks", async () => {
   const p = { id: "site-retry" } as Project;
   vi.mocked(call).mockRejectedValueOnce({ kind: "preparing" }).mockResolvedValue({ local: true, site: "dist", live: null });
   sitePreview(p);
-  await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(1));
-  await Promise.resolve();
-  expect(sitePreview(p)).toBeNull();
-  reloadPreview(p.id);
-  sitePreview(p);
+  await vi.waitFor(() => expect(sitePreview(p)?.querySelector("[role=alert]")?.textContent).toContain("Couldn't read this project's site"));
+  reloadPreview(p);
   await vi.waitFor(() => expect(sitePreview(p)?.querySelector(".deploy-site")).toBeTruthy());
+  expect(sitePreview(p)?.querySelector("[role=alert]")).toBeNull();
 });

@@ -904,7 +904,12 @@ async fn site_deploy_state(b: State<'_, Bridge>, id: String) -> R<SiteState> {
 
 /// Deploy a local project's static site to its preview URL, logged in `deploys.jsonl`.
 #[tauri::command]
-async fn site_deploy(b: State<'_, Bridge>, id: String) -> R<site_deploy::Entry> {
+async fn site_deploy(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+) -> R<site_deploy::Entry> {
+    let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
         let p = b.store().get_project(&id)?;
         let outcome = if p.kitchen.host != "local" {
@@ -917,6 +922,7 @@ async fn site_deploy(b: State<'_, Bridge>, id: String) -> R<site_deploy::Entry> 
                 &relay::clerk_token(),
                 &id,
                 std::path::Path::new(&p.folder),
+                &|| stop.is_stopped(),
             )
         };
         Ok(site_deploy::log(

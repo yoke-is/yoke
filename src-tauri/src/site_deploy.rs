@@ -17,12 +17,37 @@ const LOG: &str = "deploys.jsonl";
 /// Where a build usually puts a static site, in the order they're tried; "" is the project folder.
 const SITE_DIRS: [&str; 5] = ["dist", "build", "out", "public", ""];
 
-/// The folder whose `index.html` is the site's front page, if the project has one.
+/// Files that mark a folder as a code project: its root is source, not a site, so it is never
+/// published whole.
+const CODE_MARKERS: [&str; 6] = [
+    "package.json",
+    "Cargo.toml",
+    "pyproject.toml",
+    "go.mod",
+    "Gemfile",
+    "composer.json",
+];
+
+/// The folder whose `index.html` is the site's front page, if the project has one. A linked
+/// folder is never used: it could point anywhere on the Mac.
 pub fn site_dir(folder: &Path) -> Option<PathBuf> {
+    let code = CODE_MARKERS.iter().any(|m| folder.join(m).exists());
     SITE_DIRS
         .iter()
+        .filter(|d| !(d.is_empty() && code))
         .map(|d| folder.join(d))
-        .find(|d| d.join("index.html").is_file())
+        .find(|d| {
+            std::fs::symlink_metadata(d).is_ok_and(|m| m.is_dir())
+                && std::fs::symlink_metadata(d.join("index.html")).is_ok_and(|m| m.is_file())
+        })
+}
+
+/// Left out of every site: private keys and certificates, by extension.
+fn secret(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [".pem", ".key", ".p12", ".pfx", ".keystore"]
+        .iter()
+        .any(|e| lower.ends_with(e))
 }
 
 /// A path the relay accepts: absolute, plain segments, no `.` or `..`.
@@ -38,8 +63,9 @@ fn path_ok(p: &str) -> bool {
         })
 }
 
-/// Every file under `dir` as (site path, bytes). Hidden files and folders (`.git`, `.env`)
-/// and `node_modules` are left out; a file the relay couldn't take is named in the error.
+/// Every file under `dir` as (site path, bytes). Hidden files and folders (`.git`, `.env`) other
+/// than `.well-known`, `node_modules`, links and key files are left out; a file the relay
+/// couldn't take is named in the error.
 pub fn bundle(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut out = Vec::new();
     let mut total = 0u64;
@@ -52,7 +78,10 @@ pub fn bundle(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
         entries.sort_by_key(|e| e.file_name());
         for e in entries {
             let name = e.file_name().to_string_lossy().to_string();
-            if name.starts_with('.') || name == "node_modules" {
+            if (name.starts_with('.') && name != ".well-known")
+                || name == "node_modules"
+                || secret(&name)
+            {
                 continue;
             }
             let path = e.path();
@@ -72,16 +101,16 @@ pub fn bundle(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
                     "{site} can't be published: rename it using only letters, numbers and . _ ~ @ + -"
                 ));
             }
-            total += e.metadata().map(|m| m.len()).unwrap_or(0);
-            if total > MAX_BYTES {
-                return Err("The site is over 10 MB, the most a preview can hold.".into());
-            }
             if out.len() == MAX_FILES {
                 return Err(format!(
                     "The site has more than {MAX_FILES} files, the most a preview can hold."
                 ));
             }
             let bytes = std::fs::read(&path).map_err(|e| format!("Couldn't read {site}: {e}"))?;
+            total += bytes.len() as u64;
+            if total > MAX_BYTES {
+                return Err("The site is over 10 MB, the most a preview can hold.".into());
+            }
             out.push((site, bytes));
         }
     }
@@ -100,6 +129,16 @@ pub enum Outcome {
 fn refused(reason: impl Into<String>) -> Outcome {
     Outcome::Refused {
         reason: reason.into(),
+    }
+}
+
+/// Why a takedown didn't go through, in words a person can act on.
+fn takedown_reason(status: u16) -> String {
+    match status {
+        401 => "Sign in to Yoke to take the preview down.".into(),
+        429 => "Too many requests at once. Wait a minute and try again.".into(),
+        503 => "Deploys are switched off right now, so the preview can't be taken down yet. Try again later.".into(),
+        _ => "The preview wasn't taken down. Try again in a minute.".into(),
     }
 }
 
@@ -137,8 +176,15 @@ fn read(response: ureq::Response) -> Answer {
     serde_json::from_reader(reader).unwrap_or_default()
 }
 
-/// Deploy the site in `folder` for project `id`.
-pub fn deploy_at(base: &str, token: &Token, id: &str, folder: &Path) -> Outcome {
+/// Deploy the site in `folder` for project `id`. `stopped` is asked again just before sending,
+/// since reading a large site takes a moment.
+pub fn deploy_at(
+    base: &str,
+    token: &Token,
+    id: &str,
+    folder: &Path,
+    stopped: &dyn Fn() -> bool,
+) -> Outcome {
     let Some(dir) = site_dir(folder) else {
         return refused(
             "No site to deploy: add an index.html, or build into dist, build, out or public.",
@@ -154,6 +200,9 @@ pub fn deploy_at(base: &str, token: &Token, id: &str, folder: &Path) -> Outcome 
     let Ok(token) = token() else {
         return refused("Sign in to Yoke to deploy.");
     };
+    if stopped() {
+        return refused("Everything is stopped. Resume to deploy a preview.");
+    }
     let b64 = base64::engine::general_purpose::STANDARD;
     let body = serde_json::json!({
         "files": files.iter().map(|(p, b)| serde_json::json!({ "path": p, "data": b64.encode(b) })).collect::<Vec<_>>(),
@@ -193,10 +242,7 @@ pub fn take_down_at(base: &str, token: &Token, id: &str) -> Outcome {
         .call()
     {
         Ok(_) => Outcome::TakenDown,
-        Err(ureq::Error::Status(code, r)) => {
-            let a = read(r);
-            refused(reason(code, a.error.as_deref().unwrap_or(""), None))
-        }
+        Err(ureq::Error::Status(code, _)) => refused(takedown_reason(code)),
         Err(_) => refused("Couldn't reach Yoke's relay. Check the connection and try again."),
     }
 }
@@ -334,6 +380,41 @@ mod tests {
         assert_eq!(site_dir(d.path()), Some(d.path().join("")));
         let d = site(&[("README.md", "no site")]);
         assert_eq!(site_dir(d.path()), None);
+        // A code project's root is its source, never a site.
+        let d = site(&[("index.html", "src"), ("package.json", "{}")]);
+        assert_eq!(site_dir(d.path()), None);
+        #[cfg(unix)]
+        {
+            let elsewhere = site(&[("index.html", "elsewhere")]);
+            let d = site(&[("README.md", "x")]);
+            std::os::unix::fs::symlink(elsewhere.path(), d.path().join("dist")).unwrap();
+            assert_eq!(
+                site_dir(d.path()),
+                None,
+                "a linked site folder is never used"
+            );
+        }
+    }
+
+    #[test]
+    fn checks_stop_again_before_sending() {
+        let d = site(&[("index.html", "x")]);
+        assert_eq!(
+            deploy_at("http://127.0.0.1:9", &token(), "01P", d.path(), &|| true),
+            refused("Everything is stopped. Resume to deploy a preview.")
+        );
+    }
+
+    #[test]
+    fn says_a_failed_takedown_failed_in_its_own_words() {
+        let (base, _) = relay(vec![(
+            "502 Bad Gateway",
+            r#"{"error":"cloudflare_failed"}"#,
+        )]);
+        assert_eq!(
+            take_down_at(&base, &token(), "01PROJECT"),
+            refused("The preview wasn't taken down. Try again in a minute.")
+        );
     }
 
     #[test]
@@ -343,13 +424,19 @@ mod tests {
             ("assets/app.js", "1"),
             (".env", "SECRET=1"),
             (".git/config", "x"),
+            (".well-known/security.txt", "Contact: x"),
+            ("server.key", "PRIVATE"),
+            ("certs/site.pem", "PRIVATE"),
             ("node_modules/x/index.js", "x"),
         ]);
         #[cfg(unix)]
         std::os::unix::fs::symlink("/etc/hosts", d.path().join("hosts")).unwrap();
         let files = bundle(d.path()).unwrap();
         let paths: Vec<_> = files.iter().map(|f| f.0.as_str()).collect();
-        assert_eq!(paths, ["/assets/app.js", "/index.html"]);
+        assert_eq!(
+            paths,
+            ["/.well-known/security.txt", "/assets/app.js", "/index.html"]
+        );
     }
 
     #[test]
@@ -371,7 +458,7 @@ mod tests {
             r#"{"url":"https://ydp-0123.yoke-is.workers.dev"}"#,
         )]);
         assert_eq!(
-            deploy_at(&base, &token(), "01PROJECT", d.path()),
+            deploy_at(&base, &token(), "01PROJECT", d.path(), &|| false),
             Outcome::Deployed {
                 url: "https://ydp-0123.yoke-is.workers.dev".into()
             }
@@ -415,7 +502,7 @@ mod tests {
         ] {
             let (base, _) = relay(vec![answer]);
             assert_eq!(
-                deploy_at(&base, &token(), "01P", d.path()),
+                deploy_at(&base, &token(), "01P", d.path(), &|| false),
                 Outcome::Refused {
                     reason: want.into()
                 }
@@ -423,7 +510,7 @@ mod tests {
         }
         let none = site(&[("README.md", "x")]);
         assert!(
-            matches!(deploy_at("http://127.0.0.1:9", &token(), "01P", none.path()), Outcome::Refused { reason } if reason.starts_with("No site to deploy"))
+            matches!(deploy_at("http://127.0.0.1:9", &token(), "01P", none.path(), &|| false), Outcome::Refused { reason } if reason.starts_with("No site to deploy"))
         );
     }
 

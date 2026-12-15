@@ -50,7 +50,7 @@ const loaded = new Map<string, Loaded>();
 const REQUEST = "Investigate how this project ships. Write a short .yoke/deploy.md explaining the production target, release/deploy steps, how to verify what is live, and any required human action. Cite the source files you checked. Do not deploy, release, install anything or change credentials. If the process is unknown, say so rather than inventing commands.";
 
 async function refresh(p: Project, state: Loaded) {
-  reloadPreview(p.id);
+  reloadPreview(p);
   state.loading = true;
   state.error = undefined;
   render();
