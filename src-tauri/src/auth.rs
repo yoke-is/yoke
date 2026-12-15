@@ -675,7 +675,8 @@ fn await_callback(
             return Err(AuthError::Refused("state mismatch".into()));
         }
         if let Some(code) = param("code").filter(|c| !c.is_empty()) {
-            match done {
+            // A relay address with a control character in it can't go in a header.
+            match done.filter(|u| !u.chars().any(char::is_control)) {
                 Some(url) => {
                     let _ = write!(stream, "HTTP/1.1 303 See Other\r\nLocation: {url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                 }
@@ -1171,6 +1172,19 @@ mod tests {
         let out = browser.join().unwrap();
         assert!(out.starts_with("HTTP/1.1 200 OK"), "{out}");
         assert!(out.contains("Signed in. Back to Yoke."), "{out}");
+        // An address that would split the header stays on the loopback page.
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let browser = full(format!(
+            "http://127.0.0.1:{port}/callback?code=c-3&state=s3"
+        ));
+        let bad = Some("https://relay.test/x\r\nSet-Cookie: a=b");
+        await_callback(&l, "s3", wait(), &AtomicBool::new(false), bad).unwrap();
+        assert!(browser.join().unwrap().starts_with("HTTP/1.1 200 OK"));
+        assert_eq!(
+            signed_in_page("https://relay-staging.yoke.is/"),
+            "https://relay-staging.yoke.is/signed-in"
+        );
     }
 
     #[test]
