@@ -11,6 +11,6 @@ export function packLine(pack: Pack | null | undefined, live: boolean, date: (ms
   if (pack?.state === "paused") return { text: "Paused: there weren't enough Yoke credits for its next 30 days, so its address shows a paused page. Deploy again once you have enough.", paused: true };
   if (!pack) return { text: live ? "Live previews cost Yoke credits for each 30 days they're up." : "A live preview costs Yoke credits for each 30 days it's up.", paused: false };
   const price = `${pack.price_credits} ${pack.price_credits === 1 ? "credit" : "credits"}`;
-  if (pack.state === "live" && pack.paid_until != null) return { text: `Paid through ${date(pack.paid_until)}, then ${price} for each 30 days.`, paused: false };
+  if (pack.state === "live" && pack.paid_until && pack.paid_until > 0) return { text: `Paid through ${date(pack.paid_until)}, then ${price} for each 30 days.`, paused: false };
   return { text: `Costs ${price} for each 30 days it's up.`, paused: false };
 }

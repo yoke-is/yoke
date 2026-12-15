@@ -73,7 +73,7 @@ export function previewSection(s: Preview, deploy: () => void, takeDown: () => v
       ? h("p", {}, "No site found. Add an index.html, or build into dist, build, out or public.")
       : h("p", {}, paused ? "Paused at its public preview address." : live ? "Live at a public preview address, hidden from search engines." : `Publishes ${v.site ? `${v.site}/` : "the project folder"} to a public preview address.`),
     link ? h("p", {}, link) : null,
-    v.site !== null || live || paused ? (({ text, paused }) => h("p", { class: paused ? "deploy-pack paused" : "deploy-pack", ...(paused ? { role: "status" } : {}) }, text))(packLine(v.pack, !!live)) : null,
+    v.site !== null || live || paused ? (line => h("p", { class: line.paused ? "deploy-pack paused" : "deploy-pack", ...(line.paused ? { role: "status" } : {}) }, line.text))(packLine(v.pack, !!live)) : null,
     live && s.skipped?.length ? h("p", { class: "deploy-skipped" }, `${s.skipped.length} ${s.skipped.length === 1 ? "file" : "files"} skipped because ${s.skipped.length === 1 ? "it looks" : "they look"} private: ${s.skipped.join(", ")}`) : null,
     h("div", { class: "deploy-actions" }, deployBtn, downBtn),
     s.error ? h("p", { role: "alert" }, s.error) : null,
