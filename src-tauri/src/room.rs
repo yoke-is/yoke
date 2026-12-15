@@ -2684,9 +2684,30 @@ pub(crate) mod tests {
             format!("ghost isn't an agent in {} any more.", p.name)
         );
         // The Concierge and lines a steer can't be are refused on the host, whatever the guest sent.
-        for (cook, text) in [("sous", "hi"), ("", "hi"), ("eng1", "two\nlines")] {
-            assert!(sous.steer(cook, text, &sam).is_err(), "{cook:?} {text:?}");
+        let typed = |rig: &crate::bridge::tests::Rig| {
+            rig.calls()
+                .iter()
+                .filter(|c| c.iter().any(|a| a == "type"))
+                .count()
+        };
+        let before = typed(&rig);
+        assert!(before > 0, "the steer above was typed");
+        for (cook, text, why) in [
+            (
+                "sous",
+                "hi",
+                format!("sous isn't an agent in {} any more.", p.name),
+            ),
+            ("", "hi", r#"bad agent name: """#.to_string()),
+            (
+                "eng1",
+                "two\nlines",
+                "Type one line of at most 500 characters.".to_string(),
+            ),
+        ] {
+            assert_eq!(sous.steer(cook, text, &sam), Err(why), "{cook:?} {text:?}");
         }
+        assert_eq!(typed(&rig), before, "nothing typed");
         assert_eq!(threads.load(&p.id).unwrap().len(), 1);
         // ...a failure from the swarm runtime doesn't.
         let failed = sous.steer("eng1", "FAILTYPE now", &sam).unwrap_err();
