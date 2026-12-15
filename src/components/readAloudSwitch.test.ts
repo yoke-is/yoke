@@ -281,7 +281,7 @@ describe("readAloudSwitch", () => {
     await flush();
     expect(spoken()).toHaveLength(1);
     status = { ...ON, enabled: false, active: false };
-    window.dispatchEvent(new Event("yoke:ai-status"));
+    document.dispatchEvent(new CustomEvent("yoke-ai-status", { detail: status }));
     await flush();
     expect(cmds()).toContain("tts_stop");
     expect(toggle().getAttribute("aria-pressed")).toBe("false");
