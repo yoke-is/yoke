@@ -1,3 +1,4 @@
+import { messagePill } from "./messageReference";
 import { button, h } from "../dom";
 import { hostOnlyPage, type PageMedia } from "../pageMediaLogic";
 import { onStop, connectionPauseReason } from "../stopSignal";
@@ -165,7 +166,7 @@ export function pagePreview(page:PageMedia,access:PageAccess):HTMLElement {
   const surface=h("div",{class:"page-surface","data-page-key":key},page.snapshot?h("img",{src:page.snapshot,alt:page.alt}):h("p",{class:"page-placeholder"},page.alt));
   const card=h("article",{class:"page-preview","data-media-id":page.id},h("header",{},h("strong",{},page.alt),h("span",{class:"page-origin"},new URL(page.src).origin)),
     page.source?.author?h("small",{},`From ${page.source.author}`):null,
-    page.source?.message&&access.show?button("Show source message",()=>{live.get(key)?.collapse();access.show?.(page.source!.message!);},"btn page-source"):null,
+    page.source?.message&&access.show?messagePill(page.source.message,(message)=>{live.get(key)?.collapse();access.show?.(message);}):null,
     h("div",{class:"page-tools"},load,still,reload,expand,external),surface,status,
     page.capturedAt?h("small",{},`Reported capture ${page.capturedAt}${page.revision?` · ${page.revision}`:""}`):null);
   live.get(key)?.adopt(card);

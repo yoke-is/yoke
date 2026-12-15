@@ -10,6 +10,7 @@
   { "id": "project-7", "accel": "Cmd+7", "label": "Project 7", "group": "Go" },
   { "id": "project-8", "accel": "Cmd+8", "label": "Project 8", "group": "Go" },
   { "id": "project-9", "accel": "Cmd+9", "label": "Project 9", "group": "Go" },
+  { "id": "back", "accel": "Cmd+Left", "label": "Back", "group": "Go" },
   { "id": "previous-project", "accel": "Cmd+[", "label": "Previous Project", "group": "Go", "menu": "Go" },
   { "id": "next-project", "accel": "Cmd+]", "label": "Next Project", "group": "Go", "menu": "Go" },
   { "id": "chat", "accel": "Cmd+Shift+C", "label": "Chat", "group": "View", "menu": "Go" },
