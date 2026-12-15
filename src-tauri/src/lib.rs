@@ -1578,7 +1578,7 @@ async fn set_allocation(
     let stop = Arc::clone(s.inner());
     std::thread::spawn(move || {
         std::thread::sleep(SPLIT_SETTLE);
-        // Stopped: nothing is told, so the next change after Resume announces it all.
+        // Stopped: nothing is told now; SplitNotices announces it on Resume.
         if SPLIT_SAVES.load(Ordering::SeqCst) == mine && !stop.is_stopped() {
             b.announce_split();
         }
@@ -3258,6 +3258,13 @@ pub fn run() {
             stop.govern(Arc::clone(&joined) as Arc<dyn stop::Halt>);
             stop.govern(Arc::clone(&presence_loop) as Arc<dyn stop::Halt>);
             presence_loop.start();
+            // A split saved while stopped, or just before the last quit, is told on Resume or now.
+            let split = Arc::clone(app.state::<Bridge>().inner());
+            stop.govern(Arc::new(bridge::SplitNotices(Arc::clone(&split))) as Arc<dyn stop::Halt>);
+            if !stop.is_stopped() {
+                // one-shot: tells each Concierge a split it hasn't heard yet
+                std::thread::spawn(move || split.announce_split());
+            }
             #[cfg(feature = "voice")]
             stop.govern(
                 Arc::clone(app.state::<Arc<voice::VoiceState>>().inner()) as Arc<dyn stop::Halt>
