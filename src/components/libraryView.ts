@@ -3,7 +3,7 @@
 // or cards with each item's content (Expanded).
 import "../library.css";
 import { AudioLines, ClipboardPaste, ExternalLink, File, FileImage, FileText, Globe, Mic, Search, Square, Trash2, Upload } from "lucide";
-import { call, render } from "../app";
+import { call, render, state } from "../app";
 import { blobToBase64, fromBase64 } from "../base64";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
@@ -182,6 +182,11 @@ async function startRecording(p: Project) {
   discardTake();
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    // The Library or its project may have been left while macOS asked for the microphone.
+    if (state.view !== "library" || state.selected !== p.id || recording) {
+      for (const t of stream.getTracks()) t.stop();
+      return;
+    }
     const recorder = new MediaRecorder(stream);
     const r: Recording = { project: p.id, recorder, stream, chunks: [], started: Date.now(), timer: 0 };
     recorder.addEventListener("dataavailable", (ev) => ev.data.size && r.chunks.push(ev.data));

@@ -83,9 +83,10 @@ export function kindWord(i: LibraryItem): string {
 export function webAddress(typed: string): string | null {
   const t = typed.trim();
   if (!t || /\s/.test(t)) return null;
-  // `localhost:3000` is a host and port, not a scheme.
-  const hostPort = /^[a-z0-9.-]+:\d+(?:[/?#]|$)/i.test(t);
-  const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(t) && !hostPort ? t : hostPort || /^[^/]+\.[a-z]{2,}(?:[/:?#]|$)/i.test(t) ? `https://${t}` : null;
+  // `localhost:3000` is a host and port, not a scheme; a local one is plain http.
+  const hostPort = /^(?:localhost|[a-z0-9-]+(?:\.[a-z0-9-]+)+):\d+(?:[/?#]|$)/i.test(t);
+  const local = /^(?:localhost|127\.\d+\.\d+\.\d+|10\.[\d.]+|192\.168\.[\d.]+)(?:[:/?#]|$)/i.test(t);
+  const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(t) && !hostPort ? t : hostPort || /^[^/]+\.[a-z]{2,}(?:[/:?#]|$)/i.test(t) ? `${local ? "http" : "https"}://${t}` : null;
   if (!withScheme) return null;
   try {
     const u = new URL(withScheme);
