@@ -313,7 +313,7 @@ const peekFailed = new Map<string, number>();
 /** How long the header waits before reading a room again after a failed read. */
 export const PEEK_RETRY_MS = 30_000;
 
-/** The header's read of a room: after a failure (a swarm still being prepared) the header is
+/** The header's read of a room: after a failure the header is
  *  drawn again, and so read again, PEEK_RETRY_MS later; the failure is never kept as the room's
  *  error, which is Invite people's to show. */
 const peeking = new Set<string>();
@@ -326,7 +326,9 @@ async function peek(id: string) {
     // A read that finished meanwhile is as new or newer: keep it.
     if (!rooms.has(id)) rooms.set(id, view);
     peekFailed.delete(id);
-  } catch {
+  } catch (e) {
+    // Refused before it was sent: the app redraws once the swarm is ready, and that reads again.
+    if ((e as UiError)?.kind === "preparing") return;
     peekFailed.set(id, Date.now());
     setTimeout(render, PEEK_RETRY_MS);
     return;
@@ -347,7 +349,7 @@ export function memberAvatars(p: Project): HTMLElement | null {
   const circle = (text: string, name: string, label = name) => h("span", { class: "member-avatar", title: name, role: "img", "aria-label": label }, text);
   return h(
     "span",
-    { class: "member-avatars", role: "group", "aria-label": "People in this project" },
+    { class: "member-avatars", role: "group", "aria-label": "People in this project", title: [...shown.map((m) => m.name), ...more].join(", ") },
     ...shown.map((m) => circle(initials(m.name), m.name)),
     more.length ? circle(`+${more.length}`, more.join(", "), `${more.length} more: ${more.join(", ")}`) : null,
   );

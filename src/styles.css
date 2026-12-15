@@ -691,14 +691,21 @@ button.k-card:hover { box-shadow: inset 0 0 0 1px #cfccc4; background: var(--sid
 .agent-request-confirm p, .agent-request-error { margin: 0 0 8px; }
 .agent-request-confirm label { display: flex; align-items: center; gap: 6px; }
 
-/* The project's members beside its name: small overlapping circles, names on hover. */
-.app-bar .member-avatars { display: inline-flex; flex-shrink: 0; }
+/* The project's members beside its name: small overlapping circles, names on hover. They give way
+   before any control does, and the caption (.meta) before them: circles that don't fit wrap onto
+   a second line, which is cut off. */
+.app-bar .meta { flex-shrink: 20; }
+.app-bar .member-avatars { display: flex; flex-wrap: wrap; flex: 0 1 auto; min-width: 0; height: 22px; overflow: hidden; margin-left: -10px; }
+/* An empty first item, so even the first circle wraps rather than being cut in half. */
+.app-bar .member-avatars::before { content: ""; height: 22px; }
 .app-bar .member-avatar {
   width: 22px; height: 22px; border-radius: 50%; display: inline-grid; place-items: center;
   font: 600 10px/1 var(--display); color: var(--ink); background: var(--side-sel);
-  border: 2px solid var(--paper); margin-left: -6px; cursor: default;
+  border: 2px solid var(--paper); margin-left: -3px; cursor: default;
 }
-.app-bar .member-avatar:first-child { margin-left: 0; }
+/* The bar's gap, kept inside the row so a row with no room takes none. */
+.app-bar .member-avatar:first-child { margin-left: 10px; }
+
 .project-facts { margin-bottom: 16px; }
 .project-facts > summary, .agent-type-help > summary { cursor: pointer; color: var(--ink-2); font-size: 12.5px; }
 .project-facts[open] > summary { margin-bottom: 12px; }
