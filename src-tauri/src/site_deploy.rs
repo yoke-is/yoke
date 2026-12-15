@@ -226,12 +226,19 @@ fn takedown_reason(status: u16) -> String {
     }
 }
 
-/// The relay's refusal in words a person can act on; never its raw error.
+/// The relay's refusal in words a person can act on; never its raw error. The quota numbers are
+/// the relay's `DEPLOYS_PER_DAY` and `LIVE_PREVIEWS` (`relay/src/deploy.ts`).
 fn reason(status: u16, error: &str, path: Option<&str>) -> String {
     match (status, error) {
         (401, _) => "Sign in to Yoke to deploy.".into(),
         (403, _) => "Deploys are open to invited people only for now.".into(),
         (503, _) => "Deploys are switched off right now. Try again later.".into(),
+        (429, "daily_quota") => {
+            "That's the most deploys for today (20). Try again tomorrow.".into()
+        }
+        (429, "live_quota") => {
+            "You have 10 previews live, the most for now. Take one down, then deploy.".into()
+        }
         (429, _) => "Too many deploys at once. Wait a minute and try again.".into(),
         (413, _) => "The site is too big for a preview (10 MB, 2,000 files at most).".into(),
         (400, "no_index_html") => "The site needs an index.html.".into(),
@@ -721,6 +728,18 @@ mod tests {
                     r#"{"error":"invalid_path","path":"/a b"}"#,
                 ),
                 "/a b couldn't be published.",
+            ),
+            (
+                ("429 Too Many Requests", r#"{"error":"daily_quota"}"#),
+                "That's the most deploys for today (20). Try again tomorrow.",
+            ),
+            (
+                ("429 Too Many Requests", r#"{"error":"live_quota"}"#),
+                "You have 10 previews live, the most for now. Take one down, then deploy.",
+            ),
+            (
+                ("429 Too Many Requests", r#"{"error":"rate_limited"}"#),
+                "Too many deploys at once. Wait a minute and try again.",
             ),
             (
                 ("502 Bad Gateway", r#"{"error":"cloudflare_failed"}"#),

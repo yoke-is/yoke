@@ -120,12 +120,26 @@ describe("member avatars in the project header", () => {
   });
 });
 
-it("a header read that fails while the swarm is prepared leaves Invite people's read alone and tries again later", async () => {
+it("a header read refused while the swarm is being prepared is tried again at the next redraw", async () => {
   vi.useFakeTimers();
   app.state.relayUp = true;
   app.call.mockReset();
   const p = { id: "preparing", name: "Site" } as Parameters<typeof memberAvatars>[0];
   app.call.mockRejectedValueOnce({ kind: "preparing", message: "This project's swarm is being prepared. Try again shortly." });
+  app.call.mockResolvedValue({ online: true, hold: false, held: [], members: [{ id: "a", name: "Sam Ortiz", admitted: true }] });
+  expect(memberAvatars(p)).toBeNull();
+  await vi.advanceTimersByTimeAsync(0);
+  memberAvatars(p);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(memberAvatars(p)?.textContent).toBe("SO");
+});
+
+it("a header read that fails leaves Invite people's read alone and tries again later", async () => {
+  vi.useFakeTimers();
+  app.state.relayUp = true;
+  app.call.mockReset();
+  const p = { id: "failing", name: "Site" } as Parameters<typeof memberAvatars>[0];
+  app.call.mockRejectedValueOnce({ kind: "failed", message: "The relay did not answer." });
   app.call.mockResolvedValue({ online: true, hold: false, held: [], members: [{ id: "a", name: "Sam Ortiz", admitted: true }] });
   expect(memberAvatars(p)).toBeNull();
   await vi.advanceTimersByTimeAsync(0);
