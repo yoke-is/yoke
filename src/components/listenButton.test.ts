@@ -208,7 +208,7 @@ describe("listenButton", () => {
   });
 
   it("a Settings change during a read under way is read afresh", async () => {
-    const { listenButton, AI_STATUS_CHANGED } = await load(ON);
+    const { listenButton, AI_STATUS_EVENT } = await load(ON);
     let answerOld!: (s: unknown) => void;
     app.call.mockImplementation((cmd: string) => (cmd === "ai_status" ? new Promise((r) => (answerOld = r)) : Promise.resolve(null)));
     const button = listenButton("p:t#0", () => body("Hi."))!;
@@ -216,7 +216,7 @@ describe("listenButton", () => {
     button.click();
     const old = answerOld;
     app.call.mockImplementation(async (cmd: string) => (cmd === "ai_status" ? { ...ON, enabled: false, active: false } : null));
-    window.dispatchEvent(new Event(AI_STATUS_CHANGED));
+    document.dispatchEvent(new CustomEvent(AI_STATUS_EVENT, { detail: { enabled: false } }));
     await flush();
     old(ON);
     await flush();
@@ -226,11 +226,11 @@ describe("listenButton", () => {
   });
 
   it("re-reads availability when Settings changes AI Enabled", async () => {
-    const { listenButton, AI_STATUS_CHANGED } = await load(ON);
+    const { listenButton, AI_STATUS_EVENT } = await load(ON);
     expect(listenButton("p:t#0", () => body("Hi."))).not.toBeNull();
     app.render.mockClear();
     answer({ ...ON, enabled: false, active: false });
-    window.dispatchEvent(new Event(AI_STATUS_CHANGED));
+    document.dispatchEvent(new CustomEvent(AI_STATUS_EVENT, { detail: { enabled: false } }));
     await flush();
     expect(app.render).toHaveBeenCalled();
     expect(listenButton("p:t#0", () => body("Hi."))).toBeNull();

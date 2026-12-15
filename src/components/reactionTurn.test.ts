@@ -1,0 +1,63 @@
+// @vitest-environment happy-dom
+import { describe, expect, it, vi } from "vitest";
+import { encodeReply } from "../replyLogic";
+
+const app = { call: vi.fn(async () => []), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
+vi.mock("../app", () => app);
+
+const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
+const image = encodeReply({ id: "m1", source: "reply|m1|m1.md", from: "AD", text: "[Image 1: Option A]", image: 1 });
+const message = encodeReply({ id: "m1", source: "reply|m1|m1.md", from: "AD", text: "Option A looks good" });
+const asked = [
+  { type: "sent", id: "m1", at: 1, text: "Show me the options", to: "p", label: "Concierge" },
+  { type: "reply", id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: "![Option A](data:image/png;base64,iVBORw0KGgo=)" },
+];
+
+async function view(...events: unknown[]) {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./chatView");
+  app.state.projects = [p];
+  chat.beadIds.set("p", new Set(["yoke-7k2"]));
+  chat.threads.set("p", [...asked, ...events] as never);
+  const el = chatView(p as never);
+  const turn = el.querySelector('[data-msg="r1"]')!;
+  const after: string[] = [];
+  for (let n = turn.nextElementSibling; n && !n.hasAttribute("data-msg"); n = n.nextElementSibling) after.push(n.textContent ?? "");
+  return after.join(" | ");
+}
+
+describe("a reaction to an image is feedback, not a question", () => {
+  it("shows no waiting line while it is fresh", async () => {
+    expect(await view({ type: "sent", id: "r1", at: Date.now(), text: "👍", to: "p", label: "Concierge", context: image })).toBe("");
+  });
+
+  it("never says no answer came", async () => {
+    expect(await view({ type: "sent", id: "r1", at: Date.now() - 11 * 60 * 1000, text: "👎", to: "p", label: "Concierge", context: image })).not.toContain("No answer");
+  });
+
+  it("isn't marked Not filed yet once answered (notFiled skips one-word messages)", async () => {
+    expect(await view(
+      { type: "sent", id: "r1", at: 3, text: "👍", to: "p", label: "Concierge", context: image },
+      { type: "reply", id: "r1", at: 4, file: "r1.md", seq: null, is_final: true, text: "Noted, going with A." },
+    )).not.toContain("Not filed yet");
+  });
+
+  it("shows an answer the agent sends to it, and says when it was cancelled", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    chat.threads.set("p", [...asked,
+      { type: "sent", id: "r1", at: 3, text: "👍", to: "p", label: "Concierge", context: image },
+      { type: "reply", id: "r1", at: 4, file: "r1.md", seq: null, is_final: true, text: "Noted, going with A." }] as never);
+    expect(chatView(p as never).querySelector('[data-msg="r1#0"]')?.textContent).toContain("Noted, going with A.");
+    expect(await view({ type: "sent", id: "r1", at: Date.now(), text: "👍", to: "p", label: "Concierge", context: image }, { type: "cancelled", id: "r1", at: Date.now() })).toBe("Cancelled");
+  });
+
+  it("still waits for an answer to a reply that only quotes a message", async () => {
+    expect(await view({ type: "sent", id: "r1", at: Date.now(), text: "👍", to: "p", label: "Concierge", context: message })).toContain("Waiting for");
+    expect(await view({ type: "sent", id: "r1", at: Date.now() - 11 * 60 * 1000, text: "👍", to: "p", label: "Concierge", context: message })).toContain("No answer");
+  });
+
+  it("still waits for words written about the image", async () => {
+    expect(await view({ type: "sent", id: "r1", at: Date.now(), text: "Make the header taller", to: "p", label: "Concierge", context: image })).toContain("Waiting for");
+  });
+});

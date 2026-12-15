@@ -17,6 +17,8 @@ export type PlayerState = {
   word: { start: number; len: number } | null;
   /** What to tell the person when a reading couldn't start or broke off. */
   notice: string | null;
+  /** Set when Stop or Escape ended a reading, rather than its last paragraph. */
+  stopped?: boolean;
 };
 
 export const NOTICES: Record<MeterReason | "failed", string> = {
@@ -126,8 +128,9 @@ export function createPlayer({ speaker, meter }: { speaker: Speaker; meter: Spee
       speakFrom(gen, 0, options.voice ?? DEFAULT_VOICE);
     },
     stop() {
+      const reading = state.status === "playing" || state.status === "charging";
       halt();
-      set(IDLE);
+      set(reading ? { ...IDLE, stopped: true } : IDLE);
     },
     subscribe(fn) {
       listeners.add(fn);

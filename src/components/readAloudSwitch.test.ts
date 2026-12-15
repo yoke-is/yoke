@@ -47,6 +47,9 @@ async function load() {
     return null;
   });
   const mod = await import("./readAloudSwitch");
+  // Project p's chat came on screen, then was drawn again: replies new to a draw are live.
+  mod.chatShown("p", false);
+  mod.chatShown("p", true);
   const draw = () => {
     const el = mod.readAloudSwitch()!;
     // Into its own root, as in the app, so a live region on the body survives each redraw.
@@ -73,7 +76,7 @@ describe("readAloudSwitch", () => {
   it("is off by default, turns on with a press, and stays on in the next window", async () => {
     const { toggle } = await load();
     expect(toggle().getAttribute("aria-label")).toBe("Read aloud");
-    expect(toggle().title).toBe("Read new replies aloud");
+    expect(toggle().title).toBe("Read new replies aloud (uses credits)");
     expect(toggle().getAttribute("aria-pressed")).toBe("false");
     toggle().click();
     await flush();
@@ -108,6 +111,145 @@ describe("readAloudSwitch", () => {
     finish(spoken()[1].id);
     await flush();
     expect(toggle().classList.contains("speaking")).toBe(false);
+  });
+
+  it("stays on when the credits can't be read for a moment", async () => {
+    const { toggle } = await load();
+    toggle().click();
+    await flush();
+    status = new Error("offline");
+    window.dispatchEvent(new Event("yoke:ai-status"));
+    await flush();
+    expect(toggle().getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("Escape on its reading turns the switch off instead of starting the next reply", async () => {
+    const { toggle, readNewReply } = await load();
+    toggle().click();
+    await flush();
+    readNewReply("p:a@1", Date.now() + 1, "p:a#0", () => body("First."));
+    readNewReply("p:b@1", Date.now() + 2, "p:b#0", () => body("Second."));
+    await flush();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await flush();
+    expect(spoken()).toHaveLength(1);
+    expect(toggle().getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("a press leaves a reply the person chose with Listen playing", async () => {
+    const { toggle } = await load();
+    toggle().click();
+    await flush();
+    const { shared } = await import("./listenButton");
+    void shared().play("p:x#0", body("Chosen."));
+    await flush();
+    expect(toggle().classList.contains("speaking")).toBe(false);
+    toggle().click();
+    await flush();
+    expect(cmds()).not.toContain("tts_stop");
+    expect(shared().state.status).toBe("playing");
+  });
+
+  it("reads only replies that appear while their chat stays on screen", async () => {
+    const { toggle, readNewReply, chatShown } = await load();
+    toggle().click();
+    await flush();
+    const at = Date.now() + 1;
+    // Another chat opens: what its first draw shows finished while it wasn't on screen.
+    chatShown("q", false);
+    readNewReply("q:old@1", at, "q:old#0", () => body("Already there."));
+    await flush();
+    expect(spoken()).toEqual([]);
+    // Drawn again with a reply that wasn't there before: that one arrived live.
+    chatShown("q", true);
+    readNewReply("q:old@1", at, "q:old#0", () => body("Already there."));
+    readNewReply("q:new@1", at, "q:new#0", () => body("Just arrived."));
+    await flush();
+    expect(spoken().map((x) => x.text)).toEqual(["Just arrived."]);
+    finish(spoken()[0].id);
+    await flush();
+    // Away on the Board and back to the same chat: a reply that finished meanwhile isn't read,
+    // even when the poll brings it only after the chat came back.
+    const away = Date.now();
+    await new Promise((r) => setTimeout(r, 5));
+    chatShown("q", false);
+    chatShown("q", true);
+    readNewReply("q:away@1", away, "q:away#0", () => body("While away."));
+    await flush();
+    expect(spoken().map((x) => x.text)).toEqual(["Just arrived."]);
+  });
+
+  it("the global Stop turns it off", async () => {
+    const { toggle } = await load();
+    toggle().click();
+    await flush();
+    const { stopped } = await import("../stopSignal");
+    stopped();
+    await flush();
+    expect(toggle().getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("a double press while the status is read turns it on once", async () => {
+    const { toggle } = await load();
+    app.call.mockClear();
+    toggle().click();
+    toggle().click();
+    await flush();
+    expect(toggle().getAttribute("aria-pressed")).toBe("true");
+    expect(cmds().filter((c) => c === "ai_status")).toHaveLength(1);
+  });
+
+  it("hears each status read once", async () => {
+    await load();
+    const { onAiStatus, readStatus } = await import("./listenButton");
+    const heard = vi.fn();
+    onAiStatus(heard);
+    await readStatus(true);
+    expect(heard).toHaveBeenCalledTimes(1);
+  });
+
+  it("Escape on a Listen reply doesn't start the next queued reply", async () => {
+    const { toggle, readNewReply } = await load();
+    toggle().click();
+    await flush();
+    const { shared } = await import("./listenButton");
+    void shared().play("p:x#0", body("Chosen."));
+    await flush();
+    readNewReply("p:a@1", Date.now() + 1, "p:a#0", () => body("Queued."));
+    await flush();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await flush();
+    expect(spoken().map((x) => x.text)).toEqual(["Chosen."]);
+    expect(toggle().getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("drops the previous chat's queued replies when another project's chat opens", async () => {
+    const { toggle, readNewReply, chatShown } = await load();
+    toggle().click();
+    await flush();
+    readNewReply("p:a@1", Date.now() + 1, "p:a#0", () => body("First."));
+    readNewReply("p:b@1", Date.now() + 2, "p:b#0", () => body("Second."));
+    await flush();
+    expect(spoken()).toHaveLength(1);
+    chatShown("q", false);
+    finish(spoken()[0].id);
+    await flush();
+    expect(spoken().map((x) => x.text)).toEqual(["First."]);
+    expect(toggle().getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("keeps the queued replies when the same project's chat is drawn again", async () => {
+    const { toggle, readNewReply, chatShown } = await load();
+    toggle().click();
+    await flush();
+    readNewReply("p:a@1", Date.now() + 1, "p:a#0", () => body("First."));
+    readNewReply("p:b@1", Date.now() + 2, "p:b#0", () => body("Second."));
+    await flush();
+    expect(spoken()).toHaveLength(1);
+    chatShown("p", true);
+    finish(spoken()[0].id);
+    await flush();
+    expect(spoken().map((x) => x.text)).toEqual(["First.", "Second."]);
   });
 
   it("reads nothing while off", async () => {
@@ -172,7 +314,7 @@ describe("readAloudSwitch", () => {
     await flush();
     expect(spoken()).toHaveLength(1);
     status = { ...ON, enabled: false, active: false };
-    window.dispatchEvent(new Event("yoke:ai-status"));
+    document.dispatchEvent(new CustomEvent("yoke-ai-status", { detail: status }));
     await flush();
     expect(cmds()).toContain("tts_stop");
     expect(toggle().getAttribute("aria-pressed")).toBe("false");

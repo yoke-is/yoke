@@ -4,12 +4,13 @@
 import { listen } from "@tauri-apps/api/event";
 import { Square, Volume2, type IconNode } from "lucide";
 import { call, render, state } from "../app";
-import { AI_STATUS_CHANGED, type AiStatus } from "../aiSettings";
+import { AI_STATUS_EVENT, type AiStatus } from "../aiSettings";
 import { chargeMeter, macSpeaker } from "../speech/macSpeaker";
 import { ensureVoices, setVoicePreview } from "../voices";
 import { createPlayer, IDLE, type Player, type PlayerState, type Voice } from "../speech/player";
 import { readAloudOffered } from "../speech/speaker";
 import { onStop } from "../stopSignal";
+import { followAlong } from "../speech/followAlong";
 
 /** Undefined until first read; null when it couldn't be read. */
 let status: AiStatus | null | undefined;
@@ -26,6 +27,8 @@ const pending = new Set<string>();
  *  not announced, and each reply's notice is redrawn with the chat. */
 let announcer: HTMLElement | null = null;
 let announced: string | null = null;
+/** The newest body getter for the reply being read: a chat redraw rebuilds the reply. */
+let readingBody: { key: string; body: () => Element | null } | null = null;
 
 /** Every status read's answer, for controls gated on it. */
 const statusListeners = new Set<(s: AiStatus | null) => void>();
@@ -44,12 +47,14 @@ export function shared(): Player {
   onStop(() => p.stop());
   p.subscribe(redraw);
   p.subscribe(announce);
+  p.subscribe(followAlong((key) => (readingBody?.key === key ? readingBody.body() : null)));
   return (player = p);
 }
 
-export { AI_STATUS_CHANGED };
-// A change in Settings needs a read made after it, not one already under way.
-window.addEventListener(AI_STATUS_CHANGED, () => void readStatus(true));
+export { AI_STATUS_EVENT };
+// A change in Settings needs a read made after it, not one already under way. The event's own
+// status can be Settings' guess after a save, so read it again rather than take it.
+document.addEventListener(AI_STATUS_EVENT, () => void readStatus(true));
 
 /** Reads AI Enabled's status (joining a read under way unless `fresh`); turning it off stops any
  *  reading. */
@@ -64,9 +69,10 @@ export function readStatus(fresh = false): Promise<boolean> {
       status = s;
       reading = null;
       const now = readAloudOffered(status);
+      // Before the stop, so a control turned off by this status can say why.
+      for (const fn of [...statusListeners]) fn(s);
       if (!now) player?.stop();
       if (was !== now) render();
-      for (const fn of [...statusListeners]) fn(s);
       return now;
     });
   return (reading = read);
@@ -146,6 +152,7 @@ export function listenButton(key: string, body: () => Element | null, voice?: ()
   if (!readAloudOffered(status)) return null;
   const button = document.createElement("button");
   bodies.set(button, body);
+  if (player?.state.key === key) readingBody = { key, body };
   button.type = "button";
   button.className = "listen-button";
   button.dataset.listen = key;
@@ -164,7 +171,9 @@ export function listenButton(key: string, body: () => Element | null, voice?: ()
     void Promise.all([readStatus(), voicesReady])
       .then(([ok]) => {
         const root = bodies.get(button)?.();
-        if (ok && root) return p.play(key, root, { voice });
+        if (!ok || !root) return;
+        readingBody = { key, body: () => bodies.get(button)?.() ?? null };
+        return p.play(key, root, { voice });
       })
       .finally(() => pending.delete(key));
   });
