@@ -145,7 +145,7 @@ const memories = (): SavedMemory[] => JSON.parse(localStorage.getItem(MEMORIES_K
 async function beads(): Promise<unknown[]> {
   const r = await fetch(`/dev/beads.local.json?t=${Date.now()}`).catch(() => null);
   if (r && r.ok && (r.headers.get("content-type") ?? "").includes("json")) return r.json();
-  return hooli ? HOOLI_BEADS : SAMPLE_BEADS;
+  return [...(hooli ? HOOLI_BEADS : SAMPLE_BEADS), ...NEEDS_BEADS];
 }
 const SAMPLE_BEADS: Record<string, unknown>[] = [
   { id: "yoke-7k2", title: "Voice composer", status: "open", issue_type: "epic" },
@@ -170,10 +170,10 @@ if (params.has("epics")) {
     { id: "yoke-q7d", title: "Docs site", status: "open", issue_type: "epic", priority: 3 } as never,
   );
 }
-// `?needs=N`: N more tasks labelled needs-you, for a wide count in the app bar (Hooli's too).
-for (let i = 1; i <= Number(params.get("needs") ?? 0); i++) {
-  (hooli ? (HOOLI_BEADS as Record<string, unknown>[]) : SAMPLE_BEADS).push({ id: `yoke-n${i}`, title: `Decide option ${i}`, status: "open", issue_type: "task", labels: ["needs-you"] });
-}
+// `?needs=N`: N more tasks labelled needs-you, for a wide count in the app bar, with either bead set.
+const NEEDS_BEADS = Array.from({ length: Number(params.get("needs") ?? 0) }, (_, n) => (
+  { id: `yoke-n${n + 1}`, title: `Decide option ${n + 1}`, status: "open", issue_type: "task", labels: ["needs-you"] }
+));
 /** Priorities changed from a card's pill, over whatever the beads say. */
 const priorities = new Map<string, number>();
 type MockKitchen = { host: string; name: string; id?: string; before?: string; result: string; problem?: string };
