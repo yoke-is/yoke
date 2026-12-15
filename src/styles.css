@@ -352,6 +352,10 @@ input, select { font: inherit; color: inherit; }
 .msg .copy.code-copy { opacity: 1; padding: 2px; }
 .code-copy:hover::after, .code-copy.copied::after, .code-copy.failed::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 2px 6px; border-radius: 4px; background: var(--ink); color: #fff; font: 11px/1.4 var(--text); white-space: nowrap; pointer-events: none; z-index: 2; }
 .mention { font-weight: 600; }
+/* One pill for a mention, sent or still in the composer. The composer's sits on a layer over the
+   typed words and must not change their width (no padding, no weight), so it is a tint that the
+   shadow widens by 2px each side. */
+.mention, .vc-ghost-draft .vc-mark { border-radius: 4px; background: rgb(21 20 15 / 0.07); box-shadow: 0 0 0 2px rgb(21 20 15 / 0.07); }
 .working { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12.5px; margin: 0 0 20px; }
 .working .dots { display: inline-flex; gap: 3px; }
 .working .dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--amber); }

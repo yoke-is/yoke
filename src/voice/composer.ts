@@ -31,6 +31,9 @@ export interface VoiceComposerOptions {
   keyTarget?: EventTarget;
   /** Listen only while `el` is on the page, as well as in front; see {@link VoiceComposer.refreshFront}. */
   onlyOnScreen?: boolean;
+  /** The draft split into runs, `mark` ones drawn as pills over the words (the chat's @-mentions).
+   *  The runs' texts must join back into the draft. */
+  marks?: (draft: string) => { text: string; mark: boolean }[];
 }
 
 export interface VoiceComposer {
@@ -150,6 +153,17 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     ghost.scrollTop = text.scrollTop;
   };
 
+  // The layer's copy of the draft keeps the box's exact words, so a pill sits over its typed name.
+  let drawnMarks = "";
+  const drawDraft = () => {
+    const runs = opts.marks?.(text.value) ?? [];
+    const key = JSON.stringify(runs);
+    if (ghostDraft.textContent === text.value && key === drawnMarks) return;
+    drawnMarks = key;
+    if (!runs.some((r) => r.mark)) ghostDraft.textContent = text.value;
+    else ghostDraft.replaceChildren(...runs.map((r) => (r.mark ? Object.assign(el("span", "vc-mark"), { textContent: r.text }) : r.text)));
+  };
+
   const onScreen = () => !opts.onlyOnScreen || root.isConnected;
   const inFront = () => !document.hidden && document.hasFocus() && onScreen();
   const controller = new VoiceController({
@@ -178,7 +192,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     stateText.textContent = bar.caption;
     const live = v.interim && text.value && !/\s$/.test(text.value) ? ` ${v.interim}` : v.interim;
     if (ghostDraft.textContent !== text.value || liveEl.textContent !== live) {
-      ghostDraft.textContent = text.value;
+      drawDraft();
       liveEl.textContent = live;
       autosize();
     }
@@ -227,6 +241,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
 
   text.addEventListener("scroll", () => (ghost.scrollTop = text.scrollTop));
   text.addEventListener("input", () => {
+    drawDraft();
     autosize();
     controller.typed(text.value);
   });
@@ -291,7 +306,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       disabled = d;
       render(controller.view());
     },
-    refresh: () => render(controller.view()),
+    refresh: () => (drawDraft(), render(controller.view())),
     refreshFront() {
       if (!onScreen()) controller.pttAbandon();
       controller.setBackground(!inFront());
