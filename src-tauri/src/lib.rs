@@ -1103,18 +1103,37 @@ fn screenshot(store: &Store, entry: &site_deploy::Entry, stop: &Arc<stop::Stop>)
     );
     // one-shot: one screenshot of a fresh preview, ended by the global stop
     std::thread::spawn(move || {
-        products::refresh(&store, &entry, &|url, out| {
-            !stop.is_stopped() && products::shoot_with_browser(url, out, &|| stop.is_stopped())
+        let stopped = || stop.is_stopped();
+        products::refresh(&store, &entry, &stopped, &|url, out| {
+            products::shoot_with_browser(url, out, &stopped)
         });
     });
 }
 
-/// Everything deployed from Yoke that is out now, with each one's screenshot.
+/// The products deployed from Yoke, or one project's, each with the relay's word on its state
+/// and its screenshot.
 #[tauri::command]
-async fn products(b: State<'_, Bridge>) -> R<Vec<products::Product>> {
+async fn products(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    project: Option<String>,
+) -> R<Vec<products::Product>> {
+    let stop = Arc::clone(s.inner());
     blocking(&b, move |b| {
         let projects = b.store().load_projects()?.unwrap_or_default();
-        Ok(products::list(b.store(), &projects))
+        // The Deploy tab's own read of each preview's state; none while everything is stopped.
+        let relay = |id: &str| {
+            (!stop.is_stopped())
+                .then(|| site_deploy::pack_at(&relay::base(), &relay::clerk_token(), id))
+                .flatten()
+                .map(|p| p.state)
+        };
+        Ok(products::list(
+            b.store(),
+            &projects,
+            project.as_deref(),
+            &relay,
+        ))
     })
     .await
 }
