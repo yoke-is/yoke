@@ -1165,6 +1165,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "memory_restore",
     "memory_feedback",
     "memory_noise",
+    "memory_others",
+    "memory_trash_others",
     "remove_bot_alias",
     "rename_bot_alias",
     "list_plow_chats",
