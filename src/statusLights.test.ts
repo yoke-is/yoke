@@ -6,6 +6,8 @@ const app = vi.hoisted(() => {
   return { call: vi.fn(), render: vi.fn(), state, statusWriter: (id: string) => (st: unknown) => state.status.set(id, st) };
 });
 vi.mock("./app", () => app);
+const room = vi.hoisted(() => ({ waitingToJoin: vi.fn((): { name: string }[] => []) }));
+vi.mock("./room", () => room);
 
 const { BEADS_EVERY, LIGHT_MS, lightOf, startLights } = await import("./statusLights");
 const { prompts, waitingAgents } = await import("./agentPrompts");
@@ -95,6 +97,13 @@ describe("status lights", () => {
     await vi.advanceTimersByTimeAsync(LIGHT_MS * 2);
     expect(app.state.status.get("p")).toMatchObject({ kind: "timeout" });
     expect(lightOf(p)).toEqual({ color: "red", why: "2 items need you" });
+  });
+
+  it("turns red, by name, while someone waits for the host to let them in", () => {
+    const p = app.state.projects[0] as never;
+    app.state.status.set("p", busy);
+    room.waitingToJoin.mockReturnValueOnce([{ name: "Wren Ito" }]);
+    expect(lightOf(p)).toEqual({ color: "red", why: "Wren Ito is waiting on you" });
   });
 
   it("replaces stale remote agents when their swarm stops answering", async () => {

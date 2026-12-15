@@ -1271,9 +1271,14 @@ mockIPC(async (cmd, args) => {
       phones = [];
       phonePaired = false;
       return null;
-    case "room_act":
+    case "room_act": {
       if (a.act === "close") rooms.delete(a.id);
+      // Admit lets a waiting member in; Remove takes them out.
+      const r = rooms.get(a.id) as { members: { id: string; admitted: boolean }[] } | undefined;
+      if (r && a.act === "admit") r.members = r.members.map((m) => (m.id === a.member ? { ...m, admitted: true } : m));
+      if (r && a.act === "revoke") r.members = r.members.filter((m) => m.id !== a.member);
       return rooms.get(a.id) ?? null;
+    }
     case "voices_get":
       return mockVoices();
     case "voices_set": {
