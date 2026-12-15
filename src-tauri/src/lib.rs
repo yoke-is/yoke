@@ -229,6 +229,9 @@ const HOST_ONLY: &[&str] = &[
     "account_signin_code",
     "account_signin_name",
     "account_signin_cancel",
+    // Read-aloud speaks on the host's Mac and spends the host's credits.
+    "tts_voices",
+    "tts_speak",
 ];
 
 /// What a guest's window, or a first launch that hasn't chosen, may run. Anything not
@@ -299,6 +302,8 @@ const GUEST_SAFE: &[&str] = &[
     "voice_voiceprint",
     "voice_enroll",
     "voice_forget",
+    // Silencing speech is always allowed; a guest can't start it.
+    "tts_stop",
 ];
 
 fn guest_may(cmd: &str) -> bool {
@@ -3265,6 +3270,10 @@ pub fn run() {
                 Arc::clone(app.state::<Arc<voice::VoiceState>>().inner()) as Arc<dyn stop::Halt>
             );
             #[cfg(all(feature = "voice", target_os = "macos"))]
+            stop.govern(
+                Arc::clone(app.state::<Arc<speech::Speech>>().inner()) as Arc<dyn stop::Halt>
+            );
+            #[cfg(all(feature = "voice", target_os = "macos"))]
             voice::watch_lock_and_sleep(app.handle().clone());
             // one-shot: connects the saved control room, whose loop stop::spawn runs
             std::thread::spawn(move || paired.start_saved());
@@ -3744,6 +3753,7 @@ mod tests {
     fn every_command_is_either_host_only_or_guest_safe() {
         let mut cmds = handled(include_str!("lib.rs"));
         cmds.extend(handled(include_str!("voice/mod.rs")));
+        cmds.extend(handled(include_str!("speech.rs")));
         for cmd in &cmds {
             assert!(
                 HOST_ONLY.contains(cmd) != GUEST_SAFE.contains(cmd),
@@ -3763,6 +3773,7 @@ mod tests {
         use crate::stop::{REFUSED, SAFE_WHILE_STOPPED};
         let mut cmds = handled(include_str!("lib.rs"));
         cmds.extend(handled(include_str!("voice/mod.rs")));
+        cmds.extend(handled(include_str!("speech.rs")));
         let refused: Vec<&str> = REFUSED.iter().map(|(c, _)| *c).collect();
         for cmd in &cmds {
             assert!(
@@ -3799,6 +3810,8 @@ mod tests {
         assert!(!guest_may("a_command_nobody_classified"));
         assert!(guest_may("chat_send"));
         assert!(guest_may("guest_join"));
+        assert!(!guest_may("tts_speak"));
+        assert!(guest_may("tts_stop"));
     }
 
     #[test]
