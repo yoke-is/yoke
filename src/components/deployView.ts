@@ -3,6 +3,7 @@ import { call, render, setView } from "../app";
 import { sendMessage } from "../chat";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
+import { reloadPreview, sitePreview } from "./sitePreview";
 
 export interface DeployDiscovery {
   repository: string | null;
@@ -49,6 +50,7 @@ const loaded = new Map<string, Loaded>();
 const REQUEST = "Investigate how this project ships. Write a short .yoke/deploy.md explaining the production target, release/deploy steps, how to verify what is live, and any required human action. Cite the source files you checked. Do not deploy, release, install anything or change credentials. If the process is unknown, say so rather than inventing commands.";
 
 async function refresh(p: Project, state: Loaded) {
+  reloadPreview(p);
   state.loading = true;
   state.error = undefined;
   render();
@@ -92,6 +94,7 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
   ask.disabled = state.sending || state.loading;
   return h("main", { class: "deploy-view", "aria-label": "Deploy" },
     h("div", { class: "deploy-title" }, h("div", {}, h("h2", {}, "How this project ships"), h("p", {}, value?.repository ?? p.name)), retry),
+    sitePreview(p),
     state.loading ? h("p", { role: "status" }, "Inspecting deployment evidence…") : null,
     state.error ? h("p", { role: "alert" }, state.error) : null,
     state.error && value ? h("p", {}, "Showing the previous inspection; it may be out of date.") : null,
