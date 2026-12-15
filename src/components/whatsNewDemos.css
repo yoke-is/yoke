@@ -212,4 +212,24 @@
 @media (max-width: 580px) {
   .demo-zoom:has(.demo-capture) { width: calc(100vw - 24px); padding: 44px 12px 16px; }
   .demo-zoom:has(.demo-capture) .demo-stage { width: 100%; height: auto; aspect-ratio: 16 / 9; }
+  .demo-zoom:has(.demo-capture) .demo-stage.demo-tour { aspect-ratio: auto; }
 }
+
+/* A capture's step cards: the note sits over the picture on the side away from its target, or
+   under the picture when it would cover it. */
+.demo-zoom:has(.demo-tour) { padding-top: 20px; }
+.demo-stage.demo-tour { position: relative; height: auto; }
+.demo-picture { position: relative; aspect-ratio: 16 / 9; }
+.demo-target { position: absolute; width: 22px; height: 22px; transform: translate(-50%, -50%); border: 2px solid var(--ink); border-radius: 50%; box-shadow: 0 0 0 2px var(--white); pointer-events: none; }
+.demo-step-line { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.demo-step-line path { stroke: var(--ink); stroke-width: 1.5; fill: none; }
+.demo-step-card { position: absolute; bottom: 8px; left: clamp(8px, calc(var(--point-x) - 110px), calc(100% - 228px)); padding: 26px 10px 8px; background: var(--white); border: 1px solid var(--ink); border-radius: 6px; box-shadow: 0 4px 14px rgba(21, 20, 15, 0.14); font-size: 12px; line-height: 1.35; }
+.demo-step-card.card-top { bottom: auto; top: 8px; }
+.card-below .demo-step-card { position: relative; inset: auto; margin: 22px 8px 8px auto; }
+.demo-step-card .dialog-x { top: 3px; right: 4px; }
+.demo-step-note { margin: 0 0 8px; }
+.demo-step-controls { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.demo-step-controls button { padding: 3px 4px; border-radius: 4px; }
+.demo-step-controls button:hover:not(:disabled) { background: var(--side); }
+.demo-step-controls button:disabled { opacity: 0.4; cursor: default; }
+.demo-step-count { color: var(--muted); font-size: 11px; white-space: nowrap; }

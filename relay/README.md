@@ -332,6 +332,13 @@ subdomain. Only staging serves this route; production has no `/api/deploys` rout
   deploy's half-made Worker is taken down before its place is given back); 402
   `insufficient_credits` with `price_credits` when the period can't be paid for (its place is
   given back); 502 `credits_unavailable` when the ledger can't be reached; 502 `cloudflare_failed` (the log has Cloudflare's error codes, never the token).
+- Kill switch: `POST /api/deploys/block/<user id>`, from a Clerk user listed in the
+  `DEPLOY_ADMIN_USERS` secret (same format as the allowlist), refuses that person's deploys (403
+  `blocked`; they can still take previews down) and takes down every preview they have live,
+  answering `{ blocked: true, taken_down: N }`. A failed takedown answers 502 with the rest still
+  listed, so sending it again finishes. `DELETE` on the same path unblocks; previews stay down.
+  Each block and unblock is a `deploys blocked` / `deploys unblocked` line in the Worker log, with
+  the admin's and the person's ids.
 - Configure all four as Worker secrets, for example
   `CLOUDFLARE_API_TOKEN='op://Yoke/Yoke Cloudflare API Token/credential' yoke-op run -- npx wrangler secret put DEPLOY_ENABLED --env=""`.
   Setting `DEPLOY_ENABLED` to anything but `1` stops new deploys and takedowns at once.
