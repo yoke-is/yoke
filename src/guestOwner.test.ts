@@ -6,7 +6,7 @@ vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 
 const { guestFacts } = await import("./guest");
-const { ownerPeople } = await import("./guestOwner");
+const { ownerLinks, ownerPeople } = await import("./guestOwner");
 
 const view = (over: object) => ({ room: "r", member: "m1", name: "Sam", connected: true, host_online: true, admitted: true, access: "collaborator", removed: false, problem: null, omitted_beads: 0, outbox: [], ...over });
 const project = { id: "r", name: "Yoke" } as never;
@@ -14,6 +14,10 @@ const settle = () => new Promise((r) => setTimeout(r, 0));
 
 describe("an Owner guest's people", () => {
   it("shows only to an admitted Owner still in the room", () => {
+    app.state.joined = view({ access: "owner" });
+    expect(guestFacts(project).textContent).toContain("See secret links");
+    app.state.joined = view({ access: "collaborator" });
+    expect(guestFacts(project).textContent).not.toContain("secret links");
     for (const [over, shown] of [
       [{ access: "owner" }, true],
       [{ access: "collaborator" }, false],
@@ -83,5 +87,49 @@ describe("an Owner guest's people", () => {
     await settle();
     expect(app.call).toHaveBeenCalledWith("guest_members", { act: "remove", member: "m2" });
     expect(ownerPeople("Yoke", "m1").textContent).not.toContain("Kim");
+  });
+
+  describe("the host's secret links", () => {
+    const click = (el: HTMLElement, text: string) => [...el.querySelectorAll("button")].find((b) => b.textContent === text)!.click();
+    const viewer = { id: "l1", role: "viewer", url: "https://relay/join/r#k=K&i=S&n=Yoke", created: 1, joined: null };
+
+    it("lists them through the host's app, one row per role, with how many joined", async () => {
+      app.call.mockResolvedValueOnce([{ ...viewer, joined: 2 }]);
+      click(ownerLinks("Yoke"), ownerLinks("Yoke").textContent?.includes("Check again") ? "Check again" : "See secret links");
+      await settle();
+      expect(app.call).toHaveBeenLastCalledWith("guest_links", { name: "Yoke" });
+      const text = ownerLinks("Yoke").textContent ?? "";
+      expect(text).toContain("Owner · Create Owner link");
+      expect(text).toContain("Collaborator · Create Collaborator link");
+      expect(text).toContain("Viewer · Copy Viewer link · Revoke Viewer link · 2 joined");
+    });
+
+    it("creates a role's link through the host's app and copies it", async () => {
+      const writeText = vi.fn();
+      vi.stubGlobal("navigator", { clipboard: { writeText } });
+      app.call.mockResolvedValueOnce([viewer, { ...viewer, id: "l2", role: "owner", url: "https://relay/join/r#k=K&i=O&n=Yoke" }]);
+      click(ownerLinks("Yoke"), "Create Owner link");
+      await settle();
+      expect(app.call).toHaveBeenLastCalledWith("guest_link", { name: "Yoke", role: "owner" });
+      expect(writeText).toHaveBeenCalledWith("https://relay/join/r#k=K&i=O&n=Yoke");
+      expect(ownerLinks("Yoke").textContent).toContain("Owner link copied.");
+    });
+
+    it("revokes through the host's app, and says why when it couldn't", async () => {
+      app.call.mockRejectedValueOnce({ kind: "failed", message: "That isn't one of this project's secret links." });
+      click(ownerLinks("Yoke"), "Revoke Owner link");
+      await settle();
+      expect(app.call).toHaveBeenLastCalledWith("guest_link_revoke", { name: "Yoke", link: "l2" });
+      let el = ownerLinks("Yoke");
+      expect(el.textContent).toContain("isn't one of this project's");
+      expect(el.textContent).toContain("Copy Owner link");
+      expect(ownerPeople("Yoke", "m1").textContent, "the People row keeps its own note").not.toContain("isn't one of");
+      app.call.mockResolvedValueOnce([viewer]);
+      click(el, "Revoke Owner link");
+      await settle();
+      el = ownerLinks("Yoke");
+      expect(el.textContent).toContain("Owner link revoked. No one else can join with it.");
+      expect(el.textContent).toContain("Create Owner link");
+    });
   });
 });
