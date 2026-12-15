@@ -1,5 +1,8 @@
 import type { Call } from "./settings";
 
+/** Sent on the window after AI Enabled is switched in Settings. */
+export const AI_STATUS_CHANGED = "yoke:ai-status";
+
 export interface AiStatus {
   enabled: boolean;
   active: boolean;
@@ -60,6 +63,7 @@ export function aiSettings(call: Call): { element: HTMLElement; dispose: () => v
       if (disposed) return;
       if (status) status = { ...status, enabled: on, active: on && status.balance_units !== null && status.balance_units > 0 };
       message = on ? "AI Enabled is on." : AI_OFF_NOTICE;
+      window.dispatchEvent(new Event(AI_STATUS_CHANGED));
     } catch {
       if (disposed) return;
       message = "Couldn't save AI Enabled. Your choice hasn't changed.";
