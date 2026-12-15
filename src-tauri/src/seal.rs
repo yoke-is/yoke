@@ -126,7 +126,7 @@ pub fn check_version(body: &str) -> Result<(), SealError> {
 }
 
 pub const UPDATE_REQUIRED: &str =
-    "Update Yoke on every device in this room to use matching message versions.";
+    "Update Yoke on every device in this project to use matching message versions.";
 
 fn versioned_body(body: &str) -> Result<(&str, &str), SealError> {
     let (id, rest) = body.split_once('.').ok_or(SealError::Malformed)?;

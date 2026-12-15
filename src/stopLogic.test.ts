@@ -13,6 +13,13 @@ describe("the stop bar", () => {
     ]);
   });
 
+  it("says a Mac couldn't be reached in plain words, not ssh's", () => {
+    const base = { stopped: false, saved: true, global_key: true, running: ["Terminals"] };
+    expect(afterResume({ ...base, not_reopened: ["yoke on imac: can't reach imac: ssh: Could not resolve hostname imac.local: nodename nor servname provided", "api on studio: timed out"] })).toEqual([
+      "Resumed, but couldn't reopen: yoke on imac: Yoke couldn't reach imac; api on studio: timed out",
+    ]);
+  });
+
   it("dates a saved failed reopen, so one from an earlier run doesn't read as current", () => {
     const base = { stopped: false, saved: true, global_key: true, running: ["Terminals"], not_reopened: ["api on studio: timed out"] };
     const now = new Date(2026, 11, 14, 9, 30).getTime();

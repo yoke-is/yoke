@@ -48,7 +48,7 @@ import { agentVoice } from "../voices";
 // The thread's scroll box and its prompt rail are kept per project: a render re-attaches
 // them, and the browser resets a detached box's scroll, so its position is put back after.
 // Only the newest turns are drawn (see `listWindow`): a redraw costs about as much as the rows it draws.
-interface Scroller { el: HTMLElement; rail: Rail; top: number; mine: number; win: ListWindow; fromBottom: number | null; earlier?: HTMLButtonElement }
+interface Scroller { el: HTMLElement; rail: Rail; top: number; mine: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; earlier?: HTMLButtonElement }
 const scrollers = new Map<string, Scroller>();
 
 /** Turns drawn at first, and added by each "Show earlier" press. */
@@ -120,8 +120,10 @@ export function chatView(p: Project): HTMLElement {
       target.scrollIntoView({ block: "center" });
       s.top = s.el.scrollTop;
       s.win.atBottom = false;
-    } else if (s.fromBottom !== null) s.el.scrollTop = s.el.scrollHeight - s.fromBottom;
-    else s.el.scrollTop = s.win.atBottom ? s.el.scrollHeight : s.top;
+    } else if (s.fromBottom !== null) {
+      s.el.scrollTop = s.el.scrollHeight - s.fromBottom;
+      keepFromBottom(s.el, s.fromBottom);
+    } else s.el.scrollTop = s.win.atBottom ? s.el.scrollHeight : s.top;
     s.fromBottom = null;
     // The button that had focus is gone: put the keyboard on the oldest message instead.
     const first = refocus ? s.el.querySelector<HTMLElement>(".msg[data-msg]") : null;
@@ -184,6 +186,22 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
   return withContext(row, context);
 }
 
+/** A picture's stand-in takes its height only once decoded, and WebKit decodes even a data-URL
+ *  SVG after the render, so the turns can still grow (the whole window is drawn anew, so below the
+ *  reader too). As each one does, put the reader back the same distance from the bottom, unless
+ *  they have scrolled since. */
+function keepFromBottom(el: HTMLElement, fromBottom: number) {
+  let placed = el.scrollTop;
+  const again = () => {
+    if (!el.isConnected || Math.abs(el.scrollTop - placed) >= 1) return;
+    el.scrollTop = el.scrollHeight - fromBottom;
+    placed = el.scrollTop;
+  };
+  for (const img of el.querySelectorAll<HTMLImageElement>(".message-image.sized img")) {
+    if (typeof img.decode === "function") img.decode().then(again, again);
+  }
+}
+
 /** Draw a page of older turns above, keeping the reader's place. */
 function earlier(s: Scroller) {
   s.fromBottom = s.el.scrollHeight - s.el.scrollTop;
@@ -195,7 +213,7 @@ function scroller(id: string): Scroller {
   let s = scrollers.get(id);
   if (!s) {
     const el = h("div", { class: "thread" });
-    const made: Scroller = { el, rail: promptRail(el, []), top: 0, mine: 0, win: listWindow(CHAT_PAGE), fromBottom: null };
+    const made: Scroller = { el, rail: promptRail(el, []), top: 0, mine: 0, win: listWindow(CHAT_PAGE), fromBottom: null, factsOpen: false };
     el.addEventListener("scroll", () => {
       if (!el.isConnected) return;
       made.top = el.scrollTop;
@@ -237,7 +255,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], prompts: RailPrompt[]):
     h(
       "div",
       { class: "bubble" },
-      ...markdown(t.text, (run) => splitMentions(run, known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : agentRuns(p, unwrapPills(beadRuns(p, r.text))))), undefined, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id)),
+      ...markdown(t.text, (run) => splitMentions(run, known).flatMap((r) => (r.mention ? [h("span", { class: "mention" }, r.text)] : agentRuns(p, unwrapPills(beadRuns(p, r.text))))), undefined, `${p.id}:${t.id}`, mine ? undefined : imageTools(p, t.id), p.id),
       mine ? copyButton(() => withImages(p.id, t.text), "Copy message") : null,
       ...(mine ? replyActions(t.id, () => withImages(p.id, t.text), replies) : []),
     ),
@@ -372,6 +390,7 @@ function paragraphs(p: Project, text: string, scope: string, images?: ImageTools
     runAction(p),
     scope,
     images,
+    p.id,
   );
 }
 
@@ -412,7 +431,7 @@ function facts(p: Project): HTMLElement {
   const beads = state.beads.get(p.id);
   const label = beadsLabel(p.folder, beads);
   const canInit = beads === false && !!p.folder;
-  return withContext(
+  const content = withContext(
     h(
       "dl",
       { class: "facts" },
@@ -431,4 +450,9 @@ function facts(p: Project): HTMLElement {
     ),
     factsContext(p, label),
   );
+  const saved = scroller(p.id);
+  const details = h("details", { class: "project-facts" }, h("summary", {}, "Project details"), content);
+  details.open = saved.factsOpen || beads === false || (beads !== undefined && typeof beads === "object");
+  details.addEventListener("toggle", () => { if (details.isConnected) saved.factsOpen = details.open; });
+  return details;
 }

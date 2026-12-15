@@ -178,7 +178,7 @@ export function guestHostOnline(on: boolean) {
   guest?.setHostOnline(on);
 }
 
-function panel(room: CanvasRoom, cursors: Presence, doc: string, saves: boolean): LivePanel {
+function panel(room: CanvasRoom, cursors: Presence, doc: string, saves: boolean, viewOnly = false): LivePanel {
   let canvas: SharedCanvas | null = null;
   let shown = false;
   return {
@@ -190,7 +190,9 @@ function panel(room: CanvasRoom, cursors: Presence, doc: string, saves: boolean)
       return canvas.elements.size || canvas.files.size ? canvas.text() : null;
     },
     link: {
-      edit: (elements, files) => canvas?.edit(elements as El[], files as Files),
+      viewOnly,
+      // Read at each edit: a guest made a Viewer while the canvas is open changes nothing from then on.
+      edit: (elements, files) => (viewOnly || (!saves && viewer) ? undefined : canvas?.edit(elements as El[], files as Files)),
       onRemote: (f) => {
         if (!canvas) return () => {};
         const stop = canvas.onRemote(f);
@@ -227,9 +229,15 @@ export function hostPanel(id: string, call: Call, bead: string, canvas: string):
   return panel(hostRoom(id, call), hostPresence(id, call), `${bead}/${canvas}`, true);
 }
 
+/** Whether this guest is a Viewer: their canvases show the room's edits and take none. */
+let viewer = false;
+export function guestViewer(on: boolean) {
+  viewer = on;
+}
+
 /** A canvas tab on a guest's Mac. */
 export function guestPanel(call: Call, bead: string, canvas: string): LivePanel {
-  return panel(guestRoom(call), guestPresence(call), `${bead}/${canvas}`, false);
+  return panel(guestRoom(call), guestPresence(call), `${bead}/${canvas}`, false, viewer);
 }
 
 /** On a guest's Mac: the canvases added to `bead`, as the host says, or null when it didn't answer. */
