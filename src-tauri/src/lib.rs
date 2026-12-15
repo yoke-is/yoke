@@ -975,12 +975,18 @@ async fn remove_project(
         let _ = b.set_sparkle(&id, false);
         memory_store::forget_everywhere(b.store().dir(), &id);
         // The Forget prompt promises this, so a failure is said, not only logged.
-        let library = library::forget_project(b.store().dir(), &id).err().map(|e| {
-            eprintln!("yoke: couldn't delete the removed project's Library: {e}");
-            format!(
-                "Its Library couldn't be deleted; its files are still in library/{id} in Yoke's data folder."
-            )
-        });
+        let library = library::forget_project(b.store().dir(), &id)
+            .err()
+            .map(|e| {
+                eprintln!("yoke: couldn't delete the removed project's Library: {e}");
+                let dir = b.store().dir().join("library").join(&id);
+                let home = store::home();
+                let shown = match dir.strip_prefix(&home) {
+                    Ok(rest) => format!("~/{}", rest.display()),
+                    Err(_) => dir.display().to_string(),
+                };
+                format!("Its Library couldn't be deleted; you can delete its files in {shown}.")
+            });
         // The project is gone either way; stale names only take a little space.
         let _ = agents::forget_project(b.store(), &id);
         if let Err(e) = owners::forget_project(b.store(), &id) {
