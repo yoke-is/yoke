@@ -2,8 +2,8 @@ import { render, setView } from "../app";
 import { landOn, openBead } from "../board";
 import { chat } from "../chat";
 import { button, h } from "../dom";
-import { iconButton } from "./icons";
-import { ChevronLeft, ChevronRight } from "lucide";
+import { icon, iconButton } from "./icons";
+import { ChevronLeft, ChevronRight, Hand } from "lucide";
 
 /** The task each project's review is on; absent when it isn't reviewing. */
 const reviewing = new Map<string, string>();
@@ -35,8 +35,9 @@ export function needsYouReview(project: string): HTMLElement | null {
   const at = ids.indexOf(reviewing.get(project) ?? "");
   const words = ids.length === 1 ? " task needs you" : " tasks need you";
   const label = `${ids.length}${words}`;
-  // A narrower bar keeps only the count (styles.css); the label stays its name and tooltip.
-  const start = button([h("span", { class: "needs-count" }, String(ids.length)), h("span", { class: "needs-words" }, words)], () => show(ids[0]), "review-needs-you");
+  // A narrower bar keeps only the hand and the count (styles.css); the label stays its name and
+  // tooltip. The hand keeps the count from reading as the Board tab's red badge beside it.
+  const start = button([icon(Hand, 13), h("span", { class: "needs-count" }, String(ids.length)), h("span", { class: "needs-words" }, words)], () => show(ids[0]), "review-needs-you");
   start.setAttribute("aria-label", label);
   start.setAttribute("title", label);
   if (at < 0) return h("div", { class: "needs-you-review", role: "group", "aria-label": "Tasks that need you" }, start);
@@ -47,11 +48,14 @@ export function needsYouReview(project: string): HTMLElement | null {
   };
   const previous = step(ChevronLeft, "Previous task", at - 1);
   const next = step(ChevronRight, "Next task", at + 1);
+  // The stepping controls drop below the chip (styles.css), so stepping never widens the bar.
   return h("div", { class: "needs-you-review", role: "group", "aria-label": "Tasks that need you" },
     start,
-    h("span", { class: "review-position", "aria-live": "polite" }, `${at + 1} of ${ids.length}`),
-    previous,
-    next,
-    button("Done", () => { reviewing.delete(project); render(); }, ""),
+    h("div", { class: "review-stepper" },
+      h("span", { class: "review-position", "aria-live": "polite" }, `${at + 1} of ${ids.length}`),
+      previous,
+      next,
+      button("Done", () => { reviewing.delete(project); render(); }, ""),
+    ),
   );
 }

@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { AI_STATUS_EVENT } from "../aiSettings";
 
 const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), state: { role: "host" as string } }));
 vi.mock("../app", () => app);
@@ -24,6 +25,9 @@ function body(text: string) {
   el.innerHTML = `<p>${text}</p>`;
   return el;
 }
+
+/** Settings announcing an AI status change; the switch reads the status again. */
+const statusChanged = () => document.dispatchEvent(new CustomEvent(AI_STATUS_EVENT));
 
 const cmds = () => app.call.mock.calls.map(([cmd]) => cmd);
 const spoken = () => app.call.mock.calls.filter(([cmd]) => cmd === "tts_speak").map(([, a]) => a as { id: string; text: string });
@@ -52,7 +56,9 @@ async function load() {
   mod.chatShown("p", true);
   const draw = () => {
     const el = mod.readAloudSwitch()!;
-    document.body.replaceChildren(el);
+    // Into its own root, as in the app, so a live region on the body survives each redraw.
+    const root = document.getElementById("root") ?? document.body.appendChild(Object.assign(document.createElement("div"), { id: "root" }));
+    root.replaceChildren(el);
     return el;
   };
   app.render.mockImplementation(draw);
@@ -64,6 +70,7 @@ async function load() {
 
 describe("readAloudSwitch", () => {
   beforeEach(() => {
+    document.body.replaceChildren();
     saved.clear();
     status = ON;
     charge = { status: "ok", balance_units: 1 };
@@ -115,7 +122,7 @@ describe("readAloudSwitch", () => {
     toggle().click();
     await flush();
     status = new Error("offline");
-    window.dispatchEvent(new Event("yoke:ai-status"));
+    statusChanged();
     await flush();
     expect(toggle().getAttribute("aria-pressed")).toBe("true");
   });
@@ -235,6 +242,28 @@ describe("readAloudSwitch", () => {
     expect(toggle().getAttribute("aria-pressed")).toBe("true");
   });
 
+  it("drops the queued replies when the chat gives way to another view, and doesn't bring them back", async () => {
+    const { toggle, readNewReply, chatShown, chatHidden } = await load();
+    toggle().click();
+    await flush();
+    readNewReply("p:a@1", Date.now() + 1, "p:a#0", () => body("First."));
+    readNewReply("p:b@1", Date.now() + 2, "p:b#0", () => body("Second."));
+    await flush();
+    expect(spoken()).toHaveLength(1);
+    chatHidden();
+    finish(spoken()[0].id);
+    await flush();
+    expect(spoken().map((x) => x.text)).toEqual(["First."]);
+    // Back to the same chat: the reply queued before leaving stays unread.
+    chatShown("p", false);
+    readNewReply("p:b@1", Date.now() + 2, "p:b#0", () => body("Second."));
+    chatShown("p", true);
+    readNewReply("p:b@1", Date.now() + 2, "p:b#0", () => body("Second."));
+    await flush();
+    expect(spoken().map((x) => x.text)).toEqual(["First."]);
+    expect(toggle().getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("keeps the queued replies when the same project's chat is drawn again", async () => {
     const { toggle, readNewReply, chatShown } = await load();
     toggle().click();
@@ -289,6 +318,7 @@ describe("readAloudSwitch", () => {
     expect(Boolean(open)).toBe(settings);
     open?.click();
     if (settings) expect(app.setMode).toHaveBeenCalledWith({ kind: "settings" });
+    if (settings) expect(document.querySelector(".read-aloud-notice")).toBeNull();
     readNewReply("p:a@1", Date.now() + 1, "p:a#0", () => body("First."));
     await flush();
     expect(cmds()).not.toContain("tts_charge");
@@ -310,7 +340,7 @@ describe("readAloudSwitch", () => {
     await flush();
     expect(spoken()).toHaveLength(1);
     status = { ...ON, enabled: false, active: false };
-    document.dispatchEvent(new CustomEvent("yoke-ai-status", { detail: status }));
+    statusChanged();
     await flush();
     expect(cmds()).toContain("tts_stop");
     expect(toggle().getAttribute("aria-pressed")).toBe("false");
@@ -328,6 +358,51 @@ describe("readAloudSwitch", () => {
     expect(spoken()).toEqual([]);
     expect(toggle().getAttribute("aria-pressed")).toBe("false");
     expect(document.querySelector(".read-aloud-notice")?.textContent).toContain("no credits left");
+    // The player already announced the refusal; saying it again would read it twice.
+    const live = document.querySelector('.visually-hidden[role="status"]')?.textContent;
+    expect(live).toContain("no credits left");
+    expect(live).not.toMatch(/\u00a0$/);
+    // A status poll that still shows credits doesn't wipe the refusal the relay gave.
+    statusChanged();
+    await flush();
+    expect(document.querySelector(".read-aloud-notice")?.textContent).toContain("no credits left");
     expect(cmds().filter((c) => c === "tts_charge")).toHaveLength(1);
+  });
+
+  it("announces why through the page's lasting live region, and keeps the notice until a click elsewhere", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      status = { ...ON, active: false, balance_units: 0 };
+      const { toggle, draw } = await load();
+      toggle().click();
+      await flush();
+      const live = [...document.querySelectorAll('[role="status"]')].filter((el) => !el.closest(".read-aloud"));
+      expect(live.map((el) => el.textContent)).toEqual(["Credit-based AI is paused: no credits left. It resumes when credits are added."]);
+      expect(document.querySelector(".read-aloud-notice")?.getAttribute("role")).toBeNull();
+      vi.advanceTimersByTime(60_000);
+      draw();
+      const notice = () => document.querySelector(".read-aloud-notice");
+      expect(notice()?.textContent).toContain("no credits left");
+      notice()!.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      draw();
+      expect(notice()).not.toBeNull();
+      const elsewhere = document.createElement("button");
+      document.body.append(elsewhere);
+      elsewhere.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      draw();
+      expect(notice()).toBeNull();
+      for (const leave of [() => elsewhere.dispatchEvent(new Event("focusin", { bubbles: true })), () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })), () => ((status = ON), statusChanged())]) {
+        status = { ...ON, active: false, balance_units: 0 };
+        toggle().click();
+        await flush();
+        expect(notice()).not.toBeNull();
+        leave();
+        await flush();
+        draw();
+        expect(notice()).toBeNull();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
