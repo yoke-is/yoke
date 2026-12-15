@@ -35,4 +35,31 @@ describe("a sent message's pastes", () => {
     expect(document.querySelector(".paste-plain")).toBeNull();
     expect(document.querySelectorAll(".paste-pill")).toHaveLength(2);
   });
+
+  it("opened again from another pill, leaves one dialog and Escape free for the rest of the window", async () => {
+    const { markdown } = await import("./markdownView");
+    document.body.append(...markdown(MESSAGE, undefined, undefined, "p:m3"));
+    const pills = document.querySelectorAll<HTMLButtonElement>(".paste-open");
+    pills[0].click();
+    pills[1].click();
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    const later = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    document.dispatchEvent(later);
+    expect(later.defaultPrevented).toBe(false);
+  });
+
+  it("without a message to belong to, open only where they were opened", async () => {
+    const { markdown } = await import("./markdownView");
+    const one = markdown(MESSAGE);
+    const two = markdown(MESSAGE);
+    document.body.append(...one, ...two);
+    one.find((el) => el.querySelector(".paste-open"))!.querySelector<HTMLButtonElement>(".paste-open")!.click();
+    [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent === "Show as regular text")!.click();
+    expect(document.querySelectorAll(".paste-plain")).toHaveLength(1);
+    // A fresh drawing of the same text starts as pills.
+    document.body.append(...markdown(MESSAGE));
+    expect(document.querySelectorAll(".paste-plain")).toHaveLength(1);
+  });
 });

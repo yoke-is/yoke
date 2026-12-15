@@ -29,14 +29,19 @@ export function pastedPill(text: string, n: number, actions: PillActions): HTMLE
   return h("span", { class: "paste-pill", "data-paste": String(n) }, open, remove);
 }
 
+/** Closes the paste dialog that is open, if one is. */
+let closeOpen: (() => void) | null = null;
+
 /** The whole paste over the window. Escape, a click outside or Close puts focus back on `from`. */
 export function showPasted(text: string, n: number, asText: () => void, from?: HTMLElement) {
-  document.querySelector(".paste-scrim")?.remove();
+  closeOpen?.();
   const close = () => {
     document.removeEventListener("keydown", key, true);
     scrim.remove();
+    if (closeOpen === close) closeOpen = null;
     if (from?.isConnected) from.focus();
   };
+  closeOpen = close;
   const key = (e: KeyboardEvent) => {
     if (e.key !== "Escape") return;
     e.preventDefault();
@@ -85,18 +90,26 @@ export function showPasted(text: string, n: number, asText: () => void, from?: H
 /** Sent pastes shown as regular text, by message and position, so a redraw keeps them open. */
 const expanded = new Set<string>();
 
-/** A sent message's `n`th paste: the pill, or the text itself once asked for. */
+/** A sent message's `n`th paste: the pill, or the text itself once asked for. `scope` names the
+ *  message, so a redraw keeps it shown as text; without one it is kept only until the next redraw. */
 export function sentPaste(text: string, n: number, scope: string): HTMLElement {
-  const key = `${scope}#${n}`;
+  const key = scope ? `${scope}#${n}` : null;
+  let open = false;
+  const isOpen = () => (key ? expanded.has(key) : open);
+  const setOpen = (on: boolean) => {
+    if (!key) open = on;
+    else if (on) expanded.add(key);
+    else expanded.delete(key);
+  };
   const slot = h("div", { class: "paste-sent" });
   const draw = () => {
-    if (!expanded.has(key)) {
-      slot.replaceChildren(pastedPill(text, n, { asText: () => (expanded.add(key), draw(), slot.querySelector<HTMLElement>(".paste-fold")?.focus()) }));
+    if (!isOpen()) {
+      slot.replaceChildren(pastedPill(text, n, { asText: () => (setOpen(true), draw(), slot.querySelector<HTMLElement>(".paste-fold")?.focus()) }));
       return;
     }
     const fold = h("button", { type: "button", class: "paste-fold" }, icon(ClipboardList, 14), h("span", {}, `${title(n)} · Show as a pill`));
     fold.addEventListener("click", () => {
-      expanded.delete(key);
+      setOpen(false);
       draw();
       slot.querySelector<HTMLElement>(".paste-open")?.focus();
     });
