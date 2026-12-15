@@ -2,7 +2,7 @@ import { env } from "cloudflare:test";
 import { importPKCS8, SignJWT } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
-import { MAX_BUNDLE_BYTES, MAX_FILES, parseBundle, scriptName } from "../src/deploy";
+import { MAX_BODY_BYTES, MAX_BUNDLE_BYTES, MAX_FILES, parseBundle, scriptName } from "../src/deploy";
 
 const API = "https://cf.test/client/v4";
 const ACCOUNT = "acct123";
@@ -12,6 +12,9 @@ let bearer: string;
 let user = 0;
 let calls: { method: string; path: string; auth: string; body: unknown }[];
 let fail: ((path: string, method: string) => number | null) | null;
+let buckets: ((hashes: string[]) => string[][]) | null;
+let limited: string[];
+let allow: boolean;
 
 const b64 = (s: string) => btoa(s);
 const site = (extra: { path: string; data: string }[] = []) => ({ files: [{ path: "/index.html", data: b64("<h1>hi</h1>") }, ...extra] });
@@ -19,6 +22,9 @@ const site = (extra: { path: string; data: string }[] = []) => ({ files: [{ path
 beforeEach(async () => {
   calls = [];
   fail = null;
+  buckets = null;
+  limited = [];
+  allow = true;
   subject = `user_deploy${user++}`;
   settings = {
     ...env,
@@ -27,6 +33,7 @@ beforeEach(async () => {
     CLOUDFLARE_ACCOUNT_ID: ACCOUNT,
     CLOUDFLARE_DEPLOY_TOKEN: "cf_test_token",
     CLOUDFLARE_API_URL: API,
+    ROOMS_RL: { limit: async ({ key }: { key: string }) => { limited.push(key); return { success: allow }; } },
   } as Env;
   bearer = await new SignJWT({ client_id: env.CLERK_AUDIENCE })
     .setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
@@ -41,7 +48,10 @@ beforeEach(async () => {
     if (typeof body === "string") body = JSON.parse(body);
     else if (body instanceof FormData) {
       const form = body;
-      body = Object.fromEntries([...form.keys()].map((k) => [k, k === "metadata" ? JSON.parse(String(form.get(k))) : true]));
+      body = Object.fromEntries([...form.keys()].map((k) => {
+        const v = form.get(k);
+        return [k, k === "metadata" ? JSON.parse(String(v)) : path.includes("/workers/assets/upload") ? (v as unknown as Blob).type : true];
+      }));
     }
     calls.push({ method, path, auth, body });
     const status = fail?.(path, method);
@@ -49,9 +59,14 @@ beforeEach(async () => {
     const ok = (result: unknown) => Response.json({ success: true, result });
     if (path.endsWith("/assets-upload-session")) {
       const manifest = (body as { manifest: Record<string, { hash: string }> }).manifest;
-      return ok({ jwt: "upload-jwt", buckets: [Object.values(manifest).map((m) => m.hash)] });
+      const hashes = Object.values(manifest).map((m) => m.hash);
+      return ok({ jwt: "upload-jwt", buckets: buckets ? buckets(hashes) : [hashes] });
     }
-    if (path.includes("/workers/assets/upload")) return ok({ jwt: "completion-jwt" });
+    if (path.includes("/workers/assets/upload")) {
+      // Cloudflare answers the completion token only for the upload that finishes the set.
+      const last = calls.filter((c) => c.path.includes("/workers/assets/upload")).length === (buckets ? buckets(["a", "b"]).length : 1);
+      return ok(last ? { jwt: "completion-jwt" } : null);
+    }
     if (path === `/accounts/${ACCOUNT}/workers/subdomain`) return ok({ subdomain: "yoke-acct" });
     return ok(null);
   });
@@ -59,13 +74,14 @@ beforeEach(async () => {
 
 afterEach(() => vi.restoreAllMocks());
 
-function call(method: string, project: string, body?: unknown, auth: string | null = bearer) {
-  return worker.fetch(new Request(`https://relay.test/api/deploys/${project}`, {
-    method,
-    headers: { ...(auth === null ? {} : { authorization: `Bearer ${auth}` }), "content-type": "application/json" },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  }), settings);
+function call(method: string, project: string, body?: unknown, auth: string | null = bearer, length?: string | null) {
+  const text = body === undefined ? undefined : JSON.stringify(body);
+  const headers: Record<string, string> = { ...(auth === null ? {} : { authorization: `Bearer ${auth}` }), "content-type": "application/json" };
+  if (text !== undefined && length !== null) headers["content-length"] = length ?? String(new TextEncoder().encode(text).length);
+  return worker.fetch(new Request(`https://relay.test/api/deploys/${project}`, { method, headers, ...(text === undefined ? {} : { body: text }) }), settings);
 }
+
+const metadataOf = () => (calls.find((c) => c.method === "PUT")!.body as { metadata: { assets: { jwt: string } } }).metadata;
 
 describe("POST /api/deploys/<project>", () => {
   it("uploads the site as a ydp- Worker with its assets and answers its workers.dev URL", async () => {
@@ -119,27 +135,65 @@ describe("POST /api/deploys/<project>", () => {
     expect((await call("GET", "p")).status).toBe(405);
   });
 
-  it("refuses bad bundles before calling Cloudflare", async () => {
+  it("refuses bad bundles before calling Cloudflare, naming the file it couldn't take", async () => {
     expect((await call("POST", "p", { files: [] })).status).toBe(400);
-    expect((await call("POST", "p", { files: [{ path: "/a.html", data: b64("x") }] })).status).toBe(400);
-    expect((await call("POST", "p", site([{ path: "/../etc", data: b64("x") }]))).status).toBe(400);
+    expect(await (await call("POST", "p", { files: [{ path: "/a.html", data: b64("x") }] })).json()).toEqual({ error: "no_index_html" });
+    const traversal = await call("POST", "p", site([{ path: "/../etc", data: b64("x") }]));
+    expect([traversal.status, await traversal.json()]).toEqual([400, { error: "invalid_path", path: "/../etc" }]);
+    expect(await (await call("POST", "p", site([{ path: "/my image.png", data: b64("x") }]))).json()).toEqual({ error: "invalid_path", path: "/my image.png" });
     expect((await call("POST", "p", site([{ path: "/index.html", data: b64("dup") }]))).status).toBe(400);
-    expect((await call("POST", "p", site([{ path: "/x.js", data: "!!not base64" }]))).status).toBe(400);
+    // Only canonical, padded base64: what Cloudflare hashes is exactly what was checked.
+    for (const data of ["!!not base64", "aGk", "aG\nk=", "aGk=="]) {
+      expect(await (await call("POST", "p", site([{ path: "/x.js", data }]))).json()).toEqual({ error: "invalid_data", path: "/x.js" });
+    }
     expect(calls).toEqual([]);
   });
 
   it("caps the number of files and the bundle's size", async () => {
     const many = { files: Array.from({ length: MAX_FILES + 1 }, (_, i) => ({ path: i ? `/f${i}.txt` : "/index.html", data: "" })) };
     expect(await parseBundle(many)).toEqual({ error: "too_many_files", status: 413 });
-    const big = "A".repeat(Math.ceil((MAX_BUNDLE_BYTES / 2) * 4 / 3) + 8);
-    expect(await parseBundle(site([{ path: "/a.bin", data: big }, { path: "/b.bin", data: big }]))).toEqual({ error: "bundle_too_large", status: 413 });
+    const half = "A".repeat(Math.ceil(MAX_BUNDLE_BYTES / 2 / 3) * 4 + 4);
+    expect(await parseBundle(site([{ path: "/a.bin", data: half }, { path: "/b.bin", data: half }]))).toEqual({ error: "bundle_too_large", status: 413 });
+    expect("error" in (await parseBundle(site([{ path: "/a.bin", data: half }])))).toBe(false);
+  });
+
+  it("refuses an oversized or unsized body before reading it", async () => {
+    expect((await call("POST", "p", site(), bearer, String(MAX_BODY_BYTES + 1))).status).toBe(413);
+    expect((await call("POST", "p", site(), bearer, null)).status).toBe(411);
+    expect(calls).toEqual([]);
+  });
+
+  it("uses the session's token as the completion when Cloudflare already has every file", async () => {
+    buckets = () => [];
+    expect((await call("POST", "p", site())).status).toBe(200);
+    expect(calls.some((c) => c.path.includes("/workers/assets/upload"))).toBe(false);
+    expect(metadataOf().assets.jwt).toBe("upload-jwt");
+  });
+
+  it("uploads each bucket and takes the completion token from the last", async () => {
+    buckets = (h) => [[h[0]!], h.slice(1)];
+    expect((await call("POST", "p", site([{ path: "/a.css", data: b64("a{}") }]))).status).toBe(200);
+    const parts = calls.filter((c) => c.path.includes("/workers/assets/upload"));
+    expect(parts.length).toBe(2);
+    // Each part carries its file's type, which is what Cloudflare serves it as.
+    expect(parts.flatMap((c) => Object.values(c.body as object)).sort()).toEqual(["text/css", "text/html"]);
+    expect(metadataOf().assets.jwt).toBe("completion-jwt");
+  });
+
+  it("limits deploys per person", async () => {
+    allow = false;
+    expect((await call("POST", "p", site())).status).toBe(429);
+    expect(limited).toEqual([`deploy:${subject}`]);
+    expect(calls).toEqual([]);
   });
 
   it("answers 502 without Cloudflare's details when an upload fails", async () => {
-    fail = (path) => (path.endsWith("/subdomain") ? 500 : null);
-    const res = await call("POST", "p", site());
-    expect(res.status).toBe(502);
-    expect(await res.json()).toEqual({ error: "cloudflare_failed" });
+    for (const step of ["/assets-upload-session", "/workers/assets/upload", "/scripts/ydp-", "/subdomain"]) {
+      calls = [];
+      fail = (path, method) => (path.includes(step) && (step !== "/scripts/ydp-" || method === "PUT") ? 500 : null);
+      const res = await call("POST", "p", site());
+      expect([step, res.status, await res.json()]).toEqual([step, 502, { error: "cloudflare_failed" }]);
+    }
   });
 });
 
