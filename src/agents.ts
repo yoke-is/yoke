@@ -2,6 +2,7 @@
 // per-project brief (active tickets' first lines, each cook's last report).
 
 import { call, refreshProject, render, showNotice, state, statusWriter } from "./app";
+import { SOON } from "./renderSoon";
 import { agentName, unknownTickets } from "./agentLogic";
 import { clockKey, loadAutoRetire, observe, saveAutoRetire, shortTime } from "./autoRetire";
 import type { AgentState, KitchenStatus, Project, UiError } from "./logic";
@@ -107,7 +108,7 @@ export async function sweepIdle(now = Date.now()) {
   );
   sweeping = false;
   if (said.length) showNotice(said.join(" · "));
-  else if (onScreen() !== before) render();
+  else if (onScreen() !== before) render(SOON);
 }
 
 export function startAutoRetire() {
@@ -129,7 +130,7 @@ export async function refreshBrief(project: string): Promise<boolean> {
   try {
     agents.briefs.set(project, await call<Brief>("agent_brief", { id: project }));
     failedAt.delete(project);
-    render();
+    render(SOON);
     return true;
   } catch (e) {
     failedAt.set(project, Date.now());
