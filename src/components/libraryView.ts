@@ -25,9 +25,11 @@ interface Shelf {
   removed?: LibraryItem;
   /** The title of the item whose reference was copied last. */
   copied?: string;
-  /** Lists read so far, and reads under way. */
-  reads?: number;
-  reading?: number;
+  /** List reads started, the latest one whose list is shown, lists shown, and reads under way. */
+  started: number;
+  applied: number;
+  reads: number;
+  reading: number;
 }
 const shelves = new Map<string, Shelf>();
 const fields = new Map<string, { search: HTMLInputElement; paste: HTMLTextAreaElement; pasteTitle: HTMLInputElement; url: HTMLInputElement; file: HTMLInputElement }>();
@@ -61,7 +63,7 @@ let take: { project: string; blob: Blob; url: string; length: number; at: Date }
 function shelf(id: string): Shelf {
   let s = shelves.get(id);
   if (!s) {
-    s = { items: "loading", adder: null, saving: [] };
+    s = { items: "loading", adder: null, saving: [], started: 0, applied: 0, reads: 0, reading: 0 };
     shelves.set(id, s);
   }
   return s;
@@ -69,14 +71,22 @@ function shelf(id: string): Shelf {
 
 async function load(p: Project) {
   const s = shelf(p.id);
-  s.reading = (s.reading ?? 0) + 1;
+  const turn = ++s.started;
+  s.reading++;
   try {
-    s.items = await call<LibraryItem[]>("library_list", { id: p.id });
-    s.reads = (s.reads ?? 0) + 1;
+    const items = await call<LibraryItem[]>("library_list", { id: p.id });
+    // A read that began earlier but came back later has an older list.
+    if (turn > s.applied) {
+      s.applied = turn;
+      s.items = items;
+      s.reads++;
+    }
   } catch (e) {
-    s.items = e as UiError;
+    // A failed refresh keeps the list already shown, and says why.
+    if (Array.isArray(s.items)) s.error = `Couldn't refresh the Library: ${(e as UiError).message}`;
+    else s.items = e as UiError;
   } finally {
-    s.reading = (s.reading ?? 1) - 1;
+    s.reading--;
   }
   render();
 }
@@ -366,13 +376,13 @@ export function libraryItem(project: string, item: string): LibraryItem | null |
   const key = `${project}/${item}`;
   const since = missingAt.get(key);
   // Rechecked only once a list read after the item went missing has come back.
-  const got = refState(Array.isArray(s.items) ? s.items : s.items === "loading" ? "loading" : "error", item, since !== undefined && (s.reads ?? 0) > since);
+  const got = refState(Array.isArray(s.items) ? s.items : s.items === "loading" ? "loading" : "error", item, since !== undefined && s.reads > since);
   if (got.kind === "loading" && p) loadOnce(p);
   if (got.kind === "found") missingAt.delete(key);
   // Added since the list was read (on another device, or by the core): read it again first.
   if (got.kind === "recheck") {
     // A read already under way may have started before the item was added: count it too.
-    if (since === undefined) missingAt.set(key, (s.reads ?? 0) + (s.reading ?? 0));
+    if (since === undefined) missingAt.set(key, s.reads + s.reading);
     if (p && !s.reading) void load(p);
     return "loading";
   }
