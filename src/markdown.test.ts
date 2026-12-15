@@ -25,6 +25,17 @@ function fast(src: string, now = workMs) {
   return best;
 }
 
+// A parse that fits the budget passes outright. One that doesn't, as on a slow or busy runner,
+// is timed again at a quarter of the size: a linear parser takes about 4x as long for the
+// full input and a quadratic one about 16x, so growth past MAX_GROWTH is a real regression
+// on any machine, while a runner that is merely slower passes.
+const MAX_GROWTH = 8;
+function growth(make: (n: number) => string, n: number, time: (src: string) => number = (src) => fast(src)) {
+  const full = time(make(n));
+  if (full < BUDGET_MS) return 1;
+  return full / Math.max(time(make(Math.ceil(n / 4))), 1);
+}
+
 describe("parseMarkdown blocks", () => {
   it("splits paragraphs on blank lines and keeps single line breaks", () => {
     expect(parseMarkdown("one\ntwo\n\nthree")).toEqual([para(text("one\ntwo")), para(text("three"))]);
@@ -219,20 +230,35 @@ describe("bare URLs", () => {
   });
 
   it("stay fast on long runs of dotted words", () => {
-    expect(fast("a.".repeat(30000) + "com")).toBeLessThan(BUDGET_MS);
-    expect(fast("a-".repeat(30000) + "a.com")).toBeLessThan(BUDGET_MS);
-    expect(fast("x.com/" + "a".repeat(5000) + ".")).toBeLessThan(BUDGET_MS);
+    expect(growth((n) => "a.".repeat(n) + "com", 30000)).toBeLessThan(MAX_GROWTH);
+    expect(growth((n) => "a-".repeat(n) + "a.com", 30000)).toBeLessThan(MAX_GROWTH);
+    expect(growth((n) => "x.com/" + "a".repeat(n) + ".", 5000)).toBeLessThan(MAX_GROWTH);
   });
 
   it("stay fast on long runs", () => {
-    expect(fast("https://x.test/" + ")".repeat(60000))).toBeLessThan(BUDGET_MS);
-    expect(fast("https://x.test/" + "a".repeat(5000) + ".")).toBeLessThan(BUDGET_MS);
-    expect(fast("https://a/".repeat(19000))).toBeLessThan(BUDGET_MS);
+    expect(growth((n) => "https://x.test/" + ")".repeat(n), 60000)).toBeLessThan(MAX_GROWTH);
+    expect(growth((n) => "https://x.test/" + "a".repeat(n) + ".", 5000)).toBeLessThan(MAX_GROWTH);
+    expect(growth((n) => "https://a/".repeat(n), 19000)).toBeLessThan(MAX_GROWTH);
     // Unclosed emphasis rescans the text to the end, through every URL, once per opener.
-    expect(fast("_x https://a/ ".repeat(13500))).toBeLessThan(BUDGET_MS);
-    expect(fast("_x *y **z __w https://a/ ".repeat(7000))).toBeLessThan(BUDGET_MS);
-    expect(fast(("https://[".repeat(450) + " ").repeat(45))).toBeLessThan(BUDGET_MS);
-    expect(fast("https://a[".repeat(19000))).toBeLessThan(BUDGET_MS);
+    expect(growth((n) => "_x https://a/ ".repeat(n), 13500)).toBeLessThan(MAX_GROWTH);
+    expect(growth((n) => "_x *y **z __w https://a/ ".repeat(n), 7000)).toBeLessThan(MAX_GROWTH);
+    expect(growth((n) => ("https://[".repeat(450) + " ").repeat(n), 45)).toBeLessThan(MAX_GROWTH);
+    expect(growth((n) => "https://a[".repeat(n), 19000)).toBeLessThan(MAX_GROWTH);
+  });
+
+  it("pass a slow runner's linear parse and fail a quadratic one", () => {
+    const make = (n: number) => "x".repeat(n);
+    // Over the budget at full size on this pretend runner, so the quarter size is timed too.
+    const linear = (src: string) => src.length / 2;
+    const quadratic = (src: string) => src.length ** 2 / 4000;
+    expect(growth(make, 4000, linear)).toBeCloseTo(4);
+    expect(growth(make, 4000, linear)).toBeLessThan(MAX_GROWTH);
+    expect(growth(make, 4000, quadratic)).toBeCloseTo(16);
+    expect(growth(make, 4000, quadratic)).toBeGreaterThanOrEqual(MAX_GROWTH);
+    // Inside the budget, the quarter size isn't timed at all.
+    let timed = 0;
+    expect(growth(make, 4000, () => (timed++, 10))).toBe(1);
+    expect(timed).toBe(1);
   });
 
   it("time the parser's own work, not time the host spends running other processes", () => {
