@@ -1,18 +1,29 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { COST, knightwatchSection, type KnightwatchSettings } from "./knightwatchSettings";
 import type { Project } from "./logic";
+import { state } from "./app";
+
+vi.mock("./app", () => ({ state: { role: "host" } }));
+beforeEach(() => { state.role = "host"; });
 
 const project = (id: string, name: string, over: Partial<Project> = {}) => ({ id, name, folder: `/p/${id}`, kitchen: { host: "", name: id }, ...over }) as Project;
 const projects = [project("p1", "Yoke"), project("p2", "Site"), project("r", "Remote helper", { remote_agent: true })];
 
 function mount(call: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>) {
-  return knightwatchSection(call as never, () => projects);
+  return knightwatchSection(call as never, () => projects)!;
 }
 
 const pickers = (el: HTMLElement) => [...el.querySelectorAll<HTMLSelectElement>("select")];
 
 describe("knightwatchSection", () => {
+  it.each(["guest", "fresh"] as const)("hides host settings for role %s without invoking host-only commands", (role) => {
+    state.role = role;
+    const call = vi.fn(async () => { throw { kind: "host_only", message: "Only the host's Mac can do that." }; });
+    expect(mount(call)).toBeNull();
+    expect(call).not.toHaveBeenCalled();
+  });
+
   it("offers each project a mode, Automatic unless one was saved, with Setup needed and the cost line", async () => {
     const el = mount(async (cmd) => (cmd === "knightwatch_settings" ? { modes: { p2: "off" } } : undefined));
     await vi.waitFor(() => expect(pickers(el).length).toBe(2));

@@ -2,6 +2,7 @@
 // own (Automatic), only when asked (On request), or never (Off). The choice is kept in Yoke's data
 // folder, never in the reviewed repository.
 import { h } from "./dom";
+import { state } from "./app";
 import type { Project } from "./logic";
 import type { Call } from "./settings";
 import { settingsHelp } from "./settingsDetails";
@@ -26,7 +27,8 @@ export function modeOf(s: KnightwatchSettings, project: string): KnightwatchMode
 }
 
 /** The section. `projects` are read when it draws, so it follows projects added later. */
-export function knightwatchSection(call: Call, projects: () => Project[]): HTMLElement {
+export function knightwatchSection(call: Call, projects: () => Project[]): HTMLElement | null {
+  if (state.role !== "host") return null;
   const el = h("section", { class: "knightwatch" });
   let settings: KnightwatchSettings | null = null;
   let loadError = "";
@@ -43,7 +45,7 @@ export function knightwatchSection(call: Call, projects: () => Project[]): HTMLE
       h("p", { class: "help" }, `Reviews each PR on this Mac. ${COST}`),
       settingsHelp(
         "Automatic reviews every new head of an open PR. On request reviews only when you ask. Off never starts a review and stops retries.",
-        "Knightwatch runs on this Mac with your own Codex and Claude Code sign-ins, and needs gh and the swarm runtime, version 29 or later. Until those are ready it shows Setup needed, never a passing review.",
+        "Knightwatch uses your Codex and Claude Code sign-ins on this Mac. Reviews also need this Mac connected to GitHub and the tools that run your agents updated to version 29 or later. Until setup is ready it shows Setup needed, never a passing review.",
       ),
       h("p", { class: "setup", role: "status" }, "Setup needed"),
       ...(loadError ? [h("p", { class: "warn", role: "alert" }, loadError)] : rows),
