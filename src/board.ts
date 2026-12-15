@@ -334,21 +334,25 @@ class Board {
     if (this.detail) this.render();
   }
 
+  /** Tasks whose assignee is being saved: their picker waits, so the one before is always what bd holds. */
+  private readonly assigning = new Set<string>();
+
   /** Assign the task in bd, shown at once; Undo puts the one before back. */
   private async assign(b: Bead, to: string) {
     const before = b.assignee ?? "";
-    if (to === before) return;
+    if (to === before || this.assigning.has(b.id)) return;
     const set = (who: string) => {
       this.beads = this.beads?.map((x) => (x.id === b.id ? { ...x, assignee: who || null } : x));
       if (this.detail?.id === b.id && this.detail.data && !("kind" in this.detail.data)) this.detail.data.bead.assignee = who || null;
     };
+    this.assigning.add(b.id);
     set(to);
     this.render();
-    if ((await this.write(b.id, { kind: "assignee", assignee: to })) === null) {
-      // Show what bd holds, not a remembered value: other picks may have failed too.
-      await Promise.all([this.reread(), this.reload(b.id)]);
-      return;
-    }
+    const ok = (await this.write(b.id, { kind: "assignee", assignee: to })) !== null;
+    this.assigning.delete(b.id);
+    if (!ok) set(before);
+    this.render();
+    if (!ok) return;
     this.toast(to ? `Assigned to ${to}.` : "No one is assigned now.", () => void this.assign({ ...b, assignee: to || null }, before));
     this.reread();
   }
@@ -366,6 +370,7 @@ class Board {
     );
     const current = people.find((n) => n.toLowerCase() === (b.assignee ?? "").trim().toLowerCase()) ?? "";
     pick.value = current;
+    pick.disabled = this.assigning.has(b.id);
     pick.addEventListener("change", () => {
       if (pick.value === INVITE) {
         pick.value = current;

@@ -88,45 +88,21 @@ it("Undo puts back the person who had the task before", async () => {
   await vi.waitFor(() => expect(pick()!.value).toBe("cl-106"));
 });
 
-it("when picks fail, the picker shows what bd holds", async () => {
-  const { pick, call } = await setup({ assignee: "cl-106" });
+it("waits while a pick is saved, and puts back what bd held if it fails", async () => {
+  const { pick, call, el } = await setup({ assignee: "cl-106" });
   await vi.waitFor(() => expect(options(pick())).toContain("DROdio"));
   const original = call.getMockImplementation()!;
-  const pending: ((e: unknown) => void)[] = [];
+  let fail: (e: unknown) => void = () => {};
   call.mockImplementation(((cmd: string, args?: Record<string, unknown>) =>
-    cmd === "bead_write" ? new Promise((_, fail) => pending.push(fail)) : original(cmd, args)) as never);
+    cmd === "bead_write" ? new Promise((_, rej) => (fail = rej)) : original(cmd, args)) as never);
   pick()!.value = "DROdio";
   pick()!.dispatchEvent(new Event("change"));
-  await vi.waitFor(() => expect(pending).toHaveLength(1));
-  pick()!.value = "";
-  pick()!.dispatchEvent(new Event("change"));
-  await vi.waitFor(() => expect(pending).toHaveLength(2));
-  for (const fail of pending) fail({ kind: "failed", message: "bd is busy" });
-  await vi.waitFor(() => expect(pick()!.value).toBe("cl-106"));
-});
-
-it("a failed write doesn't undo a later pick", async () => {
-  const { pick, call } = await setup({ assignee: "cl-106" });
-  await vi.waitFor(() => expect(options(pick())).toContain("DROdio"));
-  const original = call.getMockImplementation()!;
-  const pending = new Map<string, { ok: () => void; fail: (e: unknown) => void }>();
-  call.mockImplementation(((cmd: string, args?: Record<string, unknown>) => {
-    if (cmd !== "bead_write") return original(cmd, args);
-    const who = (args!.write as { assignee: string }).assignee;
-    return new Promise((ok, fail) => pending.set(who, { ok: () => ok(original(cmd, args)), fail }));
-  }) as never);
-  pick()!.value = "DROdio";
-  pick()!.dispatchEvent(new Event("change"));
-  await vi.waitFor(() => expect(pending.has("DROdio")).toBe(true));
-  pick()!.value = "";
-  pick()!.dispatchEvent(new Event("change"));
-  await vi.waitFor(() => expect(pending.has("")).toBe(true));
-  // The first pick fails while the second is on its way; once the second lands, it's what shows.
-  pending.get("DROdio")!.fail({ kind: "failed", message: "bd is busy" });
-  pending.get("")!.ok();
-  await vi.waitFor(() => expect(pick()!.value).toBe(""));
-  await new Promise((r) => setTimeout(r, 50));
-  expect(pick()!.value).toBe("");
+  await vi.waitFor(() => expect(pick()!.disabled).toBe(true));
+  expect(pick()!.value).toBe("DROdio");
+  fail({ kind: "failed", message: "bd is busy" });
+  await vi.waitFor(() => expect(pick()!.disabled).toBe(false));
+  expect(pick()!.value).toBe("cl-106");
+  expect(el.textContent).toContain("Couldn't change demo-1: bd is busy");
 });
 
 it("the host can pick an assignee for a task already in progress", async () => {
