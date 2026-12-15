@@ -124,7 +124,8 @@ async function cf<T>(env: DeployEnv, path: string, init: RequestInit & { auth?: 
   return body.result as T;
 }
 
-export async function upload(env: DeployEnv, name: string, files: File[]): Promise<string> {
+/** `made` is set once the script PUT is sent: from then on a failure may leave a Worker behind. */
+export async function upload(env: DeployEnv, name: string, files: File[], made: { worker: boolean } = { worker: false }): Promise<string> {
   if (!SCRIPT.test(name)) throw new Error("refusing a script name outside ydp-*");
   const account = `/accounts/${env.CLOUDFLARE_ACCOUNT_ID}`;
   const manifest = Object.fromEntries(files.map((f) => [f.path, { hash: f.hash, size: f.size }]));
@@ -150,6 +151,7 @@ export async function upload(env: DeployEnv, name: string, files: File[]): Promi
     assets: { jwt: completion, config: { html_handling: "auto-trailing-slash", not_found_handling: "404-page", run_worker_first: true } },
   }));
   form.append("index.js", new Blob([WORKER], { type: "application/javascript+module" }), "index.js");
+  made.worker = true;
   await cf(env, `${account}/workers/scripts/${name}`, { method: "PUT", body: form });
   await cf(env, `${account}/workers/scripts/${name}/subdomain`, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: true, previews_enabled: false }),
@@ -201,14 +203,17 @@ export async function deploys(request: Request, env: Env, path: string): Promise
     const quota = await account.reserveDeploy(project, new Date().toISOString().slice(0, 10));
     if (!quota.ok) return json({ error: quota.error }, 429);
     let url: string;
+    const made = { worker: false };
     try {
-      url = await upload(env, name, parsed.files);
+      url = await upload(env, name, parsed.files, made);
     } catch (e) {
       // A first upload can fail after Cloudflare made the Worker. Take that down before giving the
-      // place back; if the takedown fails too, the place stays taken rather than uncounted.
+      // place back; if the takedown fails too, the place stays taken rather than uncounted. Two
+      // overlapping deploys of one new project could take down the other's Worker: the Mac sends
+      // one at a time, so that race is accepted.
       if (!quota.was_live) {
         try {
-          await takeDown(env, name);
+          if (made.worker) await takeDown(env, name);
           await account.setDeployLive(project, false);
         } catch (cleanup) {
           console.error("deploy cleanup failed", cleanup instanceof CloudflareError ? cleanup.message : cleanup);
