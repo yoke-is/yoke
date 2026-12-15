@@ -89,7 +89,9 @@ describe('hosted email sign-in', () => {
       '/oauth/authorize?client_id=desktop&response_type=code',
       'javascript:alert(1)//?client_id=desktop&response_type=code',
     ]) expect(() => resumeUrl(url, issuer, 'desktop'), url).toThrow('invalid_resume');
-    expect(() => resumeUrl(consent.replace('&client_id=desktop', '').replace('client_id=desktop&', ''), issuer, '')).toThrow('invalid_resume');
+    // With no configured client, even a URL whose client_id matches that empty value is refused.
+    const unset = consent.replace('client_id=desktop', 'client_id=');
+    expect(() => resumeUrl(unset, issuer, '')).toThrow('invalid_resume');
     // An issuer that is neither a Clerk development host nor clerk.<domain> has no account portal to trust.
     expect(() => resumeUrl('https://accounts.example.test/oauth-consent?client_id=desktop&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A50999%2Fcallback', 'https://auth.example.test', 'desktop')).toThrow('invalid_resume');
   });
