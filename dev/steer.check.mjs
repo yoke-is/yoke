@@ -21,7 +21,7 @@ try {
   await box.press('Alt+Enter');
   const note = page.locator('.working.steered').last();
   await note.waitFor();
-  assert.equal(await note.textContent(), "Steered: typed into mock's current work · Interrupt");
+  assert.equal(await note.textContent(), "Steered: typed into mock's current work");
   assert.equal(await box.inputValue(), '');
   await page.screenshot({ path: `${out}/2-steered.png` });
   await box.fill('@mock FAILPRESS keep going');

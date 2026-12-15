@@ -1037,6 +1037,8 @@ mockIPC(async (cmd, args) => {
       if (agent.state !== "busy") throw { kind: "invalid", message: `${cook} isn't in the middle of a turn, so there's nothing to interrupt.` };
       const e: ChatEvent = { type: "interrupted", id: `01MSG${Date.now()}`, at: Date.now(), to, label: cook, cook };
       record(id, e);
+      // Escape ended its turn: it waits at its prompt until told to go on.
+      agent.state = "idle";
       return e;
     }
     case "chat_cancel":

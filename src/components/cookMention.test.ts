@@ -32,6 +32,8 @@ vi.mock("../app", () => app);
 const store = new Map<string, string>();
 vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k), clear: () => store.clear() });
 
+const idle = (name: string) => ({ ...status, agents: status.agents.map((a) => (a.name === name ? { ...a, state: "idle", active: null } : a)) });
+
 async function load() {
   const chat = await import("../chat");
   const { agents } = await import("../agents");
@@ -156,7 +158,7 @@ describe("@ a cook", () => {
     const steered = (entered: boolean) => ({ type: "steered", id: "s1", at: Date.now(), text: "use the v2 API", to: "p", label: "Builder", cook: "codex-1", entered });
     m.chat.threads.set("p", [steered(true)] as never);
     let el = m.draw();
-    expect(el.querySelector(".working")!.textContent).toBe("Steered: typed into Builder's current work · Interrupt");
+    expect(el.querySelector(".working")!.textContent).toBe("Steered: typed into Builder's current work");
     expect(el.textContent).not.toContain("Waiting for");
     m.chat.threads.set("p", [steered(false)] as never);
     el = m.draw();
@@ -165,7 +167,7 @@ describe("@ a cook", () => {
 
   it("interrupts a busy cook only on a second press, and records what Escape cost with a way back", async () => {
     const m = await load();
-    m.chat.threads.set("p", [{ type: "sent", id: "m1", at: Date.now(), text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" }]);
+    m.chat.threads.set("p", [{ type: "sent", id: "m1", at: Date.now() - 1000, text: "@codex-1 fix it", to: "p", label: "Builder", cook: "codex-1" }]);
     const press = (el: HTMLElement, label: string) => [...el.querySelectorAll<HTMLButtonElement>(".working button")].find((b) => b.textContent === label)!.click();
     press(m.draw(), "Interrupt");
     expect(call).not.toHaveBeenCalledWith("chat_interrupt", expect.anything());
@@ -177,11 +179,31 @@ describe("@ a cook", () => {
     press(m.draw(), "Interrupt");
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("chat_interrupt", { id: "p", to: "p", cook: "codex-1" }));
     await vi.waitFor(() => expect(m.draw().querySelector(".interrupted")).not.toBeNull());
+    // Escape left it idle at its prompt; the message it was on waits for nothing now.
+    app.state.status = new Map([["p", idle("codex-1")]]);
     el = m.draw();
+    expect(el.querySelector(".working:not(.interrupted)")!.textContent).toBe("Builder was interrupted, so no answer will come until it's told to go on.");
     const note = el.querySelector(".interrupted")!;
     expect(note.textContent).toMatch(/^You interrupted Builder at .+\. Escape ended its turn mid-step: what it was doing right then stopped unfinished, and it won't report on its task until it's told to go on\. Changes it had already made stay\. Tell it to go on$/);
     note.querySelector("button")!.click();
     await vi.waitFor(() => expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: m.GO_ON, cook: "codex-1", steer: true }));
+    // Told to go on, it owes the message an answer again.
+    await vi.waitFor(() => expect(m.draw().querySelector(".working")!.textContent).toMatch(/^Waiting for Builder to pick it up, /));
+  });
+
+  it("forgets a first press of Interrupt after a while: a late second press only asks again", async () => {
+    const m = await load();
+    m.askInterrupt("m1", true);
+    expect(m.interruptState("m1")).toBe("confirm");
+    expect(m.interruptState("m1", Date.now() + m.INTERRUPT_ASK_MS)).toBeUndefined();
+    vi.useFakeTimers({ now: Date.now() + m.INTERRUPT_ASK_MS });
+    try {
+      await m.interruptCook(p as never, "p", "codex-1", "m1");
+      expect(call).not.toHaveBeenCalledWith("chat_interrupt", expect.anything());
+      expect(m.interruptState("m1")).toBe("confirm");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("offers Interrupt only to the host, and only while the cook is busy", async () => {
@@ -192,6 +214,10 @@ describe("@ a cook", () => {
     ] as never);
     let el = m.draw();
     expect(el.querySelector(".interrupt")).toBeNull();
+    // Busy again (told to go on, or on to other work), it needs no telling.
+    expect(el.querySelector(".interrupted button")).toBeNull();
+    app.state.status = new Map([["p", idle("codex-1")]]);
+    el = m.draw();
     expect(el.querySelector(".interrupted button")!.textContent).toBe("Tell it to go on");
     app.state.role = "guest";
     m.chat.viewer = { id: "g", name: "Sam", role: "guest" } as never;
