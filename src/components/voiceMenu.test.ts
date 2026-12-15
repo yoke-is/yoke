@@ -192,6 +192,27 @@ describe("read aloud in the agent ⋯ menu", () => {
     expect(m.agentVoice("p", "app").rate).toBe(1.5);
   });
 
+  it("retries only the saved choices when only they failed", async () => {
+    let fail = true;
+    call.mockImplementation(async (...a: unknown[]) => {
+      if (a[0] === "voices_get") {
+        if (fail) throw { kind: "failed", message: "busy" };
+        return saved;
+      }
+      if (a[0] === "tts_voices") return mac;
+      return null;
+    });
+    const m = await import("../voices");
+    m.ensureVoices();
+    await vi.waitFor(() => expect(m.voices.loading).toBe(false));
+    expect(m.voices.choices).toBeNull();
+    expect(m.voices.list?.length).toBeGreaterThan(0);
+    fail = false;
+    m.ensureVoices(Date.now() + 61_000);
+    await vi.waitFor(() => expect(m.voices.choices).not.toBeNull());
+    expect(call.mock.calls.filter((c) => c[0] === "tts_voices").length).toBe(1);
+  });
+
   it("keeps the voice list when a later read fails", async () => {
     const m = await import("../voices");
     await panel();

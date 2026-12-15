@@ -72,12 +72,12 @@ export function ensureVoices(now = Date.now()) {
   });
 }
 
-/** Read the Mac's voices again, so a voice added or removed since shows as it is. A failed or
- *  overtaken read keeps the list as it was. */
+/** Read the Mac's voices again, so a voice added or removed since shows as it is. A failed read
+ *  keeps the list as it was; an overtaken one only fills an empty list. */
 export async function refreshVoices() {
   const n = ++reads;
   const list = await macVoices().catch(() => null);
-  if (n !== reads || !list) return;
+  if (!list || (n !== reads && voices.list)) return;
   voices.list = list;
   render();
 }
