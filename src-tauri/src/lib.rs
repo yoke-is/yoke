@@ -3931,13 +3931,13 @@ pub fn run() {
     let context = tauri::generate_context!();
     // Before anything opens a window or touches the app's data.
     if tauri::is_dev() {
-        if let Some(why) = context
-            .config()
-            .build
-            .dev_url
-            .as_ref()
-            .and_then(|u| devserver::missing(u, std::time::Duration::from_secs(2)))
-        {
+        if let Some(why) = context.config().build.dev_url.as_ref().and_then(|u| {
+            devserver::missing(
+                u,
+                std::time::Duration::from_secs(2),
+                devserver::CHECKOUT.as_ref(),
+            )
+        }) {
             eprintln!("{why}");
             std::process::exit(1);
         }
