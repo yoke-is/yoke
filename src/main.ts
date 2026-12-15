@@ -100,7 +100,6 @@ function draw(top: HTMLElement[]) {
   if (!p || state.mode.kind !== "view" || state.view !== "chat") clearChatTask();
   let main: HTMLElement;
   let panel: HTMLElement | null = null;
-  let isChat = false;
   if (state.mode.kind === "settings") {
     main = settingsMain ??= h("main", { class: "form-view" }, settingsView(call));
   } else if (state.mode.kind === "add") main = h("main", { class: "form-view" }, cachedForm("add", addForm));
@@ -116,12 +115,9 @@ function draw(top: HTMLElement[]) {
   else if (state.view === "deploy" && state.role !== "guest") main = deployView(p);
   else if (state.view === "board") main = boardView(p);
   else if (state.view === "memory" && state.role !== "guest") main = memoryView(p);
-  else {
-    main = chatView(p);
-    isChat = true;
-  }
+  else main = chatView(p);
   // Replies queued for reading aloud belong to the chat on screen; any other view drops them.
-  if (!isChat) chatHidden();
+  if (!main.classList.contains("chat")) chatHidden();
   // The open agent-to-agent chat log takes the right-hand column in any project view; a task
   // open beside Chat stays requested and comes back when the log closes.
   const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) : null;
