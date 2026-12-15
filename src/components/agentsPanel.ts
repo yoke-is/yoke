@@ -23,6 +23,9 @@ import { markColor } from "./agentColor";
 import { openInstructions } from "./dialogs";
 import { agentPreview, previewFailing, previewOf } from "./agentPreview";
 import { menuItem, menuNote, rowMenu } from "./rowMenu";
+import { readAloudItems } from "./voiceMenu";
+import { voices } from "../voices";
+import { agentKey, rowVoiceLine } from "../voiceLogic";
 
 /** The brief tickets each project's bead ids were last read for, and when. */
 const beadsReadFor = new Map<string, { key: string; at: number }>();
@@ -106,22 +109,29 @@ function row(p: Project, a: AgentState): HTMLElement {
   const at = left !== null ? String(Date.now() + left) : "";
   const kept = host && autoRetire.kept.has(clockKey(p.id, a.name));
   // The ⋯ menu holds the row's actions, so hovering leaves the name as it is: clicking the name
-  // renames. The host's only, and never the Concierge's.
-  const more = host
+  // renames. The host's only; the Concierge's holds only its read-aloud voice.
+  const reading = readAloudItems(p.id, a.name, shown);
+  const more = host || reading.length
     ? rowMenu(
         `${p.id}:${a.name}`,
         shown,
         [
-          left !== null ? menuNote(h("span", { "data-retires-at": at }, retireText(left, false))) : null,
-          left !== null ? withContext(menuItem("Keep", () => keepAgent(p.id, a.name, true)), controlContext(`Keep ${shown}: don't auto-retire it`, p)) : null,
-          kept ? withContext(menuItem("Let it auto-retire", () => keepAgent(p.id, a.name, false)), controlContext(`Let ${shown} auto-retire again`, p)) : null,
-          menuItem("Edit instructions", () => openInstructions(p.id, a.name, shown, false)),
-          menuItem("Reset to default", () => openInstructions(p.id, a.name, shown, true)),
-          retire?.classList.contains("retire") ? withContext(menuItem("Retire", () => retire.click()), controlContext(`Retire ${shown}`, p)) : null,
+          ...(host
+            ? [
+                left !== null ? menuNote(h("span", { "data-retires-at": at }, retireText(left, false))) : null,
+                left !== null ? withContext(menuItem("Keep", () => keepAgent(p.id, a.name, true)), controlContext(`Keep ${shown}: don't auto-retire it`, p)) : null,
+                kept ? withContext(menuItem("Let it auto-retire", () => keepAgent(p.id, a.name, false)), controlContext(`Let ${shown} auto-retire again`, p)) : null,
+                menuItem("Edit instructions", () => openInstructions(p.id, a.name, shown, false)),
+                menuItem("Reset to default", () => openInstructions(p.id, a.name, shown, true)),
+                retire?.classList.contains("retire") ? withContext(menuItem("Retire", () => retire.click()), controlContext(`Retire ${shown}`, p)) : null,
+              ]
+            : []),
+          ...reading,
         ],
         p,
       )
     : null;
+  const voiced = reading.length && voices.choices ? rowVoiceLine(voices.choices, agentKey(p.id, a.name), voices.list ?? []) : null;
   return h(
     "li",
     { class: `agent ${r.busy ? "busy" : "idle"} ${tone} mark-${color}` },
@@ -133,6 +143,7 @@ function row(p: Project, a: AgentState): HTMLElement {
     pill,
     more?.menu,
     owner,
+    voiced ? h("span", { class: "voice-line" }, voiced) : null,
     peek,
     // Retire's question takes a line of its own.
     asking ? retire : null,

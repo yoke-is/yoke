@@ -225,7 +225,12 @@ pub struct KitchenBridge {
     /// call timeout.
     canvas_lock: Mutex<()>,
     recovery_locks: Mutex<RecoveryLocks>,
+    /// Whether each project was idle (`beads::is_idle`) at its latest bead read, and when.
+    idle: Mutex<HashMap<String, (bool, Instant)>>,
 }
+
+/// How long a bead read may say a project is idle before its share stops being lent.
+const LEND_FRESH: Duration = Duration::from_secs(30 * 60);
 
 impl KitchenBridge {
     /// Load config, resolve this Mac's tools and the user's name, save.
@@ -275,7 +280,28 @@ impl KitchenBridge {
             guest: AtomicBool::new(false),
             canvas_lock: Mutex::new(()),
             recovery_locks: Mutex::new(HashMap::new()),
+            idle: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Record whether a fresh read of `project`'s beads found it idle.
+    pub(crate) fn note_idle(&self, project: &str, idle: bool) {
+        self.idle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(project.to_string(), (idle, Instant::now()));
+    }
+
+    /// Projects whose latest bead read, within `LEND_FRESH`, found them idle. A project not
+    /// read lately is left out: lending its share needs a recent look.
+    pub(crate) fn idle_projects(&self) -> std::collections::BTreeSet<String> {
+        self.idle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(_, (idle, at))| *idle && at.elapsed() < LEND_FRESH)
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     pub(crate) fn swarm_verified(&self, p: &Project) -> bool {
@@ -1231,9 +1257,11 @@ impl KitchenBridge {
         };
         let mut all_told = true;
         for p in &projects {
-            let Some(body) =
-                share_notice(&p.name, share_of(&p.id, &before), share_of(&p.id, &after))
-            else {
+            let Some(body) = share_notice(
+                &p.name,
+                share_of(&p.id, &before, &Default::default()),
+                share_of(&p.id, &after, &Default::default()),
+            ) else {
                 continue;
             };
             let (_, agent) = chief_of_staff(p);
@@ -1282,7 +1310,7 @@ impl KitchenBridge {
             }
         };
         let mut scope = scope_of(project, &projects);
-        scope.share = share_of(&scope.id, &self.store.allocation());
+        scope.share = share_of(&scope.id, &self.store.allocation(), &self.idle_projects());
         // The concierge's sous on this Mac can message the Plow-chat agents itself.
         let concierge = projects.first().is_some_and(|c| c.id == scope.id);
         if concierge && project.kitchen.host == LOCAL {
@@ -1675,7 +1703,15 @@ fn share_notice(
 /// Project `id`'s part of the person's split. None unless the split covers `id` and another
 /// project, and, for a share above 0, the person typed an agent total: a bare percent of
 /// agents the sous can't count isn't something it can act on.
-pub fn share_of(id: &str, a: &crate::store::Allocation) -> Option<preamble::Share> {
+///
+/// Projects in `idle` have no ready work and nothing in progress, so their shares are lent to the others,
+/// in proportion to those projects' own shares. A paused (0%) project neither lends nor
+/// borrows, and an idle project keeps its own share for when work arrives.
+pub fn share_of(
+    id: &str,
+    a: &crate::store::Allocation,
+    idle: &std::collections::BTreeSet<String>,
+) -> Option<preamble::Share> {
     let percent = *a.shares.get(id)?;
     if a.shares.len() < 2 {
         return None;
@@ -1684,8 +1720,30 @@ pub fn share_of(id: &str, a: &crate::store::Allocation) -> Option<preamble::Shar
         (0, total) => Some(preamble::Share {
             percent,
             total: total.unwrap_or(0),
+            lent: 0,
         }),
-        (_, Some(total)) => Some(preamble::Share { percent, total }),
+        (_, Some(total)) => {
+            let (spare, busy) = a.shares.iter().filter(|(_, s)| **s > 0).fold(
+                (0u64, 0u64),
+                |(spare, busy), (p, s)| {
+                    if idle.contains(p) {
+                        (spare + u64::from(*s), busy)
+                    } else {
+                        (spare, busy + u64::from(*s))
+                    }
+                },
+            );
+            let lent = if idle.contains(id) || busy == 0 {
+                0
+            } else {
+                u32::try_from((spare * u64::from(percent) + busy / 2) / busy).unwrap_or(0)
+            };
+            Some(preamble::Share {
+                percent,
+                total,
+                lent,
+            })
+        }
         (_, None) => None,
     }
 }
@@ -3886,6 +3944,7 @@ esac
 
     #[test]
     fn a_project_gets_its_share_only_when_the_sous_can_act_on_it() {
+        let none = Default::default();
         let mut split = crate::store::Allocation {
             shares: [("yoke", 70), ("site", 30), ("paused", 0)]
                 .map(|(id, s)| (id.to_string(), s))
@@ -3893,17 +3952,18 @@ esac
             agents: Some(10),
         };
         assert_eq!(
-            share_of("yoke", &split),
+            share_of("yoke", &split, &none),
             Some(preamble::Share {
                 percent: 70,
                 total: 10,
+                lent: 0,
             })
         );
-        assert_eq!(share_of("new", &split), None, "not in the split yet");
+        assert_eq!(share_of("new", &split, &none), None, "not in the split yet");
         split.agents = None;
-        assert_eq!(share_of("yoke", &split), None, "no total typed");
+        assert_eq!(share_of("yoke", &split, &none), None, "no total typed");
         assert_eq!(
-            share_of("paused", &split).unwrap().percent,
+            share_of("paused", &split, &none).unwrap().percent,
             0,
             "0% still pauses"
         );
@@ -3911,8 +3971,62 @@ esac
             shares: [("yoke".to_string(), 0)].into(),
             agents: Some(4),
         };
-        assert_eq!(share_of("yoke", &alone), None, "one project: no split");
-        assert_eq!(share_of("yoke", &Default::default()), None);
+        assert_eq!(
+            share_of("yoke", &alone, &none),
+            None,
+            "one project: no split"
+        );
+        assert_eq!(share_of("yoke", &Default::default(), &none), None);
+    }
+
+    #[test]
+    fn a_project_with_no_ready_work_lends_its_share_to_the_others() {
+        let split = crate::store::Allocation {
+            shares: [("yoke", 50), ("site", 30), ("drodio", 20), ("paused", 0)]
+                .map(|(id, s)| (id.to_string(), s))
+                .into(),
+            agents: Some(10),
+        };
+        let idle = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect();
+        let lent = |id: &str, idle: &std::collections::BTreeSet<String>| {
+            share_of(id, &split, idle).unwrap().lent
+        };
+        // drodio's 20 goes to yoke and site in proportion to their 50 and 30.
+        let quiet = idle(&["drodio"]);
+        assert_eq!(lent("yoke", &quiet), 13);
+        assert_eq!(lent("site", &quiet), 8);
+        assert_eq!(
+            lent("drodio", &quiet),
+            0,
+            "an idle project keeps its own share"
+        );
+        assert_eq!(share_of("drodio", &split, &quiet).unwrap().percent, 20);
+        assert_eq!(lent("paused", &quiet), 0, "a paused project never borrows");
+        let both = idle(&["drodio", "site"]);
+        assert_eq!(lent("yoke", &both), 50);
+        let all = idle(&["drodio", "site", "yoke"]);
+        assert_eq!(lent("yoke", &all), 0, "nobody to lend to");
+        let paused = idle(&["paused"]);
+        assert_eq!(lent("yoke", &paused), 0, "a paused project lends nothing");
+    }
+
+    #[test]
+    fn only_a_recent_idle_read_makes_a_project_idle() {
+        let rig = Rig::new();
+        assert!(
+            rig.bridge.idle_projects().is_empty(),
+            "never read: not idle"
+        );
+        rig.bridge.note_idle("quiet", true);
+        rig.bridge.note_idle("busy", false);
+        assert_eq!(rig.bridge.idle_projects(), ["quiet".to_string()].into());
+        rig.bridge.note_idle("quiet", false);
+        assert!(rig.bridge.idle_projects().is_empty(), "work arrived");
+        rig.bridge.idle.lock().unwrap().insert(
+            "stale".into(),
+            (true, Instant::now() - LEND_FRESH - Duration::from_secs(1)),
+        );
+        assert!(rig.bridge.idle_projects().is_empty(), "too old to lend on");
     }
 
     #[test]
@@ -4499,6 +4613,11 @@ esac
         let beads = crate::beads::list(&rig.bridge, &p).unwrap();
         assert_eq!(beads.len(), 1);
         assert_eq!(beads[0].title, "Remote bead");
+        assert_eq!(
+            rig.bridge.idle.lock().unwrap()[&p.id].0,
+            crate::beads::is_idle(&beads),
+            "each read records whether the project is idle"
+        );
         assert_eq!(
             rig.calls().last().unwrap(),
             &vec!["list", "--json", "--all", "--limit", "0"]
