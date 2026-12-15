@@ -361,15 +361,23 @@ pub const GUEST_ADD_MAX_ITEMS: usize = 5_000;
 /// Whether a guest may add an item of `size` bytes to a Library holding `items` (the listed
 /// ones: a removed item's file, kept a day for Undo, doesn't count).
 pub fn room_for_guest_add(items: &[crate::library::Item], size: usize) -> Result<(), String> {
+    if items.len() >= GUEST_ADD_MAX_ITEMS {
+        return Err(FULL_FOR_GUESTS.into());
+    }
+    room_for_guest_bytes(items, size as u64)
+}
+
+/// Whether a guest may grow a Library holding `items` by `growth` bytes.
+pub fn room_for_guest_bytes(items: &[crate::library::Item], growth: u64) -> Result<(), String> {
     let held: u64 = items.iter().map(|i| i.size).sum();
-    if items.len() >= GUEST_ADD_MAX_ITEMS || held + size as u64 > GUEST_ADD_MAX_BYTES {
-        return Err(
-            "The Library is full for guests (1 GB or 5,000 items); ask the host to make room."
-                .into(),
-        );
+    if growth > 0 && held + growth > GUEST_ADD_MAX_BYTES {
+        return Err(FULL_FOR_GUESTS.into());
     }
     Ok(())
 }
+
+const FULL_FOR_GUESTS: &str =
+    "The Library is full for guests (1 GB or 5,000 items); ask the host to make room.";
 
 fn decode(data: &str) -> Result<Message, String> {
     let bytes = base64::engine::general_purpose::STANDARD
