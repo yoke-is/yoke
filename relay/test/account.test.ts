@@ -1,4 +1,4 @@
-import { env } from "cloudflare:test";
+import { env, runInDurableObject } from "cloudflare:test";
 import { importPKCS8, SignJWT } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
@@ -9,13 +9,19 @@ let settings: Env;
 let bearer: string;
 let sparkleStatus = 204;
 let clerkStatus = 200;
+let cfStatus = 200;
 const seen: { url: string; method: string; headers: Headers }[] = [];
 
 beforeEach(async () => {
   settings = { ...env, SPARKLE_PARTNER_KEY: partner, CLERK_SECRET_KEY: secret, CLERK_API_URL: "https://api.clerk.test", ROOMS_RL: { limit: async () => ({ success: true }) } } as Env;
   sparkleStatus = 204;
   clerkStatus = 200;
+  cfStatus = 200;
   seen.length = 0;
+  // Durable Object storage outlives a test here; each starts with no previews.
+  const me = env.CREDITS.get(env.CREDITS.idFromName("user_me"));
+  await me.clearDeploys();
+  await me.setDeployBlocked(false);
   bearer = await new SignJWT({ client_id: env.CLERK_AUDIENCE })
     .setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
     .setSubject("user_me").setIssuer(env.CLERK_ISSUER).setExpirationTime("1h")
@@ -23,6 +29,8 @@ beforeEach(async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = new URL(String(input));
     seen.push({ url: url.href, method: init?.method ?? "GET", headers: new Headers(init?.headers) });
+    // Cloudflare's API is the deploy code's own client; the checks below are for Sparkle and Clerk.
+    if (url.origin === "https://cf.test") return cfStatus === 200 ? Response.json({ success: true, result: null }) : new Response(null, { status: cfStatus });
     expect(init?.redirect).toBe("error");
     const status = url.origin === "https://sparkle.test" ? sparkleStatus : url.origin === "https://api.clerk.test" ? clerkStatus : 599;
     // Upstream bodies carry both secrets, so a leak shows up in the response text.
@@ -37,6 +45,48 @@ function call(auth = bearer, method = "DELETE") {
 }
 
 describe("DELETE /api/account", () => {
+  const withPreviews = async () => {
+    settings = { ...settings, CLOUDFLARE_ACCOUNT_ID: "acct", CLOUDFLARE_DEPLOY_TOKEN: "cf_token", CLOUDFLARE_API_URL: "https://cf.test/client/v4" } as Env;
+    const account = env.CREDITS.get(env.CREDITS.idFromName("user_me"));
+    for (const p of ["site-a", "site-b"]) expect((await account.reserveDeploy(p, "2026-12-15")).ok).toBe(true);
+    return account;
+  };
+
+  it("takes the person's previews down and forgets their deploy state before deleting their Clerk user", async () => {
+    const account = await withPreviews();
+    expect((await call()).status).toBe(204);
+    const order = seen.map((r) => `${r.method} ${new URL(r.url).origin}`);
+    expect(order).toEqual(["DELETE https://sparkle.test", "DELETE https://cf.test", "DELETE https://cf.test", "DELETE https://api.clerk.test"]);
+    expect(await account.liveDeploys()).toEqual([]);
+    expect(await runInDurableObject(account, (_, state) => state.storage.get("deploys_today")), "the day's count is forgotten").toBeUndefined();
+    expect(await account.reserveDeploy("site-c", "2026-12-15"), "deploys stay blocked after deletion").toEqual({ ok: false, error: "blocked" });
+  });
+
+  it("keeps the Clerk user when previews are live but deploys aren't configured", async () => {
+    await withPreviews();
+    settings = { ...settings, CLOUDFLARE_DEPLOY_TOKEN: undefined } as Env;
+    expect(await (await call()).text()).toBe('{"error":"previews_takedown_failed"}');
+    expect(seen.some((r) => r.url.startsWith("https://api.clerk.test"))).toBe(false);
+  });
+
+  it("calls no Cloudflare API for a person with no previews, and still deletes them", async () => {
+    expect((await call()).status).toBe(204);
+    expect(seen.some((r) => r.url.startsWith("https://cf.test"))).toBe(false);
+    expect(seen.at(-1)!.url).toBe("https://api.clerk.test/v1/users/user_me");
+  });
+
+  it("keeps the Clerk user when a preview can't be taken down, so a retry finishes", async () => {
+    const account = await withPreviews();
+    cfStatus = 500;
+    const response = await call();
+    expect(response.status).toBe(502);
+    expect(await response.text()).toBe('{"error":"previews_takedown_failed"}');
+    expect(seen.some((r) => r.url.startsWith("https://api.clerk.test"))).toBe(false);
+    expect(await account.liveDeploys()).toEqual(["site-a", "site-b"]);
+    cfStatus = 200;
+    expect((await call()).status).toBe(204);
+  });
+
   it("purges the verified person's Memory before deleting their Clerk user", async () => {
     const response = await call();
     expect(response.status).toBe(204);

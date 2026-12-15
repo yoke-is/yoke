@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { NEEDS_YOU_COLOR, STATUS_COLOR, beadMark, blockedWhy, summarizeEpic, beadIdsIn, pillDot, pillWords, buildBoard, plainLabels, citedMessages, columnOf, sameBeads, epicLine, epicRankOrder, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, sizeOf, toggleFilter, undoRankWrites, unblockPlan, APPROVED, type Bead } from "./boardLogic";
+import { NEEDS_YOU_COLOR, STATUS_COLOR, beadMark, blockedWhy, summarizeEpic, beadIdsIn, pillDot, pillWords, buildBoard, plainLabels, citedMessages, columnOf, sameBeads, epicLine, epicRankOrder, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, readBeadsAnswer, sizeOf, toggleFilter, undoRankWrites, unblockPlan, APPROVED, type Bead } from "./boardLogic";
 
 function bead(id: string, over: Partial<Bead> = {}): Bead {
   return {
@@ -489,5 +489,20 @@ describe("sameBeads", () => {
     } finally {
       stringify.mockRestore();
     }
+  });
+});
+
+describe("readBeadsAnswer", () => {
+  const list = [{ id: "a", title: "A", status: "open" } as Bead];
+  it("reads a list, an unchanged answer and a plain array", () => {
+    expect(readBeadsAnswer({ version: "v1", beads: list }, null)).toEqual({ version: "v1", beads: list });
+    expect(readBeadsAnswer({ version: "v1" }, "v1")).toEqual({ version: "v1", beads: null });
+    expect(readBeadsAnswer({ version: "v1", beads: null }, "v1")).toEqual({ version: "v1", beads: null });
+    // A guest's snapshot has no version: the caller keeps asking in full.
+    expect(readBeadsAnswer(list, "v1")).toEqual({ version: null, beads: list });
+  });
+  it("refuses a missing list for a version the caller doesn't hold", () => {
+    expect(() => readBeadsAnswer({ version: "v2" }, "v1")).toThrow();
+    expect(() => readBeadsAnswer({ version: "v2" }, null)).toThrow();
   });
 });

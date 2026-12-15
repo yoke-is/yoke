@@ -72,6 +72,7 @@ pub mod speech;
 #[cfg(feature = "voice")]
 mod speech_meter;
 pub mod spend;
+pub mod starter_ci;
 pub mod stop;
 pub mod store;
 pub mod team;
@@ -110,6 +111,9 @@ const HOST_ONLY: &[&str] = &[
     "site_deploy_state",
     "site_deploy",
     "site_take_down",
+    "starter_ci_state",
+    "starter_ci_open",
+    "starter_ci_close",
     "knightwatch_settings",
     "set_knightwatch_mode",
     "knightwatch_setup",
@@ -295,6 +299,9 @@ const GUEST_SAFE: &[&str] = &[
     "guest_view",
     "guest_leave",
     "guest_dismiss",
+    // An Owner guest asks the host's app; the host's app checks the role and does it.
+    "guest_invite",
+    "guest_members",
     "guest_canvas_take",
     "guest_canvas_send",
     "guest_canvas_ask",
@@ -783,6 +790,42 @@ fn guest_dismiss(g: GuestState<'_>, msg: String) -> R<()> {
     from_room(g.with("", |r| r.dismiss(&msg)))
 }
 
+/// An Owner guest's invite link for `role`, made by the host's app (it carries the room key:
+/// show it, never log it).
+#[tauri::command]
+async fn guest_invite(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    name: String,
+    role: Option<String>,
+) -> R<String> {
+    let role = invite_role(role.as_deref())?;
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| from_room(g.invite(role, &name))).await
+}
+
+/// An Owner guest lists the room's members (`act` "list"), or asks the host's app to admit or
+/// remove `member`; the members as the host knows them after it.
+#[tauri::command]
+async fn guest_members(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    act: String,
+    member: Option<String>,
+) -> R<Vec<room::Member>> {
+    let member = member.unwrap_or_default();
+    let ask = match act.as_str() {
+        "list" => room::OwnerAsk::Members,
+        "admit" => room::OwnerAsk::Admit { member },
+        "remove" => room::OwnerAsk::Remove { member },
+        other => {
+            return Err(BridgeError::Invalid(format!("unknown members action {other:?}")).into())
+        }
+    };
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| from_room(g.members(ask))).await
+}
+
 #[tauri::command]
 async fn add_project(
     b: State<'_, Bridge>,
@@ -949,6 +992,98 @@ async fn site_deploy(
             b.store(),
             &id,
             "deploy",
+            &outcome,
+            limit_move::now_secs(),
+        ))
+    })
+    .await
+}
+
+/// What Add CI would write into the project's repo (the whole file, shown before anything is
+/// sent), or why it can't, plus the starter-CI pull request Yoke opened and hasn't closed.
+#[derive(serde::Serialize)]
+struct CiState {
+    plan: Option<starter_ci::Plan>,
+    reason: Option<String>,
+    pending: Option<starter_ci::Entry>,
+}
+
+#[tauri::command]
+async fn starter_ci_state(b: State<'_, Bridge>, id: String) -> R<CiState> {
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        let gh = starter_ci::gh_on(b, &p);
+        let mut pending = starter_ci::pending(b.store(), &id);
+        // A pull request merged or closed on GitHub isn't Yoke's to show as open any more.
+        if let Some(starter_ci::Entry {
+            repo: Some(repo),
+            pr: Some(pr),
+            ..
+        }) = &pending
+        {
+            if let Some(done) = starter_ci::settled(&gh, repo, *pr) {
+                let action = match done {
+                    starter_ci::Outcome::Merged { .. } => "merged",
+                    _ => "closed",
+                };
+                starter_ci::log(b.store(), &id, action, &done, limit_move::now_secs());
+                pending = None;
+            }
+        }
+        let planned =
+            starter_ci::read_project(b, &p).and_then(|f| starter_ci::plan_on_github(&gh, &f));
+        let (plan, reason) = match planned {
+            Ok(plan) => (Some(plan), None),
+            Err(reason) => (None, Some(reason)),
+        };
+        Ok(CiState {
+            plan,
+            reason,
+            pending,
+        })
+    })
+    .await
+}
+
+/// Open the starter-CI pull request, only with the file whose digest the person was shown.
+#[tauri::command]
+async fn starter_ci_open(b: State<'_, Bridge>, id: String, digest: String) -> R<starter_ci::Entry> {
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        let outcome = match starter_ci::read_project(b, &p).and_then(|f| f.plan()) {
+            Ok(plan) => starter_ci::open(&starter_ci::gh_on(b, &p), &plan, &digest),
+            Err(reason) => starter_ci::Outcome::Refused { reason },
+        };
+        Ok(starter_ci::log(
+            b.store(),
+            &id,
+            "open",
+            &outcome,
+            limit_move::now_secs(),
+        ))
+    })
+    .await
+}
+
+/// Close the starter-CI pull request Yoke opened, and delete its branch: the undo for Add CI.
+#[tauri::command]
+async fn starter_ci_close(b: State<'_, Bridge>, id: String) -> R<starter_ci::Entry> {
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        let outcome = match starter_ci::pending(b.store(), &id) {
+            Some(starter_ci::Entry {
+                repo: Some(repo),
+                pr: Some(pr),
+                ..
+            }) => starter_ci::close(&starter_ci::gh_on(b, &p), &repo, pr),
+            _ => starter_ci::Outcome::Refused {
+                reason: "Yoke has no open starter-CI pull request for this project.".into(),
+            },
+        };
+        Ok(starter_ci::log(
+            b.store(),
+            &id,
+            "close",
             &outcome,
             limit_move::now_secs(),
         ))
@@ -1429,15 +1564,30 @@ async fn chat_outbox(
 }
 
 #[tauri::command]
-async fn beads_list(b: State<'_, Bridge>, g: GuestState<'_>, id: String) -> R<serde_json::Value> {
+async fn beads_list(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+    known: Option<String>,
+) -> R<serde_json::Value> {
+    // A guest's list comes from the host's snapshot: always the whole list.
     if g.mode() != guest::Mode::Host {
         return from_room(g.with(&id, |r| r.beads()));
     }
     blocking(&b, move |b| {
-        Ok(
-            serde_json::to_value(beads::list(b, &b.store().get_project(&id)?)?)
-                .map_err(std::io::Error::other)?,
-        )
+        let project = b.store().get_project(&id)?;
+        // Without `known` the answer is the list itself, as it always was.
+        let Some(known) = known else {
+            return Ok(
+                serde_json::to_value(beads::list(b, &project)?).map_err(std::io::Error::other)?
+            );
+        };
+        let (version, beads) = beads::list_since(b, &project, Some(&known))?;
+        let mut answer = serde_json::json!({ "version": version });
+        if let Some(beads) = beads {
+            answer["beads"] = serde_json::to_value(beads).map_err(std::io::Error::other)?;
+        }
+        Ok(answer)
     })
     .await
 }
@@ -3775,6 +3925,9 @@ pub fn run() {
             site_deploy_state,
             site_deploy,
             site_take_down,
+            starter_ci_state,
+            starter_ci_open,
+            starter_ci_close,
             stop_state,
             stop_all,
             resume_all,
@@ -3958,6 +4111,8 @@ pub fn run() {
             guest_view,
             guest_leave,
             guest_dismiss,
+            guest_invite,
+            guest_members,
             guest_canvas_take,
             guest_canvas_send,
             guest_canvas_ask,
