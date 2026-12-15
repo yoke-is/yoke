@@ -25,3 +25,21 @@ it("shows it's working while the project is prepared, and adds it once", async (
   expect(form.getAttribute("aria-busy")).toBe("false");
   expect(form.querySelector(".errors")?.textContent).toBe("Could not prepare this project's swarm.");
 });
+
+it("can't be edited or cancelled while adding, and keeps Choose… off for another Mac after a failed add", async () => {
+  const { addForm } = await import("./addForm");
+  const form = addForm() as HTMLFormElement;
+  const field = (n: string) => form.querySelector<HTMLInputElement>(`[name=${n}]`)!;
+  const button = (label: string) => [...form.querySelectorAll("button")].find((b) => b.textContent === label)!;
+  field("name").value = "Sparkle";
+  field("folder").value = "/Users/me/sparkle";
+  field("host").value = "imac";
+  field("host").dispatchEvent(new Event("input"));
+  form.requestSubmit();
+  expect(["name", "folder", "host"].map((n) => field(n).readOnly)).toEqual([true, true, true]);
+  expect([button("Choose…").disabled, button("Cancel").disabled]).toEqual([true, true]);
+  finish({ message: "Could not prepare this project's swarm." });
+  await new Promise((r) => setTimeout(r, 0));
+  expect(["name", "folder", "host"].map((n) => field(n).readOnly)).toEqual([false, false, false]);
+  expect([button("Choose…").disabled, button("Cancel").disabled]).toEqual([true, false]);
+});
