@@ -306,6 +306,12 @@ subdomain. Only staging serves this route; production has no `/api/deploys` rout
   listed, so sending it again finishes. `DELETE` on the same path unblocks; previews stay down.
   Each block and unblock is a `deploys blocked` / `deploys unblocked` line in the Worker log, with
   the admin's and the person's ids.
+- URL scan (optional, off unless the `URL_SCAN_TOKEN` secret is set: a token with Account >
+  URL Scanner edit on the same account): after each successful deploy the relay asks Cloudflare's
+  URL Scanner to scan the preview's address, unlisted, and logs `deploy scan submitted
+  {"url":…,"scan":…}`, the id an operator reads the report by. A refused, failed or slow (over
+  5 s) scan is only logged (`deploy scan refused` / `deploy scan failed`); the deploy still
+  answers 200.
 - Configure all four as Worker secrets, for example
   `CLOUDFLARE_API_TOKEN='op://Yoke/Yoke Cloudflare API Token/credential' yoke-op run -- npx wrangler secret put DEPLOY_ENABLED --env=""`.
   Setting `DEPLOY_ENABLED` to anything but `1` stops new deploys and takedowns at once.

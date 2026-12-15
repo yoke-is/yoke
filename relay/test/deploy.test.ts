@@ -70,6 +70,7 @@ beforeEach(async () => {
       return ok(last ? { jwt: "completion-jwt" } : null);
     }
     if (path === `/accounts/${ACCOUNT}/workers/subdomain`) return ok({ subdomain: "yoke-acct" });
+    if (path.endsWith("/urlscanner/v2/scan")) return Response.json({ uuid: "scan-1", visibility: "unlisted", message: "Submission successful" });
     return ok(null);
   });
 });
@@ -122,6 +123,32 @@ describe("POST /api/deploys/<project>", () => {
     expect(module).toContain("display:block !important");
     expect(module).toContain(`href=\\"${REPORT_URL}\\"`);
     expect(module).toContain("Report abuse");
+  });
+
+  it("asks the URL Scanner to scan each new preview, unlisted, only when its token is set", async () => {
+    const name = await scriptName(subject, "p");
+    const url = `https://${name}.yoke-acct.workers.dev`;
+    expect((await call("POST", "p", site())).status).toBe(200);
+    expect(calls.some((c) => c.path.includes("urlscanner")), "off without URL_SCAN_TOKEN").toBe(false);
+    settings = { ...settings, URL_SCAN_TOKEN: "scan_token" } as Env;
+    calls = [];
+    const log = vi.spyOn(console, "log");
+    expect(await (await call("POST", "p", site())).json()).toEqual({ url });
+    const scans = calls.filter((c) => c.path.includes("urlscanner"));
+    expect(scans).toEqual([{ method: "POST", path: `/accounts/${ACCOUNT}/urlscanner/v2/scan`, auth: "Bearer scan_token", body: { url, visibility: "Unlisted" } }]);
+    expect(log).toHaveBeenCalledWith("deploy scan submitted", JSON.stringify({ url, scan: "scan-1" }));
+  });
+
+  it("publishes the preview even when the scan is refused", async () => {
+    settings = { ...settings, URL_SCAN_TOKEN: "scan_token" } as Env;
+    const error = vi.spyOn(console, "error");
+    for (const status of [409, 429, 500]) {
+      fail = (path) => (path.includes("urlscanner") ? status : null);
+      const res = await call("POST", "p", site());
+      expect([status, res.status]).toEqual([status, 200]);
+      expect(error).toHaveBeenLastCalledWith("deploy scan refused", `HTTP ${status}`);
+    }
+    expect(JSON.stringify(error.mock.calls)).not.toContain("scan_token");
   });
 
   it("gives each person and project its own Worker, never one named by the request", async () => {
