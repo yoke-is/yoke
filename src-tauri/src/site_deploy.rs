@@ -192,7 +192,8 @@ fn takedown_reason(status: u16) -> String {
     }
 }
 
-/// The relay's refusal in words a person can act on; never its raw error.
+/// The relay's refusal in words a person can act on; never its raw error. The quota numbers are
+/// the relay's `DEPLOYS_PER_DAY` and `LIVE_PREVIEWS` (`relay/src/deploy.ts`).
 fn reason(status: u16, error: &str, path: Option<&str>) -> String {
     match (status, error) {
         (401, _) => "Sign in to Yoke to deploy.".into(),

@@ -204,7 +204,16 @@ export async function deploys(request: Request, env: Env, path: string): Promise
     try {
       url = await upload(env, name, parsed.files);
     } catch (e) {
-      await account.setDeployLive(project, quota.was_live);
+      // A first upload can fail after Cloudflare made the Worker. Take that down before giving the
+      // place back; if the takedown fails too, the place stays taken rather than uncounted.
+      if (!quota.was_live) {
+        try {
+          await takeDown(env, name);
+          await account.setDeployLive(project, false);
+        } catch (cleanup) {
+          console.error("deploy cleanup failed", cleanup instanceof CloudflareError ? cleanup.message : cleanup);
+        }
+      }
       throw e;
     }
     return json({ url }, 200);
