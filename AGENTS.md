@@ -9,11 +9,12 @@ Yoke is the open-source multiplayer harness: a team of people and a swarm of age
 - UI without the backend: `npm run dev`, then open `http://localhost:1420/dev/mock.html`. Agents use `python3 scripts/check-ui.py -- <headless check>` instead: it starts Vite on a free port and passes the URL in `YOKE_MOCK_URL`, because port 1420 may be another agent's server
 - UI build (typecheck + bundle): `npm run build`
 - UI tests: `npm test`
-- Rust tests: `cd src-tauri && cargo test --features dev-tools,update-e2e`
+- Rust tests: `cd src-tauri && ../scripts/cargo-slot.sh test --features dev-tools,update-e2e`
 - Format: `cd src-tauri && cargo fmt --check`
-- Lint: `cd src-tauri && cargo clippy --all-targets --features dev-tools,update-e2e -- -D warnings`
+- Lint: `cd src-tauri && ../scripts/cargo-slot.sh clippy --all-targets --features dev-tools,update-e2e -- -D warnings`
 - Voice code: the same test and clippy lines with `--features voice,dev-tools`
-- Heavy work on a Mac many agents share: run it through `scripts/slot.sh -- <command>` (cargo, `npm run build`, headless browsers), which allows about cores ÷ 3 at once machine-wide and never blocks for good. `npm test` takes a slot by itself.
+- Cargo builds on a Mac many agents share: run cargo build, check, test and clippy through `scripts/cargo-slot.sh` in place of `cargo`. It allows 2 cargo builds at once machine-wide (`YOKE_CARGO_SLOTS`), gives each 4 jobs and 4 test threads, notes when load passed the core count, and never blocks for good. On CI it runs cargo unchanged. While iterating, run the narrow test you're working on; run the full suite once before the PR.
+- Other heavy work on a shared Mac: run it through `scripts/slot.sh -- <command>` (`npm run build`, headless browsers), which allows about cores ÷ 3 at once machine-wide and never blocks for good. `npm test` takes a slot by itself.
 - Release-script tests: `bash scripts/tests/<name>.test.sh` (`ci.yml` runs each `*.test.sh` there by name, and `ci-triggers.test.sh` fails when one is missing; the `test_*.py` suites run through Vitest wrappers in `scripts/*.test.ts`)
 - Changelog script tests: `npx vitest run scripts/changelog`
 - Against real agents: `cd src-tauri && cargo build --features dev-tools`, then `target/debug/yoke-roundtrip [--project NAME]`, `target/debug/yoke-chat --thread NAME [--to NAME] TEXT`, `target/debug/yoke-live`
