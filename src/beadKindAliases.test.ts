@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { beadReferences } from "./beadReferenceLogic";
 import { mayNameBeads } from "./thread";
 
@@ -28,4 +28,21 @@ it("finds the same references in a long chat on every redraw", () => {
   const again = lines.map(l => beadReferences(l, ids));
   expect(again).toEqual(first);
   expect(first[5]).toEqual([{ text: "task-5x", id: "yoke-5x", at: 8 }]);
+});
+
+it("scans a message on screen once, however many redraws read it", () => {
+  const ids = new Set(["yoke-q1"]);
+  const screen = Array.from({ length: 300 }, (_, i) => `Message ${i} about task-q1 (${Math.random()})`);
+  const first = screen.map(t => beadReferences(t, ids));
+  // Many other messages read in between, as a long thread scrolls past.
+  for (let i = 0; i < 4000; i++) beadReferences(`elsewhere ${i} ${Math.random()}`, ids);
+  for (const t of screen) beadReferences(t, ids);
+  for (let i = 0; i < 1000; i++) beadReferences(`later ${i} ${Math.random()}`, ids);
+  const scans = vi.spyOn(String.prototype, "matchAll");
+  try {
+    expect(screen.map(t => beadReferences(t, ids))).toEqual(first);
+    expect(scans).not.toHaveBeenCalled();
+  } finally {
+    scans.mockRestore();
+  }
 });
