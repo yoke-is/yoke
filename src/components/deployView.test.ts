@@ -112,10 +112,14 @@ it("shows a verdict it couldn't check against the open pull requests as Unchecke
  expect(view.querySelector(".deploy-kw-state")?.textContent).toBe("Unchecked");
  expect(view.textContent).toContain("Couldn't check");
 });
+it("still shows what to fix on an unchecked verdict that asked for changes", () => {
+ const view = knightwatchSection([{ pr: 9, state: "changes_requested", reviewed_sha: "a18e490b77", at: "t", current_head: null, stale: false, unchecked: true, reasons: [], probes: ["Leaks."] }])!;
+ expect(view.querySelector(".deploy-kw-state")?.textContent).toBe("Unchecked");
+ expect(view.querySelector(".deploy-kw-probes")?.textContent).toBe("Leaks.");
+});
 it("leaves out a missing review time rather than a dangling separator", () => {
  const view = knightwatchSection([{ pr: 9, state: "failed", reviewed_sha: "a18e490b77", at: "", current_head: "a18e490b77", stale: false, unchecked: false, reasons: ["x"], probes: [] }])!;
- expect(view.textContent).toContain("Reviewed a18e490x");
- expect(view.textContent).not.toContain("·");
+ expect(view.querySelector("li > p")?.textContent).toBe("Reviewed a18e490");
 });
 it("draws no Knightwatch section when nothing is saved", () => {
  expect(knightwatchSection([])).toBeNull();
