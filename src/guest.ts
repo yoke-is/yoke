@@ -197,7 +197,7 @@ export function guestBanner(): HTMLElement | null {
   const why = v.deleted
     ? "The host stopped sharing this project. Leave it to join another."
     : v.left_org
-    ? "You're no longer in the host's organization, so this project is closed to you. Leave it to join another."
+    ? "This project no longer lets your Yoke account in. Ask the host for a new link, or leave it to join another."
     : v.removed
       ? "The host removed you from this project. Leave it to join another."
       : v.problem
