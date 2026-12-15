@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseMarkdown } from "./markdown";
+import { withPastes } from "./pasteLogic";
 import { adding, sentAttachments, withAttachments } from "./attachLogic";
 
 describe("attachments in a message", () => {
@@ -83,6 +84,13 @@ describe("a sent message's attachments", () => {
       { path: "/Users/me/notes.txt", name: "notes.txt", pdf: false },
       { name: "Before", picture: png, pdf: false },
     ]);
+  });
+
+  it("follow a long paste, which stays with the words", () => {
+    const words = withPastes("See the log", ["line 1\nline 2"]);
+    const split = sent(words, [{ path: "/Users/me/shot.png", name: "shot.png", image: png }]);
+    expect(split?.body).toBe(words);
+    expect(split?.files).toEqual([{ path: "/Users/me/shot.png", name: "shot.png", picture: png, pdf: false }]);
   });
 
   it("leave any other message alone", () => {
