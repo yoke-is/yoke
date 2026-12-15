@@ -31,6 +31,8 @@ pub mod instruction_updates;
 pub mod instructions;
 pub mod kitchens;
 pub mod knightwatch;
+pub mod knightwatch_reviews;
+pub mod knightwatch_setup;
 pub mod limit_move;
 pub mod links;
 mod memory_credits;
@@ -40,6 +42,7 @@ pub mod nearby;
 pub mod onepassword;
 pub mod owners;
 pub mod page_preview;
+pub mod pinned;
 pub mod preamble;
 pub mod presence;
 mod presence_media;
@@ -58,6 +61,7 @@ pub mod seal;
 mod secrets;
 pub mod setup;
 pub mod shortcuts;
+pub mod site_deploy;
 pub mod sketch;
 pub mod sparkle;
 pub mod sparkle_live;
@@ -101,8 +105,13 @@ const HOST_ONLY: &[&str] = &[
     "nearby_macs",
     "worker_folders",
     "deploy_inspect",
+    "site_deploy_state",
+    "site_deploy",
+    "site_take_down",
     "knightwatch_settings",
     "set_knightwatch_mode",
+    "knightwatch_setup",
+    "install_knightwatch",
     "presence_state",
     "presence_set",
     "presence_configure",
@@ -156,6 +165,7 @@ const HOST_ONLY: &[&str] = &[
     "bead_show",
     "bead_set_priority",
     "bead_write",
+    "host_name",
     "canvas_load",
     "canvas_stamp",
     "canvas_save",
@@ -196,6 +206,7 @@ const HOST_ONLY: &[&str] = &[
     "room_view",
     "room_create",
     "room_invite",
+    "room_invite_email",
     "room_owned",
     "room_delete",
     "room_act",
@@ -208,8 +219,10 @@ const HOST_ONLY: &[&str] = &[
     "accounts_list",
     "account_add",
     "account_remove",
+    "account_rename",
     "account_meter_on",
     "account_accept",
+    "account_keep_duplicate",
     // Sending a chat to Sparkle and its key are the host's choice.
     "memory_read",
     "memories_list",
@@ -865,6 +878,88 @@ async fn deploy_inspect(b: State<'_, Bridge>, id: String) -> R<deploy::Discovery
     .await
 }
 
+/// What the Deploy tab shows for a project's preview: whether it has a site, and its live URL.
+#[derive(serde::Serialize)]
+struct SiteState {
+    local: bool,
+    site: Option<String>,
+    live: Option<String>,
+}
+
+#[tauri::command]
+async fn site_deploy_state(b: State<'_, Bridge>, id: String) -> R<SiteState> {
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        let local = p.kitchen.host == "local";
+        let site = local
+            .then(|| site_deploy::site_dir(std::path::Path::new(&p.folder)))
+            .flatten()
+            .map(|d| {
+                d.strip_prefix(&p.folder)
+                    .unwrap_or(&d)
+                    .display()
+                    .to_string()
+            });
+        Ok(SiteState {
+            local,
+            site,
+            live: site_deploy::live(b.store(), &id),
+        })
+    })
+    .await
+}
+
+/// Deploy a local project's static site to its preview URL, logged in `deploys.jsonl`.
+#[tauri::command]
+async fn site_deploy(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+) -> R<site_deploy::Entry> {
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        let p = b.store().get_project(&id)?;
+        let outcome = if p.kitchen.host != "local" {
+            site_deploy::Outcome::Refused {
+                reason: "Deploy works for projects on this Mac for now.".into(),
+            }
+        } else {
+            site_deploy::deploy_at(
+                &relay::base(),
+                &relay::clerk_token(),
+                &id,
+                std::path::Path::new(&p.folder),
+                &|| stop.is_stopped(),
+            )
+        };
+        Ok(site_deploy::log(
+            b.store(),
+            &id,
+            "deploy",
+            &outcome,
+            limit_move::now_secs(),
+        ))
+    })
+    .await
+}
+
+/// Take a project's preview down: the undo for a deploy.
+#[tauri::command]
+async fn site_take_down(b: State<'_, Bridge>, id: String) -> R<site_deploy::Entry> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        let outcome = site_deploy::take_down_at(&relay::base(), &relay::clerk_token(), &id);
+        Ok(site_deploy::log(
+            b.store(),
+            &id,
+            "take_down",
+            &outcome,
+            limit_move::now_secs(),
+        ))
+    })
+    .await
+}
+
 #[tauri::command]
 async fn list_kitchens(b: State<'_, Bridge>, host: String) -> R<Vec<KitchenInfo>> {
     blocking(&b, move |b| Ok(b.list_kitchens(&host)?)).await
@@ -1395,6 +1490,12 @@ async fn bead_set_priority(b: State<'_, Bridge>, id: String, bead: String, prior
     .await
 }
 
+/// The name the host's board writes are recorded under, so the board can offer the host as an assignee.
+#[tauri::command]
+fn host_name(b: State<'_, Bridge>) -> String {
+    b.host_author().name
+}
+
 /// Change a bead from the board as the host; returns the name it was recorded under.
 #[tauri::command]
 async fn bead_write(
@@ -1649,6 +1750,25 @@ async fn set_knightwatch_mode(
 ) -> R<knightwatch::Settings> {
     blocking(&b, move |b| {
         Ok(knightwatch::set_mode(b.store().dir(), &project, mode)?)
+    })
+    .await
+}
+
+/// Whether Knightwatch reviews can run on this Mac, or what still needs setting up.
+#[tauri::command]
+async fn knightwatch_setup(b: State<'_, Bridge>) -> R<knightwatch_setup::Setup> {
+    blocking(&b, move |b| {
+        Ok(knightwatch_setup::check_this_mac(b.store().dir())?)
+    })
+    .await
+}
+
+/// Download the pinned Knightwatch CLI into Yoke's data folder, then check setup again.
+#[tauri::command]
+async fn install_knightwatch(b: State<'_, Bridge>) -> R<knightwatch_setup::Setup> {
+    blocking(&b, move |b| {
+        knightwatch_setup::install(b.store().dir()).map_err(BridgeError::Failed)?;
+        Ok(knightwatch_setup::check_this_mac(b.store().dir())?)
     })
     .await
 }
@@ -2365,10 +2485,22 @@ async fn account_signin_cancel(b: State<'_, Bridge>) -> R<()> {
     .await
 }
 
+/// Give an account a new name.
+#[tauri::command]
+async fn account_rename(b: State<'_, Bridge>, id: String, label: String) -> R<()> {
+    blocking(&b, move |b| Ok(accounts::rename(b.store(), &id, &label)?)).await
+}
+
 /// Take the email an account's folder logs in as now as the expected one.
 #[tauri::command]
 async fn account_accept(b: State<'_, Bridge>, id: String) -> R<()> {
     blocking(&b, move |b| Ok(accounts::accept(b.store(), &id)?)).await
+}
+
+/// Keep an account that looks like a duplicate of another.
+#[tauri::command]
+async fn account_keep_duplicate(b: State<'_, Bridge>, id: String) -> R<()> {
+    blocking(&b, move |b| Ok(accounts::keep_duplicate(b.store(), &id)?)).await
 }
 
 #[tauri::command]
@@ -2642,10 +2774,59 @@ async fn room_delete(r: RoomsState<'_>, room: String) -> R<()> {
     on_rooms(r, move |r| r.delete(&room)).await
 }
 
-/// A single-use invite link (it carries the room key: show it, never log it).
+/// A single-use invite link for someone who joins as `role`, Collaborator when not given
+/// (it carries the room key: show it, never log it).
 #[tauri::command]
-async fn room_invite(r: RoomsState<'_>, id: String, bead: Option<String>) -> R<String> {
-    on_rooms(r, move |r| r.invite(&id, bead.as_deref())).await
+async fn room_invite(
+    r: RoomsState<'_>,
+    id: String,
+    bead: Option<String>,
+    role: Option<String>,
+) -> R<String> {
+    let role = invite_role(role.as_deref())?;
+    on_rooms(r, move |r| r.invite(&id, bead.as_deref(), role)).await
+}
+
+/// The role the window asked an invite for, Collaborator when it named none.
+fn invite_role(role: Option<&str>) -> Result<room::RoomRole, UiError> {
+    match role {
+        None => Ok(room::RoomRole::default()),
+        Some(r) => room::RoomRole::parse(r).ok_or_else(|| {
+            BridgeError::Invalid("pick Owner, Collaborator or Viewer".into()).into()
+        }),
+    }
+}
+
+/// Email a single-use invite for `role` to `email`: a new message opens in the host's own mail
+/// app, addressed and filled in, for them to send. Nothing goes to the relay but the invite.
+#[tauri::command]
+async fn room_invite_email(
+    r: RoomsState<'_>,
+    id: String,
+    name: String,
+    email: String,
+    bead: Option<String>,
+    role: Option<String>,
+) -> R<()> {
+    let email = email.trim().to_string();
+    if !links::is_email(&email) {
+        return Err(BridgeError::Invalid("That isn't an email address.".into()).into());
+    }
+    let role = invite_role(role.as_deref())?;
+    let link = on_rooms(r, move |r| r.invite(&id, bead.as_deref(), role)).await?;
+    let (subject, body) = room::invite_mail(&name, role, &link);
+    // one-shot: hands one message to the mail app
+    tauri::async_runtime::spawn_blocking(move || links::open_mail(&email, &subject, &body))
+        .await
+        .map_err(|e| UiError {
+            kind: "failed".into(),
+            message: e.to_string(),
+        })?
+        // The invite stays recorded, so Close room withdraws it; its link was never shown.
+        .map_err(|_| UiError {
+            kind: "failed".into(),
+            message: "Couldn't open your mail app. Use Copy invite link instead.".into(),
+        })
 }
 
 /// Export a canvas for someone outside Yoke: a picture (`png`, base64) or the
@@ -3426,9 +3607,14 @@ pub fn run() {
     let (builder, voice_handler) = (builder.manage(voice::state()), voice::handler());
     #[cfg(all(feature = "voice", target_os = "macos"))]
     let (builder, speech_handler) = (builder.manage(speech::state()), speech::handler());
+    // A new command here must also be listed in HOST_ONLY or GUEST_SAFE (above) and in
+    // stop::REFUSED or stop::SAFE_WHILE_STOPPED; tests fail until it is.
     let core_handler: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> =
         Box::new(tauri::generate_handler![
             deploy_inspect,
+            site_deploy_state,
+            site_deploy,
+            site_take_down,
             stop_state,
             stop_all,
             resume_all,
@@ -3486,6 +3672,7 @@ pub fn run() {
             bead_show,
             bead_set_priority,
             bead_write,
+            host_name,
             canvas_load,
             canvas_stamp,
             canvas_save,
@@ -3506,6 +3693,8 @@ pub fn run() {
             set_risk_levels,
             knightwatch_settings,
             set_knightwatch_mode,
+            knightwatch_setup,
+            install_knightwatch,
             set_replacements,
             set_bot_alias,
             set_sparkle,
@@ -3538,6 +3727,8 @@ pub fn run() {
             account_remove,
             account_meter_on,
             account_accept,
+            account_rename,
+            account_keep_duplicate,
             account_signin_start,
             account_signin_poll,
             account_signin_code,
@@ -3589,6 +3780,7 @@ pub fn run() {
             room_owned,
             room_delete,
             room_invite,
+            room_invite_email,
             room_act,
             app_mode,
             choose_host,
@@ -3654,6 +3846,20 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{guest_may, UiError, GUEST_SAFE, HOST_ONLY};
+
+    #[test]
+    fn an_invite_role_from_the_window_is_one_of_three_or_refused() {
+        use crate::room::RoomRole;
+        assert_eq!(super::invite_role(None).unwrap(), RoomRole::Collaborator);
+        assert_eq!(
+            super::invite_role(Some("viewer")).unwrap(),
+            RoomRole::Viewer
+        );
+        assert_eq!(super::invite_role(Some("owner")).unwrap(), RoomRole::Owner);
+        for bad in ["admin", "Viewer", ""] {
+            assert!(super::invite_role(Some(bad)).is_err(), "{bad}");
+        }
+    }
 
     /// A Sparkle that takes every line and finds nothing yet.
     struct QuietSparkle;

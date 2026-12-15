@@ -6,10 +6,11 @@
 // also checks a two-digit needs-you count (?needs=12 adds tasks) and stepping through them,
 // whose controls drop below the chip and must stay inside the window.
 // Run: python3 scripts/check-ui.py -- node scripts/check-app-bar-fit.mjs [screenshot-prefix]
-// APP_BAR_WIDTHS=700,720,... overrides the window widths for a sweep.
+// APP_BAR_WIDTHS=700,720,... overrides the window widths for a sweep. 1293 is the narrowest window
+// whose bar (1061px) shows the action buttons' words, the tightest fit.
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
-const widths = process.env.APP_BAR_WIDTHS ? process.env.APP_BAR_WIDTHS.split(',').filter(Boolean).map(Number) : [760, 800, 900, 980, 1000, 1100, 1200, 1300, 1400, 1500];
+const widths = process.env.APP_BAR_WIDTHS ? process.env.APP_BAR_WIDTHS.split(',').filter(Boolean).map(Number) : [760, 800, 900, 980, 1000, 1100, 1200, 1250, 1260, 1270, 1280, 1293, 1300, 1400, 1500];
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME ? { executablePath: process.env.CHROME } : {}) });
 try {
   for (const [relay, variant] of [['down', ''], ['up', ''], ['up', 'ten'], ['up', 'stepping']]) {

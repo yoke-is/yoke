@@ -50,36 +50,52 @@ async function main() {
   const browser = await chromium.launch({ headless: true, ...(process.env.CHROME ? { executablePath: process.env.CHROME } : {}) });
   const images = [];
   try {
-    const page = await browser.newPage({ viewport: { width: 1200, height: 900 }, deviceScaleFactor: 2, reducedMotion: 'reduce', timezoneId: 'UTC' });
-    page.setDefaultTimeout(15000);
-    await page.route('**/dev/mock.html*', async (route) => {
-      const response = await route.fetch();
-      await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': csp } });
-    });
+    // Each scene starts from a new context, so what one scene turns on (the mock keeps its state in
+    // localStorage) never shows in the next.
     const fresh = async (query = '') => {
-      await page.goto(`${url.href}?hooli=1&signedin=1&silent=1&update=none&${query}`);
-      await page.locator('.window').waitFor();
+      const context = await browser.newContext({ viewport: { width: 1200, height: 900 }, deviceScaleFactor: 2, reducedMotion: 'reduce', timezoneId: 'UTC' });
+      const page = await context.newPage();
+      try {
+        page.setDefaultTimeout(15000);
+        await page.route('**/dev/mock.html*', async (route) => {
+          const response = await route.fetch();
+          await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': csp } });
+        });
+        await page.goto(`${url.href}?hooli=1&signedin=1&silent=1&update=none&${query}`);
+        await page.locator('.window').waitFor();
+        return page;
+      } catch (e) {
+        await context.close();
+        throw e;
+      }
     };
     for (const id of ids) {
       const scene = SCENES[id];
-      await fresh(scene.query);
-      const { selector, pad = 16 } = await scene.run({ page });
-      const target = page.locator(selector).first();
-      await target.waitFor();
-      await page.evaluate(async () => { await document.fonts.ready; await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); });
-      const box = await target.boundingBox();
-      if (!box || box.width < 2 || box.height < 2) throw Error(`Nothing to capture for ${id}`);
-      // A 16:9 frame around the feature, inside the window.
-      const view = page.viewportSize();
-      const width = Math.min(view.width, Math.max(box.width + 2 * pad, (box.height + 2 * pad) * 16 / 9));
-      const height = Math.round(width * 9 / 16);
-      // Centred when the feature fits; otherwise from its top-left, where a feature starts.
-      const start = (at, size, frame, limit) => Math.max(0, Math.min(limit - frame, size + 2 * pad > frame ? at - pad : at + size / 2 - frame / 2));
-      const x = start(box.x, box.width, width, view.width);
-      const y = start(box.y, box.height, height, view.height);
-      const file = `${id}.png`;
-      await page.screenshot({ path: join(out, file), clip: { x, y, width, height } });
-      images.push({ id, file, alt: scene.alt });
+      let page;
+      try {
+        page = await fresh(scene.query);
+        const { selector, pad = 16 } = await scene.run({ page });
+        const target = page.locator(selector).first();
+        await target.waitFor();
+        await page.evaluate(async () => { await document.fonts.ready; await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); });
+        const box = await target.boundingBox();
+        if (!box || box.width < 2 || box.height < 2) throw Error(`Nothing to capture for ${id}`);
+        // A 16:9 frame around the feature, inside the window.
+        const view = page.viewportSize();
+        const width = Math.min(view.width, Math.max(box.width + 2 * pad, (box.height + 2 * pad) * 16 / 9));
+        const height = Math.round(width * 9 / 16);
+        // Centred when the feature fits; otherwise from its top-left, where a feature starts.
+        const start = (at, size, frame, limit) => Math.max(0, Math.min(limit - frame, size + 2 * pad > frame ? at - pad : at + size / 2 - frame / 2));
+        const x = start(box.x, box.width, width, view.width);
+        const y = start(box.y, box.height, height, view.height);
+        const file = `${id}.png`;
+        await page.screenshot({ path: join(out, file), clip: { x, y, width, height } });
+        images.push({ id, file, alt: scene.alt });
+      } catch (e) {
+        throw Error(`Scene ${id}: ${e.message}`, { cause: e });
+      } finally {
+        await page?.context().close();
+      }
     }
   } finally {
     await browser.close();

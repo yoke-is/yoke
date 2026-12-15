@@ -356,6 +356,10 @@ pub enum Write {
     Rank {
         rank: Option<u32>,
     },
+    /// Who the task is assigned to; empty takes the assignee off.
+    Assignee {
+        assignee: String,
+    },
 }
 
 /// Apply `w` to bead `id` as `actor`.
@@ -433,6 +437,15 @@ fn write_args(id: &str, w: &Write, actor: &str) -> Result<Vec<String>> {
             ]
         }
         Write::Rank { rank: None } => s(&["update", id, "--unset-metadata", "rank"]),
+        Write::Assignee { assignee } if assignee.contains(['\n', '\r']) => {
+            return Err(BridgeError::Invalid("an assignee is one line".into()))
+        }
+        // `=` keeps a name that starts with `-` the flag's value.
+        Write::Assignee { assignee } => vec![
+            "update".into(),
+            id.into(),
+            format!("--assignee={}", assignee.trim()),
+        ],
         _ => return Err(BridgeError::Invalid("nothing to write".into())),
     };
     // Flags go before `--`, which ends them for a comment's text.
@@ -800,6 +813,33 @@ mod tests {
             (m[1].text.as_str(), m[1].said.clone()),
             ("No trailer", None)
         );
+    }
+
+    #[test]
+    fn an_assignee_is_set_as_one_argument_and_empty_takes_it_off() {
+        let assign = |who: &str| {
+            write_args(
+                "b-1",
+                &Write::Assignee {
+                    assignee: who.into(),
+                },
+                "Pat",
+            )
+        };
+        assert_eq!(
+            assign("  Sam Lee ").unwrap(),
+            ["update", "b-1", "--assignee=Sam Lee", "--actor", "Pat"]
+        );
+        // A name that looks like a flag stays the flag's value.
+        assert_eq!(
+            assign("--status").unwrap(),
+            ["update", "b-1", "--assignee=--status", "--actor", "Pat"]
+        );
+        assert_eq!(
+            assign(" ").unwrap(),
+            ["update", "b-1", "--assignee=", "--actor", "Pat"]
+        );
+        assert!(assign("Sam\nLee").is_err());
     }
 
     #[test]

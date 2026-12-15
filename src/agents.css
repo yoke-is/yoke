@@ -127,6 +127,9 @@
 .agent-menu .menu-hint { font-size: 11px; color: var(--muted); }
 /* The time an idle agent has left, above its actions. */
 .agent-menu .menu-note { padding: 4px 10px 6px; font-size: 11px; color: var(--muted); white-space: nowrap; }
+/* Kitchen's own words for a held agent wrap inside the panel. */
+.agent-menu:has(.held-details) { max-width: 100%; }
+.agent-menu .menu-note.held-details { white-space: normal; overflow-wrap: anywhere; }
 
 /* Read aloud: the Voice submenu opens in place, under its toggle; speeds are a row of chips. */
 .agent-menu .voice-toggle { display: flex; align-items: baseline; gap: 8px; }
