@@ -187,6 +187,11 @@ describe("@ a cook", () => {
     expect(note.textContent).toMatch(/^You interrupted Builder at .+\. Escape ended its turn mid-step: what it was doing right then stopped unfinished, and it won't report on its task until it's told to go on\. Changes it had already made stay\. Tell it to go on$/);
     note.querySelector("button")!.click();
     await vi.waitFor(() => expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: m.GO_ON, cook: "codex-1", steer: true }));
+    // A steer whose Enter failed told it nothing yet.
+    const sent = m.chat.threads.get("p")!;
+    m.chat.threads.set("p", [...sent.slice(0, -1), { ...(sent.at(-1) as object), entered: false }] as never);
+    expect(m.draw().querySelector(".working:not(.interrupted):not(.steered)")!.textContent).toBe("Builder was interrupted, so no answer will come until it's told to go on.");
+    m.chat.threads.set("p", sent);
     // Told to go on, it owes the message an answer again.
     await vi.waitFor(() => expect(m.draw().querySelector(".working")!.textContent).toMatch(/^Waiting for Builder to pick it up, /));
   });

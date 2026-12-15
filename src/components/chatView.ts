@@ -407,7 +407,8 @@ function stoppedSince(events: readonly ChatEvent[], t: Turn): boolean {
   for (const e of events) {
     if ((e.type !== "interrupted" && e.type !== "steered") || e.at <= t.at || e.cook !== t.cook || e.to !== t.to) continue;
     if (e.type === "interrupted") stopped = true;
-    else if (e.type === "steered") stopped = false;
+    // A steer whose Enter failed sits in the agent's input: it hasn't been told anything yet.
+    else if (e.entered) stopped = false;
   }
   return stopped;
 }

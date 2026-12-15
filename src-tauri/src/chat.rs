@@ -2116,7 +2116,7 @@ mod tests {
         assert!(e.to_string().contains("nothing to interrupt"), "{e}");
         // The hint quoted in output above the last lines isn't a working line.
         let mut old: Vec<String> = vec!["grep: esc to interrupt".into()];
-        old.extend((0..10).map(|i| format!("line {i}")));
+        old.extend((0..14).map(|i| format!("line {i}")));
         fs::write(
             rig.dir.path().join("peek.json"),
             serde_json::json!({"agent":"eng1","state":"busy","lines":old}).to_string(),
