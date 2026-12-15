@@ -329,13 +329,13 @@ const NO_ANSWER: &str =
 /// A steer the host's app didn't answer: it may have typed it, so a resend could type it twice.
 pub const STEER_UNANSWERED: &str = "The host's Yoke didn't answer in time, so your steer may still have gone. Check the thread before sending it again.";
 
-/// Why a steer ask failed, as the guest should read it: an unanswered one may still have gone.
-fn steer_error(e: String) -> String {
-    if e == NO_ANSWER {
-        STEER_UNANSWERED.into()
-    } else {
-        e
-    }
+/// Why an Owner's ask got no answer from the host's app.
+#[derive(Debug, PartialEq)]
+enum AskFailed {
+    /// Nothing came back within the wait: the host may still have done it.
+    NoAnswer,
+    /// Refused or never sent, in words for the guest.
+    Said(String),
 }
 
 /// What the guest says when the host answers an ask with the wrong kind of answer.
@@ -1445,15 +1445,25 @@ impl Guest {
 
     /// Ask the host's app to do something for this Owner and wait up to `wait` for its answer.
     pub fn ask_host(&self, ask: OwnerAsk, wait: Duration) -> Result<Answer, String> {
-        let id = self.with("", |r| r.ask(ask))??;
+        self.wait_for(ask, wait).map_err(|e| match e {
+            AskFailed::NoAnswer => NO_ANSWER.into(),
+            AskFailed::Said(s) => s,
+        })
+    }
+
+    fn wait_for(&self, ask: OwnerAsk, wait: Duration) -> Result<Answer, AskFailed> {
+        let id = self
+            .with("", |r| r.ask(ask))
+            .and_then(|r| r)
+            .map_err(AskFailed::Said)?;
         let until = Instant::now() + wait;
         loop {
-            if let Some(a) = self.with("", |r| r.answer(&id))? {
-                return a;
+            if let Some(a) = self.with("", |r| r.answer(&id)).map_err(AskFailed::Said)? {
+                return a.map_err(AskFailed::Said);
             }
             if Instant::now() >= until {
                 let _ = self.with("", |r| r.forget_ask(&id));
-                return Err(NO_ANSWER.into());
+                return Err(AskFailed::NoAnswer);
             }
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -1471,11 +1481,19 @@ impl Guest {
     /// `text` typed into `cook`'s live session by the host's app, for this Owner: the host checks
     /// their role and every steer rule, and records them as its author. The steer as recorded.
     pub fn steer(&self, cook: &str, text: &str) -> Result<Event, String> {
+        self.steer_within(cook, text, ASK_WAIT)
+    }
+
+    fn steer_within(&self, cook: &str, text: &str, wait: Duration) -> Result<Event, String> {
         let ask = OwnerAsk::Steer {
             cook: cook.into(),
             text: text.into(),
         };
-        let answer = self.ask_host(ask, ASK_WAIT).map_err(steer_error)?;
+        // An unanswered steer may still have been typed: a resend could type it twice.
+        let answer = self.wait_for(ask, wait).map_err(|e| match e {
+            AskFailed::NoAnswer => STEER_UNANSWERED.to_string(),
+            AskFailed::Said(s) => s,
+        })?;
         match answer {
             Answer::Steered(e) => Ok(*e),
             _ => Err(OTHER_ANSWER.into()),
@@ -3147,13 +3165,26 @@ mod tests {
 
     #[test]
     fn an_unanswered_steer_says_it_may_have_gone_rather_than_inviting_a_resend() {
+        use crate::room::RoomRole::Owner;
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut room) = pair(d.path());
+        room.hello(true, None, Some(Owner));
+        // Nothing listens here, so no host ever answers.
+        room.j.relay = "http://127.0.0.1:9".into();
+        let g = Guest::new(d.path().join("guest"));
+        g.connect(room);
+        let wait = Duration::from_millis(150);
         assert_eq!(
-            super::steer_error(super::NO_ANSWER.into()),
-            super::STEER_UNANSWERED
+            g.steer_within("eng1", "use v2", wait),
+            Err(super::STEER_UNANSWERED.to_string())
         );
         assert!(!super::STEER_UNANSWERED.contains("try again"));
-        let held = crate::room::STEER_HELD.to_string();
-        assert_eq!(super::steer_error(held.clone()), held);
+        // Any other ask still says to try again.
+        assert_eq!(
+            g.ask_host(OwnerAsk::Members, wait).err().as_deref(),
+            Some(super::NO_ANSWER)
+        );
+        crate::stop::Halt::halt(&g);
     }
 
     #[test]

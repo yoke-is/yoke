@@ -1512,10 +1512,8 @@ async fn chat_send(
         let g = Arc::clone(g.inner());
         return blocking(&b, move |_| match (steer, cook.as_deref()) {
             (true, Some(cook)) => from_room(g.steer(cook, &text)).map(Some),
-            // Never quietly a queued message instead.
-            (true, None) => from_room(Err(
-                "Steer goes to one agent: start the message with its @name.".into(),
-            )),
+            // steer_refusal already turned this away; never quietly a queued message instead.
+            (true, None) => from_room(Err(STEER_ONE_AGENT.into())),
             (false, _) => from_room(g.send(&id, &text, context.as_deref())).map(|()| None),
         })
         .await;
@@ -1549,6 +1547,8 @@ async fn chat_send(
     .await
 }
 
+const STEER_ONE_AGENT: &str = "Steer goes to one agent: start the message with its @name.";
+
 /// Why a steer can't go, if it can't: only the host steers, and only one agent, with no
 /// quoted context (a steer is typed as one line into that agent's session).
 fn steer_refusal(
@@ -1567,7 +1567,7 @@ fn steer_refusal(
         );
     }
     if cook.is_none_or(|c| c == "sous") {
-        return Some("Steer goes to one agent: start the message with its @name.");
+        return Some(STEER_ONE_AGENT);
     }
     if context.is_some_and(|c| !c.trim().is_empty()) {
         return Some("A quote can't be steered. Remove it, or press Enter to queue the message.");
@@ -4877,6 +4877,11 @@ mod tests {
             .unwrap()
             .starts_with("Only the host or an Owner"));
         assert!(super::steer_refusal(Mode::Guest, true, Some("sous"), None).is_some());
+        // A guest's steer to no agent stops here, before it could become a queued message.
+        assert_eq!(
+            super::steer_refusal(Mode::Guest, true, None, None),
+            Some(super::STEER_ONE_AGENT)
+        );
         assert!(super::steer_refusal(Mode::Guest, true, Some("eng1"), Some("[q]")).is_some());
         for cook in [None, Some("sous")] {
             assert!(super::steer_refusal(Mode::Host, true, cook, None).is_some());
