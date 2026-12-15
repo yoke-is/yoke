@@ -14,7 +14,7 @@ import { quotedContext } from "./components/chatReply";
 import { showInChat } from "./components/chatView";
 import { SETUP_PENDING, startSetup } from "./setup";
 import { AUTO_KEY } from "./voice/controller";
-import { shownName, signedIn, signedInPerson } from "./signin";
+import { shownName, signedIn, signInAgain, signedInPerson } from "./signin";
 import { toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
 
@@ -104,7 +104,7 @@ export function welcome(start: () => void): HTMLElement {
       }
       start();
     } catch (e) {
-      joinError = (e as UiError).message;
+      if (!signInAgain(e, "join this project", () => void joinRoom(invite))) joinError = (e as UiError).message;
     } finally {
       busy = false;
       render();
