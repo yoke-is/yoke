@@ -17,6 +17,21 @@ describe("NavHistory", () => {
     expect(h.back(() => true, 7)).toBeUndefined();
   });
 
+  it("a card that opens after the restore window doesn't leave the empty Board as an extra step", () => {
+    const h = new NavHistory();
+    h.visit(chat(), 0);
+    h.visit(board(), 1);
+    h.visit(board("x"), 2);
+    h.visit(chat("a", "x"), 3);
+    expect(h.back(() => true, 4)).toEqual(board("x"));
+    // The Board shows at once, but lists its tasks (and opens the card) only after the window.
+    h.visit(board(), 5);
+    h.visit(board("x"), 4 + NavHistory.RESTORE_MS + 3000);
+    expect(h.back(() => true, 4 + NavHistory.RESTORE_MS + 3001)).toEqual(board());
+    h.visit(board(), 4 + NavHistory.RESTORE_MS + 3002);
+    expect(h.back(() => true, 4 + NavHistory.RESTORE_MS + 3003)).toEqual(chat());
+  });
+
   it("records a place once, however often the same screen redraws", () => {
     const h = new NavHistory();
     for (let i = 0; i < 5; i++) h.visit(chat(), i);
