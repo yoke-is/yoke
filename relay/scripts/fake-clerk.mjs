@@ -32,7 +32,9 @@ const PEOPLE = {
   user_guest: { first_name: "Gus", last_name: "Guest", identifier: "gus@example.com", role: "org:member" },
   user_visitor: { first_name: "Vera", last_name: "Visitor", identifier: "vera@example.com", role: "org:admin", org: OTHER_ORG },
 };
-const orgOf = (user) => PEOPLE[user]?.org ?? ORG;
+// Own keys only: an id such as "constructor" is nobody.
+const person = (user) => (Object.hasOwn(PEOPLE, user) ? PEOPLE[user] : undefined);
+const orgOf = (user) => person(user)?.org ?? ORG;
 
 const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const pem = publicKey.export({ type: "spki", format: "pem" });
@@ -57,7 +59,7 @@ const server = createServer((req, res) => {
   const u = url.pathname.match(/^\/v1\/users\/([^/]+)$/);
   if (u) {
     const id = u[1];
-    const p = PEOPLE[id];
+    const p = person(id);
     console.log(`profile ${id}: ${p ? "found" : "not found"}`);
     if (!p) return send(404, { errors: [{ code: "resource_not_found" }] });
     const email = { id: `idn_${id}`, email_address: p.identifier };
@@ -66,8 +68,8 @@ const server = createServer((req, res) => {
   if (!m) return send(404, { errors: [{ code: "resource_not_found" }] });
   if (m[1] !== ORG && m[1] !== OTHER_ORG) return send(404, { errors: [{ code: "resource_not_found" }] });
   const user = url.searchParams.get("user_id");
-  const { org, ...p } = PEOPLE[user] ?? {};
-  const member = user in PEOPLE && orgOf(user) === m[1];
+  const { org, ...p } = person(user) ?? {};
+  const member = !!person(user) && orgOf(user) === m[1];
   const data = member ? [{ role: p.role, public_user_data: { user_id: user, ...p } }] : [];
   console.log(`membership ${user} in ${m[1]}: ${member ? "member" : "not a member"}`);
   send(200, { data, total_count: data.length });
