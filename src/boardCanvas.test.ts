@@ -245,8 +245,10 @@ describe("a card's added canvases", () => {
     await vi.waitFor(() => expect(el.querySelectorAll(".canvas-thumb img")).toHaveLength(2));
     expect(el.querySelector(".drawer .canvases h3")?.textContent).toBe("Canvases (2)");
     expect(editor.previews.sort()).toEqual(["scene one", "scene two"]);
-    const order = [...el.querySelectorAll(".drawer .canvases, .drawer h3")].map((n) => n.textContent);
-    expect(order.indexOf("Canvases (2)")).toBeLessThan(order.findIndex((t) => t?.startsWith("Comments")));
+    const canvases = el.querySelector(".drawer .canvases")!;
+    const comments = el.querySelector('.drawer [data-task-section="comments"]')!;
+    expect(comments).not.toBeNull();
+    expect(canvases.compareDocumentPosition(comments) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     stopBoard();
     const plain = await openCard("e-1");
     expect(plain.querySelector(".drawer .canvases")).toBeNull();

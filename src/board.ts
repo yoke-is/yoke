@@ -13,7 +13,6 @@ import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
 import { keepingScroll } from "./scroll";
 import { taskTextRuns } from "./taskTextLogic";
 import { chiclet } from "./components/chiclet";
-import { markIcon } from "./components/beadMark";
 import { epicBoard } from "./components/epicBoard";
 import { closesOnEscape } from "./components/sidePanel";
 import { ChevronDown, ChevronRight, GitPullRequest, MessageSquare, Send, Undo2, X } from "lucide";
@@ -143,6 +142,8 @@ class Board {
   /** Settles once every closed canvas has saved. */
   private closing: Promise<void> = Promise.resolve();
   private beads: Bead[] | undefined;
+  /** The beads are the last board's list, not yet confirmed by a poll of this one. */
+  private stale = false;
   /** A card the invite link opened on (`b=`): opened with its first canvas once the host's list shows it. */
   private landingCanvas: string | null = null;
   private error: UiError | null = null;
@@ -167,6 +168,7 @@ class Board {
   /** The panel's "Mentioned in chat" list is open; closed again for each card opened. */
   private mentionsOpen = false;
   private expandedMentions = new Set<string>();
+  private expandedDetails = new Set<string>();
   /** The mentions the open panel last drew, keyed, so a new one in the chat redraws it. */
   private drawnMentions: BeadMention[] = [];
   private drawnMedia: TaskMedia[] = [];
@@ -224,6 +226,9 @@ class Board {
       ev.preventDefault();
       this.closeMenu();
     });
+    // bd takes a second or more to list; a board opened again shows its last list until it answers.
+    if (!room) this.beads = lastLists.get(listKey(project));
+    this.stale = !!this.beads;
     this.render();
   }
 
@@ -253,8 +258,10 @@ class Board {
       const beads = (await this.call<Bead[]>("beads_list", { id: this.project.id })).map((b) => this.withPending(b));
       if (this.stopped || gen !== this.generation) return;
       // An agent moving between cards redraws them too, not only a change in bd.
-      const changed = !sameBeads(this.beads, beads) || this.error !== null || workersKey(this.workers()) !== this.onCardsKey || (!!this.detail && this.startReason() !== this.drawnStartReason);
+      const changed = !sameBeads(this.beads, beads) || this.stale || this.error !== null || workersKey(this.workers()) !== this.onCardsKey || (!!this.detail && this.startReason() !== this.drawnStartReason);
       this.beads = beads;
+      if (!this.room) lastLists.set(listKey(this.project), beads);
+      this.stale = false;
       for (const b of beads) if (b.status === "in_progress" || b.status === "closed" || b.assignee) this.starting.delete(b.id);
       this.error = null;
       if (changed) this.render();
@@ -265,6 +272,9 @@ class Board {
     } catch (e) {
       if (this.stopped || gen !== this.generation) return;
       const err = asUiError(e);
+      // A list bd can't confirm isn't offered to the next board either.
+      lastLists.delete(listKey(this.project));
+      this.stale = false;
       const same = this.error !== null && this.error.kind === err.kind && this.error.message === err.message;
       this.error = err;
       if (!same) this.render();
@@ -286,6 +296,7 @@ class Board {
     if (this.detail?.id !== id) {
       this.mentionsOpen = false;
       this.expandedMentions.clear();
+      this.expandedDetails.clear();
     }
     // Another card opened by hand: the invite's canvas doesn't open over it later.
     if (this.landingCanvas !== id) this.landingCanvas = null;
@@ -717,6 +728,7 @@ class Board {
     const open = epicRankOrder(known);
     const nodes: Node[] = [];
     if (this.flash) nodes.push(h("p", { class: "board-flash", role: "status" }, this.flash));
+    if (this.stale && !this.presentation) nodes.push(h("p", { class: "board-updating", role: "status" }, "Updating…"));
     if (this.labelFilter !== null && !this.presentation) nodes.push(this.labelFilterBar(this.labelFilter));
     const byId = new Map(known.map((b) => [b.id, b]));
     if (!this.presentation) nodes.push(
@@ -749,7 +761,7 @@ class Board {
       ),
     );
     if (!this.presentation && known.length === 0) {
-      nodes.push(h("p", { class: "board-hint" }, "No tasks yet. Ask the Concierge for something and it will show up here."));
+      nodes.push(h("p", { class: "board-hint" }, "No tasks. Ask the Concierge."));
     }
     if (this.presentation && this.error) nodes.push(this.errorState(this.error));
     if (this.menu) nodes.push(this.priorityMenu(this.menu));
@@ -809,7 +821,6 @@ class Board {
   }
 
   private epicCard(s: EpicSummary, index: number, byId: Map<string, Bead>): HTMLElement {
-    const mark = beadMark(s.epic, this.beads ?? [], byId);
     const on = this.filter === s.epic.id;
     // A closed epic shows only while it is the filter: it has no place in the order.
     const ranked = s.epic.status !== "closed";
@@ -827,11 +838,8 @@ class Board {
         [CONTEXT_ATTR]: JSON.stringify(epicContext(s.epic, s.done, s.total, s.blocked)),
       },
       ranked ? this.rankBadge(s.epic, index + 1) : null,
-      // The epic's layered icon in its status colour, as its pills in chat draw it.
-      h("p", { class: "kind", title: mark.words }, markIcon(mark), "Epic", s.p0 ? h("span", { class: "p0-inside", title: "It holds an open P0 task, so it shows first. Its rank is unchanged." }, "P0 inside") : null),
+      h("div", { class: "head" }, this.identityPill(s.epic, byId, { passive: true }), this.riskPill(s.epic)),
       h("p", { class: "t" }, s.epic.title),
-      this.identityPill(s.epic, byId, { passive: true }),
-      this.riskPill(s.epic),
       epicBoard(s.strip, (id) => void this.open(id)),
       h("p", { class: "s" }, s.line, h("span", { class: "n" }, ` · ${s.done}/${s.total}`)),
     );
@@ -1052,8 +1060,6 @@ class Board {
         ...(this.room ? {} : { "data-drag": "" }),
         [CONTEXT_ATTR]: JSON.stringify(beadContext(b, COLUMNS.find((c) => c.key === column)?.title ?? column, epic?.title ?? null)),
       },
-      h("button", { type: "button", class: "t" }, b.title || b.id),
-      blocked ? h("p", { class: needsYou(b) ? "why needs-you" : "why" }, ...this.references(blockedWhy(b, byId))) : null,
       h(
         "div",
         { class: "s" },
@@ -1061,6 +1067,8 @@ class Board {
         this.riskPill(b),
         ...this.assignee(b),
       ),
+      blocked ? h("p", { class: needsYou(b) ? "why needs-you" : "why" }, ...this.references(blockedWhy(b, byId))) : null,
+      h("button", { type: "button", class: "t" }, b.title || b.id),
     );
     el.addEventListener("click", () => this.open(b.id));
     el.addEventListener("pointerdown", (e) => this.press(e, b, el));
@@ -1218,7 +1226,8 @@ class Board {
       const risk = this.riskPill(b);
       body = [
         this.room ? h("h2", {}, b.title) : this.titleField(b),
-        h(
+        h("div", { class: "task-assignee" }, risk, this.assigneeRow(assignee), this.startAvailability(assignee)),
+        this.detailDisclosure(b.id, "Details", h(
           "dl",
           {},
           h("dt", {}, "Status"),
@@ -1227,19 +1236,15 @@ class Board {
           h("dd", {}, this.pill(known)),
           size ? h("dt", {}, "Size") : null,
           size ? h("dd", {}, h("span", { class: "size-pill", title: `Size ${size.code}: ${size.meaning}` }, size.code)) : null,
-          risk ? h("dt", {}, "Risk") : null,
-          risk ? h("dd", {}, risk) : null,
-          h("dt", {}, "Assignee"),
-          h("dd", {}, this.assigneeRow(assignee), this.startAvailability(assignee)),
           worked ? h("dt", {}, "Agent") : null,
           worked ? h("dd", { class: "worker" }, worked) : null,
           parent ? h("dt", {}, "Epic") : null,
           parent ? h("dd", {}, parent.title) : null,
           labels.length ? h("dt", {}, "Labels") : null,
           labels.length ? h("dd", { class: "labels" }, ...labels.map((l) => this.labelChip(l))) : null,
-        ),
+        )),
         this.unblockSection(known, byId, data.comments),
-        b.description ? h("div", { class: "desc" }, ...this.mediaProse(b.description)) : h("p", { class: "muted" }, "No description."),
+        b.description ? this.detailDisclosure(b.id, "Description", h("div", { class: "desc" }, ...this.mediaProse(b.description))) : null,
 
         this.mediaSection(data),
         this.mentionsSection(b.id),
@@ -1252,12 +1257,9 @@ class Board {
         }) : null,
         this.room ? (hasCanvas(b.issue_type) ? this.hostCanvasesSection(b.id) : null) : this.canvasesSection(b.id, data.comments),
         // The host's snapshot carries no comments: say so rather than count none.
-        this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : h("h3", {}, `Comments (${data.comments.length})`),
-        this.room ? null : this.commentBox(b),
-        ...newestComments(data.comments).map((c) =>
+        this.room ? h("p", { class: "muted" }, "Comments stay on the host's Mac.") : this.detailDisclosure(b.id, `Comments (${data.comments.length})`, this.commentBox(b), ...newestComments(data.comments).map((c) =>
           h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("div", { class: "text" }, ...this.mediaProse(c.text))),
-
-        ),
+        )),
       ].filter((n): n is HTMLElement => n !== null);
     }
     // A guest's canvas arrives with live rooms; until then only the host draws.
@@ -1274,6 +1276,19 @@ class Board {
     for (const text of panel.querySelectorAll<HTMLElement>(".desc, .comment p, .comment .text")) decorateMessageReferences(text, (id) => this.links.show(id));
     closesOnEscape(panel, () => void this.close());
     return panel;
+  }
+
+  private detailDisclosure(id: string, label: string, ...content: HTMLElement[]): HTMLDetailsElement {
+    const section = label.replace(/ \(\d+\)$/, "");
+    const key = `${id}:${section}`;
+    const details = h("details", { class: "task-more", "data-task-section": section.toLowerCase() }, h("summary", {}, label), ...content);
+    details.open = this.expandedDetails.has(key);
+    details.addEventListener("toggle", () => {
+      if (!details.isConnected) return;
+      if (details.open) this.expandedDetails.add(key);
+      else this.expandedDetails.delete(key);
+    });
+    return details;
   }
 
   private identityPill(b: Bead, byId: Map<string, Bead>, options: TaskPillOptions & { open?: () => void } = {}): HTMLElement {
@@ -1321,9 +1336,9 @@ class Board {
       { class: needsYou(b) ? "unblock needs-you" : "unblock", "aria-label": needsYou(b) ? "What it needs from you" : "Why it's blocked" },
       h("h3", {}, needsYou(b) ? "Needs you" : "Blocked"),
       // "Needs you" is already the whole reason; a blocked card says what blocks it.
-      plan.blocked ? h("div", { class: "why" }, ...this.references(plan.why)) : null,
-      plan.needsExplanation ? h("p", { class: "muted" }, "This request uses internal terms. Ask the Concierge to explain the steps in plain words.") : null,
-      h("div", { class: "how" }, h("b", {}, "To unblock: "), ...this.references(plan.how)),
+      plan.blockers.length || b.labels.includes("stalled") ? h("div", { class: "why" }, ...this.references(plan.why)) : null,
+      plan.needsExplanation ? h("p", { class: "muted" }, "Ask the Concierge to explain these technical terms.") : null,
+      h("div", { class: "how" }, h("b", {}, "Next: "), ...this.references(plan.how)),
       actions.length ? h("div", { class: "unblock-actions" }, ...actions) : null,
     );
   }
@@ -1385,7 +1400,7 @@ class Board {
   private mentionsSection(id: string): HTMLElement {
     const found = this.links.mentions(id);
     this.drawnMentions = found.map((mention) => ({ ...mention }));
-    if (!found.length) return h("p", { class: "muted mentions-none" }, "Not mentioned in chat.");
+    if (!found.length) return h("p", { class: "muted mentions-none" }, "Mentions: 0");
     const toggle = h("button", { type: "button", class: "mentions-toggle", "aria-expanded": String(this.mentionsOpen) }, icon(this.mentionsOpen ? ChevronDown : ChevronRight, 14), `Mentioned in chat (${found.length})`);
     toggle.addEventListener("click", () => {
       this.mentionsOpen = !this.mentionsOpen;
@@ -1516,12 +1531,12 @@ class Board {
 
   /** Details and comments alike are bead comments; each is also sent to the Concierge. */
   private commentBox(b: Bead): HTMLElement {
-    const text = h("textarea", { name: "comment", rows: "3", placeholder: "Add details or a comment…", "aria-label": "Comment" });
+    const text = h("textarea", { name: "comment", rows: "3", placeholder: "Comment…", "aria-label": "Comment" });
     text.value = this.draft;
     text.addEventListener("input", () => (this.draft = text.value));
     const post = h("button", { type: "submit", class: "post" }, icon(Send, 14), this.posting ? "Posting…" : "Post");
     post.disabled = this.posting;
-    const form = h("form", { class: "comment-box" }, text, h("div", {}, h("span", { class: "muted" }, "Sent to the Concierge too"), post));
+    const form = h("form", { class: "comment-box" }, text, h("div", {}, h("span", { class: "muted" }, "Also sent to Concierge"), post));
     const submit = () => void this.comment(b, text.value);
     form.addEventListener("submit", (e) => {
       e.preventDefault();
@@ -1558,6 +1573,7 @@ class Board {
         if (ok) {
           this.error = null;
           this.beads = undefined;
+          lastLists.delete(listKey(this.project));
           this.generation += 1;
           // The stale poll's result is dropped; let a fresh one start now.
           this.inflight = null;
@@ -1580,6 +1596,9 @@ function when(iso: string): string {
 }
 
 let current: Board | null = null;
+/** Each local project's last polled list, by folder too: a board made again starts from it. */
+const lastLists = new Map<string, Bead[]>();
+const listKey = (p: Project) => `${p.id}\n${p.folder}`;
 /** The card the next board to list its beads opens on: from an invite link's `b=`, or ⌘← going back to it. */
 let landing: string | null = null;
 /** Whether `landing` came from an invite, whose canvas opens with the card. */

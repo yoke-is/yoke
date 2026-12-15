@@ -8,11 +8,10 @@ import { button, h } from "../dom";
 import { onStop } from "../stopSignal";
 import type { Voice } from "../speech/player";
 import { iconButton } from "./icons";
-import { aiStatusNow, onAiStatus, readStatus, shared } from "./listenButton";
+import { aiStatusNow, onAiStatus, readStatus, say as announce, shared } from "./listenButton";
 
 const KEY = "yoke.readAloud";
 export const READ_ALOUD_TIP = "Read new replies aloud (uses credits)";
-const NOTICE_MS = 8000;
 
 let on = globalThis.localStorage?.getItem(KEY) === "1";
 /** Replies that finished before this time are not new. */
@@ -33,7 +32,9 @@ let before: Set<string> | null = null;
 let onScreenSince = 0;
 let pressing = false;
 let notice: string | null = null;
-let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+let dismissing = false;
+/** The notice came from the AI status, so a status without a refusal makes it untrue. */
+let fromStatus = false;
 let subscribed = false;
 let toggle: HTMLButtonElement | null = null;
 
@@ -49,10 +50,27 @@ function set(next: boolean) {
   if (next) since = Date.now();
 }
 
-function say(text: string | null) {
+/** Shows `text` under the switch until the next press, or until focus, a click or Escape goes
+ *  elsewhere; announces it unless the player already has (`spoken`). */
+function say(text: string | null, spoken = false) {
   notice = text;
-  clearTimeout(noticeTimer);
-  if (text) noticeTimer = setTimeout(() => ((notice = null), render()), NOTICE_MS);
+  fromStatus = !spoken;
+  if (!text) return;
+  if (!spoken) announce(text);
+  if (dismissing) return;
+  dismissing = true;
+  const dismiss = () => {
+    notice = null;
+    render();
+  };
+  const outside = (e: Event) => {
+    if (notice && !(e.target instanceof Element && e.target.closest(".read-aloud"))) dismiss();
+  };
+  document.addEventListener("pointerdown", outside, true);
+  document.addEventListener("focusin", outside, true);
+  document.addEventListener("keydown", (e) => {
+    if (notice && e.key === "Escape") dismiss();
+  }, true);
 }
 
 /** Why the switch can't turn on, or null when it can. */
@@ -92,7 +110,7 @@ function watch() {
     if (was && s.status === "refused" && s.key === mine && on) {
       // The charge refused (no credits, AI Enabled off): stop reading new replies until asked.
       set(false);
-      say(s.notice);
+      say(s.notice, true);
       render();
       return;
     }
@@ -111,6 +129,10 @@ function watch() {
       set(false);
       say(refusal(s));
       render();
+    } else if (notice && fromStatus && !refusal(s)) {
+      // Its cause has gone (AI Enabled on, credits added): the reason is no longer true.
+      say(null);
+      render();
     }
   });
 }
@@ -123,6 +145,14 @@ export function chatShown(project: string, onScreen: boolean) {
   before = onScreen && drawn?.project === project ? drawn.ids : null;
   if (!before) onScreenSince = Date.now();
   drawn = { project, ids: new Set() };
+}
+
+/** Called when a view other than a chat is drawn: the chat left behind no longer reads its queued
+ *  replies, and coming back to it starts afresh. Its bodies can't be checked instead: a chat
+ *  rebuilds every message on each draw, so a detached body doesn't mean the chat has gone. */
+export function chatHidden() {
+  queue.length = 0;
+  drawn = null;
 }
 
 /** Queues reply `id` (finished at `at`) when the switch is on and the reply appeared in the open
@@ -142,6 +172,7 @@ export function readNewReply(id: string, at: number, key: string, body: () => El
 
 async function press() {
   if (pressing) return;
+  watch();
   say(null);
   if (on) {
     const own = reading;
@@ -155,10 +186,7 @@ async function press() {
   await readStatus(true).finally(() => (pressing = false));
   const why = refusal(aiStatusNow());
   if (why) say(why);
-  else {
-    set(true);
-    watch();
-  }
+  else set(true);
   render();
 }
 
@@ -177,6 +205,6 @@ export function readAloudSwitch(): HTMLElement | null {
   // Kept across redraws so keyboard focus stays on it.
   toggle ??= iconButton(Volume2, "Read aloud", () => void press(), "bar-icon read-aloud-toggle");
   paint();
-  const settings = notice === AI_OFF_NOTICE || notice === NO_CREDITS_NOTICE ? button("Open Settings", () => setMode({ kind: "settings" }), "primary") : null;
-  return h("span", { class: "read-aloud" }, toggle, notice ? h("span", { class: "read-aloud-notice", role: "status" }, notice, settings) : null);
+  const settings = notice === AI_OFF_NOTICE || notice === NO_CREDITS_NOTICE ? button("Open Settings", () => (say(null), render(), setMode({ kind: "settings" })), "primary") : null;
+  return h("span", { class: "read-aloud" }, toggle, notice ? h("span", { class: "read-aloud-notice" }, notice, settings) : null);
 }

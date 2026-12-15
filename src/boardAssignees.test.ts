@@ -56,7 +56,7 @@ describe("whose agent has a card", () => {
     await openBead("demo-3");
     const dl = el.querySelector(".drawer dl")!;
     const rows = [...dl.querySelectorAll("dt")].map((dt) => [dt.textContent, dt.nextElementSibling?.textContent]);
-    expect(rows).toContainEqual(["Assignee", "DROdio"]);
+    expect(el.querySelector(".drawer .task-assignee")?.textContent).toContain("DROdio");
     expect(rows).toContainEqual(["Agent", "Builder · DROdio's agent"]);
     await openBead("demo-4");
     expect([...el.querySelectorAll(".drawer dt")].map((d) => d.textContent)).not.toContain("Agent");
