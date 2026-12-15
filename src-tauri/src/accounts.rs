@@ -756,7 +756,8 @@ pub fn trust_folder(store: &Store, folder: &str) {
     let Ok(mut a) = load(store) else { return };
     let mut added = Vec::new();
     for acc in a.accounts.iter_mut() {
-        if acc.trust_projects != Some(true) || !trust_asked(acc) {
+        // Signed out since the yes: no trust goes into a config Claude's sign-in hasn't made.
+        if acc.trust_projects != Some(true) || !trust_asked(acc) || claude_email(acc).is_none() {
             continue;
         }
         match trust_in(acc, &[folder.to_string()]) {
@@ -1137,6 +1138,12 @@ mod tests {
             "no config is started before Claude's own sign-in"
         );
         assert_eq!(find(&s, "work").unwrap().trust_projects, None);
+        // A yes-account signed out since gets no new project's trust either.
+        let mut a = load(&s).unwrap();
+        a.accounts[0].trust_projects = Some(true);
+        write_json(&s.dir().join(FILE), &a).unwrap();
+        trust_folder(&s, s.dir().to_str().unwrap());
+        assert!(!path.exists());
         // A no needs no sign-in: it only takes back what Yoke marked.
         set_trust(&s, "work", false, &[]).unwrap();
         assert_eq!(find(&s, "work").unwrap().trust_projects, Some(false));
