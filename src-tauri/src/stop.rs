@@ -757,6 +757,12 @@ impl Stop {
         Ok(self.state())
     }
 
+    /// Wait until no kitchen reopen or suspend pass is under way. A Resume takes the turn before
+    /// it tells anyone, so a piece that waits here in `settle` runs after that Resume's reopens.
+    pub fn wait_for_reopens(&self) {
+        drop(self.kitchen_turn.hold());
+    }
+
     #[cfg(test)]
     fn kitchen_turn_free(&self) -> bool {
         !*self.kitchen_turn.busy.lock().unwrap()
